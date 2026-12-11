@@ -74,8 +74,8 @@ fn label(n: &AlifeNameplate) -> String {
         "НПС №{} | {}\n{} | ИИ: {}\nЗдоровье {:.0}/{:.0} | Усталость {}\nУгроза {:.2}\nЦель: {}\nДействие: {}\nЗадача: {}\nЦелевой НПС: {}\nМаршрут: {}",
         n.agent.get(), n.faction_name, n.region_name, lod_label(n.lod),
         n.health, n.max_health, fatigue, n.threat,
-        n.activity_names.goal, n.activity_names.action,
-        n.activity_names.task, optional_id(n.target.map(|id|id.get())), travel,
+        crate::sg_blackboard::clip_middle(&n.activity_names.goal, 56), crate::sg_blackboard::clip_middle(&n.activity_names.action, 56),
+        crate::sg_blackboard::clip_middle(&n.activity_names.task, 56), optional_id(n.target.map(|id|id.get())), travel,
     )
 }
 
@@ -86,6 +86,24 @@ fn hp_fraction(n: &AlifeNameplate) -> f32 {
         0.0
     }
 }
+fn place_label(screen: Rect, anchor: Pos2, size: Vec2, occupied: &[Rect]) -> Option<Rect> {
+    let screen = screen.shrink(4.);
+    if size.x > screen.width() || size.y > screen.height() {
+        return None;
+    }
+    let x = (anchor.x - size.x * 0.5).clamp(screen.left(), screen.right() - size.x);
+    // Keep an on-screen NPC visible even near the top/side of the viewport.
+    let candidates = [
+        anchor.y - size.y - 8.,
+        anchor.y + 8.,
+        anchor.y - 2. * size.y - 12.,
+        anchor.y + size.y + 12.,
+    ];
+    candidates
+        .into_iter()
+        .map(|y| Rect::from_min_size(Pos2::new(x, y), size))
+        .find(|r| screen.contains_rect(*r) && occupied.iter().all(|other| !other.intersects(*r)))
+}
 fn paint(painter: &egui::Painter, screen: Rect, vp: Mat4, plates: &[AlifeNameplate]) {
     let mut occupied: Vec<Rect> = Vec::new();
     for n in plates {
@@ -94,17 +112,9 @@ fn paint(painter: &egui::Painter, screen: Rect, vp: Mat4, plates: &[AlifeNamepla
         };
         let galley = painter.layout(label(n), FontId::monospace(11.0), Color32::WHITE, 290.0);
         let size = galley.size() + Vec2::new(12.0, 16.0);
-        let mut rect = Rect::from_min_size(anchor - Vec2::new(size.x * 0.5, size.y + 8.0), size);
-        // Prefer near labels; shift up to two rows to avoid hiding adjacent NPCs.
-        for _ in 0..2 {
-            if occupied.iter().all(|other| !other.intersects(rect)) {
-                break;
-            }
-            rect = rect.translate(Vec2::new(0.0, -size.y - 4.0));
-        }
-        if !screen.contains_rect(rect) || occupied.iter().any(|other| other.intersects(rect)) {
+        let Some(rect) = place_label(screen, anchor, size, &occupied) else {
             continue;
-        }
+        };
         occupied.push(rect);
         let hp = hp_fraction(n);
         let tint = if hp < 0.3 {
@@ -237,5 +247,21 @@ mod tests {
                 .count()
                 >= 3
         );
+    }
+    #[test]
+    fn alife_nameplate_near_screen_edge_remains_visible() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280., 720.));
+        let size = Vec2::new(290., 140.);
+        for anchor in [
+            Pos2::new(8., 8.),
+            Pos2::new(1272., 8.),
+            Pos2::new(8., 710.),
+            Pos2::new(1272., 710.),
+        ] {
+            let first = place_label(screen, anchor, size, &[]).unwrap();
+            assert!(screen.contains_rect(first));
+            let second = place_label(screen, anchor, size, &[first]).unwrap();
+            assert!(screen.contains_rect(second) && !first.intersects(second));
+        }
     }
 }

@@ -37,7 +37,7 @@ use crate::world::{
 
 pub mod ai_debug_overlay;
 pub mod behavior_debug_overlay;
-mod alife_panel;
+pub(crate) mod alife_panel;
 mod alife_nameplates;
 pub(crate) mod alife_global_graph;
 mod brush;

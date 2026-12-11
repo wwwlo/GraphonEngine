@@ -21,6 +21,7 @@ struct GraphState {
     error: Option<String>,
     last_refresh: f64,
     project: std::path::PathBuf,
+    scene: String,
     zoom: f32,
     pan: Vec2,
     fit: bool,
@@ -143,7 +144,7 @@ fn canvas(ui: &mut egui::Ui, s: &AlifeGraphSnapshot, state: &mut GraphState) {
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(
             ui.available_width().max(200.),
-            (ui.available_height() * 0.55).clamp(260., 520.),
+            (ui.ctx().content_rect().height() * 0.32).clamp(180., 420.),
         ),
         Sense::click_and_drag(),
     );
@@ -173,7 +174,7 @@ fn canvas(ui: &mut egui::Ui, s: &AlifeGraphSnapshot, state: &mut GraphState) {
         state.pan += response.drag_delta();
     }
     if response.hovered() {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        let scroll = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
         if scroll != 0. {
             let pointer = ui.input(|i| i.pointer.hover_pos()).unwrap_or(rect.center());
             let old = state.zoom;
@@ -278,8 +279,12 @@ fn canvas(ui: &mut egui::Ui, s: &AlifeGraphSnapshot, state: &mut GraphState) {
         );
         let scale = zoom.clamp(0.25, 2.);
         let mut np = painter.clone();
-        np.set_clip_rect(node.intersect(rect));
-        let title = format!("{} · №{}", r.name, r.id.get());
+        np.set_clip_rect(node.intersect(painter.clip_rect()));
+        let title = format!(
+            "{} · №{}",
+            crate::sg_blackboard::clip_middle(&r.name, 18),
+            r.id.get()
+        );
         np.text(
             node.center_top() + Vec2::new(0., 14. * zoom),
             Align2::CENTER_CENTER,
@@ -326,6 +331,11 @@ fn canvas(ui: &mut egui::Ui, s: &AlifeGraphSnapshot, state: &mut GraphState) {
         }
         if pointer.is_some_and(|p| node.contains(p)) {
             hovered_node = Some(r.id);
+            if response.hovered() {
+                response
+                    .clone()
+                    .on_hover_text(format!("{} · №{}", r.name, r.id.get()));
+            }
         }
     }
     if response.clicked() {
@@ -369,13 +379,14 @@ fn details(ui: &mut egui::Ui, s: &AlifeGraphSnapshot, state: &mut GraphState) {
             state.agent = None;
             state.last_refresh = -100.;
         }
+        let selected_name = state
+            .region
+            .map(|r| region_name(s, r))
+            .unwrap_or_else(|| "Все регионы".into());
         egui::ComboBox::from_id_salt("alife_graph_region")
-            .selected_text(
-                state
-                    .region
-                    .map(|r| region_name(s, r))
-                    .unwrap_or_else(|| "Все регионы".into()),
-            )
+            .width(180.)
+            .truncate()
+            .selected_text(crate::sg_blackboard::clip_middle(&selected_name, 26))
             .show_ui(ui, |ui| {
                 if ui
                     .selectable_value(&mut state.region, None, "Все регионы")
@@ -386,7 +397,12 @@ fn details(ui: &mut egui::Ui, s: &AlifeGraphSnapshot, state: &mut GraphState) {
                 }
                 for r in &s.regions {
                     if ui
-                        .selectable_value(&mut state.region, Some(r.id), &r.name)
+                        .selectable_value(
+                            &mut state.region,
+                            Some(r.id),
+                            crate::sg_blackboard::clip_middle(&r.name, 52),
+                        )
+                        .on_hover_text(&r.name)
                         .changed()
                     {
                         state.agent = None;
@@ -399,7 +415,7 @@ fn details(ui: &mut egui::Ui, s: &AlifeGraphSnapshot, state: &mut GraphState) {
                 "{} · сцена №{} · владелец: {} · угроза {:.2}",
                 state_label(r.state),
                 r.scene.get(),
-                r.owner,
+                crate::sg_blackboard::clip_middle(&r.owner, 32),
                 r.threat
             ));
             if let Some([x, z]) = r.center {
@@ -418,20 +434,24 @@ fn details(ui: &mut egui::Ui, s: &AlifeGraphSnapshot, state: &mut GraphState) {
         ui.label("Предпросмотр конфигурации проекта и текущей сцены. Запустите Play для наблюдения за симуляцией.");
         return;
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(format!("НПС: {} из {}", s.agents.len(), s.selected_total));
         ui.label("Поиск по списку:");
-        ui.text_edit_singleline(&mut state.filter);
+        ui.add(egui::TextEdit::singleline(&mut state.filter).desired_width(160.));
         if ui.button("Сброс").clicked() {
             state.filter.clear();
             state.agent = None;
         }
     });
+    if s.agents.len() < s.selected_total {
+        ui.weak("Показаны первые 256 НПС. Выберите регион для уточнения списка; поиск действует по показанным строкам.");
+    }
     let filter = state.filter.trim().to_lowercase();
     egui::ScrollArea::vertical()
         .id_salt("alife_graph_agent_rows")
         .max_height(220.)
         .show(ui, |ui| {
+            let mut shown = 0;
             for a in &s.agents {
                 let text = format!(
                     "№{} · {} · {} · {} · здоровье {:.0} · {}",
@@ -449,12 +469,21 @@ fn details(ui: &mut egui::Ui, s: &AlifeGraphSnapshot, state: &mut GraphState) {
                 {
                     continue;
                 }
-                if ui
-                    .selectable_label(state.agent == Some(a.id), text)
-                    .clicked()
-                {
-                    state.agent = Some(a.id);
-                }
+                shown += 1;
+                ui.push_id(a.id.get(), |ui| {
+                    let response = ui
+                        .add_sized(
+                            [ui.available_width(), ui.spacing().interact_size.y],
+                            egui::Button::selectable(state.agent == Some(a.id), &text).truncate(),
+                        )
+                        .on_hover_text(text);
+                    if response.clicked() {
+                        state.agent = Some(a.id);
+                    }
+                });
+            }
+            if shown == 0 {
+                ui.weak("НПС не найдены. Измените фильтр или выберите другой регион.");
             }
         });
     if let Some(a) = s.agents.iter().find(|a| Some(a.id) == state.agent) {
@@ -494,6 +523,13 @@ pub(super) fn show(ctx: &egui::Context, world: &World) {
     if !world.project.alife.is_enabled() {
         return;
     }
+    if !ctx.egui_wants_keyboard_input()
+        && ctx.input_mut(|i| {
+            i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::G)
+        })
+    {
+        toggle(ctx);
+    }
     let mut state = ctx
         .data_mut(|d| d.get_temp::<GraphState>(id()))
         .unwrap_or_default();
@@ -505,10 +541,14 @@ pub(super) fn show(ctx: &egui::Context, world: &World) {
         state.show_closed = true;
         state.fit = true;
     }
-    let live = world.playing && world.alife_session.is_some();
+    let live = world.playing;
     let now = ctx.input(|i| i.time);
-    if state.project != world.project_path || state.was_live != live {
+    if state.project != world.project_path
+        || state.scene != world.scene_path
+        || state.was_live != live
+    {
         state.project = world.project_path.clone();
+        state.scene = world.scene_path.clone();
         state.was_live = live;
         state.snapshot = None;
         state.error = None;
@@ -530,9 +570,24 @@ pub(super) fn show(ctx: &egui::Context, world: &World) {
         match fresh {
             Ok(s) => {
                 if state.snapshot.as_ref().is_none_or(|old| {
-                    old.revision != s.revision || old.regions.len() != s.regions.len()
+                    !old.regions
+                        .iter()
+                        .map(|r| r.id)
+                        .eq(s.regions.iter().map(|r| r.id))
                 }) {
                     state.fit = true;
+                }
+                if state
+                    .agent
+                    .is_some_and(|id| !s.agents.iter().any(|a| a.id == id))
+                {
+                    state.agent = None;
+                }
+                if state
+                    .portal
+                    .is_some_and(|id| !s.portals.iter().any(|p| p.portal.id == id))
+                {
+                    state.portal = None;
                 }
                 state.snapshot = Some(Arc::new(s));
                 state.error = None;
@@ -544,13 +599,18 @@ pub(super) fn show(ctx: &egui::Context, world: &World) {
         }
         state.last_refresh = now;
     }
+    show_window(ctx, &mut state);
+    ctx.data_mut(|d| d.insert_temp(id(), state));
+}
+fn show_window(ctx: &egui::Context, state: &mut GraphState) -> Option<Rect> {
     let mut open = state.open;
-    egui::Window::new("A-Life — Глобальный граф")
+    let window = egui::Window::new("A-Life — Глобальный граф")
         .id(id().with("window"))
         .open(&mut open)
         .default_size(Vec2::new(980., 680.))
         .min_width(400.)
         .resizable(true)
+        .vscroll(true)
         .show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Вписать граф").clicked() {
@@ -585,14 +645,14 @@ pub(super) fn show(ctx: &egui::Context, world: &World) {
                     ui.colored_label(Color32::from_rgb(220, 91, 91), "Закрыт");
                     ui.colored_label(Color32::from_rgb(99, 201, 255), "Маршрут выбранного НПС");
                 });
-                canvas(ui, &s, &mut state);
-                details(ui, &s, &mut state);
+                canvas(ui, &s, state);
+                details(ui, &s, state);
             } else if let Some(e) = &state.error {
                 ui.colored_label(Color32::LIGHT_RED, e);
             }
         });
     state.open = open;
-    ctx.data_mut(|d| d.insert_temp(id(), state));
+    window.map(|r| r.response.rect)
 }
 #[cfg(test)]
 mod tests {
@@ -666,5 +726,161 @@ mod tests {
         );
         output.textures_delta.clear();
         assert!(!output.shapes.is_empty());
+    }
+
+    #[test]
+    fn alife_graph_window_visible_at_small_and_4k_sizes() {
+        use crate::world::alife::{AlifeActivityNames, AlifeGraphAgent};
+        use graphon_alife::{AiLod, AssetUid, TravelStatus};
+        let region = RegionId::new(1).unwrap();
+        let other = RegionId::new(2).unwrap();
+        let agent = AgentId::new(101).unwrap();
+        let long = "Очень длинное название ".repeat(20);
+        for size in [Vec2::new(1280., 720.), Vec2::new(3840., 2160.)] {
+            let ctx = egui::Context::default();
+            ctx.options_mut(|opt| opt.warn_on_id_clash = true);
+            let regions = vec![
+                AlifeGraphRegion {
+                    id: region,
+                    scene: AssetUid::new(1).unwrap(),
+                    name: long.clone(),
+                    state: Some(ResidencyState::Loaded),
+                    total: 256,
+                    online: 1,
+                    threat: 0.,
+                    owner: long.clone(),
+                    center: None,
+                },
+                AlifeGraphRegion {
+                    id: other,
+                    scene: AssetUid::new(2).unwrap(),
+                    name: "Рынок".into(),
+                    state: Some(ResidencyState::Unloaded),
+                    total: 0,
+                    online: 0,
+                    threat: 0.,
+                    owner: "—".into(),
+                    center: None,
+                },
+            ];
+            let agents = (101..357)
+                .map(|id| AlifeGraphAgent {
+                    id: AgentId::new(id).unwrap(),
+                    region,
+                    lod: AiLod::Full,
+                    online: id == 101,
+                    health: 100.,
+                    names: AlifeActivityNames {
+                        goal: long.clone(),
+                        action: long.clone(),
+                        task: long.clone(),
+                    },
+                    faction: long.clone(),
+                    destination: Some(other),
+                    status: Some(TravelStatus::Moving),
+                    remaining: Vec::new(),
+                    progress: 0.5,
+                })
+                .collect();
+            let snapshot = AlifeGraphSnapshot {
+                live: true,
+                tick: 42,
+                revision: 0,
+                primary: region,
+                player_region: Some(region),
+                regions,
+                portals: vec![],
+                agents,
+                total: 256,
+                online: 1,
+                selected_total: 256,
+            };
+            let mut state = GraphState {
+                open: true,
+                show_closed: true,
+                fit: true,
+                region: Some(region),
+                agent: Some(agent),
+                snapshot: Some(Arc::new(snapshot)),
+                ..Default::default()
+            };
+            // No match exercises a visible empty-state row; selected-agent details remain accessible.
+            state.filter = "NOT_A_MATCH".into();
+            let screen = Rect::from_min_size(Pos2::ZERO, size);
+            let mut widths = Vec::new();
+            let mut visible = Vec::new();
+            for frame_index in 0..5 {
+                let mut frame = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        time: Some(frame_index as f64 / 60.),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if let Some(window) = show_window(ui.ctx(), &mut state) {
+                            widths.push(window.width());
+                        }
+                    },
+                );
+                frame.textures_delta.clear();
+                visible = frame
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t)
+                            if Rect::from_min_size(t.pos, t.galley.size())
+                                .intersects(s.clip_rect.intersect(screen)) =>
+                        {
+                            Some(t.galley.job.text.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+            }
+            for needle in [
+                "Вписать граф",
+                "Закрытые порталы",
+                "Рынок",
+                "Поиск по списку:",
+                "НПС не найдены",
+            ] {
+                assert!(
+                    visible.iter().any(|t| t.contains(needle)),
+                    "{size:?}: missing {needle}: {visible:?}"
+                );
+            }
+            assert!(visible
+                .iter()
+                .all(|t| !t.contains("First use of") && !t.contains("Second use of")));
+            assert!(
+                widths.iter().all(|w| *w <= size.x + 12.),
+                "window overflow: {widths:?}"
+            );
+            assert!(
+                widths.last().unwrap() - widths[1] < 30.,
+                "window grows each frame: {widths:?}"
+            );
+            // Restore actual rows and verify stable width with 256 long records.
+            state.filter.clear();
+            for frame_index in 5..10 {
+                let mut frame = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        time: Some(frame_index as f64 / 60.),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if let Some(window) = show_window(ui.ctx(), &mut state) {
+                            widths.push(window.width());
+                        }
+                    },
+                );
+                frame.textures_delta.clear();
+            }
+            assert!(
+                widths.last().unwrap() - widths[1] < 30.,
+                "long rows enlarge window: {widths:?}"
+            );
+        }
     }
 }

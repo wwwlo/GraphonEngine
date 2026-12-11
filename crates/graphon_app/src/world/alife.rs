@@ -1321,9 +1321,9 @@ impl World {
         let session=self.alife_session.as_mut().ok_or("no A-Life Play session")?;
         if session.living.navigation.region(region).is_none(){return Err("unknown A-Life region".into())}
         if enabled {
-            session.living.residency.pin(region,Pin::Observer).map_err(|e|format!("{e:?}"))
+            session.living.residency.pin(region,Pin::DebugObserver).map_err(|e|format!("{e:?}"))
         }else{
-            session.living.residency.unpin(region,Pin::Observer);
+            session.living.residency.unpin(region,Pin::DebugObserver);
             Ok(())
         }
     }

@@ -2003,7 +2003,43 @@ mod tests {
             true,
             click_at(&f.places, "＋ из списка…"),
         );
-        let f = run(&ctx, &mut world, &mut session, true, vec![]);
+        let mut f = run(&ctx, &mut world, &mut session, true, vec![]);
+        // The growing asset list can put demo.ges below the fold. Verify the
+        // real scroll interaction rather than assuming a fixed visible prefix.
+        for _ in 0..12 {
+            if f.texts.iter().any(|t| t == "scenes/demo.ges") {
+                break;
+            }
+            let point = f
+                .places
+                .iter()
+                .find(|(t, _)| t.starts_with("scenes/"))
+                .expect("picker has visible scenes")
+                .1
+                .center();
+            run(
+                &ctx,
+                &mut world,
+                &mut session,
+                true,
+                vec![egui::Event::PointerMoved(point)],
+            );
+            f = run(
+                &ctx,
+                &mut world,
+                &mut session,
+                true,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., -80.),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                }],
+            );
+            for _ in 0..8 {
+                f = run(&ctx, &mut world, &mut session, true, vec![]);
+            }
+        }
         assert!(
             f.texts.iter().any(|t| t.contains("scenes/demo.ges")),
             "пикер показывает .ges из assets: {:?}",

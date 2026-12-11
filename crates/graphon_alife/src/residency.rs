@@ -5,7 +5,7 @@ use serde::{Serialize,Deserialize};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum ResidencyError { Unknown, Duplicate, Busy, Pinned, Stale, InvalidEntities, Exhausted, Backend }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord,Serialize,Deserialize)]
-pub enum Pin { Player, Session, Observer, Quest(u64), Transition(AgentId), Interaction(AgentId), Agent(AgentId) }
+pub enum Pin { Player, Session, Observer, Quest(u64), Transition(AgentId), Interaction(AgentId), Agent(AgentId), DebugObserver }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum ResidencyState { Unloaded, Loading, Loaded, Unloading }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -59,7 +59,8 @@ impl ResidencyRegistry {
         e.pins.insert(pin);Ok(())
     }
     /// Agent pins are derived from active bindings; external pins are persistent facts.
-    pub fn external_pins(&self)->Vec<(RegionId,Pin)>{self.entries.iter().flat_map(|(r,e)|e.pins.iter().filter(|p|!matches!(p,Pin::Agent(_)|Pin::Observer)).map(|p|(*r,*p))).collect()}
+    pub fn external_pins(&self)->Vec<(RegionId,Pin)>{self.entries.iter().flat_map(|(r,e)|e.pins.iter().filter(|p|!matches!(p,Pin::Agent(_)|Pin::Observer|Pin::DebugObserver)).map(|p|(*r,*p))).collect()}
+    pub fn has_pin(&self,region:RegionId,pin:Pin)->bool{self.entries.get(&region).is_some_and(|e|e.pins.contains(&pin))}
     pub fn pinned(&self,region:RegionId)->bool{self.entries.get(&region).is_some_and(|e|!e.pins.is_empty())}
     pub fn unpin(&mut self,region:RegionId,pin:Pin){if let Some(e)=self.entries.get_mut(&region){e.pins.remove(&pin);}}
     pub fn begin(&mut self,region:RegionId,phase:ResidencyState)->Result<RegionToken,ResidencyError>{
@@ -120,5 +121,26 @@ impl ResidencyRegistry {
         let ids=self.unload_entities(t)?;
         if let Err(e)=backend.detach(&ids){self.rollback(t)?;return Err(e)}
         self.finish_unload(t)
+    }
+}
+
+#[cfg(test)]
+mod debug_pin_tests {
+    use super::*;
+    #[test]
+    fn debug_pin_is_independent_of_camera_and_not_persisted() {
+        let region=RegionId::new(1).unwrap();
+        let mut registry=ResidencyRegistry::default();
+        registry.register(region,AssetUid::new(1).unwrap()).unwrap();
+        let token=registry.begin(region,ResidencyState::Loading).unwrap();
+        registry.finish_load(token,&[]).unwrap();
+        registry.pin(region,Pin::DebugObserver).unwrap();
+        registry.pin(region,Pin::Observer).unwrap();
+        registry.unpin(region,Pin::Observer);
+        assert!(registry.has_pin(region,Pin::DebugObserver));
+        assert!(registry.external_pins().is_empty());
+        assert_eq!(registry.begin(region,ResidencyState::Unloading),Err(ResidencyError::Pinned));
+        registry.unpin(region,Pin::DebugObserver);
+        assert!(registry.begin(region,ResidencyState::Unloading).is_ok());
     }
 }
