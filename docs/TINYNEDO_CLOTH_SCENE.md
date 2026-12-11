@@ -4,24 +4,31 @@ Open `assets/scenes/tinynedo_cloth_test.ges` in GraphonEngine and press **Play**
 
 ## Contents
 
-- **Cloth A (left, entity 10):** 9×9 preset cloth mesh, rotated vertically, pinned at vertices **0** and **8** to scene groups **101** and **102**. Uses 4 substeps, 5 iterations, self-collision, and wind with turbulence.
-- **Cloth B (right, entity 20):** independent instance of the same preset cloth asset; drops onto a **static rigid sphere** (entity **201**) without any attachments or wind.
-- **Floor:** static box collider, shared by both tests.
-- **Frame:** visual top bar and two posts next to Cloth A. Pins are separate editable groups.
+The expanded scene contains eight independent 9x9 cloth instances. The original
+three-object workload is preserved byte-for-byte in
+`assets/scenes/tinynedo_cloth_baseline.ges` for repeatable FPS/profiler comparisons.
 
-The scene references existing assets:
-- `assets/deformables/presets/cloth.gdf` — GPU simulation grid.
-- `assets/deformables/presets/cloth.gltf#cloth` — rendered mesh.
-- `assets/deformables/materials/fabric.gdfm` — physical material explicitly assigned to both cloth entities in the scene.
+| Cloth (entity) | Scenario |
+| --- | --- |
+| A (10) | Two pinned corners, turbulent wind, fabric. |
+| B (20) | Free fall onto static sphere and floor. |
+| C (30) | DynamicVertexSplit under tensile loading. |
+| D (40), E (50) | Offset transparent denim/silk layers falling onto an inclined rigid box (401); inter-object VT/EE contacts and transparent rendering. |
+| F (60) | Four-corner canvas hammock, dynamic sphere (605) falling onto it. |
+| G (70) | Anisotropic denim, plastic relaxation enabled and tearing disabled. |
+| H (80) | ElementDeactivation under tensile loading. |
 
-## Expected in Play
+All use the existing cloth.gdf and cloth.gltf preset. Materials use their own
+.gdfm asset references. In Play, inspect independent deformation, rigid and
+inter-object contacts, plasticity, damage, transparent rendering, shadows,
+dynamic bounds and reset on Stop/Play. The falling sphere is a dynamic rigid
+body; this scene alone does not establish two-way cloth-to-rigid force feedback.
+Neither successful YAML loading nor a transparent flag proves correct
+multi-layer motion-vector composition or physical GPU results.
 
-1. Cloth A stays attached at both upper corners; its lower edge responds to gravity and wind.
-2. Cloth B falls and contacts the sphere/floor rather than passing through rigid geometry.
-3. Both cloth panels deform independently despite reusing a single source asset.
-4. Normals, shading, shadows and bounds follow the deformation. Stop/Play restores the starting mesh.
-
-This test scene uses the existing cloth preset (tearing disabled); use the Inspector to configure tearing/plasticity for fracture-specific testing. GPU results depend on the active renderer, compute backend and available solver resources; YAML loading alone does **not** prove successful GPU simulation.
+The full-scene GPU fracture acceptance test loads the expanded scene. Fixed
+workload FPS, profiler and quiet-clock tests use the original baseline scene.
+Do not compare extended-scene FPS directly with historical three-object FPS.
 
 ## Focused smoke test
 

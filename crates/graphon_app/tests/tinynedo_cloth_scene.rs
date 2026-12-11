@@ -8,7 +8,7 @@ use graphon_app::{
 };
 
 #[test]
-fn tinynedo_cloth_scene_loads_and_instantiates_three_distinct_simulators() {
+fn tinynedo_cloth_scene_loads_and_instantiates_eight_distinct_simulators() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     std::env::set_current_dir(&root).expect("project asset root");
     let source = fs::read_to_string("assets/scenes/tinynedo_cloth_test.ges")
@@ -17,7 +17,7 @@ fn tinynedo_cloth_scene_loads_and_instantiates_three_distinct_simulators() {
     let scene = SceneData::from_ges_str(&source, &registry)
         .expect("scene YAML must parse with GraphonEngine's actual .ges loader");
 
-    assert_eq!(scene.deformables.len(), 3);
+    assert_eq!(scene.deformables.len(), 8);
     assert!(scene.objects.iter().any(|o| o.id == 10));
     assert!(scene.objects.iter().any(|o| o.id == 20));
     assert!(scene.objects.iter().any(|o| o.id == 201));
@@ -61,7 +61,40 @@ fn tinynedo_cloth_scene_loads_and_instantiates_three_distinct_simulators() {
     assert!(falling.attachments.is_empty());
     assert!(falling.wind_volumes.is_empty());
 
-    for component in [&hanging, &falling, &tearing] {
+    for id in [40, 50, 60, 70, 80] {
+        assert!(scene.objects.iter().any(|o| o.id == id));
+    }
+    for id in [401, 605] {
+        assert!(scene
+            .objects
+            .iter()
+            .any(|o| o.id == id && o.physics.is_some()));
+    }
+    for id in [40, 50] {
+        assert!(scene.objects.iter().any(|o| o.id == id && o.transparent));
+    }
+    let hammock = &scene.deformables[&60];
+    assert_eq!(hammock.attachments.len(), 4);
+    let plastic = scene.deformables[&70].tearing.unwrap();
+    assert!(plastic.enable_plasticity && !plastic.enable_tearing);
+    let deactivation = scene.deformables[&80].tearing.unwrap();
+    assert_eq!(
+        deactivation.mode,
+        graphon_deform::damage::TearingMode::ElementDeactivation
+    );
+    assert!(deactivation.enable_tearing);
+    for component in scene.deformables.values() {
+        for attachment in &component.attachments {
+            assert!(scene
+                .groups
+                .iter()
+                .any(|g| g.id == attachment.target_entity));
+        }
+        let material = component
+            .material_asset
+            .as_ref()
+            .expect("physical material");
+        assert!(root.join("assets").join(&material.path).is_file());
         component.validate().expect("valid cloth authoring");
         let asset = component.asset.as_ref().expect("shared .gdf");
         assert!(root.join("assets").join(&asset.path).is_file());
@@ -69,7 +102,14 @@ fn tinynedo_cloth_scene_loads_and_instantiates_three_distinct_simulators() {
 
     let running = DeformablePlayState::instantiate(&scene.deformables, &registry)
         .expect("both cloth instances must instantiate from the preset asset");
-    assert_eq!(running.instances.len(), 3);
+    assert_eq!(running.instances.len(), 8);
+    let ids = [10, 20, 30, 40, 50, 60, 70, 80];
+    for (i, id) in ids.iter().enumerate() {
+        assert!(running.handles.get(id).is_some());
+        for other in &ids[i + 1..] {
+            assert_ne!(running.handles.get(id), running.handles.get(other));
+        }
+    }
     assert_ne!(running.handles.get(&10), running.handles.get(&20));
     assert_ne!(running.handles.get(&10), running.handles.get(&30));
     assert_ne!(running.handles.get(&20), running.handles.get(&30));
@@ -105,7 +145,7 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
     world.start_play();
 
     let frames = collect_cloth_frames(&world);
-    assert_eq!(frames.len(), 3);
+    assert_eq!(frames.len(), 8);
     assert!(frames
         .iter()
         .any(|frame| frame.object_id == 30 && frame.tearing.is_some()));
@@ -270,7 +310,7 @@ fn cloth_frame_benchmark(uncapped: bool) {
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     std::env::set_current_dir(&root).expect("project asset root");
-    let source = fs::read_to_string("assets/scenes/tinynedo_cloth_test.ges").unwrap();
+    let source = fs::read_to_string("assets/scenes/tinynedo_cloth_baseline.ges").unwrap();
     let registry = AssetRegistry::scan(Path::new("assets"));
     let scene = SceneData::from_ges_str(&source, &registry).unwrap();
     let mut world = World::from_scene_in(&scene, &registry);
@@ -501,7 +541,7 @@ fn tinynedo_cloth_profiler_gpu() {
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     std::env::set_current_dir(&root).expect("project asset root");
-    let source = fs::read_to_string("assets/scenes/tinynedo_cloth_test.ges").unwrap();
+    let source = fs::read_to_string("assets/scenes/tinynedo_cloth_baseline.ges").unwrap();
     let registry = AssetRegistry::scan(Path::new("assets"));
     let scene = SceneData::from_ges_str(&source, &registry).unwrap();
     let mut world = World::from_scene_in(&scene, &registry);
@@ -697,7 +737,7 @@ fn tinynedo_quiet_damage_stream_uncapped_clocks_gpu() {
     use std::sync::Arc;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     std::env::set_current_dir(&root).expect("project asset root");
-    let source = fs::read_to_string("assets/scenes/tinynedo_cloth_test.ges").unwrap();
+    let source = fs::read_to_string("assets/scenes/tinynedo_cloth_baseline.ges").unwrap();
     let registry = AssetRegistry::scan(Path::new("assets"));
     let scene = SceneData::from_ges_str(&source, &registry).unwrap();
     let mut world = World::from_scene_in(&scene, &registry);

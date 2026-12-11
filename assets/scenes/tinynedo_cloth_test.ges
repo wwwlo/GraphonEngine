@@ -1,6 +1,6 @@
 scene:
   version: 1
-  name: tinyNeDO Cloth Test
+  name: tinyNeDO Cloth Test - Extended
 settings:
   camera:
     orbit_radius: 10.5
@@ -60,9 +60,9 @@ nodes:
     - -0.12
     - 0.0
     scale:
-    - 12.0
+    - 15.0
     - 0.24
-    - 6.5
+    - 13.0
   mesh:
     source:
       path: procedural:cube
@@ -601,3 +601,583 @@ nodes:
         checker: false
         transmission: 0.0
         ior: 1.5
+- id: 40
+  name: Cloth D - lower denim layer
+  kind: mesh
+  transform:
+    pos:
+    - -4.0
+    - 2.4
+    - -3.8
+    scale:
+    - 2.4
+    - 2.4
+    - 2.4
+  mesh:
+    source:
+      uid: 16224348479628025619
+      path: deformables/presets/cloth.gltf#cloth
+    transparent: true
+    material:
+      albedo:
+      - 0.12
+      - 0.36
+      - 0.65
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.55
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.12
+        - 0.36
+        - 0.65
+        roughness: 0.8
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.55
+        ior: 1.5
+  deformable:
+    asset:
+      uid: 7650955077921381006
+      path: deformables/presets/cloth.gdf
+    material_asset:
+      uid: 1225609053625795545
+      path: deformables/materials/denim.gdfm
+    cloth:
+      density: 0.42
+      stretch_stiffness: 75.0
+      bending_stiffness: 0.0008
+      damping: 0.02
+      friction: 0.5
+      thickness: 0.0018
+      gravity: 9.81
+      wind_drag: 0.0
+      wind_lift: 0.0
+      warp_scale: 1.0
+      weft_scale: 1.0
+      self_collision: true
+      substeps: 4
+      iterations: 5
+      cluster_size: 16
+      weld_exact_vertices: false
+- id: 50
+  name: Cloth E - upper silk layer
+  kind: mesh
+  transform:
+    pos:
+    - -3.85
+    - 2.65
+    - -3.65
+    scale:
+    - 2.4
+    - 2.4
+    - 2.4
+  mesh:
+    source:
+      uid: 16224348479628025619
+      path: deformables/presets/cloth.gltf#cloth
+    transparent: true
+    material:
+      albedo:
+      - 0.64
+      - 0.86
+      - 0.9
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.55
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 681796410439043916
+          path: materials/demo_toon.gmat
+  deformable:
+    asset:
+      uid: 7650955077921381006
+      path: deformables/presets/cloth.gdf
+    material_asset:
+      uid: 4471008878554907912
+      path: deformables/materials/silk.gdfm
+    cloth:
+      density: 0.08
+      stretch_stiffness: 12.0
+      bending_stiffness: 0.00002
+      damping: 0.02
+      friction: 0.5
+      thickness: 0.0004
+      gravity: 9.81
+      wind_drag: 0.0
+      wind_lift: 0.0
+      warp_scale: 1.0
+      weft_scale: 1.0
+      self_collision: true
+      substeps: 4
+      iterations: 5
+      cluster_size: 16
+      weld_exact_vertices: false
+- id: 401
+  name: D/E - inclined rigid box
+  kind: mesh
+  transform:
+    pos:
+    - -4.0
+    - 0.95
+    - -3.8
+    rot_z: 0.32000002
+    scale:
+    - 1.55
+    - 0.28
+    - 1.55
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.2
+      - 0.23
+      - 0.27
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.2
+        - 0.23
+        - 0.27
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 60
+  name: Cloth F - four-corner canvas hammock
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 1.9
+    - -3.8
+    scale:
+    - 2.4
+    - 2.4
+    - 2.4
+  mesh:
+    source:
+      uid: 16224348479628025619
+      path: deformables/presets/cloth.gltf#cloth
+    transparent: false
+    material:
+      albedo:
+      - 0.2
+      - 0.66
+      - 0.29
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.2
+        - 0.66
+        - 0.29
+        roughness: 0.8
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  deformable:
+    asset:
+      uid: 7650955077921381006
+      path: deformables/presets/cloth.gdf
+    material_asset:
+      uid: 13827188048932366024
+      path: deformables/materials/canvas.gdfm
+    cloth:
+      density: 0.55
+      stretch_stiffness: 90.0
+      bending_stiffness: 0.002
+      damping: 0.02
+      friction: 0.5
+      thickness: 0.002
+      gravity: 9.81
+      wind_drag: 0.0
+      wind_lift: 0.0
+      warp_scale: 1.0
+      weft_scale: 1.0
+      self_collision: true
+      substeps: 4
+      iterations: 5
+      cluster_size: 16
+      weld_exact_vertices: false
+    attachments:
+    - vertex: 0
+      target_entity: 601
+      local_offset:
+      - 0.0
+      - 0.0
+      - 0.0
+      stiffness: 1.0
+    - vertex: 8
+      target_entity: 602
+      local_offset:
+      - 0.0
+      - 0.0
+      - 0.0
+      stiffness: 1.0
+    - vertex: 72
+      target_entity: 603
+      local_offset:
+      - 0.0
+      - 0.0
+      - 0.0
+      stiffness: 1.0
+    - vertex: 80
+      target_entity: 604
+      local_offset:
+      - 0.0
+      - 0.0
+      - 0.0
+      stiffness: 1.0
+- id: 601
+  name: F - hammock corner 0
+  kind: group
+  transform:
+    pos:
+    - -1.2
+    - 1.9
+    - -5.0
+- id: 602
+  name: F - hammock corner 8
+  kind: group
+  transform:
+    pos:
+    - 1.2
+    - 1.9
+    - -5.0
+- id: 603
+  name: F - hammock corner 72
+  kind: group
+  transform:
+    pos:
+    - -1.2
+    - 1.9
+    - -2.6
+- id: 604
+  name: F - hammock corner 80
+  kind: group
+  transform:
+    pos:
+    - 1.2
+    - 1.9
+    - -2.6
+- id: 605
+  name: F - falling dynamic sphere
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 3.55
+    - -3.8
+    scale:
+    - 0.65
+    - 0.65
+    - 0.65
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 0.77
+      - 0.77
+      - 0.8
+      roughness: 0.34
+      metalness: 0.55
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.77
+        - 0.77
+        - 0.8
+        roughness: 0.34
+        metalness: 0.55
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: dynamic
+    collider: sphere
+    mass: 0.35
+- id: 70
+  name: Cloth G - anisotropic plastic stretch
+  kind: mesh
+  transform:
+    pos:
+    - 4.0
+    - 2.4
+    - -3.8
+    rot_x: 1.570796
+    scale:
+    - 2.4
+    - 2.4
+    - 2.4
+  mesh:
+    source:
+      uid: 16224348479628025619
+      path: deformables/presets/cloth.gltf#cloth
+    transparent: false
+    material:
+      albedo:
+      - 0.65
+      - 0.29
+      - 0.7
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.65
+        - 0.29
+        - 0.7
+        roughness: 0.8
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  deformable:
+    asset:
+      uid: 7650955077921381006
+      path: deformables/presets/cloth.gdf
+    material_asset:
+      uid: 1225609053625795545
+      path: deformables/materials/denim.gdfm
+    cloth:
+      density: 0.42
+      stretch_stiffness: 75.0
+      bending_stiffness: 0.0008
+      damping: 0.02
+      friction: 0.5
+      thickness: 0.0018
+      gravity: 9.81
+      wind_drag: 0.0
+      wind_lift: 0.0
+      warp_scale: 1.6
+      weft_scale: 0.65
+      self_collision: true
+      substeps: 4
+      iterations: 5
+      cluster_size: 16
+      weld_exact_vertices: false
+    tearing:
+      mode: DynamicVertexSplit
+      enable_tearing: false
+      enable_plasticity: true
+      yield_threshold: 1.03
+      yield_rate: 13.2
+      tear_threshold: 1.8
+      min_dm_scale: 1.5
+      weakening_start: 1.015
+      weakening_rate: 0.0
+      min_strength: 1.04
+      event_capacity: 16384
+      cluster_size: 16
+      bending_stiffness: 0.001
+      reserve_ratio: 0.75
+      local_rebuild_rings: 2
+    attachments:
+    - vertex: 0
+      target_entity: 701
+      local_offset:
+      - 0.0
+      - 0.0
+      - 0.0
+      stiffness: 1.0
+    - vertex: 8
+      target_entity: 702
+      local_offset:
+      - 0.0
+      - 0.0
+      - 0.0
+      stiffness: 1.0
+- id: 701
+  name: G - left tensile pin
+  kind: group
+  transform:
+    pos:
+    - 2.45
+    - 3.6
+    - -3.8
+- id: 702
+  name: G - right tensile pin
+  kind: group
+  transform:
+    pos:
+    - 5.55
+    - 3.6
+    - -3.8
+- id: 80
+  name: Cloth H - ElementDeactivation fracture
+  kind: mesh
+  transform:
+    pos:
+    - 3.8
+    - 2.35
+    - 3.7
+    rot_x: 1.570796
+    scale:
+    - 2.4
+    - 2.4
+    - 2.4
+  mesh:
+    source:
+      uid: 16224348479628025619
+      path: deformables/presets/cloth.gltf#cloth
+    transparent: false
+    material:
+      albedo:
+      - 0.88
+      - 0.35
+      - 0.13
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.88
+        - 0.35
+        - 0.13
+        roughness: 0.8
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  deformable:
+    asset:
+      uid: 7650955077921381006
+      path: deformables/presets/cloth.gdf
+    material_asset:
+      uid: 13827188048932366024
+      path: deformables/materials/canvas.gdfm
+    cloth:
+      density: 0.55
+      stretch_stiffness: 90.0
+      bending_stiffness: 0.002
+      damping: 0.02
+      friction: 0.5
+      thickness: 0.002
+      gravity: 9.81
+      wind_drag: 0.0
+      wind_lift: 0.0
+      warp_scale: 1.0
+      weft_scale: 1.0
+      self_collision: true
+      substeps: 4
+      iterations: 5
+      cluster_size: 16
+      weld_exact_vertices: false
+    tearing:
+      mode: ElementDeactivation
+      enable_tearing: true
+      enable_plasticity: false
+      yield_threshold: 1.02
+      yield_rate: 0.0
+      tear_threshold: 1.08
+      min_dm_scale: 1.5
+      weakening_start: 1.015
+      weakening_rate: 8.0
+      min_strength: 1.04
+      event_capacity: 16384
+      cluster_size: 16
+      bending_stiffness: 0.001
+      reserve_ratio: 0.75
+      local_rebuild_rings: 2
+    attachments:
+    - vertex: 0
+      target_entity: 801
+      local_offset:
+      - 0.0
+      - 0.0
+      - 0.0
+      stiffness: 1.0
+    - vertex: 8
+      target_entity: 802
+      local_offset:
+      - 0.0
+      - 0.0
+      - 0.0
+      stiffness: 1.0
+- id: 801
+  name: H - left tensile pin
+  kind: group
+  transform:
+    pos:
+    - 1.8
+    - 3.55
+    - 3.7
+- id: 802
+  name: H - right tensile pin
+  kind: group
+  transform:
+    pos:
+    - 5.8
+    - 3.55
+    - 3.7
