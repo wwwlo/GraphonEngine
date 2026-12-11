@@ -1758,9 +1758,15 @@ impl Renderer {
             } else {
                 crate::raytracing::scene_key(snapshot, proxy_key, triangle_enabled)
             };
-            let key = self
-                .ray_scene
-                .tess_scene_key(base_key, &self.resources, self.frame_index);
+            // Bounds-only BLAS topology is stable between cuts. Keep the
+            // arena/cache key stable and stream current-frame vertices through
+            // the warm-cache refit path below instead of rebuilding GI every
+            // frame. Full ray consumers retain their original per-frame key.
+            let key = self.ray_scene.tess_scene_key(
+                base_key,
+                &self.resources,
+                if bounds_only { 0 } else { self.frame_index },
+            );
             self.last_prep_breakdown.gi_key_ms = key_start.elapsed().as_secs_f32() * 1000.0;
             let cache_valid = self.gi_proxy_cache.key == Some(key)
                 && self.gi_proxy_cache.capacity == self.resources.gi_proxy_capacity;
@@ -2007,13 +2013,26 @@ impl Renderer {
                 self.last_prep_breakdown.gi_proxy_bytes = gi_bytes;
                 self.last_prep_breakdown.gi_proxy_rebuilt = true;
             } else {
-                // A cache hit keeps the already deformed/refitted BLAS roots,
-                // but the instance upload above rewrites Object.bounds every
-                // frame. Re-emit only dynamic bounds; no skin/refit/build work.
-                if occlusion_gpu_bounds {
+                // The bounds-only cache keeps BLAS allocations and topology
+                // across frames, not vertex positions. Current cloth/tess
+                // output must still be transferred and refitted *before*
+                // publishing Object.bounds to both occlusion phases.
+                if bounds_only && occlusion_gpu_bounds {
                     if let Some(arena_base) = self.ray_scene.uploaded_arena_base() {
+                        let transfers = self.ray_scene.tess_transfer_jobs(arena_base);
                         let bounds = self.ray_scene.occlusion_bounds_jobs(snapshot, arena_base);
-                        if !bounds.is_empty() {
+                        if !transfers.is_empty() || !bounds.is_empty() {
+                            let tess_jobs = if transfers.iter().any(|(mesh, _, _)|
+                                self.resources.tess_state(*mesh).is_some()
+                            ) {
+                                self.resources.tess_jobs()
+                            } else {
+                                Vec::new()
+                            };
+                            self.resources.tess_prepared_for_rt = !tess_jobs.is_empty();
+                            let refits: Vec<[u32; 4]> =
+                                transfers.iter().map(|(_, _, refit)| *refit).collect();
+                            self.last_prep_breakdown.rt_refit_jobs = refits.len() as u32;
                             let timer = self
                                 .gpu_timer
                                 .as_ref()
@@ -2021,20 +2040,51 @@ impl Renderer {
                                 .map(|timer| timer.frame_view());
                             let resources = &self.resources;
                             let arena = &resources.gi_proxy_buffer;
-                            let instances = resources.instances_buffer();
+                            let ray_scene = &mut self.ray_scene;
+                            let keys = &mut self.gpu_prep_pairs;
+                            uploads.encode_after_upload(device, |encoder| {
+                                if !transfers.is_empty() {
+                                    crate::gpu_timer::measure_prep(
+                                        timer, keys, encoder, crate::gpu_timer::RT_DEFORM,
+                                        |encoder| {
+                                            if !tess_jobs.is_empty() {
+                                                crate::passes::tessellate::encode_jobs(
+                                                    encoder, resources, &tess_jobs, None,
+                                                );
+                                            }
+                                            ray_scene.encode_tess_transfer(
+                                                device, encoder, resources, &transfers,
+                                            );
+                                        },
+                                    );
+                                }
+                                ray_scene.encode_gpu_refits(
+                                    device, encoder, arena, &refits, &Default::default(),
+                                    &[], resources, snapshot, &[], &bounds, timer, keys,
+                                );
+                            });
+                        }
+                    }
+                } else if occlusion_gpu_bounds {
+                    // Full RT consumers use the original keyed cache and only
+                    // need their already-current roots republished as bounds.
+                    if let Some(arena_base) = self.ray_scene.uploaded_arena_base() {
+                        let bounds = self.ray_scene.occlusion_bounds_jobs(snapshot, arena_base);
+                        if !bounds.is_empty() {
+                            let timer = self.gpu_timer.as_ref()
+                                .filter(|_| crate::gpu_timer::gpu_timing_enabled())
+                                .map(|timer| timer.frame_view());
+                            let resources = &self.resources;
+                            let arena = &resources.gi_proxy_buffer;
                             let ray_scene = &mut self.ray_scene;
                             let keys = &mut self.gpu_prep_pairs;
                             uploads.encode_after_upload(device, |encoder| {
                                 crate::gpu_timer::measure_prep(
-                                    timer,
-                                    keys,
-                                    encoder,
-                                    crate::gpu_timer::RT_DEFORM,
-                                    |encoder| {
-                                        ray_scene.encode_occlusion_bounds_only(
-                                            device, encoder, arena, instances, &bounds,
-                                        );
-                                    },
+                                    timer, keys, encoder, crate::gpu_timer::RT_DEFORM,
+                                    |encoder| ray_scene.encode_occlusion_bounds_only(
+                                        device, encoder, arena,
+                                        resources.instances_buffer(), &bounds,
+                                    ),
                                 );
                             });
                         }

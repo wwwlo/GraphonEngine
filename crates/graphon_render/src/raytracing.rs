@@ -1645,7 +1645,13 @@ impl RaySceneCache {
                     || key.2.is_some()
                     || (key.1 == 0 && (self.tess_specs.contains_key(&key.0)
                         || self.deformable_meshes.contains(&key.0))))
-                    && (ranges.iter().any(|r| {
+                    // A deformable/tessellated mesh updates its final vertices every
+                    // frame, but does not change BLAS topology every frame.
+                    // The transfer path schedules a refit on each frame; only
+                    // dirty arena ranges (new allocations or topology edits)
+                    // require a GPU build. Rebuilding unconditionally here
+                    // stalls the cloth scene on every Play frame.
+                    && ranges.iter().any(|r| {
                         r.start < b.end() - 1
                             && r.end
                                 > if self.gpu_build {
@@ -1653,11 +1659,7 @@ impl RaySceneCache {
                                 } else {
                                     b.start + b.vertices * VERTEX_SLOTS as usize - 1
                                 }
-                    }) || (self.gpu_build
-                        && key.1 == 0
-                        && key.2.is_none()
-                        && (self.tess_specs.contains_key(&key.0)
-                            || self.deformable_meshes.contains(&key.0))))
+                    })
             })
             .map(|(_, b)| GpuBuildJob {
                 scene: [
@@ -1739,6 +1741,15 @@ impl RaySceneCache {
             inst.object_id.hash(&mut h);
             inst.lod_override.hash(&mut h);
             asset.generation.hash(&mut h);
+            // A fracture may change triangle connectivity or attribute
+            // lineage without changing vertex/index counts or the base
+            // mesh generation. Never reuse a warm bounds-only BLAS for it.
+            if self.deformable_meshes.contains(&inst.mesh) {
+                self.deformable_generations.get(&inst.mesh).hash(&mut h);
+                self.deformable_topologies.get(&inst.mesh).map(|t| (
+                    t.indices.len(), t.vertex_lineage.len(), t.surface_ranges.len(),
+                )).hash(&mut h);
+            }
             let key = self.instance_blas_key(asset, inst, index);
             key.hash(&mut h);
             if key.2.is_some() {
@@ -2333,6 +2344,45 @@ pub(crate) fn scene_key(snapshot: &RenderSnapshot, proxy_key: u64, enabled: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stable_gpu_cloth_blas_refits_without_rebuilding_topology() {
+        let mesh = MeshId(77);
+        let mut scene = RaySceneCache::default();
+        scene.gpu_build = true;
+        scene.deformable_meshes.insert(mesh);
+        let vertices = 3usize;
+        let start = 1usize;
+        let root = (start + vertices * VERTEX_SLOTS as usize + 1) as u32;
+        let len = vertices * VERTEX_SLOTS as usize + 1 + 3;
+        scene.blases.insert((mesh, 0, None), BlasAllocation {
+            start,
+            len,
+            root,
+            min: Vec3::ZERO,
+            max: Vec3::ONE,
+            generation: 1,
+            vertices,
+            triangles: 1,
+            section_bounds: HashMap::new(),
+            baseline_cost: 0.0,
+            refits: 0,
+        });
+
+        // A warm frame streams new cloth positions and refits the existing
+        // tree, but never submits a redundant GPU BLAS build.
+        assert!(scene.build_jobs(0, &[], false).is_empty());
+        let transfers = scene.tess_transfer_jobs(0);
+        assert_eq!(transfers.len(), 1);
+        assert_eq!(transfers[0].2[1], root);
+
+        // A cut/topology change dirties the arena, forcing a GPU build.
+        let builds = scene.build_jobs(0, &[0..len], false);
+        assert_eq!(builds.len(), 1);
+        assert_eq!(builds[0].scene[1], root);
+        assert!(builds[0].force_rebuild);
+    }
+
     #[test]
     fn blas_escape_links_cover_tree_without_stack() {
         let cpu = crate::mesh::cube();

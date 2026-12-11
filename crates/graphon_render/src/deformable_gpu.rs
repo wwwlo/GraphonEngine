@@ -227,6 +227,10 @@ struct RasterGeometry {
     cfg: Buffer,
     motion_uniform: Buffer,
     motion_group: BindGroup,
+    // Cache the raster bake binding only while all four GPU source handles match.
+    // Topology rebuilds recreate this RasterGeometry and invalidate the group.
+    bake_sources: Option<[Buffer; 4]>,
+    bake_group: Option<BindGroup>,
     // Persistent post-solver history for arbitrary supported raw WGSL.
     modifier_uniform: Buffer,
     normal_history: Buffer,
@@ -774,6 +778,7 @@ impl DeformableGpuBridge {
                         skin_buffer: None, lod_ranges,
                     }),
                     previous, history, last_model: Mat4::IDENTITY, cfg, motion_uniform, motion_group,
+                    bake_sources: None, bake_group: None,
                     modifier_uniform, normal_history, tangent_history, modifier_key,
                     vertices: stream.vertices, lineage, surface_ranges,
                     base_generation: asset.generation,
@@ -798,40 +803,48 @@ impl DeformableGpuBridge {
                 model.model.to_cols_array(), prev_model.to_cols_array()];
             out.last_model = model.model;
             let uniforms = [stream.vertices, u32::from(reset), 0, 0];
-            let matrices: Vec<f32> = frame.into_iter().flatten().collect();
+            // A single queued write carries the four matrices and alpha coverage.
+            let mut motion_data = [0.0f32; 68];
+            for (index, matrix) in frame.into_iter().enumerate() {
+                motion_data[index * 16..(index + 1) * 16].copy_from_slice(&matrix);
+            }
+            motion_data[64] = self.motion_alpha.get(&stream.mesh).copied().unwrap_or(0.5);
             queue.write_buffer(&out.motion_uniform, 0, unsafe {
                 std::slice::from_raw_parts(
-                    matrices.as_ptr().cast::<u8>(), matrices.len() * 4,
+                    motion_data.as_ptr().cast::<u8>(), motion_data.len() * 4,
                 )
-            });
-            let alpha = self.motion_alpha.get(&stream.mesh).copied().unwrap_or(0.5);
-            let coverage = [alpha, 0.0f32, 0.0, 0.0];
-            queue.write_buffer(&out.motion_uniform, 256, unsafe {
-                std::slice::from_raw_parts(coverage.as_ptr().cast::<u8>(), 16)
             });
             queue.write_buffer(&out.cfg, 0, unsafe {
                 std::slice::from_raw_parts(uniforms.as_ptr().cast::<u8>(), 16)
             });
-            let bindings = [
-                &source.vertex_buffer,
-                &stream.current, &out.history,
-                &stream.normals, &stream.tangents,
-                &out.effective.vertex_buffer,
-                &out.previous, &out.cfg, &out.lineage,
+            // Solvers may rotate their output buffers; rebind on handle change,
+            // not on position updates. This also covers new tearing topology
+            // (which reallocates RasterGeometry above).
+            let source_handles = [
+                source.vertex_buffer.clone(), stream.current.clone(),
+                stream.normals.clone(), stream.tangents.clone(),
             ];
-            let bind_group = device.create_bind_group(&BindGroupDescriptor {
-                label: Some("deformable raster GPU bake"),
-                layout: &self.layout,
-                entries: &bindings.iter().enumerate().map(|(i, buffer)| BindGroupEntry {
-                    binding: i as u32, resource: buffer.as_entire_binding(),
-                }).collect::<Vec<_>>(),
-            });
+            if out.bake_sources.as_ref() != Some(&source_handles) {
+                let bindings = [
+                    &source.vertex_buffer, &stream.current, &out.history,
+                    &stream.normals, &stream.tangents, &out.effective.vertex_buffer,
+                    &out.previous, &out.cfg, &out.lineage,
+                ];
+                out.bake_group = Some(device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("deformable raster GPU bake"),
+                    layout: &self.layout,
+                    entries: &bindings.iter().enumerate().map(|(i, buffer)| BindGroupEntry {
+                        binding: i as u32, resource: buffer.as_entire_binding(),
+                    }).collect::<Vec<_>>(),
+                }));
+                out.bake_sources = Some(source_handles);
+            }
             {
                 let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
                     label: Some("deformable vertex bake"), timestamp_writes: None,
                 });
                 pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, &bind_group, &[]);
+                pass.set_bind_group(0, out.bake_group.as_ref().expect("cached deformable bake group"), &[]);
                 let groups = stream.vertices.div_ceil(64);
                 let x = groups.min(device.limits().max_compute_workgroups_per_dimension);
                 pass.dispatch_workgroups(x, groups.div_ceil(x), 1);
