@@ -262,37 +262,49 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
             spec(7, "grad_u32", ReadWrite, 4),
             spec(8, "rod_bend_rest", ReadOnly, 16),
         ]],
-        Stage::RodTwistGrad => vec![vec![], vec![
-            spec(0, "rod_params", Uniform, 32),
-            spec(1, "rod_segs", ReadOnly, 8),
-            spec(2, "rod_twist_links", ReadOnly, 8),
-            spec(3, "rod_twist_meta", ReadOnly, 16),
-            spec(4, "candidate", ReadOnly, 16),
-            spec(5, "rod_director", ReadOnly, 16),
-            spec(6, "rod_torque_u32", ReadWrite, 4),
-        ]],
-        Stage::RodOrient => vec![vec![], vec![], vec![
-            spec(0, "rod_params", Uniform, 32),
-            spec(1, "rod_segs", ReadOnly, 8),
-            spec(2, "rod_seg_meta", ReadOnly, 16),
-            spec(3, "candidate", ReadOnly, 16),
-            spec(4, "rod_rest_director", ReadOnly, 16),
-            spec(5, "rod_root_director", ReadOnly, 16),
-            spec(6, "rod_director", ReadWrite, 16),
-            spec(7, "rod_torque_u32", ReadWrite, 4),
-            spec(8, "pos_curr", ReadOnly, 16),
-        ]],
-        Stage::RodRibbon => vec![vec![], vec![], vec![], vec![
-            spec(0, "ribbon_params", Uniform, 32),
-            spec(1, "rod_ribbon_nodes", ReadOnly, 16),
-            spec(2, "rod_ribbon_u", ReadOnly, 4),
-            spec(3, "pos_curr", ReadOnly, 16),
-            spec(4, "rod_director", ReadOnly, 16),
-            spec(5, "ribbon_pos", ReadWrite, 16),
-            spec(6, "ribbon_norm", ReadWrite, 16),
-            spec(7, "rod_ribbon_output", ReadOnly, 4),
-            spec(8, "ribbon_tangent", ReadWrite, 16),
-        ]],
+        Stage::RodTwistGrad => vec![
+            vec![],
+            vec![
+                spec(0, "rod_params", Uniform, 32),
+                spec(1, "rod_segs", ReadOnly, 8),
+                spec(2, "rod_twist_links", ReadOnly, 8),
+                spec(3, "rod_twist_meta", ReadOnly, 16),
+                spec(4, "candidate", ReadOnly, 16),
+                spec(5, "rod_director", ReadOnly, 16),
+                spec(6, "rod_torque_u32", ReadWrite, 4),
+            ],
+        ],
+        Stage::RodOrient => vec![
+            vec![],
+            vec![],
+            vec![
+                spec(0, "rod_params", Uniform, 32),
+                spec(1, "rod_segs", ReadOnly, 8),
+                spec(2, "rod_seg_meta", ReadOnly, 16),
+                spec(3, "candidate", ReadOnly, 16),
+                spec(4, "rod_rest_director", ReadOnly, 16),
+                spec(5, "rod_root_director", ReadOnly, 16),
+                spec(6, "rod_director", ReadWrite, 16),
+                spec(7, "rod_torque_u32", ReadWrite, 4),
+                spec(8, "pos_curr", ReadOnly, 16),
+            ],
+        ],
+        Stage::RodRibbon => vec![
+            vec![],
+            vec![],
+            vec![],
+            vec![
+                spec(0, "ribbon_params", Uniform, 32),
+                spec(1, "rod_ribbon_nodes", ReadOnly, 16),
+                spec(2, "rod_ribbon_u", ReadOnly, 4),
+                spec(3, "pos_curr", ReadOnly, 16),
+                spec(4, "rod_director", ReadOnly, 16),
+                spec(5, "ribbon_pos", ReadWrite, 16),
+                spec(6, "ribbon_norm", ReadWrite, 16),
+                spec(7, "rod_ribbon_output", ReadOnly, 4),
+                spec(8, "ribbon_tangent", ReadWrite, 16),
+            ],
+        ],
         Stage::TearPlastic => vec![vec![
             spec(0, "tear_params", Uniform, 64),
             spec(1, "pos_curr", ReadOnly, 16),
@@ -400,7 +412,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
         Stage::NedoEncode => vec![
             vec![
                 spec(0, "u_nedo", Uniform, 16),
-                spec(1, "weights", ReadOnly, 4),
+                spec(1, "weights", ReadOnly, 16),
             ],
             vec![
                 spec(1, "raw_grad", ReadWrite, 16),
@@ -428,7 +440,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
         Stage::NedoCoarse1 => vec![
             vec![
                 spec(0, "u_nedo", Uniform, 16),
-                spec(1, "weights", ReadOnly, 4),
+                spec(1, "weights", ReadOnly, 16),
                 spec(5, "cluster_inv_size", ReadOnly, 4),
                 spec(6, "coarse_row_ptr", ReadOnly, 4),
                 spec(7, "coarse_neighbors", ReadOnly, 4),
@@ -442,7 +454,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
         Stage::NedoCoarse2 => vec![
             vec![
                 spec(0, "u_nedo", Uniform, 16),
-                spec(1, "weights", ReadOnly, 4),
+                spec(1, "weights", ReadOnly, 16),
                 spec(6, "coarse_row_ptr", ReadOnly, 4),
                 spec(7, "coarse_neighbors", ReadOnly, 4),
             ],
@@ -466,7 +478,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
         Stage::NedoUpdate => vec![
             vec![
                 spec(0, "u_nedo", Uniform, 16),
-                spec(1, "weights", ReadOnly, 4),
+                spec(1, "weights", ReadOnly, 16),
                 spec(2, "csr_row_ptr", ReadOnly, 4),
                 spec(3, "csr_neighbors", ReadOnly, 4),
             ],
@@ -481,7 +493,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
         Stage::NedoFinish => vec![
             vec![
                 spec(0, "u_nedo", Uniform, 16),
-                spec(1, "weights", ReadOnly, 4),
+                spec(1, "weights", ReadOnly, 16),
             ],
             vec![
                 spec(1, "raw_grad", ReadWrite, 16),
@@ -560,7 +572,10 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
         ],
         Stage::DatCommitScale => vec![vec![], vec![spec(7, "log_scale", ReadWrite, 16)]],
         Stage::FinishStep => vec![
-            vec![spec(0, "dat", Uniform, 128)],
+            vec![
+                spec(0, "dat", Uniform, 128),
+                spec(9, "pair_counts", ReadWrite, 20),
+            ],
             vec![
                 spec(0, "pos_curr", ReadWrite, 16),
                 spec(1, "vel_curr", ReadWrite, 16),
@@ -614,7 +629,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
     if fp16 {
         for entry in groups.iter_mut().flatten() {
             if entry.name == "weights" {
-                entry.min_size = 2;
+                entry.min_size = 8;
             }
         }
     }
@@ -704,11 +719,17 @@ mod capsule_abi_tests {
         for &stage in Stage::ALL {
             for binding in stage_groups(stage, false).iter().flatten() {
                 if binding.name == "cap_set" {
-                    assert_eq!(binding.min_size, expected, "mismatched CapsuleSet at {stage:?}");
+                    assert_eq!(
+                        binding.min_size, expected,
+                        "mismatched CapsuleSet at {stage:?}"
+                    );
                     checked += 1;
                 }
             }
         }
-        assert_eq!(checked, 4, "every legacy CapsuleSet pipeline must be validated");
+        assert_eq!(
+            checked, 4,
+            "every legacy CapsuleSet pipeline must be validated"
+        );
     }
 }
