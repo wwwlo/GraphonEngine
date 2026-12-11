@@ -208,3 +208,122 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
         original.1, fractured.1, original.2, fractured.2, original.0, fractured.0,
     );
 }
+
+// Ignored by default because this measures a real GPU, not the software adapter.
+// Run with --ignored --test-threads=1 to avoid concurrent WGPU adapter teardown.
+#[test]
+#[ignore = "physical GPU, warmup and 1280x720 frame timing"]
+fn tinynedo_cloth_60fps_frame_budget_gpu() {
+    use std::time::Instant;
+    use graphon_app::{
+        deformable_runtime::{collect_cloth_frames, ClothGpuRuntime},
+        world::{GiMode, World},
+    };
+    use graphon_render::{raytracing::RayTracingBackend, Renderer};
+
+    const WIDTH: u32 = 1280;
+    const HEIGHT: u32 = 720;
+    const WARMUP: usize = 12;
+    const MEASURED: usize = 60;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::env::set_current_dir(&root).expect("project asset root");
+    let source = fs::read_to_string("assets/scenes/tinynedo_cloth_test.ges").unwrap();
+    let registry = AssetRegistry::scan(Path::new("assets"));
+    let scene = SceneData::from_ges_str(&source, &registry).unwrap();
+    let mut world = World::from_scene_in(&scene, &registry);
+    world.gi_mode = GiMode::Webray;
+    world.ray_backend = RayTracingBackend::SoftwareTriangles;
+    world.shadows_enabled = true;
+    world.start_play();
+    let frames = collect_cloth_frames(&world);
+    assert_eq!(frames.len(), 3);
+
+    let instance = wgpu::Instance::new(
+        wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
+    );
+    let adapter = pollster::block_on(
+        instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
+    ).expect("physical GPU adapter");
+    let gpu_info = adapter.get_info();
+    assert!(
+        matches!(
+            gpu_info.device_type,
+            wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+        ),
+        "performance must not be sampled on a software adapter",
+    );
+    let (device, queue) = pollster::block_on(
+        adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("cloth steady-state 60fps GPU benchmark"),
+            required_features: adapter.features() & wgpu::Features::SHADER_F16,
+            required_limits: graphon_gfx::desktop_limits(&adapter),
+            ..Default::default()
+        }),
+    ).expect("GPU device");
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("cloth 60fps benchmark color"),
+        size: wgpu::Extent3d {
+            width: WIDTH, height: HEIGHT, depth_or_array_layers: 1,
+        },
+        mip_level_count: 1, sample_count: 1,
+        dimension: wgpu::TextureDimension::D2, format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let target_view = target.create_view(&Default::default());
+    let mut runtime = ClothGpuRuntime::default();
+    let mut total_ms = Vec::with_capacity(MEASURED);
+    let mut cloth_ms = Vec::with_capacity(MEASURED);
+    let mut render_ms = Vec::with_capacity(MEASURED);
+    let mut wait_ms = Vec::with_capacity(MEASURED);
+    for tick in 0..WARMUP + MEASURED {
+        world.time_s = tick as f32 / 60.0;
+        let begin = Instant::now();
+        let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, 50.0, 0.1, 100.0);
+        let before_cloth = Instant::now();
+        runtime.update_and_publish(
+            &device, &queue, &mut renderer, &mut snapshot, &frames,
+        ).expect("live cloth GPU update");
+        let before_render = Instant::now();
+        queue.submit([renderer.render(
+            &device, &queue, &snapshot, &target_view,
+            (WIDTH, HEIGHT), false,
+        )]);
+        let before_wait = Instant::now();
+        device.poll(wgpu::PollType::wait_indefinitely())
+            .expect("complete GPU frame before taking wall-time sample");
+        if tick >= WARMUP {
+            total_ms.push(begin.elapsed().as_secs_f64() * 1000.0);
+            cloth_ms.push((before_render - before_cloth).as_secs_f64() * 1000.0);
+            render_ms.push((before_wait - before_render).as_secs_f64() * 1000.0);
+            wait_ms.push(before_wait.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+
+    fn stats(times: &mut [f64]) -> (f64, f64, f64) {
+        times.sort_by(f64::total_cmp);
+        let median = times[times.len() / 2];
+        let p95 = times[((times.len() * 95).div_ceil(100) - 1).min(times.len() - 1)];
+        let average = times.iter().sum::<f64>() / times.len() as f64;
+        (average, median, p95)
+    }
+    let (avg, p50, p95) = stats(&mut total_ms);
+    let (cloth_avg, _, cloth_p95) = stats(&mut cloth_ms);
+    let (render_avg, _, render_p95) = stats(&mut render_ms);
+    let (wait_avg, _, wait_p95) = stats(&mut wait_ms);
+    println!(
+        "cloth GPU benchmark: gpu={} resolution={}x{} warmup={} frames={} \
+         total avg={:.2}ms p50={:.2}ms p95={:.2}ms p95_fps={:.1}; \
+         cloth avg={:.2}ms p95={:.2}ms; render_encode avg={:.2}ms p95={:.2}ms; \
+         gpu_wait avg={:.2}ms p95={:.2}ms",
+        gpu_info.name, WIDTH, HEIGHT, WARMUP, MEASURED,
+        avg, p50, p95, 1000.0 / p95,
+        cloth_avg, cloth_p95, render_avg, render_p95, wait_avg, wait_p95,
+    );
+    if std::env::var("GRAPHON_CLOTH_BENCH_STRICT").as_deref() == Ok("1") {
+        assert!(p95 <= 1000.0 / 60.0, "cloth frame p95 exceeds 60fps budget");
+    }
+}
