@@ -611,7 +611,7 @@ impl ClothGpuRuntime {
             };
             let animation = expanded_animation.as_ref().or(frame.animation.as_ref());
 
-            let (damage_readback, contact_overflow) = {
+            let (damage_readback, contact_overflow, mut render_buffers) = {
                 let collider_scene = packed_play_colliders(&frame.rigid_colliders, frame.object_id)?;
                 instance.buffers.ensure_collision_capacity(device, &collider_scene)?;
                 let scheduler = pollster::block_on(GpuSolverScheduler::new(
@@ -666,12 +666,25 @@ impl ClothGpuRuntime {
                     )?
                 };
                 let contact_overflow = pending_contact_growth(&scheduler, report)?;
+                // Bind and reconstruct with the scheduler that already advanced
+                // the physics frame. Recreating it solely for rendering would
+                // rebuild every solver bind group and multigrid binding again.
+                // Queue submission order preserves the prior-frame history.
+                let previous_positions = snapshot_previous_render_positions(
+                    device, queue, instance.buffers.get("render_pos"),
+                    &mut instance.previous_render, rebuild,
+                );
+                let render = scheduler.reconstruct_render_mesh()?;
+                let render_buffers = (
+                    render.positions.clone(), render.normals.clone(),
+                    render.tangents.clone(), render.vertices, previous_positions,
+                );
                 let damage = if instance.topology.is_some() && report.steps > 0 {
                     Some(scheduler.collect_damage_readback()?)
                 } else {
                     None
                 };
-                (damage, contact_overflow)
+                (damage, contact_overflow, render_buffers)
             };
 
             let mut topology_changed = false;
@@ -730,24 +743,35 @@ impl ClothGpuRuntime {
             if !topology_changed {
                 apply_contact_growth(device, queue, &mut instance.buffers, frame.object_id, contact_overflow);
             }
-            let render_scheduler = pollster::block_on(GpuSolverScheduler::new(
-                device,
-                queue,
-                &context.pipelines,
-                &instance.buffers,
-                Arc::clone(&context.weights),
-            ))?;
-            let previous_positions = snapshot_previous_render_positions(
-                device, queue, instance.buffers.get("render_pos"),
-                &mut instance.previous_render, rebuild || topology_changed,
-            );
-            let render = render_scheduler.reconstruct_render_mesh()?;
+            // Only a topology rebuild invalidates the scheduler's old buffer
+            // bindings. Stable cloth frames reuse the reconstruction already
+            // submitted from the same scheduler as their fixed-step solver.
+            if topology_changed {
+                let render_scheduler = pollster::block_on(GpuSolverScheduler::new(
+                    device,
+                    queue,
+                    &context.pipelines,
+                    &instance.buffers,
+                    Arc::clone(&context.weights),
+                ))?;
+                let previous_positions = snapshot_previous_render_positions(
+                    device, queue, instance.buffers.get("render_pos"),
+                    &mut instance.previous_render, true,
+                );
+                let render = render_scheduler.reconstruct_render_mesh()?;
+                render_buffers = (
+                    render.positions.clone(), render.normals.clone(),
+                    render.tangents.clone(), render.vertices, previous_positions,
+                );
+            }
+            let (render_positions, render_normals, render_tangents,
+                render_vertices, previous_positions) = render_buffers;
             let expected_vertices = instance.render_topology.as_ref()
                 .map_or(source.cpu.vertices.len(), |topology| topology.vertex_lineage.len());
-            if render.vertices as usize != expected_vertices {
+            if render_vertices as usize != expected_vertices {
                 return Err(format!(
                     "cloth {} reconstruction produced {} vertices for {}-vertex active topology",
-                    frame.object_id, render.vertices, expected_vertices
+                    frame.object_id, render_vertices, expected_vertices
                 ));
             }
 
@@ -761,11 +785,11 @@ impl ClothGpuRuntime {
             renderer.publish_gpu_deformable(GpuDeformableStream {
                 object_id: frame.object_id,
                 mesh: frame.mesh,
-                current: render.positions.clone(),
+                current: render_positions,
                 previous: previous_positions,
-                normals: render.normals.clone(),
-                tangents: render.tangents.clone(),
-                vertices: render.vertices,
+                normals: render_normals,
+                tangents: render_tangents,
+                vertices: render_vertices,
                 topology: instance.render_topology.clone(),
                 topology_generation: instance.topology_generation,
                 reset_history: rebuild || topology_changed,
