@@ -1,0 +1,231 @@
+# GraphonEngine — план исправления Forward Rendering
+
+Дата: 2026-12-11. Ветка: `master`. Статус: план, не реализация.
+Связанная спецификация: [RENDER_PIPELINE.md](RENDER_PIPELINE.md).
+Базовый снимок для планирования: `aacb8fe61d7fd23634da7a75c706f34b546495d4` (HEAD при подготовке документа).
+
+## 1. Цель и исходное состояние
+
+Hybrid Clustered Deferred + Forward Rendering: общий HDR-радианс, освещение, тени, SSR/GI и корректная композиция прозрачности без обязательного повторного шейдинга всей Forward-геометрии.
+
+По статическому аудиту: `stage/frame_data.rs::default_stages()` задаёт фиксированный порядок. `render_graph.rs` отражает топологию для диагностики, но не является самостоятельным планировщиком.
+Текущий существенный порядок:
+
+```text
+Depth Prepass / Shadows -> GBuffer / Decals -> Glass Depth / Depth Pyramid
+-> SSAO / SAO / Shadow TAA -> Deferred Light -> Indirect Apply / Sky
+-> SSR -> SSR Accumulate -> GI Trace -> GI Apply -> Custom Indirect
+-> Forward Lit -> Material Passes Post Light -> Particles -> Volumetric Fog
+-> Particles Distortion -> Material Passes Post Fog -> Forward Transparent
+-> Editor Overlays -> TAA -> HDR Post -> Tone Mapping
+```
+
+- `passes/forward_lit.rs` записывает поверх `gi_applied` после SSR/GI. Поэтому источник экранного радианса не содержит актуального цвета Forward-объектов, а поздняя замена цвета не сохраняет автоматически экранные вклады.
+- `mesh_forward_fill.wgsl` уже формирует глубину, velocity, mask с MASK_BIT_FORWARD, нормали и roughness; необходим аудит остальных материальных каналов и вариантов.
+- `passes/forward.rs` копирует fogged в scene_color, строит mip-цепочки и рисует стекло до TAA. Это правильная основа преломлений, но отдельные режимы обычной прозрачности, многослойной рефракции и сортировки требуют проверки/расширения.
+- `glass_depth` объединяет непрозрачную и прозрачную глубину до SSR/GI, что может приводить к несовпадению глубины с G-Buffer.
+- Прозрачная деформируемая геометрия уже имеет специальный вызов записи motion vectors; корректность многослойной композиции не подтверждена.
+- Результаты основаны на статическом чтении исходников; GPU-поведение и полный паритет не подтверждены.
+
+## 2. Правила реализации
+
+- Работа непосредственно в master; не создавать worktree или дополнительные ветки. Сборка и тестирование на пользовательском ПК через Desktop Commander. Сохранять логи.
+- Существующие сцены, материалы, Shader Graph, render path и PathTrace должны сохранять совместимость. Изменения форматов требуют миграции и fallback.
+- Приоритет P0 — обязательные исправления корректности; P1 — расширения. Все чекбоксы ниже означают предстоящую работу, а не отсутствие любого ранее реализованного компонента.
+- Каждый этап закрывается только после выполнения критериев, тестов и фиксации результатов. Статический анализ не заменяет GPU-проверку. Непроверенные backend/режимы обозначать явно.
+- Не переносить forward_lit механически: он пишет gi_applied, создаваемый позднее. Разделить базовый радианс и позднюю композицию.
+- Для графов, читающих SSR/GI текущего кадра, исключить циклическую зависимость: ранний proxy/base, поздний resolve; явно отличать историю предыдущего кадра. Не допускать двойного света.
+- Не добавлять обязательный второй draw для обычных Forward-материалов. Сначала переиспользовать имеющиеся буферы и инфраструктуру.
+
+## 3. Целевой порядок (логические стадии)
+
+```text
+Geometry Preparation / Culling / Deformation
+Depth Prepass / Shadows
+GBuffer / Forward Geometry Data / Decals
+Opaque HiZ / AO / Clustered Lights / Probes
+Deferred Lighting / Indirect Base / Sky
+Forward Opaque Base -> light_buffer
+SSR / RT Reflections -> SSR Accumulate
+GI Trace / GI Apply
+Custom Indirect / Forward Opaque Resolve (только необходимые варианты)
+SSS / Material Passes Post Opaque
+Volumetric Lighting / Fog
+Forward Pre-Refraction
+Scene Color Pyramid
+Forward Refraction
+Forward Transparent / OIT
+Transparency / Velocity Resolve
+Temporal Reconstruction
+HDR Post Processing / Tone Mapping / UI / Present
+```
+
+Логическая схема: физическое расписание и место трассировки/resolve уточняются по ресурсным зависимостям. Частицы и distortion распределяются по точкам композиции согласно материалу. Прозрачный туман вычисляется на собственной глубине фрагмента; порядок не должен приводить к повторному затуманиванию.
+
+## 4. Фаза I — Forward Opaque (этапы 1–6, P0)
+
+### Этап 1. Аудит зависимостей конвейера
+- [ ] Инвентаризировать чтения/записи light_buffer, gi_applied, ssr_acc, ssr_delta, depth_merged, G-Buffer и history. Проверить bind groups, форматы, usage, async queue/split schedule и debug/pathtrace gates.
+- [ ] Классифицировать графы, требующие текущие SSR/GI; фиксировать исходные GPU-замеры, изображения и настройки.
+- Критерий: карта зависимостей, список циклов/рисков и воспроизводимый baseline (либо явно зарегистрированный blocker).
+
+### Этап 2. Forward Geometry Prepass
+- [ ] Гарантировать корректные depth, normal, roughness, metallic, albedo/F0, motion vectors, object ID/mask, material classification и параметры indirect для всех нужных потребителей; не требовать полного G-Buffer, если достаточно компактного контракта.
+- [ ] Согласовать Alpha Test/Hash, LOD, Skinning, Morph, Cloth, Tessellation, Vertex Displacement и пользовательские vertex-варианты между depth/fill/shading/shadow.
+- Критерий: достоверные данные Forward в SSR/GI/AO/temporal без ложных пикселей и расхождения покрытия.
+
+### Этап 3. Forward Opaque Base
+- [ ] Добавить forward_opaque_base после формирования базового Deferred/sky HDR, до SSR; писать light_buffer (Load/Store), использовать существующую read-only depth и корректное покрытие.
+- [ ] Общий прямой свет, эмиссия и согласованный базовый indirect; явно исключить ошибочный Deferred-шейдинг Forward-пикселей и двойной IBL.
+- Критерий: SSR-вход содержит правильный актуальный цвет обоих render paths; отсутствуют дырки и двойное освещение.
+
+### Этап 4. SSR
+- [ ] Поддержать Deferred->Forward, Forward->Deferred и Forward->Forward отражения; корректные normal/roughness/F0/BRDF, self-hit rejection и material mask.
+- [ ] Согласовать SSR accumulation, RT/BVH fallback и Reflection Probes, применять отражение единожды.
+- Критерий: тестовая матрица источников/приёмников отражений, актуальный HDR и корректный fallback.
+
+### Этап 5. GI
+- [ ] Включить актуальный Forward-радианс в gi_trace, включая эмиссию; корректно применять экранный GI/AO, Directional SH GI, согласовать RT GI/APV и IBL.
+- [ ] Исключить двойной indirect, неверный albedo и циклические зависимости.
+- Критерий: Forward передаёт и получает непрямой свет в пределах поддерживаемых алгоритмов, без двойного вклада.
+
+### Этап 6. Forward Opaque Resolve
+- [ ] Композиция SSR/GI после их расчёта; стандартные материалы используют общий экранный resolve при совместимом контракте.
+- [ ] Поздний геометрический redraw только для Shader Graph/Custom Lighting, которым нужны результаты текущего кадра; сохранить корректный цвет и компоненты освещения.
+- Критерий: gi_applied не теряет SSR/GI; нет обязательного удвоения draw для обычного Forward.
+
+## 5. Фаза II — унификация освещения (этапы 7–10)
+
+### Этап 7. Shared Lighting Infrastructure (P0)
+- [ ] Общие Clustered Light Grid, BRDF/BSDF, Shadow Atlas, VGSF, GI, Reflection Probes, Contact Shadows, Volumetric Lighting; унифицировать shading contracts и bind groups без повторного построения списков света.
+- Критерий: паритет стандартных материалов и переиспользование общих ресурсов.
+
+### Этап 8. Тени и VGSF (P0)
+- [ ] Shadow Attenuation, CSM, Point Shadows, Contact/RT Shadows, VGSF и temporal filtering для Forward Opaque; прозрачный Forward с собственной глубиной либо явным корректным fallback.
+- Критерий: сопоставимое качество теней и отсутствие чтения чужой экранной маски глубины.
+
+### Этап 9. SSS и специальные модели (P1)
+- [ ] Screen-space SSS, отдельный diffuse contribution, translucency, Clear Coat, Anisotropic BRDF, Custom Lighting и emissive.
+- Критерий: специальные материалы согласованы с HDR и без дублирования света.
+
+### Этап 10. Многопроходные материалы (P1)
+- [ ] Добавить/согласовать injection points PreLighting, PostOpaqueBase, PostSSR, PostGI, PostOpaqueResolve, PreRefraction, PostRefraction, PostTransparency, PreTemporal, PostTemporal.
+- [ ] Валидировать доступность ресурсов, запрет read/write alias, историю и миграцию прежних pass lists.
+- Критерий: предсказуемое исполнение и диагностируемые ошибки зависимостей.
+
+## 6. Фаза III — прозрачность (этапы 11–16)
+
+### Этап 11. Разделение глубины (P0)
+- [ ] Развести OpaqueDepth/OpaqueHiZ, TransparentDepth/опциональный TransparentHiZ, CompositeDepth; корректно выбрать ресурс для SSR, GI, AO, culling, refraction и постэффектов.
+- Критерий: нормали/материал и глубина принадлежат одной поверхности либо явно разделены; стекло не вызывает ложные непрозрачные окклюзии.
+
+### Этап 12. Разделение Forward Transparent (P0)
+- [ ] ForwardPreRefraction, SceneColorPyramid, ForwardRefraction, ForwardTransparent, TransparencyResolve. Стандартный alpha blend не использует принудительно стекольный BRDF.
+- Критерий: независимые режимы материалов, корректные HDR snapshots и blending.
+
+### Этап 13. Сортировка (P1)
+- [ ] Глобальная Back-to-front по render queue, sort priority, глубине, стабильному tie-breaker, секциям; batching и GPU sort/indirect для больших наборов.
+- Критерий: корректно сортируемые слои не зависят от регистрации мешей; пересечения используют OIT или явный fallback.
+
+### Этап 14. Order-Independent Transparency (P1)
+- [ ] Sorted Alpha Blending; Weighted Blended OIT для волос/ткани/частиц; Layered OIT/K-Buffer с ограниченной памятью; специализированная layered refraction.
+- [ ] Определить формат accumulation/revealage, premultiplied alpha, overflow policy, MSAA/backend ограничения.
+- Критерий: тесты порядка, пересекающихся слоёв и переполнения; документированная точность приближённых режимов.
+
+### Этап 15. Многослойные преломления (P1)
+- [ ] IOR, Thickness, Beer–Lambert Absorption, Rough Refraction, Total Internal Reflection, Chromatic Dispersion, взаимное преломление; RT Refraction при поддержке backend.
+- [ ] Ограничить число слоёв/VRAM, адаптивное качество и безопасное переполнение.
+- Критерий: согласованные физические параметры и тест нескольких слоёв с корректными ограничениями screen-space метода.
+
+### Этап 16. Volumetric Fog (P1)
+- [ ] Выборка интегрированного scattering/transmittance на глубине прозрачного фрагмента; стекло, вода, ткань, частицы, локальный туман, атмосфера.
+- Критерий: корректная композиция без повторного применения тумана.
+
+## 7. Фаза IV — временная реконструкция (этапы 17–18)
+
+### Этап 17. Transparent Motion Vectors (P0)
+- [ ] Rigid, Skinned, Morph, Cloth, Vertex Displacement; alpha-weighted/layer-aware velocity, обработка разрыва ткани и смены топологии.
+- [ ] Velocity confidence или отдельная история при неоднозначном движении; не считать усреднённую скорость точной для всех слоёв.
+- Критерий: корректные motion vectors и rejection на динамических прозрачных объектах.
+
+### Этап 18. Temporal Transparency Reconstruction (P1)
+- [ ] Reactive/Transparency/Disocclusion masks, Velocity Confidence, History Rejection/Clamping, Dithering Reconstruction, Strict Two-Frame Resolve, Temporal Upscaling.
+- Критерий: уменьшение ghosting и мерцания без чрезмерного размытия, без конфликтующего владения temporal history.
+
+## 8. Фаза V — Shader Graph и редактор (этапы 19–20)
+
+### Этап 19. Генерация Shader Passes (P0)
+- [ ] Автоматические варианты DepthOnly, DepthNormals, ShadowCaster, GBuffer, ForwardOpaqueBase, ForwardOpaqueResolve, ForwardPreRefraction, ForwardRefraction, ForwardTransparent, ForwardOIT, TransparentDepth, MotionVectors, TransparentMotionVectors, Distortion, Volumetric.
+- [ ] Семантический анализ зависимостей от screen-space ресурсов, late-pass classification, validation и кэширование вариантов; диагностировать несовместимые ноды вместо молчаливого упрощения.
+- Критерий: компиляция и GPU-паритет всех поддерживаемых вариантов; сохранение совместимости прежних графов.
+
+### Этап 20. Настройки (P1)
+- [ ] Material Inspector: Render Path (Auto/Deferred/Forward), Surface Type, Transparency Mode, Render Queue, Sort Priority, Receive Shadows/GI/SSR, Motion Vectors, Volumetric Fog, Transparent Depth, Reactive Mask.
+- [ ] Debug Views, визуализация pipeline, ошибки компиляции и миграция сериализации.
+- Критерий: настройки реально меняют исполняемый pipeline и сохраняются при перезагрузке проекта.
+
+## 9. Фаза VI — GPU-архитектура и оптимизация (этапы 21–26)
+
+| Этап | Задачи | Критерий |
+|---|---|---|
+| 21 — Resource Scheduling | RAW/WAR/WAW, lifecycle, барьеры и синхронизация, актуализация render_graph и encode_plan | Нет stale/uninitialized reads и конфликтов; тесты расписаний |
+| 22 — Async Compute | SSR/GI/VGSF/OIT Resolve только при допустимых зависимостях, queue ownership и fallback | GPU parity, измеренные queue waits и critical path |
+| 23 — GPU-driven Forward | GPU culling, indirect draw, sort, batching, пустые стадии | Корректность draw-list/LOD и измерение CPU/GPU |
+| 24 — Память | Transient resources, безопасный reuse/alias при поддержке API, компактные OIT buffers | Измерение VRAM и отсутствие alias hazards |
+| 25 — Adaptive Quality | SSR/GI resolution, число слоёв OIT, adaptive dispatch | Стабильное качество/время, отсутствие temporal regressions |
+| 26 — Profiling | GPU timestamps, bandwidth, overdraw, draw calls, queue waits, VRAM | Отдельные счётчики Base/Resolve/Transparency и воспроизводимый отчёт |
+
+- [ ] Этап 21.
+- [ ] Этап 22.
+- [ ] Этап 23.
+- [ ] Этап 24.
+- [ ] Этап 25.
+- [ ] Этап 26.
+
+## 10. Фаза VII — тестирование (этапы 27–30)
+
+### Этап 27. Комплексная сцена
+- [ ] Создать forward_rendering_test.ges с парными Deferred/Forward PBR, всеми комбинациями отражений, эмиссией/GI, clustered point lights, CSM/VGSF/contact shadows, перекрывающимся стеклом, прозрачной тканью, частицами/дымом, анимацией, разрезаемой тканью, tessellation, custom lighting и multipass.
+- Критерий: каждая область имеет проверяемые контрольные объекты/камеру/настройки.
+
+### Этап 28. Автоматические тесты
+- [ ] Порядок стадий, resource validity и отсутствие циклов same-frame; WGSL/Naga, depth/velocity parity, lighting composition, alpha/OIT, K-Buffer overflow, history/rejection, PathTrace, миграция материалов и сцен; async и обычное расписание.
+- Критерий: тесты проверяют семантику, а не только наличие модулей; добавлять на каждом этапе, не откладывать до конца.
+
+### Этап 29. Физический GPU и производительность
+- [ ] RTX 4070 Ti, hardware_gpu=true; A/B при одинаковой сцене, разрешении, API, настройках и прогреве, записать драйвер/версию/коммит. Замерить FPS, median/p95/p99 frame times, CPU/GPU critical path, Forward Base/Resolve, SSR/GI/OIT, queue waits и VRAM.
+- Цель: стабильные 60+ FPS (16,67 мс на кадр) на согласованной полной сцене; это проектный целевой бюджет, не измеренный результат. Фиксировать регрессии отдельно.
+- Критерий: реальные GPU-логи и визуальная проверка; никакой декларации успеха без измерений.
+
+### Этап 30. Production Readiness
+- [ ] Debug/Release, cargo fmt, cargo test, GPU smoke, regression suite, документация и сохранённые логи; сборка через Desktop Commander, без worktree.
+- Критерий: все обязательные проверки успешны или явно указаны незакрытые блокеры, никакого ложного статуса «выполнено».
+
+## 11. Основные места изменений
+
+| Файл/модуль | Назначение |
+|---|---|
+| crates/graphon_render/src/stage/frame_data.rs | default_stages и контракты кадра |
+| crates/graphon_render/src/stage/encode_plan.rs | GPU scheduling |
+| crates/graphon_render/src/stage/renderer_encode.rs | подготовка draw/queue и данные кадра |
+| crates/graphon_render/src/passes/forward_lit.rs | Base/Resolve |
+| crates/graphon_render/src/passes/forward.rs | Refraction/Transparency |
+| crates/graphon_render/src/passes/gbuffer.rs | Forward geometry data |
+| crates/graphon_render/src/render_graph.rs | topology/dependencies |
+| crates/graphon_render/src/resources | targets, pipeline layouts и bind groups |
+| shaders/mesh_forward.wgsl, shaders/mesh_forward_fill.wgsl | material/geometry contracts |
+| shaders/ssr.wgsl, SSR/GI shaders и passes | radiance, resolve, history |
+| graphon_render::deformable_gpu | transparent motion и cloth |
+| Shader Graph / Material Pass System / editor | генерация вариантов, UI и миграция |
+
+## 12. Очерёдность и контроль завершения
+
+1. Этапы 1–6 — основной дефект Forward Opaque. Зависимости и необходимые варианты Shader Graph из этапа 19, тесты этапа 28 и профилирование этапа 26 вводить сразу, по мере реализации.
+2. Этапы 7–10 — общий lighting и multipass.
+3. Этапы 11–16 — корректная глубина и прозрачность.
+4. Этапы 17–18 — temporal stability.
+5. Этапы 19–20 — полная интеграция графов и редактора.
+6. Этапы 21–26 — GPU scheduling и оптимизация; синхронизацию проверять при каждом изменении стадий.
+7. Этапы 27–30 — итоговые комплексные проверки.
+
+Для каждого этапа записывать commit SHA, изменённые файлы, команды/результаты тестов, GPU-логи, ограничения и оставшиеся пункты. При необходимости обновлять этот документ в том же коммите. Сначала корректность, затем оптимизация.
