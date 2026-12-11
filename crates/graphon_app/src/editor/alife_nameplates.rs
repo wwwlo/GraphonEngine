@@ -42,7 +42,6 @@ pub(super) fn lod_label(lod: graphon_alife::AiLod) -> &'static str {
         Reduced => "упрощённый",
         Abstract => "абстрактный",
         Strategic => "стратегический",
-        Event => "событийный",
     }
 }
 pub(super) fn travel_label(status: graphon_alife::TravelStatus) -> &'static str {

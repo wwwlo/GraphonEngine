@@ -1,0 +1,644 @@
+scene:
+  version: 1
+  name: Кордон
+settings:
+  alife_authoring:
+    version: 1
+    scene: 7000101
+    components:
+    - entity: 800200
+      component:
+        type: region
+        data:
+          region: 1
+          scene: 7000101
+      tags: []
+    assets: []
+  camera:
+    orbit_radius: 30.0
+    height: 18.0
+    target:
+    - 0.0
+    - 0.0
+    - 0.0
+  sun:
+    dir:
+    - 0.50004375
+    - 0.4870426
+    - 0.71606266
+    color:
+    - 1.0
+    - 0.94
+    - 0.86
+    intensity: 7.0
+  ambient:
+    sky:
+    - 0.061200004
+    - 0.08280001
+    - 0.11880001
+    sky_gain: 1.0
+    ground:
+    - 0.038399998
+    - 0.031199997
+    - 0.024
+    ground_gain: 1.0
+  audio:
+    master_gain: 1.0
+    doppler_factor: 1.0
+    reverb_preset: off
+    reverb_wet: 0.4
+    echo_wet: 0.0
+    echo:
+      delay: 0.09
+      feedback: 0.35
+      damping: 0.3
+  sao:
+    enabled: true
+    radius: 0.5
+    bias: 0.05
+    intensity: 2.0
+  shadows:
+    max_distance: 200.0
+    near_pad: 65.0
+    cascades: 4
+    splits:
+    - 4.0
+    - 13.0
+    - 50.0
+    cascade_size: 2048
+    depth_bias: 0.8
+    normal_bias: 1.5
+    soft_shadows: false
+    blur_enabled: true
+    blur_radius: 8.0
+  navmesh: nav/alife_demo.genav
+nodes:
+- id: 800200
+  name: Navigable ground / region 1
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - -0.25
+    - 0.0
+    scale:
+    - 48.0
+    - 0.5
+    - 32.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.24
+      - 0.33
+      - 0.25
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.24
+        - 0.33
+        - 0.25
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 800201
+  name: Ranger shelter
+  kind: mesh
+  transform:
+    pos:
+    - -12.0
+    - 1.5
+    - -10.0
+    scale:
+    - 7.0
+    - 3.0
+    - 5.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.25
+      - 0.42
+      - 0.31
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.25
+        - 0.42
+        - 0.31
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 800202
+  name: Supply depot
+  kind: mesh
+  transform:
+    pos:
+    - 11.0
+    - 1.2
+    - -10.0
+    scale:
+    - 6.0
+    - 2.4
+    - 4.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.55
+      - 0.42
+      - 0.18
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.55
+        - 0.42
+        - 0.18
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 800203
+  name: Watch tower
+  kind: mesh
+  transform:
+    pos:
+    - -17.0
+    - 2.5
+    - 10.0
+    scale:
+    - 3.0
+    - 5.0
+    - 3.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.34
+      - 0.37
+      - 0.35
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.34
+        - 0.37
+        - 0.35
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 800204
+  name: Barricade
+  kind: mesh
+  transform:
+    pos:
+    - 5.0
+    - 0.65
+    - 8.0
+    scale:
+    - 7.0
+    - 1.3
+    - 1.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.42
+      - 0.43
+      - 0.39
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.42
+        - 0.43
+        - 0.39
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 800205
+  name: Main transit lane
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 0.015
+    - 0.0
+    scale:
+    - 47.0
+    - 0.02
+    - 3.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.44
+      - 0.44
+      - 0.39
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.44
+        - 0.44
+        - 0.39
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 800206
+  name: EAST portal post
+  kind: mesh
+  transform:
+    pos:
+    - 20.0
+    - 1.6
+    - -2.4
+    scale:
+    - 0.55
+    - 3.2
+    - 0.55
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.19
+      - 0.65
+      - 0.87
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.19
+        - 0.65
+        - 0.87
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 800207
+  name: EAST portal post
+  kind: mesh
+  transform:
+    pos:
+    - 20.0
+    - 1.6
+    - 2.4
+    scale:
+    - 0.55
+    - 3.2
+    - 0.55
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.19
+      - 0.65
+      - 0.87
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.19
+        - 0.65
+        - 0.87
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 800208
+  name: EAST portal marker
+  kind: mesh
+  transform:
+    pos:
+    - 20.0
+    - 0.035
+    - 0.0
+    scale:
+    - 2.5
+    - 0.04
+    - 3.4
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.19
+      - 0.65
+      - 0.87
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.19
+        - 0.65
+        - 0.87
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 800209
+  name: Work area
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 0.025
+    - -5.0
+    scale:
+    - 3.6
+    - 0.04
+    - 3.6
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.18
+      - 0.57
+      - 0.32
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.18
+        - 0.57
+        - 0.32
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 800210
+  name: Rest area
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 0.025
+    - 5.0
+    scale:
+    - 3.6
+    - 0.04
+    - 3.6
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.18
+      - 0.42
+      - 0.72
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.18
+        - 0.42
+        - 0.72
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 800211
+  name: A-Life observer - fly camera
+  kind: camera
+  transform:
+    pos:
+    - 0.0
+    - 7.0
+    - 12.0
+    rot_x: 0.84955585
+  camera:
+    fov: 75.0
+    near: 0.1
+    far: 220.0
+    fly: true
+    active: true
+    speed: 12.0
+    sensitivity: 2.2
+- id: 15392095985830090147
+  name: prefabs/alife_demo_bandit.gesp
+  kind: instance
+  transform: {}
+  instance:
+    source:
+      uid: 7000202
+      path: prefabs/alife_demo_bandit.gesp
+- id: 9783030875006312571
+  name: prefabs/alife_demo_bandit.gesp
+  kind: instance
+  transform: {}
+  instance:
+    source:
+      uid: 7000202
+      path: prefabs/alife_demo_bandit.gesp
+- id: 16009105861841522358
+  name: prefabs/alife_demo_guard.gesp
+  kind: instance
+  transform: {}
+  instance:
+    source:
+      uid: 7000201
+      path: prefabs/alife_demo_guard.gesp
+- id: 4777050428041406302
+  name: prefabs/alife_demo_guard.gesp
+  kind: instance
+  transform: {}
+  instance:
+    source:
+      uid: 7000201
+      path: prefabs/alife_demo_guard.gesp
+- id: 7833929601801287590
+  name: prefabs/alife_demo_trader.gesp
+  kind: instance
+  transform: {}
+  instance:
+    source:
+      uid: 7000203
+      path: prefabs/alife_demo_trader.gesp
+- id: 2913677229462485054
+  name: prefabs/alife_demo_guard.gesp
+  kind: instance
+  transform: {}
+  instance:
+    source:
+      uid: 7000201
+      path: prefabs/alife_demo_guard.gesp
+- id: 4391915645203878853
+  name: prefabs/alife_demo_bandit.gesp
+  kind: instance
+  transform: {}
+  instance:
+    source:
+      uid: 7000202
+      path: prefabs/alife_demo_bandit.gesp
+- id: 16305406860679395953
+  name: prefabs/alife_demo_guard.gesp
+  kind: instance
+  transform: {}
+  instance:
+    source:
+      uid: 7000201
+      path: prefabs/alife_demo_guard.gesp
+- id: 10395922718045899880
+  name: prefabs/alife_demo_bandit.gesp
+  kind: instance
+  transform: {}
+  instance:
+    source:
+      uid: 7000202
+      path: prefabs/alife_demo_bandit.gesp
+- id: 1130739842880139779
+  name: prefabs/alife_demo_guard.gesp
+  kind: instance
+  transform: {}
+  instance:
+    source:
+      uid: 7000201
+      path: prefabs/alife_demo_guard.gesp

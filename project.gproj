@@ -5,6 +5,20 @@ input_map: input/vehicle_test.geim
 scenes:
 - uid: 5854399991041488519
   path: scenes/anim_smoke.ges
+- uid: 7000101
+  path: scenes/locations/cordon.ges
+- uid: 7000102
+  path: scenes/locations/garbage.ges
+- uid: 7000103
+  path: scenes/locations/dark_valley.ges
+alife:
+  enabled: true
+  seed: 42
+  tick_micros: 100000
+  max_catch_up_ticks: 16
+  max_work_per_tick: 4096
+  max_active_agents: 64
+  max_materializations_per_frame: 8
 tags:
 - ground
 - water

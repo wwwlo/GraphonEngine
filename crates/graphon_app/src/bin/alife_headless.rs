@@ -1,6 +1,6 @@
 //! Headless A-Life replay and performance runner. No renderer or scene mutation.
 //! Usage:
-//! cargo run -p graphon_app --bin alife_headless -- --fixture examples/alife_demo --seed 42 --ticks 300
+//! cargo run -p graphon_app --bin alife_headless -- --fixture . --seed 42 --ticks 300
 //! cargo run -p graphon_app --bin alife_headless -- --agents 1000 --ticks 300 --csv artifacts/alife/1000.csv
 use graphon_alife::*;
 use graphon_app::world::alife::{AlifeCognitionDefinition,AlifeQuestDefinition,AlifeWorldDefinition};

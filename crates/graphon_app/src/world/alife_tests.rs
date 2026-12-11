@@ -228,3 +228,100 @@ fn actual_dormant_region_one_hundred_round_trips(){
         assert_eq!(p.body_velocities(id).unwrap(),(velocity,Vec3::Y));
     }
 }
+
+#[test]
+fn alife_online_npcs_pass_head_on_and_avoid_stationary_npc() {
+    // Real World, baked navigation, kinematic proxy colliders and the same
+    // capsule movement path as the demo. No mocked collision or teleport.
+    let mut scene=crate::scene::SceneData::demo();
+    scene.objects.truncate(1);
+    let floor=&mut scene.objects[0];
+    floor.parent=None;floor.mesh="cube".into();floor.pos=[110.,-0.25,110.];
+    floor.scale=[30.,0.5,20.];floor.enabled=true;floor.ragdoll=false;
+    floor.nav_source=true;floor.canvas=None;floor.behavior_graph.clear();
+    floor.physics=Some(crate::scene::GesPhysics{body:crate::scene::GesBodyKind::Static,..Default::default()});
+    scene.groups.clear();scene.lights.clear();scene.cameras.clear();scene.decals.clear();
+    scene.audio.clear();scene.particles.clear();scene.post_volumes.clear();scene.instances.clear();
+    scene.physics.joints.clear();scene.fog_volumes.clear();scene.reflection_probes.clear();
+    scene.probe_volumes.clear();scene.ui_doc=None;
+    let mut template=scene.clone();
+    let proxy=&mut template.objects[0];
+    proxy.pos=[0.;3];proxy.scale=[0.65,1.7,0.65];proxy.nav_source=false;
+    proxy.physics=Some(crate::scene::GesPhysics{body:crate::scene::GesBodyKind::Kinematic,..Default::default()});
+    let region=RegionId::new(1).unwrap();
+    let west=RegionId::new(2).unwrap();
+    let east=RegionId::new(3).unwrap();
+    let uid=AssetUid::new(99).unwrap();
+    let mut world=World::from_scene(&scene);
+    world.start_play();
+    world.play_cam.pos=Vec3::new(110.,7.,110.);
+    let floor_triangles=[
+        [Vec3::new(95.,0.,100.),Vec3::new(95.,0.,120.),Vec3::new(125.,0.,120.)],
+        [Vec3::new(95.,0.,100.),Vec3::new(125.,0.,120.),Vec3::new(125.,0.,100.)],
+    ];
+    let nav=Arc::new(crate::nav::bake(&floor_triangles,&crate::nav::NavBakeConfig{radius:0.35,height:1.8,..Default::default()}).unwrap());
+    for with_stationary in [false,true] {
+        let mut registry=AgentRegistry::default();
+        let a=registry.spawn(uid,region,100.).unwrap();
+        let b=registry.spawn(uid,region,100.).unwrap();
+        registry.set_location(a,0,region,[106.,0.,110.]).unwrap();
+        registry.set_location(b,0,region,[114.,0.,110.]).unwrap();
+        let stationary=if with_stationary{
+            let c=registry.spawn(uid,region,100.).unwrap();
+            registry.set_location(c,0,region,[110.,0.,110.]).unwrap();Some(c)
+        }else{None};
+        let runtime=SimulationRuntime::new(world.project.alife,registry);
+        let mut living=LivingWorld::new(runtime);
+        living.navigation=NavigationGraph::from_definitions(
+            [region,west,east].into_iter().map(|id|RegionDefinition{id,scene:uid}).collect(),
+            vec![
+                Portal{id:PortalId::new(1).unwrap(),from:region,to:west,exit:[98.,0.,110.],entry:[80.,0.,110.],travel_ticks:10,allowed_classes:1,danger_cost:0,open:true},
+                Portal{id:PortalId::new(2).unwrap(),from:region,to:east,exit:[122.,0.,110.],entry:[140.,0.,110.],travel_ticks:10,allowed_classes:1,danger_cost:0,open:true}
+            ]).unwrap();
+        let quantum=living.runtime().clock().tick_micros();
+        living.navigation.set_bake(bake_region_portals(&living.navigation,region,&nav,quantum)).unwrap();
+        for (id,destination) in [(a,east),(b,west)] {
+            let position=living.runtime().registry().get(id).unwrap().position;
+            let paths=start_paths(&living.navigation,region,position,&nav,quantum);
+            living.set_destination_from_paths_profile(id,destination,0,1,0,1000,&paths).unwrap();
+        }
+        let mut session=AlifeSession::new(living,region);
+        session.living.residency.register(region,uid).unwrap();
+        session.mark_loaded(region,vec![],Some(nav.clone())).unwrap();
+        let ids:Vec<_>=std::iter::once(a).chain(std::iter::once(b)).chain(stationary).collect();
+        for &id in &ids {session.presentation.insert(id,AgentPresentation{root_height:1.05,..Default::default()});}
+        session.templates.insert(uid,("prefabs/alife_avoidance_fixture.gesp".into(),Arc::new(template.clone())));
+        let mut backend=WorldAgentBackend{world:&mut world,primary:region,navmeshes:&session.navmeshes,
+            regions:BTreeMap::new(),presentation:&session.presentation,root_agents:BTreeMap::new(),
+            animation_cache:&mut session.animation_cache,templates:&mut session.templates,initial:true,
+            visibility_distance:LodConfig::default().reduced};
+        let inputs:Vec<_>=ids.iter().map(|&agent|LodInput{agent,distance:0.,resident:true,critical:true,visible:false,audible:false,override_lod:None}).collect();
+        let results=session.living.apply_lod(LodConfig::default(),&inputs,&mut backend);
+        assert_eq!(results.len(),ids.len());
+        assert!(results.iter().all(|(_,r)|r.is_ok()),"{results:?}");
+        drop(backend);
+        let roots:Vec<_>=ids.iter().map(|id|session.living.bridge.binding(*id).unwrap().root).collect();
+        let mut minimum=f32::MAX;
+        let mut took_detour=false;
+        for _ in 0..180 {
+            session.drive_online(&mut world,0.05);
+            let pa=world.bg_self_pos(roots[0]).unwrap();
+            let pb=world.bg_self_pos(roots[1]).unwrap();
+            minimum=minimum.min(horizontal(pa-pb).length());
+            took_detour |= session.online_paths.values().any(|p|p.detour.is_some());
+            if pa.x>116. && pb.x<104. {break}
+        }
+        let pa=world.bg_self_pos(roots[0]).unwrap();
+        let pb=world.bg_self_pos(roots[1]).unwrap();
+        println!("head-on stationary={with_stationary}: a={pa:?} b={pb:?} min_separation={minimum:.3}");
+        assert!(took_detour,"avoidance never activated");
+        assert!(pa.x>116. && pb.x<104.,"NPCs did not pass: a={pa:?}, b={pb:?}");
+        assert!(minimum>0.55,"NPCs overlapped: min={minimum}");
+        if with_stationary {
+            let p=world.bg_self_pos(roots[2]).unwrap();
+            assert!(horizontal(p-Vec3::new(110.,0.,110.)).length()<0.05,"stationary NPC was pushed");
+        }
+        let entities:Vec<_>=ids.iter().flat_map(|id|session.living.bridge.binding(*id).unwrap().entities.clone()).collect();
+        world.alife_remove_entities(&entities);
+    }
+}

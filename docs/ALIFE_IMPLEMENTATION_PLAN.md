@@ -283,7 +283,7 @@ flowchart TD
 ## 9. Очередь VI — проверка и production readiness
 
 ### Этап 31. Вертикальный срез и демонстрационная сцена
-- Новый тестовый мир (предлагается assets/scenes/alife_demo.ges и связанные регионы) с тремя регионами, лагерями, базами, порталом, торговцем, убежищем, двумя фракциями и нейтральными агентами.
+- Новый тестовый мир (предлагается assets/scenes/locations/cordon.ges и связанные регионы) с тремя регионами, лагерями, базами, порталом, торговцем, убежищем, двумя фракциями и нейтральными агентами.
 - Показать переходы LOD, работу, отдых, патруль, бой, торговлю, поставки, опасность, сюжетную защиту; игрок может наблюдать, вмешаться, уйти и вернуться.
 - Headless сценарий на тех же definitions; не использовать сцены пользователя как разрушаемые тестовые fixtures.
 **Критерий:** end-to-end прохождение, состояние мира изменяется без игрока, результат виден после возвращения.
@@ -343,4 +343,4 @@ flowchart TD
 
 Связанные документы: [ARCHITECTURE.md](ARCHITECTURE.md), [BEHAVIOR_GRAPHS.md](BEHAVIOR_GRAPHS.md), [SAVES.md](SAVES.md), [ASSETS.md](ASSETS.md), [THREADING.md](THREADING.md), [PHYSICS.md](PHYSICS.md).
 
-Текущий статус на 2026-12-09: исходный код подсистем этапов 1–34 поэтапно добавлен в feature/alife-world-simulation-20261209. Для M6 (31–34) поставлены три сцены A-Life, headless fixture/replay/conformance, пространственный broadphase боя, ограниченный отбор cognition jobs, пакетная синхронизация реестра, адаптивный budget, телеметрия, ручной CI и документы. Это статус реализации кода, **не подтверждение выполнения критериев приёмки**. По прямому указанию пользователя тесты, сборка, A/B и Play smoke текущих доработок не выполнялись. Production Readiness остаётся **OPEN / NOT RELEASE APPROVED** до фактической проверки всех обязательных gate-ов. Детали и отсутствующие измерения: [ALIFE_PRODUCTION_READINESS.md](ALIFE_PRODUCTION_READINESS.md). Сценарий: [examples/alife_demo/README.md](../examples/alife_demo/README.md).
+Текущий статус на 2026-12-09: исходный код подсистем этапов 1–34 поэтапно добавлен в feature/alife-world-simulation-20261209. Для M6 (31–34) поставлены три сцены A-Life, headless fixture/replay/conformance, пространственный broadphase боя, ограниченный отбор cognition jobs, пакетная синхронизация реестра, адаптивный budget, телеметрия, ручной CI и документы. Это статус реализации кода, **не подтверждение выполнения критериев приёмки**. По прямому указанию пользователя тесты, сборка, A/B и Play smoke текущих доработок не выполнялись. Production Readiness остаётся **OPEN / NOT RELEASE APPROVED** до фактической проверки всех обязательных gate-ов. Детали и отсутствующие измерения: [ALIFE_PRODUCTION_READINESS.md](ALIFE_PRODUCTION_READINESS.md). Сценарий: [docs/SIMULATION_LOD_MIGRATION.md](SIMULATION_LOD_MIGRATION.md).

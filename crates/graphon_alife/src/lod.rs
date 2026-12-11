@@ -2,11 +2,11 @@ use crate::{AgentId, RegionId, SimulationTick};
 use std::collections::{BTreeMap,BTreeSet};
 use serde::{Serialize,Deserialize};
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord,Serialize,Deserialize)]
-pub enum AiLod { Full, Reduced, Abstract, Strategic, Event }
+pub enum AiLod { Full, Reduced, Abstract, #[serde(alias="Event")] Strategic }
 impl AiLod {
     pub fn online(self)->bool{matches!(self,Self::Full|Self::Reduced)}
     pub fn interval_ticks(self, tick_micros:u64)->u64 {
-        let micros=match self {Self::Full=>100_000,Self::Reduced=>200_000,Self::Abstract=>1_000_000,Self::Strategic=>10_000_000,Self::Event=>60_000_000};
+        let micros=match self {Self::Full=>100_000,Self::Reduced=>200_000,Self::Abstract=>1_000_000,Self::Strategic=>10_000_000};
         (micros as u64).div_ceil(tick_micros.max(1)).max(1)
     }
 }
@@ -14,9 +14,9 @@ impl AiLod {
 pub enum LodReason { Distance, Critical, Visible, Audible, Override, NotResident, Budget, Hysteresis, Dwell, ChangeBudget }
 #[derive(Clone,Copy,Debug,Serialize,Deserialize)]
 #[serde(default,deny_unknown_fields)]
-pub struct LodConfig {pub full:f32,pub reduced:f32,pub strategic:f32,pub event:f32,pub hysteresis:f32,pub dwell_ticks:u64,pub max_online:usize,pub max_changes:usize}
-impl Default for LodConfig{fn default()->Self{Self{full:50.,reduced:100.,strategic:500.,event:1500.,hysteresis:10.,dwell_ticks:5,max_online:64,max_changes:8}}}
-impl LodConfig{pub fn valid(self)->bool{[self.full,self.reduced,self.strategic,self.event,self.hysteresis].iter().all(|n|n.is_finite()&&*n>=0.)&&self.full<self.reduced&&self.reduced<self.strategic&&self.strategic<self.event&&self.hysteresis<self.full&&self.max_online>0&&self.max_changes>0}}
+pub struct LodConfig {pub full:f32,pub reduced:f32,pub strategic:f32,#[serde(rename="event",skip_serializing)] _legacy_event:Option<f32>,pub hysteresis:f32,pub dwell_ticks:u64,pub max_online:usize,pub max_changes:usize}
+impl Default for LodConfig{fn default()->Self{Self{full:50.,reduced:100.,strategic:500.,_legacy_event:None,hysteresis:10.,dwell_ticks:5,max_online:64,max_changes:8}}}
+impl LodConfig{pub fn valid(self)->bool{[self.full,self.reduced,self.strategic,self.hysteresis].iter().all(|n|n.is_finite()&&*n>=0.)&&self.full<self.reduced&&self.reduced<self.strategic&&self.hysteresis<self.full&&self.max_online>0&&self.max_changes>0}}
 #[derive(Clone,Copy,Debug)]
 pub struct LodInput {pub agent:AgentId,pub distance:f32,pub resident:bool,pub critical:bool,pub visible:bool,pub audible:bool,pub override_lod:Option<AiLod>}
 #[derive(Clone,Copy,Debug)]
@@ -30,8 +30,8 @@ pub struct LodController {states:BTreeMap<AgentId,(AiLod,SimulationTick)>}
 impl LodController {
     pub fn checkpoint(&self)->Vec<LodState>{self.states.iter().map(|(agent,(lod,changed))|LodState{agent:*agent,lod:*lod,changed:*changed}).collect()}
     pub fn restore(states:Vec<LodState>)->Option<Self>{let mut c=Self::default();for s in states{if c.states.insert(s.agent,(s.lod,s.changed)).is_some(){return None}}Some(c)}
-    pub fn tracked(&self)->impl Iterator<Item=AgentId>+'_ {self.states.iter().filter(|(_,s)|s.0!=AiLod::Event).map(|(id,_)|*id)}
-    pub fn current(&self,id:AgentId)->AiLod{self.states.get(&id).map_or(AiLod::Event,|s|s.0)}
+    pub fn tracked(&self)->impl Iterator<Item=AgentId>+'_ {self.states.iter().filter(|(_,s)|s.0!=AiLod::Strategic).map(|(id,_)|*id)}
+    pub fn current(&self,id:AgentId)->AiLod{self.states.get(&id).map_or(AiLod::Strategic,|s|s.0)}
     /// Commit only after the presentation adapter confirms the transition.
     pub fn confirm(&mut self,id:AgentId,lod:AiLod,tick:SimulationTick){if self.current(id)!=lod{self.states.insert(id,(lod,tick));}}
     pub fn forget(&mut self,id:AgentId){self.states.remove(&id);}
@@ -42,9 +42,9 @@ impl LodController {
         for input in candidates{
             if !seen.insert(input.agent)||!input.distance.is_finite()||input.distance<0.{continue}
             let previous=self.current(input.agent);let d=input.distance;
-            let raw=if d<=config.full{AiLod::Full}else if d<=config.reduced{AiLod::Reduced}else if d<=config.strategic{AiLod::Abstract}else if d<=config.event{AiLod::Strategic}else{AiLod::Event};
+            let raw=if d<=config.full{AiLod::Full}else if d<=config.reduced{AiLod::Reduced}else if d<=config.strategic{AiLod::Abstract}else{AiLod::Strategic};
             let h=if previous.online(){config.hysteresis}else{0.};
-            let mut desired=if d<=config.full+if previous==AiLod::Full{h}else{0.}{AiLod::Full}else if d<=config.reduced+h{AiLod::Reduced}else if d<=config.strategic{AiLod::Abstract}else if d<=config.event{AiLod::Strategic}else{AiLod::Event};
+            let mut desired=if d<=config.full+if previous==AiLod::Full{h}else{0.}{AiLod::Full}else if d<=config.reduced+h{AiLod::Reduced}else if d<=config.strategic{AiLod::Abstract}else{AiLod::Strategic};
             let mut reason=if desired==previous&&raw!=previous{LodReason::Hysteresis}else{LodReason::Distance};
             if input.critical{desired=AiLod::Full;reason=LodReason::Critical;}
             else if input.visible{desired=AiLod::Full;reason=LodReason::Visible;}
@@ -75,5 +75,23 @@ impl AgentSpatialIndex{
         if !radius.is_finite()||radius<0.||p.iter().any(|v|!v.is_finite()){return Vec::new()}
         let (_,min_x,min_z)=Self::cell(region,[p[0]-radius,0.,p[2]-radius]);let (_,max_x,max_z)=Self::cell(region,[p[0]+radius,0.,p[2]+radius]);
         self.cells.range((region,min_x,i32::MIN)..=(region,max_x,i32::MAX)).filter(|((_,_,z),_)|*z>=min_z&&*z<=max_z).flat_map(|(_,ids)|ids.iter().copied()).collect()
+    }
+}
+
+#[cfg(test)]
+mod four_level_tests {
+    use super::*;
+    #[test]
+    fn four_levels_and_legacy_event_migration() {
+        let config: LodConfig=serde_yaml_ng::from_str("full: 22\nreduced: 32\nstrategic: 110\nevent: 180\nhysteresis: 4\n").unwrap();
+        assert!(config.valid());
+        assert!(!serde_yaml_ng::to_string(&config).unwrap().contains("event:"));
+        assert_eq!(serde_yaml_ng::from_str::<AiLod>("Event").unwrap(), AiLod::Strategic);
+        let id=AgentId::new(1).unwrap();
+        let lod=LodController::default();
+        for (distance, expected) in [(0.,AiLod::Full),(25.,AiLod::Reduced),(60.,AiLod::Abstract),(1000.,AiLod::Strategic)] {
+            let input=LodInput{agent:id,distance,resident:true,critical:false,visible:false,audible:false,override_lod:None};
+            assert_eq!(lod.assess(config,SimulationTick::new(1),&[input])[0].decision.desired,expected);
+        }
     }
 }

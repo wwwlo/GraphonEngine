@@ -1,0 +1,101 @@
+# A-Life acceptance scene. Persistent NPCs are spawned by A-Life, not duplicated in the scene.
+scene:
+  version: 1
+  name: "Тёмная долина"
+settings:
+  camera: { orbit_radius: 30.0, height: 18.0, target: [96, 0, 0] }
+  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 7.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.18, ground: [0.32, 0.26, 0.2], ground_gain: 0.12 }
+  navmesh: nav/alife_demo_factory.genav
+  alife_authoring:
+    version: 1
+    scene: 7000103
+    components:
+      - entity: 800400
+        component: { type: region, data: { region: 3, scene: 7000103 } }
+    assets: []
+nodes:
+  - id: 800400
+    name: "Navigable ground / region 3"
+    kind: mesh
+    transform: { pos: [96, -0.25, 0], scale: [48, 0.5, 32] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.28, 0.28, 0.32], roughness: 0.9 }
+    physics: { body: static, collider: box }
+  - id: 800401
+    name: "Industrial hall"
+    kind: mesh
+    transform: { pos: [85, 2.5, -10], scale: [11, 5, 6] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.34, 0.35, 0.41], roughness: 0.9 }
+    physics: { body: static, collider: box }
+  - id: 800402
+    name: "Bandit barracks"
+    kind: mesh
+    transform: { pos: [108, 1.5, -10], scale: [7, 3, 5] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.45, 0.21, 0.18], roughness: 0.9 }
+    physics: { body: static, collider: box }
+  - id: 800403
+    name: "Salvage cover"
+    kind: mesh
+    transform: { pos: [89, 0.9, 9], scale: [5, 1.8, 2] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.39, 0.4, 0.45], roughness: 0.9 }
+    physics: { body: static, collider: box }
+  - id: 800404
+    name: "Hazard enclosure"
+    kind: mesh
+    transform: { pos: [107, 0.6, 10], scale: [7, 1.2, 4] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.64, 0.24, 0.12], roughness: 0.9 }
+    physics: { body: static, collider: box }
+  - id: 800405
+    name: "Main transit lane"
+    kind: mesh
+    transform: { pos: [96, 0.015, 0], scale: [47, 0.02, 3] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.44, 0.44, 0.39], roughness: 0.9 }
+  - id: 800406
+    name: "WEST portal post"
+    kind: mesh
+    transform: { pos: [76, 1.6, -2.4], scale: [0.55, 3.2, 0.55] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.92, 0.66, 0.18], roughness: 0.9 }
+    physics: { body: static, collider: box }
+  - id: 800407
+    name: "WEST portal post"
+    kind: mesh
+    transform: { pos: [76, 1.6, 2.4], scale: [0.55, 3.2, 0.55] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.92, 0.66, 0.18], roughness: 0.9 }
+    physics: { body: static, collider: box }
+  - id: 800408
+    name: "WEST portal marker"
+    kind: mesh
+    transform: { pos: [76, 0.035, 0], scale: [2.5, 0.04, 3.4] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.92, 0.66, 0.18], roughness: 0.9 }
+  - id: 800409
+    name: "Work area"
+    kind: mesh
+    transform: { pos: [96, 0.025, -5], scale: [3.6, 0.04, 3.6] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.18, 0.57, 0.32], roughness: 0.9 }
+  - id: 800410
+    name: "Rest area"
+    kind: mesh
+    transform: { pos: [96, 0.025, 5], scale: [3.6, 0.04, 3.6] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.18, 0.42, 0.72], roughness: 0.9 }

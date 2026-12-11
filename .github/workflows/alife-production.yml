@@ -36,7 +36,7 @@ jobs:
           New-Item -ItemType Directory -Force artifacts/alife | Out-Null
           $count = '${{ inputs.ticks }}'
           if ($count -notmatch '^[1-9]\d{0,5}$') { throw "ticks must be 1..999999" }
-          cmd /c "cargo run --locked -p graphon_app --bin alife_headless -- --fixture examples/alife_demo --seed 42 --ticks $count --roundtrip --csv artifacts/alife/fixture.csv > artifacts/alife/fixture.log 2>&1"
+          cmd /c "cargo run --locked -p graphon_app --bin alife_headless -- --fixture . --seed 42 --ticks $count --roundtrip --csv artifacts/alife/fixture.csv > artifacts/alife/fixture.log 2>&1"
           $result = $LASTEXITCODE
           Set-Content artifacts/alife/fixture-exit.txt $result
           exit $result

@@ -1,0 +1,4761 @@
+version: 1
+name: A-Life acceptance smoke
+scene: assets/scenes/locations/cordon.ges
+ges: |
+  scene:
+    version: 1
+    name: Кордон
+  settings:
+    alife_authoring:
+      version: 1
+      scene: 7000101
+      components:
+      - entity: 800200
+        component:
+          type: region
+          data:
+            region: 1
+            scene: 7000101
+        tags: []
+      assets: []
+    camera:
+      orbit_radius: 30.0
+      height: 18.0
+      target:
+      - 0.0
+      - 0.0
+      - 0.0
+    sun:
+      dir:
+      - 0.50004375
+      - 0.4870426
+      - 0.71606266
+      color:
+      - 1.0
+      - 0.94
+      - 0.86
+      intensity: 7.0
+    ambient:
+      sky:
+      - 0.061200004
+      - 0.08280001
+      - 0.11880001
+      sky_gain: 1.0
+      ground:
+      - 0.038399998
+      - 0.031199997
+      - 0.024
+      ground_gain: 1.0
+    audio:
+      master_gain: 1.0
+      doppler_factor: 1.0
+      reverb_preset: off
+      reverb_wet: 0.4
+      echo_wet: 0.0
+      echo:
+        delay: 0.09
+        feedback: 0.35
+        damping: 0.3
+    sao:
+      enabled: true
+      radius: 0.5
+      bias: 0.05
+      intensity: 2.0
+    shadows:
+      max_distance: 200.0
+      near_pad: 65.0
+      cascades: 4
+      splits:
+      - 4.0
+      - 13.0
+      - 50.0
+      cascade_size: 2048
+      depth_bias: 0.8
+      normal_bias: 1.5
+      soft_shadows: false
+      blur_enabled: true
+      blur_radius: 8.0
+    navmesh: nav/alife_demo.genav
+  nodes:
+  - id: 800200
+    name: Navigable ground / region 1
+    kind: mesh
+    transform:
+      pos:
+      - 0.0
+      - -0.25
+      - 0.0
+      scale:
+      - 48.0
+      - 0.5
+      - 32.0
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.24
+        - 0.33
+        - 0.25
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.24
+          - 0.33
+          - 0.25
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800201
+    name: Ranger shelter
+    kind: mesh
+    transform:
+      pos:
+      - -12.0
+      - 1.5
+      - -10.0
+      scale:
+      - 7.0
+      - 3.0
+      - 5.0
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.25
+        - 0.42
+        - 0.31
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.25
+          - 0.42
+          - 0.31
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800202
+    name: Supply depot
+    kind: mesh
+    transform:
+      pos:
+      - 11.0
+      - 1.2
+      - -10.0
+      scale:
+      - 6.0
+      - 2.4
+      - 4.0
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.55
+        - 0.42
+        - 0.18
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.55
+          - 0.42
+          - 0.18
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800203
+    name: Watch tower
+    kind: mesh
+    transform:
+      pos:
+      - -17.0
+      - 2.5
+      - 10.0
+      scale:
+      - 3.0
+      - 5.0
+      - 3.0
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.34
+        - 0.37
+        - 0.35
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.34
+          - 0.37
+          - 0.35
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800204
+    name: Barricade
+    kind: mesh
+    transform:
+      pos:
+      - 5.0
+      - 0.65
+      - 8.0
+      scale:
+      - 7.0
+      - 1.3
+      - 1.0
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.42
+        - 0.43
+        - 0.39
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.42
+          - 0.43
+          - 0.39
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800205
+    name: Main transit lane
+    kind: mesh
+    transform:
+      pos:
+      - 0.0
+      - 0.015
+      - 0.0
+      scale:
+      - 47.0
+      - 0.02
+      - 3.0
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.44
+        - 0.44
+        - 0.39
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.44
+          - 0.44
+          - 0.39
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+  - id: 800206
+    name: EAST portal post
+    kind: mesh
+    transform:
+      pos:
+      - 20.0
+      - 1.6
+      - -2.4
+      scale:
+      - 0.55
+      - 3.2
+      - 0.55
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.19
+        - 0.65
+        - 0.87
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.19
+          - 0.65
+          - 0.87
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800207
+    name: EAST portal post
+    kind: mesh
+    transform:
+      pos:
+      - 20.0
+      - 1.6
+      - 2.4
+      scale:
+      - 0.55
+      - 3.2
+      - 0.55
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.19
+        - 0.65
+        - 0.87
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.19
+          - 0.65
+          - 0.87
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800208
+    name: EAST portal marker
+    kind: mesh
+    transform:
+      pos:
+      - 20.0
+      - 0.035
+      - 0.0
+      scale:
+      - 2.5
+      - 0.04
+      - 3.4
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.19
+        - 0.65
+        - 0.87
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.19
+          - 0.65
+          - 0.87
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+  - id: 800209
+    name: Work area
+    kind: mesh
+    transform:
+      pos:
+      - 0.0
+      - 0.025
+      - -5.0
+      scale:
+      - 3.6
+      - 0.04
+      - 3.6
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.18
+        - 0.57
+        - 0.32
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.18
+          - 0.57
+          - 0.32
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+  - id: 800210
+    name: Rest area
+    kind: mesh
+    transform:
+      pos:
+      - 0.0
+      - 0.025
+      - 5.0
+      scale:
+      - 3.6
+      - 0.04
+      - 3.6
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.18
+        - 0.42
+        - 0.72
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.18
+          - 0.42
+          - 0.72
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+  - id: 800300
+    name: Navigable ground / region 2
+    kind: mesh
+    transform:
+      pos:
+      - 48.0
+      - -0.25
+      - 0.0
+      scale:
+      - 48.0
+      - 0.5
+      - 32.0
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.34
+        - 0.31
+        - 0.22
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.34
+          - 0.31
+          - 0.22
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800301
+    name: Market stall
+    kind: mesh
+    transform:
+      pos:
+      - 48.0
+      - 1.25
+      - -10.0
+      scale:
+      - 9.0
+      - 2.5
+      - 4.0
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.65
+        - 0.48
+        - 0.21
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.65
+          - 0.48
+          - 0.21
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800302
+    name: Warehouse
+    kind: mesh
+    transform:
+      pos:
+      - 36.0
+      - 1.5
+      - 10.0
+      scale:
+      - 7.0
+      - 3.0
+      - 5.0
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.45
+        - 0.37
+        - 0.28
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.45
+          - 0.37
+          - 0.28
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800303
+    name: Trading counter
+    kind: mesh
+    transform:
+      pos:
+      - 60.0
+      - 0.6
+      - 9.0
+      scale:
+      - 6.0
+      - 1.2
+      - 2.0
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.72
+        - 0.52
+        - 0.19
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.72
+          - 0.52
+          - 0.19
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800304
+    name: Caravan depot
+    kind: mesh
+    transform:
+      pos:
+      - 62.0
+      - 1.0
+      - -10.0
+      scale:
+      - 5.0
+      - 2.0
+      - 4.0
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.45
+        - 0.43
+        - 0.29
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.45
+          - 0.43
+          - 0.29
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800305
+    name: Main transit lane
+    kind: mesh
+    transform:
+      pos:
+      - 48.0
+      - 0.015
+      - 0.0
+      scale:
+      - 47.0
+      - 0.02
+      - 3.0
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.44
+        - 0.44
+        - 0.39
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.44
+          - 0.44
+          - 0.39
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+  - id: 800306
+    name: WEST portal post
+    kind: mesh
+    transform:
+      pos:
+      - 28.0
+      - 1.6
+      - -2.4
+      scale:
+      - 0.55
+      - 3.2
+      - 0.55
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.92
+        - 0.66
+        - 0.18
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.92
+          - 0.66
+          - 0.18
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800307
+    name: WEST portal post
+    kind: mesh
+    transform:
+      pos:
+      - 28.0
+      - 1.6
+      - 2.4
+      scale:
+      - 0.55
+      - 3.2
+      - 0.55
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.92
+        - 0.66
+        - 0.18
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.92
+          - 0.66
+          - 0.18
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800308
+    name: WEST portal marker
+    kind: mesh
+    transform:
+      pos:
+      - 28.0
+      - 0.035
+      - 0.0
+      scale:
+      - 2.5
+      - 0.04
+      - 3.4
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.92
+        - 0.66
+        - 0.18
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.92
+          - 0.66
+          - 0.18
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+  - id: 800309
+    name: EAST portal post
+    kind: mesh
+    transform:
+      pos:
+      - 68.0
+      - 1.6
+      - -2.4
+      scale:
+      - 0.55
+      - 3.2
+      - 0.55
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.19
+        - 0.65
+        - 0.87
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.19
+          - 0.65
+          - 0.87
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800310
+    name: EAST portal post
+    kind: mesh
+    transform:
+      pos:
+      - 68.0
+      - 1.6
+      - 2.4
+      scale:
+      - 0.55
+      - 3.2
+      - 0.55
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.19
+        - 0.65
+        - 0.87
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.19
+          - 0.65
+          - 0.87
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800311
+    name: EAST portal marker
+    kind: mesh
+    transform:
+      pos:
+      - 68.0
+      - 0.035
+      - 0.0
+      scale:
+      - 2.5
+      - 0.04
+      - 3.4
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.19
+        - 0.65
+        - 0.87
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.19
+          - 0.65
+          - 0.87
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+  - id: 800312
+    name: Work area
+    kind: mesh
+    transform:
+      pos:
+      - 48.0
+      - 0.025
+      - -5.0
+      scale:
+      - 3.6
+      - 0.04
+      - 3.6
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.18
+        - 0.57
+        - 0.32
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.18
+          - 0.57
+          - 0.32
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+  - id: 800313
+    name: Rest area
+    kind: mesh
+    transform:
+      pos:
+      - 48.0
+      - 0.025
+      - 5.0
+      scale:
+      - 3.6
+      - 0.04
+      - 3.6
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.18
+        - 0.42
+        - 0.72
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.18
+          - 0.42
+          - 0.72
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+  - id: 800400
+    name: Navigable ground / region 3
+    kind: mesh
+    transform:
+      pos:
+      - 96.0
+      - -0.25
+      - 0.0
+      scale:
+      - 48.0
+      - 0.5
+      - 32.0
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.28
+        - 0.28
+        - 0.32
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.28
+          - 0.28
+          - 0.32
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800401
+    name: Industrial hall
+    kind: mesh
+    transform:
+      pos:
+      - 85.0
+      - 2.5
+      - -10.0
+      scale:
+      - 11.0
+      - 5.0
+      - 6.0
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.34
+        - 0.35
+        - 0.41
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.34
+          - 0.35
+          - 0.41
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800402
+    name: Bandit barracks
+    kind: mesh
+    transform:
+      pos:
+      - 108.0
+      - 1.5
+      - -10.0
+      scale:
+      - 7.0
+      - 3.0
+      - 5.0
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.45
+        - 0.21
+        - 0.18
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.45
+          - 0.21
+          - 0.18
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800403
+    name: Salvage cover
+    kind: mesh
+    transform:
+      pos:
+      - 89.0
+      - 0.9
+      - 9.0
+      scale:
+      - 5.0
+      - 1.8
+      - 2.0
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.39
+        - 0.4
+        - 0.45
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.39
+          - 0.4
+          - 0.45
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800404
+    name: Hazard enclosure
+    kind: mesh
+    transform:
+      pos:
+      - 107.0
+      - 0.6
+      - 10.0
+      scale:
+      - 7.0
+      - 1.2
+      - 4.0
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.64
+        - 0.24
+        - 0.12
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.64
+          - 0.24
+          - 0.12
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800405
+    name: Main transit lane
+    kind: mesh
+    transform:
+      pos:
+      - 96.0
+      - 0.015
+      - 0.0
+      scale:
+      - 47.0
+      - 0.02
+      - 3.0
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.44
+        - 0.44
+        - 0.39
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.44
+          - 0.44
+          - 0.39
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+  - id: 800406
+    name: WEST portal post
+    kind: mesh
+    transform:
+      pos:
+      - 76.0
+      - 1.6
+      - -2.4
+      scale:
+      - 0.55
+      - 3.2
+      - 0.55
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.92
+        - 0.66
+        - 0.18
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.92
+          - 0.66
+          - 0.18
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800407
+    name: WEST portal post
+    kind: mesh
+    transform:
+      pos:
+      - 76.0
+      - 1.6
+      - 2.4
+      scale:
+      - 0.55
+      - 3.2
+      - 0.55
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.92
+        - 0.66
+        - 0.18
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.92
+          - 0.66
+          - 0.18
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    physics:
+      body: static
+      collider: box
+  - id: 800408
+    name: WEST portal marker
+    kind: mesh
+    transform:
+      pos:
+      - 76.0
+      - 0.035
+      - 0.0
+      scale:
+      - 2.5
+      - 0.04
+      - 3.4
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.92
+        - 0.66
+        - 0.18
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.92
+          - 0.66
+          - 0.18
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+  - id: 800409
+    name: Work area
+    kind: mesh
+    transform:
+      pos:
+      - 96.0
+      - 0.025
+      - -5.0
+      scale:
+      - 3.6
+      - 0.04
+      - 3.6
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.18
+        - 0.57
+        - 0.32
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.18
+          - 0.57
+          - 0.32
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+  - id: 800410
+    name: Rest area
+    kind: mesh
+    transform:
+      pos:
+      - 96.0
+      - 0.025
+      - 5.0
+      scale:
+      - 3.6
+      - 0.04
+      - 3.6
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.18
+        - 0.42
+        - 0.72
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.18
+          - 0.42
+          - 0.72
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+  - id: 800211
+    name: A-Life observer - fly camera
+    kind: camera
+    transform:
+      pos:
+      - 96.0
+      - 7.0
+      - 8.0
+      rot_y: 4.371139e-8
+      rot_z: 3.2826694e-8
+    camera:
+      fov: 75.0
+      near: 0.1
+      far: 220.0
+      fly: true
+      active: true
+      speed: 12.0
+      sensitivity: 2.2
+  - id: 15392095985830090147
+    name: prefabs/alife_demo_bandit.gesp
+    kind: instance
+    transform:
+      scale:
+      - 1.0
+      - 0.99999994
+      - 1.0
+    instance:
+      source:
+        uid: 7000202
+        path: prefabs/alife_demo_bandit.gesp
+  - id: 9783030875006312571
+    name: prefabs/alife_demo_bandit.gesp
+    kind: instance
+    transform:
+      scale:
+      - 1.0
+      - 0.99999994
+      - 1.0
+    instance:
+      source:
+        uid: 7000202
+        path: prefabs/alife_demo_bandit.gesp
+  - id: 16009105861841522358
+    name: prefabs/alife_demo_guard.gesp
+    kind: instance
+    transform:
+      scale:
+      - 1.0
+      - 0.99999994
+      - 1.0
+    instance:
+      source:
+        uid: 7000201
+        path: prefabs/alife_demo_guard.gesp
+  - id: 4777050428041406302
+    name: prefabs/alife_demo_guard.gesp
+    kind: instance
+    transform:
+      scale:
+      - 1.0
+      - 0.99999994
+      - 1.0
+    instance:
+      source:
+        uid: 7000201
+        path: prefabs/alife_demo_guard.gesp
+  - id: 7833929601801287590
+    name: prefabs/alife_demo_trader.gesp
+    kind: instance
+    transform:
+      scale:
+      - 1.0
+      - 0.99999994
+      - 1.0
+    instance:
+      source:
+        uid: 7000203
+        path: prefabs/alife_demo_trader.gesp
+  - id: 2913677229462485054
+    name: prefabs/alife_demo_guard.gesp
+    kind: instance
+    transform:
+      scale:
+      - 1.0
+      - 0.99999994
+      - 1.0
+    instance:
+      source:
+        uid: 7000201
+        path: prefabs/alife_demo_guard.gesp
+  - id: 4391915645203878853
+    name: prefabs/alife_demo_bandit.gesp
+    kind: instance
+    transform:
+      scale:
+      - 1.0
+      - 0.99999994
+      - 1.0
+    instance:
+      source:
+        uid: 7000202
+        path: prefabs/alife_demo_bandit.gesp
+  - id: 16305406860679395953
+    name: prefabs/alife_demo_guard.gesp
+    kind: instance
+    transform:
+      scale:
+      - 1.0
+      - 0.99999994
+      - 1.0
+    instance:
+      source:
+        uid: 7000201
+        path: prefabs/alife_demo_guard.gesp
+  - id: 10395922718045899880
+    name: prefabs/alife_demo_bandit.gesp
+    kind: instance
+    transform:
+      scale:
+      - 1.0
+      - 0.99999994
+      - 1.0
+    instance:
+      source:
+        uid: 7000202
+        path: prefabs/alife_demo_bandit.gesp
+  - id: 1130739842880139779
+    name: prefabs/alife_demo_guard.gesp
+    kind: instance
+    transform:
+      scale:
+      - 1.0
+      - 0.99999994
+      - 1.0
+    instance:
+      source:
+        uid: 7000201
+        path: prefabs/alife_demo_guard.gesp
+  - id: 13478966230850801747
+    name: prefabs/alife_demo_guard.gesp
+    kind: instance
+    transform:
+      pos:
+      - 91.0
+      - 1.05
+      - 2.0
+      scale:
+      - 1.0
+      - 0.99999994
+      - 1.0
+    instance:
+      source:
+        uid: 7000201
+        path: prefabs/alife_demo_guard.gesp
+  - id: 12590285665044248490
+    name: prefabs/alife_demo_bandit.gesp
+    kind: instance
+    transform:
+      pos:
+      - 99.0
+      - 1.05
+      - -3.0
+      scale:
+      - 1.0
+      - 0.99999994
+      - 1.0
+    instance:
+      source:
+        uid: 7000202
+        path: prefabs/alife_demo_bandit.gesp
+  - id: 10695901313112270055
+    name: prefabs/alife_demo_bandit.gesp
+    kind: instance
+    transform:
+      pos:
+      - 93.0
+      - 0.0
+      - -4.0
+      scale:
+      - 1.0
+      - 0.99999994
+      - 1.0
+    instance:
+      source:
+        uid: 7000202
+        path: prefabs/alife_demo_bandit.gesp
+runtime:
+  alife:
+    schema: 2
+    logical:
+      runtime:
+        version: 1
+        config:
+          enabled: true
+          seed: 42
+          tick_micros: 100000
+          max_catch_up_ticks: 16
+          max_work_per_tick: 4096
+          max_active_agents: 64
+          max_materializations_per_frame: 8
+        registry:
+          version: 1
+          next_id: 110
+          agents:
+          - id: 101
+            archetype: 7000201
+            region: 1
+            faction: 1
+            squad: 501
+            position:
+            - -4.0
+            - 0.0
+            - -1.0
+            health: 94.399994
+            max_health: 100.0
+            life: Unmaterialized
+            revision: 20
+            generation: 2
+            target: null
+            task: null
+            claim: null
+            inventory:
+            - id: 10001
+              asset: 9101
+              quantity: 3
+            intent: null
+          - id: 102
+            archetype: 7000201
+            region: 2
+            faction: 1
+            squad: 501
+            position:
+            - 25.85
+            - 0.0
+            - -3.0405846
+            health: 100.0
+            max_health: 100.0
+            life: Unmaterialized
+            revision: 85
+            generation: 4
+            target: null
+            task: null
+            claim: null
+            inventory: []
+            intent: null
+          - id: 103
+            archetype: 7000202
+            region: 3
+            faction: 2
+            squad: 502
+            position:
+            - 99.0
+            - -0.0
+            - -3.0
+            health: 94.899994
+            max_health: 100.0
+            life: Active
+            revision: 11
+            generation: 1
+            target: null
+            task: null
+            claim: null
+            inventory: []
+            intent: null
+          - id: 104
+            archetype: 7000202
+            region: 3
+            faction: 2
+            squad: 502
+            position:
+            - 76.0
+            - -0.0
+            - 0.0
+            health: 100.0
+            max_health: 100.0
+            life: Unmaterialized
+            revision: 48
+            generation: 2
+            target: null
+            task: null
+            claim: null
+            inventory: []
+            intent: null
+          - id: 105
+            archetype: 7000203
+            region: 2
+            faction: null
+            squad: null
+            position:
+            - 50.0
+            - 0.0
+            - 1.0
+            health: 100.0
+            max_health: 100.0
+            life: Unmaterialized
+            revision: 10
+            generation: 2
+            target: null
+            task: null
+            claim: null
+            inventory: []
+            intent: null
+          - id: 106
+            archetype: 7000201
+            region: 2
+            faction: 1
+            squad: null
+            position:
+            - 43.0
+            - 0.0
+            - 4.0
+            health: 100.0
+            max_health: 100.0
+            life: Unmaterialized
+            revision: 11
+            generation: 2
+            target: null
+            task: null
+            claim: null
+            inventory: []
+            intent: null
+          - id: 107
+            archetype: 7000202
+            region: 1
+            faction: 2
+            squad: null
+            position:
+            - 5.0
+            - 0.0
+            - -4.0
+            health: 94.899994
+            max_health: 100.0
+            life: Unmaterialized
+            revision: 17
+            generation: 2
+            target: null
+            task: null
+            claim: null
+            inventory:
+            - id: 10002
+              asset: 9102
+              quantity: 1
+            intent: null
+          - id: 108
+            archetype: 7000201
+            region: 3
+            faction: 1
+            squad: null
+            position:
+            - 91.0
+            - -0.0
+            - 2.0
+            health: 97.2
+            max_health: 100.0
+            life: Active
+            revision: 10
+            generation: 1
+            target: null
+            task: null
+            claim: null
+            inventory: []
+            intent: null
+          - id: 109
+            archetype: 7000202
+            region: 3
+            faction: 2
+            squad: null
+            position:
+            - 93.0
+            - -0.0
+            - -4.0
+            health: 100.0
+            max_health: 100.0
+            life: Active
+            revision: 9
+            generation: 1
+            target: null
+            task: null
+            claim: null
+            inventory: []
+            intent: null
+          loot: []
+        clock:
+          tick: 168
+          tick_micros: 100000
+          pending_micros: 0
+          pending_submicro_nanos: 250
+          fractional_nanos: 0.0
+        jobs:
+        - agent: 105
+          due: 171
+          priority: 0
+          interval: 10
+        - agent: 106
+          due: 171
+          priority: 0
+          interval: 10
+        - agent: 104
+          due: 172
+          priority: 0
+          interval: 10
+        - agent: 101
+          due: 173
+          priority: 0
+          interval: 10
+        - agent: 107
+          due: 173
+          priority: 0
+          interval: 10
+        - agent: 102
+          due: 176
+          priority: 0
+          interval: 10
+        paused: false
+        scale_ppm: 1000000
+        scale_remainder: 0
+      regions:
+      - id: 1
+        scene: 7000101
+      - id: 2
+        scene: 7000102
+      - id: 3
+        scene: 7000103
+      portals:
+      - id: 11
+        from: 1
+        to: 2
+        exit:
+        - 20.0
+        - 0.0
+        - 0.0
+        entry:
+        - 28.0
+        - 0.0
+        - 0.0
+        travel_ticks: 40
+        allowed_classes: 18446744073709551615
+        danger_cost: 1
+        open: true
+      - id: 12
+        from: 2
+        to: 1
+        exit:
+        - 28.0
+        - 0.0
+        - 0.0
+        entry:
+        - 20.0
+        - 0.0
+        - 0.0
+        travel_ticks: 40
+        allowed_classes: 18446744073709551615
+        danger_cost: 1
+        open: true
+      - id: 13
+        from: 2
+        to: 3
+        exit:
+        - 68.0
+        - 0.0
+        - 0.0
+        entry:
+        - 76.0
+        - 0.0
+        - 0.0
+        travel_ticks: 40
+        allowed_classes: 18446744073709551615
+        danger_cost: 4
+        open: true
+      - id: 14
+        from: 3
+        to: 2
+        exit:
+        - 76.0
+        - 0.0
+        - 0.0
+        entry:
+        - 68.0
+        - 0.0
+        - 0.0
+        travel_ticks: 40
+        allowed_classes: 18446744073709551615
+        danger_cost: 4
+        open: true
+      travel:
+      - agent: 102
+        route:
+          start: 1
+          destination: 3
+          portals:
+          - 11
+          - 13
+          revision: 10
+          cost: 5514
+          local_paths:
+          - points:
+            - - 8.977991
+              - -0.0
+              - -0.109194055
+            - - 9.049999
+              - -0.0
+              - -0.14999962
+            - - 9.450001
+              - -0.0
+              - -0.14999962
+            - - 20.0
+              - -0.0
+              - 0.0
+            travel_ticks: 56
+          - points:
+            - - 28.0
+              - -0.0
+              - 0.0
+            - - 25.85
+              - -0.0
+              - -1.9499998
+            - - 25.85
+              - -0.0
+              - -14.15
+            - - 70.05
+              - -0.0
+              - -14.15
+            - - 70.05
+              - -0.0
+              - -1.5500002
+            - - 68.0
+              - -0.0
+              - 0.0
+            travel_ticks: 373
+        cursor: 1
+        progress_units: 0
+        local_progress_units: 20000
+        departing: false
+        last_tick: 165
+        class: 0
+        danger_weight: 1001
+        load_permille: 0
+        speed_permille: 1000
+        status: Moving
+        wait_since: null
+        last_health_permille: 1000
+      - agent: 104
+        route:
+          start: 3
+          destination: 1
+          portals:
+          - 14
+          - 12
+          revision: 10
+          cost: 595
+          local_paths:
+          - points:
+            - - 103.0
+              - -0.0
+              - 2.0
+            - - 97.65
+              - -0.0
+              - 0.050001144
+            - - 89.25
+              - -0.0
+              - -0.14999962
+            - - 76.0
+              - -0.0
+              - 0.0
+            travel_ticks: 137
+          - points:
+            - - 68.0
+              - -0.0
+              - 0.0
+            - - 70.05
+              - -0.0
+              - -1.5500002
+            - - 70.05
+              - -0.0
+              - -14.15
+            - - 25.85
+              - -0.0
+              - -14.15
+            - - 25.85
+              - -0.0
+              - -1.9499998
+            - - 28.0
+              - -0.0
+              - 0.0
+            travel_ticks: 373
+        cursor: 0
+        progress_units: 21000
+        local_progress_units: 137000
+        departing: true
+        last_tick: 162
+        class: 0
+        danger_weight: 1
+        load_permille: 0
+        speed_permille: 1000
+        status: Moving
+        wait_since: null
+        last_health_permille: 1000
+      local_bakes:
+      - region: 1
+        links:
+        - from: !Entry 12
+          to: 11
+          path:
+            points:
+            - - 20.0
+              - -0.0
+              - 0.0
+            - - 20.0
+              - -0.0
+              - 0.0
+            travel_ticks: 0
+        - from: !Exit 11
+          to: 11
+          path:
+            points:
+            - - 20.0
+              - -0.0
+              - 0.0
+            - - 20.0
+              - -0.0
+              - 0.0
+            travel_ticks: 0
+      - region: 2
+        links:
+        - from: !Entry 11
+          to: 12
+          path:
+            points:
+            - - 28.0
+              - -0.0
+              - 0.0
+            - - 28.0
+              - -0.0
+              - 0.0
+            travel_ticks: 0
+        - from: !Entry 11
+          to: 13
+          path:
+            points:
+            - - 28.0
+              - -0.0
+              - 0.0
+            - - 25.85
+              - -0.0
+              - -1.9499998
+            - - 25.85
+              - -0.0
+              - -14.15
+            - - 70.05
+              - -0.0
+              - -14.15
+            - - 70.05
+              - -0.0
+              - -1.5500002
+            - - 68.0
+              - -0.0
+              - 0.0
+            travel_ticks: 373
+        - from: !Entry 14
+          to: 12
+          path:
+            points:
+            - - 68.0
+              - -0.0
+              - 0.0
+            - - 70.05
+              - -0.0
+              - -1.5500002
+            - - 70.05
+              - -0.0
+              - -14.15
+            - - 25.85
+              - -0.0
+              - -14.15
+            - - 25.85
+              - -0.0
+              - -1.9499998
+            - - 28.0
+              - -0.0
+              - 0.0
+            travel_ticks: 373
+        - from: !Entry 14
+          to: 13
+          path:
+            points:
+            - - 68.0
+              - -0.0
+              - 0.0
+            - - 68.0
+              - -0.0
+              - 0.0
+            travel_ticks: 0
+        - from: !Exit 12
+          to: 12
+          path:
+            points:
+            - - 28.0
+              - -0.0
+              - 0.0
+            - - 28.0
+              - -0.0
+              - 0.0
+            travel_ticks: 0
+        - from: !Exit 12
+          to: 13
+          path:
+            points:
+            - - 28.0
+              - -0.0
+              - 0.0
+            - - 25.85
+              - -0.0
+              - -1.9499998
+            - - 25.85
+              - -0.0
+              - -14.15
+            - - 70.05
+              - -0.0
+              - -14.15
+            - - 70.05
+              - -0.0
+              - -1.5500002
+            - - 68.0
+              - -0.0
+              - 0.0
+            travel_ticks: 373
+        - from: !Exit 13
+          to: 12
+          path:
+            points:
+            - - 68.0
+              - -0.0
+              - 0.0
+            - - 70.05
+              - -0.0
+              - -1.5500002
+            - - 70.05
+              - -0.0
+              - -14.15
+            - - 25.85
+              - -0.0
+              - -14.15
+            - - 25.85
+              - -0.0
+              - -1.9499998
+            - - 28.0
+              - -0.0
+              - 0.0
+            travel_ticks: 373
+        - from: !Exit 13
+          to: 13
+          path:
+            points:
+            - - 68.0
+              - -0.0
+              - 0.0
+            - - 68.0
+              - -0.0
+              - 0.0
+            travel_ticks: 0
+      - region: 3
+        links:
+        - from: !Entry 13
+          to: 14
+          path:
+            points:
+            - - 76.0
+              - -0.0
+              - 0.0
+            - - 76.0
+              - -0.0
+              - 0.0
+            travel_ticks: 0
+        - from: !Exit 14
+          to: 14
+          path:
+            points:
+            - - 76.0
+              - -0.0
+              - 0.0
+            - - 76.0
+              - -0.0
+              - 0.0
+            travel_ticks: 0
+      lod:
+      - agent: 101
+        lod: Abstract
+        changed: 52
+      - agent: 102
+        lod: Abstract
+        changed: 105
+      - agent: 103
+        lod: Full
+        changed: 159
+      - agent: 104
+        lod: Abstract
+        changed: 141
+      - agent: 105
+        lod: Abstract
+        changed: 110
+      - agent: 106
+        lod: Abstract
+        changed: 110
+      - agent: 107
+        lod: Abstract
+        changed: 52
+      - agent: 108
+        lod: Full
+        changed: 159
+      - agent: 109
+        lod: Full
+        changed: 159
+      travel_due:
+      - - 102
+        - 175
+      - - 104
+        - 172
+      topology_revision: 10
+      topology_seen: 10
+      portal_capacity:
+        11: 2
+        12: 2
+        13: 2
+        14: 2
+      region_pins:
+      - - 1
+        - Player
+      - - 1
+        - Session
+      cognition:
+        terrain:
+          day_ticks: 864000
+          definitions:
+          - id: 5001
+            region: 1
+            entrance:
+            - -4.0
+            - 0.0
+            - 0.0
+            exit:
+            - 4.0
+            - 0.0
+            - 0.0
+            jobs:
+            - id: 6001
+              action: 8001
+              capacity: 4
+              priority: 10
+              archetypes: []
+              factions: []
+              opens_at: 0
+              closes_at: 0
+              max_threat: 0.8
+            - id: 6011
+              action: 8011
+              capacity: 3
+              priority: 8
+              archetypes: []
+              factions: []
+              opens_at: 0
+              closes_at: 0
+              max_threat: 1.0
+          - id: 5002
+            region: 2
+            entrance:
+            - 44.0
+            - 0.0
+            - 0.0
+            exit:
+            - 52.0
+            - 0.0
+            - 0.0
+            jobs:
+            - id: 6002
+              action: 8002
+              capacity: 4
+              priority: 10
+              archetypes: []
+              factions: []
+              opens_at: 0
+              closes_at: 0
+              max_threat: 0.8
+            - id: 6012
+              action: 8012
+              capacity: 3
+              priority: 8
+              archetypes: []
+              factions: []
+              opens_at: 0
+              closes_at: 0
+              max_threat: 1.0
+          - id: 5003
+            region: 3
+            entrance:
+            - 92.0
+            - 0.0
+            - 0.0
+            exit:
+            - 100.0
+            - 0.0
+            - 0.0
+            jobs:
+            - id: 6003
+              action: 8003
+              capacity: 4
+              priority: 10
+              archetypes: []
+              factions: []
+              opens_at: 0
+              closes_at: 0
+              max_threat: 0.8
+            - id: 6013
+              action: 8013
+              capacity: 3
+              priority: 8
+              archetypes: []
+              factions: []
+              opens_at: 0
+              closes_at: 0
+              max_threat: 1.0
+          leases: []
+          next_generation: 13
+        needs:
+          profiles:
+            7000201:
+              rules:
+                Fatigue:
+                  initial: 0.2
+                  rate_per_second: 0.00065
+                  urgent_at: 0.55
+                  critical_at: 0.85
+                  trait_multiplier: 1.0
+                Resources:
+                  initial: 0.6
+                  rate_per_second: 0.0003
+                  urgent_at: 0.65
+                  critical_at: 0.9
+                  trait_multiplier: 1.0
+              traits: {}
+            7000202:
+              rules:
+                Fatigue:
+                  initial: 0.2
+                  rate_per_second: 0.00065
+                  urgent_at: 0.55
+                  critical_at: 0.85
+                  trait_multiplier: 1.0
+                Resources:
+                  initial: 0.6
+                  rate_per_second: 0.0003
+                  urgent_at: 0.65
+                  critical_at: 0.9
+                  trait_multiplier: 1.0
+              traits: {}
+            7000203:
+              rules:
+                Fatigue:
+                  initial: 0.2
+                  rate_per_second: 0.00065
+                  urgent_at: 0.55
+                  critical_at: 0.85
+                  trait_multiplier: 1.0
+                Resources:
+                  initial: 0.6
+                  rate_per_second: 0.0003
+                  urgent_at: 0.65
+                  critical_at: 0.9
+                  trait_multiplier: 1.0
+              traits: {}
+          states:
+            101:
+              last_tick: 159
+              urgency:
+                Fatigue: 0.21033505
+                Resources: 0.40477
+              modifiers: []
+            102:
+              last_tick: 166
+              urgency:
+                Fatigue: 0.21079004
+                Resources: 0.40497997
+              modifiers: []
+            103:
+              last_tick: 159
+              urgency:
+                Fatigue: 0.21033505
+                Resources: 0.40476993
+              modifiers: []
+            104:
+              last_tick: 162
+              urgency:
+                Fatigue: 0.21053004
+                Resources: 0.40485993
+              modifiers: []
+            105:
+              last_tick: 161
+              urgency:
+                Fatigue: 0.21046504
+                Resources: 0.40482992
+              modifiers: []
+            106:
+              last_tick: 161
+              urgency:
+                Fatigue: 0.21046504
+                Resources: 0.40482992
+              modifiers: []
+            107:
+              last_tick: 159
+              urgency:
+                Fatigue: 0.21033505
+                Resources: 0.40477
+              modifiers: []
+            108:
+              last_tick: 159
+              urgency:
+                Fatigue: 0.21033505
+                Resources: 0.40476993
+              modifiers: []
+            109:
+              last_tick: 159
+              urgency:
+                Fatigue: 0.20838504
+                Resources: 0.40386987
+              modifiers: []
+        utility:
+          active:
+            101:
+              id: 8501
+              since: 1
+            102:
+              id: 8501
+              since: 1
+            103:
+              id: 8501
+              since: 1
+            104:
+              id: 8501
+              since: 1
+            105:
+              id: 8501
+              since: 1
+            106:
+              id: 8501
+              since: 1
+            107:
+              id: 8501
+              since: 1
+            108:
+              id: 8501
+              since: 1
+            109:
+              id: 8501
+              since: 31
+          cooldown_until: {}
+        knowledge:
+          memories:
+            101:
+              107:
+                target: 107
+                region: 1
+                last_position:
+                - 5.0
+                - 0.0
+                - -4.0
+                observed: 55
+                confidence: 0.65
+                source: WorldEvent
+            103:
+              108:
+                target: 108
+                region: 3
+                last_position:
+                - 91.0
+                - 0.0
+                - 2.0
+                observed: 3
+                confidence: 0.65
+                source: WorldEvent
+        behavior:
+          next_generation: 12
+          tickets: []
+        programs:
+          7000201:
+          - goal:
+              id: 8501
+              base: 0.7
+              weight: 1.0
+              considerations:
+              - source: !Need Fatigue
+                curve: Inverse
+                weight: 0.6
+                required_minimum: null
+              - source: !Need Resources
+                curve: Linear
+                weight: 0.7
+                required_minimum: null
+              emergency: false
+              cooldown_ticks: 0
+              min_commit_ticks: 2
+              inertia: 0.02
+            desired:
+            - key: 9001
+              value: !Bool true
+            actions:
+            - id: 8001
+              preconditions: []
+              effects:
+              - key: 9001
+                value: !Bool true
+              - key: 9002
+                value: !Bool false
+              cost: 5
+              online_only: false
+              needs_claim: true
+            - id: 8002
+              preconditions: []
+              effects:
+              - key: 9001
+                value: !Bool true
+              - key: 9002
+                value: !Bool false
+              cost: 5
+              online_only: false
+              needs_claim: true
+            - id: 8003
+              preconditions: []
+              effects:
+              - key: 9001
+                value: !Bool true
+              - key: 9002
+                value: !Bool false
+              cost: 5
+              online_only: false
+              needs_claim: true
+            relief:
+              8001:
+                Resources: 0.2
+              8002:
+                Resources: 0.2
+              8003:
+                Resources: 0.2
+          - goal:
+              id: 8502
+              base: 0.45
+              weight: 1.0
+              considerations:
+              - source: !Need Fatigue
+                curve: Linear
+                weight: 1.2
+                required_minimum: null
+              emergency: false
+              cooldown_ticks: 0
+              min_commit_ticks: 1
+              inertia: 0.0
+            desired:
+            - key: 9002
+              value: !Bool true
+            actions:
+            - id: 8011
+              preconditions: []
+              effects:
+              - key: 9002
+                value: !Bool true
+              - key: 9001
+                value: !Bool false
+              cost: 7
+              online_only: false
+              needs_claim: true
+            - id: 8012
+              preconditions: []
+              effects:
+              - key: 9002
+                value: !Bool true
+              - key: 9001
+                value: !Bool false
+              cost: 7
+              online_only: false
+              needs_claim: true
+            - id: 8013
+              preconditions: []
+              effects:
+              - key: 9002
+                value: !Bool true
+              - key: 9001
+                value: !Bool false
+              cost: 7
+              online_only: false
+              needs_claim: true
+            relief:
+              8011:
+                Fatigue: 0.65
+              8012:
+                Fatigue: 0.65
+              8013:
+                Fatigue: 0.65
+          7000202:
+          - goal:
+              id: 8501
+              base: 0.7
+              weight: 1.0
+              considerations:
+              - source: !Need Fatigue
+                curve: Inverse
+                weight: 0.6
+                required_minimum: null
+              - source: !Need Resources
+                curve: Linear
+                weight: 0.7
+                required_minimum: null
+              emergency: false
+              cooldown_ticks: 0
+              min_commit_ticks: 2
+              inertia: 0.02
+            desired:
+            - key: 9001
+              value: !Bool true
+            actions:
+            - id: 8001
+              preconditions: []
+              effects:
+              - key: 9001
+                value: !Bool true
+              - key: 9002
+                value: !Bool false
+              cost: 5
+              online_only: false
+              needs_claim: true
+            - id: 8002
+              preconditions: []
+              effects:
+              - key: 9001
+                value: !Bool true
+              - key: 9002
+                value: !Bool false
+              cost: 5
+              online_only: false
+              needs_claim: true
+            - id: 8003
+              preconditions: []
+              effects:
+              - key: 9001
+                value: !Bool true
+              - key: 9002
+                value: !Bool false
+              cost: 5
+              online_only: false
+              needs_claim: true
+            relief:
+              8001:
+                Resources: 0.2
+              8002:
+                Resources: 0.2
+              8003:
+                Resources: 0.2
+          - goal:
+              id: 8502
+              base: 0.45
+              weight: 1.0
+              considerations:
+              - source: !Need Fatigue
+                curve: Linear
+                weight: 1.2
+                required_minimum: null
+              emergency: false
+              cooldown_ticks: 0
+              min_commit_ticks: 1
+              inertia: 0.0
+            desired:
+            - key: 9002
+              value: !Bool true
+            actions:
+            - id: 8011
+              preconditions: []
+              effects:
+              - key: 9002
+                value: !Bool true
+              - key: 9001
+                value: !Bool false
+              cost: 7
+              online_only: false
+              needs_claim: true
+            - id: 8012
+              preconditions: []
+              effects:
+              - key: 9002
+                value: !Bool true
+              - key: 9001
+                value: !Bool false
+              cost: 7
+              online_only: false
+              needs_claim: true
+            - id: 8013
+              preconditions: []
+              effects:
+              - key: 9002
+                value: !Bool true
+              - key: 9001
+                value: !Bool false
+              cost: 7
+              online_only: false
+              needs_claim: true
+            relief:
+              8011:
+                Fatigue: 0.65
+              8012:
+                Fatigue: 0.65
+              8013:
+                Fatigue: 0.65
+          7000203:
+          - goal:
+              id: 8501
+              base: 0.7
+              weight: 1.0
+              considerations:
+              - source: !Need Fatigue
+                curve: Inverse
+                weight: 0.6
+                required_minimum: null
+              - source: !Need Resources
+                curve: Linear
+                weight: 0.7
+                required_minimum: null
+              emergency: false
+              cooldown_ticks: 0
+              min_commit_ticks: 2
+              inertia: 0.02
+            desired:
+            - key: 9001
+              value: !Bool true
+            actions:
+            - id: 8001
+              preconditions: []
+              effects:
+              - key: 9001
+                value: !Bool true
+              - key: 9002
+                value: !Bool false
+              cost: 5
+              online_only: false
+              needs_claim: true
+            - id: 8002
+              preconditions: []
+              effects:
+              - key: 9001
+                value: !Bool true
+              - key: 9002
+                value: !Bool false
+              cost: 5
+              online_only: false
+              needs_claim: true
+            - id: 8003
+              preconditions: []
+              effects:
+              - key: 9001
+                value: !Bool true
+              - key: 9002
+                value: !Bool false
+              cost: 5
+              online_only: false
+              needs_claim: true
+            relief:
+              8001:
+                Resources: 0.2
+              8002:
+                Resources: 0.2
+              8003:
+                Resources: 0.2
+          - goal:
+              id: 8502
+              base: 0.45
+              weight: 1.0
+              considerations:
+              - source: !Need Fatigue
+                curve: Linear
+                weight: 1.2
+                required_minimum: null
+              emergency: false
+              cooldown_ticks: 0
+              min_commit_ticks: 1
+              inertia: 0.0
+            desired:
+            - key: 9002
+              value: !Bool true
+            actions:
+            - id: 8011
+              preconditions: []
+              effects:
+              - key: 9002
+                value: !Bool true
+              - key: 9001
+                value: !Bool false
+              cost: 7
+              online_only: false
+              needs_claim: true
+            - id: 8012
+              preconditions: []
+              effects:
+              - key: 9002
+                value: !Bool true
+              - key: 9001
+                value: !Bool false
+              cost: 7
+              online_only: false
+              needs_claim: true
+            - id: 8013
+              preconditions: []
+              effects:
+              - key: 9002
+                value: !Bool true
+              - key: 9001
+                value: !Bool false
+              cost: 7
+              online_only: false
+              needs_claim: true
+            relief:
+              8011:
+                Fatigue: 0.65
+              8012:
+                Fatigue: 0.65
+              8013:
+                Fatigue: 0.65
+        facts:
+          101:
+            9001: !Bool true
+            9002: !Bool false
+          102:
+            9001: !Bool true
+            9002: !Bool false
+          103:
+            9001: !Bool true
+            9002: !Bool false
+          104:
+            9001: !Bool true
+            9002: !Bool false
+          105:
+            9001: !Bool true
+            9002: !Bool false
+          106:
+            9001: !Bool true
+            9002: !Bool false
+          107:
+            9001: !Bool true
+            9002: !Bool false
+          108:
+            9001: !Bool true
+            9002: !Bool false
+          109:
+            9001: !Bool true
+            9002: !Bool false
+        contexts:
+          103:
+            factors: {}
+            traits: {}
+            threat: 0.0
+          104:
+            factors: {}
+            traits: {}
+            threat: 0.0
+          108:
+            factors: {}
+            traits: {}
+            threat: 0.0
+          109:
+            factors: {}
+            traits: {}
+            threat: 0.0
+        fact_revision:
+          101: 1
+          102: 1
+          103: 1
+          104: 1
+          105: 1
+          106: 1
+          107: 1
+          108: 1
+          109: 1
+        next_decision:
+          101: 169
+          102: 176
+          103: 169
+          104: 172
+          105: 171
+          106: 171
+          107: 169
+          108: 169
+          109: 169
+        offline_finish: {}
+        retry_after: {}
+        failure_count: {}
+        blocked_actions: {}
+        requested: {}
+      strategic:
+        squads:
+          squads:
+          - id: 501
+            leader: 101
+            faction: 1
+            roles:
+              101: Leader
+              102: Fighter
+            formation: Column
+            order:
+              destination: 1
+              rally:
+              - 20.0
+              - 0.0
+              - 0.0
+              goal: null
+              issued: 10
+              priority: 10
+            overrides: {}
+            morale: 0.8
+            revision: 1
+          - id: 502
+            leader: 103
+            faction: 2
+            roles:
+              103: Leader
+              104: Scout
+            formation: Wedge
+            order: null
+            overrides: {}
+            morale: 0.65
+            revision: 0
+        factions:
+          policies:
+          - id: 1
+            expansion: true
+            military: true
+            allow_trade: true
+            hostility_below: -20
+            alliance_above: 50
+            max_territories: 3
+            morale_to_obey: 0.2
+          - id: 2
+            expansion: true
+            military: true
+            allow_trade: false
+            hostility_below: -20
+            alliance_above: 50
+            max_territories: 3
+            morale_to_obey: 0.2
+          relationships:
+            ? - 1
+              - 2
+            : -75
+          reputation: {}
+          last_changes: {}
+        combat:
+          engagements:
+          - id: 2
+            a: 101
+            b: 107
+            a_profile:
+              power: 4.0
+              accuracy: 0.45
+              cover: 0.2
+              morale: 0.75
+              retreat_below: 0.25
+              range: 25.0
+              ammo: null
+              ammo_per_volley: 0
+            b_profile:
+              power: 3.5
+              accuracy: 0.35
+              cover: 0.15
+              morale: 0.5
+              retreat_below: 0.2
+              range: 25.0
+              ammo: null
+              ammo_per_volley: 0
+            interval_ticks: 10
+            next_due: 175
+            seed: 42
+          next_id: 3
+        territories:
+          regions:
+          - definition:
+              region: 1
+              neighbors:
+              - 2
+              strategic_value: 5
+              capture_threshold: 100
+              contest_per_agent: 6
+              cooldown_ticks: 40
+              peaceful: true
+              protected: false
+              supply_item: 9101
+              minimum_supply: 2
+            owner: 1
+            influence: {}
+            cooldown_until: 0
+            last_tick: 168
+            supply_ratio: 0.0
+          - definition:
+              region: 2
+              neighbors:
+              - 1
+              - 3
+              strategic_value: 9
+              capture_threshold: 100
+              contest_per_agent: 6
+              cooldown_ticks: 40
+              peaceful: true
+              protected: false
+              supply_item: 9101
+              minimum_supply: 2
+            owner: null
+            influence: {}
+            cooldown_until: 0
+            last_tick: 168
+            supply_ratio: 0.0
+          - definition:
+              region: 3
+              neighbors:
+              - 2
+              strategic_value: 5
+              capture_threshold: 100
+              contest_per_agent: 6
+              cooldown_ticks: 40
+              peaceful: false
+              protected: false
+              supply_item: 9101
+              minimum_supply: 2
+            owner: 2
+            influence: {}
+            cooldown_until: 0
+            last_tick: 168
+            supply_ratio: 1.0
+          cursor: 3
+        trade:
+          definitions:
+          - id: 9201
+            asset: 9101
+            unit_weight: 1
+            max_stack: 100
+            max_durability: 1
+            base_price: 10
+          - id: 9202
+            asset: 9102
+            unit_weight: 1
+            max_stack: 100
+            max_durability: 1
+            base_price: 24
+          wallets:
+            101: 50
+            105: 500
+            106: 40
+          weight_caps: {}
+          durability: {}
+          reservations: []
+          next_item_instance: 0
+        economy:
+          interval_ticks: 300
+          markets:
+          - region: 1
+            stock:
+              9101: 0
+              9102: 10
+            capacity:
+              9101: 500
+              9102: 500
+            production:
+              9101: 8
+            consumption:
+              9101: 2
+            base_price:
+              9101: 10
+              9102: 24
+            min_price: 1
+            max_price: 1000
+            last_tick: 0
+          - region: 2
+            stock:
+              9101: 0
+              9102: 10
+            capacity:
+              9101: 500
+              9102: 500
+            production:
+              9101: 1
+            consumption:
+              9101: 4
+            base_price:
+              9101: 10
+              9102: 24
+            min_price: 1
+            max_price: 1000
+            last_tick: 0
+          - region: 3
+            stock:
+              9101: 135
+              9102: 10
+            capacity:
+              9101: 500
+              9102: 500
+            production:
+              9101: 0
+            consumption:
+              9101: 3
+            base_price:
+              9101: 10
+              9102: 24
+            min_price: 1
+            max_price: 1000
+            last_tick: 0
+          routes:
+          - from: 1
+            to: 2
+            cargo: 9101
+            max_per_delivery: 10
+            travel_ticks: 50
+            agent_class: 0
+          - from: 2
+            to: 3
+            cargo: 9101
+            max_per_delivery: 3
+            travel_ticks: 65
+            agent_class: 0
+          recipes: []
+          shipments: []
+          tasks:
+          - id: 1
+            region: 1
+            item: 9101
+            missing: 4
+            kind: Purchase
+            raised: 10
+          - id: 2
+            region: 2
+            item: 9101
+            missing: 8
+            kind: Deliver
+            raised: 81
+          next_shipment: 55
+          next_task: 3
+          ledger:
+            production: {}
+            consumption: {}
+            losses: {}
+            transformed_in: {}
+            transformed_out: {}
+        population:
+          spawners:
+          - rule:
+              id: 8101
+              archetype: 7000201
+              faction: 1
+              region: 1
+              markers:
+              - - -5.0
+                - 0.0
+                - -6.0
+              - - 4.0
+                - 0.0
+                - 5.0
+              capacity: 6
+              target: 3
+              max_global: 12
+              min_cooldown_ticks: 100
+              max_health: 100.0
+              resource: null
+              max_age_ticks: 0
+              migration_destinations:
+              - 2
+              prey: null
+              predator_pressure: 0.0
+              active_window: null
+              season_days: null
+            next_spawn: 220
+            counter: 0
+          - rule:
+              id: 8102
+              archetype: 7000202
+              faction: 2
+              region: 3
+              markers:
+              - - 93.0
+                - 0.0
+                - -4.0
+              - - 102.0
+                - 0.0
+                - 4.0
+              capacity: 5
+              target: 3
+              max_global: 10
+              min_cooldown_ticks: 120
+              max_health: 100.0
+              resource: null
+              max_age_ticks: 0
+              migration_destinations:
+              - 2
+              prey: null
+              predator_pressure: 0.0
+              active_window: null
+              season_days: null
+            next_spawn: 270
+            counter: 1
+          born_at:
+            109: 30
+          protected:
+          - 105
+        events:
+          next_id: 7
+          max_pending: 4096
+          max_history: 1024
+          pending: []
+          history:
+          - id: 3
+            key: 11400714819323198492
+            scheduled: 10
+            expires: 130
+            scope:
+              region: 1
+              faction: null
+              agent: null
+            kind: !Supply
+              region: 1
+              item: 9101
+              shortage: 4
+            repeat_ticks: 0
+            critical: false
+          - id: 4
+            key: 501
+            scheduled: 10
+            expires: 130
+            scope:
+              region: 1
+              faction: 1
+              agent: null
+            kind: !SquadOrder
+              squad: 501
+              destination: 1
+            repeat_ticks: 0
+            critical: false
+          - id: 1
+            key: 10001
+            scheduled: 25
+            expires: 150
+            scope:
+              region: 3
+              faction: null
+              agent: null
+            kind: !Hazard
+              region: 3
+              intensity: 0.6
+              duration: 70
+            repeat_ticks: 0
+            critical: false
+          - id: 5
+            key: 6746062367688676603
+            scheduled: 30
+            expires: 150
+            scope:
+              region: 3
+              faction: null
+              agent: 109
+            kind: !Population
+              region: 3
+              archetype: 7000202
+              count: 1
+            repeat_ticks: 0
+            critical: false
+          - id: 2
+            key: 10002
+            scheduled: 50
+            expires: 150
+            scope:
+              region: 1
+              faction: null
+              agent: null
+            kind: !Rumor
+              observer: 101
+              target: 103
+              confidence: 0.6
+            repeat_ticks: 0
+            critical: false
+          - id: 6
+            key: 4354685564936845347
+            scheduled: 81
+            expires: 201
+            scope:
+              region: 2
+              faction: null
+              agent: null
+            kind: !Supply
+              region: 2
+              item: 9101
+              shortage: 1
+            repeat_ticks: 0
+            critical: false
+          subscriptions: []
+        combat_profiles:
+          7000201:
+            power: 4.0
+            accuracy: 0.45
+            cover: 0.2
+            morale: 0.75
+            retreat_below: 0.25
+            range: 25.0
+            ammo: null
+            ammo_per_volley: 0
+          7000202:
+            power: 3.5
+            accuracy: 0.35
+            cover: 0.15
+            morale: 0.5
+            retreat_below: 0.2
+            range: 25.0
+            ammo: null
+            ammo_per_volley: 0
+        automatic_combat: true
+        hazards: {}
+        economic_goals: {}
+        assigned_tasks: {}
+        shelters:
+        - region: 1
+          terrain: 5001
+          job: 6001
+          minimum_threat: 0.5
+          ttl_ticks: 50
+          goal: null
+      quests:
+        leases:
+        - quest: 9901
+          owner: 105
+          constraint: !Protect 105
+          strength: Hard
+          priority: 100
+          expires: 100000
+          generation: 1
+        - quest: 9901
+          owner: 105
+          constraint: !NoCombat 105
+          strength: Hard
+          priority: 100
+          expires: 100000
+          generation: 2
+        tasks: []
+        next_generation: 3
+        next_task: 1
+        authorized_player: []
+      schema: 2
+      adaptive_budget:
+        base: 4096
+        burst: 0
+        full_burst_at: 32
+        critical_event_reserve: 128
+    primary: 1
+    player_region: 1
+    loaded:
+    - - 1
+      - - 800200
+        - 800201
+        - 800202
+        - 800203
+        - 800204
+        - 800205
+        - 800206
+        - 800207
+        - 800208
+        - 800209
+        - 800210
+        - 800211
+        - 42932046906372691
+        - 1832891712342616395
+        - 3107987780622860094
+        - 7643711541337745843
+        - 9330430138799454785
+        - 9694607823222858434
+        - 11287615724312928973
+        - 14077525095316224943
+        - 16835746469966332786
+        - 17688322479281878809
+    - - 2
+      - - 800300
+        - 800301
+        - 800302
+        - 800303
+        - 800304
+        - 800305
+        - 800306
+        - 800307
+        - 800308
+        - 800309
+        - 800310
+        - 800311
+        - 800312
+        - 800313
+    - - 3
+      - - 800400
+        - 800401
+        - 800402
+        - 800403
+        - 800404
+        - 800405
+        - 800406
+        - 800407
+        - 800408
+        - 800409
+        - 800410
+    bindings:
+    - - 103
+      - 16445101120653529411
+      - - 16445101120653529411
+    - - 108
+      - 54655529590307775
+      - - 54655529590307775
+    - - 109
+      - 3831712866295338375
+      - - 3831712866295338375
+    corpses: []
+    animation_cache:
+      101: |
+        []
+      102: |
+        []
+      104: |
+        []
+      105: |
+        []
+      106: |
+        []
+      107: |
+        []
+    presentation:
+      101:
+        critical: false
+        root_height: 1.05
+        health_variable: hp
+        route_goal_variable: null
+        route_active_variable: null
+        route_speed_variable: null
+        agent_id_variable: null
+        handoff_variable: null
+        speed_mps: 2.0
+        capsule_radius: 0.3
+        capsule_half_height: 0.6
+      102:
+        critical: false
+        root_height: 1.05
+        health_variable: hp
+        route_goal_variable: null
+        route_active_variable: null
+        route_speed_variable: null
+        agent_id_variable: null
+        handoff_variable: null
+        speed_mps: 2.0
+        capsule_radius: 0.3
+        capsule_half_height: 0.6
+      103:
+        critical: false
+        root_height: 1.05
+        health_variable: hp
+        route_goal_variable: null
+        route_active_variable: null
+        route_speed_variable: null
+        agent_id_variable: null
+        handoff_variable: null
+        speed_mps: 2.0
+        capsule_radius: 0.3
+        capsule_half_height: 0.6
+      104:
+        critical: false
+        root_height: 1.05
+        health_variable: hp
+        route_goal_variable: null
+        route_active_variable: null
+        route_speed_variable: null
+        agent_id_variable: null
+        handoff_variable: null
+        speed_mps: 2.0
+        capsule_radius: 0.3
+        capsule_half_height: 0.6
+      105:
+        critical: false
+        root_height: 1.05
+        health_variable: hp
+        route_goal_variable: null
+        route_active_variable: null
+        route_speed_variable: null
+        agent_id_variable: null
+        handoff_variable: null
+        speed_mps: 2.0
+        capsule_radius: 0.3
+        capsule_half_height: 0.6
+      106:
+        critical: false
+        root_height: 1.05
+        health_variable: hp
+        route_goal_variable: null
+        route_active_variable: null
+        route_speed_variable: null
+        agent_id_variable: null
+        handoff_variable: null
+        speed_mps: 2.0
+        capsule_radius: 0.3
+        capsule_half_height: 0.6
+      107:
+        critical: false
+        root_height: 1.05
+        health_variable: hp
+        route_goal_variable: null
+        route_active_variable: null
+        route_speed_variable: null
+        agent_id_variable: null
+        handoff_variable: null
+        speed_mps: 2.0
+        capsule_radius: 0.3
+        capsule_half_height: 0.6
+      108:
+        critical: false
+        root_height: 1.05
+        health_variable: hp
+        route_goal_variable: null
+        route_active_variable: null
+        route_speed_variable: null
+        agent_id_variable: null
+        handoff_variable: null
+        speed_mps: 2.0
+        capsule_radius: 0.3
+        capsule_half_height: 0.6
+    streaming:
+    - region: 1
+      min:
+      - -24.0
+      - -10.0
+      - -16.0
+      max:
+      - 24.0
+      - 30.0
+      - 16.0
+      load_distance: 12.0
+      unload_distance: 28.0
+    - region: 2
+      min:
+      - 24.0
+      - -10.0
+      - -16.0
+      max:
+      - 72.0
+      - 30.0
+      - 16.0
+      load_distance: 12.0
+      unload_distance: 28.0
+    - region: 3
+      min:
+      - 72.0
+      - -10.0
+      - -16.0
+      max:
+      - 120.0
+      - 30.0
+      - 16.0
+      load_distance: 12.0
+      unload_distance: 28.0
+    lod:
+      full: 22.0
+      reduced: 32.0
+      strategic: 110.0
+      hysteresis: 4.0
+      dwell_ticks: 5
+      max_online: 64
+      max_changes: 8
+    lod_overrides: {}
+    region_ui: {}
+    region_probes:
+      2: []
+      3: []
+    loot_prefab: null
+    loot_visuals: {}
+    asset_keep:
+      meshes:
+      - blade
+      - cone
+      - cube
+      - cylinder
+      - plane
+      - sphere
+      - torus
+      color:
+      - engine:missing
+      - procedural:soft
+      - white
+      data:
+      - engine:missing
+      - white
+    portal_yaw: {}
+    stream_primary: false
+    dormant: {}
+    opaque_shader_leases: {}
+  play_time_s: 16.800028
+  play_cam:
+    pos:
+    - 96.0
+    - 7.0
+    - 8.0
+    yaw: -1.5707964
+    pitch: 0.0
+    roll: -3.2826694e-8
+  physics:
+  - entity: 800200
+    transform:
+    - 48.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.5
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 32.0
+    - 0.0
+    - 0.0
+    - -0.25
+    - 0.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800201
+    transform:
+    - 7.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 3.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 5.0
+    - 0.0
+    - -12.0
+    - 1.5
+    - -10.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800202
+    transform:
+    - 6.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 2.4
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 4.0
+    - 0.0
+    - 11.0
+    - 1.2
+    - -10.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800203
+    transform:
+    - 3.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 5.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 3.0
+    - 0.0
+    - -17.0
+    - 2.5
+    - 10.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800204
+    transform:
+    - 7.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.3
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+    - 0.0
+    - 5.0
+    - 0.65
+    - 8.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800206
+    transform:
+    - 0.55
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 3.2
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.55
+    - 0.0
+    - 20.0
+    - 1.6
+    - -2.4
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800207
+    transform:
+    - 0.55
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 3.2
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.55
+    - 0.0
+    - 20.0
+    - 1.6
+    - 2.4
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 11287615724312928973
+    transform:
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.7
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 42932046906372691
+    transform:
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.7
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 9694607823222858434
+    transform:
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.7
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 14077525095316224943
+    transform:
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.7
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 7643711541337745843
+    transform:
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.7
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 17688322479281878809
+    transform:
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.7
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 3107987780622860094
+    transform:
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.7
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 1832891712342616395
+    transform:
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.7
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 9330430138799454785
+    transform:
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.7
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 16835746469966332786
+    transform:
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.7
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800300
+    transform:
+    - 48.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.5
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 32.0
+    - 0.0
+    - 48.0
+    - -0.25
+    - 0.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800301
+    transform:
+    - 9.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 2.5
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 4.0
+    - 0.0
+    - 48.0
+    - 1.25
+    - -10.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800302
+    transform:
+    - 7.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 3.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 5.0
+    - 0.0
+    - 36.0
+    - 1.5
+    - 10.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800303
+    transform:
+    - 6.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.2
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 2.0
+    - 0.0
+    - 60.0
+    - 0.6
+    - 9.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800304
+    transform:
+    - 5.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 2.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 4.0
+    - 0.0
+    - 62.0
+    - 1.0
+    - -10.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800306
+    transform:
+    - 0.55
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 3.2
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.55
+    - 0.0
+    - 28.0
+    - 1.6
+    - -2.4
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800307
+    transform:
+    - 0.55
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 3.2
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.55
+    - 0.0
+    - 28.0
+    - 1.6
+    - 2.4
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800309
+    transform:
+    - 0.55
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 3.2
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.55
+    - 0.0
+    - 68.0
+    - 1.6
+    - -2.4
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800310
+    transform:
+    - 0.55
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 3.2
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.55
+    - 0.0
+    - 68.0
+    - 1.6
+    - 2.4
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800400
+    transform:
+    - 48.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.5
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 32.0
+    - 0.0
+    - 96.0
+    - -0.25
+    - 0.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800401
+    transform:
+    - 11.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 5.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 6.0
+    - 0.0
+    - 85.0
+    - 2.5
+    - -10.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800402
+    transform:
+    - 7.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 3.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 5.0
+    - 0.0
+    - 108.0
+    - 1.5
+    - -10.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800403
+    transform:
+    - 5.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.8
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 2.0
+    - 0.0
+    - 89.0
+    - 0.9
+    - 9.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800404
+    transform:
+    - 7.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.2
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 4.0
+    - 0.0
+    - 107.0
+    - 0.6
+    - 10.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800406
+    transform:
+    - 0.55
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 3.2
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.55
+    - 0.0
+    - 76.0
+    - 1.6
+    - -2.4
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 800407
+    transform:
+    - 0.55
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 3.2
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.55
+    - 0.0
+    - 76.0
+    - 1.6
+    - 2.4
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 54655529590307775
+    transform:
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.7
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.65
+    - 0.0
+    - 91.0
+    - 1.05
+    - 2.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 16445101120653529411
+    transform:
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.7
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.65
+    - 0.0
+    - 99.0
+    - 1.05
+    - -3.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0
+  - entity: 3831712866295338375
+    transform:
+    - 0.65
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 1.7
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.65
+    - 0.0
+    - 93.0
+    - 0.0
+    - -4.0
+    - 1.0
+    lin:
+    - 0.0
+    - 0.0
+    - 0.0
+    ang:
+    - 0.0
+    - 0.0
+    - 0.0

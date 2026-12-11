@@ -235,7 +235,7 @@ impl LivingWorld {
         }else{Err(QuestError::Invalid)}
     }
     pub fn seed_cognition(&mut self){self.cognition.seed(self.runtime.registry(),self.runtime.clock().tick());}
-    pub fn initialize_decisions(&mut self){self.seed_cognition();let ids:Vec<_>=self.runtime.registry().records().filter(|r|r.life==LifeState::Unmaterialized).map(|r|r.id).collect();if let Ok(due)=self.runtime.clock().tick().checked_next(){let interval=AiLod::Event.interval_ticks(self.runtime.clock().tick_micros());for id in ids{let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}}}
+    pub fn initialize_decisions(&mut self){self.seed_cognition();let ids:Vec<_>=self.runtime.registry().records().filter(|r|r.life==LifeState::Unmaterialized).map(|r|r.id).collect();if let Ok(due)=self.runtime.clock().tick().checked_next(){let interval=AiLod::Strategic.interval_ticks(self.runtime.clock().tick_micros());for id in ids{let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}}}
     pub fn take_loot_item(&mut self,source:AgentId,loot_revision:u64,item:ItemInstanceId,recipient:AgentId,recipient_revision:u64)->Result<(),RegistryError>{
         if self.quests.item_reserved(item,recipient,self.runtime.clock().tick()){
             return Err(RegistryError::ClaimOccupied)

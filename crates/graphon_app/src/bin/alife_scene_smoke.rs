@@ -11,9 +11,9 @@ use graphon_app::{
 };
 use std::{path::Path, thread, time::Duration};
 const SCENES: [(&str, f32); 3] = [
-    ("alife_demo", 0.0),
-    ("alife_demo_market", 48.0),
-    ("alife_demo_factory", 96.0),
+    ("cordon", 0.0),
+    ("garbage", 48.0),
+    ("dark_valley", 96.0),
 ];
 fn region(n: u64) -> RegionId {
     RegionId::new(n).unwrap()
@@ -21,7 +21,7 @@ fn region(n: u64) -> RegionId {
 fn bake() {
     let assets = AssetRegistry::scan(Path::new("assets"));
     for (name, x) in SCENES {
-        let path = format!("assets/scenes/{name}.ges");
+        let path = format!("assets/scenes/locations/{name}.ges");
         let mut scene = SceneData::load(&path, &assets).expect("load region");
         scene.navmesh_rel = None;
         let world = World::from_scene_in(&scene, &assets);
@@ -49,7 +49,8 @@ fn bake() {
             .is_some(),
             "{name}: blocked transit lane"
         );
-        let path = format!("assets/nav/{name}.genav");
+        let nav_name = match name { "cordon" => "alife_demo", "garbage" => "alife_demo_market", _ => "alife_demo_factory" };
+        let path = format!("assets/nav/{nav_name}.genav");
         std::fs::write(
             &path,
             mesh.to_asset()
@@ -93,7 +94,7 @@ fn check_graph(world: &World) {
             .iter()
             .map(|r| r.name.as_str())
             .collect::<Vec<_>>(),
-        vec!["Лагерь", "Рынок", "Завод"]
+        vec!["Кордон", "Свалка", "Тёмная долина"]
     );
     assert!(graph.portals.iter().all(|p| p.capacity == Some(2)));
     for r in &graph.regions {
@@ -214,11 +215,11 @@ fn main() {
         bake();
     }
     let assets = AssetRegistry::scan(Path::new("assets"));
-    let project_path = Path::new("examples/alife_demo/project.gproj");
+    let project_path = Path::new("project.gproj");
     let (project, err) = ProjectSettings::load(project_path);
     assert!(err.is_none(), "test project: {err:?}");
     assert!(project.alife.is_enabled());
-    let path = "assets/scenes/alife_demo.ges";
+    let path = "assets/scenes/locations/cordon.ges";
     let scene = SceneData::load(path, &assets).expect("load camp");
     let mut world = World::from_scene_in(&scene, &assets);
     world.project = project;

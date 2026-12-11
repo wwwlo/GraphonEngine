@@ -379,7 +379,87 @@ fn travel_speed_permille(speed_mps:f32)->u32{
     (f64::from(speed_mps)*500.).round().clamp(1.,f64::from(u32::MAX)) as u32
 }
 #[derive(Clone,Debug)]
-struct OnlinePath {portal:PortalId,points:Vec<Vec3>,cursor:usize,last_replan:SimulationTick}
+struct OnlinePath {
+    portal: PortalId,
+    points: Vec<Vec3>,
+    cursor: usize,
+    last_replan: SimulationTick,
+    detour: Option<OnlineDetour>,
+    stalled_seconds: f32,
+    preferred_side: f32,
+    needs_replan: bool,
+}
+/// Transient local steering state. The same side convention relative to
+/// each agent's own direction makes head-on traffic pass on opposite sides.
+#[derive(Clone, Copy)]
+struct OnlineNeighbour {
+    id: AgentId,
+    region: RegionId,
+    position: Vec3,
+    radius: f32,
+    half_height: f32,
+}
+#[derive(Clone, Debug)]
+struct OnlineDetour {
+    points: [Vec3; 2],
+    cursor: usize,
+}
+fn horizontal(v: Vec3) -> Vec3 { Vec3::new(v.x, 0., v.z) }
+
+fn clear_detour_segment(nav: &crate::nav::NavMeshData, a: Vec3, b: Vec3) -> bool {
+    let Some(path)=crate::nav::find_path(nav,a,b) else {return false};
+    let (Some(first),Some(last))=(path.first(),path.last()) else {return false};
+    if horizontal(*first-a).length()>0.15 || horizontal(*last-b).length()>0.15 {return false}
+    let length=path.windows(2).map(|p|horizontal(p[1]-p[0]).length()).sum::<f32>();
+    length<=horizontal(b-a).length()+0.12
+}
+
+fn segment_clear_of_agents(a: Vec3, b: Vec3, me: OnlineNeighbour, neighbours: &[OnlineNeighbour]) -> bool {
+    let step=horizontal(b-a);
+    let len2=step.length_squared();
+    neighbours.iter().filter(|other| other.id!=me.id && other.region==me.region
+        && (other.position.y-me.position.y).abs() <= me.half_height+other.half_height+me.radius+other.radius)
+        .all(|other| {
+            let offset=horizontal(other.position-a);
+            let t=if len2>1e-8 {(offset.dot(step)/len2).clamp(0.,1.)} else {0.};
+            let clearance=(me.radius+other.radius)*1.2+0.12;
+            let closest=(offset-step*t).length();
+            // An already touching NPC must be allowed to move away.
+            closest>=clearance || (t<=0.001 && horizontal(other.position-b).length()>offset.length()+0.05)
+        })
+}
+
+fn choose_online_detour(nav: &crate::nav::NavMeshData, me: OnlineNeighbour, target: Vec3,
+    neighbours: &[OnlineNeighbour], preferred_side: f32) -> Option<OnlineDetour> {
+    let forward=horizontal(target-me.position).normalize_or_zero();
+    if forward.length_squared()<0.5 {return None}
+    let right=Vec3::new(-forward.z,0.,forward.x);
+    let blocker=neighbours.iter().filter_map(|other| {
+        if other.id==me.id || other.region!=me.region ||
+            (other.position.y-me.position.y).abs()>me.half_height+other.half_height+me.radius+other.radius {return None}
+        let relative=horizontal(other.position-me.position);
+        let along=relative.dot(forward);
+        let clearance=(me.radius+other.radius)*1.4+0.20;
+        if along<0. || along>clearance+1.1 || relative.dot(right).abs()>=clearance {return None}
+        Some((other,along,clearance))
+    }).min_by(|a,b|a.1.total_cmp(&b.1).then(a.0.id.cmp(&b.0.id)))?;
+    let (other,along,clearance)=blocker;
+    for side in [preferred_side,-preferred_side] {
+        let lateral=(clearance+horizontal(other.position-me.position).dot(right).abs()+0.35)*side;
+        let first=me.position+right*lateral;
+        let second=first+forward*(along+clearance+0.45);
+        let Some(first_nav)=crate::nav::snap_to_navmesh(nav,first) else {continue};
+        let Some(second_nav)=crate::nav::snap_to_navmesh(nav,second) else {continue};
+        if horizontal(first_nav-first).length()>0.12 || horizontal(second_nav-second).length()>0.12 {continue}
+        if (first_nav.y-me.position.y).abs()>0.5 || (second_nav.y-first_nav.y).abs()>0.5 {continue}
+        if !segment_clear_of_agents(me.position,first_nav,me,neighbours) ||
+            !segment_clear_of_agents(first_nav,second_nav,me,neighbours) {continue}
+        if clear_detour_segment(nav,me.position,first_nav)&&clear_detour_segment(nav,first_nav,second_nav){
+            return Some(OnlineDetour{points:[first_nav,second_nav],cursor:0})
+        }
+    }
+    None
+}
 /// Global scene-level render/UI settings are not additive. Reject them
 /// explicitly instead of claiming their entity handles were streamed.
 fn supported_scene(scene:&crate::scene::SceneData)->bool{
@@ -634,7 +714,7 @@ impl World {
     pub fn alife_start(&mut self){
         if !self.project.alife.is_enabled()||self.alife_session.is_some(){return}
         let path=self.project_path.parent().unwrap_or(std::path::Path::new(".")).join("alife_world.yaml");
-        let def:AlifeWorldDefinition=match std::fs::read_to_string(&path) {
+        let mut def:AlifeWorldDefinition=match std::fs::read_to_string(&path) {
             Ok(text)=>match serde_yaml_ng::from_str(&text) {
                 Ok(v)=>v,Err(e)=>{log::warn!("A-Life definitions: {e}");return}
             },
@@ -653,6 +733,15 @@ impl World {
             },
             Err(e)=>{log::warn!("A-Life {}: {e}",path.display());return}
         };
+        // The global graph is project-wide, but only its registered scenes
+        // participate in simulation. Each location may be opened directly.
+        if !def.regions.is_empty() {
+            let path=self.scene_path.replace('\\', "/");
+            let rel=path.strip_prefix("assets/").unwrap_or(&path);
+            let scene_uid=self.assets.uid_of(rel).or_else(||self.alife_authoring.as_ref().map(|a|a.scene.get()));
+            let Some(region)=def.regions.iter().find(|r|Some(r.scene.get())==scene_uid) else {return};
+            def.primary=region.id;
+        }
         if let Err(e)=self.alife_start_definition(def){log::warn!("A-Life start: {e}");}else{
             let policy_path=path.with_file_name("alife_cognition.yaml");
             match std::fs::read_to_string(&policy_path) {
@@ -926,7 +1015,7 @@ impl World {
         candidates.extend(s.living.bridge.agents());
         candidates.extend(s.lod_overrides.keys().copied());
         candidates.extend(s.presentation.iter().filter(|(_,p)|p.critical).map(|(id,_)|*id));
-        for r in s.living.navigation.regions(){candidates.extend(s.living.spatial.query(r.id,self.play_cam.pos.to_array(),s.lod_config.event+s.lod_config.hysteresis));}
+        for r in s.living.navigation.regions(){candidates.extend(s.living.spatial.query(r.id,self.play_cam.pos.to_array(),s.lod_config.strategic+s.lod_config.hysteresis));}
         let eye=self.play_cam.pos;let forward=super::camera::camera_dir(self.play_cam.yaw,self.play_cam.pitch);
         let tick=s.living.runtime().clock().tick();
         let inputs:Vec<_>=candidates.into_iter().filter_map(|id|{
@@ -1786,6 +1875,15 @@ impl AlifeSession {
     /// graph-free character roots, the existing collision-aware controller.
     fn drive_online(&mut self,world:&mut World,dt:f32){
         let ids:Vec<_>=self.living.bridge.agents().collect();
+        self.online_paths.retain(|id,_| self.living.bridge.binding(*id).is_some()
+            && self.living.travel(*id).is_some_and(|t|matches!(t.status,TravelStatus::Moving|TravelStatus::Waiting)));
+        let mut neighbours:Vec<_>=ids.iter().filter_map(|&id|{
+            let binding=self.living.bridge.binding(id)?;
+            let region=self.living.bridge.region(id)?;
+            let policy=self.presentation.get(&id).cloned().unwrap_or_default();
+            let position=world.bg_self_pos(binding.root)?-Vec3::Y*policy.root_height;
+            Some(OnlineNeighbour{id,region,position,radius:policy.capsule_radius,half_height:policy.capsule_half_height})
+        }).collect();
         let mut departed=Vec::new();
         let tick=self.living.runtime().clock().tick();
         for id in ids{
@@ -1819,18 +1917,52 @@ impl AlifeSession {
             // goal and canonical speed variables.
             if world.play_bg.iter().any(|p|binding.entities.contains(&p.entity)){continue}
             let Some(nav)=self.navmeshes.get(&portal.from)else{continue};
-            let replan=self.online_paths.get(&id).is_none_or(|p|p.portal!=portal_id||tick.get().saturating_sub(p.last_replan.get())>=10);
+            let replan=self.online_paths.get(&id).is_none_or(|p|p.portal!=portal_id
+                || (p.detour.is_none() && (p.needs_replan || tick.get().saturating_sub(p.last_replan.get())>=10)));
             if replan{
-                if let Some(points)=crate::nav::find_path(nav,pos,goal){self.online_paths.insert(id,OnlinePath{portal:portal_id,points,cursor:0,last_replan:tick});}else{self.online_paths.remove(&id);}
+                let side=self.online_paths.get(&id).filter(|p|p.portal==portal_id).map_or(1.,|p|p.preferred_side);
+                if let Some(points)=crate::nav::find_path(nav,pos,goal){
+                    self.online_paths.insert(id,OnlinePath{portal:portal_id,points,cursor:0,last_replan:tick,
+                        detour:None,stalled_seconds:0.,preferred_side:side,needs_replan:false});
+                }else{self.online_paths.remove(&id);}
             }
             let Some(path)=self.online_paths.get_mut(&id)else{continue};
-            while path.cursor<path.points.len()&&pos.distance(path.points[path.cursor])<0.35{path.cursor+=1;}
+            if !dt.is_finite()||dt<=0.{continue}
+            let dt=dt.min(0.1);
+            // Do not discard the final waypoint before reaching the portal.
+            while path.cursor+1<path.points.len()&&pos.distance(path.points[path.cursor])<0.35{path.cursor+=1;}
             let Some(next)=path.points.get(path.cursor).copied()else{continue};
-            if dt.is_finite()&&dt>0.{
-                let delta=(next-pos).clamp_length_max(canonical_speed*dt.min(0.1));
-                world.bg_move_character(root,delta,policy.capsule_radius,policy.capsule_half_height,dt.min(0.1));
+            if let Some(detour)=path.detour.as_mut(){
+                if pos.distance(detour.points[detour.cursor])<0.16{
+                    detour.cursor+=1;
+                    if detour.cursor==detour.points.len(){
+                        path.detour=None;path.needs_replan=true;path.stalled_seconds=0.;
+                        continue
+                    }
+                }
             }
+            if path.detour.is_none(){
+                let me=OnlineNeighbour{id,region:portal.from,position:pos,radius:policy.capsule_radius,half_height:policy.capsule_half_height};
+                path.detour=choose_online_detour(nav,me,next,&neighbours,path.preferred_side);
+            }
+            let target=path.detour.as_ref().map_or(next,|d|d.points[d.cursor]);
+            let delta=(target-pos).clamp_length_max(canonical_speed*dt);
+            let _=world.bg_move_character(root,delta,policy.capsule_radius,policy.capsule_half_height,dt);
+            let actual=world.bg_self_pos(root).map_or(pos,|p|p-Vec3::Y*policy.root_height);
+            if let Some(me)=neighbours.iter_mut().find(|n|n.id==id){me.position=actual;}
+            let intended=horizontal(delta).length();
+            let progress=horizontal(actual-pos).dot(horizontal(delta).normalize_or_zero());
+            if intended>0.001 && progress<intended*0.15 {
+                path.stalled_seconds+=dt;
+                if path.stalled_seconds>=0.5 {
+                    // A wall or another moving NPC may invalidate a detour.
+                    // Retry the opposite side and rebuild from the actual pose.
+                    path.detour=None;path.needs_replan=true;path.preferred_side=-path.preferred_side;
+                    path.stalled_seconds=0.;
+                }
+            }else{path.stalled_seconds=0.;}
         }
+
         for id in departed{
             let regions=self.living.bridge.agents().filter_map(|id|Some((self.living.bridge.binding(id)?.root,self.living.bridge.region(id)?))).collect();
             let root_agents=self.living.bridge.agents().filter_map(|id|Some((self.living.bridge.binding(id)?.root,id))).collect();

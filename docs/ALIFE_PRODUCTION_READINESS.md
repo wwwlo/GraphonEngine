@@ -15,7 +15,7 @@
 
 ## Stage 31 — Demo acceptance
 
-Fixture: [examples/alife_demo/README.md](../examples/alife_demo/README.md).
+Fixture: [docs/SIMULATION_LOD_MIGRATION.md](SIMULATION_LOD_MIGRATION.md).
 
 - Three independent `.ges` regions, four directed portals, procedural agent prefabs, two hostile factions plus trader.
 - Work/rest sites and GOAP, protected NPC, offline combat participants in both opposing regions, economy with supply routes, population spawners, scheduled hazard and rumor.
@@ -35,7 +35,7 @@ Commands (not executed during this change):
 
 ```powershell
 cargo test --locked -p graphon_alife --lib
-cargo run --locked -p graphon_app --bin alife_headless -- --fixture examples/alife_demo --seed 42 --ticks 300 --roundtrip --csv artifacts/alife/fixture.csv
+cargo run --locked -p graphon_app --bin alife_headless -- --fixture . --seed 42 --ticks 300 --roundtrip --csv artifacts/alife/fixture.csv
 cargo test --locked -p graphon_app --lib world::alife::tests
 ```
 
