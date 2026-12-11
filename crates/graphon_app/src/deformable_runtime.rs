@@ -16,7 +16,10 @@ use glam::{Mat4, Vec3};
 use graphon_deform::{
     animation::{AnimationCursor, AnimationFrame, AnimationSample},
     cloth::ClothComponent,
-    collision::{CollisionFilter, CollisionScene, ContactMaterial, PackedCollisionScene},
+    collision::{
+        CollisionFilter, CollisionScene, ContactMaterial, PackedCollisionFrame,
+        PackedCollisionScene,
+    },
     damage::{DynamicClothTopology, TearingComponent},
     gpu::{
         allocator::BufferPool,
@@ -558,6 +561,7 @@ pub struct ClothGpuRuntime {
     profile_timer: Option<GpuTimer>,
     tick_cost_ms: Option<f32>,
     step_budget: u32,
+    uploads: Option<wgpu::util::StagingBelt>,
     // Bound outstanding physics work; completion callbacks measure queue latency.
     in_flight: std::collections::VecDeque<std::sync::mpsc::Receiver<f32>>,
 }
@@ -921,7 +925,7 @@ impl ClothGpuRuntime {
         if active.len() != frames.len() {
             return Err("duplicate cloth object in frame batch".into());
         }
-        let mut batch = SolverSubmissionBatch::new(device, queue);
+        let mut batch = SolverSubmissionBatch::with_uploads(device, queue, self.uploads.take());
         let removed: Vec<u64> = self
             .instances
             .keys()
@@ -1234,12 +1238,23 @@ impl ClothGpuRuntime {
                 };
                 let animation = expanded_animation.as_ref().or(frame.animation.as_ref());
 
-                if can_advance {
-                    let collider_scene =
-                        packed_play_colliders(&frame.rigid_colliders, frame.object_id)?;
+                let collider_frame = if can_advance {
+                    Some(PackedCollisionFrame::from_snapshots(
+                        &frame.rigid_colliders,
+                        CollisionFilter {
+                            owner_entity: Some(frame.object_id),
+                            ..Default::default()
+                        },
+                        ContactMaterial::default(),
+                        instance.config.substeps,
+                    )?)
+                } else {
+                    None
+                };
+                if let Some(collider_frame) = collider_frame.as_ref() {
                     if instance
                         .buffers
-                        .ensure_collision_capacity(device, &collider_scene)?
+                        .ensure_collision_capacity(device, &collider_frame.current)?
                     {
                         instance.solver_bindings = None;
                     }
@@ -1291,17 +1306,6 @@ impl ClothGpuRuntime {
                     &instance.buffers,
                     options,
                 )?;
-                let substep_count = instance.config.substeps;
-                let sync = |_tick: graphon_deform::solver::schedule::FixedTick,
-                            substep: u32,
-                            _time: f64| {
-                    packed_play_colliders_at_alpha(
-                        &frame.rigid_colliders,
-                        frame.object_id,
-                        (substep + 1) as f32 / substep_count as f32,
-                    )
-                };
-
                 // Reuse the initial broadphase like tinyNeDO's demo when the
                 // query shell has headroom and no recent high-risk input.
                 let shell = (options.query_radius - options.contact_radius).max(0.0) as f32;
@@ -1341,14 +1345,13 @@ impl ClothGpuRuntime {
                 let report = if !can_advance {
                     instance.clock.report()
                 } else if let Some(animation) = animation {
-                    batch.flush();
                     if animation.current.targets.len() != instance.prepared.positions.len() {
                         return Err(format!(
                             "cloth {} animation target count differs from simulation vertices",
                             frame.object_id
                         ));
                     }
-                    scheduler.advance_animated_frame_with_rigid(
+                    scheduler.advance_animated_frame_with_gpu_rigid_poses_batched(
                         &mut instance.clock,
                         &instance.config,
                         elapsed,
@@ -1359,17 +1362,22 @@ impl ClothGpuRuntime {
                         &[],
                         |_| options,
                         &mut peer_hooks,
-                        sync,
+                        collider_frame
+                            .as_ref()
+                            .expect("advancing cloth has rigid pose atlas"),
+                        &mut batch,
                     )?
                 } else {
-                    scheduler.advance_frame_with_rigid_batched(
+                    scheduler.advance_frame_with_gpu_rigid_poses_batched(
                         &mut instance.clock,
                         &instance.config,
                         elapsed,
                         broadphase_every,
                         |_| Ok((options, CapsuleSet::default())),
                         &mut peer_hooks,
-                        sync,
+                        collider_frame
+                            .as_ref()
+                            .expect("advancing cloth has rigid pose atlas"),
                         &mut batch,
                     )?
                 };
@@ -1408,7 +1416,7 @@ impl ClothGpuRuntime {
                         self.profile.broadphase_refresh_objects += 1;
                     }
                 }
-                let substeps = report.steps.saturating_mul(substep_count);
+                let substeps = report.steps.saturating_mul(instance.config.substeps);
                 self.profile.substeps += substeps;
                 let debt_ms = (report.pending_seconds * 1000.0) as f32;
                 self.profile.total_backlog_ms += debt_ms;
@@ -1581,6 +1589,7 @@ impl ClothGpuRuntime {
         self.profile.solver_submissions += batch.submissions;
         self.profile.encode_ms += batch.encode_ms;
         self.profile.submit_ms += batch.submit_ms;
+        self.uploads = Some(batch.take_uploads());
         Ok(())
     }
 }

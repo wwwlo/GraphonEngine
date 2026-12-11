@@ -1012,15 +1012,29 @@ impl SimulationBuffers {
         dat: &DatParams,
         caps: &CapsuleSet,
     ) -> Result<(), &'static str> {
+        self.write_uniforms(sim, dat, caps, |buffer, offset, bytes| {
+            queue.write_buffer(buffer, offset, bytes);
+        })
+    }
+
+    /// The batched solver records uploads in command order instead of
+    /// queue.write_buffer, whose writes precede an entire submission.
+    pub(crate) fn write_uniforms(
+        &self,
+        sim: &SimParams,
+        dat: &DatParams,
+        caps: &CapsuleSet,
+        mut write: impl FnMut(&wgpu::Buffer, u64, &[u8]),
+    ) -> Result<(), &'static str> {
         if sim.max_vt_pairs > self.config.max_vt_pairs
             || sim.ee_params[0] > self.config.max_ee_pairs
             || sim.hash_table_mask != self.config.hash_size - 1
         {
             return Err("uniform capacity mismatch");
         }
-        queue.write_buffer(self.get("sim"), 0, bytemuck::bytes_of(sim));
-        queue.write_buffer(self.get("dat"), 0, bytemuck::bytes_of(dat));
-        queue.write_buffer(self.get("cap_set"), 0, bytemuck::bytes_of(caps));
+        write(self.get("sim"), 0, bytemuck::bytes_of(sim));
+        write(self.get("dat"), 0, bytemuck::bytes_of(dat));
+        write(self.get("cap_set"), 0, bytemuck::bytes_of(caps));
         if self.rod_counts.0 > 0 {
             let rod = RodParams {
                 num_segs: self.rod_counts.0,
@@ -1029,7 +1043,7 @@ impl SimulationBuffers {
                 angular_damping: self.rod_angular_damping,
                 wind_drag: sim.wind_vec,
             };
-            queue.write_buffer(self.get("rod_params"), 0, bytemuck::bytes_of(&rod));
+            write(self.get("rod_params"), 0, bytemuck::bytes_of(&rod));
         }
         if let Some(component) = self.damage_component {
             let params = TearParams {
@@ -1050,7 +1064,7 @@ impl SimulationBuffers {
                 min_strength: component.min_strength,
                 dt: sim.dt,
             };
-            queue.write_buffer(self.get("tear_params"), 0, bytemuck::bytes_of(&params));
+            write(self.get("tear_params"), 0, bytemuck::bytes_of(&params));
         }
         Ok(())
     }
@@ -1221,6 +1235,16 @@ impl SimulationBuffers {
         queue: &wgpu::Queue,
         scene: &PackedCollisionScene,
     ) -> Result<(), String> {
+        self.write_collision_scene(scene, |buffer, offset, bytes| {
+            queue.write_buffer(buffer, offset, bytes);
+        })
+    }
+
+    pub(crate) fn write_collision_scene(
+        &self,
+        scene: &PackedCollisionScene,
+        mut write: impl FnMut(&wgpu::Buffer, u64, &[u8]),
+    ) -> Result<(), String> {
         if scene.params.count as usize != scene.colliders.len() {
             return Err("collision header count does not match collider array".into());
         }
@@ -1245,7 +1269,7 @@ impl SimulationBuffers {
         let mut stats = CollisionUploadStats::default();
         let header = bytemuck::bytes_of(&scene.params);
         if cache.params != Some(scene.params) {
-            queue.write_buffer(self.get("collision_params"), 0, header);
+            write(self.get("collision_params"), 0, header);
             stats.writes += 1;
             stats.bytes += header.len() as u64;
             cache.params = Some(scene.params);
@@ -1257,7 +1281,7 @@ impl SimulationBuffers {
             &scene.colliders,
             &mut stats,
             |offset, bytes| {
-                queue.write_buffer(self.get("scene_colliders"), offset, bytes);
+                write(self.get("scene_colliders"), offset, bytes);
             },
         );
         upload_dirty_records(
@@ -1265,7 +1289,7 @@ impl SimulationBuffers {
             &scene.triangles,
             &mut stats,
             |offset, bytes| {
-                queue.write_buffer(self.get("collision_tris"), offset, bytes);
+                write(self.get("collision_tris"), offset, bytes);
             },
         );
         cache.last = stats;
@@ -1308,6 +1332,17 @@ impl SimulationBuffers {
         sample: &crate::animation::AnimationSample,
         rest_directors: &[[f32; 4]],
     ) -> Result<(), String> {
+        self.write_animation_sample(sample, rest_directors, |buffer, offset, bytes| {
+            queue.write_buffer(buffer, offset, bytes);
+        })
+    }
+
+    pub(crate) fn write_animation_sample(
+        &self,
+        sample: &crate::animation::AnimationSample,
+        rest_directors: &[[f32; 4]],
+        mut write: impl FnMut(&wgpu::Buffer, u64, &[u8]),
+    ) -> Result<(), String> {
         if sample.targets.len() != self.counts.0 as usize
             || rest_directors.len() != self.rod_counts.0 as usize
             || sample
@@ -1330,17 +1365,26 @@ impl SimulationBuffers {
         for (&i, &d) in &sample.directors {
             directors[i as usize] = [d[0], d[1], d[2], 0.0];
         }
-        self.update_pin_targets(queue, &sample.pin_buffer())
-            .map_err(str::to_string)?;
+        write(
+            self.get("pin_targets"),
+            0,
+            bytemuck::cast_slice(&sample.pin_buffer()),
+        );
         if self.render_mesh_enabled() {
-            queue.write_buffer(
+            write(
                 self.get("render_anim_targets"),
                 0,
                 bytemuck::cast_slice(&sample.targets),
             );
         }
-        self.update_rod_root_directors(queue, &directors)
-            .map_err(str::to_string)
+        if !directors.is_empty() {
+            write(
+                self.get("rod_root_director"),
+                0,
+                bytemuck::cast_slice(&directors),
+            );
+        }
+        Ok(())
     }
 
     /// Explicit teleport/restart only. Caller provides prepared mass and pin
@@ -1350,6 +1394,16 @@ impl SimulationBuffers {
         queue: &wgpu::Queue,
         mesh: &PreparedMesh,
     ) -> Result<(), String> {
+        self.write_animation_reset(mesh, |buffer, offset, bytes| {
+            queue.write_buffer(buffer, offset, bytes);
+        })
+    }
+
+    pub(crate) fn write_animation_reset(
+        &self,
+        mesh: &PreparedMesh,
+        mut write: impl FnMut(&wgpu::Buffer, u64, &[u8]),
+    ) -> Result<(), String> {
         if mesh.positions.len() != self.counts.0 as usize
             || mesh.pinned.len() != mesh.positions.len()
             || mesh.positions.iter().flatten().any(|x| !x.is_finite())
@@ -1357,12 +1411,12 @@ impl SimulationBuffers {
             return Err("animation reset pose mismatch".into());
         }
         for name in ["pos_curr", "pos_prev", "candidate", "inertial"] {
-            queue.write_buffer(self.get(name), 0, bytemuck::cast_slice(&mesh.positions));
+            write(self.get(name), 0, bytemuck::cast_slice(&mesh.positions));
         }
         let velocity: Vec<[f32; 4]> = mesh.pinned.iter().map(|&p| [0., 0., 0., p]).collect();
-        queue.write_buffer(self.get("vel_curr"), 0, bytemuck::cast_slice(&velocity));
+        write(self.get("vel_curr"), 0, bytemuck::cast_slice(&velocity));
         let log = 1e-4f32.ln();
-        queue.write_buffer(
+        write(
             self.get("log_scale"),
             0,
             bytemuck::cast_slice(&[log, log, log, 0., log, log, log, 0.]),

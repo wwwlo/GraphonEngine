@@ -1373,6 +1373,7 @@ fn rigid_submission_batch_gpu_ab() {
                     .unwrap();
             }
             batch.flush();
+            assert_eq!(batch.submissions, 1, "moving={moving}, frame={frame}");
             batched_submissions += batch.submissions;
             batched_cpu += elapsed_ms(start);
             device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -1409,4 +1410,446 @@ fn rigid_submission_batch_gpu_ab() {
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         gpu.pool.collect();
     }
+}
+
+#[test]
+#[ignore = "physical GPU, exact substep pose atlas and solver conformance"]
+fn gpu_rigid_pose_atlas_ab() {
+    use crate::collision::{ColliderProxy, CollisionShape};
+    use glam::{Quat, Vec3};
+    let base = reference_dir();
+    node(&base.join("pack_scenes.mjs"), &[]);
+    let pack = Pack::load(&base.join("out/packs/cloth_hang.tnpk"));
+    let mesh = crate::preprocess::build_cloth(
+        &[[-0.1, 0.12, 0.0], [0.1, 0.12, 0.0], [0.0, 0.25, 0.0]],
+        &[[0, 1, 2]],
+        &[],
+        crate::preprocess::MeshOptions::default(),
+    )
+    .unwrap();
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .unwrap();
+    let info = adapter.get_info();
+    assert!(matches!(
+        info.device_type,
+        wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+    ));
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: adapter.features()
+            & (wgpu::Features::SHADER_F16 | wgpu::Features::SUBGROUP),
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .unwrap();
+    let tier = ShaderTier::preferred(&device);
+    let mut gpu = DeformableGpuState::new(&device, &queue);
+    let weights = gpu
+        .shared_weights_for(
+            &root(),
+            if tier.fp16() {
+                WeightPrecision::Fp16
+            } else {
+                WeightPrecision::Fp32
+            },
+        )
+        .unwrap();
+    let pipelines = pollster::block_on(ComputePipelines::create(&device, tier)).unwrap();
+    let cfg = DeformableSolverConfig {
+        substeps: 4,
+        iterations: 3,
+        ..pack.config()
+    };
+    let elapsed = f64::from(cfg.fixed_dt);
+    for moving in [false, true] {
+        let buffers: Vec<_> = (0..6)
+            .map(|_| {
+                SimulationBuffers::create(
+                    &mut gpu.pool,
+                    &mesh,
+                    BufferConfig::default(),
+                    tier.fp16(),
+                )
+                .unwrap()
+            })
+            .collect();
+        let solvers: Vec<_> = buffers
+            .iter()
+            .map(|b| {
+                pollster::block_on(GpuSolverScheduler::new(
+                    &device,
+                    &queue,
+                    &pipelines,
+                    b,
+                    weights.clone(),
+                ))
+                .unwrap()
+            })
+            .collect();
+        let mut clocks: Vec<_> = (0..6).map(|_| FrameClock::new(&cfg, 8).unwrap()).collect();
+        let mut options = pack.options();
+        options.enable_ee = false;
+        options.enable_vt = false;
+        options.rest_excl_r2 = mesh.rest_excl_r2;
+        let scene =
+            |object: usize, frame: u32, alpha: f32| -> Result<PackedCollisionScene, String> {
+                let filter = CollisionFilter {
+                    owner_entity: Some(object as u64 + 1),
+                    ..Default::default()
+                };
+                let mut scene = CollisionScene::new(filter)?;
+                let t = if moving { frame as f32 + alpha } else { 0.0 };
+                let origin = Vec3::new(t * 0.004, 0.02, object as f32 * 0.1);
+                let rotation = Quat::from_rotation_z(t * 0.12);
+                // Nonzero child offset tests rigid rotation about the body origin.
+                let position = origin + rotation * Vec3::new(0.06, 0.02, 0.0);
+                scene.push(ColliderProxy {
+                    entity_id: 99,
+                    position,
+                    rotation,
+                    motion_origin: origin,
+                    linear_velocity: Vec3::ZERO,
+                    angular_velocity: Vec3::ZERO,
+                    layer_mask: u16::MAX,
+                    material: ContactMaterial::default(),
+                    shape: CollisionShape::Sphere { radius: 0.065 },
+                })?;
+                scene.pack()
+            };
+        let mut batched_submissions = 0;
+        let mut immediate_cpu = 0.0f32;
+        let mut batched_cpu = 0.0f32;
+        let mut gpu_pose_cpu = 0.0f32;
+        let mut gpu_pose_submissions = 0;
+        for frame in 0..12 {
+            // Include catch-up frames: same-object uniforms must not be overwritten.
+            let dt = if frame % 4 == 3 {
+                elapsed * 2.0
+            } else {
+                elapsed
+            };
+            let start = Instant::now();
+            for object in 0..2 {
+                solvers[object]
+                    .advance_frame_with_rigid_immediate(
+                        &mut clocks[object],
+                        &cfg,
+                        dt,
+                        4,
+                        |_| Ok((options, CapsuleSet::default())),
+                        &mut (),
+                        |_, substep, _| {
+                            scene(object, frame, (substep + 1) as f32 / cfg.substeps as f32)
+                        },
+                    )
+                    .unwrap();
+            }
+            immediate_cpu += elapsed_ms(start);
+            let start = Instant::now();
+            let mut batch = SolverSubmissionBatch::new(&device, &queue);
+            for object in 0..2 {
+                solvers[object + 2]
+                    .advance_frame_with_rigid_batched(
+                        &mut clocks[object + 2],
+                        &cfg,
+                        dt,
+                        4,
+                        |_| Ok((options, CapsuleSet::default())),
+                        &mut (),
+                        |_, substep, _| {
+                            scene(object, frame, (substep + 1) as f32 / cfg.substeps as f32)
+                        },
+                        &mut batch,
+                    )
+                    .unwrap();
+            }
+            batch.flush();
+            assert_eq!(batch.submissions, 1, "moving={moving}, frame={frame}");
+            batched_submissions += batch.submissions;
+            batched_cpu += elapsed_ms(start);
+            let start = Instant::now();
+            let mut gpu_batch = SolverSubmissionBatch::new(&device, &queue);
+            for object in 0..2 {
+                let current = scene(object, frame, 1.0).unwrap();
+                let poses = if moving {
+                    (0..cfg.substeps)
+                        .flat_map(|substep| {
+                            scene(object, frame, (substep + 1) as f32 / cfg.substeps as f32)
+                                .unwrap()
+                                .colliders
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let rigid_frame = PackedCollisionFrame { current, poses };
+                solvers[object + 4]
+                    .advance_frame_with_gpu_rigid_poses_batched(
+                        &mut clocks[object + 4],
+                        &cfg,
+                        dt,
+                        4,
+                        |_| Ok((options, CapsuleSet::default())),
+                        &mut (),
+                        &rigid_frame,
+                        &mut gpu_batch,
+                    )
+                    .unwrap();
+            }
+            gpu_batch.flush();
+            assert_eq!(gpu_batch.submissions, 1);
+            gpu_pose_submissions += gpu_batch.submissions;
+            gpu_pose_cpu += elapsed_ms(start);
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        }
+        let immediate_submissions = solvers[..2]
+            .iter()
+            .map(|s| s.workload().submissions)
+            .sum::<u64>();
+        for object in 0..2 {
+            assert_eq!(clocks[object].report().total_ticks, 15);
+            assert_eq!(clocks[object].report(), clocks[object + 2].report());
+            assert_eq!(clocks[object].report(), clocks[object + 4].report());
+            for name in ["pos_curr", "vel_curr", "pos_prev"] {
+                let a = read(&solvers[object], name, mesh.positions.len() * 4);
+                let b = read(&solvers[object + 2], name, mesh.positions.len() * 4);
+                assert!(a.iter().chain(&b).all(|x| x.is_finite()));
+                let max_error = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0.0f32, f32::max);
+                assert!(max_error < 0.00001, "{name} moving={moving}: {max_error}");
+                println!("{name} object={object} moving={moving}: max error={max_error}");
+                let c = read(&solvers[object + 4], name, mesh.positions.len() * 4);
+                assert!(c.iter().all(|v| v.is_finite()));
+                let gpu_error = a
+                    .iter()
+                    .zip(&c)
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0.0f32, f32::max);
+                assert!(
+                    gpu_error == 0.0,
+                    "{name} GPU pose moving={moving}: {gpu_error}"
+                );
+                println!("{name} GPU pose object={object} moving={moving}: max error={gpu_error}");
+            }
+        }
+        assert!(batched_submissions < immediate_submissions);
+        if !moving {
+            assert!(batched_submissions * 4 <= immediate_submissions);
+        }
+        println!("batch A/B {info:?} moving={moving} ticks=30 submissions={immediate_submissions}->{batched_submissions} CPU={immediate_cpu:.3}->{batched_cpu:.3}ms");
+        println!("GPU pose A/B moving={moving} ticks=30 submissions={immediate_submissions}->{gpu_pose_submissions} CPU={immediate_cpu:.3}->{gpu_pose_cpu:.3}ms");
+        drop(solvers);
+        for b in buffers {
+            b.retire(&mut gpu.pool);
+        }
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        gpu.pool.collect();
+    }
+}
+
+#[test]
+#[ignore = "physical GPU, animation and rigid inputs in one persistent submission batch"]
+fn animated_rigid_pose_atlas_gpu_ab() {
+    use crate::collision::{ColliderProxy, CollisionShape};
+    use glam::{Quat, Vec3};
+    let base = reference_dir();
+    node(&base.join("pack_scenes.mjs"), &[]);
+    let pack = Pack::load(&base.join("out/packs/cloth_hang.tnpk"));
+    let mut mesh = crate::preprocess::build_cloth(
+        &[[-0.1, 0.12, 0.0], [0.1, 0.12, 0.0], [0.0, 0.25, 0.0]],
+        &[[0, 1, 2]],
+        &[],
+        crate::preprocess::MeshOptions::default(),
+    )
+    .unwrap();
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .unwrap();
+    let info = adapter.get_info();
+    assert!(matches!(
+        info.device_type,
+        wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+    ));
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: adapter.features()
+            & (wgpu::Features::SHADER_F16 | wgpu::Features::SUBGROUP),
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .unwrap();
+    let tier = ShaderTier::preferred(&device);
+    let mut gpu = DeformableGpuState::new(&device, &queue);
+    let weights = gpu
+        .shared_weights_for(
+            &root(),
+            if tier.fp16() {
+                WeightPrecision::Fp16
+            } else {
+                WeightPrecision::Fp32
+            },
+        )
+        .unwrap();
+    let pipelines = pollster::block_on(ComputePipelines::create(&device, tier)).unwrap();
+    let cfg = DeformableSolverConfig {
+        substeps: 4,
+        iterations: 3,
+        ..pack.config()
+    };
+    let elapsed = f64::from(cfg.fixed_dt);
+    use crate::animation::{AnimationCursor, AnimationFrame, AnimationSample};
+    let mut pin = AnimationSample::empty(mesh.positions.len());
+    pin.set_pin(2, Vec3::new(0.0, 0.25, 0.0), 1.0).unwrap();
+    pin.mark_hard_pins(&mut mesh).unwrap();
+    let buffers: Vec<_> = (0..4)
+        .map(|_| {
+            SimulationBuffers::create(&mut gpu.pool, &mesh, BufferConfig::default(), tier.fp16())
+                .unwrap()
+        })
+        .collect();
+    let solvers: Vec<_> = buffers
+        .iter()
+        .map(|b| {
+            pollster::block_on(GpuSolverScheduler::new(
+                &device,
+                &queue,
+                &pipelines,
+                b,
+                weights.clone(),
+            ))
+            .unwrap()
+        })
+        .collect();
+    let mut clocks: Vec<_> = (0..4).map(|_| FrameClock::new(&cfg, 8).unwrap()).collect();
+    let mut cursors: Vec<_> = (0..4).map(|_| AnimationCursor::default()).collect();
+    let mut options = pack.options();
+    options.enable_ee = false;
+    options.enable_vt = false;
+    options.rest_excl_r2 = mesh.rest_excl_r2;
+    let scene = |object: usize, frame: u32, alpha: f32| -> Result<PackedCollisionScene, String> {
+        let mut scene = CollisionScene::new(CollisionFilter {
+            owner_entity: Some(object as u64 + 1),
+            ..Default::default()
+        })?;
+        let t = frame as f32 + alpha;
+        let origin = Vec3::new(t * 0.003, 0.02, object as f32 * 0.1);
+        scene.push(ColliderProxy {
+            entity_id: 99,
+            position: origin,
+            rotation: Quat::from_rotation_y(t * 0.1),
+            motion_origin: origin,
+            linear_velocity: Vec3::ZERO,
+            angular_velocity: Vec3::ZERO,
+            layer_mask: u16::MAX,
+            material: ContactMaterial::default(),
+            shape: CollisionShape::Sphere { radius: 0.065 },
+        })?;
+        scene.pack()
+    };
+    let mut uploads = None;
+    let mut submissions = 0;
+    for frame in 0..12 {
+        let dt = match frame % 4 {
+            0 => 0.0,
+            3 => elapsed * 2.0,
+            _ => elapsed,
+        };
+        let animation = |object: usize| {
+            let make_sample = |t: f32| {
+                let mut sample = AnimationSample::empty(mesh.positions.len());
+                sample
+                    .set_pin(
+                        2,
+                        Vec3::new(0.003 * t, 0.25 + 0.002 * t, object as f32 * 0.01),
+                        1.0,
+                    )
+                    .unwrap();
+                sample
+            };
+            AnimationFrame {
+                previous: make_sample(frame as f32),
+                current: make_sample(frame as f32 + 1.0),
+                seconds: (elapsed * 2.0) as f32,
+                reset_epoch: u64::from(frame >= 6),
+            }
+        };
+        for object in 0..2 {
+            solvers[object]
+                .advance_animated_frame_with_rigid(
+                    &mut clocks[object],
+                    &cfg,
+                    dt,
+                    4,
+                    &animation(object),
+                    &mut cursors[object],
+                    Some(&mesh),
+                    &[],
+                    |_| options,
+                    &mut (),
+                    |_, substep, _| {
+                        scene(object, frame, (substep + 1) as f32 / cfg.substeps as f32)
+                    },
+                )
+                .unwrap();
+        }
+        let mut batch = SolverSubmissionBatch::with_uploads(&device, &queue, uploads.take());
+        for object in 0..2 {
+            let rigid_frame = PackedCollisionFrame {
+                current: scene(object, frame, 1.0).unwrap(),
+                poses: (0..cfg.substeps)
+                    .flat_map(|substep| {
+                        scene(object, frame, (substep + 1) as f32 / cfg.substeps as f32)
+                            .unwrap()
+                            .colliders
+                    })
+                    .collect(),
+            };
+            solvers[object + 2]
+                .advance_animated_frame_with_gpu_rigid_poses_batched(
+                    &mut clocks[object + 2],
+                    &cfg,
+                    dt,
+                    4,
+                    &animation(object),
+                    &mut cursors[object + 2],
+                    Some(&mesh),
+                    &[],
+                    |_| options,
+                    &mut (),
+                    &rigid_frame,
+                    &mut batch,
+                )
+                .unwrap();
+        }
+        batch.flush();
+        assert_eq!(batch.submissions, 1);
+        submissions += batch.submissions;
+        uploads = Some(batch.take_uploads());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        // Compare every frame, including zero-tick frames and teleport reset.
+        for object in 0..2 {
+            assert_eq!(clocks[object].report(), clocks[object + 2].report());
+            for name in ["pos_curr", "vel_curr", "pos_prev", "pin_targets"] {
+                let a = read(&solvers[object], name, mesh.positions.len() * 4);
+                let b = read(&solvers[object + 2], name, mesh.positions.len() * 4);
+                assert!(a.iter().chain(&b).all(|x| x.is_finite()));
+                let error = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0.0f32, f32::max);
+                assert_eq!(error, 0.0, "frame={frame} object={object} {name}");
+            }
+        }
+    }
+    let old_submissions: u64 = solvers[..2].iter().map(|s| s.workload().submissions).sum();
+    println!("animated GPU atlas A/B {info:?}: submissions={old_submissions}->{submissions}; exact per-frame positions/velocities/pins, reset and zero-tick");
+    assert_eq!(submissions, 12);
+    assert!(old_submissions > submissions);
 }

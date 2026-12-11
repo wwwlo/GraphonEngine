@@ -80,7 +80,10 @@ use super::{
     uniforms::{CapsuleSet, LEGACY_CAPSULE_SET_CAPACITY},
 };
 use crate::{
-    collision::{CollisionFilter, CollisionScene, ContactMaterial, PackedCollisionScene},
+    collision::{
+        CollisionFilter, CollisionScene, ContactMaterial, GpuCollider, PackedCollisionFrame,
+        PackedCollisionScene,
+    },
     damage::{DamageEventBatch, DamageReadback, DamageRuntimeSnapshot},
     gpu::{
         compute::ComputePipelines,
@@ -391,6 +394,7 @@ pub struct SolverSubmissionBatch<'a> {
     device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
     encoder: Option<wgpu::CommandEncoder>,
+    uploads: wgpu::util::StagingBelt,
     maps: Vec<(
         wgpu::Buffer,
         std::sync::mpsc::Sender<Result<(), wgpu::BufferAsyncError>>,
@@ -404,10 +408,21 @@ pub struct SolverSubmissionBatch<'a> {
 
 impl<'a> SolverSubmissionBatch<'a> {
     pub fn new(device: &'a wgpu::Device, queue: &'a wgpu::Queue) -> Self {
+        Self::with_uploads(device, queue, None)
+    }
+
+    /// Reuse mapped staging chunks across render frames.
+    pub fn with_uploads(
+        device: &'a wgpu::Device,
+        queue: &'a wgpu::Queue,
+        uploads: Option<wgpu::util::StagingBelt>,
+    ) -> Self {
         Self {
             device,
             queue,
             encoder: None,
+            uploads: uploads
+                .unwrap_or_else(|| wgpu::util::StagingBelt::new(device.clone(), 64 * 1024)),
             maps: Vec::new(),
             submissions: 0,
             maps_started: 0,
@@ -426,13 +441,36 @@ impl<'a> SolverSubmissionBatch<'a> {
         })
     }
 
+    /// Record a GPU copy at the exact point where the following substep
+    /// consumes the new parameters. Multiple ticks can share one submission.
+    fn write_buffer(&mut self, target: &wgpu::Buffer, offset: u64, bytes: &[u8]) {
+        let Some(size) = wgpu::BufferSize::new(bytes.len() as u64) else {
+            return;
+        };
+        self.encoder();
+        self.uploads
+            .write_buffer(self.encoder.as_mut().unwrap(), target, offset, size)
+            .copy_from_slice(bytes);
+    }
+
+    /// The caller retains the upload pool after submitting this frame.
+    pub fn take_uploads(&mut self) -> wgpu::util::StagingBelt {
+        self.flush();
+        std::mem::replace(
+            &mut self.uploads,
+            wgpu::util::StagingBelt::new(self.device.clone(), 64 * 1024),
+        )
+    }
+
     pub fn flush(&mut self) {
         if let Some(encoder) = self.encoder.take() {
             let start = Instant::now();
+            self.uploads.finish();
             let command = encoder.finish();
             self.encode_ms += elapsed_ms(start);
             let start = Instant::now();
             self.queue.submit([command]);
+            self.uploads.recall();
             self.submit_ms += elapsed_ms(start);
             self.submissions += 1;
             let map_start = Instant::now();
@@ -579,6 +617,7 @@ impl SolverHooks for () {
 #[derive(Clone)]
 pub struct GpuSolverBindingCache {
     stages: Arc<[BoundStage]>,
+    collider_pose: Arc<std::sync::Mutex<Option<wgpu::Buffer>>>,
     cycle: MultigridCycleBindings,
     stage_indices: [[usize; 2]; Stage::ALL.len()],
 }
@@ -591,6 +630,7 @@ pub struct GpuSolverScheduler<'a> {
     buffers: &'a SimulationBuffers,
     cycle: MultigridCycle<'a>,
     stages: Arc<[BoundStage]>,
+    collider_pose: Arc<std::sync::Mutex<Option<wgpu::Buffer>>>,
     stage_indices: [[usize; 2]; Stage::ALL.len()],
     cpu_profile: Cell<SolverCpuProfile>,
     profile_queries: Option<(&'a wgpu::QuerySet, &'a AtomicU32, u32)>,
@@ -693,6 +733,7 @@ impl<'a> GpuSolverScheduler<'a> {
             buffers,
             cycle,
             stages,
+            collider_pose: Arc::new(std::sync::Mutex::new(None)),
             stage_indices,
             cpu_profile: Cell::new(SolverCpuProfile::default()),
             profile_queries: None,
@@ -713,6 +754,7 @@ impl<'a> GpuSolverScheduler<'a> {
     pub fn snapshot_bindings(&self) -> GpuSolverBindingCache {
         GpuSolverBindingCache {
             stages: self.stages.clone(),
+            collider_pose: self.collider_pose.clone(),
             cycle: self.cycle.snapshot_bindings(),
             stage_indices: self.stage_indices,
         }
@@ -736,6 +778,7 @@ impl<'a> GpuSolverScheduler<'a> {
             buffers,
             cycle,
             stages: cache.stages.clone(),
+            collider_pose: cache.collider_pose.clone(),
             stage_indices: cache.stage_indices,
             cpu_profile: Cell::new(SolverCpuProfile::default()),
             profile_queries: None,
@@ -952,6 +995,19 @@ impl<'a> GpuSolverScheduler<'a> {
             label: Some("deformable fixed step"),
             timestamp_writes: self.timestamp_writes(),
         });
+        self.encode_substep_commands(&mut pass, plan, tick, substep, hooks);
+    }
+
+    /// The original tinyNeDO loop records multiple substeps into one pass.
+    /// Keep the command sequence identical regardless of pass boundaries.
+    fn encode_substep_commands(
+        &self,
+        mut pass: &mut wgpu::ComputePass<'_>,
+        plan: &StepPlan,
+        tick: FixedTick,
+        substep: u32,
+        hooks: &mut impl SolverHooks,
+    ) {
         let detail = self.detail_enabled && !self.detail_sampled.replace(true);
         let mut active_phase = "";
         let mut active_pair = None;
@@ -1526,7 +1582,9 @@ impl<'a> GpuSolverScheduler<'a> {
             .upload_animation_sample(self.queue, &animation.current, rest_directors)?;
         cursor.epoch = Some(animation.reset_epoch);
         let end = clock.elapsed_time() + elapsed;
-        let report = self.advance_frame_with_rigid(
+        // Legacy animation_tick writes via queue; it must not overwrite data
+        // referenced by a pending command buffer. The atlas API uses ordered copies.
+        let report = self.advance_frame_with_rigid_immediate(
             clock,
             config,
             elapsed,
@@ -1825,8 +1883,169 @@ impl<'a> GpuSolverScheduler<'a> {
     }
 
     /// Caller may combine independent objects in a single frame batch.
-    /// Each object must appear once; flush before rewriting its uniforms.
     pub fn advance_frame_with_rigid_batched(
+        &self,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        inputs: impl FnMut(FixedTick) -> Result<(StepOptions, CapsuleSet), String>,
+        hooks: &mut impl SolverHooks,
+        sync: impl FnMut(FixedTick, u32, f64) -> Result<PackedCollisionScene, String>,
+        batch: &mut SolverSubmissionBatch<'_>,
+    ) -> Result<FrameReport, String> {
+        self.advance_rigid_batch(
+            clock,
+            config,
+            elapsed,
+            broadphase_every,
+            inputs,
+            hooks,
+            sync,
+            None,
+            None,
+            batch,
+        )
+    }
+
+    /// Upload the exact pose atlas once. GPU copies select a substep's
+    /// authoritative records without re-packing geometry or submitting a queue.
+    pub fn advance_frame_with_gpu_rigid_poses_batched(
+        &self,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        inputs: impl FnMut(FixedTick) -> Result<(StepOptions, CapsuleSet), String>,
+        hooks: &mut impl SolverHooks,
+        frame: &PackedCollisionFrame,
+        batch: &mut SolverSubmissionBatch<'_>,
+    ) -> Result<FrameReport, String> {
+        if !hooks.allows_substep_batching() || hooks.requires_substep_submission() {
+            return Err("GPU rigid atlas requires encode-only solver hooks".into());
+        }
+        self.validate_rigid_pose_atlas(config, frame)?;
+        self.advance_rigid_batch(
+            clock,
+            config,
+            elapsed,
+            broadphase_every,
+            inputs,
+            hooks,
+            |_, _, _| Err("GPU rigid atlas must not request CPU substep snapshots".into()),
+            Some(frame),
+            None,
+            batch,
+        )
+    }
+
+    fn validate_rigid_pose_atlas(
+        &self,
+        config: &DeformableSolverConfig,
+        frame: &PackedCollisionFrame,
+    ) -> Result<(), String> {
+        let current = &frame.current;
+        let capacity = self.buffers.config;
+        if current.params.count as usize != current.colliders.len()
+            || current.colliders.len() > capacity.max_colliders as usize
+            || current.triangles.len() > capacity.max_collision_triangles as usize
+        {
+            return Err("GPU rigid pose capacity exceeded".into());
+        }
+        if !frame.poses.is_empty() {
+            let expected = current
+                .colliders
+                .len()
+                .checked_mul(config.substeps as usize)
+                .ok_or("rigid pose count overflow")?;
+            if frame.poses.len() != expected
+                || bytemuck::cast_slice::<_, u8>(&frame.poses[expected - current.colliders.len()..])
+                    != bytemuck::cast_slice::<_, u8>(&current.colliders)
+            {
+                return Err(
+                    "GPU rigid pose atlas has invalid substep count or final snapshot".into(),
+                );
+            }
+            let size = (frame.poses.len() as u64)
+                .checked_mul(std::mem::size_of::<GpuCollider>() as u64)
+                .ok_or("rigid pose atlas overflow")?;
+            if size > self.device.limits().max_buffer_size {
+                return Err("rigid pose atlas exceeds device buffer limit".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Animation and rigid inputs are ordered GPU buffer copies in the same
+    /// frame batch. Preserve reset, fixed-tick interpolation and zero-tick
+    /// visual target publication without a per-object queue submission.
+    pub fn advance_animated_frame_with_gpu_rigid_poses_batched<H: SolverHooks>(
+        &self,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        animation: &crate::animation::AnimationFrame,
+        cursor: &mut crate::animation::AnimationCursor,
+        reset_pose: Option<&crate::preprocess::PreparedMesh>,
+        rest_directors: &[[f32; 4]],
+        mut options: impl FnMut(FixedTick) -> StepOptions,
+        hooks: &mut H,
+        frame: &PackedCollisionFrame,
+        batch: &mut SolverSubmissionBatch<'_>,
+    ) -> Result<FrameReport, String> {
+        if !elapsed.is_finite() || elapsed < 0.0 || config.backend != DeformableBackend::Gpu {
+            return Err("invalid animated GPU frame".into());
+        }
+        if !hooks.allows_substep_batching() || hooks.requires_substep_submission() {
+            return Err("animated GPU rigid atlas requires encode-only solver hooks".into());
+        }
+        self.validate_rigid_pose_atlas(config, frame)?;
+        if cursor
+            .epoch
+            .is_some_and(|epoch| epoch != animation.reset_epoch)
+        {
+            let pose = reset_pose.ok_or("animation epoch changed: reset pose required")?;
+            self.buffers
+                .write_animation_reset(pose, |buffer, offset, bytes| {
+                    batch.write_buffer(buffer, offset, bytes)
+                })?;
+        } else if cursor.epoch.is_none() {
+            if let Some(pose) = reset_pose {
+                self.buffers
+                    .write_animation_reset(pose, |buffer, offset, bytes| {
+                        batch.write_buffer(buffer, offset, bytes)
+                    })?;
+            }
+        }
+        self.buffers.write_animation_sample(
+            &animation.current,
+            rest_directors,
+            |buffer, offset, bytes| batch.write_buffer(buffer, offset, bytes),
+        )?;
+        cursor.epoch = Some(animation.reset_epoch);
+        let report = self.advance_rigid_batch(
+            clock,
+            config,
+            elapsed,
+            broadphase_every,
+            |tick| Ok((options(tick), CapsuleSet::default())),
+            hooks,
+            |_, _, _| Err("GPU rigid atlas must not request CPU substep snapshots".into()),
+            Some(frame),
+            Some((animation, rest_directors)),
+            batch,
+        )?;
+        if report.steps != 0 {
+            self.buffers.write_animation_sample(
+                &animation.current,
+                rest_directors,
+                |buffer, offset, bytes| batch.write_buffer(buffer, offset, bytes),
+            )?;
+        }
+        Ok(report)
+    }
+    fn advance_rigid_batch(
         &self,
         clock: &mut FrameClock,
         config: &DeformableSolverConfig,
@@ -1835,6 +2054,8 @@ impl<'a> GpuSolverScheduler<'a> {
         mut inputs: impl FnMut(FixedTick) -> Result<(StepOptions, CapsuleSet), String>,
         hooks: &mut impl SolverHooks,
         mut sync: impl FnMut(FixedTick, u32, f64) -> Result<PackedCollisionScene, String>,
+        gpu_poses: Option<&PackedCollisionFrame>,
+        animation: Option<(&crate::animation::AnimationFrame, &[[f32; 4]])>,
         batch: &mut SolverSubmissionBatch<'_>,
     ) -> Result<FrameReport, String> {
         if !hooks.allows_substep_batching() || hooks.requires_substep_submission() {
@@ -1855,14 +2076,34 @@ impl<'a> GpuSolverScheduler<'a> {
         let counts = self.buffers.topology_counts();
         let capacity = self.buffers.config;
         let limit = self.device.limits().max_compute_workgroups_per_dimension;
+        let pose_atlas = if let Some(frame) = gpu_poses.filter(|f| !f.poses.is_empty()) {
+            let size = bytemuck::cast_slice::<_, u8>(&frame.poses).len() as u64;
+            let mut cache = self
+                .collider_pose
+                .lock()
+                .map_err(|_| "rigid pose atlas cache poisoned")?;
+            if cache.as_ref().is_none_or(|b| b.size() < size) {
+                *cache = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("persistent GPU rigid substep pose atlas"),
+                    size,
+                    usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
+            cache.clone()
+        } else {
+            None
+        };
         let mut first_tick = true;
         let mut snapshot = true;
+        let end = clock.elapsed_time() + elapsed;
         let report = clock.advance(config, elapsed, |tick| {
-            if !first_tick {
-                // A new tick reuses the same uniform and animated-input buffers.
-                batch.flush();
+            let (mut options, mut capsules) = inputs(tick)?;
+            let sample = animation
+                .map(|(frame, _)| frame.sample(frame.alpha_at(tick.start_time() + tick.dt, end)));
+            if let Some(sample) = sample.as_ref() {
+                (options, capsules) = sample.step_inputs(options);
             }
-            let (mut options, capsules) = inputs(tick)?;
             if capsules.count > LEGACY_CAPSULE_SET_CAPACITY as u32 {
                 return Err("legacy CapsuleSet exceeds its 32-entry compatibility ABI".into());
             }
@@ -1888,45 +2129,140 @@ impl<'a> GpuSolverScheduler<'a> {
             sim.ee_params[0] = capacity.max_ee_pairs;
             sim.hash_table_mask = capacity.hash_size - 1;
             // Validate every snapshot before committing any portion of this tick.
-            let mut scenes = Vec::with_capacity(config.substeps as usize);
-            for substep in 0..config.substeps {
-                let time = tick.start_time()
-                    + tick.dt * f64::from(substep + 1) / f64::from(config.substeps);
-                let scene = sync(tick, substep, time)?;
-                if scene.params.count as usize != scene.colliders.len()
-                    || scene.colliders.len() > capacity.max_colliders as usize
-                    || scene.triangles.len() > capacity.max_collision_triangles as usize
-                {
-                    return Err("rigid proxy capacity exceeded; fixed tick not submitted".into());
+            let mut scenes = Vec::new();
+            if gpu_poses.is_none() {
+                scenes.reserve(config.substeps as usize);
+                for substep in 0..config.substeps {
+                    let time = tick.start_time()
+                        + tick.dt * f64::from(substep + 1) / f64::from(config.substeps);
+                    let scene = sync(tick, substep, time)?;
+                    if scene.params.count as usize != scene.colliders.len()
+                        || scene.colliders.len() > capacity.max_colliders as usize
+                        || scene.triangles.len() > capacity.max_collision_triangles as usize
+                    {
+                        return Err(
+                            "rigid proxy capacity exceeded; fixed tick not submitted".into()
+                        );
+                    }
+                    scenes.push(scene);
                 }
-                scenes.push(scene);
+            }
+            if let (Some(sample), Some((_, rest_directors))) = (sample.as_ref(), animation) {
+                self.buffers.write_animation_sample(
+                    sample,
+                    rest_directors,
+                    |buffer, offset, bytes| batch.write_buffer(buffer, offset, bytes),
+                )?;
             }
             self.buffers
-                .update_uniforms(self.queue, &sim, &dat, &capsules)?;
+                .write_uniforms(&sim, &dat, &capsules, |buffer, offset, bytes| {
+                    batch.write_buffer(buffer, offset, bytes);
+                })?;
             if first_tick {
-                self.buffers.reset_damage_events_for_frame(self.queue);
+                if let Some(frame) = gpu_poses {
+                    self.buffers.write_collision_scene(
+                        &frame.current,
+                        |buffer, offset, bytes| {
+                            batch.write_buffer(buffer, offset, bytes);
+                        },
+                    )?;
+                    if let Some(atlas) = pose_atlas.as_ref() {
+                        batch.write_buffer(atlas, 0, bytemuck::cast_slice(&frame.poses));
+                    }
+                }
+                if self.buffers.damage_enabled() && !self.buffers.streaming_damage() {
+                    batch.write_buffer(
+                        self.buffers.get("damage_events"),
+                        0,
+                        bytemuck::cast_slice(&[0u32; 4]),
+                    );
+                }
                 first_tick = false;
             }
             if snapshot {
                 self.buffers.snapshot_previous(batch.encoder());
                 snapshot = false;
             }
-            for (substep, scene) in scenes.iter().enumerate() {
+            // Stationary atlas: no writes or copies are needed between substeps.
+            // Retain original substep timestamp coverage on adapters supporting
+            // in-pass queries; otherwise keep separate profiled compute passes.
+            if gpu_poses.is_some()
+                && pose_atlas.is_none()
+                && config.substeps > 1
+                && (self.profile_queries.is_none()
+                    || self
+                        .device
+                        .features()
+                        .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES))
+            {
                 let mut profile = self.cpu_profile.get();
                 let start = Instant::now();
-                let changed = substep == 0 || {
-                    let previous = &scenes[substep - 1];
-                    previous.params != scene.params
-                        || bytemuck::cast_slice::<_, u8>(&previous.colliders)
-                            != bytemuck::cast_slice::<_, u8>(&scene.colliders)
-                        || bytemuck::cast_slice::<_, u8>(&previous.triangles)
-                            != bytemuck::cast_slice::<_, u8>(&scene.triangles)
-                };
-                if changed {
-                    if substep != 0 {
-                        batch.flush();
+                let mut pass = batch
+                    .encoder()
+                    .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("deformable shared fixed-tick compute pass"),
+                        ..Default::default()
+                    });
+                profile.encode_ms += elapsed_ms(start);
+                for substep in 0..config.substeps {
+                    let start = Instant::now();
+                    hooks.before_substep_submission(self.queue, tick, substep)?;
+                    hooks.before_substep(tick, substep, config.substeps, self.queue)?;
+                    profile.hooks_ms += elapsed_ms(start);
+                    let start = Instant::now();
+                    let writes = self.timestamp_writes();
+                    if let Some(writes) = writes.as_ref() {
+                        pass.write_timestamp(
+                            writes.query_set,
+                            writes.beginning_of_pass_write_index.expect("begin query"),
+                        );
                     }
-                    self.update_collision_scene(scene)?;
+                    self.encode_substep_commands(&mut pass, &plan, tick, substep, hooks);
+                    if let Some(writes) = writes.as_ref() {
+                        pass.write_timestamp(
+                            writes.query_set,
+                            writes.end_of_pass_write_index.expect("end query"),
+                        );
+                    }
+                    profile.encode_ms += elapsed_ms(start);
+                }
+                let start = Instant::now();
+                drop(pass);
+                profile.encode_ms += elapsed_ms(start);
+                self.cpu_profile.set(profile);
+                return Ok(());
+            }
+            for substep in 0..config.substeps as usize {
+                let mut profile = self.cpu_profile.get();
+                let start = Instant::now();
+                if let Some(frame) = gpu_poses {
+                    if let Some(atlas) = pose_atlas.as_ref() {
+                        let stride = frame.current.colliders.len() as u64
+                            * std::mem::size_of::<GpuCollider>() as u64;
+                        batch.encoder().copy_buffer_to_buffer(
+                            atlas,
+                            stride * substep as u64,
+                            self.buffers.get("scene_colliders"),
+                            0,
+                            stride,
+                        );
+                    }
+                } else {
+                    let scene = &scenes[substep];
+                    let changed = substep == 0 || {
+                        let previous = &scenes[substep - 1];
+                        previous.params != scene.params
+                            || bytemuck::cast_slice::<_, u8>(&previous.colliders)
+                                != bytemuck::cast_slice::<_, u8>(&scene.colliders)
+                            || bytemuck::cast_slice::<_, u8>(&previous.triangles)
+                                != bytemuck::cast_slice::<_, u8>(&scene.triangles)
+                    };
+                    if changed {
+                        self.buffers
+                            .write_collision_scene(scene, |buffer, offset, bytes| {
+                                batch.write_buffer(buffer, offset, bytes);
+                            })?;
+                    }
                 }
                 profile.collider_ms += elapsed_ms(start);
                 let start = Instant::now();
@@ -1939,7 +2275,11 @@ impl<'a> GpuSolverScheduler<'a> {
                 self.cpu_profile.set(profile);
             }
             Ok(())
-        })?;
+        });
+        if report.is_err() && pose_atlas.is_some() {
+            self.buffers.invalidate_collision_upload_cache();
+        }
+        let report = report?;
         if snapshot {
             self.buffers.snapshot_previous(batch.encoder());
         }

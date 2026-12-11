@@ -604,6 +604,100 @@ pub struct PackedCollisionScene {
     pub triangles: Vec<GpuTriangle>,
 }
 
+/// Exact authoritative substep poses, with topology packed only once.
+/// The GPU atlas contains only collider records; mesh triangles are shared.
+pub struct PackedCollisionFrame {
+    pub current: PackedCollisionScene,
+    pub poses: Vec<GpuCollider>,
+}
+impl PackedCollisionFrame {
+    pub fn from_snapshots(
+        snapshots: &[ColliderSnapshot],
+        filter: CollisionFilter,
+        defaults: ContactMaterial,
+        substeps: u32,
+    ) -> Result<Self, String> {
+        if substeps == 0 {
+            return Err("zero rigid substeps".into());
+        }
+        let current =
+            CollisionScene::from_snapshots_at_alpha(snapshots, filter.clone(), defaults, 1.0)?
+                .pack()?;
+        let count = current.colliders.len();
+        if count == 0 || substeps == 1 {
+            return Ok(Self {
+                current,
+                poses: Vec::new(),
+            });
+        }
+        let size = count
+            .checked_mul(substeps as usize)
+            .ok_or("rigid pose atlas size overflow")?;
+        let mut poses = Vec::with_capacity(size);
+        for substep in 0..substeps {
+            let start = poses.len();
+            poses.extend_from_slice(&current.colliders);
+            if substep + 1 == substeps {
+                continue;
+            }
+            let alpha = (substep + 1) as f32 / substeps as f32;
+            let mut records = poses[start..].iter_mut();
+            for snapshot in snapshots.iter().filter(|s| filter.accepts_snapshot(s)) {
+                let position = snapshot.previous_position.lerp(snapshot.position, alpha);
+                let rotation = snapshot
+                    .previous_rotation
+                    .normalize()
+                    .slerp(snapshot.rotation.normalize(), alpha)
+                    .normalize();
+                write_snapshot_pose(&snapshot.shape, position, rotation, position, &mut records)?;
+            }
+            if records.next().is_some() {
+                return Err("rigid pose topology mismatch".into());
+            }
+        }
+        // Static colliders do not need a GPU atlas or substep copies.
+        if poses.chunks_exact(count).all(|p| {
+            bytemuck::cast_slice::<_, u8>(p) == bytemuck::cast_slice::<_, u8>(&current.colliders)
+        }) {
+            poses.clear();
+        }
+        Ok(Self { current, poses })
+    }
+}
+fn write_snapshot_pose<'a>(
+    shape: &ColliderSnapshotShape,
+    position: Vec3,
+    rotation: Quat,
+    origin: Vec3,
+    records: &mut impl Iterator<Item = &'a mut GpuCollider>,
+) -> Result<(), String> {
+    if let ColliderSnapshotShape::Compound { children } = shape {
+        for child in children {
+            write_snapshot_pose(
+                &child.shape,
+                position + rotation * child.translation,
+                rotation * child.rotation,
+                origin,
+                records,
+            )?;
+        }
+        return Ok(());
+    }
+    let q = rotation.to_array();
+    if !position.is_finite()
+        || !origin.is_finite()
+        || q.iter().any(|v| !v.is_finite())
+        || q.iter().map(|v| v * v).sum::<f32>() <= 1.0e-12
+    {
+        return Err("invalid interpolated rigid pose".into());
+    }
+    let record = records.next().ok_or("rigid pose topology mismatch")?;
+    record.center_radius[..3].copy_from_slice(&position.to_array());
+    record.rotation = rotation.normalize().to_array();
+    record.motion_origin[..3].copy_from_slice(&origin.to_array());
+    Ok(())
+}
+
 impl PackedCollisionScene {
     pub fn empty(filter: &CollisionFilter) -> Result<Self, String> {
         filter.validate()?;
@@ -1019,4 +1113,72 @@ fn closest_point_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     let v = vb * inv;
     let w = vc * inv;
     a + ab * v + ac * w
+}
+
+#[cfg(test)]
+mod rigid_pose_frame_tests {
+    use super::*;
+    use graphon_physics::ColliderSnapshotChild;
+
+    #[test]
+    fn pose_atlas_matches_original_packer_bit_for_bit() {
+        let snapshots = vec![ColliderSnapshot {
+            entity_id: 7,
+            position: Vec3::new(0.7, 0.9, -0.5),
+            rotation: Quat::from_rotation_y(1.2),
+            previous_position: Vec3::new(-0.2, 0.3, 0.1),
+            previous_rotation: Quat::from_rotation_x(-0.4),
+            linear_velocity: Vec3::new(1.0, 0.0, 0.0),
+            angular_velocity: Vec3::new(0.0, 1.0, 0.0),
+            friction: 0.4,
+            collision_layer: 0,
+            layer_mask: u16::MAX,
+            sensor: false,
+            shape: ColliderSnapshotShape::Compound {
+                children: vec![
+                    ColliderSnapshotChild {
+                        translation: Vec3::new(0.2, 0.1, 0.3),
+                        rotation: Quat::from_rotation_z(0.3),
+                        shape: ColliderSnapshotShape::Sphere { radius: 0.15 },
+                    },
+                    ColliderSnapshotChild {
+                        translation: Vec3::new(-0.4, 0.1, 0.2),
+                        rotation: Quat::from_rotation_x(0.2),
+                        shape: ColliderSnapshotShape::Mesh {
+                            vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+                            triangles: vec![[0, 1, 2]],
+                        },
+                    },
+                ],
+            },
+        }];
+        let filter = CollisionFilter::default();
+        let defaults = ContactMaterial::default();
+        let substeps = 7;
+        let frame =
+            PackedCollisionFrame::from_snapshots(&snapshots, filter.clone(), defaults, substeps)
+                .unwrap();
+        assert_eq!(frame.current.colliders.len(), 2);
+        for substep in 0..substeps {
+            let expected = CollisionScene::from_snapshots_at_alpha(
+                &snapshots,
+                filter.clone(),
+                defaults,
+                (substep + 1) as f32 / substeps as f32,
+            )
+            .unwrap()
+            .pack()
+            .unwrap();
+            assert_eq!(
+                bytemuck::cast_slice::<_, u8>(
+                    &frame.poses[substep as usize * 2..substep as usize * 2 + 2]
+                ),
+                bytemuck::cast_slice::<_, u8>(&expected.colliders)
+            );
+            assert_eq!(
+                bytemuck::cast_slice::<_, u8>(&frame.current.triangles),
+                bytemuck::cast_slice::<_, u8>(&expected.triangles)
+            );
+        }
+    }
 }
