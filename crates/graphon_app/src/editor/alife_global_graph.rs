@@ -32,7 +32,10 @@ struct GraphState {
 fn id() -> egui::Id {
     egui::Id::new("alife_global_graph_v1")
 }
-pub(super) fn toggle(ctx: &egui::Context) {
+pub(crate) fn is_open(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.get_temp::<GraphState>(id()).is_some_and(|s| s.open))
+}
+pub(crate) fn toggle(ctx: &egui::Context) {
     ctx.data_mut(|d| {
         let mut s = d.get_temp::<GraphState>(id()).unwrap_or_default();
         s.open = !s.open;

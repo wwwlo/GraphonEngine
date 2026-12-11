@@ -164,7 +164,7 @@ fn inspector(ui:&mut egui::Ui,doc:&mut SceneAlifeAuthoring,selected:Option<u64>)
                 ui.label("Capacity");ui.add(egui::DragValue::new(&mut rule.capacity).range(1..=100000));
                 ui.label("Target");ui.add(egui::DragValue::new(&mut rule.target).range(0..=rule.capacity));
             });
-            for marker in &mut rule.markers{edit_vec3(ui,"Spawn",marker);}
+            for (index,marker) in rule.markers.iter_mut().enumerate(){ui.push_id(("alife_spawn_marker",index),|ui|edit_vec3(ui,"Spawn",marker));}
             if ui.button("Add marker").clicked(){rule.markers.push([0.0;3]);}
         },
         SceneAlifeComponent::QuestConstraint{quest,constraint,owner,priority,ttl_ticks,soft}=>{
@@ -232,13 +232,13 @@ pub(crate) fn show(ctx:&egui::Context,world:&mut World,_session:&mut EditorSessi
             ui.checkbox(&mut state.preview,"Preview");
         });
         ui.horizontal(|ui|{
-            if ui.button("Глобальный граф").clicked(){super::alife_global_graph::toggle(ctx);}
+            // Global graph lives in the Debug ribbon.
             let mut labels=super::alife_nameplates::enabled(ctx);
             if ui.checkbox(&mut labels,"Подписи НПС").changed(){super::alife_nameplates::set_enabled(ctx,labels);}
         });
         ui.separator();
         let selection=state.selected;
-        egui::ScrollArea::vertical().max_height(155.0).show(ui,|ui|{
+        egui::ScrollArea::vertical().id_salt("alife_authoring_components").max_height(155.0).show(ui,|ui|{
             for node in &current.components{
                 let selected=selection==Some(node.entity);
                 if ui.selectable_label(selected,format!("{} · {}",node.entity,label(&node.component))).clicked(){
@@ -252,7 +252,7 @@ pub(crate) fn show(ctx:&egui::Context,world:&mut World,_session:&mut EditorSessi
             current.components.retain(|n|Some(n.entity)!=state.selected);
             state.selected=None;
         }
-        inspector(ui,current,state.selected);
+        ui.push_id(("alife_component_inspector",state.selected),|ui|inspector(ui,current,state.selected));
         if state.preview{
             ui.separator();ui.strong("Validation — read only");
             let mut catalog=AssetCatalog::default();
@@ -265,7 +265,7 @@ pub(crate) fn show(ctx:&egui::Context,world:&mut World,_session:&mut EditorSessi
             let diagnostics=current.validate(&catalog,None);
             if diagnostics.issues.is_empty(){ui.label("No authoring issues found");}
             else {
-                egui::ScrollArea::vertical().max_height(110.0).show(ui,|ui|{
+                egui::ScrollArea::vertical().id_salt("alife_authoring_validation").max_height(110.0).show(ui,|ui|{
                     for issue in diagnostics.issues.iter().take(64) {
                         ui.colored_label(egui::Color32::YELLOW,
                             format!("{:?}: {}",issue.kind,issue.detail));
@@ -326,7 +326,7 @@ pub(crate) fn show(ctx:&egui::Context,world:&mut World,_session:&mut EditorSessi
                     }
                 }
                 ui.separator();ui.strong("Trace");
-                egui::ScrollArea::vertical().max_height(90.0).show(ui,|ui|{
+                egui::ScrollArea::vertical().id_salt("alife_simulation_trace").max_height(90.0).show(ui,|ui|{
                     for entry in session.living.debugger.trace().rev().take(30) {
                         ui.small(format!("{} {:?} {} {}",entry.tick.get(),entry.stage,
                             entry.code,entry.details));
@@ -347,4 +347,55 @@ pub(crate) fn show(ctx:&egui::Context,world:&mut World,_session:&mut EditorSessi
     if let Some(region)=debug_pin{let _=world.alife_debug_pin_region(region,true);}
     state.open=open;
     ctx.data_mut(|data|data.insert_temp(id,state));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn collect_text(shape: &egui::Shape, texts: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => texts.push(t.galley.job.text.clone()),
+            egui::Shape::Vec(shapes) => {
+                for s in shapes { collect_text(s, texts); }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn alife_panel_scroll_areas_have_unique_ids() {
+        let ctx = egui::Context::default();
+        ctx.options_mut(|opt| opt.warn_on_id_clash = true);
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        world.project = crate::project::ProjectSettings::from_gproj_str(
+            "name: A-Life UI Test\nalife:\n  enabled: true\n",
+        ).unwrap();
+        world.alife_authoring = None;
+        world.playing = true;
+        let def: crate::world::alife::AlifeWorldDefinition = serde_yaml_ng::from_str(
+            "primary: 1\nregions: [{id: 1, scene: 1}]\nportals: []\nagents: []\n",
+        ).unwrap();
+        world.alife_start_definition(def).unwrap();
+        let mut doc = SceneAlifeAuthoring::new(uid(1));
+        doc.components.push(SceneAlifeNode {entity: 123, component: SceneAlifeComponent::Region {region: region(1), scene: uid(1)}, tags: BTreeSet::new()});
+        // Exercise all three scroll areas: components, validation and trace.
+        doc.version = 0;
+        world.alife_authoring = Some(doc);
+        let mut session = crate::editor::test_session();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("graphon_alife_authoring_panel_v1"), PanelState{open:true,preview:true,selected:Some(123),..Default::default()}));
+        let mut saw_validation = false;
+        let mut saw_trace = false;
+        for _ in 0..3 {
+            let mut frame = ctx.run_ui(egui::RawInput {screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.,1200.))),..Default::default()}, |ui| {
+                show(ui.ctx(), &mut world, &mut session);
+            });
+            let mut texts=Vec::new();
+            for s in &frame.shapes {collect_text(&s.shape,&mut texts);}
+            frame.textures_delta.clear();
+            saw_validation |= texts.iter().any(|t|t.contains("unsupported scene authoring version"));
+            saw_trace |= texts.iter().any(|t|t=="Trace");
+            assert!(texts.iter().all(|t|!t.contains("First use of")&&!t.contains("Second use of")&&!t.contains("ID clashes")), "egui ID collision: {texts:?}");
+        }
+        assert!(saw_validation && saw_trace, "validation and trace must be rendered during test");
+    }
 }

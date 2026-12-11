@@ -29,7 +29,7 @@ The project automatically reads these YAML definitions in this folder:
 
 ## Global navigation graph
 
-Open A-Life → Глобальный граф. In Edit the graph previews project and scene topology; in Play it refreshes every 250 ms from the live NavigationGraph, including unloaded regions, directed portal state, arrivals in progress and waiting agents, territory owners, threat and all living population counts. Click a region to filter the NPC list, a portal to inspect cost/capacity/coordinates, and an NPC to highlight the remaining route. Zoom with the wheel, pan by dragging, fit with Вписать граф; Обновить rereads Edit configuration. The NPC detail list is bounded to 256 rows per filter; aggregate counts are not capped. Read-only diagnostics; topology changes are authored elsewhere.
+Open Вид → Debug-виды → граф A-Life. In Edit the graph previews project and scene topology; in Play it refreshes every 250 ms from the live NavigationGraph, including unloaded regions, directed portal state, arrivals in progress and waiting agents, territory owners, threat and all living population counts. Click a region to filter the NPC list, a portal to inspect cost/capacity/coordinates, and an NPC to highlight the remaining route. Zoom with the wheel, pan by dragging, fit with Вписать граф; Обновить rereads Edit configuration. The NPC detail list is bounded to 256 rows per filter; aggregate counts are not capped. Read-only diagnostics; topology changes are authored elsewhere.
 
 ## Automated checks
 
