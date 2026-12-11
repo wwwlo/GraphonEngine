@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use super::{
-    multigrid::{GridCounts, MultigridCycle},
+    multigrid::{GridCounts, MultigridCycle, MultigridCycleBindings},
     schedule::{FixedTick, FrameClock, FrameReport, HookPoint, SolverCommand, StepPlan, SubstepContext},
     step_params::{StepMeshCounts, StepOptions},
     uniforms::{CapsuleSet, LEGACY_CAPSULE_SET_CAPACITY},
@@ -26,6 +26,7 @@ impl ContactDiagnostics {
     pub fn overflowed(self) -> bool { self.sticky_overflow != 0 }
 }
 
+#[derive(Clone)]
 struct BoundStage {
     stage: Stage,
     prediction: bool,
@@ -104,6 +105,14 @@ pub trait SolverHooks {
 
 impl SolverHooks for () {}
 
+/// GPU bindings cached for an unchanged SimulationBuffers allocation.
+/// Invalidate on any topology, collision-stream, or contact-capacity reallocation.
+#[derive(Clone)]
+pub struct GpuSolverBindingCache {
+    stages: Vec<BoundStage>,
+    cycle: MultigridCycleBindings,
+}
+
 /// One persistent scheduler per GPU instance. Borrows all bound resources.
 pub struct GpuSolverScheduler<'a> {
     device: &'a wgpu::Device,
@@ -156,6 +165,31 @@ impl<'a> GpuSolverScheduler<'a> {
             return Err(error.to_string());
         }
         Ok(Self { device, queue, pipelines, buffers, cycle, stages: stages? })
+    }
+
+    /// Keep a snapshot on the owning deformable instance while its buffers stay alive.
+    /// A snapshot contains cheap GPU handles, not new bind-group allocations.
+    pub fn snapshot_bindings(&self) -> GpuSolverBindingCache {
+        GpuSolverBindingCache {
+            stages: self.stages.clone(),
+            cycle: self.cycle.snapshot_bindings(),
+        }
+    }
+
+    /// Reuse existing GPU bindings on stable frames without async validation,
+    /// pipeline layout walks, or device.create_bind_group calls.
+    pub fn from_cached_bindings(
+        device: &'a wgpu::Device,
+        queue: &'a wgpu::Queue,
+        pipelines: &'a ComputePipelines,
+        buffers: &'a SimulationBuffers,
+        weights: Arc<GpuWeights>,
+        cache: &GpuSolverBindingCache,
+    ) -> Self {
+        let cycle = MultigridCycle::from_cached_bindings(
+            pipelines, buffers, weights, &cache.cycle,
+        );
+        Self { device, queue, pipelines, buffers, cycle, stages: cache.stages.clone() }
     }
 
     fn bind(

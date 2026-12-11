@@ -22,7 +22,15 @@ impl GridCounts {
         Ok(stages)
     }
 }
+#[derive(Clone)]
 struct BoundStage { stage:Stage, groups:Vec<wgpu::BindGroup>, workgroups:u32 }
+
+/// Bindings live independently from solver borrows so they can be reused across frames.
+#[derive(Clone)]
+pub struct MultigridCycleBindings {
+    stages: Vec<BoundStage>,
+    commit: BoundStage,
+}
 
 /// Borrows the exact buffers and pipelines it binds, preventing premature retirement.
 /// Construct once per instance, then record iterations without allocating resources.
@@ -57,6 +65,23 @@ impl<'a> MultigridCycle<'a> {
         let commit=bind(Stage::DatCommitScale,1);
         if let Some(e)=scope.pop().await{return Err(e.to_string());}
         Ok(Self{pipelines,buffers,weights,stages:stages?,commit:commit?})
+    }
+    /// Snapshot once after GPU binding creation. Cloning the handles does not
+    /// create new GPU bind groups.
+    pub fn snapshot_bindings(&self) -> MultigridCycleBindings {
+        MultigridCycleBindings { stages: self.stages.clone(), commit: self.commit.clone() }
+    }
+    pub fn from_cached_bindings(
+        pipelines: &'a ComputePipelines,
+        buffers: &'a SimulationBuffers,
+        weights: Arc<GpuWeights>,
+        bindings: &MultigridCycleBindings,
+    ) -> Self {
+        Self {
+            pipelines, buffers, weights,
+            stages: bindings.stages.clone(),
+            commit: bindings.commit.clone(),
+        }
     }
     fn record(&self,pass:&mut wgpu::ComputePass<'_>,stage:&BoundStage){
         pass.set_pipeline(&self.pipelines.get(stage.stage).pipeline);

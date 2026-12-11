@@ -25,7 +25,7 @@ use graphon_deform::{
     soft_body::{SoftBodyComponent, TetrahedralMeshAsset},
     topology::DeformableTopology,
     solver::{
-        gpu_schedule::GpuSolverScheduler,
+        gpu_schedule::{GpuSolverBindingCache, GpuSolverScheduler},
         schedule::{FrameClock, FrameReport, DEFAULT_MAX_STEPS_PER_FRAME},
         step_params::StepOptions,
         uniforms::CapsuleSet,
@@ -430,6 +430,8 @@ struct ClothGpuInstance {
     damage_render_indices: Vec<u32>,
     render_topology: Option<GpuDeformableTopology>,
     buffers: SimulationBuffers,
+    // Reused until collision/contact capacity or tearing topology changes.
+    solver_bindings: Option<GpuSolverBindingCache>,
     previous_render: Option<wgpu::Buffer>,
     clock: FrameClock,
     config: graphon_deform::DeformableSolverConfig,
@@ -613,14 +615,22 @@ impl ClothGpuRuntime {
 
             let (damage_readback, contact_overflow, mut render_buffers) = {
                 let collider_scene = packed_play_colliders(&frame.rigid_colliders, frame.object_id)?;
-                instance.buffers.ensure_collision_capacity(device, &collider_scene)?;
-                let scheduler = pollster::block_on(GpuSolverScheduler::new(
-                    device,
-                    queue,
-                    &context.pipelines,
-                    &instance.buffers,
-                    Arc::clone(&context.weights),
-                ))?;
+                if instance.buffers.ensure_collision_capacity(device, &collider_scene)? {
+                    instance.solver_bindings = None;
+                }
+                let scheduler = if let Some(cache) = instance.solver_bindings.as_ref() {
+                    GpuSolverScheduler::from_cached_bindings(
+                        device, queue, &context.pipelines, &instance.buffers,
+                        Arc::clone(&context.weights), cache,
+                    )
+                } else {
+                    let solver = pollster::block_on(GpuSolverScheduler::new(
+                        device, queue, &context.pipelines, &instance.buffers,
+                        Arc::clone(&context.weights),
+                    ))?;
+                    instance.solver_bindings = Some(solver.snapshot_bindings());
+                    solver
+                };
                 let mut options = StepOptions::default();
                 instance.component.configure_step(&mut options, frame.wind);
                 options.rest_excl_r2 = instance.prepared.rest_excl_r2;
@@ -721,6 +731,7 @@ impl ClothGpuRuntime {
                         &render,
                     ).map_err(str::to_owned)?;
                     instance.buffers = new_buffers;
+                    instance.solver_bindings = None;
                     instance.prepared = mesh;
                     instance.damage_render_indices = update.render_indices;
                     instance.render_topology = Some(gpu_topology);
@@ -741,7 +752,18 @@ impl ClothGpuRuntime {
             }
 
             if !topology_changed {
+                let capacity_before = (
+                    instance.buffers.config.max_vt_pairs,
+                    instance.buffers.config.max_ee_pairs,
+                );
                 apply_contact_growth(device, queue, &mut instance.buffers, frame.object_id, contact_overflow);
+                let capacity_after = (
+                    instance.buffers.config.max_vt_pairs,
+                    instance.buffers.config.max_ee_pairs,
+                );
+                if capacity_before != capacity_after {
+                    instance.solver_bindings = None;
+                }
             }
             // Only a topology rebuild invalidates the scheduler's old buffer
             // bindings. Stable cloth frames reuse the reconstruction already
@@ -754,6 +776,7 @@ impl ClothGpuRuntime {
                     &instance.buffers,
                     Arc::clone(&context.weights),
                 ))?;
+                instance.solver_bindings = Some(render_scheduler.snapshot_bindings());
                 let previous_positions = snapshot_previous_render_positions(
                     device, queue, instance.buffers.get("render_pos"),
                     &mut instance.previous_render, true,
@@ -904,6 +927,7 @@ fn build_instance(
         damage_render_indices,
         render_topology,
         buffers,
+        solver_bindings: None,
         previous_render: None,
         clock,
         config,
