@@ -3254,6 +3254,17 @@ impl World {
                 self.play_bg.push_back(entry);
                 continue;
             }
+            // A portable action graph has exactly one execution owner.
+            // A retained physical representation must not tick its stale
+            // runtime while cognition owns the logical graph.
+            if self.alife_portable_graph_suspended(entity, entry.graph_uid, &entry.plan.graph) {
+                entry.tick_accum = 0.0;
+                entry.pending_events.clear();
+                entry.skipped_frame = false;
+                self.play_bg_flush_local_batch(&mut local_batch);
+                self.play_bg.push_back(entry);
+                continue;
+            }
             matched = true;
             // AI-LOD: Frame-граф тикается с ручным и дистанционным
             // интервалом; пропущенные кадры копят dt и события шины.
@@ -3285,6 +3296,7 @@ impl World {
                 if entry.tick_accum + 1e-6 < tick_interval
                     && !path_ready
                     && !entry.rt.async_ready(play_time)
+                    && !entry.rt.has_continuation()
                 {
                     // Шину кадра отдадим в конце прохода: события более
                     // поздних графов тоже должны попасть в очередь.

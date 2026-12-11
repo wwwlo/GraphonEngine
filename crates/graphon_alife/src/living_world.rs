@@ -144,6 +144,7 @@ impl LivingWorld {
             EventScope{region:Some(record.region),faction:record.faction,agent:Some(id)},
             WorldEventKind::Death{agent:id},0,true);
         self.strategic.combat.stop_for(id);
+        self.cognition.forget_logical_context(id);
         Ok(())
     }
     pub fn new(runtime:SimulationRuntime)->Self{

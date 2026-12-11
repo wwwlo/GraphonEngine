@@ -6,24 +6,26 @@
 
 use crate::model::{BehaviorGraph, BgValue};
 use crate::registry::BgNodeRegistry;
-use crate::runtime::BgRuntime;
+use crate::runtime::{BgContinuation, BgRuntime};
 use serde::{Deserialize, Serialize};
 
 /// DTO рантайма инстанса графа (секция `runtime.bg` файла `.gesave`).
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 pub struct BgRuntimeSave {
     pub vars: Vec<BgValue>,
     /// Отложенные продолжения Delay: (абсолютное игровое время, нода).
     pub pending: Vec<(f32, u64)>,
     /// OnStart отработал (повторная активация после загрузки не нужна).
     pub started: bool,
+    #[serde(default, skip_serializing_if = "BgContinuation::is_empty")]
+    pub continuation: BgContinuation,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locals: Vec<BgLocalSave>,
 }
 
 /// Локальное состояние одной ноды: id ноды (стабилен в .geb) + значение
 /// в формате, который определил `save_local` дефа вида.
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 pub struct BgLocalSave {
     pub node: u64,
     pub value: serde_yaml_ng::Value,
@@ -68,6 +70,7 @@ pub fn save_runtime(
         vars: rt.vars.clone(),
         pending: rt.pending.clone(),
         started: rt.started,
+        continuation: rt.continuation.clone(),
         locals,
     }
 }
@@ -100,6 +103,7 @@ pub fn apply_runtime_save(
     // Абсолютное игровое время: мир применяет play_time_s после нас.
     rt.pending = save.pending.clone();
     rt.started = save.started;
+    rt.continuation = save.continuation.clone();
     for l in &save.locals {
         let Some(node) = graph.nodes.iter().find(|n| n.id == l.node) else {
             log::warn!(

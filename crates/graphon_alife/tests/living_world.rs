@@ -293,8 +293,40 @@ fn shared_behavior_action_survives_mode_switch_and_checkpoint(){
     let effect=Condition{key:asset(9001),value:FactValue::Bool(true)};
     let action=ActionSpec{id:asset(8001),preconditions:vec![],effects:vec![effect.clone()],cost:10,online_only:false,needs_claim:false};
     w.cognition.configure(asset(1),vec![GoalProgram{goal,desired:vec![effect],actions:vec![action],relief:Default::default()}]).unwrap();
-    let graph=serde_yaml_ng::from_str(include_str!("../../../assets/behaviors/simulation_action.geb")).unwrap();
-    w.cognition.configure_logical_graph(asset(1),graph).unwrap();
+    let mut graph:graphon_behavior::BehaviorGraph=serde_yaml_ng::from_str(include_str!("../../../assets/behaviors/simulation_action.geb")).unwrap();
+    graph.vars.push(graphon_behavior::BgVar{name:"counter".into(),value:graphon_behavior::BgValue::F32(0.)});
+    let extra:graphon_behavior::BehaviorGraph=serde_yaml_ng::from_str(r#"
+version: 2
+nodes:
+  - { id: 4, pos: [0.0, 0.0], kind: set-var, params: { var: counter } }
+  - { id: 5, pos: [0.0, 0.0], kind: get-var, params: { var: counter } }
+  - { id: 6, pos: [0.0, 0.0], kind: add }
+  - { id: 7, pos: [0.0, 0.0], kind: constant-scalar, params: { value: 1.0 } }
+edges:
+  - { from_node: 1, from_port: 0, to_node: 4, to_port: 0 }
+  - { from_node: 4, from_port: 0, to_node: 2, to_port: 0 }
+  - { from_node: 6, from_port: 0, to_node: 4, to_port: 1 }
+  - { from_node: 5, from_port: 0, to_node: 6, to_port: 0 }
+  - { from_node: 7, from_port: 0, to_node: 6, to_port: 1 }
+"#).unwrap();
+    graph.edges.retain(|e|!(e.from_node==1&&e.to_node==2));
+    graph.nodes.extend(extra.nodes);
+    graph.edges.extend(extra.edges);
+    let template=graph.nodes.iter().find(|n|n.id==4).unwrap().clone();
+    let exec_edge=graph.edges.iter().find(|e|e.from_node==4&&e.to_node==2).unwrap().clone();
+    let data_edge=graph.edges.iter().find(|e|e.from_node==6&&e.to_node==4).unwrap().clone();
+    graph.edges.retain(|e|!(e.from_node==4&&e.to_node==2));
+    let mut previous=4;
+    for id in 20..60{
+        let mut node=template.clone();
+        node.id=id;
+        graph.nodes.push(node);
+        graph.edges.push(graphon_behavior::BgEdge{from_node:previous,to_node:id,..exec_edge.clone()});
+        graph.edges.push(graphon_behavior::BgEdge{to_node:id,..data_edge.clone()});
+        previous=id;
+    }
+    graph.edges.push(graphon_behavior::BgEdge{from_node:previous,..exec_edge});
+    w.cognition.configure_logical_graph(asset(1),graph.clone()).unwrap();
     w.initialize_decisions();
     fn ticks(w:&mut LivingWorld,n:u64){
         let dt=Duration::from_micros(w.runtime().clock().tick_micros());
@@ -318,6 +350,10 @@ fn shared_behavior_action_survives_mode_switch_and_checkpoint(){
     assert_ne!(physical.token,first.token);
     assert!(w.complete_behavior(first.token).is_err());
     assert_eq!(w.runtime().registry().get(id).unwrap().intent.unwrap().cursor,3);
+    let mut physical_runtime=graphon_behavior::BgRuntime::from_graph(&graph);
+    physical_runtime.vars[0]=graphon_behavior::BgValue::F32(12.);
+    physical_runtime.started=true;
+    assert!(w.cognition.capture_physical_context(id,asset(1),&graph,&physical_runtime).unwrap());
     w.set_behavior_progress(physical.token,6).unwrap();
     assert!(w.set_behavior_progress(physical.token,5).is_err());
     ticks(&mut w,1);
@@ -333,7 +369,20 @@ fn shared_behavior_action_survives_mode_switch_and_checkpoint(){
     let yaml=serde_yaml_ng::to_string(&w.checkpoint()).unwrap();
     let mut restored=LivingWorld::restore(serde_yaml_ng::from_str(&yaml).unwrap()).unwrap();
     assert_eq!(restored.cognition.active_action(id).unwrap(),&logical);
+    assert_eq!(restored.cognition.logical_context(id).unwrap().runtime.vars[0],graphon_behavior::BgValue::F32(12.));
     ticks(&mut restored,4);
+    assert!(restored.cognition.active_action(id).is_some());
+    let partial=restored.cognition.logical_context(id).unwrap();
+    assert!(partial.runtime.continuation.is_active());
+    let yaml=serde_yaml_ng::to_string(&restored.checkpoint()).unwrap();
+    let mut restored=LivingWorld::restore(serde_yaml_ng::from_str(&yaml).unwrap()).unwrap();
+    assert_eq!(restored.cognition.logical_context(id).unwrap(),partial);
+    ticks(&mut restored,1);
+    let mut next_physical=graphon_behavior::BgRuntime::from_graph(&graph);
+    assert!(restored.cognition.restore_physical_context(id,asset(1),&graph,&mut next_physical).unwrap());
+    assert_eq!(next_physical.vars[0],graphon_behavior::BgValue::F32(53.));
+    assert!(!next_physical.has_continuation());
+    assert!(next_physical.started);
     assert_eq!(restored.cognition.facts(id).unwrap().0.get(&asset(9001)),Some(&FactValue::Bool(true)));
     assert!(restored.runtime().registry().get(id).unwrap().intent.is_none());
     assert!(restored.cognition.active_action(id).is_none());

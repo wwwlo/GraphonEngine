@@ -204,6 +204,8 @@ pub struct AlifeSave {
 }
 pub struct AlifeSession {
     pub living:LivingWorld,
+    // Runtime owners are transient; the actual graph state is keyed by AgentId in cognition.
+    portable_graph_owners:BTreeMap<AgentId,(u64,u64)>,
     names: AlifeDisplayNames,
     primary:RegionId,
     player_region:RegionId,
@@ -235,8 +237,61 @@ pub struct AlifeSession {
 }
 impl AlifeSession {
     fn new(living:LivingWorld,primary:RegionId)->Self{
-        Self{living,names:AlifeDisplayNames::default(),primary,player_region:primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),reports:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false,templates:BTreeMap::new(),lod_overrides:BTreeMap::new(),retry_lod:BTreeMap::new(),region_ui:BTreeMap::new(),region_probes:BTreeMap::new(),loot_prefab:None,loot_visuals:BTreeMap::new(),asset_keep:None,gc_pending:false,portal_yaw:BTreeMap::new(),stream_primary:false,dormant:BTreeMap::new(),opaque_shader_leases:BTreeMap::new()}
+        Self{living,portable_graph_owners:BTreeMap::new(),names:AlifeDisplayNames::default(),primary,player_region:primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),reports:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false,templates:BTreeMap::new(),lod_overrides:BTreeMap::new(),retry_lod:BTreeMap::new(),region_ui:BTreeMap::new(),region_probes:BTreeMap::new(),loot_prefab:None,loot_visuals:BTreeMap::new(),asset_keep:None,gc_pending:false,portal_yaw:BTreeMap::new(),stream_primary:false,dormant:BTreeMap::new(),opaque_shader_leases:BTreeMap::new()}
     }
+    fn capture_portable_graphs(&mut self,world:&World){
+        for entry in &world.play_bg{
+            let Some(id)=self.living.bridge.agent_for(entry.entity)else{continue};
+            if self.portable_graph_owners.get(&id)!=Some(&(entry.entity,entry.graph_uid))
+                ||self.living.behavior_execution(id)!=ActionExecution::Online{continue}
+            let Some(archetype)=self.living.runtime().registry().get(id).filter(|r|r.is_alive()).map(|r|r.archetype)else{continue};
+            if let Err(e)=self.living.cognition.capture_physical_context(id,archetype,&entry.plan.graph,&entry.rt){
+                log::warn!("Simulation LOD: cannot capture portable graph for {id:?}: {e:?}");
+            }
+        }
+    }
+
+    /// Restore the logical owner before a new physical instance can run.
+    /// On save loading, the restored World runtime is already authoritative
+    /// for online graphs (also supports saves predating logical contexts).
+    fn bind_portable_graphs(&mut self,world:&mut World,from_save:bool){
+        let mut owners=BTreeMap::new();
+        for entry in &mut world.play_bg{
+            let Some(id)=self.living.bridge.agent_for(entry.entity)else{entry.rt.disable_resumable();continue};
+            let Some(archetype)=self.living.runtime().registry().get(id).filter(|r|r.is_alive()).map(|r|r.archetype)else{entry.rt.disable_resumable();continue};
+            if self.living.bridge.binding(id).is_none_or(|b|b.root!=entry.entity)
+                ||!self.living.cognition.matches_logical_graph(archetype,&entry.plan.graph){
+                entry.rt.disable_resumable();
+                continue;
+            }
+            if self.living.behavior_execution(id)!=ActionExecution::Online||owners.contains_key(&id){continue}
+            let owner=(entry.entity,entry.graph_uid);
+            if self.portable_graph_owners.get(&id)==Some(&owner)&&!from_save{
+                owners.insert(id,owner);
+                continue;
+            }
+            let result=if from_save{Ok(false)}else{
+                self.living.cognition.restore_physical_context(id,archetype,&entry.plan.graph,&mut entry.rt)
+            };
+            let result=match result{
+                Ok(false)=>self.living.cognition.capture_physical_context(id,archetype,&entry.plan.graph,&entry.rt),
+                other=>other,
+            };
+            match result{
+                Ok(true)=>{
+                    entry.rt.enable_resumable();
+                    entry.tick_accum=0.;
+                    entry.pending_events.clear();
+                    entry.skipped_frame=false;
+                    owners.insert(id,owner);
+                },
+                Ok(false)=>{},
+                Err(e)=>log::warn!("Simulation LOD: cannot bind portable graph for {id:?}: {e:?}"),
+            }
+        }
+        self.portable_graph_owners=owners;
+    }
+
     fn mark_loaded(&mut self,region:RegionId,ids:Vec<u64>,nav:Option<Arc<crate::nav::NavMeshData>>)->Result<(),String>{
         let t=self.living.residency.begin(region,ResidencyState::Loading).map_err(|e|format!("{e:?}"))?;
         self.living.residency.finish_load(t,&ids).map_err(|e|format!("{e:?}"))?;
@@ -946,7 +1001,10 @@ impl World {
     }
     pub fn alife_unload_region(&mut self,region:RegionId)->Result<(),String>{
         let mut s=self.alife_session.take().ok_or("no A-Life session")?;
-        let result=s.unload(self,region);self.alife_session=Some(s);result
+        s.capture_portable_graphs(self);
+        let result=s.unload(self,region);
+        s.bind_portable_graphs(self,false);
+        self.alife_session=Some(s);result
     }
     pub fn alife_pin_region(&mut self,region:RegionId,pin:Pin)->Result<(),String>{self.alife_session.as_mut().ok_or("no A-Life session")?.living.residency.pin(region,pin).map_err(|e|format!("{e:?}"))}
     pub fn alife_unpin_region(&mut self,region:RegionId,pin:Pin){if let Some(s)=self.alife_session.as_mut(){s.living.residency.unpin(region,pin);}}
@@ -960,6 +1018,15 @@ impl World {
         s.living.residency.adopt_entities(region,ids).map_err(|e|format!("regional spawn: {e:?}"))
     }
     pub(super) fn alife_on_destroy(&mut self,id:u64){if let Some(s)=self.alife_session.as_mut(){s.living.residency.release_entity(id);s.living.bridge.forget_child(id);s.living.bridge.forget_corpse_entity(id);s.gc_pending=true;}}
+    pub(super) fn alife_portable_graph_suspended(&self,entity:u64,graph_uid:u64,graph:&crate::behavior_graph::BehaviorGraph)->bool{
+        let Some(s)=self.alife_session.as_ref()else{return false};
+        let Some(id)=s.living.bridge.agent_for(entity)else{return false};
+        let Some(record)=s.living.runtime().registry().get(id)else{return false};
+        s.living.bridge.binding(id).is_some_and(|b|b.root==entity)
+            &&s.living.cognition.matches_logical_graph(record.archetype,graph)
+            &&(s.living.behavior_execution(id)!=ActionExecution::Online
+                ||s.portable_graph_owners.get(&id)!=Some(&(entity,graph_uid)))
+    }
     pub(super) fn alife_behavior_interval(&self,entity:u64)->f32{
         let Some(s)=self.alife_session.as_ref()else{return 0.};
         let Some(id)=s.living.bridge.agent_for(entity)else{return 0.};
@@ -982,6 +1049,7 @@ impl World {
     }
     pub(super) fn alife_frame(&mut self,dt:f32){
         let Some(mut s)=self.alife_session.take()else{return};
+        s.capture_portable_graphs(self);
         let mut volumes=vec![ObservationVolume{
             region:s.player_region,position:self.play_cam.pos.to_array(),radius:96.0
         }];
@@ -1047,6 +1115,7 @@ impl World {
             }
         }
         s.drive_online(self,dt);
+        s.bind_portable_graphs(self,false);
         // Dispatch only the current physical lease, after this frame's LOD decisions.
         for event in s.living.cognition.behavior.drain_events(){
             let (name,agent,action,token,work,cursor)=match event{
@@ -1080,6 +1149,7 @@ impl World {
     }
     pub(super) fn alife_after_gameplay(&mut self){
         let Some(mut s)=self.alife_session.take()else{return};
+        s.capture_portable_graphs(self);
         let ids:Vec<_>=s.living.bridge.agents().collect();
         let active_before=ids.len();
         for id in ids{
@@ -1103,6 +1173,7 @@ impl World {
         for (_,result) in s.living.sync_online(&mut backend){if let Err(e)=result{log::warn!("A-Life observation: {e:?}");}}
         drop(backend);
         if s.living.bridge.len()<active_before{s.gc_pending=true;}
+        s.bind_portable_graphs(self,false);
         s.sync_loot_visuals(self);
         s.collect_unused_assets(self);
         self.alife_session=Some(s);
@@ -1662,13 +1733,14 @@ impl World {
         if s.streaming.iter().any(|p|!p.valid()||s.living.navigation.region(p.region).is_none()){return Err("invalid saved streaming policy".into())}
         Ok(s)
     }
-    pub(super) fn install_alife_restore(&mut self,s:AlifeSession){
+    pub(super) fn install_alife_restore(&mut self,mut s:AlifeSession){
         let corpses:BTreeSet<_>=s.living.bridge.corpses().flat_map(|(_,_,ids)|ids.iter().copied()).collect();
         self.play_bg.retain(|p|!corpses.contains(&p.entity));
         self.bg_sounds.retain(|p|!corpses.contains(&p.owner));
         self.alife_region_ui=s.region_ui.clone();
         for rel in s.region_ui.values(){if !self.ui_src.contains_key(rel){if let Err(e)=self.load_ui_source(rel){log::warn!("A-Life restore UI: {e}");}}}
         self.rebuild_ui();
+        s.bind_portable_graphs(self,true);
         self.alife_session=Some(s);
     }
 }

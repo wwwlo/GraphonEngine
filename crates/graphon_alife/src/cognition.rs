@@ -1,7 +1,7 @@
 //! Opt-in autonomous policy coordination. All mutations run on the simulation
 //! owner thread; GOAP and scoring never access live entity handles.
 use crate::*;
-use graphon_behavior::{BehaviorGraph,portable_action::PortableActionPlan};
+use graphon_behavior::{BehaviorGraph,BgRuntime,BgRuntimeSave,portable_action::{PortableActionError,PortableActionOutcome,PortableActionPlan}};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,6 +23,12 @@ impl GoalProgram {
                 && relief.values().all(|v|v.is_finite() && (0.0..=1.0).contains(v)))
     }
 }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LogicalGraphContext {
+    pub archetype: AssetUid,
+    pub runtime: BgRuntimeSave,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CognitionCheckpoint {
@@ -33,6 +39,7 @@ pub struct CognitionCheckpoint {
     pub behavior: BehaviorCheckpoint,
     pub programs: BTreeMap<AssetUid,Vec<GoalProgram>>,
     #[serde(default,skip_serializing_if="BTreeMap::is_empty")] pub logical_graphs:BTreeMap<AssetUid,BehaviorGraph>,
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")] pub logical_contexts:BTreeMap<AgentId,LogicalGraphContext>,
     pub facts: BTreeMap<AgentId,WorldFacts>,
     #[serde(default)] pub contexts:BTreeMap<AgentId,UtilityContext>,
     pub fact_revision: BTreeMap<AgentId,u64>,
@@ -62,6 +69,7 @@ pub struct CognitionRuntime {
     pub behavior: BehaviorBridge,
     programs:BTreeMap<AssetUid,Vec<GoalProgram>>,
     logical_graphs:BTreeMap<AssetUid,PortableActionPlan>,
+    logical_contexts:BTreeMap<AgentId,(AssetUid,BgRuntime)>,
     facts:BTreeMap<AgentId,WorldFacts>,
     fact_revision:BTreeMap<AgentId,u64>,
     next_decision:BTreeMap<AgentId,SimulationTick>,
@@ -77,7 +85,7 @@ impl CognitionRuntime {
         Self{terrains:TerrainSystem::new(day_ticks.max(1)).expect("nonzero day"),
             needs:NeedsSystem::default(),selector:UtilitySelector::default(),
             planner:GoapPlanner::new(128),knowledge:KnowledgeSystem::default(),
-            behavior:BehaviorBridge::default(),programs:BTreeMap::new(),logical_graphs:BTreeMap::new(),facts:BTreeMap::new(),
+            behavior:BehaviorBridge::default(),programs:BTreeMap::new(),logical_graphs:BTreeMap::new(),logical_contexts:BTreeMap::new(),facts:BTreeMap::new(),
             fact_revision:BTreeMap::new(),next_decision:BTreeMap::new(),offline_finish:BTreeMap::new(),
             retry_after:BTreeMap::new(),failure_count:BTreeMap::new(),blocked_actions:BTreeMap::new(),
             requested:BTreeMap::new(),contexts:BTreeMap::new()}
@@ -93,8 +101,44 @@ impl CognitionRuntime {
     }
     pub fn configure_logical_graph(&mut self,archetype:AssetUid,graph:BehaviorGraph)->Result<(),CognitionError>{
         let plan=PortableActionPlan::compile(graph).map_err(|_|CognitionError::InvalidPolicy)?;
+        if self.logical_graphs.get(&archetype).is_some_and(|old|old.graph()!=plan.graph()){
+            self.logical_contexts.retain(|_,(owner,_)|*owner!=archetype);
+        }
         self.logical_graphs.insert(archetype,plan);Ok(())
     }
+
+    pub fn matches_logical_graph(&self,archetype:AssetUid,graph:&BehaviorGraph)->bool{
+        self.logical_graphs.get(&archetype).is_some_and(|plan|plan.graph()==graph)
+    }
+
+    /// The persistent entity owns the context; physical handles never key it.
+    pub fn capture_physical_context(&mut self,id:AgentId,archetype:AssetUid,graph:&BehaviorGraph,
+        runtime:&BgRuntime)->Result<bool,PortableActionError>{
+        let Some(plan)=self.logical_graphs.get(&archetype).filter(|p|p.graph()==graph)else{return Ok(false)};
+        let save=plan.capture_context(runtime)?;
+        let (owner,target)=self.logical_contexts.entry(id).or_insert_with(||(archetype,plan.new_runtime()));
+        if *owner!=archetype{*owner=archetype;*target=plan.new_runtime();}
+        plan.restore_context(target,&save)?;
+        Ok(true)
+    }
+
+    pub fn restore_physical_context(&self,id:AgentId,archetype:AssetUid,graph:&BehaviorGraph,
+        runtime:&mut BgRuntime)->Result<bool,PortableActionError>{
+        let Some(plan)=self.logical_graphs.get(&archetype).filter(|p|p.graph()==graph)else{return Ok(false)};
+        let Some((owner,source))=self.logical_contexts.get(&id)else{return Ok(false)};
+        if *owner!=archetype{return Err(PortableActionError::InvalidContext)}
+        let save=plan.capture_context(source)?;
+        plan.restore_context(runtime,&save)?;
+        Ok(true)
+    }
+
+    pub fn logical_context(&self,id:AgentId)->Option<LogicalGraphContext>{
+        let (archetype,runtime)=self.logical_contexts.get(&id)?;
+        let plan=self.logical_graphs.get(archetype)?;
+        Some(LogicalGraphContext{archetype:*archetype,runtime:plan.capture_context(runtime).expect("validated portable runtime")})
+    }
+
+    pub fn forget_logical_context(&mut self,id:AgentId){self.logical_contexts.remove(&id);}
     pub fn programs(&self,archetype:AssetUid)->Option<&[GoalProgram]>{self.programs.get(&archetype).map(Vec::as_slice)}
     pub fn set_facts(&mut self,agent:AgentId,facts:WorldFacts){
         self.facts.insert(agent,facts);
@@ -249,6 +293,7 @@ impl CognitionRuntime {
             }
         }
         self.cancel(agent,now);
+        if !registry.get(agent).is_some_and(|r|r.is_alive()){self.forget_logical_context(agent);}
     }
     pub fn fail_with_registry(&mut self,registry:&mut AgentRegistry,token:ActionToken,
         execution:ActionExecution,reason:ActionFailure,now:SimulationTick)->Result<(),CognitionError>{
@@ -291,7 +336,10 @@ impl CognitionRuntime {
             let _=self.behavior.start(token,now);
             let finish=SimulationTick::new(now.get().saturating_add(u64::from(cost-cursor)));
             self.offline_finish.insert(id,finish);
-            self.next_decision.insert(id,finish.min(ticket.due));
+            let wake=if self.logical_contexts.get(&id).is_some_and(|(_,rt)|rt.has_continuation()){
+                SimulationTick::new(now.get().saturating_add(1)).min(finish)
+            }else{finish};
+            self.next_decision.insert(id,wake.min(ticket.due));
         }else{self.next_decision.insert(id,ticket.due);}
     }
     pub fn tick(&mut self,now:SimulationTick,tick_micros:u64,registry:&mut AgentRegistry,
@@ -346,14 +394,25 @@ impl CognitionRuntime {
                     let _=self.fail_with_registry(registry,ticket.token,ticket.execution,ActionFailure::Timeout,now);
                 }else if !self.claim_valid(&agent,&ticket,now){
                     let _=self.fail_with_registry(registry,ticket.token,ticket.execution,ActionFailure::ClaimLost,now);
-                }else if ticket.execution==ActionExecution::Offline&&self.offline_finish.get(&id).is_some_and(|t|*t<=now){
-                    let graph_result=self.logical_graphs.get(&agent.archetype).map_or(Ok(()),|plan|plan.advance(id.get(),
-                        &ticket.action.get().to_string(),&ticket.token.generation.to_string(),
-                        &ticket.goal.map(|g|g.get().to_string()).unwrap_or_default(),&ticket.invocation_id().to_string(),
-                        &agent.intent.map(|i|i.cursor.to_string()).unwrap_or_default(),&format!("{:?}",lod.unwrap_or(AiLod::Abstract))));
-                    if graph_result.is_err(){let _=self.fail_with_registry(registry,ticket.token,ActionExecution::Offline,ActionFailure::Backend,now);}
-                    else if self.advance_timed(registry,ticket.token,ActionExecution::Offline,now).is_err(){
-                        let _=self.fail_with_registry(registry,ticket.token,ActionExecution::Offline,ActionFailure::Preconditions,now);
+                }else if ticket.execution==ActionExecution::Offline&&(self.offline_finish.get(&id).is_some_and(|t|*t<=now)
+                    || self.logical_contexts.get(&id).is_some_and(|(_,rt)|rt.has_continuation())){
+                    let graph_result=self.logical_graphs.get(&agent.archetype).map_or(Ok(PortableActionOutcome::Advanced),|plan|{
+                        let (owner,runtime)=self.logical_contexts.entry(id).or_insert_with(||(agent.archetype,plan.new_runtime()));
+                        if *owner!=agent.archetype{*owner=agent.archetype;*runtime=plan.new_runtime();}
+                        plan.advance(runtime,id.get(),&ticket.action.get().to_string(),&ticket.token.generation.to_string(),
+                            &ticket.goal.map(|g|g.get().to_string()).unwrap_or_default(),&ticket.invocation_id().to_string(),
+                            &agent.intent.map(|i|i.cursor.to_string()).unwrap_or_default(),&format!("{:?}",lod.unwrap_or(AiLod::Abstract)))
+                    });
+                    match graph_result {
+                        Err(_)=>{let _=self.fail_with_registry(registry,ticket.token,ActionExecution::Offline,ActionFailure::Backend,now);},
+                        Ok(PortableActionOutcome::Pending)=>{
+                            self.next_decision.insert(id,SimulationTick::new(now.get().saturating_add(1)).min(ticket.due));
+                        },
+                        Ok(PortableActionOutcome::Advanced)=>{
+                            if self.advance_timed(registry,ticket.token,ActionExecution::Offline,now).is_err(){
+                                let _=self.fail_with_registry(registry,ticket.token,ActionExecution::Offline,ActionFailure::Preconditions,now);
+                            }
+                        },
                     }
                 }else{
                     self.next_decision.insert(id,self.offline_finish.get(&id).copied().unwrap_or(ticket.due).min(ticket.due));
@@ -431,6 +490,7 @@ impl CognitionRuntime {
     }
     fn clear(&mut self,agent:AgentId) {
         self.cancel(agent,SimulationTick::ZERO);
+        self.forget_logical_context(agent);
         self.next_decision.remove(&agent);
         self.requested.remove(&agent);self.contexts.remove(&agent);
         self.facts.remove(&agent);self.fact_revision.remove(&agent);
@@ -441,7 +501,8 @@ impl CognitionRuntime {
         CognitionCheckpoint{terrain:Some(self.terrains.checkpoint()),needs:self.needs.checkpoint(),
             utility:self.selector.checkpoint(),knowledge:self.knowledge.checkpoint(),
             behavior:self.behavior.checkpoint(),programs:self.programs.clone(),
-            logical_graphs:self.logical_graphs.iter().map(|(id,plan)|(*id,plan.graph().clone())).collect(),facts:self.facts.clone(),
+            logical_graphs:self.logical_graphs.iter().map(|(id,plan)|(*id,plan.graph().clone())).collect(),
+            logical_contexts:self.logical_contexts.keys().map(|&id|(id,self.logical_context(id).expect("owned portable plan"))).collect(),facts:self.facts.clone(),
             contexts:self.contexts.clone(),fact_revision:self.fact_revision.clone(),next_decision:self.next_decision.clone(),
             offline_finish:self.offline_finish.clone(),retry_after:self.retry_after.clone(),
             failure_count:self.failure_count.clone(),requested:self.requested.clone(),
@@ -452,6 +513,14 @@ impl CognitionRuntime {
         let mut system=Self::new(day_ticks);
         for (archetype,programs) in saved.programs {system.configure(archetype,programs)?;}
         for (archetype,graph) in saved.logical_graphs{system.configure_logical_graph(archetype,graph)?;}
+        for (id,context) in saved.logical_contexts{
+            let agent=registry.get(id).filter(|r|r.is_alive()).ok_or(CognitionError::MissingAgent)?;
+            if agent.archetype!=context.archetype{return Err(CognitionError::InvalidPolicy)}
+            let plan=system.logical_graphs.get(&context.archetype).ok_or(CognitionError::InvalidPolicy)?;
+            let mut runtime=plan.new_runtime();
+            plan.restore_context(&mut runtime,&context.runtime).map_err(|_|CognitionError::InvalidPolicy)?;
+            system.logical_contexts.insert(id,(context.archetype,runtime));
+        }
         system.terrains=match saved.terrain {
             Some(data)=>TerrainSystem::restore(data,|id|registry.get(id).cloned(),now)?,
             None=>TerrainSystem::new(day_ticks).map_err(CognitionError::Terrain)?

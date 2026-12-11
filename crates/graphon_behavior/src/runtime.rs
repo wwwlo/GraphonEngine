@@ -9,9 +9,26 @@ use crate::model::{BehaviorGraph, BgValue};
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
+use serde::{Deserialize, Serialize};
 
 /// Лимит exec-шагов на тик одной сущности (защита от цикла без Delay).
 pub const BG_STEP_LIMIT: u32 = 1000;
+
+/// Cooperative slice size for transferable action graphs.
+pub const BG_PORTABLE_SLICE: u32 = 32;
+
+/// Exact remaining work of a portable activation, in LIFO order.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BgContinuation {
+    pub nodes: Vec<u64>,
+    pub advance: Option<u64>,
+    pub work: String,
+}
+impl BgContinuation {
+    pub fn is_active(&self) -> bool { !self.nodes.is_empty() || self.advance.is_some() }
+    pub fn is_empty(&self) -> bool { !self.is_active() && self.work.is_empty() }
+}
 
 /// Ёмкость кольца журнала трассировки на инстанс.
 pub const BG_TRACE_EVENTS: usize = 256;
@@ -200,6 +217,10 @@ pub struct BgRuntime {
     pub(crate) async_pending: Option<Box<BTreeMap<u64, crate::async_task::BgPendingTask>>>,
     /// OnStart отработал.
     pub started: bool,
+    /// Portable executor state. The flag is enabled only for validated plans.
+    pub continuation: BgContinuation,
+    pub(crate) resumable: bool,
+    pub(crate) continuation_invalid: bool,
     /// Payload нод кадра: id ноды → результат её действия этого тика
     /// (выстрел Weapon, вызов RunGraph). Пишет и читает та же нода —
     /// две одноимённые ноды графа не перекрываются. Очищается в начале
@@ -231,6 +252,17 @@ pub struct BgRuntime {
 }
 
 impl BgRuntime {
+    pub fn enable_resumable(&mut self) { self.resumable = true; }
+    pub fn disable_resumable(&mut self) {
+        if self.resumable || self.continuation.is_active() {
+            self.resumable = false;
+            self.continuation = BgContinuation::default();
+            self.continuation_invalid = false;
+            self.suspend = None;
+        }
+    }
+    pub fn has_continuation(&self) -> bool { self.continuation.is_active() }
+
     pub fn async_ready(&self, play_time: f32) -> bool {
         self.async_pending
             .as_ref()
@@ -608,6 +640,10 @@ fn tick_inner(
     if frame.trace {
         rt.trace.tick += 1;
     }
+    if rt.resumable {
+        tick_resumable(host, self_id, plan, rt, frame);
+        return;
+    }
     // Остановка отладчика: следующий тик исполняет сохранённое продолжение
     // один раз (вместо обычного прохода). Sequence/While/RunGraph вернулись
     // до сохранения точки, так что продолжение единственное источник истины
@@ -830,6 +866,91 @@ fn tick_inner(
     }
 }
 
+/// Portable nodes use the same definitions as the recursive interpreter, but
+/// their continuations are queued instead of recursively calling each other.
+/// The terminal action command is committed only after the activation drains.
+fn tick_resumable(
+    host: &mut dyn BgHost, self_id: u64, plan: &BgPlan,
+    rt: &mut BgRuntime, frame: &BgFrame,
+) {
+    let work = host.alife_execution_state(self_id).2;
+    if rt.continuation.is_active() && rt.continuation.work != work {
+        // A cancelled/replaced invocation must not execute stale commands.
+        rt.continuation = BgContinuation::default();
+        rt.suspend = None;
+    }
+    let skip_bp = rt.suspend.take().map(|s| s.bp_node).or(rt.skip_node.take());
+    rt.payloads.clear();
+    if !rt.continuation.is_active() {
+        rt.continuation_invalid = false;
+        rt.continuation.work = work;
+        let mut activations = Vec::new();
+        for &index in &plan.event_nodes {
+            let node = &plan.graph.nodes[index];
+            let Some(def) = plan.node_defs.get(&node.id) else { continue };
+            if (!rt.started && def.activates_on_start(node))
+                || def.activates_frame(node, frame, self_id, rt) {
+                activations.push(node.id);
+            }
+        }
+        rt.started = true;
+        activations.sort_unstable();
+        rt.continuation.nodes.extend(activations.into_iter().rev());
+    }
+    let mut cx = ExecCx { host, self_id, plan, rt, frame, node: 0, skip_bp };
+    while cx.rt.steps < BG_PORTABLE_SLICE {
+        let queued = cx.rt.continuation.nodes.last().copied();
+        let Some(node) = queued.or(cx.rt.continuation.advance) else { break };
+        let Some(def) = plan.node_defs.get(&node) else {
+            cx.rt.continuation_invalid = true;
+            break;
+        };
+        // Scheduling the terminal command is not executing it. Break only
+        // when the real command will be dispatched, after all siblings.
+        if queued.is_some() && def.kind_id() == "alife-advance-action" {
+            cx.rt.continuation.nodes.pop();
+            cx.rt.steps += 1;
+            if cx.rt.continuation.advance.replace(node).is_some() {
+                cx.rt.continuation_invalid = true;
+                break;
+            }
+            continue;
+        }
+        // Retain the exact next node, including all siblings, at a breakpoint.
+        if should_break(&mut cx, node, BgResume::Delay(node)) { return; }
+        cx.skip_bp = None;
+        if queued.is_some() {
+            cx.rt.continuation.nodes.pop();
+            match def.kind_id() {
+                "sequence" => {
+                    cx.rt.steps += 1;
+                    if frame.trace { cx.rt.trace.exec(frame.play_time, node); }
+                    // LIFO: the complete first branch precedes the second.
+                    walk(&mut cx, node, 1);
+                    walk(&mut cx, node, 0);
+                    continue;
+                }
+                _ if def.is_event() => {
+                    cx.rt.steps += 1;
+                    if frame.trace { cx.rt.trace.push(frame.play_time, node, BgTraceEventKind::Activated); }
+                    walk(&mut cx, node, 0);
+                    continue;
+                }
+                _ => {}
+            }
+        } else {
+            cx.rt.continuation.advance = None;
+        }
+        exec_node(&mut cx, node);
+    }
+    if cx.rt.continuation_invalid {
+        cx.rt.warn_once("portable-continuation", "invalid portable graph continuation");
+        cx.rt.continuation = BgContinuation::default();
+    } else if !cx.rt.continuation.is_active() {
+        cx.rt.continuation = BgContinuation::default();
+    }
+}
+
 /// Проверка точки остановки перед шагом ноды (вызывается из walk/exec_node).
 /// Условие: переменная с заданным именем должна равняться значению;
 /// безусловная — срабатывает всегда. При срабатывании ядро сохраняет
@@ -946,6 +1067,10 @@ pub(crate) fn walk(cx: &mut ExecCx, from_node: u64, from_port: u32) {
     let Some(edges) = plan.exec_outs.get(&(from_node, from_port)) else {
         return;
     };
+    if cx.rt.resumable {
+        cx.rt.continuation.nodes.extend(edges.iter().rev().map(|edge| edge.to_node));
+        return;
+    }
     let check_bp = cx.frame.debug.is_some() && !matches!(from_port, u32::MAX);
     for edge in edges {
         // Точка остановки на цели: сохраняем (from_node, from_port) — при
