@@ -33,24 +33,44 @@ fn project(vp: Mat4, screen: Rect, point: Vec3) -> Option<Pos2> {
     )
 }
 fn optional_id(value: Option<u64>) -> String {
-    value.map_or_else(|| "-".into(), |n| n.to_string())
+    value.map_or_else(|| "—".into(), |n| n.to_string())
+}
+fn lod_label(lod: graphon_alife::AiLod) -> &'static str {
+    use graphon_alife::AiLod::*;
+    match lod {
+        Full => "полный",
+        Reduced => "упрощённый",
+        Abstract => "абстрактный",
+        Strategic => "стратегический",
+        Event => "событийный",
+    }
+}
+fn travel_label(status: graphon_alife::TravelStatus) -> &'static str {
+    use graphon_alife::TravelStatus::*;
+    match status {
+        Moving => "в пути",
+        Waiting => "ожидание",
+        Arrived => "прибыл",
+        Unreachable => "нет пути",
+    }
 }
 fn label(n: &AlifeNameplate) -> String {
     let travel = n.travel.map_or_else(
-        || "-".into(),
-        |(r, state)| format!("R{} {:?}", r.get(), state),
+        || "—".into(),
+        |(r, state)| format!("регион {}, {}", r.get(), travel_label(state)),
     );
     let fatigue = n
         .fatigue
-        .map_or_else(|| "-".into(), |v| format!("{:.0}%", v * 100.0));
+        .map_or_else(|| "—".into(), |v| format!("{:.0}%", v * 100.0));
     format!(
-        "NPC #{} | F{} | R{} | {:?}\nHP {:.0}/{:.0} | fatigue {} | threat {:.2}\nGoal {} | action {}\nTask {} | target {}\nTravel {}",
-        n.agent.get(), optional_id(n.faction.map(|id|id.get())), n.region.get(), n.lod,
+        "НПС №{} | Фракция {}\nРегион {} | ИИ: {}\nЗдоровье {:.0}/{:.0} | Усталость {}\nУгроза {:.2} | Цель {}\nДействие {} | Задача {}\nПротивник/цель {}\nМаршрут: {}",
+        n.agent.get(), optional_id(n.faction.map(|id|id.get())), n.region.get(), lod_label(n.lod),
         n.health, n.max_health, fatigue, n.threat,
         optional_id(n.goal.map(|id|id.get())), optional_id(n.action.map(|id|id.get())),
         optional_id(n.task.map(|id|id.get())), optional_id(n.target.map(|id|id.get())), travel,
     )
 }
+
 fn hp_fraction(n: &AlifeNameplate) -> f32 {
     if n.health.is_finite() && n.max_health.is_finite() && n.max_health > 0.0 {
         (n.health / n.max_health).clamp(0.0, 1.0)
@@ -160,8 +180,21 @@ mod tests {
             threat: 0.0,
         };
         assert_eq!(hp_fraction(&n), 0.5);
-        assert!(label(&n).contains("NPC #101"));
-        assert!(label(&n).contains("HP 50/100"));
+        assert!(label(&n).contains("НПС №101"));
+        assert!(label(&n).contains("Здоровье 50/100"));
+        assert!(label(&n).contains("ИИ: полный"));
+        assert!(label(&n).contains("Усталость 25%"));
+        assert_eq!(travel_label(graphon_alife::TravelStatus::Moving), "в пути");
+        assert_eq!(
+            travel_label(graphon_alife::TravelStatus::Waiting),
+            "ожидание"
+        );
+        assert_eq!(travel_label(graphon_alife::TravelStatus::Arrived), "прибыл");
+        assert_eq!(
+            travel_label(graphon_alife::TravelStatus::Unreachable),
+            "нет пути"
+        );
+        assert_eq!(lod_label(AiLod::Reduced), "упрощённый");
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.));
         let raw = egui::RawInput {
