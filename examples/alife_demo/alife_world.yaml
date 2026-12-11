@@ -1,0 +1,22 @@
+# Demo project: copy these alife_*.yaml files beside the active project .gproj.
+# Scene assets require the companion .meta sidecars in assets/.
+primary: 1
+regions:
+  - { id: 1, scene: 7000101 }
+  - { id: 2, scene: 7000102 }
+  - { id: 3, scene: 7000103 }
+portals:
+  - { id: 11, from: 1, to: 2, exit: [11.0, 0.0, 0.0], entry: [-11.0, 0.0, 0.0], travel_ticks: 50, allowed_classes: 18446744073709551615, danger_cost: 1, open: true }
+  - { id: 12, from: 2, to: 1, exit: [-11.0, 0.0, 0.0], entry: [11.0, 0.0, 0.0], travel_ticks: 50, allowed_classes: 18446744073709551615, danger_cost: 1, open: true }
+  - { id: 13, from: 2, to: 3, exit: [11.0, 0.0, 0.0], entry: [-11.0, 0.0, 0.0], travel_ticks: 65, allowed_classes: 18446744073709551615, danger_cost: 4, open: true }
+  - { id: 14, from: 3, to: 2, exit: [-11.0, 0.0, 0.0], entry: [11.0, 0.0, 0.0], travel_ticks: 65, allowed_classes: 18446744073709551615, danger_cost: 4, open: true }
+agents:
+  - { id: 101, prefab: 7000201, region: 1, position: [-4, 0, -1], max_health: 100.0 }
+  - { id: 102, prefab: 7000201, region: 1, position: [-1, 0, 2], max_health: 100.0 }
+  - { id: 103, prefab: 7000202, region: 3, position: [3, 0, -3], max_health: 100.0 }
+  - { id: 104, prefab: 7000202, region: 3, position: [7, 0, 2], max_health: 100.0 }
+  - { id: 105, prefab: 7000203, region: 2, position: [2, 0, 1], max_health: 100.0 }
+  - { id: 106, prefab: 7000201, region: 2, position: [-5, 0, 4], max_health: 100.0 }
+  - { id: 107, prefab: 7000202, region: 1, position: [5, 0, -4], max_health: 100.0 }
+  - { id: 108, prefab: 7000201, region: 3, position: [-5, 0, 2], max_health: 100.0 }
+stream_primary: false

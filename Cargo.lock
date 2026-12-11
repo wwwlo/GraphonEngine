@@ -1566,6 +1566,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphon_alife"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_yaml_ng",
+]
+
+[[package]]
 name = "graphon_app"
 version = "0.1.0"
 dependencies = [
@@ -1579,6 +1587,7 @@ dependencies = [
  "glam",
  "gltf",
  "glyphux",
+ "graphon_alife",
  "graphon_audio",
  "graphon_behavior",
  "graphon_deform",

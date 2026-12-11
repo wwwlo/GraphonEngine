@@ -1,7 +1,7 @@
 # A-Life — план реализации автономной симуляции мира
 
-Дата: 2026-12-09. Статус: проектирование, все этапы ниже ожидают реализации.
-Ветка: feature/alife-world-simulation-20261209 (от master).
+Дата проверки: 2026-12-11. Этапы 1-34 представлены кодом; интеграция в master и целевые тесты выполнены. Подробные результаты и открытые критерии: ALIFE_PRODUCTION_READINESS.md. Production Readiness не подтверждена.
+Ветка: master (интеграция feature/alife-world-simulation-20261209).
 
 ## 1. Цель и границы
 
@@ -74,30 +74,37 @@ flowchart TD
 ## 4. Очередь I — фундамент
 
 ### Этап 1. Аудит и контракты
+
+Результат: [ALIFE_ARCHITECTURE_CONTRACTS.md](ALIFE_ARCHITECTURE_CONTRACTS.md). Статический аудит и проектные контракты зафиксированы; CPU/RAM и tick baseline измерены на Windows: [ALIFE_BASELINE.md](ALIFE_BASELINE.md). Профильная Debug test-сборка и 5/5 измеряемых прогонов успешны. Этап закрыт; отдельный parallel A/B на worker-eligible workload — этап 5.
 - Изучить исходники World/Play, BgHost, behavior scheduling, NavMesh, multiscene, asset UID, prefab, save_data и реальные возможности потоков.
 - Зафиксировать baseline CPU/memory, ownership, карту зависимостей, единицы измерения, правила совместимости и точки интеграции.
 - Выбрать минимальные места расширения, не менять рендер и физический solver.
 **Критерий:** утверждённые контракты и baseline; отсутствующие API перечислены, а не представлены готовыми.
 
 ### Этап 2. Core и конфигурация
+
+Результат: [ALIFE_CORE.md](ALIFE_CORE.md). Реализованы независимый крейт, типизированные ID, валидируемая конфигурация, часы и project opt-in. Код этапа завершён; тестовый прогон в текущей задаче пропущен по указанию пользователя.
 - Добавить graphon_alife в workspace, типизированные ID, валидируемый SimulationConfig, WorldClock, seed, диагностические ошибки.
 - Разделить immutable authoring definitions и mutable runtime.
 - Включение через проект/сцену; разумные defaults, валидация NaN/inf, отрицательных/предельных значений.
 **Критерий:** headless unit tests, старый проект без настройки не меняет поведение.
 
 ### Этап 3. Persistent registry и lifecycle
+Результат: [ALIFE_FOUNDATION.md](ALIFE_FOUNDATION.md). Реестр, lifecycle, tombstones, индексы, независимый snapshot-dirty tracking и round-trip fixture 10 000 записей реализованы. Код этапа завершён; тестовый прогон в текущей задаче пропущен.
 - AgentRecord, индекс по региону/фракции/отряду, регистрация, создание, удаление, смерть, tombstone, revisions.
 - Разрешение ссылок и очистка claims/tasks при смерти; проверка ID при загрузке.
 - Индексы и генерации безопасны при переиспользовании слотов.
 **Критерий:** round-trip 10 000 записей, нет повторов ID и висячих ссылок.
 
 ### Этап 4. Clock и Scheduler
+Результат: [ALIFE_FOUNDATION.md](ALIFE_FOUNDATION.md). Реализованы scheduler, time scale, pause, debt, RNG и checkpoint. Scheduler выбирает top-K в пределах work budget без сортировки всего due backlog. Код этапа завершён; тестовый прогон в текущей задаче пропущен.
 - Фиксированный simulation tick, независимый от FPS, time scale, пауза, budget, min/max dt.
 - Очередь due jobs, приоритеты, ageing, catch-up, детерминированный RNG по агенту/тику; сериализация курсоров.
 - Не пропускать семантически важные тики при перегрузке; coalesce только математически эквивалентные обновления.
 **Критерий:** одинаковый лог событий и итоговый хэш при 30/60/144 FPS для одного seed и входов.
 
 ### Этап 5. Многопоточное ядро
+Результат: [ALIFE_FOUNDATION.md](ALIFE_FOUNDATION.md). Реализованы snapshot/command/commit, адаптер существующего BatchExecutor, serial fallback и A/B harness. Immutable snapshot после первого полного снимка обновляется по dirty records и сохраняет общий pre-commit view для произвольных reads. Добавлены отдельные selection/snapshot метрики. Код этапа завершён; тестовый прогон и A/B-замеры в текущей задаче пропущены.
 - Chunk-based jobs, immutable snapshot, reuse buffers, typed command buffer, стабильное разрешение RAW/WAR/WAW и конфликтов.
 - Интеграция с существующим планировщиком только после аудита, без вложенных thread pools и блокировки рендер-потока.
 - Serial fallback и лимит работы; метрики очереди, задержки и allocations.
@@ -106,30 +113,35 @@ flowchart TD
 ## 5. Очередь II — мир, перемещение и AI LOD
 
 ### Этап 6. Global Navigation Graph
+Реализация: [ALIFE_LIVING_WORLD.md](ALIFE_LIVING_WORLD.md). Код этапа завершён: hierarchical routing, bake/cache invalidation и disconnected/blocked diagnostics. Тестовый прогон пропущен.
 - Region/Portal/GraphNode/Edge, направленные связи, стоимость по типу агента, время пути, ограничения и закрытия.
 - A* с допустимой эвристикой или Dijkstra; иерархические маршруты, cache invalidation по topology revision.
 - Bake порталов из авторских маркеров и .genav; не связывать сцены по их именам или случайным ID.
 **Критерий:** маршрут между тремя регионами, перестроение после закрытия ребра, диагностика disconnected graph.
 
 ### Этап 7. Offline Movement
+Реализация: [ALIFE_LIVING_WORLD.md](ALIFE_LIVING_WORLD.md). Код этапа завершён: deadlines, replan/waiting/unreachable и единый per-agent speed/load/health profile Online/Offline. Тестовый прогон пропущен.
 - Прогресс по ребру, скорость/стоимость движения, время прибытия, очередь ожидающих переход, точки остановки.
 - Агенты продолжают путь при выгрузке сцены, учитывают ранения, переносимый груз, опасность и закрытие маршрута.
 - Согласовать локальную точку выхода/входа и остаточный путь.
 **Критерий:** время пути не зависит от FPS и переходов LOD; недостижимый маршрут завершает задачу явной ошибкой.
 
 ### Этап 8. Runtime Region Residency
+Реализация: [ALIFE_LIVING_WORLD.md](ALIFE_LIVING_WORLD.md). Код этапа завершён: generation-token residency, ownership/pins/rollback, dormant runtime state, reclamation и invariant diagnostics. Тестовый прогон пропущен.
 - Runtime реестр загруженных регионов и ownership сущностей; адаптировать additive primitives без зависимости от EditorSession.
 - Асинхронно подготовить данные, на main thread атомарно добавить/удалить мир, обновить NavMesh/физику/ассеты.
 - Pin для игрока, квестов, переходов и активных взаимодействий; отмена загрузки и rollback.
 **Критерий:** многократное A->B->A, без дублей, утечки handles и потери глобального состояния.
 
 ### Этап 9. Simulation LOD Controller
+Реализация: [ALIFE_LIVING_WORLD.md](ALIFE_LIVING_WORLD.md). Код этапа завершён: LOD0–4, hysteresis/dwell, spatial candidates, budgets, staged transition и assessment diagnostics. Тестовый прогон пропущен.
 - Реализовать классификацию LOD0–4, гистерезис, dwell, budgets, приоритеты, override и диагностику причин.
 - Пространственный индекс вместо полного сканирования каждый кадр; не понижать критических агентов при перегрузке.
 - Плавная смена частоты decision tick без рывков локомоции; staged promotion/demotion.
 **Критерий:** проход игрока по границе не вызывает постоянных переключений; при дефиците бюджета сохраняются жизненно важные события.
 
 ### Этап 10. Online/Offline Bridge
+Реализация: [ALIFE_LIVING_WORLD.md](ALIFE_LIVING_WORLD.md). Код этапа завершён: transactional lifecycle, placement/visibility, health/animation/corpse/loot и revision-safe target/task/claim/inventory/intent handoff. Тестовый прогон пропущен.
 - Materialize из префаба по AgentId, resolve refs, восстановить позу, здоровье, инвентарь, intent и animation-compatible state.
 - Dematerialize: остановить графы/физику, забрать факты и прогресс, снять локальные ссылки, переключить ownership.
 - Защита от видимой материализации/дематериализации; безопасная точка на NavMesh, резервирование слота и rollback.
@@ -331,4 +343,4 @@ flowchart TD
 
 Связанные документы: [ARCHITECTURE.md](ARCHITECTURE.md), [BEHAVIOR_GRAPHS.md](BEHAVIOR_GRAPHS.md), [SAVES.md](SAVES.md), [ASSETS.md](ASSETS.md), [THREADING.md](THREADING.md), [PHYSICS.md](PHYSICS.md).
 
-Статус на дату создания документа: 0/34 этапов реализовано в рамках этого плана. Предложенные имена модулей, форматы и численные бюджеты — проектные решения, уточняемые при аудите и замерах. Не отмечать этап завершённым без кода, результатов проверок и записи известных ограничений.
+Текущий статус на 2026-12-09: исходный код подсистем этапов 1–34 поэтапно добавлен в feature/alife-world-simulation-20261209. Для M6 (31–34) поставлены три сцены A-Life, headless fixture/replay/conformance, пространственный broadphase боя, ограниченный отбор cognition jobs, пакетная синхронизация реестра, адаптивный budget, телеметрия, ручной CI и документы. Это статус реализации кода, **не подтверждение выполнения критериев приёмки**. По прямому указанию пользователя тесты, сборка, A/B и Play smoke текущих доработок не выполнялись. Production Readiness остаётся **OPEN / NOT RELEASE APPROVED** до фактической проверки всех обязательных gate-ов. Детали и отсутствующие измерения: [ALIFE_PRODUCTION_READINESS.md](ALIFE_PRODUCTION_READINESS.md). Сценарий: [examples/alife_demo/README.md](../examples/alife_demo/README.md).

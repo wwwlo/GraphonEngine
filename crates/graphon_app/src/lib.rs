@@ -1,6 +1,7 @@
 //! Библиотечная часть graphon_app: игровой мир, сцена-как-данные и проба
 //! координат (переиспользуются offscreen-скриншот-бином).
 
+pub mod alife_executor;
 pub mod anim_editor;
 pub mod anim_machine;
 pub mod app;

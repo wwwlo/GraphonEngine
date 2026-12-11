@@ -1,0 +1,86 @@
+name: A-Life conformance and performance (manual)
+'on':
+  workflow_dispatch:
+    inputs:
+      benchmark:
+        description: 'Also run an opt-in 10k/100k stress workload'
+        type: boolean
+        default: false
+      ticks:
+        description: 'Short replay length in ticks'
+        required: true
+        default: '300'
+        type: string
+permissions:
+  contents: read
+
+jobs:
+  headless:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - name: Conformance (Debug; preserve the real exit status)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifacts/alife | Out-Null
+          cmd /c "cargo test --locked -p graphon_alife --lib > artifacts/alife/core-tests.log 2>&1"
+          $result = $LASTEXITCODE
+          Set-Content artifacts/alife/core-exit.txt $result
+          exit $result
+      - name: Fixture replay and checkpoint round-trip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifacts/alife | Out-Null
+          $count = '${{ inputs.ticks }}'
+          if ($count -notmatch '^[1-9]\d{0,5}$') { throw "ticks must be 1..999999" }
+          cmd /c "cargo run --locked -p graphon_app --bin alife_headless -- --fixture examples/alife_demo --seed 42 --ticks $count --roundtrip --csv artifacts/alife/fixture.csv > artifacts/alife/fixture.log 2>&1"
+          $result = $LASTEXITCODE
+          Set-Content artifacts/alife/fixture-exit.txt $result
+          exit $result
+      - name: 100 and 1000 agent short benchmarks
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifacts/alife | Out-Null
+          $count = '${{ inputs.ticks }}'
+          foreach ($n in @(100, 1000)) {
+            cmd /c "cargo run --locked -p graphon_app --bin alife_headless -- --agents $n --seed 42 --ticks $count --csv artifacts/alife/$n.csv > artifacts/alife/$n.log 2>&1"
+            $result = $LASTEXITCODE
+            Set-Content "artifacts/alife/$n-exit.txt" $result
+            if ($result -ne 0) { exit $result }
+          }
+      - name: Upload logs, CSV and exit statuses even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: alife-headless-${{ github.run_id }}
+          path: artifacts/alife/
+          if-no-files-found: warn
+  stress:
+    if: ${{ inputs.benchmark }}
+    needs: headless
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - name: 10k / 100k stress (explicit opt-in)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifacts/alife | Out-Null
+          foreach ($n in @(10000, 100000)) {
+            cmd /c "cargo run --locked -p graphon_app --bin alife_headless -- --agents $n --seed 42 --ticks 120 --max-work 4096 --csv artifacts/alife/$n.csv > artifacts/alife/$n.log 2>&1"
+            $result = $LASTEXITCODE
+            Set-Content "artifacts/alife/$n-exit.txt" $result
+            if ($result -ne 0) { exit $result }
+          }
+      - name: Upload stress artifacts, including failures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: alife-stress-${{ github.run_id }}
+          path: artifacts/alife/
+          if-no-files-found: warn

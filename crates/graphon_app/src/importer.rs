@@ -37,6 +37,7 @@ impl Default for GesNode {
 /// живут в сценах; значения как у house.gesp, чтобы файл был валидным .ges).
 fn template_settings() -> GesSettings {
     GesSettings {
+        alife_authoring: None,
         ui_doc: None,
         sequence: None,
         sequences: Vec::new(),

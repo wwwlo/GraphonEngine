@@ -39,6 +39,20 @@ fn chase_graph() -> BehaviorGraph {
 fn ai_64_agents_budget_and_movement_smoke() {
     let started = std::time::Instant::now();
     let mut world = World::from_scene(&SceneData::demo());
+    // The demo may have assigned graphs (e.g. camera/controller). This fixture
+    // must contain exactly the 64 measured graph instances.
+    for object in &mut world.instances {
+        object.behavior_graph.clear();
+    }
+    for camera in &mut world.cameras {
+        camera.behavior_graph.clear();
+    }
+    for light in &mut world.lights {
+        light.behavior_graph.clear();
+    }
+    for group in &mut world.groups {
+        group.behavior_graph.clear();
+    }
     let floor = vec![
         [
             glam::vec3(-12.0, 0.0, -12.0),
@@ -97,9 +111,23 @@ fn ai_64_agents_budget_and_movement_smoke() {
     assert_eq!(world.nav_paths_processed, 4, "бюджет на 16-м кадре");
     assert!(world.nav_queue.is_empty(), "все 64 пути обработаны");
 
+    let queue_after_16 = world.nav_queue.len();
+    let mut tick_us = Vec::with_capacity(104);
+    let mut parallel_jobs = 0;
+    let mut serial_jobs = 0;
+    let mut parallel_wall_ms = 0.0;
+    let mut serial_wall_ms = 0.0;
     for _ in 0..104 {
+        let tick_started = std::time::Instant::now();
         world.play_bg_tick(1.0 / 60.0);
+        tick_us.push(tick_started.elapsed().as_micros());
+        parallel_jobs += world.behavior_parallel_jobs;
+        serial_jobs += world.behavior_serial_jobs;
+        parallel_wall_ms += world.behavior_parallel_wall_ms;
+        serial_wall_ms += world.behavior_serial_wall_ms;
     }
+    tick_us.sort_unstable();
+    let percentile = |p: usize| tick_us[(tick_us.len() * p).div_ceil(100) - 1];
     let moved = starts
         .iter()
         .filter(|(id, start)| {
@@ -114,10 +142,28 @@ fn ai_64_agents_budget_and_movement_smoke() {
     std::fs::write(
         "artifacts/ai_64_agents_perf.csv",
         format!(
-            "agents,budget,queue_after_16,moved_after_120,wall_ms\n64,4,{},{},{}\n",
-            world.nav_queue.len(),
+            concat!(
+                "agents,budget,queue_after_16,moved_after_120,wall_ms,",
+                "measured_ticks,tick_p50_us,tick_p95_us,tick_p99_us,queue_final,",
+                "nav_async,behavior_mt,behavior_workers,parallel_jobs,serial_jobs,",
+                "parallel_wall_ms,serial_wall_ms\n",
+                "64,4,{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{:.3}\n"
+            ),
+            queue_after_16,
             moved,
-            started.elapsed().as_millis()
+            started.elapsed().as_millis(),
+            tick_us.len(),
+            percentile(50),
+            percentile(95),
+            percentile(99),
+            world.nav_queue.len(),
+            world.behavior_async_navigation,
+            world.behavior_multithreading,
+            world.behavior_worker_count(),
+            parallel_jobs,
+            serial_jobs,
+            parallel_wall_ms,
+            serial_wall_ms
         ),
     )
     .unwrap();

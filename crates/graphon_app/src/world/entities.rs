@@ -363,6 +363,11 @@ impl World {
                 a.instance += 1;
             }
         }
+        if let Some(rd) = self.ragdolls.remove(&idx) {
+            if let Some(physics) = self.play_physics.as_mut() { rd.remove_bodies(physics); }
+        }
+        self.ragdolls = self.ragdolls.drain().map(|(i, r)| (if i > idx { i - 1 } else { i }, r)).collect();
+        self.ragdoll_poses = self.ragdoll_poses.drain().filter_map(|(i, p)| (i != idx).then_some((if i > idx { i - 1 } else { i }, p))).collect();
         self.skeleton_warned = self
             .skeleton_warned
             .drain()

@@ -1,0 +1,256 @@
+# Autonomous demo. Boolean GOAP state flips between work and rest;
+# physical materialization is optional and does not change the result.
+terrains:
+  - id: 5001
+    region: 1
+    entrance: [-4.0, 0.0, 0.0]
+    exit: [4.0, 0.0, 0.0]
+    jobs:
+      - { id: 6001, action: 8001, capacity: 4, priority: 10, max_threat: 0.8 }
+      - { id: 6011, action: 8011, capacity: 3, priority: 8, max_threat: 1.0 }
+  - id: 5002
+    region: 2
+    entrance: [-4.0, 0.0, 0.0]
+    exit: [4.0, 0.0, 0.0]
+    jobs:
+      - { id: 6002, action: 8002, capacity: 4, priority: 10, max_threat: 0.8 }
+      - { id: 6012, action: 8012, capacity: 3, priority: 8, max_threat: 1.0 }
+  - id: 5003
+    region: 3
+    entrance: [-4.0, 0.0, 0.0]
+    exit: [4.0, 0.0, 0.0]
+    jobs:
+      - { id: 6003, action: 8003, capacity: 4, priority: 10, max_threat: 0.8 }
+      - { id: 6013, action: 8013, capacity: 3, priority: 8, max_threat: 1.0 }
+needs:
+  7000201:
+    rules:
+      Fatigue: { initial: 0.2, rate_per_second: 0.00065, urgent_at: 0.55, critical_at: 0.85 }
+      Resources: { initial: 0.6, rate_per_second: 0.0003, urgent_at: 0.65, critical_at: 0.9 }
+    traits: {}
+  7000202:
+    rules:
+      Fatigue: { initial: 0.2, rate_per_second: 0.00065, urgent_at: 0.55, critical_at: 0.85 }
+      Resources: { initial: 0.6, rate_per_second: 0.0003, urgent_at: 0.65, critical_at: 0.9 }
+    traits: {}
+  7000203:
+    rules:
+      Fatigue: { initial: 0.2, rate_per_second: 0.00065, urgent_at: 0.55, critical_at: 0.85 }
+      Resources: { initial: 0.6, rate_per_second: 0.0003, urgent_at: 0.65, critical_at: 0.9 }
+    traits: {}
+goals:
+  7000201:
+    - goal:
+        id: 8501
+        base: 0.7
+        weight: 1.0
+        considerations:
+          - { source: !Need Fatigue, curve: Inverse, weight: 0.6 }
+          - { source: !Need Resources, curve: Linear, weight: 0.7 }
+        min_commit_ticks: 2
+        inertia: 0.02
+      desired: [{ key: 9001, value: !Bool true }]
+      actions:
+        - id: 8001
+          preconditions: []
+          effects:
+            - { key: 9001, value: !Bool true }
+            - { key: 9002, value: !Bool false }
+          cost: 5
+          needs_claim: true
+        - id: 8002
+          preconditions: []
+          effects:
+            - { key: 9001, value: !Bool true }
+            - { key: 9002, value: !Bool false }
+          cost: 5
+          needs_claim: true
+        - id: 8003
+          preconditions: []
+          effects:
+            - { key: 9001, value: !Bool true }
+            - { key: 9002, value: !Bool false }
+          cost: 5
+          needs_claim: true
+      relief:
+        8001: { Resources: 0.2 }
+        8002: { Resources: 0.2 }
+        8003: { Resources: 0.2 }
+    - goal:
+        id: 8502
+        base: 0.45
+        weight: 1.0
+        considerations:
+          - { source: !Need Fatigue, curve: Linear, weight: 1.2 }
+        min_commit_ticks: 1
+      desired: [{ key: 9002, value: !Bool true }]
+      actions:
+        - id: 8011
+          preconditions: []
+          effects:
+            - { key: 9002, value: !Bool true }
+            - { key: 9001, value: !Bool false }
+          cost: 7
+          needs_claim: true
+        - id: 8012
+          preconditions: []
+          effects:
+            - { key: 9002, value: !Bool true }
+            - { key: 9001, value: !Bool false }
+          cost: 7
+          needs_claim: true
+        - id: 8013
+          preconditions: []
+          effects:
+            - { key: 9002, value: !Bool true }
+            - { key: 9001, value: !Bool false }
+          cost: 7
+          needs_claim: true
+      relief:
+        8011: { Fatigue: 0.65 }
+        8012: { Fatigue: 0.65 }
+        8013: { Fatigue: 0.65 }
+  7000202:
+    - goal:
+        id: 8501
+        base: 0.7
+        weight: 1.0
+        considerations:
+          - { source: !Need Fatigue, curve: Inverse, weight: 0.6 }
+          - { source: !Need Resources, curve: Linear, weight: 0.7 }
+        min_commit_ticks: 2
+        inertia: 0.02
+      desired: [{ key: 9001, value: !Bool true }]
+      actions:
+        - id: 8001
+          preconditions: []
+          effects:
+            - { key: 9001, value: !Bool true }
+            - { key: 9002, value: !Bool false }
+          cost: 5
+          needs_claim: true
+        - id: 8002
+          preconditions: []
+          effects:
+            - { key: 9001, value: !Bool true }
+            - { key: 9002, value: !Bool false }
+          cost: 5
+          needs_claim: true
+        - id: 8003
+          preconditions: []
+          effects:
+            - { key: 9001, value: !Bool true }
+            - { key: 9002, value: !Bool false }
+          cost: 5
+          needs_claim: true
+      relief:
+        8001: { Resources: 0.2 }
+        8002: { Resources: 0.2 }
+        8003: { Resources: 0.2 }
+    - goal:
+        id: 8502
+        base: 0.45
+        weight: 1.0
+        considerations:
+          - { source: !Need Fatigue, curve: Linear, weight: 1.2 }
+        min_commit_ticks: 1
+      desired: [{ key: 9002, value: !Bool true }]
+      actions:
+        - id: 8011
+          preconditions: []
+          effects:
+            - { key: 9002, value: !Bool true }
+            - { key: 9001, value: !Bool false }
+          cost: 7
+          needs_claim: true
+        - id: 8012
+          preconditions: []
+          effects:
+            - { key: 9002, value: !Bool true }
+            - { key: 9001, value: !Bool false }
+          cost: 7
+          needs_claim: true
+        - id: 8013
+          preconditions: []
+          effects:
+            - { key: 9002, value: !Bool true }
+            - { key: 9001, value: !Bool false }
+          cost: 7
+          needs_claim: true
+      relief:
+        8011: { Fatigue: 0.65 }
+        8012: { Fatigue: 0.65 }
+        8013: { Fatigue: 0.65 }
+  7000203:
+    - goal:
+        id: 8501
+        base: 0.7
+        weight: 1.0
+        considerations:
+          - { source: !Need Fatigue, curve: Inverse, weight: 0.6 }
+          - { source: !Need Resources, curve: Linear, weight: 0.7 }
+        min_commit_ticks: 2
+        inertia: 0.02
+      desired: [{ key: 9001, value: !Bool true }]
+      actions:
+        - id: 8001
+          preconditions: []
+          effects:
+            - { key: 9001, value: !Bool true }
+            - { key: 9002, value: !Bool false }
+          cost: 5
+          needs_claim: true
+        - id: 8002
+          preconditions: []
+          effects:
+            - { key: 9001, value: !Bool true }
+            - { key: 9002, value: !Bool false }
+          cost: 5
+          needs_claim: true
+        - id: 8003
+          preconditions: []
+          effects:
+            - { key: 9001, value: !Bool true }
+            - { key: 9002, value: !Bool false }
+          cost: 5
+          needs_claim: true
+      relief:
+        8001: { Resources: 0.2 }
+        8002: { Resources: 0.2 }
+        8003: { Resources: 0.2 }
+    - goal:
+        id: 8502
+        base: 0.45
+        weight: 1.0
+        considerations:
+          - { source: !Need Fatigue, curve: Linear, weight: 1.2 }
+        min_commit_ticks: 1
+      desired: [{ key: 9002, value: !Bool true }]
+      actions:
+        - id: 8011
+          preconditions: []
+          effects:
+            - { key: 9002, value: !Bool true }
+            - { key: 9001, value: !Bool false }
+          cost: 7
+          needs_claim: true
+        - id: 8012
+          preconditions: []
+          effects:
+            - { key: 9002, value: !Bool true }
+            - { key: 9001, value: !Bool false }
+          cost: 7
+          needs_claim: true
+        - id: 8013
+          preconditions: []
+          effects:
+            - { key: 9002, value: !Bool true }
+            - { key: 9001, value: !Bool false }
+          cost: 7
+          needs_claim: true
+      relief:
+        8011: { Fatigue: 0.65 }
+        8012: { Fatigue: 0.65 }
+        8013: { Fatigue: 0.65 }
+facts: {}
+knowledge: []

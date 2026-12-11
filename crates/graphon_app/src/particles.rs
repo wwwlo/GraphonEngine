@@ -967,6 +967,33 @@ pub struct ParticleSystemSave {
     pub rng: u64,
 }
 
+/// Compact regional snapshot. Slot order matters for deterministic spawning.
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub(crate) struct ParticlePoolSave {
+    pub node:u64,
+    capacity:u32,
+    live:Vec<LiveParticleSave>,
+}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+struct LiveParticleSave {
+    slot:u32,
+    pos:[f32;3],vel:[f32;3],
+    age:f32,lifetime:f32,size:f32,rot:f32,rot_speed:f32,color:[f32;4],r:f32,
+}
+impl ParticlePoolSave {
+    pub(crate) fn valid(&self)->bool{
+        let mut slots=std::collections::BTreeSet::new();
+        self.node!=0&&self.capacity>0&&self.capacity<=MAX_PARTICLES_PER_SYSTEM
+        && self.live.len()<=self.capacity as usize
+        &&self.live.iter().all(|p|p.slot<self.capacity&&slots.insert(p.slot)
+            && p.pos.iter().chain(&p.vel).chain(&p.color).chain([&p.age,&p.lifetime,&p.size,&p.rot,&p.rot_speed,&p.r]).all(|x|x.is_finite())
+            &&p.age>=0.&&p.lifetime>0.&&p.age<=p.lifetime&&p.size>=0.&&(0. ..=1.).contains(&p.r))
+    }
+    pub(crate) fn matches(&self,nodes:&[crate::world::ParticlesNode])->bool{
+        self.valid()&&nodes.iter().any(|n|n.id==self.node&&n.params.capacity==self.capacity)
+    }
+}
+
 /// Симулятор всех партикл-систем мира. Живёт в `World`, не сериализуется;
 /// пересоздаётся при загрузке сцены (как undo-история).
 #[derive(Default)]
@@ -979,6 +1006,35 @@ pub struct ParticleSimulator {
 }
 
 impl ParticleSimulator {
+    /// Release the entire CPU particle pool immediately on runtime unload.
+    pub(crate) fn forget_system(&mut self,id:u64){ self.states.remove(&id); }
+    /// Persist only live slots; dormant systems do not consume simulation time.
+    pub(crate) fn capture_pools(&self,ids:&std::collections::BTreeSet<u64>)->Vec<ParticlePoolSave>{
+        ids.iter().filter_map(|id|{
+            let s=self.states.get(id)?;
+            Some(ParticlePoolSave{node:*id,capacity:s.capacity,live:s.pool.iter().enumerate().filter(|(_,p)|p.alive).map(|(slot,p)|LiveParticleSave{
+                slot:slot as u32,pos:p.pos.to_array(),vel:p.vel.to_array(),age:p.age,lifetime:p.lifetime,size:p.size,rot:p.rot,rot_speed:p.rot_speed,color:p.color,r:p.r,
+            }).collect()})
+        }).collect()
+    }
+    /// Validate every pool before mutation. Keep the saved RNG and emission
+    /// clocks already restored by apply_states. Reset only render history
+    /// to avoid bogus motion vectors across an unload/reload discontinuity.
+    pub(crate) fn restore_pools(&mut self,nodes:&[crate::world::ParticlesNode],pools:&[ParticlePoolSave])->bool{
+        let mut seen=std::collections::BTreeSet::new();
+        if pools.iter().any(|p|!p.matches(nodes)||!seen.insert(p.node)){return false}
+        for p in pools{
+            let s=self.states.entry(p.node).or_insert_with(||SystemState::new(p.node,p.capacity));
+            if s.capacity!=p.capacity{*s=SystemState::new(p.node,p.capacity);}
+            s.pool.fill(Particle::DEAD);
+            for item in &p.live{
+                let pos=Vec3::from_array(item.pos);let vel=Vec3::from_array(item.vel);
+                s.pool[item.slot as usize]=Particle{pos,vel,prev_pos:pos,prev_vel:vel,prev_rot:item.rot,prev_size:item.size,has_history:false,age:item.age,lifetime:item.lifetime,size:item.size,rot:item.rot,rot_speed:item.rot_speed,color:item.color,r:item.r,alive:true};
+            }
+            s.free=p.capacity-p.live.len() as u32;s.prev_view=None;s.prev_matrix=None;
+        }
+        true
+    }
     /// Состояния эмиссии для сейва рантайма (Э3): часы/аккумуляторы/rng
     /// каждой заведённой системы.
     pub fn save_states(&self) -> Vec<ParticleSystemSave> {
@@ -2227,5 +2283,28 @@ mod tests {
         assert_eq!(p.flow_strength, 0.0);
         assert_eq!(p.distortion_strength, 1.0);
         assert_eq!(p.soft, 0.0);
+    }
+}
+
+#[cfg(test)]
+mod alife_particle_pool_tests{
+    use super::*;
+    #[test]
+    fn regional_pool_round_trip_preserves_slot_order_and_values(){
+        let mut simulator=ParticleSimulator::default();let id=42;
+        let mut s=SystemState::new(id,8);
+        s.pool[3]=Particle{pos:Vec3::X,vel:Vec3::Y,age:0.2,lifetime:1.,size:1.,r:0.5,alive:true,..Particle::DEAD};s.free=7;
+        simulator.states.insert(id,s);
+        let ids=std::collections::BTreeSet::from([id]);
+        let pools=simulator.capture_pools(&ids);
+        let yaml=serde_yaml_ng::to_string(&pools).unwrap();
+        let back:Vec<ParticlePoolSave>=serde_yaml_ng::from_str(&yaml).unwrap();
+        assert!(back[0].valid());assert_eq!(back[0].live[0].slot,3);assert_eq!(back[0].live[0].pos,[1.,0.,0.]);
+        let node=crate::world::ParticlesNode{id,name:"pool".into(),tags:Vec::new(),parent:None,local:glam::Mat4::IDENTITY,transform:glam::Mat4::IDENTITY,params:ParticleParams{capacity:8,..Default::default()}};
+        let clocks=simulator.save_states();simulator.forget_system(id);simulator.apply_states(std::slice::from_ref(&node),&clocks);
+        assert!(simulator.restore_pools(std::slice::from_ref(&node),&back));
+        let state=&simulator.states[&id];assert_eq!(state.free,7);assert!(state.pool[3].alive);assert_eq!(state.pool[3].vel,Vec3::Y);assert_eq!(state.pool[3].age,0.2);
+        let mut invalid=back[0].clone();invalid.live.push(invalid.live[0].clone());assert!(!invalid.valid());
+        assert!(!simulator.restore_pools(&[node],&[invalid]));assert_eq!(simulator.states[&id].free,7);
     }
 }

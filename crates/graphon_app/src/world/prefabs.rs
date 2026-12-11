@@ -153,10 +153,9 @@ impl World {
             || !template.post_volumes.is_empty()
             || !template.instances.is_empty()
             || !template.objects.iter().any(|o| o.parent.is_none())
-            || template.objects.iter().any(|o| o.ragdoll)
         {
             return Err(
-                "нужен корневой меш; камеры, пост-вольюмы и ragdoll пока не поддерживаются".into(),
+                "нужен корневой меш; камеры, пост-вольюмы и вложенные префабы не поддерживаются".into(),
             );
         }
         let first = self.instances.len();
@@ -178,14 +177,23 @@ impl World {
         let root = instance.root_entity;
         let ids = instance.entity_ids.clone();
 
+        let mut valid = true;
         for index in first..self.instances.len() {
             let object = &self.instances[index];
             if let Some(physics) = self.play_physics.as_mut() {
-                Self::add_play_object_body(&self.meshes, physics, object);
+                if object.enabled && !object.nav_source && object.physics.is_some() && !Self::add_play_object_body(&self.meshes, physics, object) { valid = false; }
             }
             self.ensure_animator(index);
         }
+        if !valid { self.alife_remove_entities(&ids); return Err("не удалось создать физические тела префаба".into()); }
         self.apply_prefab_animation(instance_id, template);
+        for index in first..self.instances.len() {
+            if !self.build_play_ragdoll(index) {
+                self.alife_remove_entities(&ids);
+                return Err("не удалось создать ragdoll игрового префаба".into());
+            }
+        }
+        if let Err(e)=self.alife_register_spawn(&ids,position){self.alife_remove_entities(&ids);return Err(e)}
         for id in ids {
             let assignment = self
                 .instances

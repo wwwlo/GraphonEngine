@@ -1087,6 +1087,7 @@ impl SceneData {
                 name: self.name.clone(),
             },
             settings: GesSettings {
+                alife_authoring:self.alife_authoring.clone(),
                 custom_params: self.custom_params.clone(),
                 camera: self.camera,
                 sun: self.sun,
@@ -1185,6 +1186,7 @@ impl SceneData {
         };
         let mut out = Self {
             name: doc.scene.name.clone(),
+            alife_authoring:doc.settings.alife_authoring.clone(),
             camera: doc.settings.camera,
             custom_params: doc.settings.custom_params,
             objects: Vec::new(),
@@ -2854,6 +2856,7 @@ impl SceneData {
         let parent_to =
             matches!(parent_kind, Some(GesKind::Mesh) | Some(GesKind::Group)).then_some(parent_id);
         let mut added = Self {
+            alife_authoring: None,
             deformables: Default::default(),
             child_order: Default::default(),
             name: String::new(),

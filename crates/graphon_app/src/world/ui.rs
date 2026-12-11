@@ -100,6 +100,14 @@ impl World {
                 None => log::warn!("UI-документ «{rel}» не загружен — пропуск"),
             }
         }
+        // Regional screen documents never replace the base HUD or each other.
+        for (region, rel) in &self.alife_region_ui {
+            if let Some(doc) = self.ui_src.get(rel) {
+                if let Err(e) = mega.append_prefixed(&format!("@region/{}/", region.get()), doc) {
+                    log::warn!("A-Life regional UI: {e}");
+                }
+            }
+        }
         // Канвасы сущностей — в мега-документ (порядок (order, id)).
         let mut canvases: Vec<(i32, u64, String)> = Vec::new();
         let mut collect = |id: u64, c: &crate::scene::SceneCanvas| {

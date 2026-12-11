@@ -409,6 +409,29 @@ pub trait BgHost {
     /// смерть). Реализация решает, видно ли событие в текущий кадр.
     fn post_event(&mut self, ev: BgEvent);
 
+    // A-Life is opt-in. Non-A-Life hosts and old graphs retain their behavior.
+    // Persistent identifiers travel as decimal strings, never f32.
+    fn alife_agent_id(&self, _entity: u64) -> String { String::new() }
+    fn alife_need(&self, _entity:u64, _name:&str)->Option<f32>{None}
+    fn alife_intent(&self, _entity:u64)->(String,String){(String::new(),String::new())}
+    fn alife_goal(&self, _entity:u64)->String{String::new()}
+    fn alife_request_goal(&mut self, _entity:u64, _goal:&str)->bool{false}
+    fn alife_claim_job(&mut self, _entity:u64, _terrain:&str, _job:&str, _ttl:u64)->bool{false}
+    fn alife_resolve_target(&self, _entity:u64, _target:&str)->u64{0}
+    fn alife_last_known_position(&self, _entity:u64, _target:&str)->Option<[f32;3]>{None}
+    fn alife_complete_action(&mut self, _entity:u64, _generation:&str)->bool{false}
+    fn alife_fail_action(&mut self, _entity:u64, _generation:&str, _reason:&str)->bool{false}
+    fn alife_emit_event(&mut self, _entity:u64, _event:&str)->bool{false}
+    fn alife_observe_entity(&mut self, _observer:u64, _target:u64, _source:&str, _confidence:f32)->bool{false}
+    fn alife_share_knowledge(&mut self, _sender:u64, _recipient:u64, _target:&str, _confidence:f32)->bool{false}
+    /// Persistent squad ID, leader AgentId and order destination RegionId.
+    fn alife_squad_data(&self, _entity:u64)->(String,String,String){(String::new(),String::new(),String::new())}
+    fn alife_faction_id(&self, _entity:u64)->String{String::new()}
+    fn alife_wallet_balance(&self, _entity:u64)->String{String::new()}
+    fn alife_trade_items(&mut self, _seller:u64, _buyer:u64,
+        _item_instance:&str, _quantity:u32, _price:&str)->bool{false}
+    fn alife_complete_quest_task(&mut self,_entity:u64,_task:&str)->bool{false}
+
     // ─── Мир-операции для яровых дефов (трансформы, спавн, удаление) ──
 
     /// Позиция сущности в мире (None — не найдена).

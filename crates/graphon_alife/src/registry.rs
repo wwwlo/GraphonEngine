@@ -1,0 +1,585 @@
+use crate::{
+    AgentId, AgentRecord, AssetUid, ClaimKey, FactionId, LifeState, RegionId, SquadId, TaskId,
+    TransitionToken, InventoryItem, ItemInstanceId, AgentIntent, AgentHandoffState, LootRecord,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegistryError {
+    DuplicateId,
+    MissingAgent,
+    InvalidRecord,
+    InvalidReference,
+    InvalidLifecycle,
+    StaleRevision,
+    StaleTransition,
+    ClaimOccupied,
+    Exhausted,
+    InvalidCheckpoint,
+}
+
+impl std::fmt::Display for RegistryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "A-Life registry: {self:?}")
+    }
+}
+impl std::error::Error for RegistryError {}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegistryCheckpoint {
+    pub version: u32,
+    pub next_id: u64,
+    pub agents: Vec<AgentRecord>,
+    #[serde(default)] pub loot:Vec<LootRecord>,
+}
+
+type Index<K> = BTreeMap<K, BTreeSet<AgentId>>;
+
+fn add<K: Ord>(index: &mut Index<K>, key: K, id: AgentId) {
+    index.entry(key).or_default().insert(id);
+}
+
+fn remove<K: Ord + Copy>(index: &mut Index<K>, key: K, id: AgentId) {
+    if let Some(ids) = index.get_mut(&key) {
+        ids.remove(&id);
+        if ids.is_empty() {
+            index.remove(&key);
+        }
+    }
+}
+
+/// Owner-thread state. Persistent identities are never recycled, including
+/// removed records. Derived indices are rebuilt rather than trusted on load.
+#[derive(Clone, Debug)]
+pub struct AgentRegistry {
+    next_id: u64,
+    agents: BTreeMap<AgentId, AgentRecord>,
+    regions: Index<RegionId>,
+    factions: Index<FactionId>,
+    squads: Index<SquadId>,
+    targets: Index<AgentId>,
+    claims: BTreeMap<ClaimKey, AgentId>,
+    dirty: BTreeSet<AgentId>,
+    /// Records that changed since the last immutable evaluation snapshot.
+    /// Kept separate from `dirty` because World/LivingWorld consumes that set
+    /// independently after commit.
+    snapshot_dirty: BTreeSet<AgentId>,
+    items:BTreeMap<ItemInstanceId,AgentId>,
+    loot:BTreeMap<AgentId,LootRecord>,
+    loot_items:BTreeMap<ItemInstanceId,AgentId>,
+}
+
+impl Default for AgentRegistry {
+    fn default() -> Self {
+        Self {
+            next_id: 1,
+            agents: BTreeMap::new(),
+            regions: BTreeMap::new(),
+            factions: BTreeMap::new(),
+            squads: BTreeMap::new(),
+            targets: BTreeMap::new(),
+            claims: BTreeMap::new(),
+            dirty: BTreeSet::new(),
+            snapshot_dirty: BTreeSet::new(),
+            items:BTreeMap::new(),
+            loot:BTreeMap::new(),
+            loot_items:BTreeMap::new(),
+        }
+    }
+}
+
+impl AgentRegistry {
+    pub fn get(&self, id: AgentId) -> Option<&AgentRecord> {
+        self.agents.get(&id)
+    }
+
+    pub(crate) fn take_dirty(&mut self) -> BTreeSet<AgentId> { std::mem::take(&mut self.dirty) }
+
+    /// Synchronize a canonical, sorted immutable snapshot without cloning the
+    /// complete registry on every decision tick. Records are tombstoned rather
+    /// than erased, so incremental replacement/insertion is sufficient.
+    ///
+    /// `force_full` is used when an evaluator retained the previous Arc and
+    /// the runtime had to allocate a fresh snapshot buffer.
+    pub(crate) fn sync_snapshot_records(
+        &mut self,
+        records: &mut Vec<AgentRecord>,
+        force_full: bool,
+    ) -> usize {
+        let changed = std::mem::take(&mut self.snapshot_dirty);
+        if force_full || (records.is_empty() && !self.agents.is_empty()) {
+            records.clear();
+            records.extend(self.records().cloned());
+            return records.len();
+        }
+
+        // Batch growth of the registry can insert thousands of new IDs.
+        // Repeated Vec::insert performs O(dirty * N) shifts; use a stable
+        // linear merge when the dirty fraction is large enough.
+        if changed.len()>=64 && changed.len()>records.len()/8 {
+            let old=std::mem::take(records);
+            let mut previous=old.into_iter().peekable();
+            let mut merged=Vec::with_capacity(self.agents.len());
+            let mut copied=0usize;
+            for (id,actual) in &self.agents {
+                while previous.peek().is_some_and(|p|p.id<*id){previous.next();}
+                let cached=if previous.peek().is_some_and(|p|p.id==*id){
+                    previous.next()
+                }else{None};
+                if changed.contains(id)||cached.is_none(){
+                    merged.push(actual.clone());
+                    copied+=1;
+                }else{merged.push(cached.expect("cached record"));}
+            }
+            *records=merged;
+            return copied;
+        }
+        let mut copied = 0usize;
+        for id in changed {
+            let Some(record) = self.agents.get(&id) else { continue };
+            match records.binary_search_by_key(&id, |r| r.id) {
+                Ok(index) => records[index] = record.clone(),
+                Err(index) => records.insert(index, record.clone()),
+            }
+            copied += 1;
+        }
+
+        // Defensive recovery if a future registry operation introduces a
+        // physical erase without teaching the incremental snapshot path.
+        if records.len() != self.agents.len() {
+            records.clear();
+            records.extend(self.records().cloned());
+            return records.len();
+        }
+        copied
+    }
+
+    pub fn records(&self) -> impl Iterator<Item = &AgentRecord> {
+        self.agents.values()
+    }
+
+    pub fn len(&self) -> usize {
+        self.agents.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.agents.is_empty()
+    }
+
+    pub fn by_region(&self, id: RegionId) -> impl Iterator<Item = AgentId> + '_ {
+        self.regions.get(&id).into_iter().flatten().copied()
+    }
+
+    pub fn by_faction(&self, id: FactionId) -> impl Iterator<Item = AgentId> + '_ {
+        self.factions.get(&id).into_iter().flatten().copied()
+    }
+
+    pub fn by_squad(&self, id: SquadId) -> impl Iterator<Item = AgentId> + '_ {
+        self.squads.get(&id).into_iter().flatten().copied()
+    }
+
+    pub fn item_owner(&self,id:ItemInstanceId)->Option<AgentId>{self.items.get(&id).copied()}
+
+    pub fn loot(&self,source:AgentId)->Option<&LootRecord>{self.loot.get(&source)}
+    pub fn loot_records(&self)->impl Iterator<Item=&LootRecord>{self.loot.values()}
+    pub fn loot_owner(&self,item:ItemInstanceId)->Option<AgentId>{self.loot_items.get(&item).copied()}
+    fn insert_loot(&mut self,loot:LootRecord)->Result<(),RegistryError>{
+        if self.loot.contains_key(&loot.source)||!self.get(loot.source).is_some_and(|r|!r.life.is_alive())
+            ||loot.position.iter().any(|v|!v.is_finite()){return Err(RegistryError::InvalidCheckpoint)}
+        let mut ids=BTreeSet::new();
+        if loot.items.iter().any(|i|i.quantity==0||!ids.insert(i.id)||self.items.contains_key(&i.id)||self.loot_items.contains_key(&i.id)){return Err(RegistryError::InvalidReference)}
+        for i in &loot.items{self.loot_items.insert(i.id,loot.source);}
+        self.loot.insert(loot.source,loot);Ok(())
+    }
+    /// Owner-thread transfer: both revisions, item uniqueness and proximity
+    /// are checked before either inventory becomes externally observable.
+    pub fn take_loot_item(&mut self,source:AgentId,loot_revision:u64,item:ItemInstanceId,recipient:AgentId,recipient_revision:u64)->Result<(),RegistryError>{
+        self.require_revision(recipient,recipient_revision)?;
+        let agent=self.get(recipient).ok_or(RegistryError::MissingAgent)?;
+        let loot=self.loot.get(&source).ok_or(RegistryError::InvalidReference)?;
+        if loot.revision!=loot_revision{return Err(RegistryError::StaleRevision)}
+        if agent.region!=loot.region||agent.position.iter().zip(loot.position).map(|(a,b)|(f64::from(*a)-f64::from(b)).powi(2)).sum::<f64>()>4.{return Err(RegistryError::InvalidReference)}
+        let next=loot.revision.checked_add(1).ok_or(RegistryError::Exhausted)?;
+        let value=loot.items.iter().find(|i|i.id==item).cloned().ok_or(RegistryError::InvalidReference)?;
+        let mut inventory=agent.inventory.clone();inventory.push(value);
+        if self.loot_items.remove(&item)!=Some(source){return Err(RegistryError::InvalidReference)}
+        if let Err(e)=self.set_inventory(recipient,recipient_revision,inventory){self.loot_items.insert(item,source);return Err(e)}
+        let loot=self.loot.get_mut(&source).unwrap();loot.items.retain(|i|i.id!=item);loot.revision=next;Ok(())
+    }
+    pub fn claim_owner(&self, key: ClaimKey) -> Option<AgentId> {
+        self.claims.get(&key).copied()
+    }
+
+    pub fn spawn(
+        &mut self,
+        archetype: AssetUid,
+        region: RegionId,
+        max_health: f32,
+    ) -> Result<AgentId, RegistryError> {
+        let id = AgentId::new(self.next_id).map_err(|_| RegistryError::Exhausted)?;
+        self.register(AgentRecord::new(id, archetype, region, max_health))?;
+        Ok(id)
+    }
+
+    /// Register authored identities as well as automatically allocated ones.
+    /// The maximum ID is reserved for the exhausted allocator cursor.
+    pub fn register(&mut self, agent: AgentRecord) -> Result<(), RegistryError> {
+        if self.agents.contains_key(&agent.id) {
+            return Err(RegistryError::DuplicateId);
+        }
+        if agent.life != LifeState::Unmaterialized || agent.revision != 0 || agent.generation != 0 {
+            return Err(RegistryError::InvalidLifecycle);
+        }
+        let next = agent.id.get().checked_add(1).ok_or(RegistryError::Exhausted)?;
+        Self::validate_record(&agent)?;
+        self.validate_links(&agent)?;
+        self.index(&agent);
+        self.dirty.insert(agent.id);
+        self.snapshot_dirty.insert(agent.id);
+        self.agents.insert(agent.id, agent);
+        self.next_id = self.next_id.max(next);
+        Ok(())
+    }
+
+    pub fn checkpoint(&self) -> RegistryCheckpoint {
+        RegistryCheckpoint {
+            version: 1,
+            next_id: self.next_id,
+            agents: self.records().cloned().collect(),
+            loot:self.loot_records().cloned().collect(),
+        }
+    }
+
+    pub fn restore(state: RegistryCheckpoint) -> Result<Self, RegistryError> {
+        if state.version != 1 || state.next_id == 0 {
+            return Err(RegistryError::InvalidCheckpoint);
+        }
+        let mut registry = Self { next_id: state.next_id, ..Self::default() };
+        for record in state.agents {
+            Self::validate_record(&record)?;
+            if record.id.get() >= registry.next_id {
+                return Err(RegistryError::InvalidCheckpoint);
+            }
+            if registry.agents.insert(record.id, record).is_some() {
+                return Err(RegistryError::DuplicateId);
+            }
+        }
+        // All IDs now exist, so forward references are valid.
+        // Rebuild derived indices in canonical ID order.
+        let ids: Vec<_> = registry.agents.keys().copied().collect();
+        for id in ids {
+            let record = registry.agents[&id].clone();
+            registry.validate_links(&record)?;
+            registry.index(&record);
+            registry.dirty.insert(id);
+            registry.snapshot_dirty.insert(id);
+        }
+        // Older checkpoints stored the dead inventory on the tombstone.
+        // Migrate it once to independent loot; no physical corpse is needed.
+        let legacy:Vec<_>=registry.records().filter(|r|r.life==LifeState::Dead&&!r.inventory.is_empty()).map(|r|r.id).collect();
+        for id in legacy{
+            let record=registry.agents.get_mut(&id).unwrap();
+            let items=std::mem::take(&mut record.inventory);
+            let loot=LootRecord{source:id,region:record.region,position:record.position,items,revision:0};
+            for item in &loot.items{registry.items.remove(&item.id);}
+            registry.insert_loot(loot)?;
+        }
+        for loot in state.loot{registry.insert_loot(loot)?;}
+        Ok(registry)
+    }
+
+    fn validate_record(record: &AgentRecord) -> Result<(), RegistryError> {
+        let mut items=BTreeSet::new();
+        if record.inventory.iter().any(|item|item.quantity==0||!items.insert(item.id)){return Err(RegistryError::InvalidRecord)}
+        if !record.max_health.is_finite()
+            || record.max_health <= 0.0
+            || !record.health.is_finite()
+            || record.health < 0.0
+            || record.health > record.max_health
+            || record.position.iter().any(|v| !v.is_finite())
+            || record.life.is_alive() != (record.health > 0.0)
+            || (!record.life.is_alive()
+                && (record.target.is_some() || record.task.is_some() || record.claim.is_some()))
+            || record.generation > record.revision
+            || (matches!(record.life, LifeState::Activating | LifeState::Active | LifeState::Deactivating)
+                && record.generation == 0)
+        {
+            return Err(RegistryError::InvalidRecord);
+        }
+        Ok(())
+    }
+
+    fn validate_links(&self, record: &AgentRecord) -> Result<(), RegistryError> {
+        if record.inventory.iter().any(|item|self.loot_items.contains_key(&item.id)||self.item_owner(item.id).is_some_and(|id|id!=record.id)){return Err(RegistryError::InvalidReference)}
+        if let Some(target) = record.target {
+            if target == record.id || !self.get(target).is_some_and(|r| r.life.is_alive()) {
+                return Err(RegistryError::InvalidReference);
+            }
+        }
+        if let Some(claim) = record.claim {
+            if self.claim_owner(claim).is_some_and(|owner| owner != record.id) {
+                return Err(RegistryError::ClaimOccupied);
+            }
+        }
+        Ok(())
+    }
+
+    fn index(&mut self, record: &AgentRecord) {
+        for item in &record.inventory{self.items.insert(item.id,record.id);}
+        if !record.life.is_alive() {
+            return;
+        }
+        add(&mut self.regions, record.region, record.id);
+        if let Some(id) = record.faction {
+            add(&mut self.factions, id, record.id);
+        }
+        if let Some(id) = record.squad {
+            add(&mut self.squads, id, record.id);
+        }
+        if let Some(id) = record.target {
+            add(&mut self.targets, id, record.id);
+        }
+        if let Some(key) = record.claim {
+            self.claims.insert(key, record.id);
+        }
+    }
+
+    fn unindex(&mut self, record: &AgentRecord) {
+        for item in &record.inventory{self.items.remove(&item.id);}
+        if !record.life.is_alive() {
+            return;
+        }
+        remove(&mut self.regions, record.region, record.id);
+        if let Some(id) = record.faction {
+            remove(&mut self.factions, id, record.id);
+        }
+        if let Some(id) = record.squad {
+            remove(&mut self.squads, id, record.id);
+        }
+        if let Some(id) = record.target {
+            remove(&mut self.targets, id, record.id);
+        }
+        if let Some(key) = record.claim {
+            self.claims.remove(&key);
+        }
+    }
+
+    pub fn require_revision(&self, id: AgentId, revision: u64) -> Result<(), RegistryError> {
+        let record = self.get(id).ok_or(RegistryError::MissingAgent)?;
+        if record.revision != revision {
+            return Err(RegistryError::StaleRevision);
+        }
+        if !record.life.is_alive() {
+            return Err(RegistryError::InvalidLifecycle);
+        }
+        Ok(())
+    }
+
+    fn update(
+        &mut self,
+        id: AgentId,
+        revision: u64,
+        change: impl FnOnce(&mut AgentRecord) -> Result<(), RegistryError>,
+    ) -> Result<(), RegistryError> {
+        self.require_revision(id, revision)?;
+        let old = self.agents[&id].clone();
+        let mut new = old.clone();
+        change(&mut new)?;
+        new.revision = old.revision.checked_add(1).ok_or(RegistryError::Exhausted)?;
+        Self::validate_record(&new)?;
+        self.validate_links(&new)?;
+        self.unindex(&old);
+        self.index(&new);
+        self.agents.insert(id, new);
+        self.dirty.insert(id);
+        self.snapshot_dirty.insert(id);
+        Ok(())
+    }
+
+    pub fn set_location(
+        &mut self, id: AgentId, revision: u64, region: RegionId, position: [f32; 3],
+    ) -> Result<(), RegistryError> {
+        self.update(id, revision, |r| { r.region = region; r.position = position; Ok(()) })
+    }
+
+    pub fn set_membership(
+        &mut self, id: AgentId, revision: u64, faction: Option<FactionId>, squad: Option<SquadId>,
+    ) -> Result<(), RegistryError> {
+        self.update(id, revision, |r| { r.faction = faction; r.squad = squad; Ok(()) })
+    }
+
+    pub fn set_target(
+        &mut self, id: AgentId, revision: u64, target: Option<AgentId>,
+    ) -> Result<(), RegistryError> {
+        self.update(id, revision, |r| { r.target = target; Ok(()) })
+    }
+
+    pub fn set_task(
+        &mut self, id: AgentId, revision: u64, task: Option<TaskId>,
+    ) -> Result<(), RegistryError> {
+        self.update(id, revision, |r| { r.task = task; Ok(()) })
+    }
+
+    pub fn set_claim(
+        &mut self, id: AgentId, revision: u64, claim: Option<ClaimKey>,
+    ) -> Result<(), RegistryError> {
+        self.update(id, revision, |r| { r.claim = claim; Ok(()) })
+    }
+
+    pub fn set_inventory(&mut self,id:AgentId,revision:u64,inventory:Vec<InventoryItem>)->Result<(),RegistryError>{self.update(id,revision,|r|{r.inventory=inventory;Ok(())})}
+
+    /// Two-inventory atomic commit. Internal indices are changed only after
+    /// both revision and ownership preconditions pass. Minted split-stack
+    /// instance IDs must be absent from every registered inventory and loot.
+    pub fn replace_two_inventories(&mut self, a:AgentId, a_revision:u64,
+        a_inventory:Vec<InventoryItem>, b:AgentId, b_revision:u64,
+        b_inventory:Vec<InventoryItem>)->Result<(),RegistryError>{
+        if a==b{return Err(RegistryError::InvalidReference)}
+        self.require_revision(a,a_revision)?;
+        self.require_revision(b,b_revision)?;
+        let old_a=self.get(a).cloned().ok_or(RegistryError::MissingAgent)?;
+        let old_b=self.get(b).cloned().ok_or(RegistryError::MissingAgent)?;
+        let mut next_a=old_a.clone();
+        let mut next_b=old_b.clone();
+        next_a.inventory=a_inventory;next_b.inventory=b_inventory;
+        next_a.revision=old_a.revision.checked_add(1).ok_or(RegistryError::Exhausted)?;
+        next_b.revision=old_b.revision.checked_add(1).ok_or(RegistryError::Exhausted)?;
+        Self::validate_record(&next_a)?;Self::validate_record(&next_b)?;
+        // Item ownership changes between the two participants are allowed;
+        // third-party and loot ownership never is.
+        let mut seen=BTreeSet::new();
+        for item in next_a.inventory.iter().chain(&next_b.inventory){
+            if !seen.insert(item.id) || self.loot_items.contains_key(&item.id)
+                || self.items.get(&item.id).is_some_and(|owner|*owner!=a&&*owner!=b){
+                return Err(RegistryError::InvalidReference)
+            }
+        }
+        let mut validation_a=next_a.clone();validation_a.inventory.clear();
+        let mut validation_b=next_b.clone();validation_b.inventory.clear();
+        self.validate_links(&validation_a)?;
+        self.validate_links(&validation_b)?;
+        self.unindex(&old_a);self.unindex(&old_b);
+        self.index(&next_a);self.index(&next_b);
+        self.agents.insert(a,next_a);self.agents.insert(b,next_b);
+        self.dirty.extend([a,b]);self.snapshot_dirty.extend([a,b]);
+        Ok(())
+    }
+
+    pub fn set_intent(&mut self,id:AgentId,revision:u64,intent:Option<AgentIntent>)->Result<(),RegistryError>{self.update(id,revision,|r|{r.intent=intent;Ok(())})}
+
+    pub fn validate_online_state(&self,id:AgentId,region:RegionId,position:[f32;3],state:&AgentHandoffState)->Result<(),RegistryError>{
+        let old=self.get(id).ok_or(RegistryError::MissingAgent)?;
+        if !old.life.is_alive(){return Err(RegistryError::InvalidLifecycle)}
+        let mut next=old.clone();
+        next.region=region;next.position=position;next.target=state.target;next.task=state.task;
+        next.claim=state.claim;next.inventory=state.inventory.clone();next.intent=state.intent;
+        Self::validate_record(&next)?;self.validate_links(&next)
+    }
+    pub fn apply_online_state(&mut self,id:AgentId,revision:u64,region:RegionId,position:[f32;3],state:AgentHandoffState)->Result<(),RegistryError>{
+        self.validate_online_state(id,region,position,&state)?;
+        self.update(id,revision,|r|{
+            r.region=region;r.position=position;r.target=state.target;r.task=state.task;
+            r.claim=state.claim;r.inventory=state.inventory;r.intent=state.intent;Ok(())
+        })
+    }
+
+    pub fn set_health(
+        &mut self, id: AgentId, revision: u64, health: f32,
+    ) -> Result<(), RegistryError> {
+        if health == 0.0 {
+            return self.kill(id, revision);
+        }
+        self.update(id, revision, |r| { r.health = health; Ok(()) })
+    }
+
+    /// Enter a transition; the caller must confirm or roll it back with the
+    /// token. No World entity handles belong in the registry.
+    pub fn begin_transition(
+        &mut self, id: AgentId, revision: u64, phase: LifeState,
+    ) -> Result<TransitionToken, RegistryError> {
+        self.update(id, revision, |r| {
+            if !matches!((r.life, phase),
+                (LifeState::Unmaterialized, LifeState::Activating)
+                | (LifeState::Active, LifeState::Deactivating))
+            {
+                return Err(RegistryError::InvalidLifecycle);
+            }
+            r.generation = r.generation.checked_add(1).ok_or(RegistryError::Exhausted)?;
+            r.life = phase;
+            Ok(())
+        })?;
+        Ok(TransitionToken { agent: id, generation: self.agents[&id].generation, phase })
+    }
+
+    pub fn finish_transition(
+        &mut self, token: TransitionToken, success: bool,
+    ) -> Result<(), RegistryError> {
+        let record = self.get(token.agent).ok_or(RegistryError::MissingAgent)?;
+        if record.generation != token.generation || record.life != token.phase {
+            return Err(RegistryError::StaleTransition);
+        }
+        let revision = record.revision;
+        let state = match (token.phase, success) {
+            (LifeState::Activating, true) | (LifeState::Deactivating, false) => LifeState::Active,
+            (LifeState::Activating, false) | (LifeState::Deactivating, true) => LifeState::Unmaterialized,
+            _ => return Err(RegistryError::InvalidLifecycle),
+        };
+        self.update(token.agent, revision, |r| { r.life = state; Ok(()) })
+    }
+
+    pub fn kill(&mut self, id: AgentId, revision: u64) -> Result<(), RegistryError> {
+        self.require_revision(id, revision)?;
+        self.terminate(id, LifeState::Dead)
+    }
+
+    pub fn remove(&mut self, id: AgentId, revision: u64) -> Result<(), RegistryError> {
+        let record = self.get(id).ok_or(RegistryError::MissingAgent)?;
+        if record.revision != revision {
+            return Err(RegistryError::StaleRevision);
+        }
+        if record.life == LifeState::Removed {
+            return Err(RegistryError::InvalidLifecycle);
+        }
+        self.terminate(id, LifeState::Removed)
+    }
+
+    fn terminate(&mut self, id: AgentId, state: LifeState) -> Result<(), RegistryError> {
+        let old = self.agents[&id].clone();
+        let incoming: Vec<_> = self.targets.get(&id).into_iter().flatten().copied().collect();
+        // Preflight every revision before changing any record or index.
+        if old.revision == u64::MAX
+            || incoming.iter().any(|a| self.agents[a].revision == u64::MAX)
+        {
+            return Err(RegistryError::Exhausted);
+        }
+        for other in incoming {
+            let record = self.agents.get_mut(&other).expect("target index");
+            record.target = None;
+            record.revision += 1;
+            self.dirty.insert(other);
+            self.snapshot_dirty.insert(other);
+        }
+        self.targets.remove(&id);
+        self.unindex(&old);
+        let mut terminal = old;
+        terminal.life = state;
+        terminal.health = 0.0;
+        terminal.target = None;
+        terminal.task = None;
+        terminal.claim = None;
+        terminal.intent = None;
+        terminal.revision += 1;
+        if state==LifeState::Dead&&!terminal.inventory.is_empty(){
+            let loot=LootRecord{source:id,region:terminal.region,position:terminal.position,items:std::mem::take(&mut terminal.inventory),revision:0};
+            for item in &loot.items{self.loot_items.insert(item.id,id);}
+            self.loot.insert(id,loot);
+        }
+        self.index(&terminal);
+        self.agents.insert(id, terminal);
+        self.dirty.insert(id);
+        self.snapshot_dirty.insert(id);
+        Ok(())
+    }
+}

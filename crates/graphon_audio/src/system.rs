@@ -178,6 +178,8 @@ pub struct AudioSystem {
     library: Arc<AudioLibrary>,
     /// AL-буферы по ключу ассета; (поколение библиотеки, имя буфера).
     buffers: HashMap<String, (u64, ffi::ALuint)>,
+    /// Superseded buffers remain here until all OpenAL sources detach.
+    retired_buffers: Vec<ffi::ALuint>,
     /// AL-объекты по имени эмиттера.
     sources: HashMap<String, SourceState>,
     /// Поколение библиотеки, после которого кэш буферов уже вычищался:
@@ -374,6 +376,7 @@ impl AudioSystem {
             device,
             library: Arc::new(AudioLibrary::default()),
             buffers: HashMap::new(),
+            retired_buffers: Vec::new(),
             sources: HashMap::new(),
             swept_gen: 0,
             missing_warned: HashSet::new(),
@@ -440,6 +443,20 @@ impl AudioSystem {
         self.sync_emitters(&api, frame);
         self.retire_preview(&api);
         self.retire_oneshots(&api);
+        self.collect_retired_buffers(&api);
+    }
+
+    fn collect_retired_buffers(&mut self,api:&ffi::Api){
+        if self.retired_buffers.is_empty(){return}
+        let mut attached=HashSet::new();
+        for source in self.sources.values().map(|s|s.al).chain(self.oneshots.iter().map(|s|s.src)).chain(self.preview.iter().map(|(_,src)|*src)){
+            let mut buffer=0;unsafe{(api.alGetSourcei)(source,consts::AL_BUFFER,&mut buffer);}
+            if buffer!=0{attached.insert(buffer as ffi::ALuint);}
+        }
+        self.retired_buffers.retain(|buffer|{
+            if attached.contains(buffer){return true}
+            unsafe{(api.alGetError)();(api.alDeleteBuffers)(1,buffer);(api.alGetError)()!=consts::AL_NO_ERROR}
+        });
     }
 
     /// Превью Content Browser (11d): клик по тайлу — играть; повторный клик
@@ -898,9 +915,7 @@ impl AudioSystem {
                 .filter(|(gen, _)| *gen != version)
                 .map(|(_, buf)| *buf)
                 .collect();
-            for buf in dead {
-                unsafe { (api.alDeleteBuffers)(1, &buf) };
-            }
+            self.retired_buffers.extend(dead);
             self.buffers.retain(|_, (gen, _)| *gen == version);
             self.swept_gen = version;
         }
@@ -968,7 +983,7 @@ impl AudioSystem {
         // Старый буфер того же имени (пере-импорт): буфер, играющий живым
         // источником, AL не удалит (вернёт ошибку) — штатная задержка.
         if let Some((_, old)) = self.buffers.insert(cache_key, (version, buf)) {
-            unsafe { (api.alDeleteBuffers)(1, &old) };
+            self.retired_buffers.push(old);
         }
         Some(buf)
     }
@@ -1051,10 +1066,6 @@ impl Drop for AudioSystem {
                 (api.alDeleteSources)(1, &src);
             }
         }
-        for (_, buf) in self.buffers.values() {
-            unsafe { (api.alDeleteBuffers)(1, buf) };
-        }
-        self.buffers.clear();
         if let Some((_, src)) = self.preview.take() {
             unsafe {
                 (api.alSourceStop)(src);
@@ -1062,6 +1073,8 @@ impl Drop for AudioSystem {
                 (api.alDeleteSources)(1, &src);
             }
         }
+        for (_,(_,buf)) in self.buffers.drain(){unsafe{(api.alDeleteBuffers)(1,&buf);}}
+        for buf in self.retired_buffers.drain(..){unsafe{(api.alDeleteBuffers)(1,&buf);}}
         if let (Some(fx), Some(efx)) = (self.fx.as_ref(), efx) {
             unsafe {
                 (efx.alAuxiliaryEffectSloti)(

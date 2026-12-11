@@ -43,6 +43,8 @@ pub struct SaveSlotInfo {
 /// Рантайм-состояние, не покрываемое .ges.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Default)]
 pub struct RuntimeSave {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alife: Option<super::alife::AlifeSave>,
     #[serde(default)]
     pub play_time_s: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -395,6 +397,9 @@ impl SaveFile {
                 f.version
             ));
         }
+        if f.runtime.alife.as_ref().is_some_and(|a|a.schema>2||a.logical.schema>2){
+            return Err("unsupported A-Life save schema".into());
+        }
         let active = crate::mods::stamps();
         if f.mods != active {
             log::warn!(
@@ -414,7 +419,23 @@ impl SaveFile {
                 std::fs::create_dir_all(parent).map_err(|e| format!("создание {parent:?}: {e}"))?;
             }
         }
-        std::fs::write(path, body).map_err(|e| format!("запись {path:?}: {e}"))
+        use std::io::Write;
+        static NEXT_TEMP:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
+        let suffix=NEXT_TEMP.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        let temp=path.with_extension(format!("gesave.tmp-{}-{suffix}",std::process::id()));
+        let mut file=std::fs::OpenOptions::new().write(true).create_new(true)
+            .open(&temp).map_err(|e|format!("save temp {temp:?}: {e}"))?;
+        let write=file.write_all(body.as_bytes()).and_then(|_|file.sync_all());
+        drop(file);
+        if let Err(e)=write {
+            let _=std::fs::remove_file(&temp);
+            return Err(format!("save sync {temp:?}: {e}"));
+        }
+        if let Err(e)=std::fs::rename(&temp,path){
+            let _=std::fs::remove_file(&temp);
+            return Err(format!("atomic save replace {path:?}: {e}"));
+        }
+        Ok(())
     }
 
     /// Чтение из файла.
@@ -428,7 +449,50 @@ impl World {
     /// Снимок текущего состояния в [`SaveFile`]. Работает и в Play, и в
     /// редакторе: контент берётся из пулов как есть (включая мутации Play),
     /// рантаймы скриптов — только в Play (вне его play_bg пуст).
+    /// Persist only the regional runtimes, without the global A-Life
+    /// checkpoint or unrelated loaded entities.
+    pub(super) fn capture_alife_region_runtime(&self,ids:&std::collections::BTreeSet<u64>)->Result<String,String>{
+        let reg=crate::behavior_graph::bg_registry();
+        let state=RuntimeSave{
+            play_time_s:self.play_time_s,
+            bg:self.play_bg.iter().filter(|p|ids.contains(&p.entity)).map(|p|BgInstanceSave{
+                entity:p.entity,graph_uid:p.graph_uid,
+                rt:crate::behavior_graph::save_runtime(&p.rt,&p.plan.graph,&reg,"A-Life dormant region"),
+            }).collect(),
+            animators:self.capture_animators().into_iter().filter(|a|ids.contains(&a.entity)).collect(),
+            particles:self.particle_sim.save_states().into_iter().filter(|p|ids.contains(&p.node)).collect(),
+            ..Default::default()
+        };
+        serde_yaml_ng::to_string(&state).map_err(|e|format!("region runtime: {e}"))
+    }
+
+    pub(super) fn parse_alife_region_runtime(text:&str,ids:&std::collections::BTreeSet<u64>)->Result<RuntimeSave,String>{
+        if text.is_empty(){return Ok(RuntimeSave::default())}
+        let state:RuntimeSave=serde_yaml_ng::from_str(text).map_err(|e|format!("region runtime: {e}"))?;
+        let mut graphs=std::collections::BTreeSet::new();
+        let mut animators=std::collections::BTreeSet::new();
+        let mut particles=std::collections::BTreeSet::new();
+        if !state.play_time_s.is_finite()||state.play_time_s<0.||state.alife.is_some()||!state.physics.is_empty()||!state.ragdolls.is_empty()
+            ||state.bg.iter().any(|g|!ids.contains(&g.entity)||!graphs.insert((g.entity,g.graph_uid))||g.rt.pending.iter().any(|(due,_)|!due.is_finite()))
+            ||state.animators.iter().any(|a|!ids.contains(&a.entity)||!animators.insert(a.entity))
+            ||state.particles.iter().any(|p|!ids.contains(&p.node)||!particles.insert(p.node)||!p.time.is_finite()||!p.spawn_acc.is_finite()){
+            return Err("invalid regional runtime ownership".into())
+        }
+        Ok(state)
+    }
+
+    pub(super) fn restore_alife_region_runtime(&mut self,mut state:RuntimeSave){
+        for g in &mut state.bg{for (due,_) in &mut g.rt.pending{*due=self.play_time_s+(*due-state.play_time_s).max(0.);}}
+        let save=SaveFile{version:GESAVE_VERSION,name:"A-Life dormant region".into(),scene:String::new(),mods:Vec::new(),ges:String::new(),runtime:state};
+        self.apply_save_bg(&save);
+        self.apply_save_anim(&save);
+        self.apply_save_particles(&save);
+    }
+
     pub fn capture_save(&self, name: &str) -> Result<SaveFile, String> {
+        if self.alife_session.is_some()&&self.play_bg.iter().any(|p|p.rt.async_pending_count()!=0){
+            return Err("A-Life save requires a safe point: Behavior async tasks are still running".into())
+        }
         let scene = SceneData::from_world(self);
         let ges = scene.to_ges_string(Some(&self.assets))?;
         let reg = crate::behavior_graph::bg_registry();
@@ -448,6 +512,7 @@ impl World {
             mods: crate::mods::stamps(),
             ges,
             runtime: RuntimeSave {
+                alife: self.alife_capture(),
                 play_time_s: self.play_time_s,
                 play_cam: Some(self.play_cam.into()),
                 machine_fade_scale: self.machine_fade_scale,
@@ -533,7 +598,7 @@ impl World {
 
     /// Аниматоры: стек клипов по слоям + NLA + машина; аниматоры без
     /// играющего контента не пишутся (статичные сцены не шумят в сейве).
-    fn capture_animators(&self) -> Vec<AnimatorSave> {
+    pub(super) fn capture_animators(&self) -> Vec<AnimatorSave> {
         self.animators
             .iter()
             .filter_map(|a| {
@@ -676,10 +741,20 @@ impl World {
         let scene = SceneData::from_ges_str(&save.ges, &self.assets)
             .map_err(|e| format!("контент сейва: {e}"))?;
         let was_playing = self.playing;
+        // Preflight logical and physical entity ownership on a staged World.
+        // A bad A-Life binding cannot destroy the running session.
+        let staged = if let Some(alife) = &save.runtime.alife {
+            let mut world = Self::from_scene_in(&scene, &self.assets);
+            world.project = self.project.clone();
+            let session = world.prepare_alife_restore(alife.clone())?;
+            Some((world, session))
+        } else { None };
         let paused = self.paused;
         let scene_path = std::mem::take(&mut self.scene_path);
         let scene_name = std::mem::take(&mut self.scene_name);
-        self.replace_with_scene(&scene);
+        let prepared_alife = if let Some((world, session)) = staged {
+            self.replace_with_prepared_scene(world); Some(session)
+        } else { self.replace_with_scene(&scene); None };
         self.scene_path = scene_path;
         self.scene_name = scene_name;
         self.paused = paused;
@@ -687,7 +762,7 @@ impl World {
             // Рантайм снесён заменой контента — пересбор из новых пулов
             // (физика/графы/UI), как при входе в Play. Редакторский снимок
             // Stop держит редактор — он не трогается.
-            self.start_play();
+            self.start_play_with_alife(false);
             self.apply_save_bg(save);
             // Куклы до тел: активация pose-match'ит по свежей позе аниматора,
             // секция физики сразу после кладёт тела в сохранённые позы.
@@ -695,6 +770,7 @@ impl World {
             self.apply_save_physics(save);
             self.apply_save_particles(save);
             self.apply_save_anim(save);
+            if let Some(session) = prepared_alife { self.install_alife_restore(session); }
         }
         // Мутации UI-документа: и в Play (правки ui-set-*), и в редакторе
         // (док пересобран из тех же ui_src — замена эквивалентна).
@@ -739,6 +815,10 @@ impl World {
     /// Stop возвращает редакторскую сцену (снапшот Stop не трогается),
     /// Ctrl+S после Stop не должен писать в файл ноды.
     pub fn load_play_scene(&mut self, rel: &str) {
+        if self.alife_session.is_some() {
+            log::warn!("A-Life: use region streaming instead of destructive scene replacement: {rel}");
+            return;
+        }
         let path = crate::gltf::resolve_asset_path(rel);
         let path = path.to_string_lossy().to_string();
         match crate::scene::SceneData::load(&path, &self.assets) {
@@ -952,7 +1032,11 @@ impl World {
     /// цельным плейбеком (bone_speeds/prev_pose — производные, пересчитаются
     /// первым тиком). Сущность без аниматора (контент разошёлся) — warn.
     pub(crate) fn apply_save_anim(&mut self, save: &SaveFile) {
-        for a in &save.runtime.animators {
+        self.restore_animators(&save.runtime.animators,&save.name);
+    }
+
+    pub(super) fn restore_animators(&mut self, states:&[AnimatorSave], name:&str) {
+        for a in states {
             let Some(idx) = self.instances.iter().position(|o| o.id == a.entity) else {
                 continue;
             };
@@ -971,7 +1055,7 @@ impl World {
             let Some(an) = self.animators.iter_mut().find(|an| an.instance == idx) else {
                 log::warn!(
                     "сейв «{}»: аниматор сущности {} не восстановлен — аниматора нет",
-                    save.name,
+                    name,
                     a.entity
                 );
                 continue;
