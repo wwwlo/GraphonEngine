@@ -72,7 +72,7 @@ impl TradeSystem {
     pub fn definitions(&self)->impl Iterator<Item=&ItemDefinition>{self.definitions.values()}
     pub fn balance(&self,agent:AgentId)->u64{self.wallets.get(&agent).copied().unwrap_or(0)}
     pub fn set_wallet(&mut self,agent:AgentId,value:u64,registry:&AgentRegistry)->Result<(),TradeError>{
-        if !registry.get(agent).is_some_and(|r|r.life.is_alive()){return Err(TradeError::Unknown)}
+        if !registry.get(agent).is_some_and(|r|r.is_alive()){return Err(TradeError::Unknown)}
         self.wallets.insert(agent,value);Ok(())
     }
     pub fn set_capacity(&mut self,agent:AgentId,max_weight:u64,registry:&AgentRegistry)->Result<(),TradeError>{
@@ -108,7 +108,7 @@ impl TradeSystem {
         token:u64,registry:&AgentRegistry)->Result<InventoryReservation,TradeError>{
         if token==0||line.quantity==0||ttl==0{return Err(TradeError::Invalid)}
         let agent=registry.get(owner).ok_or(TradeError::Unknown)?;
-        if !agent.life.is_alive() {return Err(TradeError::Unknown)}
+        if !agent.is_alive() {return Err(TradeError::Unknown)}
         let item=agent.inventory.iter().find(|i|i.id==line.instance).ok_or(TradeError::Unknown)?;
         if item.quantity<line.quantity{return Err(TradeError::Insufficient)}
         if self.reservations.get(&line.instance).is_some_and(|r|r.expires>now){return Err(TradeError::Conflict)}
@@ -126,7 +126,7 @@ impl TradeSystem {
     }
     pub fn expire(&mut self,now:SimulationTick,registry:&AgentRegistry){
         self.reservations.retain(|_,r|r.expires>now &&
-            registry.get(r.owner).is_some_and(|record|record.life.is_alive()
+            registry.get(r.owner).is_some_and(|record|record.is_alive()
                 && record.inventory.iter().any(|item|item.id==r.item && item.quantity>=r.quantity)));
     }
     fn mint(&self,registry:&AgentRegistry,used:&BTreeSet<ItemInstanceId>,
@@ -179,7 +179,7 @@ impl TradeSystem {
                 && terms.from_currency==0&&terms.to_currency==0){return Err(TradeError::Invalid)}
         let from=registry.get(terms.from).cloned().ok_or(TradeError::Unknown)?;
         let to=registry.get(terms.to).cloned().ok_or(TradeError::Unknown)?;
-        if !from.life.is_alive()||!to.life.is_alive(){return Err(TradeError::Unknown)}
+        if !from.is_alive()||!to.is_alive(){return Err(TradeError::Unknown)}
         let new_from_wallet=self.balance(from.id).checked_sub(terms.from_currency)
             .ok_or(TradeError::Insufficient)?.checked_add(terms.to_currency).ok_or(TradeError::Overflow)?;
         let new_to_wallet=self.balance(to.id).checked_sub(terms.to_currency)
@@ -225,11 +225,11 @@ impl TradeSystem {
         system.next_item_instance=saved.next_item_instance;
         for lease in saved.reservations {
             if lease.token==0||lease.quantity==0||lease.expires<=now||
-                !registry.get(lease.owner).is_some_and(|r|r.life.is_alive()
+                !registry.get(lease.owner).is_some_and(|r|r.is_alive()
                     && r.inventory.iter().any(|i|i.id==lease.item&&i.quantity>=lease.quantity))
                 || system.reservations.insert(lease.item,lease).is_some(){return Err(TradeError::Invalid)}
         }
-        for r in registry.records().filter(|r|r.life.is_alive()){
+        for r in registry.records().filter(|r|r.is_alive()){
             if system.weight_caps.contains_key(&r.id){system.check_weight(r.id,&r.inventory)?;}
         }
         Ok(system)

@@ -42,7 +42,7 @@ fn registry_round_trip_10000_and_tombstones() {
     let decoded: RegistryCheckpoint = serde_yaml_ng::from_str(&yaml).unwrap();
     let mut restored = AgentRegistry::restore(decoded).unwrap();
     assert_eq!(restored.checkpoint(), before);
-    assert_eq!(restored.get(id(1)).unwrap().life, LifeState::Removed);
+    assert_eq!(restored.get(id(1)).unwrap().life(), LifeState::Removed);
     assert_eq!(restored.by_squad(squad).count(), 9999);
     assert_eq!(spawn(&mut restored), id(10001));
     assert_eq!(restored.register(AgentRecord::new(id(1), AssetUid::new(1).unwrap(), region(1), 1.0)),
@@ -87,7 +87,7 @@ fn transition_rollback_generation_and_revision_guards() {
     let third = registry.begin_transition(agent, 4, LifeState::Deactivating).unwrap();
     registry.kill(agent, 5).unwrap();
     assert_eq!(registry.finish_transition(third, false), Err(RegistryError::StaleTransition));
-    assert_eq!(registry.get(agent).unwrap().life, LifeState::Dead);
+    assert_eq!(registry.get(agent).unwrap().life(), LifeState::Dead);
 }
 
 fn fixture(budget: u32, count: u64) -> SimulationRuntime {
@@ -175,7 +175,7 @@ fn claims_death_and_snapshot_conflicts_are_stable() {
             Action::SetClaim(Some(slot(0)))
         }
     }, &mut reports).unwrap();
-    assert_eq!(runtime.registry().get(id(3)).unwrap().life, LifeState::Dead);
+    assert_eq!(runtime.registry().get(id(3)).unwrap().life(), LifeState::Dead);
     assert!(runtime.scheduler().jobs().all(|job| job.agent != id(3)));
     assert_eq!(runtime.registry().claim_owner(slot(0)), Some(id(5)));
     let events = &reports[0].events;

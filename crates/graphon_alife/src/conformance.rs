@@ -101,7 +101,7 @@ fn protected_story_agent_cannot_die_or_cross_quest_region() {
     assert!(world.mark_dead(id(1)).is_err());
     assert!(world.set_destination(id(1),region(2),0,1,0).is_err());
     assert!(world.quests.protects(id(1),now));
-    assert!(world.runtime().registry().get(id(1)).unwrap().life.is_alive());
+    assert!(world.runtime().registry().get(id(1)).unwrap().is_alive());
 }
 #[test]
 fn quest_lease_priority_and_release() {
@@ -134,7 +134,7 @@ fn invalid_portal_and_stale_command_fail_closed(){
     let command=Command{actor:agent,expected_revision:revision.saturating_add(100),
         action:Action::SetHealth(0.0)};
     assert!(world.runtime_mut().apply_owner_command(command).is_err());
-    assert!(world.runtime().registry().get(agent).unwrap().life.is_alive());
+    assert!(world.runtime().registry().get(agent).unwrap().is_alive());
 }
 #[test]
 fn same_seed_same_canonical_state_and_different_seeds_distinct_streams() {

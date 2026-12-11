@@ -1,21 +1,7 @@
 use crate::{AgentId, AssetUid, FactionId, ItemInstanceId, RegionId, SmartObjectId, SquadId, TaskId};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LifeState {
-    Unmaterialized,
-    Activating,
-    Active,
-    Deactivating,
-    Dead,
-    Removed,
-}
-
-impl LifeState {
-    pub fn is_alive(self) -> bool {
-        !matches!(self, Self::Dead | Self::Removed)
-    }
-}
+pub use graphon_simulation::{EntityLifecycle, PersistentLife, RepresentationPhase, LifeState};
 
 /// A slot within an authored object; the object/slot definition is resolved
 /// by the future Smart Object adapter, not by a transient World entity ID.
@@ -72,7 +58,8 @@ pub struct AgentRecord {
     pub position: [f32; 3],
     pub health: f32,
     pub max_health: f32,
-    pub life: LifeState,
+    #[serde(rename = "life")]
+    pub(crate) lifecycle: EntityLifecycle,
     pub revision: u64,
     pub generation: u64,
     pub target: Option<AgentId>,
@@ -83,6 +70,9 @@ pub struct AgentRecord {
 }
 
 impl AgentRecord {
+    pub fn lifecycle(&self) -> EntityLifecycle { self.lifecycle }
+    pub fn life(&self) -> LifeState { self.lifecycle.legacy() }
+    pub fn is_alive(&self) -> bool { self.lifecycle.existence().is_alive() }
     pub fn new(id: AgentId, archetype: AssetUid, region: RegionId, max_health: f32) -> Self {
         Self {
             id,
@@ -94,7 +84,7 @@ impl AgentRecord {
             position: [0.0; 3],
             health: max_health,
             max_health,
-            life: LifeState::Unmaterialized,
+            lifecycle: EntityLifecycle::default(),
             revision: 0,
             generation: 0,
             target: None,
@@ -111,4 +101,10 @@ pub struct TransitionToken {
     pub agent: AgentId,
     pub generation: u64,
     pub phase: LifeState,
+}
+
+impl graphon_simulation::PersistentEntity for AgentRecord {
+    fn persistent_id(&self) -> AgentId { self.id }
+    fn lifecycle(&self) -> EntityLifecycle { self.lifecycle }
+    fn simulation_profile(&self) -> crate::SimulationProfile { self.simulation_profile }
 }

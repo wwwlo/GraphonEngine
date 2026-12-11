@@ -71,11 +71,11 @@ impl LivingWorld {
             if matches!(pin,Pin::Agent(_)){return Err(ResidencyError::InvalidEntities.into())}
             world.residency.pin(region,pin)?;
         }
-        if saved.lod.iter().any(|s|s.changed>world.runtime.clock().tick()||!world.runtime.registry().get(s.agent).is_some_and(|r|r.life.is_alive())){return Err(NavigationError::InvalidRoute.into())}
+        if saved.lod.iter().any(|s|s.changed>world.runtime.clock().tick()||!world.runtime.registry().get(s.agent).is_some_and(|r|r.is_alive())){return Err(NavigationError::InvalidRoute.into())}
         world.lod=LodController::restore(saved.lod).ok_or(NavigationError::InvalidRoute)?;
         for mut t in saved.travel{
             let record=world.runtime.registry().get(t.agent).ok_or(RegistryError::MissingAgent)?;
-            if !record.life.is_alive()||t.cursor>t.route.portals.len()||t.class>=64||t.load_permille>1000||t.speed_permille==0||t.last_health_permille>1000||(!t.route.local_paths.is_empty()&&t.route.local_paths.len()!=t.route.portals.len())||t.route.local_paths.iter().flatten().any(|p|!p.valid())||t.wait_since.is_some_and(|x|x>t.last_tick)||t.last_tick>world.runtime.clock().tick()||world.navigation.region(t.route.destination).is_none(){return Err(NavigationError::InvalidRoute.into())}
+            if !record.is_alive()||t.cursor>t.route.portals.len()||t.class>=64||t.load_permille>1000||t.speed_permille==0||t.last_health_permille>1000||(!t.route.local_paths.is_empty()&&t.route.local_paths.len()!=t.route.portals.len())||t.route.local_paths.iter().flatten().any(|p|!p.valid())||t.wait_since.is_some_and(|x|x>t.last_tick)||t.last_tick>world.runtime.clock().tick()||world.navigation.region(t.route.destination).is_none(){return Err(NavigationError::InvalidRoute.into())}
             if let Some(id)=t.route.portals.get(t.cursor){
                 let p=world.navigation.portal(*id).ok_or(NavigationError::InvalidRoute)?;
                 if p.from!=record.region||t.progress_units>p.travel_ticks*1000||t.local_progress_units>t.local_path().map_or(0,|p|p.travel_ticks*1000){return Err(NavigationError::InvalidRoute.into())}
@@ -112,14 +112,14 @@ impl LivingWorld {
     pub fn sync_online<B:AgentBackend>(&mut self,backend:&mut B)->Vec<(AgentId,Result<(),BridgeError>)>{
         let ids:Vec<_>=self.bridge.agents().collect();
         let results:Vec<(AgentId,Result<(),BridgeError>)>=ids.into_iter().map(|id|{
-            let alive=self.runtime.registry().get(id).is_some_and(|r|r.life.is_alive());
+            let alive=self.runtime.registry().get(id).is_some_and(|r|r.is_alive());
             let result=if alive{self.bridge.sync_observation(self.runtime.registry_mut(),backend,id)}else{self.bridge.reconcile_death(self.runtime.registry(),&mut self.residency,backend,id)};
             (id,result)
         }).collect();
         // Keep the registry dirty feed for the next simulation tick (health
         // changes can wake a sleeping travel job). Update online spatial facts
         // directly without draining unrelated changes.
-        for (id,_) in &results{if let Some(r)=self.runtime.registry().get(*id).filter(|r|r.life.is_alive()){self.spatial.update(*id,r.region,r.position)}else{self.spatial.remove(*id);self.lod.forget(*id);self.cancel_travel(*id);}}
+        for (id,_) in &results{if let Some(r)=self.runtime.registry().get(*id).filter(|r|r.is_alive()){self.spatial.update(*id,r.region,r.position)}else{self.spatial.remove(*id);self.lod.forget(*id);self.cancel_travel(*id);}}
         results
     }
     pub fn adopt_binding(&mut self,id:AgentId,binding:EntityBinding)->Result<(),BridgeError>{
@@ -142,7 +142,7 @@ impl LivingWorld {
     pub fn new(runtime:SimulationRuntime)->Self{
         let day_ticks=(86_400_000_000u64/runtime.clock().tick_micros()).max(1);
         let mut spatial=AgentSpatialIndex::default();
-        for r in runtime.registry().records().filter(|r|r.life.is_alive()){spatial.update(r.id,r.region,r.position);}
+        for r in runtime.registry().records().filter(|r|r.is_alive()){spatial.update(r.id,r.region,r.position);}
         let max_work=runtime.config().settings().max_work_per_tick as usize;
         Self{runtime,navigation:NavigationGraph::default(),residency:ResidencyRegistry::default(),lod:LodController::default(),spatial,bridge:OnlineBridge::default(),cognition:CognitionRuntime::new(day_ticks),strategic:StrategicRuntime::default(),quests:QuestSystem::new(),debugger:SimulationDebugger::default(),
             performance:BudgetHistory::new(2048),adaptive_budget:AdaptiveBudget{
@@ -190,7 +190,7 @@ impl LivingWorld {
         for agent in agents {
             if self.quests.schedule_locked(agent,self.runtime.clock().tick()){continue}
             let Some(r)=self.runtime.registry().get(agent).cloned()else{continue};
-            if r.life==LifeState::Unmaterialized && r.region!=order.destination
+            if r.life()==LifeState::Unmaterialized && r.region!=order.destination
                 && !self.travel.contains_key(&agent)
                 && self.strategic.factions.should_obey(&r,self.strategic.squads.squad(squad).unwrap().morale){
                 let _=self.set_destination(agent,order.destination,0,1,0);
@@ -202,7 +202,7 @@ impl LivingWorld {
         let now=self.runtime.clock().tick();
         let mut candidate=QuestSystem::restore(self.quests.checkpoint(),now)?;
         for seed in seeds{
-            if !self.runtime.registry().get(seed.owner).is_some_and(|r|r.life.is_alive()){
+            if !self.runtime.registry().get(seed.owner).is_some_and(|r|r.is_alive()){
                 return Err(QuestError::Invalid)
             }
             candidate.claim(seed.quest,seed.owner,seed.constraint,seed.strength,
@@ -235,7 +235,7 @@ impl LivingWorld {
         }else{Err(QuestError::Invalid)}
     }
     pub fn seed_cognition(&mut self){self.cognition.seed(self.runtime.registry(),self.runtime.clock().tick());}
-    pub fn initialize_decisions(&mut self){self.seed_cognition();let ids:Vec<_>=self.runtime.registry().records().filter(|r|r.life==LifeState::Unmaterialized).map(|r|r.id).collect();if let Ok(due)=self.runtime.clock().tick().checked_next(){for id in ids{let interval=self.simulation_interval(id,AiLod::Strategic);let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}}}
+    pub fn initialize_decisions(&mut self){self.seed_cognition();let ids:Vec<_>=self.runtime.registry().records().filter(|r|r.life()==LifeState::Unmaterialized).map(|r|r.id).collect();if let Ok(due)=self.runtime.clock().tick().checked_next(){for id in ids{let interval=self.simulation_interval(id,AiLod::Strategic);let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}}}
     pub fn take_loot_item(&mut self,source:AgentId,loot_revision:u64,item:ItemInstanceId,recipient:AgentId,recipient_revision:u64)->Result<(),RegistryError>{
         if self.quests.item_reserved(item,recipient,self.runtime.clock().tick()){
             return Err(RegistryError::ClaimOccupied)
@@ -264,7 +264,7 @@ impl LivingWorld {
     fn reschedule_travel(&mut self,id:AgentId,tick:SimulationTick){
         cancel(&mut self.travel_due,&mut self.travel_at,id);
         if let Some(t)=self.travel.get(&id){
-            if self.runtime.registry().get(id).is_some_and(|r|r.life==LifeState::Unmaterialized){
+            if self.runtime.registry().get(id).is_some_and(|r|r.life()==LifeState::Unmaterialized){
                 let cadence=self.simulation_interval(id,self.lod.current(id));
                 if let Some(delay)=t.next_delay(&self.navigation,t.last_health_permille,cadence){
                     if let Some(due)=tick.get().checked_add(delay){self.queue_travel(id,SimulationTick::new(due));}
@@ -298,7 +298,7 @@ impl LivingWorld {
     fn install_route(&mut self,id:AgentId,route:Route,class:u8,danger_weight:u32,load_permille:u16,speed_permille:u32)->Result<(),WorldSimulationError>{
         if load_permille>1000||speed_permille==0{return Err(NavigationError::InvalidRoute.into())}
         let r=self.runtime.registry().get(id).ok_or(RegistryError::MissingAgent)?;
-        if r.life!=LifeState::Unmaterialized{return Err(RegistryError::InvalidLifecycle.into())}
+        if r.life()!=LifeState::Unmaterialized{return Err(RegistryError::InvalidLifecycle.into())}
         let tick=self.runtime.clock().tick();
         let mut travel=OfflineTravel::new(id,route,tick,class,danger_weight);
         travel.load_permille=load_permille;travel.speed_permille=speed_permille;travel.last_health_permille=health(r);
@@ -357,9 +357,9 @@ impl LivingWorld {
             for id in ids{
                 cancel(due,at,id);
                 let Some(record)=registry.get(id).cloned()else{travel.remove(&id);spatial.remove(id);continue};
-                if !record.life.is_alive(){travel.remove(&id);spatial.remove(id);lod.forget(id);continue}
+                if !record.is_alive(){travel.remove(&id);spatial.remove(id);lod.forget(id);continue}
                 let state=travel.get_mut(&id).unwrap();
-                if record.life!=LifeState::Unmaterialized{state.last_tick=tick;continue}
+                if record.life()!=LifeState::Unmaterialized{state.last_tick=tick;continue}
                 if quests.schedule_locked(id,tick) ||
                     !quests.allowed_region(id,state.route.destination,tick){
                     state.last_tick=tick;
@@ -429,7 +429,7 @@ impl LivingWorld {
             }
             // Only changed records update the spatial index.
             for id in dirty.into_iter().chain(registry.take_dirty()){
-                if let Some(record)=registry.get(id).filter(|r|r.life.is_alive()){spatial.update(id,record.region,record.position)}
+                if let Some(record)=registry.get(id).filter(|r|r.is_alive()){spatial.update(id,record.region,record.position)}
                 else{spatial.remove(id);lod.forget(id);travel.remove(&id);cancel(due,at,id);}
             }
         });
@@ -504,7 +504,7 @@ impl LivingWorld {
         let mut results=Vec::new();self.lod_diagnostics.clear();
         for d in decisions{
             let record=self.runtime.registry().get(d.agent);
-            if !record.is_some_and(|r|r.life.is_alive()){self.lod.forget(d.agent);continue}
+            if !record.is_some_and(|r|r.is_alive()){self.lod.forget(d.agent);continue}
             // Do not activate in the middle of an abstract portal crossing.
             let crossing=self.travel.get(&d.agent).is_some_and(|t|(t.departing||t.progress_units!=0)&&matches!(t.status,TravelStatus::Moving|TravelStatus::Waiting));
             let actual_online=self.bridge.binding(d.agent).is_some();

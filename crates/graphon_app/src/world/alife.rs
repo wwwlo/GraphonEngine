@@ -1022,7 +1022,7 @@ impl World {
         let tick=s.living.runtime().clock().tick();
         let inputs:Vec<_>=candidates.into_iter().filter_map(|id|{
             if s.retry_lod.get(&id).is_some_and(|due|*due>tick){return None}
-            let r=s.living.runtime().registry().get(id).filter(|r|r.life.is_alive())?;
+            let r=s.living.runtime().registry().get(id).filter(|r|r.is_alive())?;
             let delta=Vec3::from_array(r.position)-eye;let distance=delta.length();
             let visible=distance<s.lod_config.reduced&&delta.normalize_or_zero().dot(forward)>0.3;
             Some(LodInput{agent:r.id,distance,resident:s.living.residency.loaded(r.region),critical:s.presentation.get(&id).is_some_and(|p|p.critical),visible,audible:distance<15.,override_lod:s.lod_overrides.get(&id).copied()})
@@ -1062,7 +1062,7 @@ impl World {
                     if hp.is_finite(){
                         let record=s.living.runtime().registry().get(id).unwrap();
                         let hp=hp.clamp(0.,record.max_health);
-                        if record.life.is_alive()&&hp!=record.health{
+                        if record.is_alive()&&hp!=record.health{
                             let cmd=Command{actor:id,expected_revision:record.revision,action:Action::SetHealth(hp)};
                             let _=s.living.runtime_mut().apply_owner_command(cmd);
                         }
@@ -1082,7 +1082,7 @@ impl World {
     }
     pub fn alife_set_lod_override(&mut self,agent:AgentId,lod:Option<AiLod>)->Result<(),String>{
         let s=self.alife_session.as_mut().ok_or("no A-Life session")?;
-        if !s.living.runtime().registry().get(agent).is_some_and(|r|r.life.is_alive()){return Err("unknown live agent".into())}
+        if !s.living.runtime().registry().get(agent).is_some_and(|r|r.is_alive()){return Err("unknown live agent".into())}
         if let Some(lod)=lod{s.lod_overrides.insert(agent,lod);}else{s.lod_overrides.remove(&agent);}
         s.retry_lod.remove(&agent);Ok(())
     }
@@ -1549,7 +1549,7 @@ impl World {
     pub fn alife_offline_witness(&mut self,observer:AgentId,fact:KnownTarget,probability:f32)->bool{
         let Some(s)=self.alife_session.as_mut()else{return false};
         let Some(record)=s.living.runtime().registry().get(observer)else{return false};
-        if record.region!=fact.region || !record.life.is_alive(){return false}
+        if record.region!=fact.region || !record.is_alive(){return false}
         let seed=s.living.runtime().config().seed();
         s.living.cognition.knowledge.witnessed_event(observer,fact,probability,seed)
     }
@@ -1622,7 +1622,7 @@ impl World {
         if s.region_ui.iter().any(|(region,rel)|!s.living.residency.loaded(*region)||rel.is_empty()){return Err("invalid saved region UI ownership".into())}
         let mut corpse_ids=BTreeSet::new();let mut corpse_entities=BTreeSet::new();
         for (id,region,entities) in save.corpses{
-            if !s.living.runtime().registry().get(id).is_some_and(|r|r.life==LifeState::Dead)||entities.iter().any(|e|s.living.residency.owner(*e)!=Some(region)){return Err("invalid saved corpse ownership".into())}
+            if !s.living.runtime().registry().get(id).is_some_and(|r|r.life()==LifeState::Dead)||entities.iter().any(|e|s.living.residency.owner(*e)!=Some(region)){return Err("invalid saved corpse ownership".into())}
             if !corpse_ids.insert(id)||entities.is_empty()||entities.iter().any(|e|!corpse_entities.insert(*e)){return Err("duplicate saved corpse ownership".into())}
             s.living.bridge.restore_corpse(id,region,entities);
         }
@@ -1632,8 +1632,8 @@ impl World {
             if record.region!=v.region||!v.entities.contains(&v.root)||v.entities.iter().any(|id|!visual_ids.insert(*id)||corpse_entities.contains(id)||s.living.residency.owner(*id)!=Some(v.region)||!self.alife_entity_exists(*id)){return Err("invalid loot visual ownership".into())}
             s.loot_visuals.insert(source,v);
         }
-        if s.living.runtime().registry().records().any(|r|r.life==LifeState::Active&&s.living.bridge.binding(r.id).is_none()){return Err("missing active agent binding".into())}
-        if s.living.runtime().registry().records().any(|r|matches!(r.life,LifeState::Activating|LifeState::Deactivating)){return Err("save contains unfinished agent transition".into())}
+        if s.living.runtime().registry().records().any(|r|r.life()==LifeState::Active&&s.living.bridge.binding(r.id).is_none()){return Err("missing active agent binding".into())}
+        if s.living.runtime().registry().records().any(|r|matches!(r.life(),LifeState::Activating|LifeState::Deactivating)){return Err("save contains unfinished agent transition".into())}
         if s.presentation.iter().any(|(id,p)|!p.valid()||s.living.runtime().registry().get(*id).is_none()){return Err("invalid saved presentation policy".into())}
         if s.streaming.iter().any(|p|!p.valid()||s.living.navigation.region(p.region).is_none()){return Err("invalid saved streaming policy".into())}
         Ok(s)
@@ -2016,7 +2016,7 @@ impl World {
             let r = registry.get(id)?;
             let binding = living.bridge.binding(id)?;
             let distance = Vec3::from_array(r.position).distance_squared(eye);
-            (r.life == LifeState::Active && distance.is_finite() && distance <= limit)
+            (r.life() == LifeState::Active && distance.is_finite() && distance <= limit)
                 .then_some((distance, r, binding))
         }).collect();
         candidates.sort_unstable_by(|a,b| a.0.total_cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));

@@ -1,3 +1,4 @@
+use graphon_simulation::{PersistentEntityRegistry, EntityRegistryError, LifecycleError, RepresentationPhase, PersistentLife};
 use crate::{
     AgentId, AgentRecord, AssetUid, ClaimKey, FactionId, LifeState, RegionId, SquadId, TaskId,
     TransitionToken, InventoryItem, ItemInstanceId, AgentIntent, AgentHandoffState, LootRecord,
@@ -54,8 +55,8 @@ fn remove<K: Ord + Copy>(index: &mut Index<K>, key: K, id: AgentId) {
 /// removed records. Derived indices are rebuilt rather than trusted on load.
 #[derive(Clone, Debug)]
 pub struct AgentRegistry {
-    next_id: u64,
-    agents: BTreeMap<AgentId, AgentRecord>,
+
+    agents: PersistentEntityRegistry<AgentRecord>,
     regions: Index<RegionId>,
     factions: Index<FactionId>,
     squads: Index<SquadId>,
@@ -74,8 +75,8 @@ pub struct AgentRegistry {
 impl Default for AgentRegistry {
     fn default() -> Self {
         Self {
-            next_id: 1,
-            agents: BTreeMap::new(),
+
+            agents: PersistentEntityRegistry::default(),
             regions: BTreeMap::new(),
             factions: BTreeMap::new(),
             squads: BTreeMap::new(),
@@ -123,7 +124,7 @@ impl AgentRegistry {
             let mut previous=old.into_iter().peekable();
             let mut merged=Vec::with_capacity(self.agents.len());
             let mut copied=0usize;
-            for (id,actual) in &self.agents {
+            for (id,actual) in self.agents.iter() {
                 while previous.peek().is_some_and(|p|p.id<*id){previous.next();}
                 let cached=if previous.peek().is_some_and(|p|p.id==*id){
                     previous.next()
@@ -186,7 +187,7 @@ impl AgentRegistry {
     pub fn loot_records(&self)->impl Iterator<Item=&LootRecord>{self.loot.values()}
     pub fn loot_owner(&self,item:ItemInstanceId)->Option<AgentId>{self.loot_items.get(&item).copied()}
     fn insert_loot(&mut self,loot:LootRecord)->Result<(),RegistryError>{
-        if self.loot.contains_key(&loot.source)||!self.get(loot.source).is_some_and(|r|!r.life.is_alive())
+        if self.loot.contains_key(&loot.source)||!self.get(loot.source).is_some_and(|r|!r.is_alive())
             ||loot.position.iter().any(|v|!v.is_finite()){return Err(RegistryError::InvalidCheckpoint)}
         let mut ids=BTreeSet::new();
         if loot.items.iter().any(|i|i.quantity==0||!ids.insert(i.id)||self.items.contains_key(&i.id)||self.loot_items.contains_key(&i.id)){return Err(RegistryError::InvalidReference)}
@@ -218,7 +219,7 @@ impl AgentRegistry {
         region: RegionId,
         max_health: f32,
     ) -> Result<AgentId, RegistryError> {
-        let id = AgentId::new(self.next_id).map_err(|_| RegistryError::Exhausted)?;
+        let id = self.agents.allocate_id()?;
         self.register(AgentRecord::new(id, archetype, region, max_health))?;
         Ok(id)
     }
@@ -229,24 +230,23 @@ impl AgentRegistry {
         if self.agents.contains_key(&agent.id) {
             return Err(RegistryError::DuplicateId);
         }
-        if agent.life != LifeState::Unmaterialized || agent.revision != 0 || agent.generation != 0 {
+        if agent.life() != LifeState::Unmaterialized || agent.revision != 0 || agent.generation != 0 {
             return Err(RegistryError::InvalidLifecycle);
         }
-        let next = agent.id.get().checked_add(1).ok_or(RegistryError::Exhausted)?;
+        agent.id.get().checked_add(1).ok_or(RegistryError::Exhausted)?;
         Self::validate_record(&agent)?;
         self.validate_links(&agent)?;
         self.index(&agent);
         self.dirty.insert(agent.id);
         self.snapshot_dirty.insert(agent.id);
-        self.agents.insert(agent.id, agent);
-        self.next_id = self.next_id.max(next);
+        self.agents.register(agent).expect("prevalidated registration");
         Ok(())
     }
 
     pub fn checkpoint(&self) -> RegistryCheckpoint {
         RegistryCheckpoint {
             version: 1,
-            next_id: self.next_id,
+            next_id: self.agents.next_id(),
             agents: self.records().cloned().collect(),
             loot:self.loot_records().cloned().collect(),
         }
@@ -256,16 +256,9 @@ impl AgentRegistry {
         if state.version != 1 || state.next_id == 0 {
             return Err(RegistryError::InvalidCheckpoint);
         }
-        let mut registry = Self { next_id: state.next_id, ..Self::default() };
-        for record in state.agents {
-            Self::validate_record(&record)?;
-            if record.id.get() >= registry.next_id {
-                return Err(RegistryError::InvalidCheckpoint);
-            }
-            if registry.agents.insert(record.id, record).is_some() {
-                return Err(RegistryError::DuplicateId);
-            }
-        }
+        for record in &state.agents { Self::validate_record(record)?; }
+        let agents = PersistentEntityRegistry::restore(state.next_id, state.agents)?;
+        let mut registry = Self { agents, ..Self::default() };
         // All IDs now exist, so forward references are valid.
         // Rebuild derived indices in canonical ID order.
         let ids: Vec<_> = registry.agents.keys().copied().collect();
@@ -278,11 +271,12 @@ impl AgentRegistry {
         }
         // Older checkpoints stored the dead inventory on the tombstone.
         // Migrate it once to independent loot; no physical corpse is needed.
-        let legacy:Vec<_>=registry.records().filter(|r|r.life==LifeState::Dead&&!r.inventory.is_empty()).map(|r|r.id).collect();
+        let legacy:Vec<_>=registry.records().filter(|r|r.life()==LifeState::Dead&&!r.inventory.is_empty()).map(|r|r.id).collect();
         for id in legacy{
-            let record=registry.agents.get_mut(&id).unwrap();
+            let mut record=registry.agents[&id].clone();
             let items=std::mem::take(&mut record.inventory);
             let loot=LootRecord{source:id,region:record.region,position:record.position,items,revision:0};
+            registry.agents.replace(record).expect("existing tombstone");
             for item in &loot.items{registry.items.remove(&item.id);}
             registry.insert_loot(loot)?;
         }
@@ -299,11 +293,11 @@ impl AgentRegistry {
             || record.health < 0.0
             || record.health > record.max_health
             || record.position.iter().any(|v| !v.is_finite())
-            || record.life.is_alive() != (record.health > 0.0)
-            || (!record.life.is_alive()
+            || record.is_alive() != (record.health > 0.0)
+            || (!record.is_alive()
                 && (record.target.is_some() || record.task.is_some() || record.claim.is_some()))
             || record.generation > record.revision
-            || (matches!(record.life, LifeState::Activating | LifeState::Active | LifeState::Deactivating)
+            || (matches!(record.life(), LifeState::Activating | LifeState::Active | LifeState::Deactivating)
                 && record.generation == 0)
         {
             return Err(RegistryError::InvalidRecord);
@@ -314,7 +308,7 @@ impl AgentRegistry {
     fn validate_links(&self, record: &AgentRecord) -> Result<(), RegistryError> {
         if record.inventory.iter().any(|item|self.loot_items.contains_key(&item.id)||self.item_owner(item.id).is_some_and(|id|id!=record.id)){return Err(RegistryError::InvalidReference)}
         if let Some(target) = record.target {
-            if target == record.id || !self.get(target).is_some_and(|r| r.life.is_alive()) {
+            if target == record.id || !self.get(target).is_some_and(|r| r.is_alive()) {
                 return Err(RegistryError::InvalidReference);
             }
         }
@@ -328,7 +322,7 @@ impl AgentRegistry {
 
     fn index(&mut self, record: &AgentRecord) {
         for item in &record.inventory{self.items.insert(item.id,record.id);}
-        if !record.life.is_alive() {
+        if !record.is_alive() {
             return;
         }
         add(&mut self.regions, record.region, record.id);
@@ -348,7 +342,7 @@ impl AgentRegistry {
 
     fn unindex(&mut self, record: &AgentRecord) {
         for item in &record.inventory{self.items.remove(&item.id);}
-        if !record.life.is_alive() {
+        if !record.is_alive() {
             return;
         }
         remove(&mut self.regions, record.region, record.id);
@@ -371,7 +365,7 @@ impl AgentRegistry {
         if record.revision != revision {
             return Err(RegistryError::StaleRevision);
         }
-        if !record.life.is_alive() {
+        if !record.is_alive() {
             return Err(RegistryError::InvalidLifecycle);
         }
         Ok(())
@@ -392,7 +386,7 @@ impl AgentRegistry {
         self.validate_links(&new)?;
         self.unindex(&old);
         self.index(&new);
-        self.agents.insert(id, new);
+        self.agents.replace(new).expect("prevalidated update");
         self.dirty.insert(id);
         self.snapshot_dirty.insert(id);
         Ok(())
@@ -462,7 +456,7 @@ impl AgentRegistry {
         self.validate_links(&validation_b)?;
         self.unindex(&old_a);self.unindex(&old_b);
         self.index(&next_a);self.index(&next_b);
-        self.agents.insert(a,next_a);self.agents.insert(b,next_b);
+        self.agents.replace(next_a).expect("prevalidated inventory");self.agents.replace(next_b).expect("prevalidated inventory");
         self.dirty.extend([a,b]);self.snapshot_dirty.extend([a,b]);
         Ok(())
     }
@@ -471,7 +465,7 @@ impl AgentRegistry {
 
     pub fn validate_online_state(&self,id:AgentId,region:RegionId,position:[f32;3],state:&AgentHandoffState)->Result<(),RegistryError>{
         let old=self.get(id).ok_or(RegistryError::MissingAgent)?;
-        if !old.life.is_alive(){return Err(RegistryError::InvalidLifecycle)}
+        if !old.is_alive(){return Err(RegistryError::InvalidLifecycle)}
         let mut next=old.clone();
         next.region=region;next.position=position;next.target=state.target;next.task=state.task;
         next.claim=state.claim;next.inventory=state.inventory.clone();next.intent=state.intent;
@@ -500,15 +494,12 @@ impl AgentRegistry {
         &mut self, id: AgentId, revision: u64, phase: LifeState,
     ) -> Result<TransitionToken, RegistryError> {
         self.update(id, revision, |r| {
-            if !matches!((r.life, phase),
-                (LifeState::Unmaterialized, LifeState::Activating)
-                | (LifeState::Active, LifeState::Deactivating))
-            {
-                return Err(RegistryError::InvalidLifecycle);
-            }
-            r.generation = r.generation.checked_add(1).ok_or(RegistryError::Exhausted)?;
-            r.life = phase;
-            Ok(())
+            let phase = match phase {
+                LifeState::Activating => RepresentationPhase::Attaching,
+                LifeState::Deactivating => RepresentationPhase::Detaching,
+                _ => return Err(RegistryError::InvalidLifecycle),
+            };
+            r.lifecycle.begin(&mut r.generation, phase).map_err(Into::into)
         })?;
         Ok(TransitionToken { agent: id, generation: self.agents[&id].generation, phase })
     }
@@ -517,16 +508,18 @@ impl AgentRegistry {
         &mut self, token: TransitionToken, success: bool,
     ) -> Result<(), RegistryError> {
         let record = self.get(token.agent).ok_or(RegistryError::MissingAgent)?;
-        if record.generation != token.generation || record.life != token.phase {
+        if record.generation != token.generation || record.life() != token.phase {
             return Err(RegistryError::StaleTransition);
         }
         let revision = record.revision;
-        let state = match (token.phase, success) {
-            (LifeState::Activating, true) | (LifeState::Deactivating, false) => LifeState::Active,
-            (LifeState::Activating, false) | (LifeState::Deactivating, true) => LifeState::Unmaterialized,
+        let phase = match token.phase {
+            LifeState::Activating => RepresentationPhase::Attaching,
+            LifeState::Deactivating => RepresentationPhase::Detaching,
             _ => return Err(RegistryError::InvalidLifecycle),
         };
-        self.update(token.agent, revision, |r| { r.life = state; Ok(()) })
+        self.update(token.agent, revision, |r| {
+            r.lifecycle.finish(r.generation, token.generation, phase, success).map_err(Into::into)
+        })
     }
 
     pub fn kill(&mut self, id: AgentId, revision: u64) -> Result<(), RegistryError> {
@@ -539,7 +532,7 @@ impl AgentRegistry {
         if record.revision != revision {
             return Err(RegistryError::StaleRevision);
         }
-        if record.life == LifeState::Removed {
+        if record.life() == LifeState::Removed {
             return Err(RegistryError::InvalidLifecycle);
         }
         self.terminate(id, LifeState::Removed)
@@ -555,16 +548,21 @@ impl AgentRegistry {
             return Err(RegistryError::Exhausted);
         }
         for other in incoming {
-            let record = self.agents.get_mut(&other).expect("target index");
+            let mut record = self.agents[&other].clone();
             record.target = None;
             record.revision += 1;
+            self.agents.replace(record).expect("existing target");
             self.dirty.insert(other);
             self.snapshot_dirty.insert(other);
         }
         self.targets.remove(&id);
         self.unindex(&old);
         let mut terminal = old;
-        terminal.life = state;
+        terminal.lifecycle.terminate(match state {
+            LifeState::Dead => PersistentLife::Dead,
+            LifeState::Removed => PersistentLife::Removed,
+            _ => unreachable!("terminal state"),
+        }).expect("prevalidated termination");
         terminal.health = 0.0;
         terminal.target = None;
         terminal.task = None;
@@ -577,9 +575,30 @@ impl AgentRegistry {
             self.loot.insert(id,loot);
         }
         self.index(&terminal);
-        self.agents.insert(id, terminal);
+        self.agents.replace(terminal).expect("existing terminal record");
         self.dirty.insert(id);
         self.snapshot_dirty.insert(id);
         Ok(())
+    }
+}
+
+impl From<EntityRegistryError> for RegistryError {
+    fn from(error: EntityRegistryError) -> Self {
+        match error {
+            EntityRegistryError::Duplicate => Self::DuplicateId,
+            EntityRegistryError::Missing => Self::MissingAgent,
+            EntityRegistryError::Exhausted => Self::Exhausted,
+            EntityRegistryError::InvalidCursor => Self::InvalidCheckpoint,
+            EntityRegistryError::InvalidLifecycle => Self::InvalidLifecycle,
+        }
+    }
+}
+impl From<LifecycleError> for RegistryError {
+    fn from(error: LifecycleError) -> Self {
+        match error {
+            LifecycleError::InvalidTransition => Self::InvalidLifecycle,
+            LifecycleError::StaleTransition => Self::StaleTransition,
+            LifecycleError::Exhausted => Self::Exhausted,
+        }
     }
 }

@@ -77,7 +77,7 @@ mod tests {
         let id = job.scheduled.agent.get();
         if id % 4 == 0 {
             let target = AgentId::new(id - 1).unwrap();
-            if let Some(record) = job.snapshot.get(target).filter(|r| r.life.is_alive()) {
+            if let Some(record) = job.snapshot.get(target).filter(|r| r.is_alive()) {
                 return Action::Kill { target, expected_revision: record.revision };
             }
         }

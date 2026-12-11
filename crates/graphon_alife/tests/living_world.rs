@@ -100,10 +100,10 @@ fn hundred_online_offline_cycles_preserve_authority(){
         host.visible=false;
         bridge.dematerialize(&mut registry,&mut residency,&mut host,id).unwrap();
         assert!(host.entities.is_empty());assert!(bridge.is_empty());assert_eq!(bridge.agent_for(root),None);
-        let r=registry.get(id).unwrap();assert_eq!(r.health,65.);assert_eq!(r.task,Some(TaskId::new(7).unwrap()));assert_eq!(r.life,LifeState::Unmaterialized);assert_eq!(r.inventory,inventory);assert_eq!(r.intent,Some(intent));
+        let r=registry.get(id).unwrap();assert_eq!(r.health,65.);assert_eq!(r.task,Some(TaskId::new(7).unwrap()));assert_eq!(r.life(),LifeState::Unmaterialized);assert_eq!(r.inventory,inventory);assert_eq!(r.intent,Some(intent));
     }
     host.fail=true;assert_eq!(bridge.materialize(&mut registry,&mut residency,&mut host,id),Err(BridgeError::Backend));
-    assert_eq!(registry.get(id).unwrap().life,LifeState::Unmaterialized);
+    assert_eq!(registry.get(id).unwrap().life(),LifeState::Unmaterialized);
 }
 #[test]
 fn lod_hysteresis_dwell_and_unloaded_critical(){

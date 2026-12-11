@@ -117,7 +117,7 @@ impl CognitionRuntime {
         self.next_decision.entry(agent).and_modify(|due|*due=(*due).min(now)).or_insert(now);
     }
     pub fn seed(&mut self,registry:&AgentRegistry,now:SimulationTick) {
-        for agent in registry.records().filter(|r|r.life.is_alive()){
+        for agent in registry.records().filter(|r|r.is_alive()){
             if self.programs.contains_key(&agent.archetype) || self.needs.profiles().contains_key(&agent.archetype) {
                 self.next_decision.entry(agent.id).or_insert(now);
                 self.needs.initialize(agent,now);
@@ -198,7 +198,7 @@ impl CognitionRuntime {
         max_work:usize,mut locked:impl FnMut(AgentId)->bool,
         mut claim_allowed:impl FnMut(AgentId,TerrainId,TaskId)->bool) {
         if max_work==0{return}
-        self.terrains.reap(now,|id|registry.get(id).is_some_and(|r|r.life.is_alive()));
+        self.terrains.reap(now,|id|registry.get(id).is_some_and(|r|r.is_alive()));
         // Bounded logical work: advance needs analytically since the last
         // evaluated tick, so distant NPCs do not depend on frame rate.
         // Keep only the earliest max_work deadlines. A 100k-agent world
@@ -220,7 +220,7 @@ impl CognitionRuntime {
                 self.next_decision.insert(id,SimulationTick::new(now.get().saturating_add(1)));
                 continue;
             }
-            let Some(agent)=registry.get(id).cloned().filter(|r|r.life.is_alive()) else {
+            let Some(agent)=registry.get(id).cloned().filter(|r|r.is_alive()) else {
                 self.clear(id);continue;
             };
             let _=self.needs.advance(&agent,now,tick_micros);
@@ -270,7 +270,7 @@ impl CognitionRuntime {
             let facts=self.facts.get(&id).cloned().unwrap_or_default();
             let revision=self.fact_revision.get(&id).copied().unwrap_or_default();
             let actions:Vec<_>=program.actions.iter().filter(|action|{
-                if agent.life!=LifeState::Active && action.online_only{return false}
+                if agent.life()!=LifeState::Active && action.online_only{return false}
                 if self.blocked_actions.get(&id).and_then(|b|b.get(&action.id)).is_some_and(|until|*until>now){return false}
                 if action.needs_claim && !self.terrains.offers(&agent,now,context.threat).iter().any(|(terrain,job,_)|
                     self.terrains.get(*terrain).is_some_and(|t|t.jobs.iter().any(|j|j.id==*job&&j.action==action.id))) {
@@ -284,7 +284,7 @@ impl CognitionRuntime {
                 continue;
             };
             let Some(action)=actions.iter().find(|a|a.id==action_id)else{continue};
-            let execution=if agent.life==LifeState::Active {ActionExecution::Online}else{ActionExecution::Offline};
+            let execution=if agent.life()==LifeState::Active {ActionExecution::Online}else{ActionExecution::Offline};
             if execution==ActionExecution::Offline && action.online_only {
                 self.next_decision.insert(id,SimulationTick::new(now.get().saturating_add(10)));continue;
             }
@@ -353,9 +353,9 @@ impl CognitionRuntime {
         system.needs=NeedsSystem::restore(saved.needs,now,|id|registry.get(id).cloned())?;
         system.selector=UtilitySelector::restore(saved.utility,now).ok_or(CognitionError::InvalidPolicy)?;
         system.knowledge=KnowledgeSystem::restore(saved.knowledge,now,
-            |id|registry.get(id).is_some_and(|r|r.life.is_alive())).ok_or(CognitionError::InvalidPolicy)?;
+            |id|registry.get(id).is_some_and(|r|r.is_alive())).ok_or(CognitionError::InvalidPolicy)?;
         system.behavior=BehaviorBridge::restore(saved.behavior,now).ok_or(CognitionError::InvalidPolicy)?;
-        let valid=|id:&AgentId|registry.get(*id).is_some_and(|r|r.life.is_alive());
+        let valid=|id:&AgentId|registry.get(*id).is_some_and(|r|r.is_alive());
         if saved.facts.keys().chain(saved.contexts.keys()).chain(saved.fact_revision.keys()).chain(saved.next_decision.keys())
             .chain(saved.offline_finish.keys()).chain(saved.requested.keys())
             .any(|id|!valid(id)){return Err(CognitionError::MissingAgent)}

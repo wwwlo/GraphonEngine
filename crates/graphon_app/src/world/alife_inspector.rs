@@ -200,7 +200,7 @@ impl World {
             .runtime()
             .registry()
             .records()
-            .filter(|r| r.life.is_alive())
+            .filter(|r| r.is_alive())
         {
             let active = living.bridge.binding(r.id).is_some();
             total += 1;

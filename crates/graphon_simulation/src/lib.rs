@@ -440,3 +440,12 @@ mod tests {
         assert_eq!(results[2].decision.reason, LodReason::Budget);
     }
 }
+
+mod lifecycle;
+pub use lifecycle::*;
+
+mod entity_registry;
+pub use entity_registry::*;
+
+mod representation;
+pub use representation::*;

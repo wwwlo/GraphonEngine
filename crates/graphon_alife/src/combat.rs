@@ -73,7 +73,7 @@ impl CombatSystem {
             || self.by_agent.contains_key(&a)||self.by_agent.contains_key(&b) {return Err(CombatError::Invalid)}
         let ar=registry.get(a).ok_or(CombatError::Missing)?;
         let br=registry.get(b).ok_or(CombatError::Missing)?;
-        if ar.life!=LifeState::Unmaterialized||br.life!=LifeState::Unmaterialized{return Err(CombatError::Online)}
+        if ar.life()!=LifeState::Unmaterialized||br.life()!=LifeState::Unmaterialized{return Err(CombatError::Online)}
         if ar.region!=br.region || !factions.hostile(ar.faction,br.faction)
             || !factions.can_attack(ar.faction,br.faction) && !factions.can_attack(br.faction,ar.faction){
             return Err(CombatError::NotHostile)
@@ -136,7 +136,7 @@ impl CombatSystem {
             let Some(mut engagement)=self.engagements.get(&id).cloned()else{continue};
             let Some(a)=registry.get(engagement.a).cloned()else{self.stop(id);continue};
             let Some(b)=registry.get(engagement.b).cloned()else{self.stop(id);continue};
-            if a.life!=LifeState::Unmaterialized || b.life!=LifeState::Unmaterialized
+            if a.life()!=LifeState::Unmaterialized || b.life()!=LifeState::Unmaterialized
                 || a.region!=b.region || !factions.hostile(a.faction,b.faction) {
                 self.stop(id);continue
             }
@@ -167,7 +167,7 @@ impl CombatSystem {
             }
             let mut dead=Vec::new();
             for agent in [a.id,b.id] {
-                if registry.get(agent).is_some_and(|r|!r.life.is_alive()){dead.push(agent);}
+                if registry.get(agent).is_some_and(|r|!r.is_alive()){dead.push(agent);}
             }
             let low_a=registry.get(a.id).is_some_and(|r|r.health/r.max_health<engagement.a_profile.retreat_below);
             let low_b=registry.get(b.id).is_some_and(|r|r.health/r.max_health<engagement.b_profile.retreat_below);
@@ -191,8 +191,8 @@ impl CombatSystem {
         for e in saved.engagements {
             if e.id==0||e.id>=saved.next_id||e.interval_ticks==0 || e.next_due==SimulationTick::ZERO
                 || !e.a_profile.valid()||!e.b_profile.valid()||e.a==e.b
-                || !registry.get(e.a).is_some_and(|r|r.life==LifeState::Unmaterialized)
-                || !registry.get(e.b).is_some_and(|r|r.life==LifeState::Unmaterialized)
+                || !registry.get(e.a).is_some_and(|r|r.life()==LifeState::Unmaterialized)
+                || !registry.get(e.b).is_some_and(|r|r.life()==LifeState::Unmaterialized)
                 || system.by_agent.contains_key(&e.a)||system.by_agent.contains_key(&e.b)
                 || system.engagements.insert(e.id,e.clone()).is_some(){return Err(CombatError::Invalid)}
             system.by_agent.insert(e.a,e.id);system.by_agent.insert(e.b,e.id);

@@ -103,7 +103,7 @@ impl TerritorySystem {
             };
             let mut stationed=BTreeMap::<FactionId,u32>::new();
             for agent in registry.by_region(region) {
-                if let Some(record)=registry.get(agent).filter(|r|r.life.is_alive()){
+                if let Some(record)=registry.get(agent).filter(|r|r.is_alive()){
                     if let Some(faction)=record.faction{
                         *stationed.entry(faction).or_default()+=1;
                     }

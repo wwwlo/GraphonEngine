@@ -243,7 +243,7 @@ impl StrategicRuntime {
         runtime.shelters=saved.shelters;
         if runtime.shelters.iter().any(|s|!s.valid()) ||
             saved.assigned_tasks.iter().any(|(task,id)|!runtime.economy.tasks().any(|t|t.id==*task)
-                || !registry.get(*id).is_some_and(|r|r.life.is_alive()&&r.task==Some(*task))){
+                || !registry.get(*id).is_some_and(|r|r.is_alive()&&r.task==Some(*task))){
             return Err(StrategicError::Invalid)
         }
         runtime.assigned_tasks=saved.assigned_tasks;
@@ -278,7 +278,7 @@ impl StrategicRuntime {
         const CELL:f32=60.0;
         let mut cells=BTreeMap::<(RegionId,i32,i32),Vec<AgentId>>::new();
         let mut eligible=Vec::new();
-        for r in registry.records().filter(|r|r.life==LifeState::Unmaterialized
+        for r in registry.records().filter(|r|r.life()==LifeState::Unmaterialized
             && self.combat_profiles.contains_key(&r.archetype)
             && r.position.iter().all(|v|v.is_finite())){
             let cell=(r.region,(r.position[0]/CELL).floor() as i32,
@@ -352,7 +352,7 @@ impl StrategicRuntime {
             } else if let Some(region)=event.scope.region {
                 registry.by_region(region).collect()
             } else {
-                registry.records().filter(|r|r.life.is_alive()).map(|r|r.id).collect()
+                registry.records().filter(|r|r.is_alive()).map(|r|r.id).collect()
             };
             for id in waking {cognition.wake(id,now);}
             let listeners=self.events.recipients(&event);
@@ -436,11 +436,11 @@ impl StrategicRuntime {
         // idle agents. A task is retained until resolved or the agent dies.
         let active_tasks:BTreeSet<_>=self.economy.tasks().map(|t|t.id).collect();
         let stale:Vec<_>=self.assigned_tasks.iter().filter(|(task,id)|
-            !active_tasks.contains(*task)||!registry.get(**id).is_some_and(|r|r.life.is_alive()))
+            !active_tasks.contains(*task)||!registry.get(**id).is_some_and(|r|r.is_alive()))
             .map(|(task,id)|(*task,*id)).collect();
         for (task,agent) in stale {
             self.assigned_tasks.remove(&task);
-            if let Some(r)=registry.get(agent).cloned().filter(|r|r.life.is_alive()&&r.task==Some(task)){
+            if let Some(r)=registry.get(agent).cloned().filter(|r|r.is_alive()&&r.task==Some(task)){
                 let _=registry.set_task(agent,r.revision,None);
             }
             cognition.clear_requested_goal(agent,now);
@@ -451,7 +451,7 @@ impl StrategicRuntime {
             let Some(goal)=self.economic_goals.get(&task.kind).copied()else{continue};
             let candidates:Vec<_>=registry.by_region(task.region).collect();
             for id in candidates {
-                let Some(record)=registry.get(id).cloned().filter(|r|r.life.is_alive()&&r.task.is_none())else{continue};
+                let Some(record)=registry.get(id).cloned().filter(|r|r.is_alive()&&r.task.is_none())else{continue};
                 if !cognition.programs(record.archetype).is_some_and(|programs|
                     programs.iter().any(|p|p.goal.id==goal)){continue}
                 if registry.set_task(id,record.revision,Some(task.id)).is_ok(){

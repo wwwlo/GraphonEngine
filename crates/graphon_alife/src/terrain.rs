@@ -93,7 +93,7 @@ impl TerrainSystem {
         Some((t, t.jobs.iter().find(|j| j.id == job)?))
     }
     pub fn offers(&self, agent: &AgentRecord, tick: SimulationTick, threat: f32) -> Vec<(TerrainId, TaskId, i32)> {
-        if !agent.life.is_alive() || !threat.is_finite() || !(0.0..=1.0).contains(&threat) { return Vec::new(); }
+        if !agent.is_alive() || !threat.is_finite() || !(0.0..=1.0).contains(&threat) { return Vec::new(); }
         let mut jobs = Vec::new();
         for terrain in self.definitions.values().filter(|t| t.region == agent.region) {
             for job in &terrain.jobs {
@@ -116,7 +116,7 @@ impl TerrainSystem {
         if self.leases.get(&agent.id).is_some_and(|lease| lease.expires > now
             && (lease.terrain != terrain || lease.job != job)) { return Err(TerrainError::Unavailable); }
         let (def, job_def) = self.job(terrain, job).ok_or(TerrainError::Missing)?;
-        if def.region != agent.region || !agent.life.is_alive() || !threat.is_finite()
+        if def.region != agent.region || !agent.is_alive() || !threat.is_finite()
             || !job_def.available(agent, now, self.day_ticks, threat) { return Err(TerrainError::Unavailable); }
         let taken = self.leases.values().filter(|lease|
             lease.terrain == terrain && lease.job == job && lease.expires > now && lease.agent != agent.id).count();
@@ -159,7 +159,7 @@ impl TerrainSystem {
             let agent = agents(lease.agent).ok_or(TerrainError::Unavailable)?;
             let (def, job) = system.job(lease.terrain, lease.job).ok_or(TerrainError::Missing)?;
             if lease.generation == 0 || lease.generation >= saved.next_generation || lease.expires <= now
-                || !agent.life.is_alive() || agent.region != def.region
+                || !agent.is_alive() || agent.region != def.region
                 || !job.archetypes.is_empty() && !job.archetypes.contains(&agent.archetype)
                 || !job.factions.is_empty() && !agent.faction.is_some_and(|id|job.factions.contains(&id))
             { return Err(TerrainError::Unavailable); }

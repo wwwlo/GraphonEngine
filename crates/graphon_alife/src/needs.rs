@@ -78,7 +78,7 @@ impl NeedsSystem {
         }
     }
     pub fn advance(&mut self, agent: &AgentRecord, tick: SimulationTick, tick_micros: u64) -> Result<(), NeedsError> {
-        if !agent.life.is_alive() { self.states.remove(&agent.id); return Ok(()); }
+        if !agent.is_alive() { self.states.remove(&agent.id); return Ok(()); }
         self.initialize(agent, tick);
         let Some(profile) = self.profiles.get(&agent.archetype) else { return Ok(()) };
         let Some(state) = self.states.get_mut(&agent.id) else { return Ok(()) };
@@ -149,7 +149,7 @@ impl NeedsSystem {
         if checkpoint.profiles.values().any(|p|!p.valid()) { return Err(NeedsError::Invalid); }
         for (id,state) in &checkpoint.states {
             let agent = agents(*id).ok_or(NeedsError::Invalid)?;
-            if !agent.life.is_alive() || state.last_tick > now
+            if !agent.is_alive() || state.last_tick > now
                 || state.urgency.iter().any(|(k,v)|!checkpoint.profiles.get(&agent.archetype)
                     .is_some_and(|p|p.rules.contains_key(k)) || !v.is_finite() || !(0.0..=1.0).contains(v))
                 || state.modifiers.iter().any(|m|!m.rate_multiplier.is_finite() || m.rate_multiplier < 0.0)

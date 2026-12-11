@@ -228,7 +228,7 @@ impl SimulationRuntime {
 
     pub fn schedule(&mut self, job: ScheduledJob) -> Result<(), RuntimeError> {
         if job.due <= self.clock.tick()
-            || !self.registry.get(job.agent).is_some_and(|r| r.life.is_alive())
+            || !self.registry.get(job.agent).is_some_and(|r| r.is_alive())
         {
             return Err(RuntimeError::InvalidSchedule);
         }
@@ -283,7 +283,7 @@ impl SimulationRuntime {
         let mut seen = std::collections::BTreeSet::new();
         for job in saved.jobs {
             if job.due == SimulationTick::ZERO || !seen.insert(job.agent)
-                || !runtime.registry.get(job.agent).is_some_and(|r| r.life.is_alive())
+                || !runtime.registry.get(job.agent).is_some_and(|r| r.is_alive())
             {
                 return Err(RuntimeError::InvalidCheckpoint);
             }

@@ -65,7 +65,7 @@ impl SquadSystem {
         for &id in roles.keys(){
             if self.membership.contains_key(&id) {return Err(SquadError::MemberAssigned)}
             let r=registry.get(id).ok_or(SquadError::Missing)?;
-            if !r.life.is_alive() || r.revision==u64::MAX || r.squad.is_some()
+            if !r.is_alive() || r.revision==u64::MAX || r.squad.is_some()
                 || faction.is_some() && r.faction.is_some() && r.faction!=faction {
                 return Err(SquadError::Invalid)
             }
@@ -109,7 +109,7 @@ impl SquadSystem {
         let squad_id=self.of(agent).ok_or(SquadError::Missing)?;
         let old=self.squad(squad_id).ok_or(SquadError::Missing)?;
         let next=old.revision.checked_add(1).ok_or(SquadError::Exhausted)?;
-        if let Some(r)=registry.get(agent).cloned().filter(|r|r.life.is_alive()) {
+        if let Some(r)=registry.get(agent).cloned().filter(|r|r.is_alive()) {
             registry.set_membership(agent,r.revision,r.faction,None)?;
         }
         let squad=self.squads.get_mut(&squad_id).unwrap();
@@ -131,7 +131,7 @@ impl SquadSystem {
     /// Reconcile death, removal and external membership changes at a committed tick.
     pub fn reconcile(&mut self,registry:&AgentRegistry)->Vec<(SquadId,AgentId)> {
         let missing:Vec<_>=self.membership.iter().filter(|(agent,squad)|
-            !registry.get(**agent).is_some_and(|r|r.life.is_alive()&&r.squad==Some(**squad)))
+            !registry.get(**agent).is_some_and(|r|r.is_alive()&&r.squad==Some(**squad)))
             .map(|(agent,_)|*agent).collect();
         let mut new_leaders=Vec::new();
         for id in missing{
@@ -154,7 +154,7 @@ impl SquadSystem {
         dst.revision.checked_add(1).ok_or(SquadError::Exhausted)?;
         for agent in src.roles.keys(){
             let r=registry.get(*agent).ok_or(SquadError::Missing)?;
-            if !r.life.is_alive() || r.squad!=Some(source) || r.revision==u64::MAX{return Err(SquadError::Stale)}
+            if !r.is_alive() || r.squad!=Some(source) || r.revision==u64::MAX{return Err(SquadError::Stale)}
         }
         for (&agent,&role) in &src.roles{
             let r=registry.get(agent).unwrap().clone();
@@ -178,7 +178,7 @@ impl SquadSystem {
         moved.revision=0;
         for &agent in &members{
             let record=registry.get(agent).ok_or(SquadError::Missing)?;
-            if !record.life.is_alive() || record.squad!=Some(source) || record.revision==u64::MAX {return Err(SquadError::Stale)}
+            if !record.is_alive() || record.squad!=Some(source) || record.revision==u64::MAX {return Err(SquadError::Stale)}
         }
         old.revision.checked_add(1).ok_or(SquadError::Exhausted)?;
         for &agent in &members{
@@ -203,7 +203,7 @@ impl SquadSystem {
             for &agent in squad.roles.keys(){
                 if result.membership.insert(agent,squad.id).is_some(){return Err(SquadError::MemberAssigned)}
                 let r=registry.get(agent).ok_or(SquadError::Missing)?;
-                if !r.life.is_alive() || r.squad!=Some(squad.id) || squad.faction.is_some() && r.faction!=squad.faction {
+                if !r.is_alive() || r.squad!=Some(squad.id) || squad.faction.is_some() && r.faction!=squad.faction {
                     return Err(SquadError::Invalid)
                 }
             }

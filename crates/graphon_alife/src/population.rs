@@ -71,7 +71,7 @@ impl PopulationSystem {
     }
     pub fn spawners(&self)->impl Iterator<Item=&PopulationSpawner>{self.spawners.values()}
     pub fn count(&self,registry:&AgentRegistry,archetype:AssetUid,region:Option<RegionId>)->usize{
-        registry.records().filter(|r|r.life.is_alive()&&r.archetype==archetype
+        registry.records().filter(|r|r.is_alive()&&r.archetype==archetype
             && region.is_none_or(|id|r.region==id)).count()
     }
     pub fn tick(&mut self,now:SimulationTick,day_ticks:u64,seed:u64,max_spawns:usize,
@@ -85,7 +85,7 @@ impl PopulationSystem {
             let rule=self.spawners.values().find(|s|s.rule.archetype==record.archetype
                 && s.rule.region==record.region)?;
             (rule.rule.max_age_ticks>0&&now.get().saturating_sub(born.get())>=rule.rule.max_age_ticks
-                && record.life==LifeState::Unmaterialized && !self.protected.contains(&id)
+                && record.life()==LifeState::Unmaterialized && !self.protected.contains(&id)
                 && !quest_protected(id))
                 .then_some((id,record.region,record.archetype))
         }).collect();
@@ -114,8 +114,8 @@ impl PopulationSystem {
                 continue;
             }
             let local=registry.by_region(rule.region).filter(|id|registry.get(*id)
-                .is_some_and(|r|r.archetype==rule.archetype&&r.life.is_alive())).count();
-            let global=registry.records().filter(|r|r.archetype==rule.archetype&&r.life.is_alive()).count();
+                .is_some_and(|r|r.archetype==rule.archetype&&r.is_alive())).count();
+            let global=registry.records().filter(|r|r.archetype==rule.archetype&&r.is_alive()).count();
             let deficit=(rule.target as usize).saturating_sub(local)
                 .min((rule.capacity as usize).saturating_sub(local))
                 .min((rule.max_global as usize).saturating_sub(global));
@@ -125,12 +125,12 @@ impl PopulationSystem {
             }
             let predator_penalty=if let Some(prey)=rule.prey{
                 let prey_agents:Vec<_>=registry.by_region(rule.region).filter(|id|registry.get(*id)
-                    .is_some_and(|r|r.life==LifeState::Unmaterialized
+                    .is_some_and(|r|r.life()==LifeState::Unmaterialized
                         && r.archetype==prey && r.task.is_none() && !self.protected.contains(id)
                         && !quest_protected(*id))).collect();
                 if !prey_agents.is_empty() && rule.predator_pressure>0.0 {
                     let predators=registry.by_region(rule.region).filter(|id|registry.get(*id)
-                        .is_some_and(|r|r.life.is_alive()&&r.archetype==rule.archetype)).count();
+                        .is_some_and(|r|r.is_alive()&&r.archetype==rule.archetype)).count();
                     if predators>0 {
                         let entropy=seed ^ rule.id.get().rotate_left(17)
                             ^ now.get().wrapping_mul(0x9e3779b97f4a7c15);
@@ -184,7 +184,7 @@ impl PopulationSystem {
                 spawner.next_spawn=SimulationTick::new(now.get().saturating_add(rule.min_cooldown_ticks));
             }
         }
-        self.born_at.retain(|id,_|registry.get(*id).is_some_and(|r|r.life.is_alive()));
+        self.born_at.retain(|id,_|registry.get(*id).is_some_and(|r|r.is_alive()));
         events
     }
     /// Migrants remain the same persistent AgentIds. Movement is performed
@@ -196,7 +196,7 @@ impl PopulationSystem {
             let rule=&spawner.rule;
             let local:Vec<_>=registry.by_region(rule.region).filter(|id|registry.get(*id)
                 .is_some_and(|r|r.archetype==rule.archetype
-                    && r.life==LifeState::Unmaterialized&&!self.protected.contains(id)))
+                    && r.life()==LifeState::Unmaterialized&&!self.protected.contains(id)))
                 .collect();
             if local.len()<=rule.capacity as usize {continue}
             for destination in &rule.migration_destinations {
@@ -220,7 +220,7 @@ impl PopulationSystem {
             system.define(s)?;
         }
         for (&id,&born) in &saved.born_at {
-            if born>now || !registry.get(id).is_some_and(|r|r.life.is_alive()){return Err(PopulationError::Missing)}
+            if born>now || !registry.get(id).is_some_and(|r|r.is_alive()){return Err(PopulationError::Missing)}
         }
         system.born_at=saved.born_at;
         system.protected=saved.protected;

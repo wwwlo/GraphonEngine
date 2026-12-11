@@ -115,7 +115,7 @@ impl SimulationDebugger {
         ->WorldDebugSnapshot {
         let tick=world.runtime().clock().tick();
         let registry=world.runtime().registry();
-        let agents=registry.records().filter(|r|r.life.is_alive()&&region.is_none_or(|id|r.region==id))
+        let agents=registry.records().filter(|r|r.is_alive()&&region.is_none_or(|id|r.region==id))
             .take(max_agents).map(|r|{
                 let memory=world.cognition.knowledge.all(r.id,tick,600);
                 let goal=world.cognition.selector.current(r.id).map(|g|g.id);
@@ -134,8 +134,8 @@ impl SimulationDebugger {
                 faction_scores.push((a,b,world.strategic.factions.standing(a,b)));
             }
         }
-        let total_agents=registry.records().filter(|r|r.life.is_alive()).count();
-        let active_agents=registry.records().filter(|r|r.life==crate::LifeState::Active).count();
+        let total_agents=registry.records().filter(|r|r.is_alive()).count();
+        let active_agents=registry.records().filter(|r|r.life()==crate::LifeState::Active).count();
         WorldDebugSnapshot{tick,agents,territories:world.strategic.territories.regions().cloned().collect(),
             faction_scores,markets:world.strategic.economy.markets().cloned().collect(),
             event_history:world.strategic.events.history().cloned().collect(),total_agents,active_agents,

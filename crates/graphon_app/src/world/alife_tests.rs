@@ -67,7 +67,7 @@ fn actual_world_prefab_one_hundred_online_offline_cycles(){
         assert_eq!(backend.world.physics_body_count(),bodies);
         assert!(bridge.is_empty());
         assert_eq!(registry.get(id).unwrap().health,65.);
-        assert_eq!(registry.get(id).unwrap().life,LifeState::Unmaterialized);
+        assert_eq!(registry.get(id).unwrap().life(),LifeState::Unmaterialized);
     }
 }
 

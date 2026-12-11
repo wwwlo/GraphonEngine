@@ -242,7 +242,7 @@ impl QuestSystem {
         self.leases.values().filter(|l|l.strength==ConstraintStrength::Hard&&l.expires>now)
             .filter_map(|l|match l.constraint{
                 QuestConstraint::Stay(id,region) if id==agent.id&&agent.region!=region=>Some(l.constraint),
-                QuestConstraint::Protect(id) if id==agent.id&&!agent.life.is_alive()=>Some(l.constraint),
+                QuestConstraint::Protect(id) if id==agent.id&&!agent.is_alive()=>Some(l.constraint),
                 _=>None,
             }).collect()
     }
