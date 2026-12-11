@@ -217,6 +217,16 @@ impl PostModifierRuntime {
         bindings: &[PostModifierBinding],
     ) -> Result<(u64, &'a ComputePipeline, Option<&'a BindGroupLayout>), String> {
         Self::validate_bindings(user, bindings)?;
+        self.pipeline_with_validated_bindings(device, user, bindings)
+    }
+
+    /// The render bridge prevalidates the full frame before dispatch, and
+    /// caches that verdict until module source or registered resources change.
+    /// Avoid repeating WGSL composition and Naga validation on every frame.
+    pub(crate) fn pipeline_with_validated_bindings<'a>(
+        &'a mut self, device: &Device, user: &str,
+        bindings: &[PostModifierBinding],
+    ) -> Result<(u64, &'a ComputePipeline, Option<&'a BindGroupLayout>), String> {
         let cache_key = (user.to_owned(), Self::layout_signature(bindings));
         if !self.pipelines.contains_key(&cache_key) {
             let composed = Self::composed(user)?;

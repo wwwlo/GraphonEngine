@@ -235,6 +235,11 @@ struct RasterGeometry {
     modifier_uniform: Buffer,
     normal_history: Buffer,
     tangent_history: Buffer,
+    // These bind groups depend on persistent raster buffers; do not rebuild
+    // them on every frame. User resources invalidate only the extra group.
+    modifier_group: Option<BindGroup>,
+    modifier_extra_group: Option<BindGroup>,
+    modifier_validated: bool,
     modifier_key: Option<u64>,
     vertices: u32,
     lineage: Buffer,
@@ -571,10 +576,18 @@ impl DeformableGpuBridge {
         bindings: Vec<crate::deformable_modifier::PostModifierBinding>,
     ) {
         self.modifier_resources.insert(mesh, bindings);
+        if let Some(raster) = self.raster.get_mut(&mesh) {
+            raster.modifier_extra_group = None;
+            raster.modifier_validated = false;
+        }
     }
 
     pub fn clear_vertex_resources(&mut self, mesh: MeshId) {
         self.modifier_resources.remove(&mesh);
+        if let Some(raster) = self.raster.get_mut(&mesh) {
+            raster.modifier_extra_group = None;
+            raster.modifier_validated = false;
+        }
     }
 
     /// Coverage factor of deformable transparent geometry. Multiplied by
@@ -649,9 +662,15 @@ impl DeformableGpuBridge {
                 // an explicit cross-pass binding plan, never a partial draw.
                 let bindings = self.modifier_resources.get(&stream.mesh)
                     .map(Vec::as_slice).unwrap_or(&[]);
-                crate::deformable_modifier::PostModifierRuntime::validate_bindings(
-                    selected.source, bindings,
-                )?;
+                let already_validated = self.raster.get(&stream.mesh).is_some_and(|cached| {
+                    cached.modifier_validated
+                        && cached.modifier_key == Some(crate::hash::fnv1a(selected.source.as_bytes()))
+                });
+                if !already_validated {
+                    crate::deformable_modifier::PostModifierRuntime::validate_bindings(
+                        selected.source, bindings,
+                    )?;
+                }
             }
             if !static_meshes.contains_key(&stream.mesh) {
                 return Err(format!("mesh {} not uploaded before deformable bake", stream.mesh.0));
@@ -779,7 +798,9 @@ impl DeformableGpuBridge {
                     }),
                     previous, history, last_model: Mat4::IDENTITY, cfg, motion_uniform, motion_group,
                     bake_sources: None, bake_group: None,
-                    modifier_uniform, normal_history, tangent_history, modifier_key,
+                    modifier_uniform, normal_history, tangent_history,
+                    modifier_group: None, modifier_extra_group: None,
+                    modifier_validated: false, modifier_key,
                     vertices: stream.vertices, lineage, surface_ranges,
                     base_generation: asset.generation,
                     topology_generation: stream.topology_generation,
@@ -798,6 +819,10 @@ impl DeformableGpuBridge {
             let now_vp = current_view_proj;
             let previous_vp = if reset { now_vp } else { previous_view_proj.unwrap_or(now_vp) };
             let out = self.raster.get_mut(&stream.mesh).expect("raster stream allocated");
+            if modifier_changed {
+                // A new user module can have a different resource layout.
+                out.modifier_extra_group = None;
+            }
             let prev_model = if reset { model.model } else { out.last_model };
             let frame = [now_vp.to_cols_array(), previous_vp.to_cols_array(),
                 model.model.to_cols_array(), prev_model.to_cols_array()];
@@ -858,7 +883,7 @@ impl DeformableGpuBridge {
                 let resources = self.modifier_resources.get(&stream.mesh)
                     .map(Vec::as_slice).unwrap_or(&[]);
                 let (_compiled_key, pipeline, resource_layout) =
-                    self.modifiers.pipeline_with_bindings(device, modifier.source, resources)?;
+                    self.modifiers.pipeline_with_validated_bindings(device, modifier.source, resources)?;
                 let words = [
                     stream.vertices,
                     u32::from(reset),
@@ -875,55 +900,60 @@ impl DeformableGpuBridge {
                 queue.write_buffer(&out.modifier_uniform, 0, unsafe {
                     std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), 48)
                 });
-                let inputs = [
-                    &out.effective.vertex_buffer,
-                    &out.history,
-                    &out.previous,
-                    &out.motion_uniform,
-                    &out.modifier_uniform,
-                    &out.normal_history,
-                    &out.tangent_history,
-                ];
-                let modifier_group = device.create_bind_group(&BindGroupDescriptor {
-                    label: Some("deformable post-modifier GPU stream"),
-                    layout: &modifier_layout,
-                    entries: &inputs.iter().enumerate().map(|(i, buffer)| BindGroupEntry {
-                        binding: i as u32, resource: buffer.as_entire_binding(),
-                    }).collect::<Vec<_>>(),
-                });
-                // Bind group must outlive the entire compute pass.
-                let extra_group = if let Some(layout) = resource_layout {
-                    let composed = crate::deformable_modifier::PostModifierRuntime::composed(modifier.source)?;
-                    let entries: Vec<_> = composed.extra_resources.iter().map(|extra| {
-                        let resource = resources.iter().find(|binding|
-                            binding.group == extra.original_group && binding.binding == extra.original_binding
-                        ).expect("prevalidated modifier resources");
-                        BindGroupEntry {
-                            binding: extra.compute_binding,
-                            resource: resource.resource.as_binding(),
-                        }
-                    }).collect();
-                    Some(device.create_bind_group(&BindGroupDescriptor {
-                        label: Some("deformable user WGSL resources"),
-                        layout,
-                        entries: &entries,
-                    }))
-                } else {
-                    None
-                };
+                if out.modifier_group.is_none() {
+                    let inputs = [
+                        &out.effective.vertex_buffer,
+                        &out.history,
+                        &out.previous,
+                        &out.motion_uniform,
+                        &out.modifier_uniform,
+                        &out.normal_history,
+                        &out.tangent_history,
+                    ];
+                    out.modifier_group = Some(device.create_bind_group(&BindGroupDescriptor {
+                        label: Some("deformable post-modifier GPU stream"),
+                        layout: &modifier_layout,
+                        entries: &inputs.iter().enumerate().map(|(i, buffer)| BindGroupEntry {
+                            binding: i as u32, resource: buffer.as_entire_binding(),
+                        }).collect::<Vec<_>>(),
+                    }));
+                }
+                // Cache external bindings until the authored module or resource
+                // registrations change. Reuploading the texture explicitly
+                // invalidates this group via set_vertex_resources().
+                if let Some(layout) = resource_layout {
+                    if out.modifier_extra_group.is_none() {
+                        let composed = crate::deformable_modifier::PostModifierRuntime::composed(modifier.source)?;
+                        let entries: Vec<_> = composed.extra_resources.iter().map(|extra| {
+                            let resource = resources.iter().find(|binding|
+                                binding.group == extra.original_group && binding.binding == extra.original_binding
+                            ).expect("prevalidated modifier resources");
+                            BindGroupEntry {
+                                binding: extra.compute_binding,
+                                resource: resource.resource.as_binding(),
+                            }
+                        }).collect();
+                        out.modifier_extra_group = Some(device.create_bind_group(&BindGroupDescriptor {
+                            label: Some("deformable user WGSL resources"),
+                            layout,
+                            entries: &entries,
+                        }));
+                    }
+                }
                 let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
                     label: Some("post-solver vertex composition before raster/RT"),
                     timestamp_writes: None,
                 });
                 pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &modifier_group, &[]);
-                if let Some(group) = &extra_group {
+                pass.set_bind_group(0, out.modifier_group.as_ref().expect("cached modifier group"), &[]);
+                if let Some(group) = out.modifier_extra_group.as_ref() {
                     pass.set_bind_group(1, group, &[]);
                 }
                 let groups = stream.vertices.div_ceil(64);
                 let x = groups.min(device.limits().max_compute_workgroups_per_dimension);
                 pass.dispatch_workgroups(x, groups.div_ceil(x), 1);
             }
+            out.modifier_validated = modifier_key.is_some();
             out.modifier_key = modifier_key;
             self.owners.insert(stream.mesh, stream.object_id);
             processed += 1;
