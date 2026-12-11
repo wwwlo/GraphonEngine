@@ -7,6 +7,8 @@ on:
       - 'crates/graphon_deform/**'
       - 'crates/graphon_app/src/deformable_*.rs'
       - 'crates/graphon_app/tests/deformable_*.rs'
+      - 'crates/graphon_app/tests/tinynedo_cloth_scene.rs'
+      - 'assets/scenes/tinynedo_cloth_test.ges'
       - 'crates/graphon_render/**'
       - '.github/workflows/tinynedo-production.yml'
   workflow_dispatch:
@@ -14,7 +16,7 @@ on:
       hardware_gpu:
         description: Run hardware validation on the provisioned Windows GPU runner
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -46,7 +48,7 @@ jobs:
         run: |
           $targets = @(
             'asset_formats', 'collision', 'coupling', 'damage',
-            'render_mesh', 'rods', 'sdf', 'soft_body'
+            'render_mesh', 'fracture_cage', 'rods', 'sdf', 'soft_body'
           )
           foreach ($target in $targets) {
             "Running graphon_deform/$target" |
@@ -58,7 +60,7 @@ jobs:
           $appTargets = @(
             'deformable_stage12', 'deformable_stage13',
             'deformable_stage14', 'deformable_stage15',
-            'deformable_stage21', 'deformable_stage24'
+            'deformable_stage21', 'deformable_stage24', 'tinynedo_cloth_scene'
           )
           foreach ($target in $appTargets) {
             "Running graphon_app/$target" |
@@ -85,7 +87,7 @@ jobs:
           retention-days: 14
 
   hardware-acceptance:
-    if: github.event_name == 'workflow_dispatch' && inputs.hardware_gpu
+    if: github.event_name == 'push' || inputs.hardware_gpu
     runs-on: [self-hosted, Windows, tinynedo-gpu]
     timeout-minutes: 120
     steps:
@@ -102,7 +104,8 @@ jobs:
             @('graphon_app', 'deformable_stage12'),
             @('graphon_app', 'deformable_stage13'),
             @('graphon_app', 'deformable_stage14'),
-            @('graphon_app', 'deformable_stage15')
+            @('graphon_app', 'deformable_stage15'),
+            @('graphon_app', 'tinynedo_cloth_scene')
           )
           foreach ($case in $cases) {
             cargo test --locked -p $case[0] --test $case[1] -- --ignored --nocapture 2>&1 |
