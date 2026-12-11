@@ -3,7 +3,7 @@ name: tinyNeDO Stage 15 Simulation Cage
 on:
   push:
     branches:
-      - feature/cloth-tinynedo-20261209
+      - master
     paths:
       - assets/deformables/presets/cloth_cage_low.gdf
       - crates/graphon_deform/src/render_mesh/**

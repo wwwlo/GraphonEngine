@@ -2,7 +2,7 @@ name: Vehicle editor and telemetry checks
 on:
   push:
     branches:
-      - feature/vehicle-editor-telemetry-20261208
+      - master
   workflow_dispatch:
 permissions:
   contents: read

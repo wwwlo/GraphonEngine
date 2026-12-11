@@ -3,7 +3,7 @@ name: tinyNeDO Stage 14 Tearing and Plasticity
 on:
   push:
     branches:
-      - feature/cloth-tinynedo-20261209
+      - master
     paths:
       - crates/graphon_deform/src/damage/**
       - crates/graphon_deform/tests/damage.rs

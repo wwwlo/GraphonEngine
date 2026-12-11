@@ -2,7 +2,7 @@ name: UI Style System — Production Readiness
 
 on:
   push:
-    branches: [feature/ui-style-system]
+    branches: [master]
     paths:
       - "crates/graphon_ui/**"
       - "crates/graphon_app/src/ui_panel.rs"

@@ -3,7 +3,7 @@ name: tinyNeDO Stage 20 Coupling
 on:
   push:
     branches:
-      - feature/cloth-tinynedo-20261209
+      - master
     paths:
       - crates/graphon_deform/**
       - .github/workflows/tinynedo-stage20.yml
