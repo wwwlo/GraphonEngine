@@ -365,7 +365,7 @@ impl StrategicRuntime {
                     let affected:Vec<_>=registry.by_region(*region).collect();
                     for id in affected {
                         let cancelled_task=cognition.active_action(id).and_then(|ticket|ticket.task);
-                        cognition.cancel(id,now);
+                        cognition.cancel_with_registry(registry,id,now);
                         cognition.set_threat(id,*intensity,now);
                         if let Some(record)=registry.get(id).cloned(){
                             if cancelled_task.is_some() && record.task==cancelled_task {
@@ -421,7 +421,7 @@ impl StrategicRuntime {
                 self.emit(id.get(),now,EventScope{region,faction:None,agent:Some(*id)},
                     WorldEventKind::Death{agent:*id},true)?;
                 out.deaths.push(*id);
-                cognition.cancel(*id,now);
+                cognition.cancel_with_registry(registry,*id,now);
             }
         }
         out.combat=reports;
@@ -482,7 +482,7 @@ impl StrategicRuntime {
                 out.spawned.push(birth.agent);
             }else{
                 out.deaths.push(birth.agent);
-                cognition.cancel(birth.agent,now);
+                cognition.cancel_with_registry(registry,birth.agent,now);
             }
         }
         out.population=births;

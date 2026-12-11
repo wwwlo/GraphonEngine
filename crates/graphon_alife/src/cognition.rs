@@ -1,6 +1,7 @@
 //! Opt-in autonomous policy coordination. All mutations run on the simulation
 //! owner thread; GOAP and scoring never access live entity handles.
 use crate::*;
+use graphon_behavior::{BehaviorGraph,portable_action::PortableActionPlan};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,6 +32,7 @@ pub struct CognitionCheckpoint {
     pub knowledge: KnowledgeCheckpoint,
     pub behavior: BehaviorCheckpoint,
     pub programs: BTreeMap<AssetUid,Vec<GoalProgram>>,
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")] pub logical_graphs:BTreeMap<AssetUid,BehaviorGraph>,
     pub facts: BTreeMap<AgentId,WorldFacts>,
     #[serde(default)] pub contexts:BTreeMap<AgentId,UtilityContext>,
     pub fact_revision: BTreeMap<AgentId,u64>,
@@ -44,10 +46,11 @@ pub struct CognitionCheckpoint {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CognitionError {
     InvalidPolicy, MissingAgent, UnknownGoal, NoAction, Stale,
-    Terrain(TerrainError), Needs(NeedsError), Behavior(ActionBridgeError),
+    Terrain(TerrainError), Needs(NeedsError), Behavior(ActionBridgeError), Registry(RegistryError),
 }
 impl From<TerrainError> for CognitionError {fn from(e:TerrainError)->Self{Self::Terrain(e)}}
 impl From<NeedsError> for CognitionError {fn from(e:NeedsError)->Self{Self::Needs(e)}}
+impl From<RegistryError> for CognitionError {fn from(e:RegistryError)->Self{Self::Registry(e)}}
 impl From<ActionBridgeError> for CognitionError {fn from(e:ActionBridgeError)->Self{Self::Behavior(e)}}
 
 pub struct CognitionRuntime {
@@ -58,6 +61,7 @@ pub struct CognitionRuntime {
     pub knowledge: KnowledgeSystem,
     pub behavior: BehaviorBridge,
     programs:BTreeMap<AssetUid,Vec<GoalProgram>>,
+    logical_graphs:BTreeMap<AssetUid,PortableActionPlan>,
     facts:BTreeMap<AgentId,WorldFacts>,
     fact_revision:BTreeMap<AgentId,u64>,
     next_decision:BTreeMap<AgentId,SimulationTick>,
@@ -73,7 +77,7 @@ impl CognitionRuntime {
         Self{terrains:TerrainSystem::new(day_ticks.max(1)).expect("nonzero day"),
             needs:NeedsSystem::default(),selector:UtilitySelector::default(),
             planner:GoapPlanner::new(128),knowledge:KnowledgeSystem::default(),
-            behavior:BehaviorBridge::default(),programs:BTreeMap::new(),facts:BTreeMap::new(),
+            behavior:BehaviorBridge::default(),programs:BTreeMap::new(),logical_graphs:BTreeMap::new(),facts:BTreeMap::new(),
             fact_revision:BTreeMap::new(),next_decision:BTreeMap::new(),offline_finish:BTreeMap::new(),
             retry_after:BTreeMap::new(),failure_count:BTreeMap::new(),blocked_actions:BTreeMap::new(),
             requested:BTreeMap::new(),contexts:BTreeMap::new()}
@@ -86,6 +90,10 @@ impl CognitionRuntime {
         self.programs.insert(archetype,goals);
         self.planner.clear();
         Ok(())
+    }
+    pub fn configure_logical_graph(&mut self,archetype:AssetUid,graph:BehaviorGraph)->Result<(),CognitionError>{
+        let plan=PortableActionPlan::compile(graph).map_err(|_|CognitionError::InvalidPolicy)?;
+        self.logical_graphs.insert(archetype,plan);Ok(())
     }
     pub fn programs(&self,archetype:AssetUid)->Option<&[GoalProgram]>{self.programs.get(&archetype).map(Vec::as_slice)}
     pub fn set_facts(&mut self,agent:AgentId,facts:WorldFacts){
@@ -124,7 +132,7 @@ impl CognitionRuntime {
             }
         }
     }
-    pub fn active_action(&self,agent:AgentId)->Option<&ActionTicket>{self.behavior.ticket(agent)}
+    pub fn active_action(&self,agent:AgentId)->Option<&ActionTicket>{self.behavior.active(agent)}
     pub fn action_spec(&self,agent:&AgentRecord,action:AssetUid)->Option<&ActionSpec>{
         self.programs.get(&agent.archetype)?.iter()
             .flat_map(|p|&p.actions).find(|a|a.id==action)
@@ -139,22 +147,74 @@ impl CognitionRuntime {
         self.retry_after.insert(agent,SimulationTick::new(now.get().saturating_add(delay)));
         self.next_decision.insert(agent,SimulationTick::new(now.get().saturating_add(delay)));
     }
-    pub fn complete(&mut self,token:ActionToken,now:SimulationTick)->Result<(),CognitionError>{
-        let ticket=self.behavior.ticket(token.agent).cloned().ok_or(CognitionError::Stale)?;
-        if ticket.token!=token {return Err(CognitionError::Stale)}
-        let action=self.programs.values().flat_map(|programs|programs.iter())
-            .filter(|p|Some(p.goal.id)==ticket.goal)
-            .flat_map(|p|p.actions.iter()).find(|a|a.id==ticket.action)
-            .cloned().ok_or(CognitionError::NoAction)?;
-        self.behavior.complete(token,now)?;
-        let facts=self.facts.entry(token.agent).or_default();
-        *facts=action.result(facts);
-        *self.fact_revision.entry(token.agent).or_default()+=1;
-        for program in self.programs.values().flat_map(|p|p.iter()).filter(|p|Some(p.goal.id)==ticket.goal) {
-            if let Some(relief)=program.relief.get(&ticket.action) {
-                for (need,amount) in relief {let _=self.needs.apply_relief(token.agent,*need,*amount);}
-                break;
+    fn ticket_spec<'a>(&'a self,agent:&AgentRecord,ticket:&ActionTicket)->Option<(&'a GoalProgram,&'a ActionSpec)>{
+        let program=self.programs.get(&agent.archetype)?.iter().find(|p|Some(p.goal.id)==ticket.goal)?;
+        let action=program.actions.iter().find(|a|a.id==ticket.action)?;
+        Some((program,action))
+    }
+    fn claim_valid(&self,agent:&AgentRecord,ticket:&ActionTicket,now:SimulationTick)->bool{
+        if let Some(task)=ticket.task{
+            if agent.task!=Some(task)||!self.terrains.lease(agent.id).is_some_and(|l|
+                l.job==task&&l.expires>now&&self.terrains.get(l.terrain).is_some_and(|t|t.region==agent.region)){
+                return false
             }
+        }
+        ticket.claim.is_none_or(|claim|agent.claim==Some(claim))
+    }
+    /// Graph and logical executor share the persistent invocation.
+    pub fn set_progress(&mut self,registry:&mut AgentRegistry,token:ActionToken,
+        execution:ActionExecution,cursor:u32,now:SimulationTick)->Result<(),CognitionError>{
+        if !self.behavior.accepts(token,execution,now){return Err(CognitionError::Stale)}
+        let record=registry.get(token.agent).filter(|r|r.is_alive()).ok_or(CognitionError::MissingAgent)?;
+        let ticket=self.behavior.active(token.agent).ok_or(CognitionError::Stale)?;
+        let (_,action)=self.ticket_spec(record,ticket).ok_or(CognitionError::NoAction)?;
+        let intent=record.intent.filter(|i|i.action==ticket.action).ok_or(CognitionError::Stale)?;
+        if cursor<intent.cursor||cursor>action.cost{return Err(CognitionError::Stale)}
+        if !self.claim_valid(record,ticket,now){return Err(CognitionError::Stale)}
+        if cursor!=intent.cursor{registry.set_intent(token.agent,record.revision,Some(AgentIntent{cursor,..intent}))?;}
+        self.behavior.mark_progress(token,now)?;
+        Ok(())
+    }
+    /// Time-based implementation for a portable action graph. Physical graphs
+    /// with real movement/animation may instead report explicit cursor/success.
+    pub fn advance_timed_online(&mut self,registry:&mut AgentRegistry,token:ActionToken,now:SimulationTick)->Result<(),CognitionError>{
+        self.advance_timed(registry,token,ActionExecution::Online,now)
+    }
+    fn advance_timed(&mut self,registry:&mut AgentRegistry,token:ActionToken,mode:ActionExecution,now:SimulationTick)->Result<(),CognitionError>{
+        if !self.behavior.accepts(token,mode,now){return Err(CognitionError::Stale)}
+        let ticket=self.active_action(token.agent).cloned().ok_or(CognitionError::Stale)?;
+        let record=registry.get(token.agent).filter(|r|r.is_alive()).ok_or(CognitionError::MissingAgent)?;
+        let (_,action)=self.ticket_spec(record,&ticket).ok_or(CognitionError::NoAction)?;
+        if action.online_only{return Err(ActionBridgeError::OnlineRequired.into())}
+        let intent=record.intent.filter(|i|i.action==ticket.action).ok_or(CognitionError::Stale)?;
+        let elapsed=ticket.progress_tick.map_or_else(||if mode==ActionExecution::Offline&&self.offline_finish.get(&token.agent).is_some_and(|t|*t<=now){u64::from(action.cost)}else{0},|t|now.get().saturating_sub(t.get()));
+        let cursor=intent.cursor.saturating_add(elapsed.min(u64::from(u32::MAX)) as u32).min(action.cost);
+        let cost=action.cost;
+        if cursor==cost{return self.complete(registry,token,mode,now)}
+        self.set_progress(registry,token,mode,cursor,now)?;
+        if mode==ActionExecution::Offline{let finish=SimulationTick::new(now.get().saturating_add(u64::from(cost-cursor)));self.offline_finish.insert(token.agent,finish);self.next_decision.insert(token.agent,finish.min(ticket.due));}
+        Ok(())
+    }
+    pub fn complete(&mut self,registry:&mut AgentRegistry,token:ActionToken,
+        execution:ActionExecution,now:SimulationTick)->Result<(),CognitionError>{
+        if !self.behavior.accepts(token,execution,now){return Err(CognitionError::Stale)}
+        let ticket=self.behavior.active(token.agent).cloned().ok_or(CognitionError::Stale)?;
+        let agent=registry.get(token.agent).filter(|r|r.is_alive()).ok_or(CognitionError::MissingAgent)?;
+        let (program,action)=self.ticket_spec(agent,&ticket).ok_or(CognitionError::NoAction)?;
+        if execution==ActionExecution::Offline&&action.online_only{return Err(ActionBridgeError::OnlineRequired.into())}
+        if !self.claim_valid(agent,&ticket,now){return Err(CognitionError::Stale)}
+        let facts=self.facts.get(&token.agent).cloned().unwrap_or_default();
+        if !action.applicable(&facts){return Err(CognitionError::Stale)}
+        let result=action.result(&facts);
+        let relief=program.relief.get(&ticket.action).cloned();
+        let revision=self.fact_revision.get(&token.agent).copied().unwrap_or_default()
+            .checked_add(1).ok_or(CognitionError::InvalidPolicy)?;
+        registry.finish_intent(token.agent,agent.revision,ticket.action,ticket.task)?;
+        self.behavior.complete(token,now).expect("prevalidated action completion");
+        self.facts.insert(token.agent,result);
+        self.fact_revision.insert(token.agent,revision);
+        if let Some(relief)=relief{
+            for (need,amount) in relief{let _=self.needs.apply_relief(token.agent,need,amount);}
         }
         self.release_claim(token.agent);
         self.offline_finish.remove(&token.agent);
@@ -182,11 +242,57 @@ impl CognitionRuntime {
         self.behavior.cancel(agent);self.release_claim(agent);
         self.offline_finish.remove(&agent);self.wake(agent,now);
     }
-    pub fn on_materialized(&mut self,agent:AgentId,now:SimulationTick){
-        self.cancel(agent,now);self.behavior.materialized(agent);
+    pub fn cancel_with_registry(&mut self,registry:&mut AgentRegistry,agent:AgentId,now:SimulationTick){
+        if let Some(ticket)=self.active_action(agent).cloned(){
+            if let Some(r)=registry.get(agent).filter(|r|r.is_alive()&&r.intent.is_some_and(|i|i.action==ticket.action)){
+                let _=registry.finish_intent(agent,r.revision,ticket.action,ticket.task);
+            }
+        }
+        self.cancel(agent,now);
     }
-    pub fn on_dematerialized(&mut self,agent:AgentId,now:SimulationTick){
-        self.cancel(agent,now);self.behavior.dematerialized(agent);
+    pub fn fail_with_registry(&mut self,registry:&mut AgentRegistry,token:ActionToken,
+        execution:ActionExecution,reason:ActionFailure,now:SimulationTick)->Result<(),CognitionError>{
+        let ticket=self.active_action(token.agent).filter(|t|t.token==token&&t.execution==execution).cloned().ok_or(CognitionError::Stale)?;
+        if let Some(r)=registry.get(token.agent).filter(|r|r.is_alive()&&r.intent.is_some_and(|i|i.action==ticket.action)){
+            registry.finish_intent(token.agent,r.revision,ticket.action,ticket.task)?;
+        }
+        self.fail(token,reason,now)
+    }
+    pub fn on_materialized(&mut self,agent:AgentId,_now:SimulationTick){self.behavior.materialized(agent);}
+    pub fn on_dematerialized(&mut self,agent:AgentId,_now:SimulationTick){self.behavior.dematerialized(agent);}
+    /// Mode transfer preserves the invocation and progress, but rotates the execution
+    /// token. An online-only action is interrupted, never simulated as a success.
+    pub fn reconcile_execution(&mut self,registry:&mut AgentRegistry,id:AgentId,
+        mode:ActionExecution,now:SimulationTick,force:bool){
+        let Some(ticket)=self.active_action(id).cloned()else{return};
+        if ticket.execution==mode&&!force{return}
+        let Some(agent)=registry.get(id).cloned().filter(|r|r.is_alive())else{self.cancel(id,now);return};
+        let Some((_,action))=self.ticket_spec(&agent,&ticket)else{self.cancel_with_registry(registry,id,now);return};
+        let cost=action.cost;
+        if now>=ticket.due||!self.claim_valid(&agent,&ticket,now)||
+            (mode==ActionExecution::Offline&&action.online_only){
+            self.cancel_with_registry(registry,id,now);return
+        }
+        let Some(intent)=agent.intent.filter(|i|i.action==ticket.action&&i.cursor<=cost)else{
+            self.cancel_with_registry(registry,id,now);return
+        };
+        let cursor=if ticket.execution==ActionExecution::Offline{
+            self.offline_finish.get(&id).map_or(intent.cursor,|finish|
+                cost.saturating_sub(finish.get().saturating_sub(now.get()).min(u64::from(cost)) as u32).max(intent.cursor))
+        }else{intent.cursor};
+        if self.set_progress(registry,ticket.token,ticket.execution,cursor,now).is_err(){
+            self.cancel_with_registry(registry,id,now);return
+        }
+        let Ok(token)=self.behavior.handoff(id,mode,now,force)else{
+            self.cancel_with_registry(registry,id,now);return
+        };
+        self.offline_finish.remove(&id);
+        if mode==ActionExecution::Offline{
+            let _=self.behavior.start(token,now);
+            let finish=SimulationTick::new(now.get().saturating_add(u64::from(cost-cursor)));
+            self.offline_finish.insert(id,finish);
+            self.next_decision.insert(id,finish.min(ticket.due));
+        }else{self.next_decision.insert(id,ticket.due);}
     }
     pub fn tick(&mut self,now:SimulationTick,tick_micros:u64,registry:&mut AgentRegistry,
         max_work:usize) {
@@ -195,8 +301,14 @@ impl CognitionRuntime {
     /// Quest schedule locks suspend autonomous decisions without deleting
     /// persistent state or consuming a pending action completion.
     pub fn tick_filtered(&mut self,now:SimulationTick,tick_micros:u64,registry:&mut AgentRegistry,
+        max_work:usize,locked:impl FnMut(AgentId)->bool,
+        claim_allowed:impl FnMut(AgentId,TerrainId,TaskId)->bool) {
+        self.tick_with_lod(now,tick_micros,registry,max_work,locked,claim_allowed,|_|None)
+    }
+    pub fn tick_with_lod(&mut self,now:SimulationTick,tick_micros:u64,registry:&mut AgentRegistry,
         max_work:usize,mut locked:impl FnMut(AgentId)->bool,
-        mut claim_allowed:impl FnMut(AgentId,TerrainId,TaskId)->bool) {
+        mut claim_allowed:impl FnMut(AgentId,TerrainId,TaskId)->bool,
+        mut lod_for:impl FnMut(AgentId)->Option<AiLod>) {
         if max_work==0{return}
         self.terrains.reap(now,|id|registry.get(id).is_some_and(|r|r.is_alive()));
         // Bounded logical work: advance needs analytically since the last
@@ -223,39 +335,36 @@ impl CognitionRuntime {
             let Some(agent)=registry.get(id).cloned().filter(|r|r.is_alive()) else {
                 self.clear(id);continue;
             };
+            let lod=lod_for(id);
+            let mode=ActionExecution::from_lod(agent.life()==LifeState::Active,lod.unwrap_or(AiLod::Full));
+            let cadence=lod.map_or(10,|l|agent.simulation_profile.interval_ticks(l,tick_micros));
+            self.reconcile_execution(registry,id,mode,now,false);
+            let Some(agent)=registry.get(id).cloned().filter(|r|r.is_alive())else{self.clear(id);continue};
             let _=self.needs.advance(&agent,now,tick_micros);
-            if let Some(ticket)=self.behavior.ticket(id).cloned(){
-                if matches!(ticket.status,ActionStatus::Active|ActionStatus::Pending) {
-                    let finished=if ticket.due<=now {
-                        let _=self.fail(ticket.token,ActionFailure::Timeout,now);
-                        true
-                    } else if self.offline_finish.get(&id).is_some_and(|t|*t<=now) {
-                        let _=self.complete(ticket.token,now);
-                        true
-                    } else {
-                        self.next_decision.insert(id, self.offline_finish.get(&id).copied().unwrap_or(ticket.due));
-                        false
-                    };
-                    if finished {
-                        if let Some(record)=registry.get(id).cloned() {
-                            if record.intent.is_some_and(|intent|intent.action==ticket.action) {
-                                let _=registry.set_intent(id,record.revision,None);
-                            }
-                            if let Some(current)=registry.get(id).cloned(){
-                                if current.task==ticket.task && ticket.task.is_some(){
-                                    let _=registry.set_task(id,current.revision,None);
-                                }
-                            }
-                        }
+            if let Some(ticket)=self.active_action(id).cloned(){
+                if ticket.due<=now{
+                    let _=self.fail_with_registry(registry,ticket.token,ticket.execution,ActionFailure::Timeout,now);
+                }else if !self.claim_valid(&agent,&ticket,now){
+                    let _=self.fail_with_registry(registry,ticket.token,ticket.execution,ActionFailure::ClaimLost,now);
+                }else if ticket.execution==ActionExecution::Offline&&self.offline_finish.get(&id).is_some_and(|t|*t<=now){
+                    let graph_result=self.logical_graphs.get(&agent.archetype).map_or(Ok(()),|plan|plan.advance(id.get(),
+                        &ticket.action.get().to_string(),&ticket.token.generation.to_string(),
+                        &ticket.goal.map(|g|g.get().to_string()).unwrap_or_default(),&ticket.invocation_id().to_string(),
+                        &agent.intent.map(|i|i.cursor.to_string()).unwrap_or_default(),&format!("{:?}",lod.unwrap_or(AiLod::Abstract))));
+                    if graph_result.is_err(){let _=self.fail_with_registry(registry,ticket.token,ActionExecution::Offline,ActionFailure::Backend,now);}
+                    else if self.advance_timed(registry,ticket.token,ActionExecution::Offline,now).is_err(){
+                        let _=self.fail_with_registry(registry,ticket.token,ActionExecution::Offline,ActionFailure::Preconditions,now);
                     }
-                    continue;
+                }else{
+                    self.next_decision.insert(id,self.offline_finish.get(&id).copied().unwrap_or(ticket.due).min(ticket.due));
                 }
+                continue;
             }
             if self.retry_after.get(&id).is_some_and(|until|*until>now){
                 self.next_decision.insert(id,self.retry_after[&id]);continue;
             }
             let Some(programs)=self.programs.get(&agent.archetype).cloned()else{
-                self.next_decision.insert(id,SimulationTick::new(now.get().saturating_add(10)));
+                self.next_decision.insert(id,SimulationTick::new(now.get().saturating_add(cadence)));
                 continue;
             };
             let context=self.contexts.get(&id).cloned().unwrap_or_default();
@@ -264,13 +373,13 @@ impl CognitionRuntime {
             let defs:Vec<_>=programs.iter().map(|p|p.goal.clone()).collect();
             let chosen=self.selector.evaluate(id,now,&defs,self.needs.state(id),&context,
                 |goal|requested.is_none_or(|wanted|wanted==goal));
-            if previous!=chosen {self.cancel(id,now);}
-            let Some(goal)=chosen else {self.next_decision.insert(id,SimulationTick::new(now.get().saturating_add(10)));continue;};
+            if previous!=chosen {self.cancel_with_registry(registry,id,now);}
+            let Some(goal)=chosen else {self.next_decision.insert(id,SimulationTick::new(now.get().saturating_add(cadence)));continue;};
             let Some(program)=programs.iter().find(|p|p.goal.id==goal)else{continue};
             let facts=self.facts.get(&id).cloned().unwrap_or_default();
             let revision=self.fact_revision.get(&id).copied().unwrap_or_default();
             let actions:Vec<_>=program.actions.iter().filter(|action|{
-                if agent.life()!=LifeState::Active && action.online_only{return false}
+                if mode==ActionExecution::Offline && action.online_only{return false}
                 if self.blocked_actions.get(&id).and_then(|b|b.get(&action.id)).is_some_and(|until|*until>now){return false}
                 if action.needs_claim && !self.terrains.offers(&agent,now,context.threat).iter().any(|(terrain,job,_)|
                     self.terrains.get(*terrain).is_some_and(|t|t.jobs.iter().any(|j|j.id==*job&&j.action==action.id))) {
@@ -280,20 +389,20 @@ impl CognitionRuntime {
             }).cloned().collect();
             let result=self.planner.plan(goal,revision,&facts,&program.desired,&actions,PlannerLimits::default());
             let Some(action_id)=result.next() else {
-                self.next_decision.insert(id,SimulationTick::new(now.get().saturating_add(10)));
+                self.next_decision.insert(id,SimulationTick::new(now.get().saturating_add(cadence)));
                 continue;
             };
             let Some(action)=actions.iter().find(|a|a.id==action_id)else{continue};
-            let execution=if agent.life()==LifeState::Active {ActionExecution::Online}else{ActionExecution::Offline};
+            let execution=mode;
             if execution==ActionExecution::Offline && action.online_only {
-                self.next_decision.insert(id,SimulationTick::new(now.get().saturating_add(10)));continue;
+                self.next_decision.insert(id,SimulationTick::new(now.get().saturating_add(cadence)));continue;
             }
             let mut claim=None;
             if action.needs_claim {
                 for (terrain,job,_) in self.terrains.offers(&agent,now,context.threat) {
                     if !claim_allowed(id,terrain,job){continue}
                     if self.terrains.get(terrain).is_some_and(|t|t.jobs.iter().any(|j|j.id==job&&j.action==action_id)) {
-                        if let Ok(lease)=self.terrains.claim(&agent,terrain,job,now,action.cost as u64+10,context.threat){
+                        if let Ok(lease)=self.terrains.claim(&agent,terrain,job,now,(action.cost as u64).saturating_mul(4).max(10),context.threat){
                             claim=Some(lease);
                             break;
                         }
@@ -308,13 +417,8 @@ impl CognitionRuntime {
                 Ok(token)=>token,
                 Err(_)=>{self.release_claim(id);self.backoff(id,now);continue;}
             };
-            if let Some(lease)=claim {
-                if registry.set_task(id,agent.revision,Some(lease.job)).is_err(){
-                    self.cancel(id,now);self.backoff(id,now);continue;
-                }
-            }
-            if let Some(current)=registry.get(id).cloned() {
-                let _=registry.set_intent(id,current.revision,Some(AgentIntent{action:action_id,cursor:0}));
+            if registry.begin_intent(id,agent.revision,AgentIntent{action:action_id,cursor:0},claim.map(|l|l.job)).is_err(){
+                self.cancel_with_registry(registry,id,now);self.backoff(id,now);continue
             }
             if execution==ActionExecution::Offline {
                 let _=self.behavior.start(token,now);
@@ -336,7 +440,8 @@ impl CognitionRuntime {
     pub fn checkpoint(&self)->CognitionCheckpoint {
         CognitionCheckpoint{terrain:Some(self.terrains.checkpoint()),needs:self.needs.checkpoint(),
             utility:self.selector.checkpoint(),knowledge:self.knowledge.checkpoint(),
-            behavior:self.behavior.checkpoint(),programs:self.programs.clone(),facts:self.facts.clone(),
+            behavior:self.behavior.checkpoint(),programs:self.programs.clone(),
+            logical_graphs:self.logical_graphs.iter().map(|(id,plan)|(*id,plan.graph().clone())).collect(),facts:self.facts.clone(),
             contexts:self.contexts.clone(),fact_revision:self.fact_revision.clone(),next_decision:self.next_decision.clone(),
             offline_finish:self.offline_finish.clone(),retry_after:self.retry_after.clone(),
             failure_count:self.failure_count.clone(),requested:self.requested.clone(),
@@ -346,6 +451,7 @@ impl CognitionRuntime {
         now:SimulationTick,day_ticks:u64)->Result<Self,CognitionError>{
         let mut system=Self::new(day_ticks);
         for (archetype,programs) in saved.programs {system.configure(archetype,programs)?;}
+        for (archetype,graph) in saved.logical_graphs{system.configure_logical_graph(archetype,graph)?;}
         system.terrains=match saved.terrain {
             Some(data)=>TerrainSystem::restore(data,|id|registry.get(id).cloned(),now)?,
             None=>TerrainSystem::new(day_ticks).map_err(CognitionError::Terrain)?
@@ -367,6 +473,16 @@ impl CognitionRuntime {
         system.next_decision=saved.next_decision;system.offline_finish=saved.offline_finish;
         system.retry_after=saved.retry_after;system.failure_count=saved.failure_count;
         system.requested=saved.requested;system.blocked_actions=saved.blocked_actions;
+        for t in system.behavior.checkpoint().tickets{
+            let r=registry.get(t.token.agent).filter(|r|r.is_alive()).ok_or(CognitionError::MissingAgent)?;
+            let (_,spec)=system.ticket_spec(r,&t).ok_or(CognitionError::InvalidPolicy)?;
+            if r.intent.is_none_or(|i|i.action!=t.action||i.cursor>spec.cost)||
+                (t.execution==ActionExecution::Offline&&(spec.online_only||!system.offline_finish.contains_key(&r.id)))||
+                (t.execution==ActionExecution::Online&&(r.life()!=LifeState::Active||system.offline_finish.contains_key(&r.id))){
+                return Err(CognitionError::InvalidPolicy)
+            }
+        }
+        if system.offline_finish.keys().any(|id|!system.behavior.active(*id).is_some_and(|t|t.execution==ActionExecution::Offline)){return Err(CognitionError::InvalidPolicy)}
         Ok(system)
     }
 }

@@ -130,6 +130,7 @@ pub struct AlifeCognitionDefinition {
     pub terrains:Vec<SmartTerrain>,
     pub needs:BTreeMap<AssetUid,NeedProfile>,
     pub goals:BTreeMap<AssetUid,Vec<GoalProgram>>,
+    pub logical_graphs:BTreeMap<AssetUid,String>,
     pub facts:BTreeMap<AgentId,WorldFacts>,
     pub knowledge:Vec<AlifeKnowledgeSeed>,
 }
@@ -959,7 +960,17 @@ impl World {
         s.living.residency.adopt_entities(region,ids).map_err(|e|format!("regional spawn: {e:?}"))
     }
     pub(super) fn alife_on_destroy(&mut self,id:u64){if let Some(s)=self.alife_session.as_mut(){s.living.residency.release_entity(id);s.living.bridge.forget_child(id);s.living.bridge.forget_corpse_entity(id);s.gc_pending=true;}}
-    pub(super) fn alife_behavior_interval(&self,entity:u64)->f32{self.alife_session.as_ref().and_then(|s|s.living.bridge.agent_for(entity).map(|id|s.living.lod.current(id))).map_or(0.,|lod|if lod==AiLod::Reduced{0.2}else{0.})}
+    pub(super) fn alife_behavior_interval(&self,entity:u64)->f32{
+        let Some(s)=self.alife_session.as_ref()else{return 0.};
+        let Some(id)=s.living.bridge.agent_for(entity)else{return 0.};
+        let lod=s.living.behavior_lod(id);
+        if lod==AiLod::Full{return 0.}
+        let Some(r)=s.living.runtime().registry().get(id)else{return 0.};
+        let profile=r.simulation_profile;
+        let micros=match lod{AiLod::Full=>profile.full_micros,AiLod::Reduced=>profile.reduced_micros,
+            AiLod::Abstract=>profile.abstract_micros,AiLod::Strategic=>profile.strategic_micros};
+        (micros.get() as f64/1e6).min(f64::from(f32::MAX)) as f32
+    }
     pub fn alife_nav_for(&self,entity:u64)->Option<Arc<crate::nav::NavMeshData>>{
         if let Some(s)=&self.alife_session{
             if let Some(region)=s.living.bridge.agent_for(entity).and_then(|id|s.living.bridge.region(id)).or_else(||s.living.residency.owner(entity)){
@@ -999,22 +1010,6 @@ impl World {
                          ("id",crate::behavior_graph::BgValue::Str(event.id.get().to_string())),
                          ("key",crate::behavior_graph::BgValue::Str(event.key.to_string()))]));
                 }
-                for event in s.living.cognition.behavior.drain_events() {
-                    let (name,agent,action,token)=match event{
-                        BehaviorEvent::Requested(t)=>("alife-action-request",t.token.agent,t.action.get().to_string(),t.token.generation.to_string()),
-                        BehaviorEvent::Materialized(id)=>("alife-materialized",id,String::new(),String::new()),
-                        BehaviorEvent::Dematerialized(id)=>("alife-dematerialized",id,String::new(),String::new()),
-                        BehaviorEvent::Completed(t)=>("alife-action-completed",t.agent,String::new(),t.generation.to_string()),
-                        BehaviorEvent::Failed(t,_)=>("alife-action-failed",t.agent,String::new(),t.generation.to_string()),
-                        BehaviorEvent::Cancelled(t)=>("alife-action-cancelled",t.agent,String::new(),t.generation.to_string()),
-                    };
-                    let root=s.living.bridge.binding(agent).map_or(0,|b|b.root);
-                    if root==0 {continue}
-                    <World as crate::behavior_graph::BgHost>::post_event(self,crate::behavior_graph::BgEvent::new(
-                        name,0,root,[("action",crate::behavior_graph::BgValue::Str(action)),
-                            ("token",crate::behavior_graph::BgValue::Str(token)),
-                            ("agent",crate::behavior_graph::BgValue::Str(agent.get().to_string()))]));
-                }
             }
         }
         let mut candidates:BTreeSet<_>=s.living.lod.tracked().collect();
@@ -1052,6 +1047,32 @@ impl World {
             }
         }
         s.drive_online(self,dt);
+        // Dispatch only the current physical lease, after this frame's LOD decisions.
+        for event in s.living.cognition.behavior.drain_events(){
+            let (name,agent,action,token,work,cursor)=match event{
+                BehaviorEvent::Requested(t)=>{
+                    let now=s.living.runtime().clock().tick();
+                    if t.execution!=ActionExecution::Online||s.living.behavior_execution(t.token.agent)!=ActionExecution::Online
+                        ||!s.living.cognition.behavior.accepts(t.token,ActionExecution::Online,now){continue}
+                    let Some(record)=s.living.runtime().registry().get(t.token.agent)else{continue};
+                    let Some(intent)=record.intent.filter(|i|i.action==t.action)else{continue};
+                    if s.living.cognition.behavior.start(t.token,now).is_err(){continue}
+                    ("alife-action-request",t.token.agent,t.action.get().to_string(),t.token.generation.to_string(),t.invocation_id().to_string(),intent.cursor.to_string())
+                },
+                BehaviorEvent::Materialized(id)=>("alife-materialized",id,String::new(),String::new(),String::new(),String::new()),
+                BehaviorEvent::Dematerialized(id)=>("alife-dematerialized",id,String::new(),String::new(),String::new(),String::new()),
+                BehaviorEvent::Completed(t)=>("alife-action-completed",t.agent,String::new(),t.generation.to_string(),String::new(),String::new()),
+                BehaviorEvent::Failed(t,_)=>("alife-action-failed",t.agent,String::new(),t.generation.to_string(),String::new(),String::new()),
+                BehaviorEvent::Cancelled(t)=>("alife-action-cancelled",t.agent,String::new(),t.generation.to_string(),String::new(),String::new()),
+            };
+            let Some(root)=s.living.bridge.binding(agent).map(|b|b.root)else{continue};
+            <World as crate::behavior_graph::BgHost>::post_event(self,crate::behavior_graph::BgEvent::new(
+                name,0,root,[("action",crate::behavior_graph::BgValue::Str(action)),
+                    ("token",crate::behavior_graph::BgValue::Str(token)),
+                    ("agent",crate::behavior_graph::BgValue::Str(agent.get().to_string())),
+                    ("work",crate::behavior_graph::BgValue::Str(work)),
+                    ("cursor",crate::behavior_graph::BgValue::Str(cursor))]));
+        }
         if was_online.iter().any(|id|s.living.bridge.binding(*id).is_none()){s.gc_pending=true;}
         s.sync_loot_visuals(self);
         s.collect_unused_assets(self);
@@ -1130,7 +1151,17 @@ impl World {
 
     /// Authoring API; all policies are optional and loaded only for A-Life Play.
     pub fn alife_configure_cognition(&mut self,def:AlifeCognitionDefinition)->Result<(),String>{
+        let mut graphs=Vec::new();
+        for (archetype,rel) in def.logical_graphs {
+            let path=crate::gltf::resolve_asset_path(&rel);
+            let text=std::fs::read_to_string(&path).map_err(|e|format!("{}: {e}",path.display()))?;
+            let graph=crate::behavior_graph::load_geb_str(&text).map_err(|e|format!("{}: {e:?}",path.display()))?;
+            graphs.push((archetype,graph));
+        }
         let s=self.alife_session.as_mut().ok_or("no A-Life session")?;
+        for (archetype,graph) in graphs {
+            s.living.cognition.configure_logical_graph(archetype,graph).map_err(|e|format!("{e:?}"))?;
+        }
         for t in def.terrains{
             if s.living.navigation.region(t.region).is_none(){return Err("unknown Smart Terrain region".into())}
             s.living.cognition.terrains.define(t).map_err(|e|format!("{e:?}"))?;
@@ -1465,44 +1496,31 @@ impl World {
     pub fn alife_complete_action(&mut self,entity:u64,generation:u64)->bool {
         let Some(s)=self.alife_session.as_mut()else{return false};
         let Some(id)=s.living.bridge.agent_for(entity)else{return false};
-        let now=s.living.runtime().clock().tick();
-        let action=s.living.cognition.active_action(id).cloned();
-        if s.living.cognition.complete(ActionToken{agent:id,generation},now).is_err(){return false}
-        if let Some(ticket)=action {
-            if let Some(record)=s.living.runtime().registry().get(id).cloned(){
-                if record.intent.is_some_and(|intent|intent.action==ticket.action) {
-                    let _=s.living.set_intent(id,record.revision,None);
-                }
-                if let Some(current)=s.living.runtime().registry().get(id).cloned() {
-                    if current.task.is_some() && current.task==ticket.task {
-                        let _=s.living.runtime_mut().apply_owner_command(Command{
-                            actor:id,expected_revision:current.revision,action:Action::SetTask(None)
-                        });
-                    }
-                }
-            }
-        }
-        true
+        s.living.complete_behavior(ActionToken{agent:id,generation}).is_ok()
     }
     pub fn alife_fail_action(&mut self,entity:u64,generation:u64,reason:ActionFailure)->bool{
         let Some(s)=self.alife_session.as_mut()else{return false};
         let Some(id)=s.living.bridge.agent_for(entity)else{return false};
-        let now=s.living.runtime().clock().tick();
-        let action=s.living.cognition.active_action(id).cloned();
-        if s.living.cognition.fail(ActionToken{agent:id,generation},reason,now).is_err(){return false}
-        if let (Some(ticket),Some(record))=(action,s.living.runtime().registry().get(id).cloned()){
-            if record.intent.is_some_and(|intent|intent.action==ticket.action){
-                let _=s.living.set_intent(id,record.revision,None);
-            }
-            if let Some(current)=s.living.runtime().registry().get(id).cloned(){
-                if current.task.is_some()&&current.task==ticket.task{
-                    let _=s.living.runtime_mut().apply_owner_command(Command{
-                        actor:id,expected_revision:current.revision,action:Action::SetTask(None)
-                    });
-                }
-            }
-        }
-        true
+        s.living.fail_behavior(ActionToken{agent:id,generation},reason).is_ok()
+    }
+    pub fn alife_set_action_progress(&mut self,entity:u64,generation:u64,cursor:u32)->bool{
+        let Some(s)=self.alife_session.as_mut()else{return false};
+        let Some(id)=s.living.bridge.agent_for(entity)else{return false};
+        s.living.set_behavior_progress(ActionToken{agent:id,generation},cursor).is_ok()
+    }
+    pub fn alife_advance_action(&mut self,entity:u64,generation:u64)->bool{
+        let Some(s)=self.alife_session.as_mut()else{return false};
+        let Some(id)=s.living.bridge.agent_for(entity)else{return false};
+        s.living.advance_timed_behavior(ActionToken{agent:id,generation}).is_ok()
+    }
+    pub fn alife_execution_state(&self,entity:u64)->(String,String,String,String){
+        let Some(s)=self.alife_session.as_ref()else{return Default::default()};
+        let Some(id)=s.living.bridge.agent_for(entity)else{return Default::default()};
+        let mode=match s.living.behavior_execution(id){ActionExecution::Online=>"physical",ActionExecution::Offline=>"logical"};
+        let lod=format!("{:?}",s.living.behavior_lod(id));
+        let work=s.living.cognition.active_action(id).map(|t|t.invocation_id().to_string()).unwrap_or_default();
+        let cursor=s.living.runtime().registry().get(id).and_then(|r|r.intent).map(|i|i.cursor.to_string()).unwrap_or_default();
+        (mode.into(),lod,work,cursor)
     }
     pub fn alife_resolve_target(&self,entity:u64,target:AgentId)->Option<u64>{
         let s=self.alife_session.as_ref()?;

@@ -1,0 +1,9 @@
+version: 2
+name: Simulation Action
+nodes:
+  - { id: 1, pos: [0.0, 0.0], kind: on-update }
+  - { id: 2, pos: [240.0, 0.0], kind: alife-advance-action }
+  - { id: 3, pos: [0.0, 160.0], kind: alife-get-intent }
+edges:
+  - { from_node: 1, from_port: 0, to_node: 2, to_port: 0 }
+  - { from_node: 3, from_port: 1, to_node: 2, to_port: 1 }

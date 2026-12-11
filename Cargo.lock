@@ -1569,6 +1569,7 @@ dependencies = [
 name = "graphon_alife"
 version = "0.1.0"
 dependencies = [
+ "graphon_behavior",
  "graphon_simulation",
  "serde",
  "serde_yaml_ng",

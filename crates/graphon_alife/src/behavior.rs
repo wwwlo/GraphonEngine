@@ -7,11 +7,19 @@ use std::collections::{BTreeMap, VecDeque};
 pub struct ActionToken {pub agent:AgentId,pub generation:u64}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActionExecution { Online, Offline }
+impl ActionExecution {
+    pub fn from_lod(materialized:bool,lod:crate::AiLod)->Self {
+        if materialized && lod.online(){Self::Online}else{Self::Offline}
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActionStatus { Pending, Active, Completed, Failed, Cancelled }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionTicket {
     pub token:ActionToken,
+    /// Stable invocation ID; generation is the replaceable execution lease.
+    #[serde(default)] pub work_id:u64,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub progress_tick:Option<SimulationTick>,
     pub action:AssetUid,
     pub goal:Option<AssetUid>,
     pub task:Option<TaskId>,
@@ -62,20 +70,29 @@ impl BehaviorBridge {
         let generation=self.next_generation.checked_add(1).ok_or(ActionBridgeError::Overflow)?;
         self.next_generation=generation;
         let token=ActionToken{agent,generation};
-        let ticket=ActionTicket{token,action,goal,task,claim,execution,status:ActionStatus::Pending,due};
+        let ticket=ActionTicket{token,work_id:generation,progress_tick:None,action,goal,task,claim,execution,status:ActionStatus::Pending,due};
         self.tickets.insert(agent,ticket.clone());
         self.events.push_back(BehaviorEvent::Requested(ticket));
         Ok(token)
     }
     pub fn ticket(&self,agent:AgentId)->Option<&ActionTicket>{self.tickets.get(&agent)}
+    pub fn active(&self,agent:AgentId)->Option<&ActionTicket>{self.ticket(agent).filter(|t|t.is_running())}
+    pub fn accepts(&self,token:ActionToken,execution:ActionExecution,now:SimulationTick)->bool{
+        self.active(token.agent).is_some_and(|t|t.token==token&&t.execution==execution&&now<t.due)
+    }
     pub fn start(&mut self,token:ActionToken,now:SimulationTick)->Result<(),ActionBridgeError> {
         let t=self.tickets.get_mut(&token.agent).ok_or(ActionBridgeError::Stale)?;
         if t.token!=token || t.status!=ActionStatus::Pending || now>=t.due{return Err(ActionBridgeError::Stale)}
-        t.status=ActionStatus::Active;Ok(())
+        t.status=ActionStatus::Active;t.progress_tick=Some(now);Ok(())
+    }
+    pub fn mark_progress(&mut self,token:ActionToken,now:SimulationTick)->Result<(),ActionBridgeError>{
+        let t=self.tickets.get_mut(&token.agent).ok_or(ActionBridgeError::Stale)?;
+        if t.token!=token||!t.is_running()||now>=t.due||t.progress_tick.is_some_and(|p|p>now){return Err(ActionBridgeError::Stale)}
+        t.status=ActionStatus::Active;t.progress_tick=Some(now);Ok(())
     }
     pub fn complete(&mut self,token:ActionToken,now:SimulationTick)->Result<(),ActionBridgeError>{
         let t=self.tickets.get_mut(&token.agent).ok_or(ActionBridgeError::Stale)?;
-        if t.token!=token || !matches!(t.status,ActionStatus::Active|ActionStatus::Pending) || now>t.due {
+        if t.token!=token || !matches!(t.status,ActionStatus::Active|ActionStatus::Pending) || now>=t.due {
             return Err(ActionBridgeError::Stale)
         }
         t.status=ActionStatus::Completed;
@@ -103,9 +120,24 @@ impl BehaviorBridge {
         }
         expired
     }
+    /// Transfer the same invocation, invalidating all callbacks from the old adapter.
+    /// No new deadline, goal, task or claim is allocated.
+    pub fn handoff(&mut self,agent:AgentId,execution:ActionExecution,now:SimulationTick,force:bool)->Result<ActionToken,ActionBridgeError>{
+        let old=self.active(agent).cloned().ok_or(ActionBridgeError::Stale)?;
+        if now>=old.due{return Err(ActionBridgeError::Stale)}
+        if old.execution==execution&&!force{return Ok(old.token)}
+        let generation=self.next_generation.checked_add(1).ok_or(ActionBridgeError::Overflow)?;
+        self.next_generation=generation;
+        let token=ActionToken{agent,generation};
+        let ticket=ActionTicket{token,work_id:old.invocation_id(),execution,
+            status:ActionStatus::Pending,progress_tick:None,..old.clone()};
+        self.tickets.insert(agent,ticket.clone());
+        self.events.push_back(BehaviorEvent::Cancelled(old.token));
+        self.events.push_back(BehaviorEvent::Requested(ticket));
+        Ok(token)
+    }
     pub fn materialized(&mut self,agent:AgentId){self.events.push_back(BehaviorEvent::Materialized(agent));}
     pub fn dematerialized(&mut self,agent:AgentId){
-        self.cancel(agent);
         self.events.push_back(BehaviorEvent::Dematerialized(agent));
     }
     pub fn drain_events(&mut self)->Vec<BehaviorEvent>{self.events.drain(..).collect()}
@@ -115,11 +147,20 @@ impl BehaviorBridge {
     }
     pub fn restore(saved:BehaviorCheckpoint,now:SimulationTick)->Option<Self>{
         let mut tickets=BTreeMap::new();
-        for t in saved.tickets {
+        let mut generations=std::collections::BTreeSet::new();
+        let mut invocations=std::collections::BTreeSet::new();
+        for mut t in saved.tickets {
+            if t.work_id==0{t.work_id=t.token.generation;}
+            if t.progress_tick.is_some_and(|p|p>now)||t.work_id>t.token.generation||!generations.insert(t.token.generation)||!invocations.insert(t.work_id){return None}
             if t.token.generation==0 || t.token.generation>saved.next_generation || t.due<=now
                 || !matches!(t.status,ActionStatus::Pending|ActionStatus::Active)
                 || tickets.insert(t.token.agent,t).is_some() {return None}
         }
         Some(Self{next_generation:saved.next_generation,tickets,events:VecDeque::new()})
     }
+}
+
+impl ActionTicket {
+    pub fn is_running(&self)->bool{matches!(self.status,ActionStatus::Pending|ActionStatus::Active)}
+    pub fn invocation_id(&self)->u64{if self.work_id==0{self.token.generation}else{self.work_id}}
 }

@@ -125,7 +125,7 @@ impl LivingWorld {
         // Keep the registry dirty feed for the next simulation tick (health
         // changes can wake a sleeping travel job). Update online spatial facts
         // directly without draining unrelated changes.
-        for (id,_) in &results{if let Some(r)=self.runtime.registry().get(*id).filter(|r|r.is_alive()){self.spatial.update(*id,r.region,r.position)}else{self.spatial.remove(*id);self.lod.forget(*id);self.channel_lod.forget(*id);self.cancel_travel(*id);}}
+        for (id,_) in &results{if let Some(r)=self.runtime.registry().get(*id).filter(|r|r.is_alive()){self.spatial.update(*id,r.region,r.position)}else{self.spatial.remove(*id);self.lod.forget(*id);self.channel_lod.forget(*id);let now=self.runtime.clock().tick();self.cognition.cancel_with_registry(self.runtime.registry_mut(),*id,now);self.cancel_travel(*id);}}
         results
     }
     pub fn adopt_binding(&mut self,id:AgentId,binding:EntityBinding)->Result<(),BridgeError>{
@@ -133,7 +133,8 @@ impl LivingWorld {
         self.cognition.on_materialized(id,self.runtime.clock().tick());
         self.strategic.combat.stop_for(id);
         self.runtime.cancel(id);cancel(&mut self.travel_due,&mut self.travel_at,id);
-        if !self.lod.current(id).online(){self.lod.confirm(id,AiLod::Full,self.runtime.clock().tick());}Ok(())
+        if !self.lod.current(id).online(){self.lod.confirm(id,AiLod::Full,self.runtime.clock().tick());}
+        self.reconcile_behavior(id,true);Ok(())
     }
     pub fn mark_dead(&mut self,id:AgentId)->Result<(),RegistryError>{
         let record=self.runtime.registry().get(id).cloned().ok_or(RegistryError::MissingAgent)?;
@@ -329,6 +330,7 @@ impl LivingWorld {
         self.strategic.trade.release_agent(id);
         let tick=self.runtime.clock().tick();
         self.lod.confirm(id,AiLod::Abstract,tick);
+        self.reconcile_behavior(id,false);
         self.resume_at_exit(id).map_err(|_|BridgeError::Stale)?;
         if let Ok(due)=tick.checked_next(){let interval=self.channel_interval(id,SimulationChannel::Behavior,AiLod::Abstract);let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}
         Ok(())
@@ -408,9 +410,10 @@ impl LivingWorld {
                 code:"offline_advance".into(),elapsed_micros:nav_elapsed,
                 details:format!("pending_routes={}",travel.len())});
             let cognition_start=std::time::Instant::now();
-            cognition.tick_filtered(tick,quantum,registry,work_budget,
+            cognition.tick_with_lod(tick,quantum,registry,work_budget,
                 |id|quests.schedule_locked(id,tick),
-                |id,terrain,job|!quests.terrain_reserved(terrain,job,id,tick));
+                |id,terrain,job|!quests.terrain_reserved(terrain,job,id,tick),
+                |id|channels.current(SimulationChannel::Behavior,id));
             debugger.record(TraceRecord{tick,agent:None,stage:DebugStage::Cognition,
                 code:"decision_tick".into(),
                 elapsed_micros:cognition_start.elapsed().as_micros().min(u64::MAX as u128) as u64,
@@ -510,6 +513,41 @@ impl LivingWorld {
     }
     pub fn channel_lod(&self)->&ChannelLodManager{&self.channel_lod}
     pub fn channel_plans(&self)->&[ChannelPlan]{&self.channel_plans}
+    pub fn behavior_lod(&self,id:AgentId)->AiLod{
+        self.channel_lod.current(SimulationChannel::Behavior,id).unwrap_or_else(||self.lod.current(id))
+    }
+    pub fn behavior_execution(&self,id:AgentId)->ActionExecution{
+        ActionExecution::from_lod(self.bridge.binding(id).is_some(),self.behavior_lod(id))
+    }
+    fn reconcile_behavior(&mut self,id:AgentId,replay:bool){
+        let now=self.runtime.clock().tick();
+        let mode=self.behavior_execution(id);
+        let force=replay&&mode==ActionExecution::Online;
+        self.cognition.reconcile_execution(self.runtime.registry_mut(),id,mode,now,force);
+        if self.runtime.registry().get(id).is_some_and(|r|self.cognition.programs(r.archetype).is_some()){
+            self.cognition.wake(id,now);
+        }
+    }
+    pub fn complete_behavior(&mut self,token:ActionToken)->Result<(),CognitionError>{
+        if self.behavior_execution(token.agent)!=ActionExecution::Online{return Err(CognitionError::Stale)}
+        let now=self.runtime.clock().tick();
+        self.cognition.complete(self.runtime.registry_mut(),token,ActionExecution::Online,now)
+    }
+    pub fn fail_behavior(&mut self,token:ActionToken,reason:ActionFailure)->Result<(),CognitionError>{
+        if self.behavior_execution(token.agent)!=ActionExecution::Online{return Err(CognitionError::Stale)}
+        let now=self.runtime.clock().tick();
+        self.cognition.fail_with_registry(self.runtime.registry_mut(),token,ActionExecution::Online,reason,now)
+    }
+    pub fn advance_timed_behavior(&mut self,token:ActionToken)->Result<(),CognitionError>{
+        if self.behavior_execution(token.agent)!=ActionExecution::Online{return Err(CognitionError::Stale)}
+        let now=self.runtime.clock().tick();
+        self.cognition.advance_timed_online(self.runtime.registry_mut(),token,now)
+    }
+    pub fn set_behavior_progress(&mut self,token:ActionToken,cursor:u32)->Result<(),CognitionError>{
+        if self.behavior_execution(token.agent)!=ActionExecution::Online{return Err(CognitionError::Stale)}
+        let now=self.runtime.clock().tick();
+        self.cognition.set_progress(self.runtime.registry_mut(),token,ActionExecution::Online,cursor,now)
+    }
     fn apply_channel_lod(&mut self, inputs:&[LodInput]){
         self.channel_plans.clear();
         let tick=self.runtime.clock().tick();
@@ -518,7 +556,7 @@ impl LivingWorld {
             let logical=matches!(channel,SimulationChannel::Behavior|SimulationChannel::Navigation);
             let channel_inputs:Vec<_>=inputs.iter().filter_map(|i|{
                 let r=self.runtime.registry().get(i.agent).filter(|r|r.is_alive())?;
-                if logical && r.life()!=LifeState::Unmaterialized{return None}
+                if channel==SimulationChannel::Navigation && r.life()!=LifeState::Unmaterialized{return None}
                 Some(ChannelInput{entity:i.agent,distance:i.distance,
                     resident:if logical{i.resident}else{self.bridge.binding(i.agent).is_some()},
                     critical:i.critical,visible:i.visible,audible:i.audible,
@@ -530,7 +568,7 @@ impl LivingWorld {
                 _=>0,
             };
             let Some(plan)=self.channel_lod.plan(channel,tick.get(),debt,&channel_inputs)else{continue};
-            // Online Behavior/Navigation and physical channels are policy-only
+            // Online Navigation and physical channels are policy-only
             // until their adapters exist. Do not mark their requests as applied.
             if logical {
                 if let Ok(next)=tick.checked_next(){
@@ -539,7 +577,8 @@ impl LivingWorld {
                         match channel{
                             SimulationChannel::Behavior=>{
                                 let interval=self.channel_interval(d.entity,channel,d.desired);
-                                if !self.runtime.set_job_interval(d.entity,interval){
+                                self.reconcile_behavior(d.entity,false);
+                                if self.bridge.binding(d.entity).is_none()&&!self.runtime.set_job_interval(d.entity,interval){
                                     let _=self.runtime.schedule(ScheduledJob{agent:d.entity,due:next,priority:0,interval});
                                 }
                             },
@@ -587,7 +626,8 @@ impl LivingWorld {
                     else{self.cognition.on_dematerialized(d.agent,tick);self.strategic.trade.release_agent(d.agent);}
                 }
                 self.lod.confirm(d.agent,d.desired,tick);
-                if d.desired.online(){self.runtime.cancel(d.agent);cancel(&mut self.travel_due,&mut self.travel_at,d.agent);self.channel_lod.forget_channel(SimulationChannel::Behavior,d.agent);self.channel_lod.forget_channel(SimulationChannel::Navigation,d.agent);}
+                if d.desired.online()!=actual_online{self.reconcile_behavior(d.agent,false);}
+                if d.desired.online(){self.runtime.cancel(d.agent);cancel(&mut self.travel_due,&mut self.travel_at,d.agent);self.channel_lod.forget_channel(SimulationChannel::Navigation,d.agent);}
                 else if let Ok(due)=tick.checked_next(){
                     let interval=self.channel_interval(d.agent,SimulationChannel::Behavior,d.desired);
                     let _=self.runtime.schedule(ScheduledJob{agent:d.agent,due,priority:0,interval});

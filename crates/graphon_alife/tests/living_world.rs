@@ -285,3 +285,57 @@ fn independent_channels_drive_offline_cadence_and_roundtrip() {
     assert_eq!(restored.runtime().scheduler().jobs().next().unwrap().interval,AiLod::Full.interval_ticks(quantum));
     assert!(restored.travel(id).is_some());
 }
+
+#[test]
+fn shared_behavior_action_survives_mode_switch_and_checkpoint(){
+    let (mut w,id)=fixture();
+    let goal=GoalDefinition{id:asset(8501),base:1.,weight:1.,considerations:vec![],emergency:false,cooldown_ticks:0,min_commit_ticks:0,inertia:0.};
+    let effect=Condition{key:asset(9001),value:FactValue::Bool(true)};
+    let action=ActionSpec{id:asset(8001),preconditions:vec![],effects:vec![effect.clone()],cost:10,online_only:false,needs_claim:false};
+    w.cognition.configure(asset(1),vec![GoalProgram{goal,desired:vec![effect],actions:vec![action],relief:Default::default()}]).unwrap();
+    let graph=serde_yaml_ng::from_str(include_str!("../../../assets/behaviors/simulation_action.geb")).unwrap();
+    w.cognition.configure_logical_graph(asset(1),graph).unwrap();
+    w.initialize_decisions();
+    fn ticks(w:&mut LivingWorld,n:u64){
+        let dt=Duration::from_micros(w.runtime().clock().tick_micros());
+        for _ in 0..n {w.advance(dt,&mut SerialExecutor,|_|Action::None,&mut Vec::new()).unwrap();}
+    }
+    ticks(&mut w,1);
+    let first=w.cognition.active_action(id).unwrap().clone();
+    assert_eq!(first.execution,ActionExecution::Offline);
+    ticks(&mut w,3);
+    let load=w.residency.begin(region(1),ResidencyState::Loading).unwrap();
+    w.residency.finish_load(load,&[]).unwrap();
+    let mut host=Host::default();
+    let mut cfg=LodConfig::default();
+    cfg.dwell_ticks=0;
+    let near=LodInput{agent:id,distance:0.,resident:true,critical:false,visible:false,audible:false,override_lod:None};
+    assert!(w.apply_lod(cfg,&[near],&mut host).iter().all(|(_,r)|r.is_ok()));
+    let physical=w.cognition.active_action(id).unwrap().clone();
+    assert_eq!(physical.execution,ActionExecution::Online);
+    assert_eq!(physical.invocation_id(),first.invocation_id());
+    assert_eq!(physical.due,first.due);
+    assert_ne!(physical.token,first.token);
+    assert!(w.complete_behavior(first.token).is_err());
+    assert_eq!(w.runtime().registry().get(id).unwrap().intent.unwrap().cursor,3);
+    w.set_behavior_progress(physical.token,6).unwrap();
+    assert!(w.set_behavior_progress(physical.token,5).is_err());
+    ticks(&mut w,1);
+    let far=LodInput{distance:10000.,..near};
+    assert!(w.apply_lod(cfg,&[far],&mut host).iter().all(|(_,r)|r.is_ok()));
+    let logical=w.cognition.active_action(id).unwrap().clone();
+    assert_eq!(logical.execution,ActionExecution::Offline);
+    assert_eq!(logical.invocation_id(),first.invocation_id());
+    assert_eq!(logical.due,first.due);
+    assert_ne!(logical.token,physical.token);
+    assert!(w.complete_behavior(physical.token).is_err());
+    assert_eq!(w.runtime().registry().get(id).unwrap().intent.unwrap().cursor,6);
+    let yaml=serde_yaml_ng::to_string(&w.checkpoint()).unwrap();
+    let mut restored=LivingWorld::restore(serde_yaml_ng::from_str(&yaml).unwrap()).unwrap();
+    assert_eq!(restored.cognition.active_action(id).unwrap(),&logical);
+    ticks(&mut restored,4);
+    assert_eq!(restored.cognition.facts(id).unwrap().0.get(&asset(9001)),Some(&FactValue::Bool(true)));
+    assert!(restored.runtime().registry().get(id).unwrap().intent.is_none());
+    assert!(restored.cognition.active_action(id).is_none());
+    assert!(restored.complete_behavior(logical.token).is_err());
+}

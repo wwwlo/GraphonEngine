@@ -254,3 +254,8 @@ goals:
         8013: { Fatigue: 0.65 }
 facts: {}
 knowledge: []
+
+logical_graphs:
+  7000201: behaviors/simulation_action.geb
+  7000202: behaviors/simulation_action.geb
+  7000203: behaviors/simulation_action.geb

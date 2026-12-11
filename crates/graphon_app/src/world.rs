@@ -2559,6 +2559,16 @@ impl crate::behavior_graph::BgHost for World {
             ||(String::new(),String::new()),
             |t|(t.action.get().to_string(),t.token.generation.to_string()))
     }
+    fn alife_execution_state(&self,entity:u64)->(String,String,String,String){
+        World::alife_execution_state(self,entity)
+    }
+    fn alife_set_action_progress(&mut self,entity:u64,generation:&str,cursor:&str)->bool{
+        let (Ok(g),Ok(c))=(generation.parse::<u64>(),cursor.parse::<u32>())else{return false};
+        World::alife_set_action_progress(self,entity,g,c)
+    }
+    fn alife_advance_action(&mut self,entity:u64,generation:&str)->bool{
+        generation.parse::<u64>().ok().is_some_and(|g|World::alife_advance_action(self,entity,g))
+    }
     fn alife_goal(&self,entity:u64)->String{
         self.alife_get_goal(entity).map_or_else(String::new,|g|g.get().to_string())
     }

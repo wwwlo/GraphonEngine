@@ -468,6 +468,18 @@ impl AgentRegistry {
 
     pub fn set_intent(&mut self,id:AgentId,revision:u64,intent:Option<AgentIntent>)->Result<(),RegistryError>{self.update(id,revision,|r|{r.intent=intent;Ok(())})}
 
+    pub fn begin_intent(&mut self,id:AgentId,revision:u64,intent:AgentIntent,task:Option<TaskId>)->Result<(),RegistryError>{
+        self.update(id,revision,|r|{r.intent=Some(intent);if task.is_some(){r.task=task;}Ok(())})
+    }
+    /// Clear a completed invocation and only its matching task atomically.
+    pub fn finish_intent(&mut self,id:AgentId,revision:u64,action:AssetUid,task:Option<TaskId>)->Result<(),RegistryError>{
+        self.update(id,revision,|r|{
+            if r.intent.is_none_or(|i|i.action!=action){return Err(RegistryError::InvalidReference)}
+            r.intent=None;
+            if task.is_some()&&r.task==task{r.task=None;}
+            Ok(())
+        })
+    }
     pub fn validate_online_state(&self,id:AgentId,region:RegionId,position:[f32;3],state:&AgentHandoffState)->Result<(),RegistryError>{
         let old=self.get(id).ok_or(RegistryError::MissingAgent)?;
         if !old.is_alive(){return Err(RegistryError::InvalidLifecycle)}

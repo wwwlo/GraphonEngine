@@ -89,6 +89,10 @@ fn build(opt:&Options)->Result<LivingWorld,String>{
             world.cognition.configure(archetype,goals)
                 .map_err(|e|format!("goals: {e:?}"))?;
         }
+        for (archetype,rel) in cognition.logical_graphs {
+            let graph:graphon_behavior::BehaviorGraph=read_yaml(&root.join("assets"),&rel)?;
+            world.cognition.configure_logical_graph(archetype,graph).map_err(|e|format!("logical graph: {e:?}"))?;
+        }
         for (agent,facts) in cognition.facts {
             if world.runtime().registry().get(agent).is_none(){
                 return Err("unknown A-Life fact owner".into())

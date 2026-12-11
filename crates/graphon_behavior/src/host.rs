@@ -415,6 +415,9 @@ pub trait BgHost {
     fn alife_need(&self, _entity:u64, _name:&str)->Option<f32>{None}
     fn alife_intent(&self, _entity:u64)->(String,String){(String::new(),String::new())}
     fn alife_goal(&self, _entity:u64)->String{String::new()}
+    fn alife_execution_state(&self,_entity:u64)->(String,String,String,String){Default::default()}
+    fn alife_set_action_progress(&mut self,_entity:u64,_generation:&str,_cursor:&str)->bool{false}
+    fn alife_advance_action(&mut self,_entity:u64,_generation:&str)->bool{false}
     fn alife_request_goal(&mut self, _entity:u64, _goal:&str)->bool{false}
     fn alife_claim_job(&mut self, _entity:u64, _terrain:&str, _job:&str, _ttl:u64)->bool{false}
     fn alife_resolve_target(&self, _entity:u64, _target:&str)->u64{0}

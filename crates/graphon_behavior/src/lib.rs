@@ -30,6 +30,8 @@ pub mod registry;
 pub mod runtime;
 pub mod save;
 pub mod spline_nodes;
+pub mod simulation_nodes;
+pub mod portable_action;
 pub mod testutil;
 pub mod vehicle;
 pub mod vehicle_api_nodes;
