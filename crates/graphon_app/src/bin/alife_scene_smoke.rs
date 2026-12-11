@@ -71,8 +71,78 @@ fn state(world: &World, n: u64) -> ResidencyState {
         .unwrap()
         .state
 }
+fn check_graph(world: &World) {
+    let debug = world.alife_debug_snapshot(None, 100).unwrap();
+    let graph = world.alife_graph_snapshot(None, 256).unwrap();
+    assert!(graph.live);
+    assert_eq!(graph.regions.len(), 3);
+    assert_eq!(graph.portals.len(), 4);
+    assert_eq!(graph.total, debug.total_agents);
+    assert_eq!(graph.online, debug.active_agents);
+    assert_eq!(
+        graph.regions.iter().map(|r| r.total).sum::<usize>(),
+        graph.total
+    );
+    assert_eq!(
+        graph.regions.iter().map(|r| r.online).sum::<usize>(),
+        graph.online
+    );
+    assert_eq!(
+        graph
+            .regions
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Лагерь", "Рынок", "Завод"]
+    );
+    assert!(graph.portals.iter().all(|p| p.capacity == Some(2)));
+    for r in &graph.regions {
+        let local = world.alife_graph_snapshot(Some(r.id), 256).unwrap();
+        assert_eq!(local.selected_total, r.total);
+        assert!(local.agents.iter().all(|a| a.region == r.id));
+        assert_eq!(local.total, graph.total);
+        assert_eq!(r.state, Some(state(world, r.id.get())));
+    }
+    let limited = world.alife_graph_snapshot(None, 1).unwrap();
+    assert_eq!(limited.agents.len(), 1);
+    assert_eq!(limited.total, graph.total);
+    for a in &graph.agents {
+        if let Some(raw) = debug.agents.iter().find(|r| r.id == a.id) {
+            if raw.goal.is_some() {
+                assert!(
+                    ["Пополнить запасы", "Восстановить силы"].contains(&a.names.goal.as_str()),
+                    "unknown demo goal: {:?}",
+                    a.names
+                );
+            }
+            if raw.action.is_some() {
+                assert!(
+                    a.names.action.starts_with("Работать")
+                        || a.names.action.starts_with("Отдыхать"),
+                    "unknown demo action: {:?}",
+                    a.names
+                );
+            }
+            if raw.task.is_some() {
+                assert!(
+                    !a.names.task.contains("без названия"),
+                    "unknown demo task: {:?}",
+                    a.names
+                );
+            }
+        }
+    }
+    println!("ALIFE_GLOBAL_GRAPH regions={} portals={} alive={} online={} moving={} waiting={} named_goals={} named_actions={}",
+        graph.regions.len(),graph.portals.len(),graph.total,graph.online,
+        graph.portals.iter().map(|p|p.moving).sum::<usize>(),
+        graph.portals.iter().map(|p|p.waiting).sum::<usize>(),
+        graph.agents.iter().filter(|a|a.names.goal!="—").count(),
+        graph.agents.iter().filter(|a|a.names.action!="—").count());
+}
+
 fn check_nameplates(world: &World) {
     let snapshot = world.alife_debug_snapshot(None, 100).unwrap();
+    check_graph(world);
     let plates = world.alife_nameplates(world.play_cam.pos, 1000., 256);
     let ids: std::collections::BTreeSet<_> = plates.iter().map(|p| p.agent).collect();
     assert_eq!(ids.len(), plates.len(), "duplicate NPC label");
@@ -155,6 +225,13 @@ fn main() {
     world.project_path = project_path.into();
     world.scene_path = path.into();
     assert!(world.navmesh.is_some(), "missing primary NavMesh");
+    let preview = world.alife_graph_preview().expect("edit graph");
+    assert!(!preview.live);
+    assert_eq!(preview.regions.len(), 3);
+    assert_eq!(preview.portals.len(), 4);
+    assert_eq!(preview.total, 8);
+    assert!(preview.regions.iter().all(|r| r.state.is_none()));
+    println!("ALIFE_GRAPH_PREVIEW PASS");
     world.start_play();
     let initial = world
         .alife_debug_snapshot(None, 100)

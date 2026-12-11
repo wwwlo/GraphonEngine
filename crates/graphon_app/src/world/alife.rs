@@ -5,6 +5,8 @@ use serde::{Deserialize,Serialize};
 use std::collections::{BTreeMap,BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
+#[path = "alife_inspector.rs"] mod inspector;
+pub use inspector::*;
 
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(default,deny_unknown_fields)]
@@ -196,6 +198,7 @@ pub struct AlifeSave {
 }
 pub struct AlifeSession {
     pub living:LivingWorld,
+    names: AlifeDisplayNames,
     primary:RegionId,
     player_region:RegionId,
     navmeshes:BTreeMap<RegionId,Arc<crate::nav::NavMeshData>>,
@@ -226,7 +229,7 @@ pub struct AlifeSession {
 }
 impl AlifeSession {
     fn new(living:LivingWorld,primary:RegionId)->Self{
-        Self{living,primary,player_region:primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),reports:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false,templates:BTreeMap::new(),lod_overrides:BTreeMap::new(),retry_lod:BTreeMap::new(),region_ui:BTreeMap::new(),region_probes:BTreeMap::new(),loot_prefab:None,loot_visuals:BTreeMap::new(),asset_keep:None,gc_pending:false,portal_yaw:BTreeMap::new(),stream_primary:false,dormant:BTreeMap::new(),opaque_shader_leases:BTreeMap::new()}
+        Self{living,names:AlifeDisplayNames::default(),primary,player_region:primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),reports:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false,templates:BTreeMap::new(),lod_overrides:BTreeMap::new(),retry_lod:BTreeMap::new(),region_ui:BTreeMap::new(),region_probes:BTreeMap::new(),loot_prefab:None,loot_visuals:BTreeMap::new(),asset_keep:None,gc_pending:false,portal_yaw:BTreeMap::new(),stream_primary:false,dormant:BTreeMap::new(),opaque_shader_leases:BTreeMap::new()}
     }
     fn mark_loaded(&mut self,region:RegionId,ids:Vec<u64>,nav:Option<Arc<crate::nav::NavMeshData>>)->Result<(),String>{
         let t=self.living.residency.begin(region,ResidencyState::Loading).map_err(|e|format!("{e:?}"))?;
@@ -733,6 +736,7 @@ impl World {
         if def.streaming.iter().any(|p|!p.valid()||living.navigation.region(p.region).is_none()){return Err("invalid streaming policy".into())}
         living.initialize_decisions();
         let mut session=AlifeSession::new(living,def.primary);
+        session.names=AlifeDisplayNames::load(&self.project_path);
         session.portal_yaw=portal_yaw;session.stream_primary=def.stream_primary;session.opaque_shader_leases=def.opaque_shader_leases;
         session.loot_prefab=def.loot_prefab;session.asset_keep=Some(AssetKeep::capture(self));
         session.navmeshes=navmeshes;session.presentation=presentation;session.streaming=def.streaming;session.lod_config=def.lod;
@@ -1491,6 +1495,7 @@ impl World {
         if save.logical.schema>2{return Err("unsupported A-Life checkpoint schema".into())}
         let living=LivingWorld::restore(save.logical).map_err(|e|format!("{e:?}"))?;
         let mut s=AlifeSession::new(living,save.primary);
+        s.names=AlifeDisplayNames::load(&self.project_path);
         s.player_region=save.player_region.unwrap_or(save.primary);
         s.stream_primary=save.stream_primary;s.dormant=save.dormant;s.opaque_shader_leases=save.opaque_shader_leases;
         s.portal_yaw=save.portal_yaw;
@@ -1847,6 +1852,10 @@ pub struct AlifeNameplate {
     pub health: f32,
     pub max_health: f32,
     pub goal: Option<AssetUid>,
+    pub activity_names: AlifeActivityNames,
+    pub faction_name: String,
+    pub region_name: String,
+    pub travel_name: Option<String>,
     pub action: Option<AssetUid>,
     pub task: Option<TaskId>,
     pub target: Option<AgentId>,
@@ -1908,6 +1917,7 @@ impl World {
                 region: r.region, faction: r.faction, lod: living.lod.current(r.id),
                 health: r.health, max_health: r.max_health,
                 goal: living.cognition.selector.current(r.id).map(|g| g.id),
+                activity_names: s.names.describe(living,r), faction_name:s.names.faction(r.faction), region_name:s.names.region(r.region), travel_name:living.travel(r.id).map(|t|s.names.region(t.route.destination)),
                 action: living.cognition.active_action(r.id).map(|t| t.action).or(r.intent.map(|i| i.action)),
                 task: r.task, target: r.target,
                 travel: living.travel(r.id).map(|t| (t.route.destination, t.status)),

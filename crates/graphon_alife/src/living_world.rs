@@ -254,6 +254,7 @@ impl LivingWorld {
     pub fn runtime_mut(&mut self)->&mut SimulationRuntime{&mut self.runtime}
     /// Maximum completed arrivals per portal per logical tick. Zero closes
     /// traffic admission without invalidating the topology. Absent = unlimited.
+    pub fn portal_capacity(&self,id:PortalId)->Option<u32>{self.portal_capacity.get(&id).copied()}
     pub fn set_portal_capacity(&mut self,id:PortalId,capacity:u32)->Result<(),NavigationError>{if self.navigation.portal(id).is_none(){return Err(NavigationError::InvalidEdge)}self.portal_capacity.insert(id,capacity);Ok(())}
     pub fn travel(&self,id:AgentId)->Option<&OfflineTravel>{self.travel.get(&id)}
     fn queue_travel(&mut self,id:AgentId,due:SimulationTick){queue(&mut self.travel_due,&mut self.travel_at,id,due);}

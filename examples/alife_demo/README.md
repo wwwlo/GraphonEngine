@@ -12,11 +12,12 @@ Open the scene using `examples/alife_demo/run_editor.cmd` from the repository. I
 
 Each region has its own baked .genav, unique static entity IDs, physical ground slab, and color-coded portals. East gates are cyan, west gates amber. Green and blue pads indicate work and rest. The 8 persistent seed agents use colored physical cube proxies (rangers green, bandits red, trader yellow); additional NPCs can spawn through population rules. No NPC is duplicated in the static scene.
 
-The project automatically reads the four YAML definitions in this folder:
+The project automatically reads these YAML definitions in this folder:
 - alife_world.yaml: roster, regions, directed portal routes, capacity, LOD and streaming bounds.
 - alife_cognition.yaml: work/rest goals, needs, Smart Terrain jobs and claims.
 - alife_strategic.yaml: factions, squads, trade, markets, caravans, populations, combat and world events.
 - alife_quests.yaml: hard protection of trader AgentId 105.
+- alife_names.yaml: optional Russian display names for regions, factions, goals, actions and tasks. Edit names by stable ID; no changes to simulation/save format. Loaded at Play start and save restore. Missing names are shown explicitly.
 
 ## Manual Play checklist
 
@@ -25,6 +26,10 @@ The project automatically reads the four YAML definitions in this folder:
 3. Live NPC labels are shown automatically during editor Play (AgentId, faction, region, LOD, HP, fatigue, threat, goal/action/task/target and travel destination/status). Toggle the Russian checkbox Подписи НПС in the A-Life panel to hide them. Labels use current mesh bounds, ignore offline/dead agents, and are limited to 64 nearby bindings within 80 m. This is a debug overlay, not a depth-tested game HUD. In the A-Life editor panel, enable Validation / Simulation debugger and inspect agent IDs, LOD, location, health, goals, claims, market and event counts. Seed agents 102 and 104 have opposing multi-region destinations. Agent 105 is the protected trader. Agent 107 has loot inventory.
 4. Save in Play, continue, restore and compare tick, persistent agent count, region ownership, inventory and health. Return to the far west of the camp (X=-20 m) to observe unloading of regions 2 and 3.
 5. The scene uses a fly observer, not a fully authored player character or interactive combat animation. Detailed online action execution requires Behavior Graph authoring. Offline strategic simulation and World materialization are independent of those visuals.
+
+## Global navigation graph
+
+Open A-Life → Глобальный граф. In Edit the graph previews project and scene topology; in Play it refreshes every 250 ms from the live NavigationGraph, including unloaded regions, directed portal state, arrivals in progress and waiting agents, territory owners, threat and all living population counts. Click a region to filter the NPC list, a portal to inspect cost/capacity/coordinates, and an NPC to highlight the remaining route. Zoom with the wheel, pan by dragging, fit with Вписать граф; Обновить rereads Edit configuration. The NPC detail list is bounded to 256 rows per filter; aggregate counts are not capped. Read-only diagnostics; topology changes are authored elsewhere.
 
 ## Automated checks
 

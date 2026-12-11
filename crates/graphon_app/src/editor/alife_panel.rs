@@ -230,6 +230,9 @@ pub(crate) fn show(ctx:&egui::Context,world:&mut World,_session:&mut EditorSessi
                 }
             }
             ui.checkbox(&mut state.preview,"Preview");
+        });
+        ui.horizontal(|ui|{
+            if ui.button("Глобальный граф").clicked(){super::alife_global_graph::toggle(ctx);}
             let mut labels=super::alife_nameplates::enabled(ctx);
             if ui.checkbox(&mut labels,"Подписи НПС").changed(){super::alife_nameplates::set_enabled(ctx,labels);}
         });

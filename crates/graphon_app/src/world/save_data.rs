@@ -746,6 +746,7 @@ impl World {
         let staged = if let Some(alife) = &save.runtime.alife {
             let mut world = Self::from_scene_in(&scene, &self.assets);
             world.project = self.project.clone();
+            world.project_path = self.project_path.clone();
             let session = world.prepare_alife_restore(alife.clone())?;
             Some((world, session))
         } else { None };

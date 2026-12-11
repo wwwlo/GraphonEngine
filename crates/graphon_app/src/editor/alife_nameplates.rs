@@ -35,7 +35,7 @@ fn project(vp: Mat4, screen: Rect, point: Vec3) -> Option<Pos2> {
 fn optional_id(value: Option<u64>) -> String {
     value.map_or_else(|| "—".into(), |n| n.to_string())
 }
-fn lod_label(lod: graphon_alife::AiLod) -> &'static str {
+pub(super) fn lod_label(lod: graphon_alife::AiLod) -> &'static str {
     use graphon_alife::AiLod::*;
     match lod {
         Full => "полный",
@@ -45,7 +45,7 @@ fn lod_label(lod: graphon_alife::AiLod) -> &'static str {
         Event => "событийный",
     }
 }
-fn travel_label(status: graphon_alife::TravelStatus) -> &'static str {
+pub(super) fn travel_label(status: graphon_alife::TravelStatus) -> &'static str {
     use graphon_alife::TravelStatus::*;
     match status {
         Moving => "в пути",
@@ -57,17 +57,25 @@ fn travel_label(status: graphon_alife::TravelStatus) -> &'static str {
 fn label(n: &AlifeNameplate) -> String {
     let travel = n.travel.map_or_else(
         || "—".into(),
-        |(r, state)| format!("регион {}, {}", r.get(), travel_label(state)),
+        |(r, state)| {
+            format!(
+                "{}, {}",
+                n.travel_name
+                    .clone()
+                    .unwrap_or_else(|| format!("Регион {}", r.get())),
+                travel_label(state)
+            )
+        },
     );
     let fatigue = n
         .fatigue
         .map_or_else(|| "—".into(), |v| format!("{:.0}%", v * 100.0));
     format!(
-        "НПС №{} | Фракция {}\nРегион {} | ИИ: {}\nЗдоровье {:.0}/{:.0} | Усталость {}\nУгроза {:.2} | Цель {}\nДействие {} | Задача {}\nПротивник/цель {}\nМаршрут: {}",
-        n.agent.get(), optional_id(n.faction.map(|id|id.get())), n.region.get(), lod_label(n.lod),
+        "НПС №{} | {}\n{} | ИИ: {}\nЗдоровье {:.0}/{:.0} | Усталость {}\nУгроза {:.2}\nЦель: {}\nДействие: {}\nЗадача: {}\nЦелевой НПС: {}\nМаршрут: {}",
+        n.agent.get(), n.faction_name, n.region_name, lod_label(n.lod),
         n.health, n.max_health, fatigue, n.threat,
-        optional_id(n.goal.map(|id|id.get())), optional_id(n.action.map(|id|id.get())),
-        optional_id(n.task.map(|id|id.get())), optional_id(n.target.map(|id|id.get())), travel,
+        n.activity_names.goal, n.activity_names.action,
+        n.activity_names.task, optional_id(n.target.map(|id|id.get())), travel,
     )
 }
 
@@ -84,7 +92,7 @@ fn paint(painter: &egui::Painter, screen: Rect, vp: Mat4, plates: &[AlifeNamepla
         let Some(anchor) = project(vp, screen, n.anchor) else {
             continue;
         };
-        let galley = painter.layout_no_wrap(label(n), FontId::monospace(11.0), Color32::WHITE);
+        let galley = painter.layout(label(n), FontId::monospace(11.0), Color32::WHITE, 290.0);
         let size = galley.size() + Vec2::new(12.0, 16.0);
         let mut rect = Rect::from_min_size(anchor - Vec2::new(size.x * 0.5, size.y + 8.0), size);
         // Prefer near labels; shift up to two rows to avoid hiding adjacent NPCs.
@@ -172,6 +180,14 @@ mod tests {
             health: 50.,
             max_health: 100.,
             goal: None,
+            activity_names: crate::world::alife::AlifeActivityNames {
+                goal: "Пополнить запасы".into(),
+                action: "Работать".into(),
+                task: "Дежурство".into(),
+            },
+            faction_name: "Охрана".into(),
+            region_name: "Лагерь".into(),
+            travel_name: None,
             action: None,
             task: None,
             target: None,
@@ -184,6 +200,9 @@ mod tests {
         assert!(label(&n).contains("Здоровье 50/100"));
         assert!(label(&n).contains("ИИ: полный"));
         assert!(label(&n).contains("Усталость 25%"));
+        assert!(label(&n).contains("Цель: Пополнить запасы"));
+        assert!(label(&n).contains("Действие: Работать"));
+        assert!(label(&n).contains("Задача: Дежурство"));
         assert_eq!(travel_label(graphon_alife::TravelStatus::Moving), "в пути");
         assert_eq!(
             travel_label(graphon_alife::TravelStatus::Waiting),

@@ -144,6 +144,7 @@ impl Default for StrategicRuntime {
     }
 }
 impl StrategicRuntime {
+    pub fn economic_task_owner(&self,id:TaskId)->Option<AgentId>{self.assigned_tasks.get(&id).copied()}
     pub fn set_observers(&mut self,volumes:&[ObservationVolume])->Result<(),StrategicError>{
         if volumes.iter().any(|v|!v.valid()){return Err(StrategicError::Invalid)}
         self.observers=volumes.to_vec();Ok(())
