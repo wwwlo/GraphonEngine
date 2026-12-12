@@ -891,3 +891,15 @@ per-instance isolation, Full restoration and reimport fallback.
 The synthetic asset is not serialized; quality save/streaming with an
 actual multi-LOD asset and hardware GPU rendering remain unverified.
 Log: simulation_lod_stage15b_scene.log.
+
+## Stage 15c-a - observed state and synchronous channel admission
+
+ChannelLodManager exposes observed() separately from legacy current()
+and observe() for real pre-existing host resources. Observed resources
+count against capacity, including those initially over budget. apply_with
+checks the transition budget, old state, tick and capacity before calling
+a synchronous adapter; failure spends neither an applied transition nor
+a high-detail slot. Existing confirm() delegates to this contract.
+Verification: 26 simulation unit tests and 1 compile-fail doc test passed,
+including failed retirement blocking a promotion and stale host calls.
+Log: simulation_lod_stage15c_core.log.

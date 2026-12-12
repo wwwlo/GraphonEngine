@@ -169,6 +169,25 @@ impl ChannelLodManager {
                 .map_or(Lod::Strategic, |s| s.0),
         )
     }
+    /// Explicitly observed or confirmed state; unlike current(), absence
+    /// does not imply a host resource has been detached.
+    pub fn observed(&self, channel: SimulationChannel, id: PersistentEntityId) -> Option<Lod> {
+        self.data.states.get(&channel)?.levels.get(&id).map(|s| s.0)
+    }
+    /// Reconcile an independently observed host state without spending a
+    /// transition budget. This is not a request or a planned transition.
+    /// Existing over-budget resources remain counted until actually retired.
+    pub fn observe(&mut self, channel: SimulationChannel, id: PersistentEntityId, lod: Lod, tick: u64) -> bool {
+        let Some(state) = self.data.states.get_mut(&channel) else { return false };
+        if state.applied_tick.is_some_and(|t| t > tick)
+            || state.levels.get(&id).is_some_and(|s| s.1 > tick) {
+            return false;
+        }
+        if state.levels.get(&id).is_none_or(|s| s.0 != lod) {
+            state.levels.insert(id, (lod, tick));
+        }
+        true
+    }
     pub fn tracked(&self) -> impl Iterator<Item = PersistentEntityId> + '_ {
         self.data.states.values().flat_map(|s| {
             s.levels
@@ -353,6 +372,11 @@ impl ChannelLodManager {
     /// Confirm only after a channel adapter has applied the decision. Rechecks
     /// the actual capacity, so a failed demotion cannot over-admit promotions.
     pub fn confirm(&mut self, plan: &ChannelPlan, decision: ChannelDecision) -> bool {
+        self.apply_with(plan, decision, || true)
+    }
+    /// Reserve admission before touching a synchronous host adapter. A failed
+    /// adapter changes neither the confirmed state nor the transition budget.
+    pub fn apply_with(&mut self, plan: &ChannelPlan, decision: ChannelDecision, apply: impl FnOnce() -> bool) -> bool {
         let Some(p) = self.data.config.get(&plan.channel) else {
             return false;
         };
@@ -368,11 +392,8 @@ impl ChannelLodManager {
         {
             return false;
         }
-        if state.applied_tick != Some(plan.tick) {
-            state.applied_tick = Some(plan.tick);
-            state.applied_count = 0;
-        }
-        if state.applied_count >= p.distances.max_changes {
+        let applied = if state.applied_tick == Some(plan.tick) { state.applied_count } else { 0 };
+        if applied >= p.distances.max_changes {
             return false;
         }
         if decision.desired.online()
@@ -382,10 +403,12 @@ impl ChannelLodManager {
         {
             return false;
         }
-        state
-            .levels
-            .insert(decision.entity, (decision.desired, plan.tick));
-        state.applied_count += 1;
+        if !apply() {
+            return false;
+        }
+        state.applied_tick = Some(plan.tick);
+        state.applied_count = applied + 1;
+        state.levels.insert(decision.entity, (decision.desired, plan.tick));
         true
     }
 }
@@ -419,6 +442,31 @@ mod tests {
                 assert!(m.confirm(p, d));
             }
         }
+    }
+    #[test]
+    fn observed_host_state_and_failed_adapter_do_not_fake_admission() {
+        use SimulationChannel::Rendering;
+        let mut p = policy(1, 2);
+        p.distances.dwell_ticks = 0;
+        let mut m = ChannelLodManager::new(BTreeMap::from([(Rendering, p)])).unwrap();
+        let a = input(1, 1000., 0);
+        let b = input(2, 1., 0);
+        assert_eq!(m.observed(Rendering, a.entity), None);
+        assert!(m.observe(Rendering, a.entity, Lod::Full, 1));
+        assert_eq!(m.observed(Rendering, a.entity), Some(Lod::Full));
+        let plan = m.plan(Rendering, 2, 0, &[a,b]).unwrap();
+        let retire = *plan.decisions.iter().find(|d| d.entity == a.entity).unwrap();
+        let promote = *plan.decisions.iter().find(|d| d.entity == b.entity).unwrap();
+        assert!(retire.allowed && promote.allowed);
+        assert!(!m.apply_with(&plan, retire, || false));
+        assert!(!m.apply_with(&plan, promote, || panic!("over-budget host call")));
+        assert_eq!(m.observed(Rendering, a.entity), Some(Lod::Full));
+        assert!(m.apply_with(&plan, retire, || true));
+        assert!(m.apply_with(&plan, promote, || true));
+        assert_eq!(m.observed(Rendering, a.entity), Some(Lod::Strategic));
+        assert_eq!(m.observed(Rendering, b.entity), Some(Lod::Full));
+        assert!(!m.observe(Rendering, a.entity, Lod::Full, 1));
+        assert!(!m.apply_with(&plan, promote, || panic!("stale host call")));
     }
     #[test]
     fn channels_are_independent_and_residency_is_local() {
