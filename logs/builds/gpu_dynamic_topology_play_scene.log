@@ -1,0 +1,10 @@
+Finished `test` profile [optimized + debuginfo] target(s) in 17m 12s
+     Running tests\tinynedo_cloth_scene.rs (D:\Destop\Проект А12\GraphonEngine\target\debug\deps\tinynedo_cloth_scene-1d49e07fb45f9ea8.exe)
+
+running 1 test
+test tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu ... full scene GPU fracture: tick=1, solver vertices 81->85,          render vertices 384->384, generation 0->3
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 32.65s
+
+CARGO_EXIT=0

@@ -230,3 +230,16 @@ rest-exclusion radius still derives from the initial prepared mesh; quiet
 substeps retain graph publication copies. ElementDeactivation is not migrated
 by this change. Large-mesh timings and the 180 FPS target remain unmeasured.
 The branch exposes software triangle tracing, not a hardware BLAS backend.
+## Play acceptance results (commit 3c9af1a4)
+
+The repeat graphon_app build succeeded. Full-scene physical GPU acceptance
+passed on RTX 4070 Ti: tick 1, physical vertices 81 -> 85, fixed visual
+slots 384 -> 384, committed topology generation 0 -> 3. The test exercised
+peer hooks and the real renderer including software triangle BLAS.
+The same compiled test executable passed GPU timestamp profiling and all
+three uncapped clock cadences (120/180/240 Hz). Every object advanced 119
+ticks with zero dropped time, zero damage header probes, zero structural
+snapshots, and zero damage-blocked frames. This establishes cadence
+correctness, not measured interactive FPS. Logs are retained under
+logs/builds/gpu_dynamic_topology_play_*.log. Subsequent core changes require
+their own validation.
