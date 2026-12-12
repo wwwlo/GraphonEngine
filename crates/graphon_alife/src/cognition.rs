@@ -116,6 +116,26 @@ impl CognitionRuntime {
         self.logical_graphs.get(&archetype)?.subplan(path)
     }
 
+    /// Same timed activation rule for both owners. Pending work resumes at
+    /// its own wake tick; stale invocation state never bypasses the rule.
+    pub fn portable_ready_at(&self,agent:&AgentRecord,runtime:Option<&BgRuntime>,now:SimulationTick)->Option<SimulationTick>{
+        if !self.logical_graphs.contains_key(&agent.archetype){return None}
+        let ticket=self.active_action(agent.id)?;
+        if now>=ticket.due||!self.claim_valid(agent,ticket,now){return None}
+        let (_,action)=self.ticket_spec(agent,ticket)?;
+        if action.online_only{return None}
+        let intent=agent.intent.filter(|i|i.action==ticket.action&&i.cursor<=action.cost)?;
+        let started=ticket.progress_tick?;
+        let matching=runtime.filter(|rt|rt.has_continuation()&&rt.continuation.work==ticket.invocation_id().to_string());
+        let target=if let Some(rt)=matching{
+            rt.portable_wake_tick().unwrap_or(now.get())
+        }else{
+            started.get().saturating_add(u64::from(action.cost-intent.cursor))
+        };
+        let next=runtime.and_then(|rt|rt.portable_slice_tick).map_or(target,|last|target.max(last.saturating_add(1)));
+        Some(SimulationTick::new(next))
+    }
+
     pub fn matches_logical_graph(&self,archetype:AssetUid,graph:&BehaviorGraph)->bool{
         self.logical_graphs.get(&archetype).is_some_and(|plan|plan.graph()==graph)
     }
@@ -333,6 +353,11 @@ impl CognitionRuntime {
         let cursor=if ticket.execution==ActionExecution::Offline{
             self.offline_finish.get(&id).map_or(intent.cursor,|finish|
                 cost.saturating_sub(finish.get().saturating_sub(now.get()).min(u64::from(cost)) as u32).max(intent.cursor))
+        }else if self.logical_graphs.contains_key(&agent.archetype){
+            // A timed portable action accrues the same progress online as
+            // offline even if its completion graph has not run yet.
+            let elapsed=ticket.progress_tick.map_or(0,|t|now.get().saturating_sub(t.get()));
+            intent.cursor.saturating_add(elapsed.min(u64::from(u32::MAX)) as u32).min(cost)
         }else{intent.cursor};
         if self.set_progress(registry,ticket.token,ticket.execution,cursor,now).is_err(){
             self.cancel_with_registry(registry,id,now);return
@@ -345,9 +370,8 @@ impl CognitionRuntime {
             let _=self.behavior.start(token,now);
             let finish=SimulationTick::new(now.get().saturating_add(u64::from(cost-cursor)));
             self.offline_finish.insert(id,finish);
-            let wake=if self.logical_contexts.get(&id).is_some_and(|(_,rt)|rt.has_continuation()){
-                SimulationTick::new(now.get().saturating_add(1)).min(finish)
-            }else{finish};
+            let wake=registry.get(id).and_then(|record|self.portable_ready_at(record,self.logical_contexts.get(&id).map(|(_,rt)|rt),now))
+                .unwrap_or(finish).max(SimulationTick::new(now.get().saturating_add(1)));
             self.next_decision.insert(id,wake.min(ticket.due));
         }else{self.next_decision.insert(id,ticket.due);}
     }
@@ -399,12 +423,14 @@ impl CognitionRuntime {
             let Some(agent)=registry.get(id).cloned().filter(|r|r.is_alive())else{self.clear(id);continue};
             let _=self.needs.advance(&agent,now,tick_micros);
             if let Some(ticket)=self.active_action(id).cloned(){
+                let portable=self.logical_graphs.contains_key(&agent.archetype);
+                let ready=self.portable_ready_at(&agent,self.logical_contexts.get(&id).map(|(_,rt)|rt),now);
                 if ticket.due<=now{
                     let _=self.fail_with_registry(registry,ticket.token,ticket.execution,ActionFailure::Timeout,now);
                 }else if !self.claim_valid(&agent,&ticket,now){
                     let _=self.fail_with_registry(registry,ticket.token,ticket.execution,ActionFailure::ClaimLost,now);
-                }else if ticket.execution==ActionExecution::Offline&&(self.offline_finish.get(&id).is_some_and(|t|*t<=now)
-                    || self.logical_contexts.get(&id).is_some_and(|(_,rt)|rt.has_continuation())){
+                }else if ticket.execution==ActionExecution::Offline&&
+                    (if portable{ready.is_some_and(|t|t<=now)}else{self.offline_finish.get(&id).is_some_and(|t|*t<=now)}){
                     let graph_result=self.logical_graphs.get(&agent.archetype).map_or(Ok(PortableActionOutcome::Advanced),|plan|{
                         let (owner,runtime)=self.logical_contexts.entry(id).or_insert_with(||(agent.archetype,plan.new_runtime()));
                         if *owner!=agent.archetype{*owner=agent.archetype;*runtime=plan.new_runtime();}
@@ -426,7 +452,9 @@ impl CognitionRuntime {
                         },
                     }
                 }else{
-                    self.next_decision.insert(id,self.offline_finish.get(&id).copied().unwrap_or(ticket.due).min(ticket.due));
+                    let wake=if ticket.execution==ActionExecution::Offline&&portable{ready}
+                        else{self.offline_finish.get(&id).copied()};
+                    self.next_decision.insert(id,wake.unwrap_or(ticket.due).min(ticket.due));
                 }
                 continue;
             }

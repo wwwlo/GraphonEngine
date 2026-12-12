@@ -943,14 +943,16 @@ impl World {
         s.living.residency.adopt_entities(region,ids).map_err(|e|format!("regional spawn: {e:?}"))
     }
     pub(super) fn alife_on_destroy(&mut self,id:u64){if let Some(s)=self.alife_session.as_mut(){s.living.residency.release_entity(id);s.living.bridge.forget_child(id);s.living.bridge.forget_corpse_entity(id);s.gc_pending=true;}}
-    pub(super) fn alife_portable_graph_suspended(&self,entity:u64,graph_uid:u64,graph:&crate::behavior_graph::BehaviorGraph)->bool{
+    pub(super) fn alife_portable_graph_suspended(&self,entity:u64,graph_uid:u64,graph:&crate::behavior_graph::BehaviorGraph,rt:&crate::behavior_graph::BgRuntime)->bool{
         let Some(s)=self.alife_session.as_ref()else{return false};
         let Some(id)=s.living.bridge.agent_for(entity)else{return false};
         let Some(record)=s.living.runtime().registry().get(id)else{return false};
         s.living.bridge.binding(id).is_some_and(|b|b.root==entity)
             &&s.living.cognition.matches_logical_graph(record.archetype,graph)
             &&(s.living.behavior_execution(id)!=ActionExecution::Online
-                ||s.portable_graph_owners.get(&id)!=Some(&(entity,graph_uid)))
+                ||s.portable_graph_owners.get(&id)!=Some(&(entity,graph_uid))
+                ||s.living.cognition.portable_ready_at(record,Some(rt),s.living.runtime().clock().tick())
+                    .is_none_or(|at|at>s.living.runtime().clock().tick()))
     }
     pub(super) fn alife_behavior_interval(&self,entity:u64)->f32{
         let Some(s)=self.alife_session.as_ref()else{return 0.};

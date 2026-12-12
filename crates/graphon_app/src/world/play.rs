@@ -3257,7 +3257,7 @@ impl World {
             // A portable action graph has exactly one execution owner.
             // A retained physical representation must not tick its stale
             // runtime while cognition owns the logical graph.
-            if self.alife_portable_graph_suspended(entity, entry.graph_uid, &entry.plan.graph) {
+            if self.alife_portable_graph_suspended(entity, entry.graph_uid, &entry.plan.graph, &entry.rt) {
                 entry.tick_accum = 0.0;
                 entry.pending_events.clear();
                 entry.skipped_frame = false;
@@ -3273,7 +3273,9 @@ impl World {
                 Some(m) => (m.w_axis.truncate() - camera_pos).length(),
                 None => ent.map(|m| (m.pos - camera_pos).length()).unwrap_or(0.0),
             };
-            let tick_interval = if schedule == crate::behavior_graph::BgSchedule::Frame {
+            let tick_interval = if entry.rt.is_resumable() {
+                0.0 // admitted by the shared simulation-clock rule above
+            } else if schedule == crate::behavior_graph::BgSchedule::Frame {
                 entry.plan.tick_interval_at(camera_distance).max(self.alife_behavior_interval(entity))
             } else {
                 0.0

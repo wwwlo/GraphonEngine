@@ -448,3 +448,19 @@ invalidates the enclosing activation. Static terminal command analysis
 covers both connected paths; children still cannot commit the action.
 Verification: 21 portable_action tests passed. Autonomous persistent
 RunGraph and subgraph debugger support remain separate.
+
+## Portable Simulation Clock — timed activation admission
+
+Both physical and logical owners use portable_ready_at: a new timed
+activation is eligible at progress_tick + remaining action cost, an active
+matching invocation at its wake tick, and a second slice in the same tick
+is prohibited. No ticket, invalid claim, expired deadline, or online-only
+action cannot start a portable timed graph. Stale continuations do not
+override admission. The render scheduler bypasses frame/LOD intervals for
+these validated timed graphs; the simulation clock is the admission source.
+Online elapsed timed progress is accrued during handoff, preserving the
+remaining duration rather than restarting it. Nonportable actions retain
+their existing scheduling behavior. Physical frame execution can still
+observe a later tick when the simulation advances multiple ticks per frame.
+Verification: 256 tests passed, 0 failed, 2 ignored across graphon_behavior,
+graphon_alife and graphon_simulation; graphon_app all-targets check passed.

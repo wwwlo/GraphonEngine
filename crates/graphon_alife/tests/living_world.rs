@@ -488,12 +488,12 @@ edges:
     assert_eq!(logical.due,first.due);
     assert_ne!(logical.token,physical.token);
     assert!(w.complete_behavior(physical.token).is_err());
-    assert_eq!(w.runtime().registry().get(id).unwrap().intent.unwrap().cursor,6);
+    assert_eq!(w.runtime().registry().get(id).unwrap().intent.unwrap().cursor,7);
     let yaml=serde_yaml_ng::to_string(&w.checkpoint()).unwrap();
     let mut restored=LivingWorld::restore(serde_yaml_ng::from_str(&yaml).unwrap()).unwrap();
     assert_eq!(restored.cognition.active_action(id).unwrap(),&logical);
     assert_eq!(restored.cognition.logical_context(id).unwrap().runtime.vars[0],graphon_behavior::BgValue::F32(12.));
-    ticks(&mut restored,4);
+    ticks(&mut restored,3);
     assert!(restored.cognition.active_action(id).is_some());
     let partial=restored.cognition.logical_context(id).unwrap();
     assert!(partial.runtime.continuation.is_active());
