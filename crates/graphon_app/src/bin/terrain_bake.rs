@@ -245,6 +245,7 @@ fn run() -> Result<String, String> {
         transmission: 0.0,
         sss_gain: 1.0,
         ior: 1.5,
+        glass_depth: true,
         texture: None,
         texture_normal: None,
         texture_mr: None,

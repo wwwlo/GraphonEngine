@@ -2013,8 +2013,11 @@ fn probe_consts(graph: &ShaderGraph) -> String {
     // Без имени графа: round-trip WGSL→граф имя не восстанавливает —
     // регенерация обязана совпадать бит-в-бит (verify импортёра).
     format!(
-        "// Константы пробы экрана (SG50): подставлено кодогеном из настроек графа.\nconst SG_PROBE_STEPS: u32 = {}u;\nconst SG_PROBE_STEP0: f32 = {};\nconst SG_PROBE_MAX_T: f32 = {};\n",
-        p.steps, p.step0, p.max_t
+        "// Константы пробы экрана (SG50): подставлено кодогеном из настроек графа.\nconst SG_PROBE_STEPS: u32 = {}u;\nconst SG_PROBE_STEP0: f32 = {};\nconst SG_PROBE_MAX_T: f32 = {};\nconst SG_PROBE_REFINE_STEPS: u32 = {}u;\nconst SG_PROBE_DEPTH_BIAS: f32 = {};\nconst SG_PROBE_REFLECTION_MISS: vec3f = vec3f({}, {}, {});\nconst SG_PROBE_REFRACTION_MISS: vec3f = vec3f({}, {}, {});\nconst SG_PROBE_REFLECTION_SKY: bool = {};\nconst SG_PROBE_REFRACTION_SKY: bool = {};\nconst SG_PROBE_DEBUG: u32 = {}u;\n",
+        p.steps, p.step0, p.max_t, p.refine_steps, p.depth_bias,
+        p.reflection_miss_color[0], p.reflection_miss_color[1], p.reflection_miss_color[2],
+        p.refraction_miss_color[0], p.refraction_miss_color[1], p.refraction_miss_color[2],
+        p.reflection_miss_sky, p.refraction_miss_sky, p.debug_view as u32
     )
 }
 
@@ -5267,13 +5270,20 @@ impl<'g> Codegen<'g> {
             SgProbeMode::Refract => format!("glass_refract(unit_rd, {n}, {ior}, exiting)"),
             SgProbeMode::Reflect => format!("reflect(unit_rd, {n})"),
         };
+        let fallback = match mode {
+            SgProbeMode::Refract => "miss_refract_radiance",
+            SgProbeMode::Reflect => "miss_radiance",
+        };
         Ok(vec![
             format!(
                 "{indent}let sg{id}_1 = screen_probe(p_view, normalize((frame.view * vec4f({dir}, 0.0)).xyz));"
             ),
             format!(
-                "{indent}let sg{id}_0 = select(textureSampleLevel(scene_color, linear_sampler, sg{id}_1, {lod}).rgb, miss_radiance({dir}), sg{id}_1.x < 0.0);"
+                "{indent}let sg{id}_0 = select(textureSampleLevel(scene_color, linear_sampler, sg{id}_1, {lod}).rgb, {fallback}({dir}), sg{id}_1.x < 0.0);"
             ),
+            format!("{indent}let sg{id}_2 = glass_probe_hit(sg{id}_1);"),
+            format!("{indent}let sg{id}_3 = glass_probe_distance(sg{id}_1, p_view);"),
+            format!("{indent}glass_probe_debug_capture(&sg_probe_debug, sg{id}_1, p_view, {});", matches!(mode, SgProbeMode::Refract)),
         ])
     }
 

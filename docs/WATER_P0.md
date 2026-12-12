@@ -18,3 +18,13 @@ This is an interface and screen-space approximation, not volumetric water ray tr
 - cargo test --locked -p graphon_render --lib water_p0_gpu -- --ignored --nocapture
 
 The GPU regression compiles the actual generated water graph pipeline and executes the production optical WGSL helpers against a controlled depth buffer, with numerical checks for both interface sides, TIR, foreground rejection, off-screen fallback, and attenuation.
+
+## Editor-driven water and Glass settings
+
+- Material Inspector: the built-in IOR is shared by Fresnel and refraction; the shipped water material sets it to 1.33. Wave frequencies, amplitudes, velocities and ripple controls are ordinary graph parameters. Planar reflection roughness uses material roughness.
+- Glass graph settings: depth comparison, optional depth writes, independent reflection/refraction miss colors and sky fallback, ray refinement steps, depth-validation bias and optical diagnostics. Hit and distance outputs on ScreenProbe expose the actual trace; a miss has distance -1. Diagnostic modes show the first executed probe of the chosen type.
+- GlassTransmission, GlassCameraTransmittance and GlassReflectionTransmittance specify optical paths by node type. Existing graphs using the legacy GlassTransmittance node remain supported.
+- Material Glass Depth participation defaults to enabled for old assets. It is independent of the graph's forward ZWrite setting. Forward ZWrite uses a separate writable depth attachment copied from opaque depth, preserving a read-only opaque depth source for optical sampling. The global Glass Depth switch is persisted.
+- Project settings select the default material for the Water Surface creation command by asset reference. Missing or invalid references produce a warning instead of silently assigning a different material.
+
+The renderer still has a single global planar capture. Multiple independent capture planes require additional capture resources and scheduling; they are not implemented by these changes.

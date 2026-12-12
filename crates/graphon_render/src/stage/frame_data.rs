@@ -1668,7 +1668,8 @@ pub(crate) fn write_instance_record(
     push!(&[
         instance.material.transmission * instance.material.sss_gain,
         instance.material.ior,
-        if instance.material.shader != 0 || instance.sectioned || !instance.material.base_pass {
+        if instance.material.shader != 0 || instance.sectioned || !instance.material.base_pass
+            || (instance.transparent && !instance.material.glass_depth) {
             1.0
         } else {
             0.0

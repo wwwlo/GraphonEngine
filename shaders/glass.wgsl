@@ -149,7 +149,7 @@ fn glass_safe_scene_uv(uv: vec2f, frag: vec4f) -> vec2f {
         for (var x = 0; x < 2; x++) {
             let pix = clamp(base + vec2i(x, y), vec2i(0), size - vec2i(1));
             let d = textureLoad(g_depth, pix, 0);
-            if (linear_depth(d) + 0.001 < surface_depth) {
+            if (linear_depth(d) + SG_PROBE_DEPTH_BIAS < surface_depth) {
                 return original;
             }
         }
@@ -191,11 +191,50 @@ fn glass_entering(exiting: bool) -> f32 {
 // «глубина». Локальный хелпер стекла: градиент неба под горизонтом уходит
 // в светло-серый — вода с промахом выглядела серой плёнкой неба.
 // sky_radiance общий, не правится — меняется только фолбэк стекла.
+fn glass_probe_hit(uv: vec2f) -> f32 {
+    return select(0.0, 1.0, glass_uv_valid(uv));
+}
+
+// Distance from the ray origin to the reconstructed opaque hit in view space.
+// Negative value is an explicit miss, not a valid zero-distance hit.
+fn glass_probe_distance(uv: vec2f, p_view: vec3f) -> f32 {
+    if (!glass_uv_valid(uv)) {
+        return -1.0;
+    }
+    let depth = glass_depth_at(uv);
+    if (depth >= 1.0) {
+        return -1.0;
+    }
+    return length(view_pos(uv, depth) - p_view);
+}
+
+// Capture the first executed probe of the selected type. The alpha lane is
+// the capture flag; it is not the material alpha.
+fn glass_probe_debug_capture(out: ptr<function, vec4f>, uv: vec2f, p_view: vec3f, refraction: bool) {
+    if (SG_PROBE_DEBUG == 0u || (*out).a > 0.5) { return; }
+    let kind = select(1u, 2u, refraction);
+    if (SG_PROBE_DEBUG != kind && SG_PROBE_DEBUG != kind + 2u) { return; }
+    let hit = glass_probe_hit(uv);
+    var color = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), hit > 0.5);
+    if (SG_PROBE_DEBUG > 2u) {
+        let d = glass_probe_distance(uv, p_view);
+        color = select(vec3f(1.0, 0.0, 1.0), vec3f(clamp(d / max(SG_PROBE_MAX_T, 0.001), 0.0, 1.0)), d >= 0.0);
+    }
+    *out = vec4f(color, 1.0);
+}
+
 fn miss_radiance(dir: vec3f) -> vec3f {
-    if (dir.y >= 0.0) {
+    if (SG_PROBE_REFLECTION_SKY && dir.y >= 0.0) {
         return sky_radiance(dir, 0.0);
     }
-    return vec3f(0.02, 0.05, 0.07);
+    return SG_PROBE_REFLECTION_MISS;
+}
+
+fn miss_refract_radiance(dir: vec3f) -> vec3f {
+    if (SG_PROBE_REFRACTION_SKY && dir.y >= 0.0) {
+        return sky_radiance(dir, 0.0);
+    }
+    return SG_PROBE_REFRACTION_MISS;
 }
 
 //%SG_PROBE_BEGIN%
@@ -205,6 +244,13 @@ fn miss_radiance(dir: vec3f) -> vec3f {
 const SG_PROBE_STEPS: u32 = 16u;
 const SG_PROBE_STEP0: f32 = 0.12;
 const SG_PROBE_MAX_T: f32 = 30.72;
+const SG_PROBE_REFINE_STEPS: u32 = 4u;
+const SG_PROBE_DEPTH_BIAS: f32 = 0.001;
+const SG_PROBE_REFLECTION_MISS: vec3f = vec3f(0.02, 0.05, 0.07);
+const SG_PROBE_REFRACTION_MISS: vec3f = vec3f(0.02, 0.05, 0.07);
+const SG_PROBE_REFLECTION_SKY: bool = true;
+const SG_PROBE_REFRACTION_SKY: bool = true;
+const SG_PROBE_DEBUG: u32 = 0u;
 //%SG_PROBE_END%
 
 // Экранный проб луча: SG_PROBE_STEPS шагов квадратичного марша по глубине;
@@ -231,7 +277,7 @@ fn screen_probe(p_view: vec3f, dir_view: vec3f) -> vec2f {
                 // Бисекция: 4 шага между prev_t и t.
                 var lo = prev_t;
                 var hi = t;
-                for (var b = 0u; b < 4u; b++) {
+                for (var b = 0u; b < SG_PROBE_REFINE_STEPS; b++) {
                     let mid = 0.5 * (lo + hi);
                     let m = p_view + dir_view * mid;
                     let muv = project_to_uv(m);
@@ -242,7 +288,11 @@ fn screen_probe(p_view: vec3f, dir_view: vec3f) -> vec2f {
                         lo = mid;
                     }
                 }
-                return project_to_uv(p_view + dir_view * hi);
+                let hit_uv = project_to_uv(p_view + dir_view * hi);
+                if (!glass_uv_valid(hit_uv) || glass_depth_at(hit_uv) >= 1.0) {
+                    return vec2f(-1.0);
+                }
+                return hit_uv;
             }
         }
         prev_pos = pos;
@@ -277,12 +327,14 @@ fn fs_glass(in: GlassVsOut, @builtin(front_facing) ff: bool) -> @location(0) vec
     // кодоген вырезает спан по маркерам (иначе двойной марш по глубине).
     let unit_rd = normalize(rd);
     let p_view = (frame.view * vec4f(in.world, 1.0)).xyz;
+    var sg_probe_debug = vec4f(0.0);
     //%SG_FIXED_PROBE_BEGIN%
     // Преломлённый луч (мир) → экранная точка → сэмпл сцены.
     let refr = dielectric_refract(unit_rd, n, eta);
     let refr_view = normalize((frame.view * vec4f(refr, 0.0)).xyz);
     let refr_uv = screen_probe(p_view, refr_view);
-    var refr_color = miss_radiance(refr);
+    glass_probe_debug_capture(&sg_probe_debug, refr_uv, p_view, true);
+    var refr_color = miss_refract_radiance(refr);
     if (refr_uv.x >= 0.0) {
         refr_color = textureSampleLevel(scene_color, linear_sampler, refr_uv, 0.0).rgb;
     }
@@ -292,6 +344,7 @@ fn fs_glass(in: GlassVsOut, @builtin(front_facing) ff: bool) -> @location(0) vec
     let refl = reflect(unit_rd, n);
     let refl_view = normalize((frame.view * vec4f(refl, 0.0)).xyz);
     let refl_uv = screen_probe(p_view, refl_view);
+    glass_probe_debug_capture(&sg_probe_debug, refl_uv, p_view, false);
     var refl_color = miss_radiance(refl);
     if (refl_uv.x >= 0.0) {
         refl_color = textureSampleLevel(gi_applied, linear_sampler, refl_uv, 0.0).rgb;
@@ -307,5 +360,8 @@ fn fs_glass(in: GlassVsOut, @builtin(front_facing) ff: bool) -> @location(0) vec
     let sg_glass_color = mix(refr_color, refl_color, f);
     let sg_glass_alpha = 1.0;
     //%SG_END%
+    if (SG_PROBE_DEBUG != 0u) {
+        return vec4f(sg_probe_debug.rgb, 1.0);
+    }
     return vec4f(sg_glass_color, sg_glass_alpha);
 }

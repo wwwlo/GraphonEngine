@@ -192,6 +192,28 @@ pub(crate) fn match_probe_let(
             }));
         }
     }
+    if let Rhs::Call(name, args) = r {
+        let port = match (name.as_str(), args.as_slice()) {
+            ("glass_probe_hit", [Rhs::Ref(id, 1)]) => Some((*id, 2)),
+            ("glass_probe_distance", [Rhs::Ref(id, 1), pos]) if pos.render() == "p_view" => {
+                Some((*id, 3))
+            }
+            _ => None,
+        };
+        if let Some((id, out_port)) = port {
+            if let Some((_, kind @ SgNodeKind::ScreenProbe { .. }, _)) =
+                im.nodes.iter().find(|(nid, _, _)| *nid == id)
+            {
+                return Ok(Some(Matched {
+                    kind: kind.clone(),
+                    in_ports: Vec::new(),
+                    out_port,
+                    out_ty: (false, 1),
+                }));
+            }
+            return im.err("screen probe result without probe");
+        }
+    }
     // color-строка: второй порт той же ноды (входы игнорируются мержем).
     let Rhs::Call(name, args) = r else {
         return Ok(None);
@@ -226,7 +248,7 @@ pub(crate) fn match_probe_let(
     let Rhs::Call(mn, ma) = &args[1] else {
         return Ok(None);
     };
-    if mn != "miss_radiance" || ma.len() != 1 {
+    if !matches!(mn.as_str(), "miss_radiance" | "miss_refract_radiance") || ma.len() != 1 {
         return Ok(None);
     }
     let Some(mode) = probe_world_dir_shape(&ma[0]) else {
@@ -662,7 +684,12 @@ pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
         ("glass_transmittance", [_, _, _, _, pos, side])
             if pos.render() == "p_view" && side.render() == "exiting" =>
         {
-            Some((SgNodeKind::GlassTransmittance, &args[..4]))
+            match args[3].render().as_str() {
+                "0.0" => Some((SgNodeKind::GlassTransmission, &args[..3])),
+                "1.0" => Some((SgNodeKind::GlassCameraTransmittance, &args[..3])),
+                "2.0" => Some((SgNodeKind::GlassReflectionTransmittance, &args[..3])),
+                _ => Some((SgNodeKind::GlassTransmittance, &args[..4])),
+            }
         }
         ("glass_entering", [side]) if side.render() == "exiting" => {
             Some((SgNodeKind::GlassEntering, &args[..0]))

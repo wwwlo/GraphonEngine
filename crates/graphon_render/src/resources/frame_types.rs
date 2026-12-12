@@ -281,6 +281,7 @@ pub(crate) struct SurfaceVariant {
     pub shadow_point_skinned: Option<RenderPipeline>,
     /// Forward-пайплайн стекла (SG3; только у Glass-графов).
     pub glass: Option<RenderPipeline>,
+    pub glass_zwrite: bool,
     /// Depth-only пайплайн стекла (glass-depth, хвост «стекло в depth»):
     /// vs_glass варианта без фрагмента — пишет rt.depth_merged в prepass.
     /// None — класс без стекольной стадии (собирается только у Glass).
@@ -342,6 +343,7 @@ pub(crate) struct GraphDraw {
     /// back-to-front сортировка стекольных бакетов — корректный бленд
     /// наложенных слоёв и победитель LessEqual на merged-глубине.
     pub depth: f32,
+    pub glass_depth: bool,
 }
 
 /// Секционный дро с дефолтным PBR-пайплайном (41c): не индекс

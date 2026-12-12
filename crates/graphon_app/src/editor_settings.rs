@@ -452,6 +452,8 @@ pub struct RenderPrefs {
     #[serde(default = "default_true")]
     pub glass_enabled: bool,
     #[serde(default = "default_true")]
+    pub glass_depth_enabled: bool,
+    #[serde(default = "default_true")]
     pub ssr_enabled: bool,
     #[serde(default = "default_true")]
     pub ssr_temporal_enabled: bool,
@@ -621,6 +623,7 @@ impl Default for RenderPrefs {
         Self {
             shadows_enabled: true,
             glass_enabled: true,
+            glass_depth_enabled: true,
             ssr_enabled: true,
             ssr_temporal_enabled: true,
             ssr_roughness_threshold: default_ssr_roughness_threshold(),

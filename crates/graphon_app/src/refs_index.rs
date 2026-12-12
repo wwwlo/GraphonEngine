@@ -405,7 +405,7 @@ impl RefsIndex {
     /// и пустые — мимо. Существующие users других файлов сохраняются.
     pub fn add_project_usage(&mut self, project: &ProjectSettings, registry: &AssetRegistry) {
         let mut uses: Vec<String> = Vec::new();
-        for r in project.surface_audio_refs() {
+        for r in project.surface_audio_refs().into_iter().chain(project.water_material.clone()) {
             // uid в приоритете, путь — фолбэк (семантика загрузчика).
             let Some(path) = crate::project::resolve_scene_path(&r, registry) else {
                 continue;

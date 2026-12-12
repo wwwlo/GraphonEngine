@@ -571,6 +571,7 @@ pub struct SceneMaterial {
     /// максимум (SSS_GAIN в light.wgsl). В .ges не пишется при дефолте.
     pub sss_gain: f32,
     pub ior: f32,
+    pub glass_depth: bool,
     /// Ключ альбедо-текстуры в библиотеке ("assets/textures/x.png");
     /// None — без текстуры.
     pub texture: Option<String>,
@@ -627,6 +628,7 @@ impl Default for SceneMaterial {
             transmission: 0.0,
             sss_gain: 1.0,
             ior: 1.5,
+            glass_depth: true,
             texture: None,
             texture_normal: None,
             texture_mr: None,
@@ -2558,6 +2560,8 @@ pub struct GesMaterial {
     pub sss_gain: f32,
     #[serde(default = "default_ior")]
     pub ior: f32,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub glass_depth: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture: Option<GesRef>,
     /// Карты материала (44b): нормали / металл-шероховатость (G=rough,
@@ -3356,6 +3360,7 @@ impl Default for GesMaterial {
             transmission: 0.0,
             sss_gain: 1.0,
             ior: 1.5,
+            glass_depth: true,
             texture: None,
             texture_normal: None,
             texture_mr: None,

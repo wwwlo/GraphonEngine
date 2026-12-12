@@ -96,6 +96,9 @@ pub struct RenderTargets {
     pub depth_fade: TextureView,
     /// Текстура fade-глубины (приёмник копии rt.depth → rt.depth_fade).
     pub depth_fade_tex: Texture,
+    /// Independent depth attachment for opt-in Glass color depth writes.
+    pub glass_forward_depth: TextureView,
+    pub glass_forward_depth_tex: Texture,
     /// SSAO/GTAO-выход (денойзенный AO, 1 = открыто); пишется compute-пассом
     /// gtao (storage), читается deferred_light/композитом/gi_apply.
     pub ssao: TextureView,
@@ -760,6 +763,10 @@ impl RenderTargets {
             internal,
             TextureUsages::COPY_DST,
         );
+        let (glass_forward_depth_tex, glass_forward_depth) = rt_texture(
+            device, "glass forward depth", gbuffer_spec::DEPTH_FORMAT, internal,
+            TextureUsages::COPY_DST,
+        );
         // SSAO/GTAO: storage-запись compute-пассом gtao (R8 не бывает
         // storage-форматом), чтение потребителями — всегда канал .r.
         // Текстуры копятся в defer_keep: замыкание make_at держит mutable
@@ -1172,6 +1179,8 @@ impl RenderTargets {
             depth_merged_tex,
             depth_fade,
             depth_fade_tex,
+            glass_forward_depth,
+            glass_forward_depth_tex,
             ssao,
             sao_a,
             sao_b,

@@ -150,6 +150,7 @@ fn water_p0_gpu() {
         cache: None,
     });
     let helpers = section(GLASS_WGSL, "fn dielectric_refract(", "// Фолбэк промаха");
+    let probe_helpers = section(GLASS_WGSL, "fn glass_probe_hit(", "// Capture the first executed probe");
     let reconstruction = section(
         COMMON_WGSL,
         "fn linear_depth(",
@@ -167,8 +168,10 @@ const frame = TestFrame(vec4f(0.1, 10.1, 1.0, 0.0), vec4f(0.0, 0.0, 0.0, 1.0),
     vec4f(0.0, 0.0, 1.0, 0.0), vec4f(4.0, 4.0, 0.25, 0.25));
 @group(0) @binding(0) var g_depth: texture_depth_2d;
 @group(0) @binding(1) var<storage, read_write> result: array<f32>;
+const SG_PROBE_DEPTH_BIAS: f32 = 0.001;
 {reconstruction}
 {helpers}
+{probe_helpers}
 @compute @workgroup_size(1) fn cs_main() {{
     let n = vec3f(0.0, 1.0, 0.0);
     let above = vec3f(0.0, -1.0, 0.0);
@@ -216,6 +219,10 @@ const frame = TestFrame(vec4f(0.1, 10.1, 1.0, 0.0), vec4f(0.0, 0.0, 0.0, 1.0),
     result[35] = glass_dielectric_fresnel(tir, n, 1.0, true);
     result[36] = glass_transmittance(original, sigma, 12.0, 2.0, p, true).x;
     result[37] = glass_transmittance(original, sigma, 12.0, 2.0, p, false).x;
+    result[38] = glass_probe_hit(original);
+    result[39] = glass_probe_hit(vec2f(-1.0));
+    result[40] = glass_probe_distance(original, p);
+    result[41] = glass_probe_distance(vec2f(-1.0), p);
 }}
 "#
     );
@@ -233,13 +240,13 @@ const frame = TestFrame(vec4f(0.1, 10.1, 1.0, 0.0), vec4f(0.0, 0.0, 0.0, 1.0),
     });
     let output = device.create_buffer(&BufferDescriptor {
         label: Some("water P0 outputs"),
-        size: 38 * 4,
+        size: 42 * 4,
         usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
     let readback = device.create_buffer(&BufferDescriptor {
         label: Some("water P0 readback"),
-        size: 38 * 4,
+        size: 42 * 4,
         usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -283,7 +290,7 @@ const frame = TestFrame(vec4f(0.1, 10.1, 1.0, 0.0), vec4f(0.0, 0.0, 0.0, 1.0),
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(1, 1, 1);
     }
-    encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, 38 * 4);
+    encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, 42 * 4);
     queue.submit([encoder.finish()]);
     assert!(block_on(scope.pop()).is_none(), "water pipeline validation");
     let slice = readback.slice(..);
@@ -339,4 +346,8 @@ const frame = TestFrame(vec4f(0.1, 10.1, 1.0, 0.0), vec4f(0.0, 0.0, 0.0, 1.0),
     close(35, 0.0);
     close(36, (-0.35f32 * 3.0).exp());
     close(37, 1.0);
+    close(38, 1.0);
+    close(39, 0.0);
+    close(40, 3.0);
+    close(41, -1.0);
 }

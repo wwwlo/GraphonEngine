@@ -226,6 +226,7 @@ pub(crate) fn ges_material(m: &SceneMaterial, reg: Option<&AssetRegistry>) -> Ge
         transmission: m.transmission,
         sss_gain: m.sss_gain,
         ior: m.ior,
+        glass_depth: m.glass_depth,
         texture: m.texture.as_ref().map(|t| asset_ref(t, reg)),
         texture_normal: m.texture_normal.as_ref().map(|t| asset_ref(t, reg)),
         texture_mr: m.texture_mr.as_ref().map(|t| asset_ref(t, reg)),
@@ -253,6 +254,7 @@ pub(crate) fn scene_material(g: &GesMaterial, reg: &AssetRegistry) -> SceneMater
         transmission: g.transmission,
         sss_gain: g.sss_gain,
         ior: g.ior,
+        glass_depth: g.glass_depth,
         texture: g.texture.as_ref().map(|t| asset_key(reg, t)),
         texture_normal: g.texture_normal.as_ref().map(|t| asset_key(reg, t)),
         texture_mr: g.texture_mr.as_ref().map(|t| asset_key(reg, t)),
@@ -2473,6 +2475,9 @@ impl SceneData {
                     if let Some(v) = as_f32(value) {
                         o.material.ior = v
                     }
+                }
+                "material.glass_depth" => {
+                    if let Some(v) = value.as_bool() { o.material.glass_depth = v; }
                 }
                 "material.texture" => {
                     o.material.texture = match value {

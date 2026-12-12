@@ -1153,7 +1153,7 @@ impl Renderer {
             // pass-list материала (если он есть) всё равно обязан получить
             // CPU-бакеты — `shader == 0`/`sectioned == false` не должны
             // отсекать MaterialPass.
-            let normal_draw = is_sg || inst.sectioned;
+            let normal_draw = is_sg || inst.sectioned || (inst.transparent && !inst.material.glass_depth);
             // SG11b: вариант выбирает стат-ключ инстанса; у секции с
             // дефолтным PBR варианта нет — рисует gbuffer/glass-пайплайн.
             let (vi, params_key) = if is_sg {
@@ -1336,6 +1336,18 @@ impl Renderer {
             expand_gpu_lod_buckets(&mut fwd_buckets);
             expand_gpu_lod_buckets(&mut mp_buckets);
         }
+        // A draw may share shader/parameters but not depth participation.
+        // Keep the original parameter-page key and split membership only.
+        let mut depth_split = Vec::with_capacity(glass_buckets.len());
+        for (variant, mesh, section, key, lod, indices) in glass_buckets.drain(..) {
+            let (on, off): (Vec<_>, Vec<_>) = indices.into_iter().partition(|&i| snapshot.instances[i as usize].material.glass_depth);
+            for group in [on, off] {
+                if !group.is_empty() {
+                    depth_split.push((variant, mesh, section, key, lod, group));
+                }
+            }
+        }
+        glass_buckets = depth_split;
         self.last_prep_breakdown.graph_bucket_ms = bucket_start.elapsed().as_secs_f32() * 1000.0;
         if buckets.len() + glass_buckets.len() + fwd_buckets.len() > resources::MAX_GRAPH_DRAWS {
             log::warn!(
@@ -1486,6 +1498,7 @@ impl Renderer {
                         index_count,
                         lod: *lod,
                         depth,
+                        glass_depth: li != 1 || snapshot.instances[chunk[0] as usize].material.glass_depth,
                     };
                     draws.push(gd);
                     // Э6: glass-бакеты (li == 1) дублируются в зеркальный
@@ -1682,6 +1695,7 @@ impl Renderer {
                         index_count,
                         lod: *lod,
                         depth: 0.0,
+                        glass_depth: true,
                     });
                 if let Some(src) = page_src {
                     pages[page * page_floats..page * page_floats + page_floats]

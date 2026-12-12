@@ -1,3 +1,6 @@
+water_material:
+  uid: 16421997285169394990
+  path: materials/вода/water.gmat
 start_scene:
   uid: 718692264852476536
   path: scenes/main_menu.ges

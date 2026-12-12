@@ -1782,6 +1782,7 @@ fn sg27f_render_state_round_trip_and_structure() {
         cull: SgCull::Back,
         zwrite: false,
         blend: SgBlend::Additive,
+        ..Default::default()
     };
     let text = g.to_gsg_string().unwrap();
     assert!(text.contains("render_state"), "не-дефолт пишется: {text}");

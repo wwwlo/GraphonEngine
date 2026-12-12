@@ -86,6 +86,9 @@ pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(String, Valu
     if tm.ior != cm.ior {
         d.push(("material.ior".to_string(), v_f32(cm.ior)));
     }
+    if tm.glass_depth != cm.glass_depth {
+        d.push(("material.glass_depth".to_string(), v_bool(cm.glass_depth)));
+    }
     if tm.texture != cm.texture {
         let v = match &cm.texture {
             None => Value::Null,

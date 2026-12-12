@@ -1373,6 +1373,7 @@ pub(crate) fn gmat_surface_options_ui(
     m: &mut crate::graphon_material::GraphonMaterial,
 ) -> bool {
     let mut dirty = surface_type_row_ui(ui, &mut m.transparent);
+    if m.transparent { dirty |= ui.checkbox(&mut m.glass_depth, "Участие в Glass Depth").changed(); }
     dirty |= alpha_clip_rows_ui(ui, &mut m.alpha_cutoff);
     dirty |= render_path_rows_ui(
         ui,

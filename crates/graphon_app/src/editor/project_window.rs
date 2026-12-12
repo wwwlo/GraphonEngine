@@ -444,6 +444,22 @@ fn general_section(ui: &mut egui::Ui, world: &mut World) {
                     save(world);
                 }
             });
+            ui.label("Материал Water Surface");
+            let current = world.project.water_material.as_ref().and_then(|r|
+                crate::project::resolve_scene_path(r, &world.assets));
+            match asset_pick_ui_labeled(ui, egui::Id::new("project_water_material"),
+                &[AssetKind::Material], current.as_deref(), current.as_deref()) {
+                PickChange::Assign(path) => {
+                    let uid = world.assets.uid_of(&path).unwrap_or(0);
+                    world.project.water_material = Some(GesRef { uid, path });
+                    save(world);
+                }
+                PickChange::Clear => {
+                    world.project.water_material = None;
+                    save(world);
+                }
+                _ => {}
+            }
             ui.small("пишется в project.gproj рядом с assets/");
         });
 }

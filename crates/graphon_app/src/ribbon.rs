@@ -1914,7 +1914,7 @@ pub fn ribbon_popup_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
                         if ui
                             .button("Water Surface")
                             .on_hover_text(
-                                "Plane 8×8 с materials/вода/water.gmat",
+                                "Plane 8×8 с материалом из настроек проекта",
                             )
                             .clicked()
                         {

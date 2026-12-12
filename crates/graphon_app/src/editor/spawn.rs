@@ -742,25 +742,27 @@ impl EditorSession {
         self.scatter_window_open = true;
     }
 
-    /// Быстрый Water Surface: plane + штатный water.gmat. Материал
+    /// Быстрый Water Surface: plane + материал из настроек проекта. Материал
     /// назначается прямо в снимок Add, поэтому undo удаляет объект одним
     /// шагом и не оставляет отдельной MaterialAssign-команды.
     pub fn add_water_surface(&mut self, world: &mut World, at_px: (f32, f32)) {
-        self.add_object(world, at_px, "plane");
-        let Some(idx) = world.instances.len().checked_sub(1) else {
+        let Some(path) = world.project.water_material.as_ref()
+            .and_then(|r| crate::project::resolve_scene_path(r, &world.assets)) else {
+            self.add_toast(crate::toast::Kind::Warn,
+                "Выберите материал Water Surface в настройках проекта");
             return;
         };
-        let material = match world.load_material_asset("materials/вода/water.gmat") {
-            Ok(uid) => Some(uid),
+        let material = match world.load_material_asset(&path) {
+            Ok(uid) => uid,
             Err(e) => {
-                log::warn!("Water Surface: water.gmat: {e}");
-                self.add_toast(
-                    crate::toast::Kind::Warn,
-                    format!("Water Surface создан с дефолтным материалом: {e}"),
-                );
-                None
+                self.add_toast(crate::toast::Kind::Warn, format!("Water Surface: {e}"));
+                return;
             }
         };
+        let previous_count = world.instances.len();
+        self.add_object(world, at_px, "plane");
+        if world.instances.len() <= previous_count { return; }
+        let idx = world.instances.len() - 1;
         let name = format!("Water Surface {}", self.spawned);
         self.patch_spawned_object(world, idx, |obj| {
             obj.name = name;
@@ -769,10 +771,8 @@ impl EditorSession {
             obj.instance.transform *= scale;
             obj.instance.prev_transform = obj.instance.transform;
             obj.instance.cast_shadows = false;
-            if let Some(uid) = material {
-                obj.instance.material_asset = uid;
-                obj.instance.surface_mats.clear();
-            }
+            obj.instance.material_asset = material;
+            obj.instance.surface_mats.clear();
         });
     }
 

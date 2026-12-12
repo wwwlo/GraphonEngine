@@ -277,6 +277,9 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::DepthFade
         | SgNodeKind::GlassFresnel
         | SgNodeKind::GlassTransmittance
+        | SgNodeKind::GlassTransmission
+        | SgNodeKind::GlassCameraTransmittance
+        | SgNodeKind::GlassReflectionTransmittance
         | SgNodeKind::DepthSafeScreenUv
         | SgNodeKind::GlassEntering
         | SgNodeKind::SunDirection
@@ -1106,6 +1109,8 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     | SgNodeKind::TriplanarBaked { .. } => {
                         ["rgb", "a", "rgba", "r", "g", "b"][pin.id.output as usize % 6]
                     }
+                    SgNodeKind::ScreenProbe { .. } => ["color", "uv", "hit", "distance"][pin.id.output.min(3)],
+                    SgNodeKind::PlanarReflection => ["color", "weight"][pin.id.output.min(1)],
                     SgNodeKind::SplitVec2 => ["x", "y"][pin.id.output as usize % 2],
                     SgNodeKind::SplitVec3 => ["x", "y", "z"][pin.id.output as usize % 3],
                     SgNodeKind::SplitVec4 => ["x", "y", "z", "w"][pin.id.output as usize % 4],

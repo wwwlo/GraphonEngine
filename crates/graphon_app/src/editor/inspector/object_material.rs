@@ -291,6 +291,7 @@ pub(crate) fn material_pbr_rows_ui(
     dirty |= drag_f32(ui, "Срез альфы", &mut mat.alpha_cutoff, 0.01);
     dirty |= ui.checkbox(&mut mat.checker, "Шахматка").changed();
     dirty |= ui.checkbox(transparent, "Прозрачный (стекло)").changed();
+    if *transparent { dirty |= ui.checkbox(&mut mat.glass_depth, "Участие в Glass Depth").changed(); }
     dirty
 }
 
@@ -386,6 +387,7 @@ fn create_material_from_surface(
     mat.transmission = sm.material.transmission;
     mat.sss_gain = sm.material.sss_gain;
     mat.ior = sm.material.ior;
+    mat.glass_depth = sm.material.glass_depth;
     mat.alpha_cutoff = sm.material.alpha_cutoff;
     mat.forward = sm.material.forward;
     mat.alpha_hashed = sm.material.alpha_hashed;
@@ -963,6 +965,7 @@ pub(crate) fn material_section(
                 "Параметры поверхности",
                 |ui| {
                     asset_dirty |= surface_type_row_ui(ui, &mut working.transparent);
+                    if working.transparent { asset_dirty |= ui.checkbox(&mut working.glass_depth, "Участие в Glass Depth").changed(); }
                     // Звуковая поверхность .gmat (footsteps): необязательная
                     // классификация из каталога проекта.
                     let catalog: Vec<String> = world
@@ -1009,6 +1012,7 @@ pub(crate) fn material_section(
                 "Параметры поверхности",
                 |ui| {
                     let mut dirty = surface_type_row_ui(ui, &mut sm.transparent);
+                    if sm.transparent { dirty |= ui.checkbox(&mut sm.material.glass_depth, "Участие в Glass Depth").changed(); }
                     dirty |= alpha_clip_rows_ui(ui, &mut sm.material.alpha_cutoff);
                     dirty |= super::object::render_path_rows_ui(
                         ui,

@@ -22,6 +22,24 @@ params:
   default: 30.72
 - name: shore_fade_distance
   default: 0.5
+- name: wave_frequency_x
+  default: 0.8
+- name: wave_frequency_z
+  default: 1.1
+- name: wave_speed_x
+  default: 1.2
+- name: wave_speed_z
+  default: 0.9
+- name: wave_amplitude_x
+  default: 0.06
+- name: wave_amplitude_z
+  default: 0.04
+- name: ripple_frequency
+  default: 2.0
+- name: ripple_speed
+  default: 1.5
+- name: ripple_strength
+  default: 0.08
 nodes:
 - id: 1
   pos:
@@ -42,38 +60,38 @@ nodes:
   pos:
   - -860.0
   - 380.0
-  kind: constant-scalar
-  value: 0.8
+  kind: param-scalar
+  name: wave_frequency_x
 - id: 5
   pos:
   - -860.0
   - 500.0
-  kind: constant-scalar
-  value: 1.1
+  kind: param-scalar
+  name: wave_frequency_z
 - id: 6
   pos:
   - -860.0
   - 620.0
-  kind: constant-scalar
-  value: 1.2
+  kind: param-scalar
+  name: wave_speed_x
 - id: 7
   pos:
   - -860.0
   - 740.0
-  kind: constant-scalar
-  value: 0.9
+  kind: param-scalar
+  name: wave_speed_z
 - id: 8
   pos:
   - -660.0
   - 380.0
-  kind: constant-scalar
-  value: 0.06
+  kind: param-scalar
+  name: wave_amplitude_x
 - id: 9
   pos:
   - -660.0
   - 500.0
-  kind: constant-scalar
-  value: 0.04
+  kind: param-scalar
+  name: wave_amplitude_z
 - id: 10
   pos:
   - -460.0
@@ -143,14 +161,12 @@ nodes:
   pos:
   - -860.0
   - 860.0
-  kind: constant-scalar
-  value: 0.048
+  kind: multiply
 - id: 24
   pos:
   - -860.0
   - 980.0
-  kind: constant-scalar
-  value: 0.044
+  kind: multiply
 - id: 25
   pos:
   - 140.0
@@ -211,14 +227,14 @@ nodes:
   pos:
   - -860.0
   - 1380.0
-  kind: constant-scalar
-  value: 2.0
+  kind: param-scalar
+  name: ripple_frequency
 - id: 44
   pos:
   - -860.0
   - 1500.0
-  kind: constant-scalar
-  value: 1.5
+  kind: param-scalar
+  name: ripple_speed
 - id: 45
   pos:
   - -460.0
@@ -263,8 +279,8 @@ nodes:
   pos:
   - -660.0
   - 1520.0
-  kind: constant-scalar
-  value: 0.08
+  kind: param-scalar
+  name: ripple_strength
 - id: 54
   pos:
   - 140.0
@@ -306,12 +322,6 @@ nodes:
   - 740.0
   - 1560.0
   kind: glass-fresnel
-- id: 65
-  pos:
-  - 558.81006
-  - 1131.1302
-  kind: constant-scalar
-  value: 1.33
 - id: 66
   pos:
   - 805.6059
@@ -435,12 +445,12 @@ nodes:
   pos:
   - 1330.0
   - 1060.0
-  kind: glass-transmittance
+  kind: glass-transmission
 - id: 91
   pos:
   - 1330.0
   - 2290.0
-  kind: glass-transmittance
+  kind: glass-transmission
 - id: 92
   pos:
   - 1540.0
@@ -482,23 +492,17 @@ nodes:
   pos:
   - 1760.0
   - 1500.0
-  kind: glass-transmittance
+  kind: glass-camera-transmittance
 - id: 100
   pos:
   - 1970.0
   - 1450.0
   kind: lerp
-- id: 101
-  pos:
-  - 1120.0
-  - 2650.0
-  kind: constant-scalar
-  value: 2.0
 - id: 102
   pos:
   - 1330.0
   - 1380.0
-  kind: glass-transmittance
+  kind: glass-reflection-transmittance
 - id: 103
   pos:
   - 1550.0
@@ -765,10 +769,6 @@ edges:
   from_port: 0
   to_node: 66
   to_port: 0
-- from_node: 65
-  from_port: 0
-  to_node: 66
-  to_port: 1
 - from_node: 85
   from_port: 0
   to_node: 66
@@ -821,10 +821,6 @@ edges:
   from_port: 0
   to_node: 64
   to_port: 0
-- from_node: 65
-  from_port: 0
-  to_node: 64
-  to_port: 1
 - from_node: 66
   from_port: 1
   to_node: 90
@@ -925,10 +921,6 @@ edges:
   from_port: 0
   to_node: 99
   to_port: 2
-- from_node: 98
-  from_port: 0
-  to_node: 99
-  to_port: 3
 - from_node: 73
   from_port: 0
   to_node: 100
@@ -985,10 +977,6 @@ edges:
   from_port: 0
   to_node: 102
   to_port: 2
-- from_node: 101
-  from_port: 0
-  to_node: 102
-  to_port: 3
 - from_node: 73
   from_port: 0
   to_node: 103
@@ -1001,6 +989,26 @@ edges:
   from_port: 0
   to_node: 103
   to_port: 2
+- from_node: 4
+  from_port: 0
+  to_node: 23
+  to_port: 0
+- from_node: 8
+  from_port: 0
+  to_node: 23
+  to_port: 1
+- from_node: 5
+  from_port: 0
+  to_node: 24
+  to_port: 0
+- from_node: 9
+  from_port: 0
+  to_node: 24
+  to_port: 1
+- from_node: 85
+  from_port: 0
+  to_node: 83
+  to_port: 1
 render_state:
   blend: alpha
 probe:

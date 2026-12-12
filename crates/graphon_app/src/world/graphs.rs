@@ -964,6 +964,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             transmission: mat.transmission,
             sss_gain: mat.sss_gain,
             ior: mat.ior,
+            glass_depth: mat.glass_depth,
             texture_layer,
             texture_normal_layer,
             texture_mr_layer,

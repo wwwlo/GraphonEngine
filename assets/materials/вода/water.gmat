@@ -7,6 +7,7 @@ albedo:
 - 0.8
 - 0.8
 roughness: 0.5
+ior: 1.33
 transparent: true
 params:
   WATER_DEEP:

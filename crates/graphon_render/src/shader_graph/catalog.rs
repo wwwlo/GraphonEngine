@@ -386,7 +386,10 @@ impl SgNodeKind {
             // Затухание по глубине: мягкий стык прозрачного с геометрией.
             SgNodeKind::GlassFresnel => "Френель диэлектрика (TIR)",
             SgNodeKind::DepthSafeScreenUv => "Безопасный экранный UV",
-            SgNodeKind::GlassTransmittance => "Поглощение Бугера–Ламберта",
+            SgNodeKind::GlassTransmission => "Поглощение преломлённого луча",
+            SgNodeKind::GlassCameraTransmittance => "Поглощение на пути к камере",
+            SgNodeKind::GlassReflectionTransmittance => "Поглощение внутреннего отражения",
+            SgNodeKind::GlassTransmittance => "Поглощение Бугера–Ламберта (legacy)",
             SgNodeKind::GlassEntering => "Вход в диэлектрик",
             SgNodeKind::DepthFade => "Затухание по глубине (fade)",
             // Планарное отражение (Этап 5 плана отражений): зеркальный кадр
@@ -605,6 +608,7 @@ impl SgNodeKind {
             }
             SgNodeKind::GlassFresnel => "Точный двусторонний Френель; при полном внутреннем отражении возвращает 1.",
             SgNodeKind::DepthSafeScreenUv => "Отклоняет смещённый UV за экраном или перед поверхностью; возвращает UV текущего пикселя.",
+            SgNodeKind::GlassTransmission | SgNodeKind::GlassCameraTransmittance | SgNodeKind::GlassReflectionTransmittance => "RGB exp(-absorption * distance), физический путь задан типом ноды.",
             SgNodeKind::GlassTransmittance => "RGB exp(-absorption * distance), absorption в обратных единицах мира. path_mode: 0 — преломление, 1 — путь к камере внутри среды, 2 — внутреннее отражение.",
             SgNodeKind::GlassEntering => "1 на лицевой стороне диэлектрика, 0 на обратной.",
             SgNodeKind::DepthFade => {
@@ -1471,6 +1475,11 @@ impl SgNodeKind {
             SgNodeKind::DepthSafeScreenUv => &[SgPort {
                 name: "uv", ty: SgType::Vec2, default: "(in.pos.xy * frame.viewport.zw)",
             }],
+            SgNodeKind::GlassTransmission | SgNodeKind::GlassCameraTransmittance | SgNodeKind::GlassReflectionTransmittance => &[
+                SgPort { name: "uv", ty: SgType::Vec2, default: "(in.pos.xy * frame.viewport.zw)" },
+                SgPort { name: "absorption", ty: SgType::Vec3, default: "vec3f(0.35, 0.12, 0.06)" },
+                SgPort { name: "max_distance", ty: SgType::Scalar, default: "30.0" },
+            ],
             SgNodeKind::GlassTransmittance => &[
                 SgPort { name: "uv", ty: SgType::Vec2, default: "(in.pos.xy * frame.viewport.zw)" },
                 SgPort { name: "absorption", ty: SgType::Vec3, default: "vec3f(0.35, 0.12, 0.06)" },
@@ -2888,7 +2897,7 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
             // Затухание по глубине — множитель 0..1 (на альфу стекла).
             SgNodeKind::GlassFresnel | SgNodeKind::GlassEntering => &[SgType::Scalar],
             SgNodeKind::DepthSafeScreenUv => &[SgType::Vec2],
-            SgNodeKind::GlassTransmittance => &[SgType::Vec3],
+            SgNodeKind::GlassTransmittance | SgNodeKind::GlassTransmission | SgNodeKind::GlassCameraTransmittance | SgNodeKind::GlassReflectionTransmittance => &[SgType::Vec3],
             SgNodeKind::DepthFade => &[SgType::Scalar],
             SgNodeKind::SampleTextureLevel => &[SgType::Vec3],
             SgNodeKind::TextureLoad => &[SgType::Scalar],
@@ -2933,7 +2942,9 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
             SgNodeKind::ScreenPosition => &[SgType::Vec2],
             SgNodeKind::ViewDirection | SgNodeKind::BitangentWorld => &[SgType::Vec3],
             // Проба экрана (SG52): цвет попадания + UV точки.
-            SgNodeKind::ScreenProbe { .. } => &[SgType::Vec3, SgType::Vec2],
+            SgNodeKind::ScreenProbe { .. } => {
+                &[SgType::Vec3, SgType::Vec2, SgType::Scalar, SgType::Scalar]
+            }
             // Планарное отражение (Этап 5; Этап 9): цвет зеркального кадра
             // (0) + вес валидности (1): 1 — сэмпл взят, 0 — пасс выключен
             // или uv вне [0,1] (граф миксует фолбэк, напр. SSR-пробу).
@@ -3082,6 +3093,9 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                 | SgNodeKind::GlassFresnel
                 | SgNodeKind::DepthSafeScreenUv
                 | SgNodeKind::GlassTransmittance
+                | SgNodeKind::GlassTransmission
+                | SgNodeKind::GlassCameraTransmittance
+                | SgNodeKind::GlassReflectionTransmittance
                 | SgNodeKind::GlassEntering
                 // Затухание по глубине: читает g_depth и in.pos — скоуп
                 // fs_glass, только фрагмент.
@@ -3325,6 +3339,9 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                 | SgNodeKind::GlassFresnel
                 | SgNodeKind::DepthSafeScreenUv
                 | SgNodeKind::GlassTransmittance
+                | SgNodeKind::GlassTransmission
+                | SgNodeKind::GlassCameraTransmittance
+                | SgNodeKind::GlassReflectionTransmittance
                 | SgNodeKind::GlassEntering
                 | SgNodeKind::DepthFade
                 | SgNodeKind::PlanarReflection
@@ -3495,6 +3512,9 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                 | SgNodeKind::GlassFresnel
                 | SgNodeKind::DepthSafeScreenUv
                 | SgNodeKind::GlassTransmittance
+                | SgNodeKind::GlassTransmission
+                | SgNodeKind::GlassCameraTransmittance
+                | SgNodeKind::GlassReflectionTransmittance
                 | SgNodeKind::GlassEntering
         )
     }
@@ -3993,6 +4013,9 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
             }
             SgNodeKind::GlassFresnel => format!("glass_dielectric_fresnel(unit_rd, {}, {}, exiting)", ins[0], ins[1]),
             SgNodeKind::DepthSafeScreenUv => format!("glass_safe_scene_uv({}, in.pos)", ins[0]),
+            SgNodeKind::GlassTransmission => format!("glass_transmittance({}, {}, {}, 0.0, p_view, exiting)", ins[0], ins[1], ins[2]),
+            SgNodeKind::GlassCameraTransmittance => format!("glass_transmittance({}, {}, {}, 1.0, p_view, exiting)", ins[0], ins[1], ins[2]),
+            SgNodeKind::GlassReflectionTransmittance => format!("glass_transmittance({}, {}, {}, 2.0, p_view, exiting)", ins[0], ins[1], ins[2]),
             SgNodeKind::GlassTransmittance => format!("glass_transmittance({}, {}, {}, {}, p_view, exiting)", ins[0], ins[1], ins[2], ins[3]),
             SgNodeKind::GlassEntering => "glass_entering(exiting)".into(),
             SgNodeKind::SceneColor => format!(
@@ -4644,6 +4667,9 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::GlassFresnel,
             || SgNodeKind::DepthSafeScreenUv,
             || SgNodeKind::GlassTransmittance,
+            || SgNodeKind::GlassTransmission,
+            || SgNodeKind::GlassCameraTransmittance,
+            || SgNodeKind::GlassReflectionTransmittance,
             || SgNodeKind::GlassEntering,
             || SgNodeKind::TextureLoad,
             || SgNodeKind::TextureDimensions,

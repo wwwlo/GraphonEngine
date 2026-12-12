@@ -115,6 +115,7 @@ pub fn run(ctx: &mut FrameContext) {
     // Стекольные шейдер-графы (SG3) и прозрачные секции (41c) по CPU-бакетам
     // — бакеты отсортированы back-to-front (renderer_encode, glass-depth).
     for gd in ctx.resources.glass_graph_draws() {
+        if !gd.glass_depth { continue; }
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
         let default_section = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
         let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));

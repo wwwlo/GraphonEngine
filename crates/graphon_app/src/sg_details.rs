@@ -193,6 +193,21 @@ fn details_graph_ui(
                     ui.end_row();
                 }
                 if panel.kind == SgKind::Glass {
+                    ui.label("Запись глубины (цветовой проход)");
+                    *changed |= ui.checkbox(&mut panel.render_state.glass_zwrite, "").changed();
+                    ui.end_row();
+                    ui.label("Depth Test");
+                    use shader_graph::SgGlassDepthCompare as D;
+                    let old = panel.render_state.glass_depth_compare;
+                    egui::ComboBox::from_id_salt("sg_glass_depth_compare")
+                        .selected_text(format!("{old:?}"))
+                        .show_ui(ui, |ui| {
+                            for mode in [D::Never,D::Less,D::LessEqual,D::Equal,D::GreaterEqual,D::Greater,D::NotEqual,D::Always] {
+                                ui.selectable_value(&mut panel.render_state.glass_depth_compare, mode, format!("{mode:?}"));
+                            }
+                        });
+                    *changed |= old != panel.render_state.glass_depth_compare;
+                    ui.end_row();
                     ui.label("Блендинг");
                     let mut blend = panel.render_state.blend;
                     egui::ComboBox::from_id_salt("sg_rs_blend")
@@ -271,6 +286,60 @@ fn details_graph_ui(
                         {
                             *changed = true;
                         }
+                        ui.end_row();
+                        ui.label("Уточнение (бисекция)");
+                        *changed |= ui
+                            .add(egui::DragValue::new(&mut p.refine_steps).range(0..=16))
+                            .changed();
+                        ui.end_row();
+                        ui.label("Отладка оптики");
+                        use graphon_render::shader_graph::SgProbeDebugView as D;
+                        let before = p.debug_view;
+                        egui::ComboBox::from_id_salt("sg_probe_debug")
+                            .selected_text(format!("{:?}", p.debug_view))
+                            .show_ui(ui, |ui| {
+                                for (mode, label) in [
+                                    (D::Off, "Выключено"),
+                                    (D::ReflectionHit, "Отражение: попадание"),
+                                    (D::RefractionHit, "Преломление: попадание"),
+                                    (D::ReflectionDistance, "Отражение: дистанция"),
+                                    (D::RefractionDistance, "Преломление: дистанция"),
+                                ] { ui.selectable_value(&mut p.debug_view, mode, label); }
+                            });
+                        *changed |= before != p.debug_view;
+                        ui.end_row();
+                        ui.label("Допуск глубины");
+                        *changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut p.depth_bias)
+                                    .speed(0.0001)
+                                    .range(0.0..=1.0),
+                            )
+                            .changed();
+                        ui.end_row();
+                        ui.label("Небо при промахе отражения");
+                        *changed |= ui.checkbox(&mut p.reflection_miss_sky, "").changed();
+                        ui.end_row();
+                        ui.label("Цвет промаха отражения (linear RGB)");
+                        ui.horizontal(|ui| {
+                            for c in &mut p.reflection_miss_color {
+                                *changed |= ui
+                                    .add(egui::DragValue::new(c).speed(0.01).range(0.0..=100.0))
+                                    .changed();
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Небо при промахе преломления");
+                        *changed |= ui.checkbox(&mut p.refraction_miss_sky, "").changed();
+                        ui.end_row();
+                        ui.label("Цвет промаха преломления (linear RGB)");
+                        ui.horizontal(|ui| {
+                            for c in &mut p.refraction_miss_color {
+                                *changed |= ui
+                                    .add(egui::DragValue::new(c).speed(0.01).range(0.0..=100.0))
+                                    .changed();
+                            }
+                        });
                         ui.end_row();
                     }
                 });

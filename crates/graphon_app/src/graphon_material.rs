@@ -515,6 +515,8 @@ pub struct GraphonMaterial {
     pub sss_gain: f32,
     #[serde(default = "default_ior", skip_serializing_if = "is_default_ior")]
     pub ior: f32,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub glass_depth: bool,
     /// Прозрачный материал (alpha blend → forward-ветка).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub transparent: bool,
@@ -614,6 +616,7 @@ impl Default for GraphonMaterial {
             transmission: 0.0,
             sss_gain: 1.0,
             ior: 1.5,
+            glass_depth: true,
             transparent: false,
             alpha_cutoff: 0.0,
             forward: false,
@@ -787,6 +790,15 @@ impl DecalMaterial {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn glass_depth_material_roundtrip() {
+        let mut material = super::GraphonMaterial::default();
+        assert!(material.glass_depth);
+        material.glass_depth = false;
+        let restored = super::GraphonMaterial::from_gmat_str(&material.to_gmat_string().unwrap()).unwrap();
+        assert!(!restored.glass_depth);
+    }
+
     use super::*;
 
     /// Каноничность: round-trip бит-в-байт, дефолтные поля не пишутся.

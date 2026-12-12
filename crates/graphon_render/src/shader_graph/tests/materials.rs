@@ -151,6 +151,12 @@ fn glass_probe_consts_from_settings() {
             steps: 9,
             step0: 0.3,
             max_t: 120.0,
+            refine_steps: 7,
+            depth_bias: 0.02,
+            reflection_miss_color: [0.3, 0.2, 0.1],
+            refraction_miss_sky: false,
+            debug_view: SgProbeDebugView::ReflectionDistance,
+            ..Default::default()
         }),
     );
     let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
@@ -158,6 +164,12 @@ fn glass_probe_consts_from_settings() {
     assert!(src.contains("const SG_PROBE_STEPS: u32 = 9u;"));
     assert!(src.contains("const SG_PROBE_STEP0: f32 = 0.3;"));
     assert!(src.contains("const SG_PROBE_MAX_T: f32 = 120;"));
+    assert!(src.contains("const SG_PROBE_REFINE_STEPS: u32 = 7u;"));
+    assert!(src.contains("const SG_PROBE_DEPTH_BIAS: f32 = 0.02;"));
+    assert!(src.contains("const SG_PROBE_DEBUG: u32 = 3u;"));
+    let exported = fragment_source_export(GLASS_WGSL, &g, &super::super::NoFnSource).unwrap();
+    let imported = crate::shader_graph_import::wgsl_to_graph(&exported).unwrap();
+    assert_eq!(imported.probe, g.probe);
     let g2 = glass_graph_for(vec![n(3, 0.0, 0.0, SgNodeKind::GlassOutput)], vec![], None);
     let src2 = fragment_source(GLASS_WGSL, Some(&g2)).unwrap();
     validate_wgsl(&src2).unwrap();
@@ -188,7 +200,7 @@ fn screen_probe_node_emits_and_gated() {
     let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg1_1 = screen_probe(p_view, normalize((frame.view * vec4f(glass_refract(unit_rd, geom_n, ior, exiting), 0.0)).xyz));"));
-    assert!(src.contains("let sg1_0 = select(textureSampleLevel(scene_color, linear_sampler, sg1_1, 0.0).rgb, miss_radiance(glass_refract(unit_rd, geom_n, ior, exiting)), sg1_1.x < 0.0);"));
+    assert!(src.contains("let sg1_0 = select(textureSampleLevel(scene_color, linear_sampler, sg1_1, 0.0).rgb, miss_refract_radiance(glass_refract(unit_rd, geom_n, ior, exiting)), sg1_1.x < 0.0);"));
     let g2 = glass_graph_for(
         vec![
             n(
@@ -308,7 +320,7 @@ fn screen_probe_roughness_emits_mip_lod() {
     let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains(
-        "let sg2_0 = select(textureSampleLevel(scene_color, linear_sampler, sg2_1, clamp(sg1_0, 0.0, 1.0) * f32(textureNumLevels(scene_color) - 1u)).rgb, miss_radiance(glass_refract(unit_rd, geom_n, ior, exiting)), sg2_1.x < 0.0);"
+        "let sg2_0 = select(textureSampleLevel(scene_color, linear_sampler, sg2_1, clamp(sg1_0, 0.0, 1.0) * f32(textureNumLevels(scene_color) - 1u)).rgb, miss_refract_radiance(glass_refract(unit_rd, geom_n, ior, exiting)), sg2_1.x < 0.0);"
     ));
     // Обратный импортёр возвращает ребро roughness на порт 2 и регенерация
     // сходится множеством строк (LOD-форма круглым путём не теряется).
@@ -354,9 +366,11 @@ fn water_gsg_asset_codegen_validates() {
     // WATER_DEEP) с отражением; альфа из константы графа.
     assert!(src.contains("let sg66_1 = screen_probe"));
     assert!(src.contains("let sg67_1 = screen_probe"));
-    assert!(src.contains("glass_refract(unit_rd, sg60_0,"));
+    assert!(src.contains("let sg66_2 = glass_probe_hit(sg66_1);"));
+    assert!(src.contains("let sg66_3 = glass_probe_distance(sg66_1, p_view);"));
+    assert!(src.contains("glass_refract(unit_rd, sg60_0, ior, exiting)"));
     assert!(src.contains("reflect(unit_rd, sg60_0)"));
-    assert!(src.contains("miss_radiance(glass_refract"));
+    assert!(src.contains("miss_refract_radiance(glass_refract"));
     // Хвост «размытие проб по roughness»: «Шероховатость материала»
     // (нода 85, roughness 0.5 из water.gmat) проведена в обе пробы —
     // сэмпл с LOD по мип-цепочке scene_color (пасс mip_blit).
@@ -406,7 +420,10 @@ fn water_gsg_asset_codegen_validates() {
     assert!(src.contains("let sg66_1 = screen_probe(p_view,"));
     assert!(src.contains("let p_view = (frame.view * vec4f(in.world, 1.0)).xyz;"));
     // P0: all paths must be connected, not merely declared in the template.
-    assert!(src.contains("let sg64_0 = glass_dielectric_fresnel(unit_rd, sg60_0,"));
+    assert!(src.contains("let sg64_0 = glass_dielectric_fresnel(unit_rd, sg60_0, ior, exiting);"));
+    assert!(src.contains("textureSampleLevel(planar_reflect_tex, material_sampler, sg83_uv, clamp(sg85_0, 0.0, 1.0) * f32(textureNumLevels(planar_reflect_tex) - 1u))"));
+    assert!(src.contains("let sg23_0 = (sg4_0 * sg8_0);"));
+    assert!(src.contains("let sg24_0 = (sg5_0 * sg9_0);"));
     assert!(src.contains("let sg87_0 = glass_safe_scene_uv(sg78_0, in.pos);"));
     assert!(src.contains(
         "let sg90_0 = glass_transmittance(sg66_1, sg88_0, sg89_0, 0.0, p_view, exiting);"

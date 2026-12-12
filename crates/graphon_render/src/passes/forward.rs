@@ -87,6 +87,18 @@ pub fn run(ctx: &mut FrameContext) {
     // 2) Стекло по trans-спискам куллинга (indirect на меш).
     let stamp = ctx.gpu_stamp("glass forward");
     let rt = &ctx.resources.rt;
+    let writable_depth = ctx.resources.glass_graph_draws().iter().any(|draw| {
+        draw.variant != resources::DEFAULT_PIPELINE_VARIANT
+            && ctx.resources.surface_variant(draw.variant).glass_zwrite
+    });
+    if writable_depth {
+        ctx.encoder.copy_texture_to_texture(
+            rt.depth_tex.as_image_copy(),
+            rt.glass_forward_depth_tex.as_image_copy(),
+            wgpu::Extent3d { width: rt.size.0.max(1), height: rt.size.1.max(1), depth_or_array_layers: 1 },
+        );
+    }
+
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("glass forward"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -102,8 +114,8 @@ pub fn run(ctx: &mut FrameContext) {
         // пайплайне): шейдер сэмплирует глубину (screen_probe), поэтому
         // VIEW-usage совместим с attachment-ом.
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: &rt.depth,
-            depth_ops: None,
+            view: if writable_depth { &rt.glass_forward_depth } else { &rt.depth },
+            depth_ops: writable_depth.then_some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
             stencil_ops: None,
         }),
         timestamp_writes: stamp,
