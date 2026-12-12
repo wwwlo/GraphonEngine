@@ -167,7 +167,9 @@ impl PortableActionPlan {
     fn validate_unit_context(&self,plan:&BgPlan,save:&BgRuntimeSave,depth:usize)->Result<(),PortableActionError>{
         let graph=&plan.graph;
         let defaults=graph.combined_var_defaults();
-        if depth>PORTABLE_CALL_DEPTH || !save.pending.is_empty() || !save.locals.is_empty() ||
+        if depth>PORTABLE_CALL_DEPTH || (depth>0 && save.portable_slice_tick.is_some())
+            || (save.portable_slice_tick.is_some() && !save.started)
+            || !save.pending.is_empty() || !save.locals.is_empty() ||
             save.vars.len()!=defaults.len() ||
             save.vars.iter().zip(&defaults).any(|(value,var)|value.ty()!=var.ty() || !portable_value(value)){
             return Err(PortableActionError::InvalidContext)
@@ -226,7 +228,7 @@ impl PortableActionPlan {
             return Err(PortableActionError::InvalidContext)
         }
         let save=BgRuntimeSave{vars:rt.vars.clone(),pending:Vec::new(),started:rt.started,
-            continuation:rt.continuation.clone(),locals:Vec::new()};
+            portable_slice_tick:rt.portable_slice_tick,continuation:rt.continuation.clone(),locals:Vec::new()};
         self.validate_context(&save)?;
         Ok(save)
     }
@@ -240,6 +242,7 @@ impl PortableActionPlan {
         rt.enable_resumable();
         rt.vars.clone_from(&save.vars);
         rt.started=save.started;
+        rt.portable_slice_tick=save.portable_slice_tick;
         rt.continuation=save.continuation.clone();
         rt.continuation_invalid=false;
         rt.suspend=None;
@@ -265,6 +268,10 @@ impl PortableActionPlan {
             return Err(PortableActionError::InvalidContext);
         }
         let before=self.capture_context(rt)?;
+        if let Some((now,_))=clock {
+            if rt.portable_slice_tick.is_some_and(|last|last>now) {return Err(PortableActionError::InvalidContext)}
+            if !rt.portable_slice_ready(now){return Ok(PortableActionOutcome::Pending)}
+        }
         rt.enable_resumable();
         let mut host=LogicalHost{id,action,token,goal,work,cursor,lod,clock,subplans:Some(&self.subplans),commands:0,invalid:false};
         let frame=BgFrame{dt:0.,play_time:0.,root_plan_uid:self.plan.plan_uid,input:&NoInput,
@@ -962,6 +969,39 @@ edges:
         crate::runtime::tick(&mut host,91,&plan.plan,&mut physical,&frame);
         assert_eq!(host.commands,1);
         assert_eq!(physical.vars,vec![BgValue::F32(5.05),BgValue::F32(0.05)]);
+    }
+
+    #[test]
+    fn instruction_slice_is_shared_across_frames_and_lod_handoffs(){
+        let plan=PortableActionPlan::compile(long_counter_graph()).unwrap();
+        let mut rt=plan.new_runtime();
+        assert_eq!(plan.advance_at(&mut rt,1,"2","3","4","5","0","Abstract",10,50_000).unwrap(),PortableActionOutcome::Pending);
+        assert_eq!(rt.steps,crate::runtime::BG_PORTABLE_SLICE);
+        let saved=plan.capture_context(&rt).unwrap();
+        for _ in 0..10{
+            assert_eq!(plan.advance_at(&mut rt,1,"2","3","4","5","0","Abstract",10,50_000).unwrap(),PortableActionOutcome::Pending);
+            assert_eq!(plan.capture_context(&rt).unwrap(),saved);
+        }
+        let yaml=serde_yaml_ng::to_string(&saved).unwrap();
+        let mut physical=BgRuntime::from_graph(plan.graph());
+        plan.restore_context(&mut physical,&serde_yaml_ng::from_str(&yaml).unwrap()).unwrap();
+        let mut host=LogicalHost{id:91,action:"2",token:"4",goal:"4",work:"5",cursor:"0",lod:"Full",clock:Some((10,50_000)),subplans:Some(&plan.subplans),commands:0,invalid:false};
+        let frame=BgFrame{dt:9.,play_time:999.,root_plan_uid:plan.plan.plan_uid,input:&NoInput,events:&[],trace:false,debug:None};
+        for _ in 0..10 {
+            crate::runtime::tick(&mut host,91,&plan.plan,&mut physical,&frame);
+            assert_eq!(host.commands,0);
+            assert_eq!(physical.steps,0);
+            assert_eq!(plan.capture_context(&physical).unwrap(),saved);
+        }
+        host.clock=Some((11,50_000));
+        crate::runtime::tick(&mut host,91,&plan.plan,&mut physical,&frame);
+        assert_eq!(host.commands,1);
+        assert!(!physical.has_continuation());
+        let complete=plan.capture_context(&physical).unwrap();
+        crate::runtime::tick(&mut host,91,&plan.plan,&mut physical,&frame);
+        assert_eq!(host.commands,1);
+        assert_eq!(plan.capture_context(&physical).unwrap(),complete);
+        assert_eq!(physical.portable_slice_tick,Some(11));
     }
 
     fn long_counter_graph()->BehaviorGraph{

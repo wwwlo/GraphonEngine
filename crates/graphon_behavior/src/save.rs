@@ -17,6 +17,8 @@ pub struct BgRuntimeSave {
     pub pending: Vec<(f32, u64)>,
     /// OnStart отработал (повторная активация после загрузки не нужна).
     pub started: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portable_slice_tick: Option<u64>,
     #[serde(default, skip_serializing_if = "BgContinuation::is_empty")]
     pub continuation: BgContinuation,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -70,6 +72,7 @@ pub fn save_runtime(
         vars: rt.vars.clone(),
         pending: rt.pending.clone(),
         started: rt.started,
+        portable_slice_tick: rt.portable_slice_tick,
         continuation: rt.continuation.clone(),
         locals,
     }
@@ -103,6 +106,7 @@ pub fn apply_runtime_save(
     // Абсолютное игровое время: мир применяет play_time_s после нас.
     rt.pending = save.pending.clone();
     rt.started = save.started;
+    rt.portable_slice_tick = save.portable_slice_tick;
     rt.continuation = save.continuation.clone();
     for l in &save.locals {
         let Some(node) = graph.nodes.iter().find(|n| n.id == l.node) else {

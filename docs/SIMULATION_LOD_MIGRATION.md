@@ -425,3 +425,16 @@ elapsed duration of a budget slice or of a suspended wait.
 Verification: 19 portable_action tests passed, including a handoff to a
 host with intentionally inconsistent render time and dt.
 Activation cadence and budget admission are separate from clock reads.
+
+## Portable Instruction Budget — simulation tick admission
+
+The root portable runtime admits at most one slice of 32 exec steps per
+WorldClock tick, including all nested calls. portable_slice_tick is
+serialized and handed off with runtime state. Repeated render frames,
+checkpoint restore and LOD handoff cannot grant a second slice in the
+same tick. Polling a valid sleeping continuation does not consume a slice.
+Backward clock input is rejected by advance_at. Legacy clockless test
+execution retains the previous per-call budget.
+Verification: 20 portable_action tests passed, including repeated calls
+before/after handoff and a completed activation at the same tick.
+This is a per-agent exec-step cap, not a global CPU-time or data-eval budget.

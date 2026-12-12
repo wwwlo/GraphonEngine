@@ -87,9 +87,11 @@ pub struct BgContinuation {
 impl BgContinuation {
     pub fn is_active(&self) -> bool { !self.nodes.is_empty() || self.advance.is_some() || self.wait.is_some() || self.call.is_some() }
     pub fn is_empty(&self) -> bool { !self.is_active() && self.work.is_empty() && self.for_frames.is_empty() && self.while_frames.is_empty() && self.call_outputs.is_empty() }
+    fn wait_frame(&self) -> Option<&BgWaitFrame> {
+        self.wait.as_ref().or_else(|| self.call.as_ref().and_then(|c| c.runtime.continuation.wait_frame()))
+    }
     fn wake_tick(&self) -> Option<u64> {
-        self.wait.as_ref().map(|w| w.wake_tick)
-            .or_else(|| self.call.as_ref().and_then(|c| c.runtime.continuation.wake_tick()))
+        self.wait_frame().map(|w|w.wake_tick)
     }
     pub(crate) fn for_index(&self, node: u64) -> f32 {
         self.for_frames.iter().rev().find(|frame| frame.node == node)
@@ -289,6 +291,8 @@ pub struct BgRuntime {
     pub started: bool,
     /// Portable executor state. The flag is enabled only for validated plans.
     pub continuation: BgContinuation,
+    /// Last admitted root slice; retained across physical/logical handoff.
+    pub portable_slice_tick: Option<u64>,
     pub(crate) resumable: bool,
     pub(crate) continuation_invalid: bool,
     pub(crate) sync_loop_depth: usize,
@@ -329,11 +333,16 @@ impl BgRuntime {
         if self.resumable || self.continuation.is_active() {
             self.resumable = false;
             self.continuation = BgContinuation::default();
+            self.portable_slice_tick = None;
             self.continuation_invalid = false;
             self.suspend = None;
         }
     }
     pub fn has_continuation(&self) -> bool { self.continuation.is_active() }
+    pub fn is_resumable(&self) -> bool { self.resumable }
+    pub fn portable_slice_ready(&self, now:u64) -> bool {
+        self.portable_slice_tick.is_none_or(|last|last<now)
+    }
     pub fn portable_wake_tick(&self) -> Option<u64> {
         self.continuation.wake_tick()
     }
@@ -716,6 +725,13 @@ fn tick_inner(
         rt.trace.tick += 1;
     }
     if rt.resumable {
+        if let Some((now,quantum))=host.alife_simulation_clock(self_id) {
+            if quantum==0 || !rt.portable_slice_ready(now) { return; }
+            // Waiting is not a slice. Replaced work must still be admitted.
+            if rt.continuation.work==host.alife_execution_state(self_id).2
+                && rt.continuation.wait_frame().is_some_and(|wait|quantum==wait.tick_micros && now<wait.wake_tick) { return; }
+            rt.portable_slice_tick=Some(now);
+        }
         tick_resumable(host, self_id, plan, rt, frame, BG_PORTABLE_SLICE);
         return;
     }
@@ -1203,7 +1219,7 @@ fn begin_portable_call(cx: &mut ExecCx, id: u64) -> bool {
     cx.rt.continuation.call = Some(BgCallFrame {
         node:id, path:path.to_owned(),
         runtime:Box::new(crate::BgRuntimeSave { vars:rt.vars, pending:Vec::new(), started:false,
-            continuation:BgContinuation::default(),locals:Vec::new() }),
+            portable_slice_tick:None, continuation:BgContinuation::default(),locals:Vec::new() }),
     });
     true
 }
