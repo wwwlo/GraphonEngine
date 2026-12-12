@@ -2013,6 +2013,7 @@ impl World {
     /// Назначить .geb заспавненной сущности (этап 47): загрузка + компиляция
     /// + запись в play_bg немедленно — актёр тикается со следующего кадра.
     pub fn attach_behavior(&mut self, id: u64, path: &str) -> Result<(), String> {
+        if self.simulation_behavior_assignment_locked(id){return Err("Behavior representation is suspended or transitioning".into())}
         let uid = self.load_behavior_graph(path)?;
         let Some(g) = self.behavior_graphs.get(&uid) else {
             return Err(format!("{path}: граф не загрузился"));

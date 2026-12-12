@@ -357,6 +357,48 @@ fn main() {
         after.total_agents
     );
     check_nameplates(&world);
+    // Real scheduler detachment: a variable-driven graph and an OnStart/Delay loop.
+    use graphon_app::behavior_graph::BgValue;
+    world.attach_behavior(dynamic,"behaviors/rotate.geb").unwrap();
+    let speed=BgValue::Vec3([0.,37.,0.]);
+    assert!(world.bg_set_var(dynamic,"speed",speed.clone()));
+    let delay_node=world.spawn_gameplay_object("Behavior delay probe","cube",
+        glam::Mat4::from_translation(Vec3::new(92.,8.,4.)),None);
+    assert_ne!(delay_node,0);
+    let delay_id=world.simulation_register_entity(delay_node,SimulationEntityKind::Dynamic,SimulationProfile::default()).unwrap();
+    world.attach_behavior(delay_node,"behaviors/demo.geb").unwrap();
+    world.update(0.);
+    let before_behavior=world.capture_save("before Behavior detach").unwrap();
+    let delay_before=before_behavior.runtime.bg.iter().find(|p|p.entity==delay_node).unwrap();
+    assert!(delay_before.rt.started);
+    assert_eq!(delay_before.rt.pending.len(),1);
+    let remaining=delay_before.rt.pending[0].0-before_behavior.runtime.play_time_s;
+    assert!(remaining>0.);
+    let delay_pose=world.world_transform_of(delay_node).unwrap();
+    let dynamic_pose=world.world_transform_of(dynamic).unwrap();
+    world.simulation_request_behavior(a,false,10).unwrap();
+    world.simulation_request_behavior(delay_id,false,10).unwrap();
+    assert!(world.simulation_behavior_pending(a));
+    assert!(world.attach_behavior(dynamic,"behaviors/demo.geb").is_err());
+    assert!(world.capture_save("pending Behavior").is_err());
+    world.update(0.);
+    for (node,id) in [(dynamic,a),(delay_node,delay_id)]{
+        assert!(world.simulation_behavior_suspended(id));
+        assert!(!world.simulation_behavior_pending(id));
+        assert!(!world.has_behavior(node));
+    }
+    assert!(world.extract(1.6,60.,0.1,1000.).instances.iter().any(|o|o.object_id==dynamic));
+    world.update(0.02);
+    assert_eq!(world.world_transform_of(delay_node),Some(delay_pose));
+    assert_eq!(world.world_transform_of(dynamic),Some(dynamic_pose));
+    let detached_behavior=world.capture_save("detached Behavior").unwrap();
+    assert!(detached_behavior.runtime.bg.iter().all(|p|p.entity!=dynamic&&p.entity!=delay_node));
+    let mut invalid=SaveFile::from_yaml(&detached_behavior.to_yaml().unwrap()).unwrap();
+    invalid.runtime.alife.as_mut().unwrap().suspended_behavior.get_mut(&a).unwrap().graph_uid=0;
+    assert!(world.apply_save(&invalid).is_err());
+    assert!(world.simulation_behavior_suspended(a));
+    world.apply_save(&SaveFile::from_yaml(&detached_behavior.to_yaml().unwrap()).unwrap()).unwrap();
+    assert!(world.simulation_behavior_suspended(a)&&!world.has_behavior(dynamic));
     // Real physics resource removal, with node and persistent ID intact.
     // Render detachment does not disable gameplay or remove the physics body.
     let render_before=world.extract(1.6,60.,0.1,1000.);
@@ -522,6 +564,28 @@ fn main() {
     assert_eq!(resumed_body.ang,before_body.ang);
     assert!(world.instances.iter().find(|o|o.id==physical).unwrap().physics.is_some());
     println!("SIMULATION_INDEPENDENT_PHYSICS PASS");
+    // Neither graph ticks while its region is dormant or immediately reloaded.
+    assert!(world.simulation_behavior_suspended(a)&&!world.has_behavior(dynamic));
+    assert!(world.simulation_behavior_suspended(delay_id)&&!world.has_behavior(delay_node));
+    assert_eq!(world.world_transform_of(delay_node),Some(delay_pose));
+    assert_eq!(world.world_transform_of(dynamic),Some(dynamic_pose));
+    world.simulation_request_behavior(a,true,10).unwrap();
+    world.simulation_request_behavior(delay_id,true,10).unwrap();
+    world.update(0.);
+    assert!(world.has_behavior(dynamic)&&!world.simulation_behavior_suspended(a));
+    assert!(world.has_behavior(delay_node)&&!world.simulation_behavior_suspended(delay_id));
+    assert_eq!(world.bg_var(dynamic,"speed"),Some(speed));
+    let resumed_behavior=world.capture_save("resumed Behavior").unwrap();
+    let delay_after=resumed_behavior.runtime.bg.iter().find(|p|p.entity==delay_node).unwrap();
+    assert!(delay_after.rt.started);
+    assert_eq!(delay_after.rt.pending.len(),1);
+    assert!((delay_after.rt.pending[0].0-resumed_behavior.runtime.play_time_s-remaining).abs()<0.0001);
+    assert_eq!(world.world_transform_of(delay_node),Some(delay_pose));
+    world.update(0.02);
+    assert_ne!(world.world_transform_of(delay_node),Some(delay_pose));
+    assert_ne!(world.world_transform_of(dynamic),Some(dynamic_pose));
+    assert!(world.remove_gameplay_object(delay_node));
+    println!("SIMULATION_INDEPENDENT_BEHAVIOR PASS");
     if let Some((backend,emitter,name))=audio_probe.as_mut(){
         assert_eq!(world.simulation_object_for_node(dynamic),Some(a));
         assert!(world.simulation_audio_suspended(a));

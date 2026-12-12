@@ -787,3 +787,31 @@ dropped. Existing ordinary save format unchanged.
 Verification: graphon_behavior full test suite exited 0; new typed
 entity roundtrip and rejection tests passed. Log:
 simulation_lod_stage14f_checkpoint.log.
+
+## Stage 14f-b - independent standalone Behavior representation
+
+Explicit Behavior requests for a registered standalone mesh detach its
+single drained Frame graph from World::play_bg. The typed suspension
+checkpoint preserves variables, OnStart admission, tick accumulation and
+Delay deadlines. Resume recreates the plan/runtime and shifts pending
+deadlines by the suspension duration (no catch-up). The exact serialized
+graph definition and assignment must match; a changed graph is rejected.
+Save preflight rejects duplicate live/suspended runtime ownership.
+Regional loading and saved Play restore strip the newly initialized
+controller before normal ticking. Region transfer and destruction retire
+channel bookkeeping. Direct attach_behavior rejects a pending/suspended
+owner.
+
+Scope: one ordinary non-resumable Frame graph, no active local node
+states, async tasks, queued events, navigation work, Behavior-owned loops
+or group slot claims. No event replay during suspension, no graph variable
+API while detached, no scheduler-order or debugger/profiler continuity
+guarantee. Portable NPC logical/physical handoff and general local-state
+restore remain separate; this is not full Behavior LOD policy.
+
+Verification: alife_scene_smoke --audio-lod exited 0, with
+SIMULATION_INDEPENDENT_BEHAVIOR PASS and ALIFE_SCENE_SMOKE PASS.
+Real rotate/demo graphs preserve typed variable and remaining Delay,
+avoid repeated OnStart, stop transform updates while detached, reject
+invalid graph UID, round-trip loaded/dormant YAML and resume movement.
+Log: simulation_lod_stage14f_scene.log.
