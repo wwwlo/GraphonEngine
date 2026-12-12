@@ -327,6 +327,23 @@ fn main() {
     );
     check_nameplates(&world);
     // Real physics resource removal, with node and persistent ID intact.
+    // Render detachment does not disable gameplay or remove the physics body.
+    let render_before=world.extract(1.6,60.,0.1,1000.);
+    let draw=render_before.instances.iter().find(|o|o.object_id==physical).unwrap();
+    let saved_lod=draw.lod_override;
+    let saved_shadows=draw.cast_shadows;
+    let saved_transparency=draw.transparent;
+    assert!(world.simulation_physics_body(b));
+    world.simulation_request_rendering(b,false,10).unwrap();
+    assert!(world.simulation_rendering_pending(b));
+    assert!(world.simulation_request_rendering(b,true,10).is_err());
+    assert!(world.capture_save("pending render").is_err());
+    world.update(0.);
+    assert!(world.simulation_rendering_suspended(b));
+    assert!(!world.simulation_rendering_pending(b));
+    assert!(world.simulation_physics_body(b));
+    assert!(world.instances.iter().find(|o|o.id==physical).unwrap().enabled);
+    assert!(!world.extract(1.6,60.,0.1,1000.).instances.iter().any(|o|o.object_id==physical));
     let physical_pose=world.world_transform_of(physical).unwrap();
     let body_before=world.capture_save("before suspension").unwrap();
     let before_body=body_before.runtime.physics.iter().find(|p|p.entity==physical).unwrap();
@@ -381,6 +398,10 @@ fn main() {
     assert_eq!(frozen_snapshot.skin_palette[base..base+count],animated_palette);
     assert!(!detached.runtime.physics.iter().any(|p|p.entity==physical));
     let detached_yaml=detached.to_yaml().unwrap();
+    let mut invalid=SaveFile::from_yaml(&detached_yaml).unwrap();
+    invalid.runtime.alife.as_mut().unwrap().suspended_rendering.insert(b,dynamic);
+    assert!(world.apply_save(&invalid).is_err());
+    assert!(world.simulation_rendering_suspended(b));
     let mut invalid=SaveFile::from_yaml(&detached_yaml).unwrap();
     invalid.runtime.alife.as_mut().unwrap().suspended_physics.get_mut(&b).unwrap().mass=-1.;
     assert!(world.apply_save(&invalid).is_err());
@@ -444,6 +465,20 @@ fn main() {
     assert_eq!(animator.controller.layers()[0].controller.active_clips()[0].time,frozen.time);
     assert!(world.remove_gameplay_object(fox_node));
     println!("SIMULATION_INDEPENDENT_ANIMATION PASS");
+    assert!(world.simulation_rendering_suspended(b));
+    assert!(!world.extract(1.6,60.,0.1,1000.).instances.iter().any(|o|o.object_id==physical));
+    assert!(world.instances.iter().find(|o|o.id==physical).unwrap().enabled);
+    world.simulation_request_rendering(b,true,10).unwrap();
+    world.update(0.);
+    assert!(!world.simulation_rendering_suspended(b));
+    assert!(!world.simulation_rendering_pending(b));
+    assert!(world.simulation_physics_suspended(b)&&!world.simulation_physics_body(b));
+    let render_after=world.extract(1.6,60.,0.1,1000.);
+    let draw=render_after.instances.iter().find(|o|o.object_id==physical).expect("reattached draw");
+    assert_eq!(draw.lod_override,saved_lod);
+    assert_eq!(draw.cast_shadows,saved_shadows);
+    assert_eq!(draw.transparent,saved_transparency);
+    println!("SIMULATION_INDEPENDENT_RENDERING PASS");
     assert!(world.simulation_physics_suspended(b)&&!world.simulation_physics_body(b));
     assert_eq!(world.simulation_object_for_node(physical),Some(b));
     world.simulation_request_physics(b,true,10).unwrap();

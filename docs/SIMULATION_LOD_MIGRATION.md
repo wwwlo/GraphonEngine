@@ -700,3 +700,26 @@ renderer palette storage. No GPU performance or memory claim.
 Added a real fox skin smoke scenario covering controller removal,
 unchanged render palette, region streaming, YAML round-trip and resume.
 Verification: 84 animation tests passed, 0 failed, 1 ignored. Initial smoke rejected the default root-motion toggle despite a non-root-motion clip; fixed eligibility to reject actual root-motion clips, with a regression test. Retry: SIMULATION_INDEPENDENT_ANIMATION PASS and ALIFE_SCENE_SMOKE PASS. Logs: simulation_lod_stage14c_anim_retry.log and simulation_lod_stage14c_scene_retry.log.
+
+## Stage 14d - independent render submission
+
+Explicit rendering requests share the existing subsystem queue and owner
+generation validation. Registered mesh nodes have a separate suspended
+rendering map keyed by persistent ID. The render extract consumes this
+state before building skin palettes, graph material requests, instance
+snapshots and scatter work. Scene enabled, physics, animator, material,
+shadow and mesh LOD authoring remain unchanged. Resume invalidates the
+node's transform history to avoid reusing a stale render transform.
+Region unload, relocation and destruction handle channel bookkeeping;
+save preflight validates node ownership and dormant scene identity.
+Old saves omit the optional map.
+
+Initial scope: ordinary registered mesh nodes, no navigation-only,
+scatter/grass or deformable-pose-dependent objects. This removes
+per-instance render submission, not shared GPU mesh/material assets.
+No automatic LOD policy, GPU allocation eviction, billboard or actual
+GPU pass/RT verification; stage 15 remains open.
+The expanded scene smoke checks actual snapshot exclusion with a live
+physics body, rejected inconsistent save, dormant save/reload and
+reattachment independently of suspended Physics. Verified: 25 core tests passed, zero failures; SIMULATION_INDEPENDENT_RENDERING PASS and ALIFE_SCENE_SMOKE PASS.
+Logs: simulation_lod_stage14d_core.log and simulation_lod_stage14d_scene.log.

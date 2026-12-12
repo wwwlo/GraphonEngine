@@ -307,6 +307,7 @@ impl AlifeSession {
             let operation = match token.key.channel {
                 SimulationChannel::Physics => self.execute_physics(world, token),
                 SimulationChannel::Animation => self.execute_animation(world, token),
+                SimulationChannel::Rendering => self.execute_rendering(world, token),
                 _ => Err("unsupported subsystem adapter".into()),
             };
             let result = match operation {

@@ -16,6 +16,8 @@ use physics_lod::physics_key;
 #[path = "alife_animation.rs"] mod animation_lod;
 pub use animation_lod::SuspendedAnimation;
 use animation_lod::animation_key;
+#[path = "alife_rendering.rs"] mod rendering_lod;
+use rendering_lod::rendering_key;
 
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(default,deny_unknown_fields)]
@@ -216,6 +218,8 @@ pub struct AlifeSave {
     pub suspended_physics:BTreeMap<AgentId,SuspendedPhysics>,
     #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
     pub suspended_animation:BTreeMap<AgentId,SuspendedAnimation>,
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub suspended_rendering:BTreeMap<AgentId,u64>,
 }
 pub struct AlifeSession {
     pub living:LivingWorld,
@@ -261,10 +265,11 @@ pub struct AlifeSession {
     subsystems:graphon_simulation::SubsystemRepresentations<RegionId>,
     suspended_physics:BTreeMap<AgentId,SuspendedPhysics>,
     suspended_animation:BTreeMap<AgentId,SuspendedAnimation>,
+    suspended_rendering:BTreeMap<AgentId,u64>,
 }
 impl AlifeSession {
     fn new(living:LivingWorld,primary:RegionId)->Self{
-        Self{living,portable_graph_owners:BTreeMap::new(),names:AlifeDisplayNames::default(),primary,player_region:primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),streaming_budget:Default::default(),ready_regions:Default::default(),streaming_inputs:Vec::new(),streaming_requests:Vec::new(),spatial_sample:None,spatial_sample_at:None,spatial_pending:None,spatial_gpu_failed:false,reports:Vec::new(),batch_scratch:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false,templates:BTreeMap::new(),lod_overrides:BTreeMap::new(),retry_lod:BTreeMap::new(),region_ui:BTreeMap::new(),region_probes:BTreeMap::new(),loot_prefab:None,loot_visuals:BTreeMap::new(),asset_keep:None,gc_pending:false,portal_yaw:BTreeMap::new(),stream_primary:false,dormant:BTreeMap::new(),opaque_shader_leases:BTreeMap::new(),subsystems:graphon_simulation::SubsystemRepresentations::new(1024,64),suspended_physics:BTreeMap::new(),suspended_animation:BTreeMap::new()}
+        Self{living,portable_graph_owners:BTreeMap::new(),names:AlifeDisplayNames::default(),primary,player_region:primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),streaming_budget:Default::default(),ready_regions:Default::default(),streaming_inputs:Vec::new(),streaming_requests:Vec::new(),spatial_sample:None,spatial_sample_at:None,spatial_pending:None,spatial_gpu_failed:false,reports:Vec::new(),batch_scratch:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false,templates:BTreeMap::new(),lod_overrides:BTreeMap::new(),retry_lod:BTreeMap::new(),region_ui:BTreeMap::new(),region_probes:BTreeMap::new(),loot_prefab:None,loot_visuals:BTreeMap::new(),asset_keep:None,gc_pending:false,portal_yaw:BTreeMap::new(),stream_primary:false,dormant:BTreeMap::new(),opaque_shader_leases:BTreeMap::new(),subsystems:graphon_simulation::SubsystemRepresentations::new(1024,64),suspended_physics:BTreeMap::new(),suspended_animation:BTreeMap::new(),suspended_rendering:BTreeMap::new()}
     }
     fn capture_portable_graphs(&mut self,world:&World){
         for entry in &world.play_bg{
@@ -327,7 +332,7 @@ impl AlifeSession {
         Ok(())
     }
     fn save(&self)->AlifeSave{
-        AlifeSave{schema:3,logical:self.living.checkpoint(),primary:self.primary,player_region:Some(self.player_region),loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone(),streaming_budget:self.streaming_budget,lod:self.lod_config,lod_overrides:self.lod_overrides.clone(),region_ui:self.region_ui.clone(),region_probes:self.region_probes.clone(),loot_prefab:self.loot_prefab,loot_visuals:self.loot_visuals.clone(),asset_keep:self.asset_keep.clone(),portal_yaw:self.portal_yaw.clone(),stream_primary:self.stream_primary,dormant:self.dormant.clone(),opaque_shader_leases:self.opaque_shader_leases.clone(),suspended_physics:self.suspended_physics.clone(),suspended_animation:self.suspended_animation.clone()}
+        AlifeSave{schema:3,logical:self.living.checkpoint(),primary:self.primary,player_region:Some(self.player_region),loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone(),streaming_budget:self.streaming_budget,lod:self.lod_config,lod_overrides:self.lod_overrides.clone(),region_ui:self.region_ui.clone(),region_probes:self.region_probes.clone(),loot_prefab:self.loot_prefab,loot_visuals:self.loot_visuals.clone(),asset_keep:self.asset_keep.clone(),portal_yaw:self.portal_yaw.clone(),stream_primary:self.stream_primary,dormant:self.dormant.clone(),opaque_shader_leases:self.opaque_shader_leases.clone(),suspended_physics:self.suspended_physics.clone(),suspended_animation:self.suspended_animation.clone(),suspended_rendering:self.suspended_rendering.clone()}
     }
     fn request_load(&mut self,world:&World,region:RegionId)->Result<(),String>{
         if self.pending.len()>=self.streaming_budget.max_in_flight{return Err("simulation streaming budget exhausted".into())}
@@ -476,10 +481,11 @@ impl AlifeSession {
         let mut plan=Vec::new();
         for object in registry.objects().filter(|o|o.lifecycle().existence().is_alive()&&o.payload().region==region){
             let id=object.persistent_id();
-            if self.subsystems.pending(physics_key(id)).is_some()||self.subsystems.pending(animation_key(id)).is_some(){
+            if [physics_key(id),animation_key(id),rendering_key(id)].into_iter().any(|key|self.subsystems.pending(key).is_some()){
                 return Err("pending subsystem transition".into())
             }
             self.validate_animation_node(world,id,!resident)?;
+            self.validate_rendering_node(world,id)?;
             if self.suspended_physics.contains_key(&id)
                 &&world.instances.iter().find(|o|o.id==object.payload().node_uid).is_none_or(|o|o.physics.is_some()){
                 return Err("suspended physics has inconsistent scene data".into())
@@ -496,7 +502,7 @@ impl AlifeSession {
             self.living.runtime_mut().confirm_object_residency(id,resident,transform)
                 .expect("prevalidated synchronous region transition");
             if !resident{
-                for key in [physics_key(id),animation_key(id)]{
+                for key in [physics_key(id),animation_key(id),rendering_key(id)]{
                     self.subsystems.forget_binding(key).expect("no in-flight subsystem transition");
                 }
             }
@@ -1005,7 +1011,7 @@ impl World {
                 let registry=s.living.runtime().registry();
                 if let Some(id)=registry.object_for_node(*node){
                     if s.subsystems.pending(physics_key(id)).is_some()||s.suspended_physics.contains_key(&id)
-                        ||s.subsystems.pending(animation_key(id)).is_some(){
+                        ||s.subsystems.pending(animation_key(id)).is_some()||s.subsystems.pending(rendering_key(id)).is_some(){
                         return Err("resume physics and drain transitions before portal transfer".into());
                     }
                     let record=registry.object(id).ok_or("missing persistent assembly record")?;
@@ -1021,7 +1027,7 @@ impl World {
             s.living.runtime_mut().relocate_objects(portal.from,portal.to,&relocations)
                 .expect("prevalidated synchronous persistent relocation");
             for (id,_,_) in &relocations{
-                for key in [physics_key(*id),animation_key(*id)]{
+                for key in [physics_key(*id),animation_key(*id),rendering_key(*id)]{
                     s.subsystems.forget_binding(key).expect("no in-flight portal transition");
                 }
             }
@@ -1094,7 +1100,8 @@ impl World {
                 else{
                     s.suspended_physics.remove(&object);
                     s.suspended_animation.remove(&object);
-                    for key in [physics_key(object),animation_key(object)]{
+                    s.suspended_rendering.remove(&object);
+                    for key in [physics_key(object),animation_key(object),rendering_key(object)]{
                         s.subsystems.forget_binding(key).expect("owner-thread destruction");
                     }
                 }
@@ -1893,6 +1900,7 @@ impl World {
         if s.subsystems.pending_count()!=0{return Err("save requires drained subsystem transitions".into())}
         s.validate_suspended_physics(self)?;
         s.validate_suspended_animation(self,true)?;
+        s.validate_suspended_rendering(self)?;
         let mut save=s.save();
         for object in &mut save.logical.runtime.registry.objects{
             if !object.lifecycle().existence().is_alive(){continue}
@@ -1918,7 +1926,7 @@ impl World {
         let mut s=AlifeSession::new(living,save.primary);
         s.names=AlifeDisplayNames::load(&self.project_path);
         s.player_region=save.player_region.unwrap_or(save.primary);
-        s.stream_primary=save.stream_primary;s.dormant=save.dormant;s.opaque_shader_leases=save.opaque_shader_leases;s.suspended_physics=save.suspended_physics;s.suspended_animation=save.suspended_animation;
+        s.stream_primary=save.stream_primary;s.dormant=save.dormant;s.opaque_shader_leases=save.opaque_shader_leases;s.suspended_physics=save.suspended_physics;s.suspended_animation=save.suspended_animation;s.suspended_rendering=save.suspended_rendering;
         s.portal_yaw=save.portal_yaw;
         if s.portal_yaw.iter().any(|(id,yaw)|!yaw.is_finite()||s.living.navigation.portal(*id).is_none()){return Err("invalid saved portal orientation".into())}
         s.region_ui=save.region_ui;s.region_probes=save.region_probes;s.loot_prefab=save.loot_prefab;s.asset_keep=save.asset_keep.or_else(||Some(AssetKeep::capture(self)));
@@ -1959,6 +1967,7 @@ impl World {
         }
         s.validate_suspended_physics(self)?;
         s.validate_suspended_animation(self,false)?;
+        s.validate_suspended_rendering(self)?;
         let mut probe_names=BTreeSet::new();
         for (region,names) in &s.region_probes{
             if !s.living.residency.loaded(*region)||names.iter().any(|name|!probe_names.insert(name.clone())||self.probe_volumes.iter().filter(|p|p.name==*name).count()!=1){return Err("invalid saved APV ownership".into())}

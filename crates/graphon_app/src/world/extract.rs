@@ -309,6 +309,7 @@ impl World {
         let palette_capacity = self
             .instances
             .iter()
+            .filter(|o| self.simulation_rendering_enabled(o.id))
             .filter_map(|o| self.meshes.skin_of(o.instance.mesh))
             .map(|skin| {
                 skin.skeleton
@@ -340,6 +341,7 @@ impl World {
                         return None;
                     }
                     let object = self.instances.get(a.instance)?;
+                    if !self.simulation_rendering_enabled(object.id) { return None; }
                     let skin = self.meshes.skin_of(object.instance.mesh)?;
                     let skel = super::anim::pick_skeleton(
                         a.skeleton_asset
@@ -388,6 +390,7 @@ impl World {
         }
         let mut rest_pose = Vec::new();
         for (i, o) in self.instances.iter().enumerate() {
+            if !self.simulation_rendering_enabled(o.id) { continue; }
             let Some(skin) = self.meshes.skin_of(o.instance.mesh) else {
                 continue;
             };
@@ -513,7 +516,7 @@ impl World {
         for o in self
             .instances
             .iter()
-            .filter(|o| self.visible_in_editor(o.id))
+            .filter(|o| self.simulation_rendering_enabled(o.id) && self.visible_in_editor(o.id))
         {
             // Материал-ассет (43): шейдер/параметры ассета вместо inline,
             // оверрайды объекта поверх; uid — корень цепочки (как у .gsm).
@@ -763,7 +766,7 @@ impl World {
             .instances
             .iter()
             .enumerate()
-            .filter(|(_, o)| self.visible_in_editor(o.id) && !o.nav_source)
+            .filter(|(_, o)| self.simulation_rendering_enabled(o.id) && self.visible_in_editor(o.id) && !o.nav_source)
         {
             // Материал-ассет (43): задан — поверхность объекта полностью
             // определяется ассетом (PBR/текстура/шейдер/параметры); оверрайды
@@ -1510,7 +1513,7 @@ impl World {
             .instances
             .iter()
             .enumerate()
-            .filter(|(_, object)| self.visible_in_editor(object.id) && !object.nav_source)
+            .filter(|(_, object)| self.simulation_rendering_enabled(object.id) && self.visible_in_editor(object.id) && !object.nav_source)
         {
             if let Some(field) = &object.grass {
                 used.insert((object.id, GRASS_MODEL_LAYER));
