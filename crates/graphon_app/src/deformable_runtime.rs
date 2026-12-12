@@ -1924,9 +1924,7 @@ fn build_instance(
                 source.surface_count(),
                 frame.simulation_cage,
             )?;
-            if tearing.enable_tearing
-                && tearing.mode == graphon_deform::damage::TearingMode::DynamicVertexSplit
-            {
+            if tearing.enable_tearing {
                 let plan = fracture_cage.prepare_gpu(&prepared)?;
                 let gpu_topology = GpuDeformableTopology {
                     indices: Arc::from(plan.indices().into_boxed_slice()),

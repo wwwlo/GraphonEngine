@@ -191,6 +191,8 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
         graphon_app::deformable_interobject::InterObjectGpuContacts::new(&device).unwrap();
     let mut before = None;
     let mut after = None;
+    let mut deactivation_before = None;
+    let mut deactivation_after = None;
 
     // Real fixed-time solver; require GPU vertex duplication while the
     // immutable visual layout is retained for raster and triangle RT.
@@ -215,31 +217,76 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
 
         // Test-only diagnostic: normal Play never maps the resident topology.
-        let (topology, visual_slots) = runtime
-            .live_gpu_topology(30)
-            .expect("resident fracture cloth topology");
-        let staging = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("test-only resident topology header"),
-            size: 24,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(topology, 0, &staging, 0, 24);
-        queue.submit([encoder.finish()]);
-        let (tx, rx) = std::sync::mpsc::channel();
-        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        rx.recv().unwrap().unwrap();
-        let state = {
-            let data = staging.slice(..).get_mapped_range().unwrap();
-            let word = |i: usize| u32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap());
-            assert_eq!(word(4), 0);
-            (u64::from(word(5)), word(0) as usize, visual_slots as usize)
+        let inspect = |object: u64| {
+            let (topology, visual_slots) = runtime
+                .live_gpu_topology(object)
+                .expect("resident fracture cloth topology");
+            let staging = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("test-only resident topology header"),
+                size: 32,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(topology, 0, &staging, 0, 32);
+            queue.submit([encoder.finish()]);
+            let (tx, rx) = std::sync::mpsc::channel();
+            staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            rx.recv().unwrap().unwrap();
+            let state = {
+                let data = staging.slice(..).get_mapped_range().unwrap();
+                let word =
+                    |i: usize| u32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap());
+                assert_eq!(word(4), 0);
+                (
+                    u64::from(word(5)),
+                    word(0) as usize,
+                    visual_slots as usize,
+                    word(6),
+                )
+            };
+            staging.unmap();
+            state
         };
-        staging.unmap();
+        let state = inspect(30);
+        let deactivation = inspect(80);
+        if tick == 0 {
+            deactivation_before = Some(deactivation);
+        } else if deactivation_after.is_none() {
+            let initial = deactivation_before.unwrap();
+            assert_eq!(
+                deactivation.1, initial.1,
+                "ElementDeactivation duplicated physical vertices"
+            );
+            assert_eq!(
+                deactivation.2, initial.2,
+                "ElementDeactivation changed fixed visual layout"
+            );
+            if deactivation.3 < initial.3 {
+                assert!(deactivation.0 > initial.0);
+                deactivation_after = Some((tick, deactivation));
+                queue.submit([renderer.render(
+                    &device,
+                    &queue,
+                    &snapshot,
+                    &target_view,
+                    (WIDTH, HEIGHT),
+                    false,
+                )]);
+            }
+        }
+        let profile = runtime.profile();
+        assert_eq!(
+            profile.damage_readback_requests, 0,
+            "resident scene scheduled a structural snapshot"
+        );
+        assert_eq!(
+            profile.damage_probe_requests, 0,
+            "resident scene scheduled a damage header readback"
+        );
         if tick == 0 {
             before = Some(state);
             // Render initial unsplit geometry with two-phase occlusion,
@@ -252,7 +299,8 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
                 (WIDTH, HEIGHT),
                 false,
             )]);
-        } else if let Some(initial) = before {
+        } else if after.is_none() {
+            let initial = before.unwrap();
             if state.0 > initial.0 && state.1 > initial.1 && state.2 == initial.2 {
                 after = Some((tick, state));
                 // Custom WGSL runs after the cloth solver; its final stream
@@ -292,11 +340,18 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
                     (WIDTH, HEIGHT),
                     false,
                 )]);
-                break;
             }
+        }
+        if after.is_some() && deactivation_after.is_some() {
+            break;
         }
     }
 
+    let (deactivation_tick, deactivated) = deactivation_after
+        .expect("ElementDeactivation never disabled a material triangle by 180 ticks");
+    let intact = deactivation_before.unwrap();
+    println!("full scene GPU deactivation: tick={deactivation_tick}, vertices {}->{}, indices {}->{}, generation {}->{}",
+        intact.1,deactivated.1,intact.3,deactivated.3,intact.0,deactivated.0);
     let (tick, fractured) = after.expect(
         "GPU solver never generated a render-visible DynamicVertexSplit by 180 ticks;          do not mark full scene fracture acceptance as passed",
     );
