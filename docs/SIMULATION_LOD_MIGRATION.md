@@ -121,9 +121,10 @@ ActionToken.generation меняется при передаче или повт�
 PortableActionPlan компилирует .geb через штатный BehaviorGraph и выполняет
 его с ограниченным логическим host без World. На данном этапе переносимое
 подмножество — timed action, чтение состояния, команда продвижения действия,
-OnStart, Sequence и безопасные операции с переменными графа (scalar/vec3).
-Произвольные узлы физики, движения, внешних ресурсов, циклы и задержки
-не допускаются. Граф без переносимой конфигурации
+OnStart, Sequence, Branch, While, For и безопасные операции с переменными графа
+(scalar/vec3), арифметикой и логическими условиями. Произвольные узлы физики,
+движения и внешних ресурсов не допускаются. Delay и Wait входят в переносимое
+подмножество, как и возобновляемые fresh-вызовы RunGraph. Граф без переносимой конфигурации
 использует прежний data-driven логический исполнитель. Физический граф может
 сообщать курсор, успех или ошибку через токен. Узлы alife-execution-state,
 alife-set-action-progress, alife-advance-action и on-alife-action-cancelled
@@ -143,7 +144,8 @@ Persistent Execution Context: CognitionRuntime хранит отдельный B
 с графом, при смене определения графа сбрасывается, при удалении агента очищается.
 Физическое представление не запускает этот граф, пока исполнителем владеет
 логический режим. Состояние отложенных задач, произвольный стек вызовов,
-циклы, Delay и непрозрачные локальные данные узлов пока не переносятся.
+непрозрачные локальные данные узлов пока не переносятся. Состояние переносимых
+Delay/Wait и fresh-вызовов RunGraph сохраняется отдельно в BgContinuation.
 
 Resumable Execution: для валидированного переносимого подмножества обе стороны
 используют один пошаговый исполнитель. BgContinuation хранит LIFO-очередь
@@ -154,13 +156,87 @@ OnStart/OnUpdate не активируются повторно, пока ест
 переменные восстанавливаются вместе; замена invocation отменяет старый стек,
 но сохраняет уже записанные переменные. При физическом исполнении pending
 будит граф независимо от интервала LOD. В логическом режиме Pending будит
-планировщик на следующем тике и не считается ошибкой действия. Новый граф
-валидируется по двум активациям с ограничением числа последовательных slices.
+планировщик на следующем тике и не считается ошибкой действия. Прямолинейный
+граф валидируется по двум активациям с ограничением числа slices; граф с циклами
+проверяется статически, без ограничения числа итераций на компиляции.
 Для предотвращения повторного продвижения alife-advance-action должен быть
 терминальной exec-нодой и исполняется один раз после опустошения стека с
-актуальным токеном. Произвольные циклы, Delay, RunGraph и узлы с непрозрачным
+актуальным токеном. Автономный persistent-режим RunGraph и узлы с непрозрачным
 локальным состоянием остаются за пределами переносимого подмножества.
-Обычные (непереносимые) графы используют прежний рекурсивный интерпретатор.
+
+While / For: While проверяет условие после полного выполнения тела, включая
+вложенные циклы. Нода For имеет exec-вход, scalar-входы start/end/step
+(по умолчанию 0/10/1), exec-выходы body/completed и scalar-выход index
+(порт 2, доступен во время тела). Конец исключающий; допускается отрицательный
+шаг. Границы вычисляются один раз при входе в For. Целочисленные значения
+должны быть точно представимы в F32 (диапазон -16777216..16777216), шаг не
+может быть нулём. Пустой диапазон сразу выполняет completed. Активные For
+хранятся в BgContinuation.for_frames (ID ноды, позиция в стеке, индекс, конец,
+шаг); старые сохранения без поля загружаются с пустым стеком For. При yield
+состояние итераций и локальные переменные сохраняются вместе. Вложенность
+ограничена общим размером стека 256; лимит 32 относится к одному проходу,
+а не к полному циклу. Лимит времени действия NPC (deadline) не изменён.
+Бесконечный While уступает управление планировщику, а не блокирует кадр.
+Тело цикла не может вызывать terminal alife-advance-action; статическая
+проверка требует ровно одну команду в каждом завершающемся пути OnUpdate.
+Неструктурированные обратные exec-рёбра и data-циклы не разрешены.
+Обычные непереносимые графы используют прежний рекурсивный интерпретатор;
+For в нём работает синхронно с общим предохранителем BG_STEP_LIMIT.
+
+Break / Continue: новые ноды потока с одним exec-входом и без выходов.
+Break отбрасывает оставшееся тело ближайшего активного While/For, снимает
+его кадр и выполняет выход completed. Continue отбрасывает только остаток
+тела, оставляя маркер перепроверки While или инкремента For. Вложенность
+определяется позицией маркера в LIFO-стеке; внешние циклы и их индексы
+не затрагиваются. BgContinuation.while_frames сохраняет маркеры While,
+проверяемые при восстановлении вместе с for_frames. Компилятор проверяет
+область действия по всем достижимым exec-путям: тело While/For вводит новую
+область, completed наследует внешнюю; переход вне цикла отклоняется.
+В обычных синхронных графах сигнал Break/Continue распространяется вверх
+по рекурсивному walk и поглощается ближайшим циклом. Непереносимые графы
+не получают кооперативного yield; переход из отложенной ветви Delay
+не считается переходом из активного синхронного цикла.
+
+Delay / Wait: в переносимом режиме обе ноды приостанавливают всю текущую
+активацию вместе со стеком циклов и оставшимися ветвями Sequence. Delay
+использует существующий параметр seconds, Wait — scalar-вход seconds
+(по умолчанию 1). Длительность вычисляется один раз при входе; после
+округления до микросекунд срок пробуждения равен текущему тику плюс
+ceil(duration/tick_micros), минимум один тик. Отрицательные значения
+приравниваются к нулю; нечисловые и переполнение отклоняются.
+BgContinuation.wait хранит ID ноды, абсолютный тик пробуждения и длительность
+тика. Физический и логический BgHost используют один WorldClock; время
+рендера и wall clock для срока пробуждения не применяются. При загрузке
+ожидание переносится без повторного вычисления длительности. Несовпадение
+кванта времени отклоняется. При смене invocation старое ожидание отменяется.
+Логический планировщик просыпается не позднее deadline действия, а до срока
+задержки не выполняет граф повторно. Физический граф может опрашиваться
+покадрово, но ожидающий граф не исполняет тело до срока. Непереносимые
+Delay/Wait сохраняют прежнюю семантику отложенного exec-выхода. Общий
+deadline действия NPC не продлевается автоматически. Полная унификация
+Time/DeltaTime и момента старта логической активации остаётся отдельной задачей.
+
+RunGraph: PortableActionPlan компилирует корневой граф и транзитивный набор
+зависимостей (до 64 .geb, глубина до 8), проверяет сигнатуры и отсутствие
+рекурсивных вызовов. World загружает зависимости при конфигурации, а
+CognitionCheckpoint.logical_dependencies сохраняет их вместе с корневым
+графом. Оба хоста используют один проверенный набор планов. Fresh-вызов
+создаёт независимые слоты переменных подграфа, копирует аргументы один раз
+при входе, затем сохраняет BgCallFrame (ID вызывающей ноды, путь, снимок
+рантайма подграфа) в BgContinuation.call. Вложенные вызовы, циклы, ожидания
+и выходы подграфов сохраняются рекурсивно. Все кадры делят один бюджет
+BG_PORTABLE_SLICE; ожидающий вложенный вызов передаёт срок пробуждения
+корневому планировщику. По завершении выходы сохраняются в call_outputs
+до конца текущей активации, включая последующие ожидания вызывающего графа.
+Поддерживаются сигнатурные порты и legacy-слоты f32/bool/vec3; физические
+Entity-значения не переносятся. Компилятор GetVar/SetVar учитывает неявные
+слоты сигнатуры. Подграфы не могут отправлять alife-advance-action:
+команда завершения остаётся ответственностью корневого графа. Некорректное
+вложенное исполнение завершает переносимую активацию ошибкой; порт failure
+RunGraph, автономный restart=persistent, рекурсия и отдельная трассировка/
+брейкпоинты внутри подграфов не входят в этот этап. Обычные непереносимые
+RunGraph используют старую семантику. Горячая замена зависимостей в Play
+не подтверждена.
 
 Проверка изменения: cargo check --locked -p graphon_behavior -p graphon_alife
 -p graphon_app --all-targets — успешно. Добавлены регрессии на независимость
@@ -182,3 +258,34 @@ Final Resumable Execution verification:
 - cargo check --locked -p graphon_app --all-targets: exit 0.
 - git diff --check: exit 0.
 Play/GPU smoke and full graph interpreter migration are not verified.
+
+While / For verification:
+- cargo test --locked -p graphon_behavior -p graphon_alife -p graphon_simulation: 237 passed, 0 failed, 2 ignored.
+- cargo check --locked -p graphon_app --all-targets: exit 0.
+- Tests cover 10000 While iterations, nested For with descending ranges,
+  zero iterations, invalid step, saved frame validation, and an in-flight
+  For checkpoint followed by offline/online/offline handoffs.
+- Play/GPU smoke not run.
+
+Break / Continue verification:
+- cargo test --locked -p graphon_behavior -p graphon_alife -p graphon_simulation: 241 passed, 0 failed, 2 ignored.
+- cargo check --locked -p graphon_app --all-targets: exit 0.
+- Tests cover nearest enclosing loop, skipped sibling branches, checkpoint
+  round-trip, invalid scope and marker validation, and synchronous parity.
+- Play/GPU smoke not run.
+
+Delay / Wait verification:
+- cargo test --locked -p graphon_behavior -p graphon_alife -p graphon_simulation: 245 passed, 0 failed, 2 ignored.
+- cargo check --locked -p graphon_app --all-targets: exit 0.
+- Tests cover fixed and dynamic waits within For, zero-duration yield,
+  exact deadline after checkpoint and host changes, clock mismatch,
+  replaced invocation, and real LivingWorld offline/online/offline handoffs.
+- Play/GPU smoke not run.
+
+RunGraph verification:
+- cargo test --locked -p graphon_behavior -p graphon_alife -p graphon_simulation: 248 passed, 0 failed, 2 ignored.
+- cargo check --locked -p graphon_app --all-targets: exit 0.
+- Tests cover nested fresh calls, independent input slots, shared instruction
+  budget, nested wait and saved outputs, missing/recursive dependency rejection,
+  and LivingWorld checkpoint with offline/online/offline handoffs.
+- Play/GPU smoke not run.

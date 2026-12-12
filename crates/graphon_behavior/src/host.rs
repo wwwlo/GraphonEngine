@@ -416,6 +416,11 @@ pub trait BgHost {
     fn alife_intent(&self, _entity:u64)->(String,String){(String::new(),String::new())}
     fn alife_goal(&self, _entity:u64)->String{String::new()}
     fn alife_execution_state(&self,_entity:u64)->(String,String,String,String){Default::default()}
+    /// Shared simulation tick and its fixed duration in microseconds.
+    /// Hosts without a simulation clock cannot execute portable waits.
+    fn alife_simulation_clock(&self,_entity:u64)->Option<(u64,u64)>{None}
+    /// Only plans from the validated, checkpointed portable dependency bundle.
+    fn alife_portable_subgraph(&self,_entity:u64,_path:&str)->Option<std::sync::Arc<crate::BgPlan>>{None}
     fn alife_set_action_progress(&mut self,_entity:u64,_generation:&str,_cursor:&str)->bool{false}
     fn alife_advance_action(&mut self,_entity:u64,_generation:&str)->bool{false}
     fn alife_request_goal(&mut self, _entity:u64, _goal:&str)->bool{false}

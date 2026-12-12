@@ -17,17 +17,84 @@ pub const BG_STEP_LIMIT: u32 = 1000;
 /// Cooperative slice size for transferable action graphs.
 pub const BG_PORTABLE_SLICE: u32 = 32;
 
+/// Inclusive integer range supported by the graph's F32 data ports.
+const FOR_EXACT_LIMIT: i64 = 1 << 24;
+
+/// A live For iteration. stack_index identifies its resume marker.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BgForFrame {
+    pub node: u64,
+    pub stack_index: usize,
+    pub current: i64,
+    pub end: i64,
+    pub step: i64,
+}
+impl BgForFrame {
+    pub(crate) fn new(node: u64, stack_index: usize, start: f32, end: f32, step: f32) -> Option<Self> {
+        fn exact(value: f32) -> Option<i64> {
+            (value.is_finite() && value.fract() == 0.0 && value.abs() <= FOR_EXACT_LIMIT as f32)
+                .then(|| value as i64)
+        }
+        let frame = Self { node, stack_index, current: exact(start)?, end: exact(end)?, step: exact(step)? };
+        (frame.step != 0).then_some(frame)
+    }
+    pub(crate) fn in_range(&self) -> bool {
+        if self.step > 0 { self.current < self.end } else { self.current > self.end }
+    }
+    pub(crate) fn valid(&self) -> bool {
+        (-FOR_EXACT_LIMIT..=FOR_EXACT_LIMIT).contains(&self.current)
+            && (-FOR_EXACT_LIMIT..=FOR_EXACT_LIMIT).contains(&self.end)
+            && (-FOR_EXACT_LIMIT..=FOR_EXACT_LIMIT).contains(&self.step)
+            && self.step != 0 && self.in_range()
+    }
+}
+
+/// A suspended delay, expressed in the shared fixed simulation clock.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BgWaitFrame {
+    pub node: u64,
+    pub wake_tick: u64,
+    pub tick_micros: u64,
+}
+
+/// The active fresh call owns its independent variables and continuation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BgCallFrame {
+    pub node: u64,
+    pub path: String,
+    pub runtime: Box<crate::BgRuntimeSave>,
+}
+
 /// Exact remaining work of a portable activation, in LIFO order.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BgContinuation {
     pub nodes: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub for_frames: Vec<BgForFrame>,
+    /// (position of the recheck marker in nodes, While node ID).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub while_frames: Vec<(usize, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<BgWaitFrame>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<BgCallFrame>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub call_outputs: BTreeMap<u64, BTreeMap<u32, BgValue>>,
     pub advance: Option<u64>,
     pub work: String,
 }
 impl BgContinuation {
-    pub fn is_active(&self) -> bool { !self.nodes.is_empty() || self.advance.is_some() }
-    pub fn is_empty(&self) -> bool { !self.is_active() && self.work.is_empty() }
+    pub fn is_active(&self) -> bool { !self.nodes.is_empty() || self.advance.is_some() || self.wait.is_some() || self.call.is_some() }
+    pub fn is_empty(&self) -> bool { !self.is_active() && self.work.is_empty() && self.for_frames.is_empty() && self.while_frames.is_empty() && self.call_outputs.is_empty() }
+    fn wake_tick(&self) -> Option<u64> {
+        self.wait.as_ref().map(|w| w.wake_tick)
+            .or_else(|| self.call.as_ref().and_then(|c| c.runtime.continuation.wake_tick()))
+    }
+    pub(crate) fn for_index(&self, node: u64) -> f32 {
+        self.for_frames.iter().rev().find(|frame| frame.node == node)
+            .map_or(0.0, |frame| frame.current as f32)
+    }
 }
 
 /// Ёмкость кольца журнала трассировки на инстанс.
@@ -204,6 +271,9 @@ impl BgResume {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoopControl { Break, Continue }
+
 /// Состояние исполнения графа на сущности: переменные, отложенные Delay,
 /// флаг «OnStart уже активирован». Заводится в start_play, не сериализуется
 /// и не клонируется (локальное состояние нод — `Box<dyn Any>`).
@@ -221,6 +291,8 @@ pub struct BgRuntime {
     pub continuation: BgContinuation,
     pub(crate) resumable: bool,
     pub(crate) continuation_invalid: bool,
+    pub(crate) sync_loop_depth: usize,
+    pub(crate) loop_control: Option<LoopControl>,
     /// Payload нод кадра: id ноды → результат её действия этого тика
     /// (выстрел Weapon, вызов RunGraph). Пишет и читает та же нода —
     /// две одноимённые ноды графа не перекрываются. Очищается в начале
@@ -262,6 +334,9 @@ impl BgRuntime {
         }
     }
     pub fn has_continuation(&self) -> bool { self.continuation.is_active() }
+    pub fn portable_wake_tick(&self) -> Option<u64> {
+        self.continuation.wake_tick()
+    }
 
     pub fn async_ready(&self, play_time: f32) -> bool {
         self.async_pending
@@ -641,7 +716,7 @@ fn tick_inner(
         rt.trace.tick += 1;
     }
     if rt.resumable {
-        tick_resumable(host, self_id, plan, rt, frame);
+        tick_resumable(host, self_id, plan, rt, frame, BG_PORTABLE_SLICE);
         return;
     }
     // Остановка отладчика: следующий тик исполняет сохранённое продолжение
@@ -871,7 +946,7 @@ fn tick_inner(
 /// The terminal action command is committed only after the activation drains.
 fn tick_resumable(
     host: &mut dyn BgHost, self_id: u64, plan: &BgPlan,
-    rt: &mut BgRuntime, frame: &BgFrame,
+    rt: &mut BgRuntime, frame: &BgFrame, budget: u32,
 ) {
     let work = host.alife_execution_state(self_id).2;
     if rt.continuation.is_active() && rt.continuation.work != work {
@@ -898,7 +973,33 @@ fn tick_resumable(
         rt.continuation.nodes.extend(activations.into_iter().rev());
     }
     let mut cx = ExecCx { host, self_id, plan, rt, frame, node: 0, skip_bp };
-    while cx.rt.steps < BG_PORTABLE_SLICE {
+    if let Some(wait) = cx.rt.continuation.wait.clone() {
+        match cx.host.alife_simulation_clock(self_id) {
+            Some((now, quantum)) if quantum == wait.tick_micros && quantum != 0 => {
+                if now < wait.wake_tick { return; }
+                cx.rt.continuation.wait = None;
+                if frame.trace {
+                    cx.rt.trace.push(frame.play_time, wait.node, BgTraceEventKind::DelayResume);
+                }
+                walk(&mut cx, wait.node, 0);
+            }
+            _ => {
+                cx.rt.continuation_invalid = true;
+                cx.rt.continuation = BgContinuation::default();
+                cx.rt.warn_once("portable-clock", "portable wait: simulation clock unavailable or changed");
+                return;
+            }
+        }
+    }
+    while cx.rt.steps < budget {
+        if cx.rt.continuation.call.is_some() {
+            if !resume_portable_call(&mut cx, budget) { break; }
+            continue;
+        }
+        if cx.rt.continuation.nodes.len() > 256 {
+            cx.rt.continuation_invalid = true;
+            break;
+        }
         let queued = cx.rt.continuation.nodes.last().copied();
         let Some(node) = queued.or(cx.rt.continuation.advance) else { break };
         let Some(def) = plan.node_defs.get(&node) else {
@@ -922,6 +1023,112 @@ fn tick_resumable(
         if queued.is_some() {
             cx.rt.continuation.nodes.pop();
             match def.kind_id() {
+                "run-graph" => {
+                    cx.rt.steps += 1;
+                    cx.node = node;
+                    if frame.trace { cx.rt.trace.exec(frame.play_time, node); }
+                    if !begin_portable_call(&mut cx, node) {
+                        cx.rt.continuation_invalid = true;
+                        break;
+                    }
+                    continue;
+                }
+                "delay" | "wait" => {
+                    cx.rt.steps += 1;
+                    cx.node = node;
+                    let seconds = if def.kind_id() == "delay" {
+                        plan.node(node).unwrap().param_f32("seconds", 0.0)
+                    } else { cx.eval_in_f32(1) };
+                    let deadline = cx.host.alife_simulation_clock(self_id)
+                        .and_then(|(now, quantum)| {
+                            if !seconds.is_finite() || quantum == 0 { return None; }
+                            let micros = (f64::from(seconds.max(0.0)) * 1_000_000.0).round();
+                            if micros >= u64::MAX as f64 { return None; }
+                            let ticks = (micros as u64).div_ceil(quantum).max(1);
+                            Some(BgWaitFrame { node, wake_tick: now.checked_add(ticks)?, tick_micros: quantum })
+                        });
+                    let Some(wait) = deadline else {
+                        cx.rt.continuation_invalid = true;
+                        cx.rt.warn_once("portable-clock", "portable wait: invalid duration or clock");
+                        break;
+                    };
+                    if frame.trace {
+                        cx.rt.trace.exec(frame.play_time, node);
+                        cx.rt.trace.push(frame.play_time, node, BgTraceEventKind::DelaySchedule(seconds.max(0.0)));
+                    }
+                    // Suspend the entire activation, preserving sibling branches
+                    // and loop markers. Never re-evaluate the duration on resume.
+                    cx.rt.continuation.wait = Some(wait);
+                    break;
+                }
+                "while" => {
+                    cx.rt.steps += 1;
+                    cx.node = node;
+                    if frame.trace { cx.rt.trace.exec(frame.play_time, node); }
+                    let pos = cx.rt.continuation.nodes.len();
+                    if cx.rt.continuation.while_frames.last() == Some(&(pos, node)) {
+                        cx.rt.continuation.while_frames.pop();
+                    }
+                    if cx.eval_in_bool(1) {
+                        // Recheck only after the entire body (including nested loops).
+                        cx.rt.continuation.while_frames.push((pos, node));
+                        cx.rt.continuation.nodes.push(node);
+                        walk(&mut cx, node, 0);
+                    } else {
+                        walk(&mut cx, node, 1);
+                    }
+                    continue;
+                }
+                "break" | "continue" => {
+                    cx.rt.steps += 1;
+                    if frame.trace { cx.rt.trace.exec(frame.play_time, node); }
+                    let nearest_for = cx.rt.continuation.for_frames.last()
+                        .map(|f| (f.stack_index, f.node));
+                    let nearest_while = cx.rt.continuation.while_frames.last().copied();
+                    let Some((pos, loop_node)) = nearest_for.into_iter().chain(nearest_while).max_by_key(|f| f.0) else {
+                        cx.rt.continuation_invalid = true;
+                        break;
+                    };
+                    if def.kind_id() == "break" {
+                        // Remove only the innermost iteration and all its
+                        // pending siblings, leaving outer scopes intact.
+                        cx.rt.continuation.nodes.truncate(pos);
+                        cx.rt.continuation.for_frames.retain(|f| f.stack_index < pos);
+                        cx.rt.continuation.while_frames.retain(|f| f.0 < pos);
+                        walk(&mut cx, loop_node, 1);
+                    } else {
+                        // Leave the marker to increment For / recheck While.
+                        cx.rt.continuation.nodes.truncate(pos + 1);
+                    }
+                    continue;
+                }
+                "for" => {
+                    cx.rt.steps += 1;
+                    cx.node = node;
+                    if frame.trace { cx.rt.trace.exec(frame.play_time, node); }
+                    let stack_index = cx.rt.continuation.nodes.len();
+                    let resume = cx.rt.continuation.for_frames.last()
+                        .is_some_and(|f| f.node == node && f.stack_index == stack_index);
+                    let range = if resume {
+                        let mut range = cx.rt.continuation.for_frames.pop().unwrap();
+                        range.current += range.step;
+                        Some(range)
+                    } else {
+                        crate::nodes::for_range(&mut cx, node, stack_index)
+                    };
+                    let Some(range) = range else {
+                        cx.rt.continuation_invalid = true;
+                        break;
+                    };
+                    if range.in_range() {
+                        cx.rt.continuation.nodes.push(node);
+                        cx.rt.continuation.for_frames.push(range);
+                        walk(&mut cx, node, 0);
+                    } else {
+                        walk(&mut cx, node, 1);
+                    }
+                    continue;
+                }
                 "sequence" => {
                     cx.rt.steps += 1;
                     if frame.trace { cx.rt.trace.exec(frame.play_time, node); }
@@ -943,12 +1150,88 @@ fn tick_resumable(
         }
         exec_node(&mut cx, node);
     }
+    if cx.rt.continuation.nodes.len() > 256 {
+        cx.rt.continuation_invalid = true;
+    }
     if cx.rt.continuation_invalid {
         cx.rt.warn_once("portable-continuation", "invalid portable graph continuation");
         cx.rt.continuation = BgContinuation::default();
     } else if !cx.rt.continuation.is_active() {
         cx.rt.continuation = BgContinuation::default();
     }
+}
+
+/// Start a fresh invocation once. Arguments are evaluated in the caller's
+/// scope and copied into the child's independent variable slots.
+fn begin_portable_call(cx: &mut ExecCx, id: u64) -> bool {
+    if cx.rt.depth as usize >= crate::portable_action::PORTABLE_CALL_DEPTH { return false; }
+    let Some(node) = cx.plan.node(id) else { return false; };
+    let path = node.param_str_or("path", "");
+    let Some(plan) = cx.host.alife_portable_subgraph(cx.self_id, path) else { return false; };
+    if cx.plan.dyn_ports.get(&id) != crate::nav_nodes::run_graph_signature(plan.graph.signature()).as_ref() {
+        return false;
+    }
+    let mut args = BTreeMap::new();
+    if let Some(sig) = cx.plan.dyn_ports.get(&id) {
+        for (i,p) in sig.inputs.iter().enumerate().skip(1) {
+            if cx.plan.incoming_data.contains_key(&(id,i as u32)) {
+                args.insert(p.name.clone(),cx.eval_in(i as u32));
+            }
+        }
+    } else {
+        for (key,port) in [("f32_var",1),("bool_var",2),("vec3_var",3)] {
+            let name = node.param_str_or(key,"");
+            if !name.is_empty() { args.insert(name.to_owned(),cx.eval_in(port)); }
+        }
+    }
+    if args.iter().any(|(name,v)| !crate::portable_action::portable_value(v)
+        || !plan.graph.var_slot(name).and_then(|i|plan.graph.combined_var_defaults().get(i).map(BgValue::ty)).is_some_and(|ty|ty==v.ty())) {
+        return false;
+    }
+    let rt = BgRuntime::from_graph_with(&plan.graph,&args);
+    cx.rt.continuation.call_outputs.remove(&id);
+    cx.rt.continuation.call = Some(BgCallFrame {
+        node:id, path:path.to_owned(),
+        runtime:Box::new(crate::BgRuntimeSave { vars:rt.vars, pending:Vec::new(), started:false,
+            continuation:BgContinuation::default(),locals:Vec::new() }),
+    });
+    true
+}
+
+/// Resume with the remaining budget of the caller; a child never receives
+/// an additional independent slice. Nested waits therefore suspend the root.
+fn resume_portable_call(cx: &mut ExecCx, budget: u32) -> bool {
+    let Some(mut call) = cx.rt.continuation.call.take() else { return false; };
+    let Some(plan) = cx.host.alife_portable_subgraph(cx.self_id,&call.path) else {
+        cx.rt.continuation_invalid=true; return false;
+    };
+    let mut child = BgRuntime::from_graph(&plan.graph);
+    child.vars=std::mem::take(&mut call.runtime.vars);
+    child.started=call.runtime.started;
+    child.continuation=std::mem::take(&mut call.runtime.continuation);
+    child.depth=cx.rt.depth+1;
+    child.enable_resumable();
+    // Root debugger is not a child debugger: node IDs can overlap.
+    let frame=BgFrame { dt:cx.frame.dt,play_time:cx.frame.play_time,root_plan_uid:cx.frame.root_plan_uid,
+        input:cx.frame.input,events:cx.frame.events,trace:false,debug:None };
+    tick_resumable(cx.host,cx.self_id,&plan,&mut child,&frame,budget-cx.rt.steps);
+    cx.rt.steps+=child.steps;
+    if child.continuation_invalid || child.vars.iter().any(|v|!crate::portable_action::portable_value(v)) {
+        cx.rt.continuation_invalid=true; return false;
+    }
+    if child.has_continuation() {
+        call.runtime.vars=child.vars;
+        call.runtime.started=child.started;
+        call.runtime.continuation=child.continuation;
+        cx.rt.continuation.call=Some(call);
+        return false;
+    }
+    let Some(outputs)=crate::portable_action::call_outputs(cx.plan,call.node,&plan,&child.vars) else {
+        cx.rt.continuation_invalid=true; return false;
+    };
+    cx.rt.continuation.call_outputs.insert(call.node,outputs);
+    walk(cx,call.node,0);
+    true
 }
 
 /// Проверка точки остановки перед шагом ноды (вызывается из walk/exec_node).
@@ -1063,6 +1346,7 @@ fn tick_sub_once(
 /// тик после остановки идёт без проверок — suspend снят, продолжение
 /// исполняется один раз).
 pub(crate) fn walk(cx: &mut ExecCx, from_node: u64, from_port: u32) {
+    if cx.rt.loop_control.is_some() { return; }
     let plan = cx.plan;
     let Some(edges) = plan.exec_outs.get(&(from_node, from_port)) else {
         return;
@@ -1100,7 +1384,7 @@ pub(crate) fn walk(cx: &mut ExecCx, from_node: u64, from_port: u32) {
             }
         }
         exec_node(cx, edge.to_node);
-        if cx.rt.suspend.is_some() {
+        if cx.rt.suspend.is_some() || cx.rt.loop_control.is_some() {
             // Точка остановки внутри exec_node (run-graph): прерываем проход.
             return;
         }

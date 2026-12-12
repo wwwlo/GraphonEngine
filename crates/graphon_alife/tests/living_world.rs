@@ -288,6 +288,109 @@ fn independent_channels_drive_offline_cadence_and_roundtrip() {
 
 #[test]
 fn shared_behavior_action_survives_mode_switch_and_checkpoint(){
+    shared_behavior_checkpoint_case(false);
+}
+
+#[test]
+fn for_loop_survives_lod_handoffs_and_checkpoint(){
+    shared_behavior_checkpoint_case(true);
+}
+
+#[test]
+fn delay_survives_checkpoint_and_lod_handoffs_without_early_completion(){
+    delayed_checkpoint_case(false);
+}
+
+#[test]
+fn nested_run_graph_survives_checkpoint_and_lod_handoffs(){
+    delayed_checkpoint_case(true);
+}
+
+fn delayed_checkpoint_case(nested:bool){
+    use graphon_behavior::{BehaviorGraph,BgRuntime,BgParamValue};
+    let (mut w,id)=fixture();
+    let goal=GoalDefinition{id:asset(8501),base:1.,weight:1.,considerations:vec![],emergency:false,cooldown_ticks:0,min_commit_ticks:0,inertia:0.};
+    let effect=Condition{key:asset(9001),value:FactValue::Bool(true)};
+    let action=ActionSpec{id:asset(8001),preconditions:vec![],effects:vec![effect.clone()],cost:10,online_only:false,needs_claim:false};
+    w.cognition.configure(asset(1),vec![GoalProgram{goal,desired:vec![effect],actions:vec![action],relief:Default::default()}]).unwrap();
+    let mut graph:BehaviorGraph=serde_yaml_ng::from_str(include_str!("../../../assets/behaviors/simulation_action.geb")).unwrap();
+    let mut extra:BehaviorGraph=serde_yaml_ng::from_str(r#"
+version: 2
+nodes:
+  - { id: 8, pos: [0.0, 0.0], kind: delay, params: { seconds: 1.0 } }
+edges:
+  - { from_node: 1, from_port: 0, to_node: 8, to_port: 0 }
+  - { from_node: 8, from_port: 0, to_node: 2, to_port: 0 }
+"#).unwrap();
+    let quantum=w.runtime().clock().tick_micros();
+    extra.nodes[0].params.insert("seconds".into(),BgParamValue::F32(4.0*quantum as f32/1_000_000.0));
+    graph.edges.retain(|e|!(e.from_node==1&&e.to_node==2));
+    graph.nodes.extend(extra.nodes);
+    graph.edges.extend(extra.edges);
+    if nested {
+        let delay=graph.nodes.iter().find(|n|n.id==8).unwrap().clone();
+        let mut child:BehaviorGraph=serde_yaml_ng::from_str(r#"
+version: 2
+nodes:
+  - { id: 1, pos: [0.0, 0.0], kind: on-start }
+edges:
+  - { from_node: 1, from_port: 0, to_node: 8, to_port: 0 }
+"#).unwrap();
+        child.nodes.push(delay);
+        let n=graph.nodes.iter_mut().find(|n|n.id==8).unwrap();
+        n.kind="run-graph".into();
+        n.params.clear();
+        n.params.insert("path".into(),BgParamValue::Str("test_child.geb".into()));
+        w.cognition.configure_logical_bundle(asset(1),graph.clone(),std::collections::BTreeMap::from([("test_child.geb".into(),child)])).unwrap();
+    }else{
+        w.cognition.configure_logical_graph(asset(1),graph.clone()).unwrap();
+    }
+    w.initialize_decisions();
+    fn ticks(w:&mut LivingWorld,n:u64){
+        let dt=Duration::from_micros(w.runtime().clock().tick_micros());
+        for _ in 0..n{w.advance(dt,&mut SerialExecutor,|_|Action::None,&mut Vec::new()).unwrap();}
+    }
+    ticks(&mut w,11);
+    let partial=w.cognition.logical_context(id).unwrap();
+    let now=w.runtime().clock().tick().get();
+    let continuation=&partial.runtime.continuation;
+    let wake=if nested{continuation.call.as_ref().unwrap().runtime.continuation.wait.as_ref().unwrap().wake_tick}
+        else{continuation.wait.as_ref().unwrap().wake_tick};
+    assert_eq!(wake,now+4);
+    let invocation=w.cognition.active_action(id).unwrap().invocation_id();
+    let saved=serde_yaml_ng::to_string(&w.checkpoint()).unwrap();
+    let mut w=LivingWorld::restore(serde_yaml_ng::from_str(&saved).unwrap()).unwrap();
+    assert_eq!(w.cognition.logical_context(id).unwrap(),partial);
+    if nested { assert!(w.cognition.portable_subgraph(asset(1),"test_child.geb").is_some()); }
+    ticks(&mut w,1);
+    assert_eq!(w.cognition.logical_context(id).unwrap(),partial);
+    let load=w.residency.begin(region(1),ResidencyState::Loading).unwrap();
+    w.residency.finish_load(load,&[]).unwrap();
+    let mut host=Host::default();
+    let mut cfg=LodConfig::default();
+    cfg.dwell_ticks=0;
+    let near=LodInput{agent:id,distance:0.,resident:true,critical:false,visible:false,audible:false,override_lod:None};
+    assert!(w.apply_lod(cfg,&[near],&mut host).iter().all(|(_,r)|r.is_ok()));
+    assert_eq!(w.cognition.active_action(id).unwrap().execution,ActionExecution::Online);
+    assert_eq!(w.cognition.active_action(id).unwrap().invocation_id(),invocation);
+    let mut physical=BgRuntime::from_graph(&graph);
+    assert!(w.cognition.restore_physical_context(id,asset(1),&graph,&mut physical).unwrap());
+    assert_eq!(physical.portable_wake_tick(),Some(wake));
+    assert!(w.cognition.capture_physical_context(id,asset(1),&graph,&physical).unwrap());
+    let far=LodInput{distance:10000.,..near};
+    assert!(w.apply_lod(cfg,&[far],&mut host).iter().all(|(_,r)|r.is_ok()));
+    ticks(&mut w,2);
+    assert_eq!(w.runtime().clock().tick().get(),wake-1);
+    assert_eq!(w.cognition.logical_context(id).unwrap().runtime.continuation,partial.runtime.continuation);
+    assert!(w.cognition.active_action(id).is_some());
+    ticks(&mut w,1);
+    assert_eq!(w.runtime().clock().tick().get(),wake);
+    assert!(w.cognition.active_action(id).is_none());
+    assert_eq!(w.cognition.facts(id).unwrap().0.get(&asset(9001)),Some(&FactValue::Bool(true)));
+    assert!(w.cognition.logical_context(id).unwrap().runtime.continuation.is_empty());
+}
+
+fn shared_behavior_checkpoint_case(use_loop:bool){
     let (mut w,id)=fixture();
     let goal=GoalDefinition{id:asset(8501),base:1.,weight:1.,considerations:vec![],emergency:false,cooldown_ticks:0,min_commit_ticks:0,inertia:0.};
     let effect=Condition{key:asset(9001),value:FactValue::Bool(true)};
@@ -312,20 +415,37 @@ edges:
     graph.edges.retain(|e|!(e.from_node==1&&e.to_node==2));
     graph.nodes.extend(extra.nodes);
     graph.edges.extend(extra.edges);
-    let template=graph.nodes.iter().find(|n|n.id==4).unwrap().clone();
-    let exec_edge=graph.edges.iter().find(|e|e.from_node==4&&e.to_node==2).unwrap().clone();
-    let data_edge=graph.edges.iter().find(|e|e.from_node==6&&e.to_node==4).unwrap().clone();
-    graph.edges.retain(|e|!(e.from_node==4&&e.to_node==2));
-    let mut previous=4;
-    for id in 20..60{
-        let mut node=template.clone();
-        node.id=id;
-        graph.nodes.push(node);
-        graph.edges.push(graphon_behavior::BgEdge{from_node:previous,to_node:id,..exec_edge.clone()});
-        graph.edges.push(graphon_behavior::BgEdge{to_node:id,..data_edge.clone()});
-        previous=id;
+    if use_loop {
+        let extra:graphon_behavior::BehaviorGraph=serde_yaml_ng::from_str(r#"
+version: 2
+nodes:
+  - { id: 8, pos: [0.0, 0.0], kind: for }
+  - { id: 9, pos: [0.0, 0.0], kind: constant-scalar, params: { value: 20.0 } }
+edges:
+  - { from_node: 1, from_port: 0, to_node: 8, to_port: 0 }
+  - { from_node: 9, from_port: 0, to_node: 8, to_port: 2 }
+  - { from_node: 8, from_port: 0, to_node: 4, to_port: 0 }
+  - { from_node: 8, from_port: 1, to_node: 2, to_port: 0 }
+"#).unwrap();
+        graph.edges.retain(|e|!((e.from_node==1&&e.to_node==4)||(e.from_node==4&&e.to_node==2)));
+        graph.nodes.extend(extra.nodes);
+        graph.edges.extend(extra.edges);
+    }else{
+        let template=graph.nodes.iter().find(|n|n.id==4).unwrap().clone();
+        let exec_edge=graph.edges.iter().find(|e|e.from_node==4&&e.to_node==2).unwrap().clone();
+        let data_edge=graph.edges.iter().find(|e|e.from_node==6&&e.to_node==4).unwrap().clone();
+        graph.edges.retain(|e|!(e.from_node==4&&e.to_node==2));
+        let mut previous=4;
+        for id in 20..60{
+            let mut node=template.clone();
+            node.id=id;
+            graph.nodes.push(node);
+            graph.edges.push(graphon_behavior::BgEdge{from_node:previous,to_node:id,..exec_edge.clone()});
+            graph.edges.push(graphon_behavior::BgEdge{to_node:id,..data_edge.clone()});
+            previous=id;
+        }
+        graph.edges.push(graphon_behavior::BgEdge{from_node:previous,..exec_edge});
     }
-    graph.edges.push(graphon_behavior::BgEdge{from_node:previous,..exec_edge});
     w.cognition.configure_logical_graph(asset(1),graph.clone()).unwrap();
     w.initialize_decisions();
     fn ticks(w:&mut LivingWorld,n:u64){
@@ -377,10 +497,28 @@ edges:
     let yaml=serde_yaml_ng::to_string(&restored.checkpoint()).unwrap();
     let mut restored=LivingWorld::restore(serde_yaml_ng::from_str(&yaml).unwrap()).unwrap();
     assert_eq!(restored.cognition.logical_context(id).unwrap(),partial);
+    if use_loop {
+        assert_eq!(partial.runtime.continuation.for_frames.len(),1);
+        // Restoring a logical checkpoint registers scenes without loading their assets.
+        let load=restored.residency.begin(region(1),ResidencyState::Loading).unwrap();
+        restored.residency.finish_load(load,&[]).unwrap();
+        let mut host=Host::default();
+        let results=restored.apply_lod(cfg,&[near],&mut host);
+        assert!(results.iter().all(|(_,r)|r.is_ok()),"{results:?}");
+        let mid_ticket=restored.cognition.active_action(id).unwrap().clone();
+        assert_eq!(mid_ticket.execution,ActionExecution::Online);
+        assert_eq!(mid_ticket.invocation_id(),logical.invocation_id());
+        let mut mid=graphon_behavior::BgRuntime::from_graph(&graph);
+        assert!(restored.cognition.restore_physical_context(id,asset(1),&graph,&mut mid).unwrap());
+        assert_eq!(mid.continuation,partial.runtime.continuation);
+        assert_eq!(mid.vars,partial.runtime.vars);
+        assert!(restored.cognition.capture_physical_context(id,asset(1),&graph,&mid).unwrap());
+        assert!(restored.apply_lod(cfg,&[far],&mut host).iter().all(|(_,r)|r.is_ok()));
+    }
     ticks(&mut restored,1);
     let mut next_physical=graphon_behavior::BgRuntime::from_graph(&graph);
     assert!(restored.cognition.restore_physical_context(id,asset(1),&graph,&mut next_physical).unwrap());
-    assert_eq!(next_physical.vars[0],graphon_behavior::BgValue::F32(53.));
+    assert_eq!(next_physical.vars[0],graphon_behavior::BgValue::F32(if use_loop{32.}else{53.}));
     assert!(!next_physical.has_continuation());
     assert!(next_physical.started);
     assert_eq!(restored.cognition.facts(id).unwrap().0.get(&asset(9001)),Some(&FactValue::Bool(true)));

@@ -244,6 +244,11 @@ impl BgNodeDef for RunGraph {
         cx.next();
     }
     fn eval_out(&self, node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        if cx.rt.resumable {
+            if let Some(value) = cx.rt.continuation.call_outputs.get(&node.id).and_then(|ports|ports.get(&port)) {
+                return Some(value.clone());
+            }
+        }
         // Выходы читают переменные вызванного графа после исполнения.
         // Сигнатурный вызов: имя порта — из резолвнутой сигнатуры (exec
         // порты 0/1 в списке первыми, data — дальше); legacy — четыре

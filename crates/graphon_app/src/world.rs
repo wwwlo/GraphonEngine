@@ -2562,6 +2562,12 @@ impl crate::behavior_graph::BgHost for World {
     fn alife_execution_state(&self,entity:u64)->(String,String,String,String){
         World::alife_execution_state(self,entity)
     }
+    fn alife_simulation_clock(&self,entity:u64)->Option<(u64,u64)>{
+        World::alife_simulation_clock(self,entity)
+    }
+    fn alife_portable_subgraph(&self,entity:u64,path:&str)->Option<std::sync::Arc<crate::behavior_graph::BgPlan>>{
+        World::alife_portable_subgraph(self,entity,path)
+    }
     fn alife_set_action_progress(&mut self,entity:u64,generation:&str,cursor:&str)->bool{
         let (Ok(g),Ok(c))=(generation.parse::<u64>(),cursor.parse::<u32>())else{return false};
         World::alife_set_action_progress(self,entity,g,c)

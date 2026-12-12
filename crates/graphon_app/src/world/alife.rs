@@ -1227,11 +1227,24 @@ impl World {
             let path=crate::gltf::resolve_asset_path(&rel);
             let text=std::fs::read_to_string(&path).map_err(|e|format!("{}: {e}",path.display()))?;
             let graph=crate::behavior_graph::load_geb_str(&text).map_err(|e|format!("{}: {e:?}",path.display()))?;
-            graphs.push((archetype,graph));
+            let mut dependencies=BTreeMap::new();
+            let mut pending:Vec<String>=graph.nodes.iter().filter(|n|n.kind=="run-graph").map(|n|n.param_str_or("path","").to_owned()).collect();
+            while let Some(rel)=pending.pop(){
+                if dependencies.contains_key(&rel){continue}
+                if rel.is_empty() || dependencies.len()>=graphon_behavior::portable_action::PORTABLE_DEP_LIMIT {
+                    return Err("Invalid portable RunGraph dependency bundle".into());
+                }
+                let path=crate::gltf::resolve_asset_path(&rel);
+                let text=std::fs::read_to_string(&path).map_err(|e|format!("{}: {e}",path.display()))?;
+                let child=crate::behavior_graph::load_geb_str(&text).map_err(|e|format!("{}: {e:?}",path.display()))?;
+                pending.extend(child.nodes.iter().filter(|n|n.kind=="run-graph").map(|n|n.param_str_or("path","").to_owned()));
+                dependencies.insert(rel,child);
+            }
+            graphs.push((archetype,graph,dependencies));
         }
         let s=self.alife_session.as_mut().ok_or("no A-Life session")?;
-        for (archetype,graph) in graphs {
-            s.living.cognition.configure_logical_graph(archetype,graph).map_err(|e|format!("{e:?}"))?;
+        for (archetype,graph,dependencies) in graphs {
+            s.living.cognition.configure_logical_bundle(archetype,graph,dependencies).map_err(|e|format!("{e:?}"))?;
         }
         for t in def.terrains{
             if s.living.navigation.region(t.region).is_none(){return Err("unknown Smart Terrain region".into())}
@@ -1583,6 +1596,18 @@ impl World {
         let Some(s)=self.alife_session.as_mut()else{return false};
         let Some(id)=s.living.bridge.agent_for(entity)else{return false};
         s.living.advance_timed_behavior(ActionToken{agent:id,generation}).is_ok()
+    }
+    pub fn alife_portable_subgraph(&self,entity:u64,path:&str)->Option<std::sync::Arc<crate::behavior_graph::BgPlan>>{
+        let s=self.alife_session.as_ref()?;
+        let id=s.living.bridge.agent_for(entity)?;
+        let archetype=s.living.runtime().registry().get(id)?.archetype;
+        s.living.cognition.portable_subgraph(archetype,path)
+    }
+    pub fn alife_simulation_clock(&self,entity:u64)->Option<(u64,u64)>{
+        let s=self.alife_session.as_ref()?;
+        s.living.bridge.agent_for(entity)?;
+        let clock=s.living.runtime().clock();
+        Some((clock.tick().get(),clock.tick_micros()))
     }
     pub fn alife_execution_state(&self,entity:u64)->(String,String,String,String){
         let Some(s)=self.alife_session.as_ref()else{return Default::default()};

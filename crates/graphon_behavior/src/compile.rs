@@ -187,6 +187,9 @@ impl BehaviorGraph {
                         got: v.value.ty(),
                     });
                 }
+            } else {
+                // Implicit signature slots are real variables in the runtime.
+                vars.insert(p.name.as_str(), p.ty);
             }
         }
         // Параметры-переменные (GraphVarF32/GraphVarVec3): имя обязано
