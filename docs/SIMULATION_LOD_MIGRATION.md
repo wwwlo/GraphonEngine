@@ -988,3 +988,33 @@ nonuniform/mirrored scale. This is a geometric billboard, not a
 multi-view or depth-baked impostor.
 Verification: 3 targeted renderer unit tests passed, zero failures.
 Log: simulation_lod_stage15e_billboard_core.log.
+
+## 2026-12-12 — session isolation and channel representation budgets
+
+The approved completion design and execution plan are in
+`docs/superpowers/specs/2026-12-12-simulation-lod-completion-design.md` and
+`docs/superpowers/plans/2026-12-12-simulation-lod-completion.md`.
+They describe remaining work; they do not establish completion of stages 11–27.
+
+Subsystem tokens now include a process-local SimulationEpoch. A newly created
+manager cannot accept a completion from the previous session even when entity,
+owner generation, operation and sequence coincide. The regression failed before
+the change (old completion was accepted) and passed afterward. Epochs and device
+handles are not serialized into persistent identity.
+
+Optional per-channel limits constrain pending requests, in-flight operations,
+attaches per frame and detaches per frame in addition to the shared capacities.
+Dispatch skips exhausted channels while retaining their queued operations.
+Failed work still spends its frame budget. Repeating an earlier/current frame
+cannot refill the budget. Existing callers without a channel policy retain
+the previous shared-limit behavior.
+
+Core verification: 31 unit tests and 1 compile-fail doc test passed;
+`cargo clippy --locked -p graphon_simulation --all-targets
+--target-dir target/simulation-lod-core -j 2` passed with existing warnings.
+Logs: `logs/simulation_lod_epoch_red_isolated.log`,
+`logs/simulation_lod_subsystems_suite.log`,
+`logs/simulation_lod_subsystems_clippy.log`.
+World/save integration is under verification. Desired/Scheduled/Applied quality,
+all-adapter failure reporting, owner migration and the other completion criteria
+remain open.

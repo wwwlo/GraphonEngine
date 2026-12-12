@@ -1,7 +1,7 @@
 //! Independent runtime-only subsystem bindings; host owns actual resources.
 use crate::{
     EntityBinding, EntityRepresentationManager, PersistentEntityId, RepresentationError,
-    SimulationChannel,
+    SimulationChannel, SimulationEpoch,
 };
 use std::collections::BTreeMap;
 
@@ -17,6 +17,7 @@ pub enum SubsystemOperation {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SubsystemToken {
+    pub epoch: SimulationEpoch,
     pub key: SubsystemKey,
     pub operation: SubsystemOperation,
     pub owner_generation: u64,
@@ -30,6 +31,44 @@ pub enum SubsystemError {
     InvalidState,
     Stale,
     Binding(RepresentationError),
+    InvalidBudget,
+}
+
+/// Independent channel limits, also bounded by the manager's shared capacity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SubsystemBudget {
+    pub max_pending: usize,
+    pub max_in_flight: usize,
+    pub max_attaches_per_frame: usize,
+    pub max_detaches_per_frame: usize,
+}
+impl Default for SubsystemBudget {
+    fn default() -> Self {
+        Self {
+            max_pending: 1024,
+            max_in_flight: 64,
+            max_attaches_per_frame: 8,
+            max_detaches_per_frame: 8,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct FrameUsage {
+    attaches: usize,
+    detaches: usize,
+}
+fn channel_slot(channel: SimulationChannel) -> usize {
+    match channel {
+        SimulationChannel::Behavior => 0,
+        SimulationChannel::Navigation => 1,
+        SimulationChannel::Physics => 2,
+        SimulationChannel::Animation => 3,
+        SimulationChannel::Rendering => 4,
+        SimulationChannel::Perception => 5,
+        SimulationChannel::Audio => 6,
+    }
 }
 #[derive(Clone, Copy, Debug)]
 struct Request {
@@ -46,21 +85,65 @@ pub enum SubsystemCompletion<R> {
 /// Each channel has an independent handle namespace and ownership map.
 /// A scene node may legitimately be represented by several subsystems.
 pub struct SubsystemRepresentations<R> {
+    epoch: SimulationEpoch,
     channels: BTreeMap<SimulationChannel, EntityRepresentationManager<R>>,
     pending: BTreeMap<SubsystemKey, Request>,
     next_sequence: u64,
     max_pending: usize,
     max_in_flight: usize,
+    budgets: [Option<SubsystemBudget>; 7],
+    frame: Option<u64>,
+    usage: [FrameUsage; 7],
 }
 impl<R: Copy> SubsystemRepresentations<R> {
     pub fn new(max_pending: usize, max_in_flight: usize) -> Self {
         Self {
+            epoch: SimulationEpoch::allocate(),
             channels: BTreeMap::new(),
             pending: BTreeMap::new(),
             next_sequence: 1,
             max_pending,
             max_in_flight,
+            budgets: [None; 7],
+            frame: None,
+            usage: [FrameUsage::default(); 7],
         }
+    }
+    pub fn epoch(&self) -> SimulationEpoch {
+        self.epoch
+    }
+    pub fn set_budget(
+        &mut self,
+        channel: SimulationChannel,
+        budget: SubsystemBudget,
+    ) -> Result<(), SubsystemError> {
+        if budget.max_pending == 0 || budget.max_in_flight == 0 {
+            return Err(SubsystemError::InvalidBudget);
+        }
+        self.budgets[channel_slot(channel)] = Some(budget);
+        Ok(())
+    }
+    pub fn budget(&self, channel: SimulationChannel) -> Option<SubsystemBudget> {
+        self.budgets[channel_slot(channel)]
+    }
+    pub fn budgets(&self) -> impl Iterator<Item = (SimulationChannel, SubsystemBudget)> + '_ {
+        use SimulationChannel::*;
+        [
+            Behavior, Navigation, Physics, Animation, Rendering, Perception, Audio,
+        ]
+        .into_iter()
+        .filter_map(|channel| self.budget(channel).map(|budget| (channel, budget)))
+    }
+    /// A duplicate or earlier frame must never refill a spent work budget.
+    pub fn begin_frame(&mut self, frame: u64) -> bool {
+        if self.frame.is_some_and(|previous| previous > frame) {
+            return false;
+        }
+        if self.frame != Some(frame) {
+            self.usage.fill(FrameUsage::default());
+            self.frame = Some(frame);
+        }
+        true
     }
     pub fn active(&self, key: SubsystemKey) -> Option<&crate::ActiveRepresentation<R>> {
         self.channels.get(&key.channel)?.get(key.entity)
@@ -131,9 +214,19 @@ impl<R: Copy> SubsystemRepresentations<R> {
         if self.pending.len() >= self.max_pending {
             return Err(SubsystemError::Capacity);
         }
+        if self.budget(key.channel).is_some_and(|budget| {
+            self.pending
+                .values()
+                .filter(|r| r.token.key.channel == key.channel)
+                .count()
+                >= budget.max_pending
+        }) {
+            return Err(SubsystemError::Capacity);
+        }
         let sequence = self.next_sequence;
         self.next_sequence = sequence.checked_add(1).ok_or(SubsystemError::Exhausted)?;
         let token = SubsystemToken {
+            epoch: self.epoch,
             key,
             operation,
             owner_generation,
@@ -179,17 +272,42 @@ impl<R: Copy> SubsystemRepresentations<R> {
                 r.token.key,
             )
         });
-        queued.truncate(limit);
-        queued
-            .into_iter()
-            .map(|r| {
-                self.pending
-                    .get_mut(&r.token.key)
-                    .expect("queued request")
-                    .dispatched = true;
-                r.token
-            })
-            .collect()
+        let mut in_flight = [0usize; 7];
+        for request in self.pending.values().filter(|r| r.dispatched) {
+            in_flight[channel_slot(request.token.key.channel)] += 1;
+        }
+        let mut output = Vec::with_capacity(limit.min(queued.len()));
+        for request in queued {
+            let slot = channel_slot(request.token.key.channel);
+            if let Some(budget) = self.budgets[slot] {
+                let usage = self.usage[slot];
+                let at_limit = match request.token.operation {
+                    SubsystemOperation::Attach => usage.attaches >= budget.max_attaches_per_frame,
+                    SubsystemOperation::Detach => usage.detaches >= budget.max_detaches_per_frame,
+                };
+                if at_limit || in_flight[slot] >= budget.max_in_flight {
+                    continue;
+                }
+            }
+            self.pending
+                .get_mut(&request.token.key)
+                .expect("queued request")
+                .dispatched = true;
+            in_flight[slot] += 1;
+            match request.token.operation {
+                SubsystemOperation::Attach => {
+                    self.usage[slot].attaches = self.usage[slot].attaches.saturating_add(1)
+                }
+                SubsystemOperation::Detach => {
+                    self.usage[slot].detaches = self.usage[slot].detaches.saturating_add(1)
+                }
+            }
+            output.push(request.token);
+            if output.len() == limit {
+                break;
+            }
+        }
+        output
     }
     /// A dispatched operation must acknowledge or roll back its own resources.
     pub fn cancel_queued(&mut self, token: SubsystemToken) -> Result<(), SubsystemError> {
@@ -342,6 +460,33 @@ mod tests {
         m.cancel_queued(queued).unwrap();
         assert!(m.dispatch(1).is_empty());
     }
+
+    #[test]
+    fn completion_from_previous_session_cannot_claim_matching_new_request() {
+        let key = key(1, SimulationChannel::Rendering);
+        let mut previous = SubsystemRepresentations::<u32>::new(4, 1);
+        let old = previous
+            .request(key, SubsystemOperation::Attach, 1, 0)
+            .unwrap();
+        assert_eq!(previous.dispatch(1), vec![old]);
+
+        let mut restored = SubsystemRepresentations::<u32>::new(4, 1);
+        let current = restored
+            .request(key, SubsystemOperation::Attach, 1, 0)
+            .unwrap();
+        assert_eq!(restored.dispatch(1), vec![current]);
+        assert_eq!(
+            restored.complete(old, 1, attached(10)),
+            Err(SubsystemError::Stale)
+        );
+        assert!(restored.active(key).is_none());
+        assert_eq!(restored.pending(key), Some(current));
+        restored.complete(current, 1, attached(20)).unwrap();
+        assert_eq!(
+            restored.owner(SimulationChannel::Rendering, 20),
+            Some(key.entity)
+        );
+    }
 }
 
 #[cfg(test)]
@@ -379,5 +524,102 @@ mod host_phase_tests {
         );
         m.complete(a, 1, SubsystemCompletion::Failed).unwrap();
         assert_eq!(m.pending_count(), 0);
+    }
+
+    #[test]
+    fn channel_queue_and_flight_limits_leave_capacity_for_other_channels() {
+        let mut m = SubsystemRepresentations::<u32>::new(6, 3);
+        m.set_budget(
+            SimulationChannel::Audio,
+            SubsystemBudget {
+                max_pending: 2,
+                max_in_flight: 1,
+                max_attaches_per_frame: 2,
+                max_detaches_per_frame: 2,
+            },
+        )
+        .unwrap();
+        let key = |id, channel| SubsystemKey {
+            entity: PersistentEntityId::new(id).unwrap(),
+            channel,
+        };
+        let first = m
+            .request(
+                key(1, SimulationChannel::Audio),
+                SubsystemOperation::Attach,
+                1,
+                0,
+            )
+            .unwrap();
+        let second = m
+            .request(
+                key(2, SimulationChannel::Audio),
+                SubsystemOperation::Attach,
+                1,
+                0,
+            )
+            .unwrap();
+        assert_eq!(
+            m.request(
+                key(3, SimulationChannel::Audio),
+                SubsystemOperation::Attach,
+                1,
+                0
+            ),
+            Err(SubsystemError::Capacity)
+        );
+        let physics = m
+            .request(
+                key(3, SimulationChannel::Physics),
+                SubsystemOperation::Attach,
+                1,
+                0,
+            )
+            .unwrap();
+        let dispatched = m.dispatch(6);
+        assert_eq!(dispatched.len(), 2);
+        assert!(dispatched.contains(&first));
+        assert!(dispatched.contains(&physics));
+        assert!(m.dispatch(6).is_empty());
+        m.complete(first, 1, SubsystemCompletion::Failed).unwrap();
+        assert_eq!(m.dispatch(6), vec![second]);
+    }
+
+    #[test]
+    fn failed_operations_consume_frame_budget_and_same_frame_cannot_reset_it() {
+        let mut m = SubsystemRepresentations::<u32>::new(4, 4);
+        m.set_budget(
+            SimulationChannel::Audio,
+            SubsystemBudget {
+                max_pending: 4,
+                max_in_flight: 4,
+                max_attaches_per_frame: 1,
+                max_detaches_per_frame: 1,
+            },
+        )
+        .unwrap();
+        assert!(m.begin_frame(10));
+        for id in 1..=2 {
+            m.request(
+                SubsystemKey {
+                    entity: PersistentEntityId::new(id).unwrap(),
+                    channel: SimulationChannel::Audio,
+                },
+                SubsystemOperation::Attach,
+                1,
+                0,
+            )
+            .unwrap();
+        }
+        let work = m.dispatch(4);
+        assert_eq!(work.len(), 1);
+        m.complete(work[0], 1, SubsystemCompletion::Failed).unwrap();
+        assert!(m.dispatch(4).is_empty());
+        assert!(m.begin_frame(10));
+        assert!(m.dispatch(4).is_empty());
+        assert!(!m.begin_frame(9));
+        assert!(m.dispatch(4).is_empty());
+        assert!(m.begin_frame(11));
+        assert_eq!(m.dispatch(4).len(), 1);
     }
 }
