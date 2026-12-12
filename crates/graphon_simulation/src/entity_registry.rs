@@ -241,11 +241,16 @@ impl<P> SimulationEntityRecord<P> {
         if self.generation != expected_generation {
             return Err(crate::LifecycleError::StaleTransition.into());
         }
-        if self.suspended || !self.lifecycle.existence().is_alive()
-            || self.lifecycle.representation() != RepresentationPhase::Attached {
+        if self.suspended
+            || !self.lifecycle.existence().is_alive()
+            || self.lifecycle.representation() != RepresentationPhase::Attached
+        {
             return Err(EntityRegistryError::InvalidLifecycle.into());
         }
-        let next = self.generation.checked_add(1).ok_or(EntityRegistryError::Exhausted)?;
+        let next = self
+            .generation
+            .checked_add(1)
+            .ok_or(EntityRegistryError::Exhausted)?;
         change(&mut self.payload);
         self.generation = next;
         Ok(())
@@ -258,6 +263,13 @@ impl<P> SimulationEntityRecord<P> {
         {
             return Err(EntityRegistryError::InvalidLifecycle.into());
         }
+        // A suspended owner must not accept results submitted before resume.
+        // Advance the generation atomically with the lifecycle change.
+        let next_generation = self
+            .generation
+            .checked_add(1)
+            .ok_or(EntityRegistryError::Exhausted)?;
+        self.generation = next_generation;
         self.suspended = suspended;
         Ok(())
     }
@@ -420,22 +432,17 @@ impl<P> PersistentEntityRegistry<SimulationEntityRecord<P>> {
     ) -> Result<Self, ManagedEntityError> {
         let mut registry = Self::restore(next_id, records)?;
         for record in registry.records.values_mut() {
-            if record.suspended
-                && (!record.lifecycle.existence().is_alive()
-                    || record.lifecycle.representation() != RepresentationPhase::Absent)
-            {
-                return Err(EntityRegistryError::InvalidLifecycle.into());
-            }
+            record.validate_lifecycle()?;
+            // Even detached records can have pending logical jobs. Every load
+            // invalidates tokens issued by the previous in-memory world.
+            let next_generation = record
+                .generation
+                .checked_add(1)
+                .ok_or(EntityRegistryError::Exhausted)?;
             if record.lifecycle.representation() != RepresentationPhase::Absent {
-                if record.generation == 0 {
-                    return Err(EntityRegistryError::InvalidLifecycle.into());
-                }
-                record.generation = record
-                    .generation
-                    .checked_add(1)
-                    .ok_or(EntityRegistryError::Exhausted)?;
                 record.lifecycle = EntityLifecycle::default();
             }
+            record.generation = next_generation;
         }
         Ok(registry)
     }
@@ -523,6 +530,64 @@ mod managed_tests {
             .unwrap();
         assert_eq!(next.get(), cursor);
         assert!(representations.is_empty());
+    }
+
+    #[test]
+    fn suspend_resume_rejects_work_from_prior_generation() {
+        let mut registry = PersistentEntityRegistry::default();
+        let id = registry
+            .register_entity(
+                SimulationEntityKind::Dynamic,
+                SimulationProfile::default(),
+                10_u32,
+            )
+            .unwrap();
+        let stale_generation = registry[&id].generation();
+        registry.suspend(id).unwrap();
+        assert_eq!(
+            registry.update_payload(id, stale_generation, |_| panic!("suspended write")),
+            Err(ManagedEntityError::Lifecycle(
+                LifecycleError::StaleTransition
+            ))
+        );
+        registry.resume(id).unwrap();
+        assert_eq!(
+            registry.update_payload(id, stale_generation, |_| panic!("stale resumed write")),
+            Err(ManagedEntityError::Lifecycle(
+                LifecycleError::StaleTransition
+            ))
+        );
+        let current_generation = registry[&id].generation();
+        registry
+            .update_payload(id, current_generation, |value| *value += 1)
+            .unwrap();
+        assert_eq!(*registry[&id].payload(), 11);
+    }
+
+    #[test]
+    fn restoring_detached_entity_invalidates_prior_logical_jobs() {
+        let mut registry = PersistentEntityRegistry::default();
+        let id = registry
+            .register_entity(
+                SimulationEntityKind::Interactive,
+                SimulationProfile::default(),
+                17_u32,
+            )
+            .unwrap();
+        let stale_generation = registry[&id].generation();
+        let mut restored = PersistentEntityRegistry::restore_entities(
+            registry.next_id(),
+            registry.values().cloned(),
+        )
+        .unwrap();
+        assert!(restored[&id].generation() > stale_generation);
+        assert_eq!(
+            restored.update_payload(id, stale_generation, |_| panic!("stale restored write")),
+            Err(ManagedEntityError::Lifecycle(
+                LifecycleError::StaleTransition
+            ))
+        );
+        assert_eq!(*restored[&id].payload(), 17);
     }
 
     #[test]
