@@ -234,6 +234,8 @@ fn main() {
     assert!(preview.regions.iter().all(|r| r.state.is_none()));
     println!("ALIFE_GRAPH_PREVIEW PASS");
     world.start_play();
+    let authored_primary=world.simulation_object_for_node(800201).expect("primary authored object");
+    assert_eq!(world.simulation_object(authored_primary).unwrap().payload().region,region(1));
     let initial = world
         .alife_debug_snapshot(None, 100)
         .expect("A-Life failed to initialize");
@@ -247,6 +249,9 @@ fn main() {
     visit(&mut world, 0., 1);
     visit(&mut world, 48., 2);
     visit(&mut world, 96., 3);
+    let authored_streamed=world.simulation_object_for_node(800403).expect("streamed authored object");
+    assert_ne!(authored_primary,authored_streamed);
+    assert_eq!(world.simulation_object(authored_streamed).unwrap().payload().region,region(3));
     let save_path = Path::new("logs/builds/alife_scene_smoke.gesave");
     std::fs::create_dir_all(save_path.parent().unwrap()).expect("log directory");
     let save = world
@@ -349,6 +354,10 @@ fn main() {
     let dormant=world.capture_save("mixed dormant").unwrap();
     world.apply_save(&SaveFile::from_yaml(&dormant.to_yaml().unwrap()).unwrap()).unwrap();
     visit(&mut world,96.,3);
+    assert_eq!(world.simulation_object_for_node(800201),Some(authored_primary));
+    assert_eq!(world.simulation_object_for_node(800403),Some(authored_streamed));
+    assert_eq!(world.simulation_object(authored_streamed).unwrap().lifecycle().representation(),RepresentationPhase::Attached);
+    println!("SIMULATION_AUTHORED_REGISTRY PASS");
     for (node,id) in [(dynamic,a),(physical,b)]{
         assert_eq!(world.simulation_object_for_node(node),Some(id));
         assert_eq!(world.simulation_object(id).unwrap().lifecycle().representation(),RepresentationPhase::Attached);

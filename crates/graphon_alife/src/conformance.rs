@@ -196,3 +196,32 @@ fn mixed_registry_shares_ids_and_restores_legacy_and_generic_records() {
     assert_eq!(restored.object_for_node(999),None);
     assert!(restored.spawn(asset(1),region(1),100.).unwrap()>object);
 }
+
+#[test]
+fn authored_object_registration_batch_is_atomic_and_legacy_compatible(){
+    use graphon_simulation::{PersistentEntity,SimulationEntityKind,SimulationProfile,RepresentationPhase};
+    let mut registry=AgentRegistry::default();
+    let npc=registry.spawn(asset(1),region(1),100.).unwrap();
+    let before=registry.checkpoint();
+    let make=|node_uid,kind|(kind,SimulationProfile::default(),SimulationObjectState{
+        node_uid,region:region(1),transform:[1.;16]});
+    let valid=make(90,SimulationEntityKind::Vehicle);
+    let invalid=make(90,SimulationEntityKind::Interactive);
+    assert_eq!(registry.register_resident_objects(vec![valid.clone(),invalid]),Err(RegistryError::DuplicateId));
+    assert_eq!(registry.checkpoint(),before);
+    assert_eq!(registry.register_resident_objects(vec![valid.clone(),make(91,SimulationEntityKind::Npc)]),Err(RegistryError::InvalidRecord));
+    assert_eq!(registry.checkpoint(),before);
+    let ids=registry.register_resident_objects(vec![valid,make(91,SimulationEntityKind::Interactive),make(92,SimulationEntityKind::Procedural)]).unwrap();
+    assert_eq!(ids[0].get(),npc.get()+1);
+    assert_eq!(registry.entity_count(),4);
+    for id in ids{assert_eq!(registry.object(id).unwrap().lifecycle().representation(),RepresentationPhase::Attached);}
+    let old:SceneAlifeAuthoring=serde_yaml_ng::from_str("version: 1\nscene: 1\ncomponents: []\nassets: []\n").unwrap();
+    assert!(old.simulation_entities.is_empty());
+    let mut author=old;
+    author.simulation_entities.push(SceneSimulationEntity{node_uid:90,kind:SimulationEntityKind::Vehicle,profile:SimulationProfile::default()});
+    let yaml=serde_yaml_ng::to_string(&author).unwrap();
+    assert_eq!(serde_yaml_ng::from_str::<SceneAlifeAuthoring>(&yaml).unwrap(),author);
+    assert!(author.validate(&AssetCatalog::default(),None).valid());
+    author.simulation_entities.push(author.simulation_entities[0].clone());
+    assert!(!author.validate(&AssetCatalog::default(),None).valid());
+}

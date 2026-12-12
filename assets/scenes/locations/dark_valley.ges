@@ -14,6 +14,9 @@ settings:
       - entity: 800400
         component: { type: region, data: { region: 3, scene: 7000103 } }
     assets: []
+    simulation_entities:
+    - node_uid: 800403
+      kind: physical
 nodes:
   - id: 800400
     name: "Navigable ground / region 3"

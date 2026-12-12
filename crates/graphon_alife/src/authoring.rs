@@ -49,16 +49,27 @@ pub struct SceneAlifeNode {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct SceneSimulationEntity {
+    pub node_uid: u64,
+    pub kind: graphon_simulation::SimulationEntityKind,
+    #[serde(default, skip_serializing_if="graphon_simulation::SimulationProfile::is_default")]
+    pub profile: graphon_simulation::SimulationProfile,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SceneAlifeAuthoring {
     pub version:u32,
     pub scene:AssetUid,
     #[serde(default)] pub components:Vec<SceneAlifeNode>,
     #[serde(default)] pub assets:Vec<AssetReference>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub simulation_entities:Vec<SceneSimulationEntity>,
 }
 impl SceneAlifeAuthoring {
     pub const VERSION:u32=1;
     pub fn new(scene:AssetUid)->Self{
-        Self{version:Self::VERSION,scene,components:Vec::new(),assets:Vec::new()}
+        Self{version:Self::VERSION,scene,components:Vec::new(),assets:Vec::new(),simulation_entities:Vec::new()}
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -121,6 +132,16 @@ impl SceneAlifeAuthoring {
             };
             if !ids.insert((kind,id)){
                 push(AuthoringIssueKind::DuplicatePersistentId,Some(n.entity),"duplicate persistent UID");
+            }
+        }
+        let mut simulation_nodes=BTreeSet::new();
+        for entity in &self.simulation_entities {
+            if entity.node_uid==0||!simulation_nodes.insert(entity.node_uid)
+                ||self.components.iter().any(|n|n.entity==entity.node_uid&&matches!(n.component,SceneAlifeComponent::Agent{..})){
+                push(AuthoringIssueKind::DuplicateEntity,Some(entity.node_uid),"duplicate/zero simulation entity node");
+            }
+            if entity.kind==graphon_simulation::SimulationEntityKind::Npc {
+                push(AuthoringIssueKind::WrongAssetKind,Some(entity.node_uid),"NPC must use the authored Agent component");
             }
         }
         for reference in &self.assets{

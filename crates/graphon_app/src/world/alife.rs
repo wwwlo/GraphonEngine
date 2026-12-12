@@ -375,6 +375,12 @@ impl AlifeSession {
                 Ok(plan)=>plan,
                 Err(e)=>{let _=self.living.residency.rollback(token);log::warn!("Simulation object attach preflight: {e}");continue}
             };
+            let authored_objects=if dormant.is_none(){
+                match self.prepare_authored_objects(&ready.additive,token.region){
+                    Ok(plan)=>plan,
+                    Err(e)=>{let _=self.living.residency.rollback(token);log::warn!("Simulation object authoring: {e}");continue}
+                }
+            }else{Vec::new()};
             let mut backend=WorldRegionBackend{world,nav:None};
             let result=self.living.residency.commit_load(token,ready,&mut backend);
             match result{
@@ -383,6 +389,8 @@ impl AlifeSession {
                     self.static_entities.insert(token.region,backend.world.alife_region_entities(token.region,&self.living.residency));
                     self.region_probes.insert(token.region,names);
                     self.confirm_object_transitions(object_transitions,true);
+                    self.living.runtime_mut().register_resident_objects(authored_objects)
+                        .expect("prevalidated authored objects on owner thread");
                     self.dormant.remove(&token.region);
                     if let Some(rel)=ui{self.region_ui.insert(token.region,rel.clone());backend.world.alife_region_ui.insert(token.region,rel);}
                     backend.world.rebuild_ui();
@@ -419,6 +427,34 @@ impl AlifeSession {
                 _=>{}
             }
         }
+    }
+    /// Resolve authored nodes against the actual staged scene, not an ECS
+    /// handle guessed from the simulation ID. Dormant regions already have
+    /// authoritative records and must not allocate a second set of IDs.
+    fn prepare_authored_objects(&self,world:&World,region:RegionId)->Result<Vec<SimulationObjectRegistration>,String>{
+        let Some(author)=world.alife_authoring.as_ref()else{return Ok(Vec::new())};
+        if author.simulation_entities.is_empty(){return Ok(Vec::new())}
+        if author.version!=SceneAlifeAuthoring::VERSION
+            ||self.living.residency.scene(region)!=Some(author.scene){
+            return Err("invalid simulation entity authoring scene".into())
+        }
+        let mut registrations=Vec::with_capacity(author.simulation_entities.len());
+        for entity in &author.simulation_entities{
+            if author.components.iter().any(|n|n.entity==entity.node_uid&&matches!(n.component,SceneAlifeComponent::Agent{..}))
+                ||self.living.bridge.agent_for(entity.node_uid).is_some(){
+                return Err("authored simulation object conflicts with NPC ownership".into())
+            }
+            if !world.instances.iter().any(|o|o.id==entity.node_uid)
+                &&!world.groups.iter().any(|o|o.id==entity.node_uid){
+                return Err("authored simulation entity node is missing or unsupported".into())
+            }
+            let transform=world.world_transform_of(entity.node_uid).filter(|m|m.is_finite())
+                .ok_or("authored simulation entity has no finite transform")?.to_cols_array();
+            registrations.push((entity.kind,entity.profile,SimulationObjectState{node_uid:entity.node_uid,region,transform}));
+        }
+        registrations.sort_by_key(|(_,_,state)|state.node_uid);
+        self.living.runtime().registry().validate_object_registrations(&registrations).map_err(|e|e.to_string())?;
+        Ok(registrations)
     }
     fn prepare_object_transitions(&self,world:&World,region:RegionId,resident:bool)
         ->Result<Vec<(AgentId,[f32;16])>,String>{
@@ -845,6 +881,8 @@ impl World {
         session.navmeshes=navmeshes;session.presentation=presentation;session.streaming=def.streaming;session.streaming_budget=def.streaming_budget;session.lod_config=def.lod;
         let settings=self.project.alife.settings();session.lod_config.max_online=settings.max_active_agents as usize;session.lod_config.max_changes=settings.max_materializations_per_frame as usize;
         session.mark_loaded(def.primary,self.alife_entity_ids(),self.navmesh.clone())?;
+        let authored=session.prepare_authored_objects(self,def.primary)?;
+        session.living.runtime_mut().register_resident_objects(authored).map_err(|e|e.to_string())?;
         if !session.stream_primary{session.living.residency.pin(def.primary,Pin::Session).map_err(|e|format!("{e:?}"))?;}
         else{
             let names=self.probe_volumes.iter_mut().enumerate().map(|(i,p)|{p.name=format!("@alife/{}/{i}/{}",def.primary.get(),p.name);p.name.clone()}).collect();

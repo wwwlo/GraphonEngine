@@ -575,3 +575,24 @@ LOD session. Actual vehicle/interactive/procedural authoring integration,
 independent subsystem lifecycle, generic scheduling, per-channel
 representations, cross-region movement outside streaming and performance
 at large mixed populations remain open.
+
+## Stage 13c — authored mixed entities
+
+SceneAlifeAuthoring now optionally declares simulation_entities (node_uid,
+kind, profile). Old documents without the field still deserialize and the
+default empty list is omitted. NPC remains a separate authored Agent
+component, but all runtime records use the shared PersistentEntityRegistry.
+The primary scene and first regional stream load resolve actual mesh/group
+node UIDs, validate duplicates, NPC ownership, finite transforms and the
+shared allocator capacity, then commit a batch of attached records. A
+failed preflight cannot partially allocate records. A dormant reload only
+reattaches existing records and never re-registers authored objects.
+The cordon and dark_valley fixtures opt in existing physical objects
+without changing geometry or scene/nav asset IDs.
+
+The authored ID is a scene-node UID; the separately allocated persistent
+simulation ID is stable across save/load and regional streaming, not
+promised to be identical across independent new games with different
+region visit order. This does not yet implement per-kind runtime policies,
+vehicle assembly portal handoff, generic scheduling, or authoring UI.
+Verification: 68 passed, 0 failed, 1 ignored in core tests. Expanded scene smoke: SIMULATION_AUTHORED_REGISTRY PASS, SIMULATION_MIXED_REGISTRY PASS, ALIFE_SCENE_SMOKE PASS. Logs: simulation_lod_stage13c_core.log and simulation_lod_stage13c_scene.log.

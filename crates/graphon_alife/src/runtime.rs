@@ -214,6 +214,9 @@ impl SimulationRuntime {
     }
 
     pub fn registry(&self) -> &AgentRegistry { &self.registry }
+    pub fn register_resident_objects(&mut self, registrations:Vec<crate::SimulationObjectRegistration>)->Result<Vec<AgentId>,RegistryError>{
+        self.registry.register_resident_objects(registrations)
+    }
     pub fn register_object(&mut self, kind: graphon_simulation::SimulationEntityKind,
         profile: graphon_simulation::SimulationProfile, state: crate::SimulationObjectState) -> Result<AgentId, RegistryError> {
         self.registry.register_object(kind, profile, state)

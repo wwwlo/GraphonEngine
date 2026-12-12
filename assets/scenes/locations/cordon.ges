@@ -14,6 +14,9 @@ settings:
           scene: 7000101
       tags: []
     assets: []
+    simulation_entities:
+    - node_uid: 800201
+      kind: physical
   camera:
     orbit_radius: 30.0
     height: 18.0

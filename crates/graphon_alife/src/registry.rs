@@ -53,6 +53,8 @@ impl SimulationObjectState {
     }
 }
 pub type SimulationObjectRecord = SimulationEntityRecord<SimulationObjectState>;
+/// Fully resolved host input, validated as a batch before materialization.
+pub type SimulationObjectRegistration = (SimulationEntityKind, SimulationProfile, SimulationObjectState);
 
 #[derive(Clone, Debug)]
 enum StoredEntity {
@@ -229,6 +231,30 @@ impl AgentRegistry {
     }
     pub fn object_for_node(&self, node_uid: u64) -> Option<AgentId> {
         self.object_nodes.get(&node_uid).copied()
+    }
+    pub fn validate_object_registrations(&self, registrations:&[SimulationObjectRegistration])->Result<(),RegistryError>{
+        let mut nodes=BTreeSet::new();
+        self.entities.next_id().checked_add(u64::try_from(registrations.len()).map_err(|_|RegistryError::Exhausted)?)
+            .ok_or(RegistryError::Exhausted)?;
+        for (kind,_,state) in registrations {
+            if *kind==SimulationEntityKind::Npc||!state.valid(){return Err(RegistryError::InvalidRecord)}
+            if self.object_nodes.contains_key(&state.node_uid)||!nodes.insert(state.node_uid){
+                return Err(RegistryError::DuplicateId);
+            }
+        }
+        Ok(())
+    }
+    /// Synchronous owner-thread commit after the host has attached all nodes.
+    pub fn register_resident_objects(&mut self, registrations:Vec<SimulationObjectRegistration>)->Result<Vec<AgentId>,RegistryError>{
+        self.validate_object_registrations(&registrations)?;
+        let mut ids=Vec::with_capacity(registrations.len());
+        for (kind,profile,state) in registrations {
+            let pose=state.transform;
+            let id=self.register_object(kind,profile,state).expect("prevalidated object registration");
+            self.confirm_object_residency(id,true,pose).expect("fresh object activation");
+            ids.push(id);
+        }
+        Ok(ids)
     }
     pub fn register_object(&mut self, kind: SimulationEntityKind, profile: SimulationProfile,
         state: SimulationObjectState) -> Result<AgentId, RegistryError> {
