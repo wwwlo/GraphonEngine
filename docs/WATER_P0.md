@@ -28,3 +28,15 @@ The GPU regression compiles the actual generated water graph pipeline and execut
 - Project settings select the default material for the Water Surface creation command by asset reference. Missing or invalid references produce a warning instead of silently assigning a different material.
 
 The renderer still has a single global planar capture. Multiple independent capture planes require additional capture resources and scheduling; they are not implemented by these changes.
+
+## Required follow-up: Multiple Planar Reflections
+
+**Status: required, not implemented.** Replace the single global planar capture with support for multiple independent reflection planes in the same scene.
+
+- Define reflection planes as scene components with independent transforms, resolution, visibility and update settings.
+- Assign independent mirrored cameras, clipping planes and GPU color/depth resources (or array layers) to active captures.
+- Schedule captures within a configurable frame budget and bind the appropriate reflection to each material/Shader Graph instance without hard-coded object IDs.
+- Preserve roughness mip filtering, SSR fallback and feedback-loop protection; support resize and resource lifetime management.
+- Expose plane assignment and capture settings in the editor and persist them in scene/project assets.
+
+Acceptance criteria: at least two differently positioned or oriented reflective surfaces render their own correct reflections simultaneously, without cross-sampling, GPU validation errors or regressions in the existing single-plane path. Verify with automated tests and a GPU smoke scene.
