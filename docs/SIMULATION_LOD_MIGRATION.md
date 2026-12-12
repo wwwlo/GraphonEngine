@@ -289,3 +289,31 @@ RunGraph verification:
   budget, nested wait and saved outputs, missing/recursive dependency rejection,
   and LivingWorld checkpoint with offline/online/offline handoffs.
 - Play/GPU smoke not run.
+
+## Этап 5 — общая Navigation System
+
+Создан независимый crate graphon_navigation. В него перенесены существующие
+NavigationGraph, OfflineTravel, NavMesh (.genav), Recast bake, A*/funnel,
+off-mesh links, вычисление региональных связей и локальные detour-запросы.
+Идентификаторы RegionId, PortalId, AssetUid и SimulationTick общие с
+graphon_simulation; сериализация не меняется. Старые импорты graphon_alife
+и graphon_app::nav являются совместимыми фасадами.
+
+LivingWorld использует NavigationSystem: граф, постоянные маршруты,
+TransitScheduler (один deadline на сущность), порядок ожидания и
+PortalAdmission. При отклонении изменения позиции/региона или запрете
+квеста резервация допуска откатывается. В очереди сначала обслуживается
+ожидающий дольше, затем используется стабильный постоянный ID.
+Формат существующего checkpoint, UID сцен, топология и порталы сохранены.
+Navigation LOD управляет также интервалом перепланирования онлайн NavMesh;
+перемещение и проверка коллизий остаются покадровыми. Граф, совпадающий с
+валидированным переносимым логическим графом, больше не блокирует
+встроенный контроллер перемещения только фактом своего наличия.
+Непереносимые графы сохраняют прежний контракт владения locomotion.
+
+Проверки: cargo test --locked -p graphon_navigation -p graphon_simulation
+-p graphon_alife -p graphon_behavior — 305 passed, 0 failed, 2 ignored.
+cargo check --locked -p graphon_navigation -p graphon_alife -p graphon_app
+--all-targets — успешно. Play/GPU smoke и производительность на большой
+толпе не проверялись. Фактическое создание физических представлений
+остаётся в адаптере World; общий crate не зависит от World или A-Life.

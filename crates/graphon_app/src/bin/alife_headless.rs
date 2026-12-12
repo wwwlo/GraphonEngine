@@ -70,7 +70,7 @@ fn build(opt:&Options)->Result<LivingWorld,String>{
     }
     let mut world=LivingWorld::new(SimulationRuntime::new(config,registry));
     if let Some(def)=world_def {
-        world.navigation=NavigationGraph::from_definitions(def.regions.clone(),def.portals)
+        world.navigation=NavigationSystem::from_definitions(def.regions.clone(),def.portals)
             .map_err(|e|format!("navigation: {e:?}"))?;
         for region in &def.regions{
             world.residency.register(region.id,region.scene)

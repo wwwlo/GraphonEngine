@@ -1570,6 +1570,7 @@ name = "graphon_alife"
 version = "0.1.0"
 dependencies = [
  "graphon_behavior",
+ "graphon_navigation",
  "graphon_simulation",
  "serde",
  "serde_yaml_ng",
@@ -1594,6 +1595,7 @@ dependencies = [
  "graphon_behavior",
  "graphon_deform",
  "graphon_gfx",
+ "graphon_navigation",
  "graphon_physics",
  "graphon_render",
  "graphon_ui",
@@ -1667,6 +1669,17 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "graphon_navigation"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "graphon_simulation",
+ "log",
+ "serde",
+ "serde_yaml_ng",
 ]
 
 [[package]]

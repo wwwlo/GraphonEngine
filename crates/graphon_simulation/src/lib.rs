@@ -452,3 +452,8 @@ pub use representation::*;
 
 mod channels;
 pub use channels::*;
+
+mod error;
+pub use error::*;
+mod identity;
+pub use identity::*;

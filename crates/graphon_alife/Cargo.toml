@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+graphon_navigation = { path = "../graphon_navigation" }
 graphon_behavior = { path = "../graphon_behavior" }
 graphon_simulation = { path = "../graphon_simulation" }
 serde = { version = "1.0.229", features = ["derive"] }

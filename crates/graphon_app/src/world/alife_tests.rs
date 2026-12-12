@@ -272,14 +272,15 @@ fn alife_online_npcs_pass_head_on_and_avoid_stationary_npc() {
         }else{None};
         let runtime=SimulationRuntime::new(world.project.alife,registry);
         let mut living=LivingWorld::new(runtime);
-        living.navigation=NavigationGraph::from_definitions(
+        living.navigation=NavigationSystem::from_definitions(
             [region,west,east].into_iter().map(|id|RegionDefinition{id,scene:uid}).collect(),
             vec![
                 Portal{id:PortalId::new(1).unwrap(),from:region,to:west,exit:[98.,0.,110.],entry:[80.,0.,110.],travel_ticks:10,allowed_classes:1,danger_cost:0,open:true},
                 Portal{id:PortalId::new(2).unwrap(),from:region,to:east,exit:[122.,0.,110.],entry:[140.,0.,110.],travel_ticks:10,allowed_classes:1,danger_cost:0,open:true}
             ]).unwrap();
         let quantum=living.runtime().clock().tick_micros();
-        living.navigation.set_bake(bake_region_portals(&living.navigation,region,&nav,quantum)).unwrap();
+        let bake=bake_region_portals(&living.navigation,region,&nav,quantum);
+        living.navigation.set_bake(bake).unwrap();
         for (id,destination) in [(a,east),(b,west)] {
             let position=living.runtime().registry().get(id).unwrap().position;
             let paths=start_paths(&living.navigation,region,position,&nav,quantum);

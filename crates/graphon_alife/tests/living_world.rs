@@ -24,7 +24,7 @@ fn fixture()->(LivingWorld,AgentId){
     let mut registry=AgentRegistry::default();
     let id=registry.spawn(asset(1),region(1),100.).unwrap();
     let mut world=LivingWorld::new(SimulationRuntime::new(config,registry));
-    world.navigation=graph();
+    world.navigation=graph().into();
     for n in 1..=3{world.residency.register(region(n),asset(n)).unwrap();}
     (world,id)
 }
@@ -234,7 +234,7 @@ fn simulation_profile_drives_scheduler_and_survives_checkpoint() {
     let profile = record.simulation_profile;
     registry.register(record).unwrap();
     let mut world = LivingWorld::new(SimulationRuntime::new(config, registry));
-    world.navigation = graph();
+    world.navigation = graph().into();
     world.initialize_decisions();
     let quantum = world.runtime().clock().tick_micros();
     assert_eq!(world.runtime().scheduler().jobs().next().unwrap().interval, profile.interval_ticks(AiLod::Strategic, quantum));

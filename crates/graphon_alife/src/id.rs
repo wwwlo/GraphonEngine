@@ -35,8 +35,6 @@ macro_rules! persistent_ids {
 // Agent identity shares the persistent simulation domain.
 pub use graphon_simulation::PersistentEntityId as AgentId;
 persistent_ids!(
-    RegionId,
-    PortalId,
     TerrainId,
     SmartObjectId,
     TaskId,
@@ -46,42 +44,9 @@ persistent_ids!(
     ItemId,
     ItemInstanceId,
     SpawnerId,
-    AssetUid,
 );
 
-/// Monotonic logical time. Unlike persistent object IDs, tick zero is valid.
-///
-/// Persistent identity domains are distinct:
-///
-/// ```compile_fail
-/// use graphon_alife::{AgentId, RegionId};
-/// let agent = AgentId::new(1).unwrap();
-/// let _: RegionId = agent;
-/// ```
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[serde(transparent)]
-pub struct SimulationTick(u64);
-
-impl SimulationTick {
-    pub const ZERO: Self = Self(0);
-
-    pub const fn new(raw: u64) -> Self {
-        Self(raw)
-    }
-
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-
-    pub fn checked_next(self) -> Result<Self, AlifeError> {
-        self.0
-            .checked_add(1)
-            .map(Self)
-            .ok_or(AlifeError::TimeOverflow)
-    }
-}
+pub use graphon_simulation::{RegionId, PortalId, AssetUid, SimulationTick};
 
 #[cfg(test)]
 mod tests {
