@@ -305,3 +305,44 @@ but is not a substitute for the full crate tests/editor/Vulkan smoke.
 Full text logs: artifacts/foliage_gpu_logs/foliage_stage8_check2.log,
 foliage_stage8_gpu_test.log, foliage_stage8_extract_tests.log,
 and shadow_stage8_standalone_gpu.log (all relative to the project root).
+### Stage 8 Vulkan runtime A/B smoke (2026-12-12)
+
+- cargo check --locked -p graphon_app --bin graphon_app: PASS.
+- scatter_perf_smoke with GRAPHON_FOLIAGE_SHADOW_CULL=1: PASS,
+  exit code 0, 20 scenario/camera combinations.
+- The same compiled executable with GRAPHON_FOLIAGE_SHADOW_CULL=0:
+  PASS, exit code 0, 20 scenario/camera combinations.
+- Both full-scene variants retained 11,606 foliage instances in the
+  source snapshot (camera-dependent GPU selection remains unchanged).
+- The test generated asset .meta sidecars, which were restored after
+  execution. No tracked asset changes remain.
+- WGPU/Vulkan reported nonfatal loader, missing texture, UV and
+  Equal-depth @invariant warnings that also occur in existing smoke
+  scenes. Neither run produced a fatal shader/device error.
+
+Raw data:
+- artifacts/scatter_perf/scatter_perf_shadow_stage8_on.csv
+- artifacts/scatter_perf/scatter_perf_shadow_stage8_on.json
+- artifacts/scatter_perf/scatter_perf_shadow_stage8_off.csv
+- artifacts/scatter_perf/scatter_perf_shadow_stage8_off.json
+- artifacts/foliage_gpu_logs/foliage_stage8_smoke_on.log
+- artifacts/foliage_gpu_logs/foliage_stage8_smoke_off.log
+
+The following full-scene numbers are CPU encode p50 (milliseconds)
+for traceability only:
+
+| Camera | Shadow hierarchy ON | Shadow hierarchy OFF |
+| --- | ---: | ---: |
+| bookmark1 | 63.95 | 16.72 |
+| bookmark2 | 14.82 | 60.26 |
+| bookmark3 | 15.59 | 17.17 |
+| orbit | 17.62 | 63.04 |
+
+The smoke ran GRAPHON_SCATTER_PERF_FRAMES=2,
+GRAPHON_SCATTER_PERF_WARMUP=1 and GRAPHON_GPU_TIMING=0. Large
+cross-camera CPU timing fluctuations make this an integration check,
+**not** a statistically credible FPS or GPU-duration comparison.
+Performance claims require a longer A/B run with GPU timestamps,
+repeatable warmup, stable background load and equal frame workload.
+The standalone 40-volume physical-GPU regression validates output
+equivalence of the existing indirect draw counters in ON/OFF modes.
