@@ -87,3 +87,41 @@ against independent CPU-built graphs for FP32, FP16 and FP16 Subgroup.
 
 The active Play physics stage counts, damage detection/pack/scatter integration,
 collision, render and BLAS paths are still separate from this neural publication.
+
+## Native GPU-resident physical cloth scheduler
+
+`GpuResidentCloth::allocate` reserves native solver streams for the fixed
+material-face upper bound, plus persistent transaction and hierarchy buffers.
+`GpuResidentClothScheduler` runs the existing production StepPlan, prediction,
+self-contact, elastic, V-cycle, DAT, plasticity and fracture shaders. Host
+step uniforms still supply material and time inputs, but active counts are
+patched from the committed GPU topology header before every substep.
+
+After the native structural damage stream becomes nonempty, the GPU generates
+indirect arguments, packs the current native position/history/face/damage
+records, reconstructs topology and hierarchy, then conditionally scatters
+the result back into the same native allocation. New vertices inherit
+per-vertex optimizer history and pin targets from the transaction source.
+Only successful transactions drain the structural events. Quiet substeps
+use zero indirect workgroups for pack/rebuild/scatter. The committed GPU
+hierarchy is published in native SoA form. No topology or physics readback
+is needed between substeps, even in one fixed-tick submission.
+
+Physical test: a pinned four-triangle cloth fan is stretched, the original
+TearEdges kernel emits real fracture events, and the original physical solver
+continues for three fixed ticks (two substeps each). FP32, FP16 and FP16
+Subgroup all split 5 -> 12 vertices, preserve mass, pin state and plastic
+data, and advance unpinned split vertices under gravity. The final quiet
+step performs zero topology rebuild workgroups.
+
+Remaining production boundary: this is an explicit native solver mode, not
+yet selected by graphon_app Play. External hooks that assume CPU active
+counts (including the current inter-object contact and animation paths) are
+not accepted by this mode. The renderer still expects CPU topology,
+high-poly cage clipping and BLAS metadata. Native GPU indices and draw
+arguments are available, but not yet used by those consumers. The
+rest-exclusion radius remains a host material/step option; the current
+runtime's CPU-derived post-fracture radius policy has not been ported.
+The graph reference builders remain single-invocation; large-mesh timing
+and interactive acceptance are not established. Graph SoA copy operations
+currently still record on quiet substeps (no actual topology rebuild).

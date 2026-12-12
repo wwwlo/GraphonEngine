@@ -666,6 +666,16 @@ impl<'a> GpuSolverScheduler<'a> {
             },
         )
         .await?;
+        Self::new_with_cycle(device, queue, pipelines, buffers, cycle).await
+    }
+
+    async fn new_with_cycle(
+        device: &'a wgpu::Device,
+        queue: &'a wgpu::Queue,
+        pipelines: &'a ComputePipelines,
+        buffers: &'a SimulationBuffers,
+        cycle: MultigridCycle<'a>,
+    ) -> Result<Self, String> {
         use Stage::*;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let stages = (|| {
@@ -2400,6 +2410,128 @@ impl<'a> GpuSolverScheduler<'a> {
         }
         hooks.publish(self.geometry(), report);
         Ok(report)
+    }
+}
+
+/// Native physical solver with GPU-owned cloth topology and neural hierarchy.
+/// Unlike the legacy scheduler API, this does not publish CPU vertex counts or
+/// expose a CPU damage snapshot. The application must consume GPU counts and
+/// indices rather than infer active counts from allocation sizes.
+pub struct GpuResidentClothScheduler<'a> {
+    solver: GpuSolverScheduler<'a>,
+    resident: &'a crate::gpu::resident_cloth::GpuResidentCloth,
+}
+
+impl<'a> GpuResidentClothScheduler<'a> {
+    pub async fn new(
+        device: &'a wgpu::Device,
+        queue: &'a wgpu::Queue,
+        pipelines: &'a ComputePipelines,
+        buffers: &'a SimulationBuffers,
+        weights: Arc<GpuWeights>,
+        resident: &'a crate::gpu::resident_cloth::GpuResidentCloth,
+    ) -> Result<Self, String> {
+        if !resident.matches(buffers) {
+            return Err("GPU resident cloth owner does not match native buffers".into());
+        }
+        let cycle = MultigridCycle::new_gpu_rebuilt(
+            device,
+            pipelines,
+            buffers,
+            weights,
+            resident.publication(),
+        )
+        .await?;
+        let solver =
+            GpuSolverScheduler::new_with_cycle(device, queue, pipelines, buffers, cycle).await?;
+        Ok(Self { solver, resident })
+    }
+
+    /// Primitive collision storage can be refreshed without topology readback.
+    /// Inter-object and animated hooks with CPU topology assumptions are not
+    /// accepted by this entry point.
+    pub fn update_collision_scene(&self, scene: &PackedCollisionScene) -> Result<(), String> {
+        self.solver.update_collision_scene(scene)
+    }
+
+    /// Run real fixed ticks and native prediction, contact, elastic, neural,
+    /// DAT, plasticity and fracture kernels. Topology changes are committed
+    /// between substeps in command order, even within the same submission.
+    pub fn advance_frame(
+        &self,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        mut inputs: impl FnMut(FixedTick) -> (StepOptions, CapsuleSet),
+    ) -> Result<FrameReport, String> {
+        if config.backend != DeformableBackend::Gpu {
+            return Err("GPU resident cloth requires GPU backend".into());
+        }
+        let s = &self.solver;
+        let counts = self.resident.capacity_counts();
+        let capacity = s.buffers.config;
+        let limit = s.device.limits().max_compute_workgroups_per_dimension;
+        let mut snapshot = true;
+        let report = clock.advance(config, elapsed, |tick| {
+            let (mut options, capsules) = inputs(tick);
+            if capsules.count > LEGACY_CAPSULE_SET_CAPACITY as u32 {
+                return Err("legacy CapsuleSet exceeds its 32-entry compatibility ABI".into());
+            }
+            options.dt = tick.dt;
+            options.substeps = config.substeps;
+            options.num_capsules = capsules.count;
+            let plan = StepPlan::new_with_contacts(
+                counts,
+                *config,
+                capacity.hash_size,
+                options.enable_vt,
+                options.enable_ee,
+                broadphase_every,
+                limit,
+            )?;
+            let (mut sim, dat) = options.pack(StepMeshCounts {
+                verts: counts.vertices,
+                faces: counts.faces,
+                hinges: counts.hinges,
+                edges: counts.edges,
+            })?;
+            sim.max_vt_pairs = capacity.max_vt_pairs;
+            sim.ee_params[0] = capacity.max_ee_pairs;
+            sim.hash_table_mask = capacity.hash_size - 1;
+            s.buffers.update_uniforms(s.queue, &sim, &dat, &capsules)?;
+            let mut enc = s.device.create_command_encoder(&Default::default());
+            if snapshot {
+                self.resident.snapshot_previous(&mut enc, s.buffers);
+                snapshot = false;
+            }
+            for substep in 0..config.substeps {
+                self.resident.patch_counts(&mut enc, s.buffers);
+                s.encode_substep(&mut enc, &plan, tick, substep, &mut ());
+                self.resident.encode_damage(&mut enc);
+            }
+            s.queue.submit([enc.finish()]);
+            let mut work = s.workload.get();
+            work.submissions += 1;
+            s.workload.set(work);
+            Ok(())
+        })?;
+        if snapshot {
+            let mut enc = s.device.create_command_encoder(&Default::default());
+            self.resident.snapshot_previous(&mut enc, s.buffers);
+            s.queue.submit([enc.finish()]);
+        }
+        Ok(report)
+    }
+
+    pub fn current_positions(&self) -> &wgpu::Buffer {
+        self.solver.buffers.get("pos_curr")
+    }
+    pub fn previous_positions(&self) -> &wgpu::Buffer {
+        self.solver.buffers.get("pos_prev")
+    }
+    pub fn topology(&self) -> &crate::gpu::resident_cloth::GpuResidentCloth {
+        self.resident
     }
 }
 

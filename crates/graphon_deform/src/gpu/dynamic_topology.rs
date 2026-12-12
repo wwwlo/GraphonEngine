@@ -1,8 +1,8 @@
 //! Fixed-capacity GPU cloth topology transaction and hierarchy reconstruction.
 //!
 //! The reference algorithm keeps all intermediate data on the GPU and commits
-//! only after both hierarchy levels succeed. It is not yet wired into the
-//! production SimulationBuffers / scheduler / render publication ABI.
+//! only after both hierarchy levels succeed. The explicit GPU-resident cloth
+//! scheduler bridges this transaction to the native SimulationBuffers ABI.
 use super::multigrid_rebuild::{GpuMultigridRebuild, GraphLayout};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
@@ -399,6 +399,35 @@ impl GpuTopologyRebuild {
             pass.set_pipeline(&self.commit);
             pass.set_bind_group(0, &self.commit_bind, &[]);
             pass.dispatch_workgroups(self.commit_groups, 1, 1);
+        }
+    }
+
+    pub(crate) fn commit_workgroups(&self) -> u32 {
+        self.commit_groups
+    }
+
+    /// The caller produces one-or-zero rebuild dispatches and a corresponding
+    /// commit dispatch record on the GPU. Quiet substeps execute no rebuild.
+    pub(crate) fn encode_indirect(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        args: &wgpu::Buffer,
+        rebuild_offset: u64,
+        commit_offset: u64,
+    ) {
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.topology);
+            pass.set_bind_group(0, &self.topology_bind, &[]);
+            pass.dispatch_workgroups_indirect(args, rebuild_offset);
+        }
+        self.hierarchy
+            .encode_indirect(encoder, args, rebuild_offset);
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.commit);
+            pass.set_bind_group(0, &self.commit_bind, &[]);
+            pass.dispatch_workgroups_indirect(args, commit_offset);
         }
     }
 

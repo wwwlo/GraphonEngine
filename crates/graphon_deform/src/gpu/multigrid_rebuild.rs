@@ -145,6 +145,20 @@ impl GpuMultigridRebuild {
         }
     }
 
+    pub(crate) fn encode_indirect(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        args: &wgpu::Buffer,
+        offset: u64,
+    ) {
+        for bind in [&self.coarse_bind, &self.super_bind] {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, bind, &[]);
+            pass.dispatch_workgroups_indirect(args, offset);
+        }
+    }
+
     pub fn coarse(&self) -> &wgpu::Buffer {
         &self.coarse
     }

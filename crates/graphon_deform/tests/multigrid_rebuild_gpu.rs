@@ -650,3 +650,236 @@ fn multigrid_publish_shader_validates() {
     .validate(&module)
     .unwrap();
 }
+
+#[test]
+#[ignore = "physical GPU, native solver fracture and subsequent fixed ticks"]
+fn gpu_resident_cloth_runs_native_fracture_without_host_snapshot() {
+    use graphon_deform::{
+        gpu::{
+            compute::{ComputePipelines, ShaderTier},
+            resident_cloth::GpuResidentCloth,
+            simulation_buffers::BufferConfig,
+        },
+        preprocess::{build_cloth, MeshOptions},
+        solver::{
+            gpu_schedule::GpuResidentClothScheduler, schedule::FrameClock,
+            step_params::StepOptions, uniforms::CapsuleSet, weights::WeightPrecision,
+        },
+        DeformableBackend, DeformableGpuState, DeformableSolverConfig, TearingComponent,
+        TearingMode,
+    };
+    let _guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: adapter.features()
+            & (wgpu::Features::SHADER_F16 | wgpu::Features::SUBGROUP),
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .unwrap();
+    let mesh = build_cloth(
+        &[
+            [0., 2., 0.],
+            [0.28, 2., 0.],
+            [0., 2., 0.28],
+            [-0.28, 2., 0.],
+            [0., 2., -0.28],
+        ],
+        &[[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1]],
+        &[true, false, false, false, false],
+        MeshOptions {
+            cluster_size: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let tearing = TearingComponent {
+        mode: TearingMode::DynamicVertexSplit,
+        enable_plasticity: true,
+        yield_threshold: 1.01,
+        tear_threshold: 1.08,
+        weakening_start: 1.01,
+        weakening_rate: 200.,
+        min_strength: 1.02,
+        event_capacity: 256,
+        cluster_size: 2,
+        ..Default::default()
+    };
+    let config = DeformableSolverConfig {
+        backend: DeformableBackend::Gpu,
+        substeps: 2,
+        iterations: 1,
+        ..Default::default()
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut gpu = DeformableGpuState::new(&device, &queue);
+    for tier in [ShaderTier::Fp32, ShaderTier::Fp16, ShaderTier::Fp16Subgroup] {
+        if !tier.supported(&device) {
+            continue;
+        }
+        let precision = if tier.fp16() {
+            WeightPrecision::Fp16
+        } else {
+            WeightPrecision::Fp32
+        };
+        let weights = gpu.shared_weights_for(&root, precision).unwrap();
+        let pipelines = pollster::block_on(ComputePipelines::create(&device, tier)).unwrap();
+        let (buffers, owner) = pollster::block_on(GpuResidentCloth::allocate(
+            &device,
+            &queue,
+            &mut gpu.pool,
+            &mesh,
+            BufferConfig::for_mesh(&mesh).unwrap(),
+            &pipelines,
+            tearing,
+            None,
+        ))
+        .unwrap();
+        let solver = pollster::block_on(GpuResidentClothScheduler::new(
+            &device, &queue, &pipelines, &buffers, weights, &owner,
+        ))
+        .unwrap();
+        let mut displaced = mesh.positions.clone();
+        let root_x = displaced[0][0];
+        let root_z = displaced[0][2];
+        for p in &mut displaced[1..] {
+            p[0] = root_x + (p[0] - root_x) * 2.4;
+            p[2] = root_z + (p[2] - root_z) * 2.4;
+        }
+        queue.write_buffer(buffers.get("pos_curr"), 0, bytemuck::cast_slice(&displaced));
+        let options = StepOptions {
+            gravity: 0.,
+            floor_y: -100.,
+            mu: 0.,
+            ka: 0.,
+            damping: 0.,
+            enable_vt: true,
+            enable_ee: true,
+            rest_excl_r2: mesh.rest_excl_r2,
+            ..Default::default()
+        };
+        let mut clock = FrameClock::new(&config, 8).unwrap();
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        // Actual native TearEdges emits the damage stream in the first
+        // physical substep. The next substep runs on GPU-published topology.
+        // No mappings or data-dependent host decisions before all ticks end.
+        let report = solver
+            .advance_frame(&mut clock, &config, f64::from(config.fixed_dt), 0, |_| {
+                (options, CapsuleSet::default())
+            })
+            .unwrap();
+        assert_eq!(report.steps, 1);
+        let later = StepOptions {
+            gravity: 9.81,
+            ..options
+        };
+        let report = solver
+            .advance_frame(
+                &mut clock,
+                &config,
+                2. * f64::from(config.fixed_dt),
+                0,
+                |_| (later, CapsuleSet::default()),
+            )
+            .unwrap();
+        assert_eq!(report.total_ticks, 3);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        assert!(
+            pollster::block_on(scope.pop()).is_none(),
+            "resident solver GPU validation"
+        );
+        let state = read(&device, &queue, owner.state());
+        let n = state[0] as usize;
+        assert!(
+            n > mesh.positions.len(),
+            "real native tear did not duplicate vertices"
+        );
+        assert_eq!(state[1], 4);
+        assert!(state[5] > 0);
+        assert_eq!(state[6], 12);
+        let controls = read(&device, &queue, owner.transaction_control());
+        assert!(controls[14] > 0, "no committed GPU transaction");
+        assert_eq!(controls[13], 0, "final substep should be quiet");
+        for slot in [0, 3, 6, 9] {
+            assert_eq!(controls[slot], 0);
+        }
+        let event_header = read(&device, &queue, buffers.get("damage_events"));
+        assert_eq!(&event_header[..2], &[0, 0]);
+        let active = read(
+            &device,
+            &queue,
+            owner.publication().lookup("u_nedo").unwrap(),
+        );
+        assert_eq!(active[0], n as u32);
+        let pos = read(&device, &queue, solver.current_positions());
+        let pos = bytemuck::cast_slice::<u32, [f32; 4]>(&pos[..n * 4]);
+        let velocities = read(&device, &queue, buffers.get("vel_curr"));
+        let velocities = bytemuck::cast_slice::<u32, [f32; 4]>(&velocities[..n * 4]);
+        let at = owner.layout().vertex_offset() as usize;
+        let lineage = bytemuck::cast_slice::<u32, VertexState>(&state[at..at + n * 20]);
+        for (i, p) in pos.iter().enumerate() {
+            assert!(p.iter().all(|v| v.is_finite()));
+            let original = lineage[i].lineage as usize;
+            assert_eq!(velocities[i][3], mesh.pinned[original]);
+            if original == 0 {
+                assert!((p[1] - 2.).abs() < 1e-4, "pinned root moved");
+            } else {
+                assert!(
+                    p[1] < 2. - 1e-5,
+                    "split vertex {i} did not advance under gravity: {}",
+                    p[1]
+                );
+            }
+        }
+        for source in 0..mesh.positions.len() {
+            let mass: f32 = pos
+                .iter()
+                .zip(lineage)
+                .filter(|(_, v)| v.lineage == source as u32)
+                .map(|(p, _)| p[3])
+                .sum();
+            assert!(
+                (mass - mesh.positions[source][3]).abs() < 1e-5,
+                "mass lost for {source}"
+            );
+        }
+        let indices = &state[(owner.index_offset_bytes() / 4) as usize
+            ..(owner.index_offset_bytes() / 4) as usize + 12];
+        assert!(indices.iter().any(|&v| v >= mesh.positions.len() as u32));
+        assert!(indices.iter().all(|&v| v < n as u32));
+        let native_faces = read(&device, &queue, buffers.get("faces"));
+        for (tri, face) in indices.chunks_exact(3).zip(native_faces.chunks_exact(4)) {
+            assert_eq!(tri, &face[..3]);
+        }
+        let face_dm = read(&device, &queue, buffers.get("face_dm_area"));
+        let original_dm = bytemuck::cast_slice::<[f32; 4], u32>(&mesh.face_dm_inv);
+        assert_ne!(
+            &face_dm[..original_dm.len()],
+            original_dm,
+            "plastic deformation was lost"
+        );
+        println!(
+            "{tier:?} native GPU fracture: vertices {}->{n}, generation={}, commits={}, ticks={}",
+            mesh.positions.len(),
+            state[5],
+            controls[14],
+            report.total_ticks
+        );
+    }
+    println!("physical resident cloth GPU: {}", adapter.get_info().name);
+}
+
+#[test]
+fn dynamic_topology_bridge_shader_validates() {
+    let source = include_str!("../shaders/dynamic_topology_bridge.wgsl");
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap();
+}

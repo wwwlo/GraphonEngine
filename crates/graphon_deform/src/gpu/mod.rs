@@ -49,3 +49,5 @@ pub mod multigrid_rebuild;
 pub mod dynamic_topology;
 
 pub mod multigrid_publish;
+
+pub mod resident_cloth;
