@@ -617,3 +617,26 @@ probe with a registered child cargo node, then checks the world pose,
 ownership and save/load. These are scene mesh probes, not a fully simulated
 vehicle controller or jointed vehicle production acceptance.
 Verification: 69 passed, 0 failed, 1 ignored. SIMULATION_PORTAL_REGISTRY PASS and ALIFE_SCENE_SMOKE PASS. Implementation was included in existing master commit 249648c3. Logs: simulation_lod_stage13d_core.log and simulation_lod_stage13d_scene.log.
+
+## Stage 14a - independent subsystem lifecycle core
+
+SubsystemRepresentations owns a separate EntityRepresentationManager per
+SimulationChannel and queues Attach/Detach independently for each entity
+and channel. Stable priority ordering retires resources first; queue
+capacity, in-flight capacity, and dispatch budget bound work. Tokens carry
+the persistent owner generation and a monotonically increasing request
+sequence. Only a dispatched request can complete. Queued cancellation,
+stale acknowledgement, handle collisions, and failed detach preserve
+existing independent channel bindings. Hosts own resource rollback and
+must explicitly acknowledge successful operations. The manager stores no
+persistent gameplay payload and is not serialized.
+
+Verification: graphon_simulation 24 unit tests plus 1 compile-fail doc
+test passed, 0 failed, 0 ignored; CORE_EXIT=0. New tests cover all seven
+channels, independent handle namespaces, bounded dispatch, cancellation,
+stale generation and failed operations. Log: simulation_lod_stage14a_core.log.
+
+This is the lifecycle core only. World and actual subsystem adapters do
+not yet consume the new queue; physical resource removal/creation, state
+preservation across streaming and save/restore, cross-channel dependencies,
+and full acceptance remain open. No performance claim.
