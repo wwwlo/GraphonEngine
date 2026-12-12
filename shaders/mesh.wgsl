@@ -449,7 +449,8 @@ fn fs_gbuffer_late(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> @locati
     return vec4f(surface.emissive, 1.0);
 }
 
-fn fs_gbuffer_impl(in: VsOutGBuffer, ff: bool, forward_fill: bool) -> GBufferOut {
+@fragment
+fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
     let surface = sg_surface(in, ff);
     let object = instances[in.obj];
 
@@ -489,8 +490,7 @@ fn fs_gbuffer_impl(in: VsOutGBuffer, ff: bool, forward_fill: bool) -> GBufferOut
     // composite (бит 31), TAA (биты 30/31, id через >> 1u), pathtracer —
     // валидация истории и edge-stop денойза по id (чужая поверхность =
     // разрыв, silhouette-ghost).
-    var mask_val = (bitcast<u32>(object.params4.w) << 1u) |
-        select(0u, MASK_BIT_FORWARD, forward_fill);
+    var mask_val = bitcast<u32>(object.params4.w) << 1u;
     // Биты 25..29 — код reflection-пробы объекта (common.wgsl, этап Г).
     mask_val |= (bitcast<u32>(object.params6.w) & MASK_PROBE_MASK) << MASK_PROBE_SHIFT;
     // Бит 30 — hashed-срез (включая mesh blend: та же стохастика покрытия,
@@ -505,19 +505,6 @@ fn fs_gbuffer_impl(in: VsOutGBuffer, ff: bool, forward_fill: bool) -> GBufferOut
         select(vec3f(0.0), surface.custom_diffuse, surface.shading_model >= 0.25),
     );
     return out;
-}
-
-// The same material surface contract is used in the deferred path and in
-// the Forward opaque geometry fill. The latter must mark its pixels so
-// SSR, GI, temporal history and the editor never see background metadata.
-@fragment
-fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
-    return fs_gbuffer_impl(in, ff, false);
-}
-
-@fragment
-fn fs_forward_fill_default(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
-    return fs_gbuffer_impl(in, ff, true);
 }
 
 // Depth-prepass (Z-prepass): силуэт gbuffer без записи в MRT — только

@@ -188,7 +188,7 @@ pub fn fragment_source(base: &str, graph: Option<&ShaderGraph>) -> Result<String
             1,
             false,
             None,
-        ),
+        false, ),
     }
 }
 
@@ -204,7 +204,7 @@ pub fn fragment_source_with(
 ) -> Result<String, SgError> {
     generate_fragment(
         base, graph, statics, false, fns, custom, false, 1, false, None,
-    )
+    false, )
 }
 
 /// Вариант с явным индексом биндинг-группы графовых ресурсов: forward-пасс
@@ -220,7 +220,7 @@ pub fn fragment_source_with_group(
 ) -> Result<String, SgError> {
     generate_fragment(
         base, graph, statics, false, fns, custom, false, group, false, None,
-    )
+    false, )
 }
 
 /// Main-camera Forward surface diagnostics read current VGSF history only.
@@ -242,9 +242,23 @@ pub fn forward_fragment_source_with(
         2,
         true,
         None,
-    )
+    false, )
 }
 
+/// Late Forward surface specialization: only material graphs that actually
+/// sample current-frame GI/SSR need this extra geometry draw. Reuse the
+/// full screen-indirect group (including the VGSF resources) at group 3.
+pub fn forward_fragment_late_source_with(
+    graph: &ShaderGraph,
+    statics: &BTreeMap<String, SgParamValue>,
+    fns: &dyn SgFnSource,
+    custom: &SgCustomParams,
+) -> Result<String, SgError> {
+    generate_fragment(
+        MESH_FORWARD_WGSL, graph, statics, false, fns, custom,
+        false, 2, true, None, true,
+    )
+}
 /// Исходник прохода многопроходного материала: шаблон material_pass.wgsl,
 /// динамический fragment output по color targets и group(2) для чтения
 /// целей pass-list'а.
@@ -267,7 +281,7 @@ pub fn material_pass_fragment_source(
         1,
         false,
         Some(layout),
-    )
+    false, )
 }
 
 /// Поздний custom-indirect вариант (стадия custom_indirect, между gi_apply
@@ -283,7 +297,7 @@ pub fn late_fragment_source_with(
 ) -> Result<String, SgError> {
     generate_fragment(
         base, graph, statics, false, fns, custom, false, 1, true, None,
-    )
+    false, )
 }
 
 /// Обратный DFS от выходных нод класса: ноды, реально участвующие в
@@ -412,7 +426,7 @@ pub fn shadow_fragment_source(
 ) -> Result<String, SgError> {
     generate_fragment(
         base, graph, statics, false, fns, custom, true, 1, false, None,
-    )
+    false, )
 }
 
 /// Код для экспорта в .wgsl (SG14c): константы-слоты SG17a инлайнятся
@@ -436,7 +450,7 @@ pub fn fragment_source_export(
         1,
         false,
         None,
-    )
+    false, )
 }
 
 /// План функций графа (SG19): все вызовы (включая вложенные — из тел
@@ -919,6 +933,7 @@ fn generate_fragment(
     // MaterialPass: цели/форматы/чтения конкретного прохода. None — обычные
     // классы; Some — шаблон material_pass.wgsl и динамический output.
     material_pass_layout: Option<&crate::material_pass::MaterialPassLayout>,
+    forward_screen_late: bool,
 ) -> Result<String, SgError> {
     if graph.kind == SgKind::Decal {
         let function = decal_graph_function(graph, statics, fns, 1, inline_consts)?;
@@ -972,7 +987,7 @@ fn generate_fragment(
     // (тела fn_defs эмитятся все), а принудительный custom direct и late-
     // вариант — только по достижимым от выхода (болтающаяся нода материал
     // не меняет). Ранний deferred-вариант — direct-only (ноды = 0).
-    let forward_vgsf = !shadow && screen_indirect_late && base == MESH_FORWARD_WGSL;
+    let forward_vgsf = !shadow && screen_indirect_late && base == MESH_FORWARD_WGSL && !forward_screen_late;
     let screen_indirect_late = screen_indirect_late && !forward_vgsf;
     let has_screen_indirect = graph_has_screen_indirect_decls(graph, fns);
     let early_screen_indirect = graph_uses_screen_indirect(graph, fns) && !screen_indirect_late;
@@ -1491,6 +1506,15 @@ vs_nrm = sg_shared.normal;
             reason: format!("raw vertex WGSL: {error}"),
         })?;
         out = composed.source.clone();
+    }
+    // The full late-screen group uses b0 for GI. Keep the dormant
+    // mesh-blend resource at b17; the selected fs_forward_planar entry
+    // never samples it, so no additional bind-group slot is required.
+    if forward_screen_late {
+        out = out.replace(
+            "@group(3) @binding(0) var fade_depth: texture_depth_2d;",
+            "@group(3) @binding(17) var fade_depth: texture_depth_2d;",
+        );
     }
     Ok(out)
 }

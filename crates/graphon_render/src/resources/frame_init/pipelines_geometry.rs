@@ -150,6 +150,24 @@ pub(crate) fn create_particle_merged_depth_pipeline(
     })
 }
 
+/// Compile-time variant of the stock GBuffer material writer for Forward
+/// geometry. It preserves SG goldens and the exact hashed coverage path while
+/// setting the Forward bit in the per-pixel material identity.
+pub(crate) fn default_forward_fill_source() -> String {
+    const SOURCE: &str = concat!(
+        include_str!("../../../../../shaders/mesh.wgsl"),
+        "\n",
+        include_str!("../../../../../shaders/occlusion_depth.wgsl"),
+    );
+    const MASK: &str = "var mask_val = bitcast<u32>(object.params4.w) << 1u;";
+    assert!(SOURCE.contains(MASK), "Forward fill mask contract changed");
+    SOURCE.replacen(
+        MASK,
+        "var mask_val = (bitcast<u32>(object.params4.w) << 1u) | MASK_BIT_FORWARD;",
+        1,
+    )
+}
+
 /// Общий конструктор built-in и Shader Graph particle pipelines.
 pub(crate) fn create_particle_pipeline(
     device: &Device,
@@ -270,6 +288,11 @@ impl GeometryPipelines {
 
         let gbuffer_targets = gbuffer_target_states(normals_mode);
         let gbuffer_fill_targets = gbuffer_fill_target_states_normals(normals_mode);
+        let mesh_forward_fill_shader = super::super::shader(
+            device,
+            "mesh opaque forward geometry fill",
+            &default_forward_fill_source(),
+        );
 
         let gbuffer_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("gbuffer"),
@@ -490,14 +513,14 @@ impl GeometryPipelines {
                 &[Some(&bgl_frame), Some(&bgl_geometry), Some(&bgl_fade)],
             )),
             vertex: VertexState {
-                module: &mesh_shader,
+                module: &mesh_forward_fill_shader,
                 entry_point: Some("vs_mesh"),
                 buffers: &[Some(vertex_layout())],
                 compilation_options: Default::default(),
             },
             fragment: Some(FragmentState {
-                module: &mesh_shader,
-                entry_point: Some("fs_forward_fill_default"),
+                module: &mesh_forward_fill_shader,
+                entry_point: Some("fs_gbuffer"),
                 targets: &gbuffer_fill_targets,
                 compilation_options: Default::default(),
             }),
@@ -515,14 +538,14 @@ impl GeometryPipelines {
                     &[Some(&bgl_frame), Some(&bgl_geometry), Some(&bgl_fade)],
                 )),
                 vertex: VertexState {
-                    module: &mesh_shader,
+                    module: &mesh_forward_fill_shader,
                     entry_point: Some("vs_mesh_skinned"),
                     buffers: &[Some(vertex_layout()), Some(skin_layout())],
                     compilation_options: Default::default(),
                 },
                 fragment: Some(FragmentState {
-                    module: &mesh_shader,
-                    entry_point: Some("fs_forward_fill_default"),
+                    module: &mesh_forward_fill_shader,
+                    entry_point: Some("fs_gbuffer"),
                     targets: &gbuffer_fill_targets,
                     compilation_options: Default::default(),
                 }),

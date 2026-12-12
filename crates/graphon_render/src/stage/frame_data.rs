@@ -515,15 +515,6 @@ pub fn default_stages() -> Vec<Stage> {
             name: "deferred_light",
             run: crate::passes::light::run,
         },
-        // Opaque Forward must contribute current-frame HDR radiance before
-        // indirect apply, SSR tracing, and GI sampling. Geometry fill already
-        // supplied material data, depth, normals, velocity, and identity.
-        Stage {
-            name: "forward_opaque_base",
-            run: crate::passes::forward_lit::run,
-        },
-        // The accumulated indirect pass includes Forward pixels. Keep it
-        // after Forward base so its contribution cannot be overwritten.
         Stage {
             name: "sky_bake",
             run: crate::passes::sky::run_bake,
@@ -531,6 +522,19 @@ pub fn default_stages() -> Vec<Stage> {
         Stage {
             name: "sky",
             run: crate::passes::sky::run,
+        },
+        // Forward's current-frame HDR radiance is ready before the screen
+        // space ray traversal. The GBuffer fill supplied material metadata,
+        // depth, velocity and identity; no duplicated opaque geometry draw.
+        Stage {
+            name: "forward_opaque_base",
+            run: crate::passes::forward_lit::run,
+        },
+        // Accumulated indirect lighting must be added after Forward's base
+        // shading, or the Forward surface would overwrite its contribution.
+        Stage {
+            name: "indirect_apply",
+            run: crate::passes::indirect::run,
         },
         Stage {
             name: "ssr",
@@ -563,6 +567,10 @@ pub fn default_stages() -> Vec<Stage> {
         Stage {
             name: "custom_indirect",
             run: crate::passes::custom_indirect::run,
+        },
+        Stage {
+            name: "forward_opaque_resolve",
+            run: crate::passes::forward_lit::run_resolve,
         },
         // Многопроходные материалы: post-lighting pass-list поверх готового
         // света/GI/SSR (gi_applied), до частиц и тумана.

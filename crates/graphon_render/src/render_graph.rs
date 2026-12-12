@@ -216,6 +216,7 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "volumetric_fog" => ("Объёмный туман", PassCategory::Atmosphere),
         "particles_distortion" => ("Частицы: hot-air", PassCategory::Transparent),
         "forward_opaque_base" => ("Forward Opaque Base", PassCategory::Lighting),
+        "forward_opaque_resolve" => ("Forward Opaque Resolve", PassCategory::Lighting),
         "forward_transparent" => ("Стекло (forward)", PassCategory::Transparent),
         "surface_flash" => ("Вспышка поверхности", PassCategory::Editor),
         "editor_grid" => ("Сетка редактора", PassCategory::Editor),
@@ -1310,6 +1311,15 @@ fn build_topology() -> Topology {
         r(&mut topo, "custom_indirect", res, EdgeKind::SameFrame);
     }
     w(&mut topo, "custom_indirect", "gi_applied");
+    // Only Forward graphs with current-frame GI/SSR inputs need this
+    // extra draw. It replaces gi_applied after the ordinary fullscreen
+    // resolve and never feeds back into the tracing inputs.
+    r(&mut topo, "forward_opaque_resolve", "gi_applied", EdgeKind::SameFrame);
+    r(&mut topo, "forward_opaque_resolve", "gi", EdgeKind::SameFrame);
+    r(&mut topo, "forward_opaque_resolve", "ssr_delta", EdgeKind::SameFrame);
+    r(&mut topo, "forward_opaque_resolve", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "forward_opaque_resolve", "cull_list", EdgeKind::SameFrame);
+    w(&mut topo, "forward_opaque_resolve", "gi_applied");
 
     // --- Прозрачное и атмосфера ------------------------------------------------
     r(&mut topo, "particles", "depth", EdgeKind::SameFrame);

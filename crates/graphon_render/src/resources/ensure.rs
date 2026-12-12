@@ -4394,9 +4394,75 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 lit_depth,
                 true,
             ),
+            late: None,
         }
     }
 
+    /// Optional second geometry shading only for Forward Shader Graphs that
+    /// read GI/SSR from the current frame. The standard path never needs it.
+    fn build_forward_late_sg_pipes(
+        &self,
+        device: &Device,
+        module: &wgpu::ShaderModule,
+        label: &str,
+        state: crate::shader_graph::SgRenderState,
+    ) -> crate::resources::SurfaceLatePipes {
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[
+                Some(&self.bgl_frame),
+                Some(&self.bgl_forward_light),
+                Some(&self.bgl_geometry_sg),
+                Some(&self.bgl_sg_screen_indirect),
+            ],
+            immediate_size: 0,
+        });
+        let targets = [Some(ColorTargetState {
+            format: gbuffer_spec::light_buffer_format(),
+            blend: None,
+            write_mask: ColorWrites::ALL,
+        })];
+        let static_buffers = [Some(vertex_layout())];
+        let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
+        let make = |skinned: bool| device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some(&format!("{label} fwd late")),
+            layout: Some(&layout),
+            vertex: VertexState {
+                module,
+                entry_point: Some(if skinned { "vs_mesh_skinned" } else { "vs_mesh" }),
+                buffers: if skinned {
+                    &skinned_buffers[..]
+                } else {
+                    &static_buffers[..]
+                },
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module,
+                entry_point: Some("fs_forward_planar"),
+                targets: &targets,
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState {
+                cull_mode: sg_cull_mode(state.cull),
+                ..Default::default()
+            },
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        crate::resources::SurfaceLatePipes {
+            pipe: make(false),
+            pipe_skinned: make(true),
+        }
+    }
     /// Компиляция forward-пути surface-варианта: два модуля (lit/fill) из
     /// forward-шаблонов с блоком графа (графовые ресурсы — группа 2,
     /// световой набор shading.wgsl занимает 1). Любая ошибка — None: дро
@@ -4434,6 +4500,25 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             Some(_) => None,
             None => {
                 let mut pipes = pipes;
+                if crate::shader_graph::graph_uses_screen_indirect(graph, fns) {
+                    if let Ok(late_source) = crate::shader_graph::forward_fragment_late_source_with(
+                        graph, statics, fns, custom,
+                    ) {
+                        if crate::shader_graph::validate_wgsl(&late_source).is_ok() {
+                            let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                            let module = device.create_shader_module(ShaderModuleDescriptor {
+                                label: Some(&format!("{label} fwd late")),
+                                source: ShaderSource::Wgsl(resolve_imports(&late_source).into()),
+                            });
+                            let late = self.build_forward_late_sg_pipes(
+                                device, &module, label, state,
+                            );
+                            if captured_validation_error(device, guard).is_none() {
+                                pipes.late = Some(late);
+                            }
+                        }
+                    }
+                }
                 let depth_src = Self::alpha_only_surface_graph(graph).and_then(|depth_graph| {
                     fragment_source_with_group(
                         MESH_FORWARD_FILL_WGSL,

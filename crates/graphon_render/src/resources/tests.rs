@@ -605,8 +605,12 @@ fn forward_fill_writes_pbr_gbuffer_contract() {
     assert!(src.contains("clamp(sg_shading_model * 0.5, 0.0, 1.0)"));
     assert!(src.contains("MASK_BIT_FORWARD"));
     let mesh = include_str!("../../../../shaders/mesh.wgsl");
-    assert!(mesh.contains("fn fs_forward_fill_default("));
-    assert!(mesh.contains("select(0u, MASK_BIT_FORWARD, forward_fill)"));
+    assert!(mesh.contains("fn fs_gbuffer("));
+    let forward_source = super::frame_init::default_forward_fill_source();
+    assert!(forward_source.contains("MASK_BIT_FORWARD"));
+    assert!(forward_source.contains(
+        "var mask_val = (bitcast<u32>(object.params4.w) << 1u) | MASK_BIT_FORWARD;"
+    ));
 
     for mode in [
         crate::passes::gbuffer::NormalsMode::Rgba8Oct,
@@ -629,17 +633,22 @@ fn forward_opaque_base_feeds_indirect_ssr_and_gi_once() {
     let forward = index("forward_opaque_base");
     assert!(index("gbuffer") < forward);
     assert!(index("deferred_light") < forward);
+    assert!(index("sky") < forward);
     assert!(forward < index("indirect_apply"));
     assert!(forward < index("ssr"));
     assert!(forward < index("ssr_accumulate"));
     assert!(forward < index("gi_trace"));
     assert!(forward < index("gi_apply"));
     assert!(forward < index("custom_indirect"));
+    assert!(index("gi_apply") < index("forward_opaque_resolve"));
+    assert!(index("custom_indirect") < index("forward_opaque_resolve"));
+    assert!(index("forward_opaque_resolve") < index("material_passes_post_light"));
     assert!(forward < index("material_passes_post_light"));
     assert_eq!(names.iter().filter(|name| **name == "forward_opaque_base").count(), 1);
     // Standard Forward geometry must never be repainted after GI.
     assert!(!names.contains(&"forward_lit"));
 }
+
 /// Э3 (v2 forward_lit): диагностика «forward mask» — маркер forward-пикселей
 /// (бит 31 mask) ставит masked-заливка forward-региона, композит подсвечивает
 /// по чекбоксу ленты «Вид» (frame.sky.z). Бит вне id (биты 1..30) — TAA

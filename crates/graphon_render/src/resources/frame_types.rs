@@ -169,6 +169,7 @@ pub(crate) struct SurfaceForwardPipes {
     pub(crate) fill_skinned: RenderPipeline,
     pub(crate) lit: RenderPipeline,
     pub(crate) lit_skinned: RenderPipeline,
+    pub(crate) late: Option<SurfaceLatePipes>,
 }
 
 /// Planar-зеркальные копии lit-пайплайнов surface-варианта (доработка
