@@ -61,8 +61,9 @@ fn cq(v:u32)->u32{return 3u*cfg.vertices+v;}
 fn cc(v:u32)->u32{return 4u*cfg.vertices+v;}
 fn cd(v:u32)->u32{return 5u*cfg.vertices+v;}
 fn cluster_error()->u32{return 6u*cfg.vertices;}
+fn large_count()->u32{return cluster_error()+1u;}
 fn cluster_blocks()->u32{return (cfg.vertices+63u)/64u;}
-fn block_at(b:u32)->u32{return cluster_error()+1u+b*3u;}
+fn block_at(b:u32)->u32{return cluster_error()+2u+b*3u;}
 fn component_root(v:u32)->u32{
     var r=v;
     loop{let p=atomicLoad(&work[cp(r)]);if(p==r){return r;}let g=atomicLoad(&work[cp(p)]);atomicMin(&work[cp(r)],g);r=g;}
@@ -81,6 +82,7 @@ fn component_join(a:u32,b:u32){
 fn cluster_begin(){
     dst[0]=0u;dst[1]=0u;dst[2]=1u;dst[3]=0u;
     atomicStore(&work[cluster_error()],0u);
+    atomicStore(&work[large_count()],0u);
     if(valid_header()){dst[2]=0u;}
 }
 @compute @workgroup_size(64)
@@ -102,7 +104,7 @@ fn component_valid()->bool{return dst[2]==0u && atomicLoad(&work[cluster_error()
 @compute @workgroup_size(64)
 fn component_union(@builtin(global_invocation_id) id:vec3<u32>){
     let v=id.x;
-    if(!component_valid() || v>=src[0]){return;}
+    if(!component_valid() || v>=src[0] || cfg.cluster_size==1u){return;}
     for(var k=src[ROW+v];k<src[ROW+v+1u];k++){
         let u=src[neighbor_offset()+k];
         if(u<v){component_join(v,u);}
@@ -111,9 +113,10 @@ fn component_union(@builtin(global_invocation_id) id:vec3<u32>){
 @compute @workgroup_size(64)
 fn component_collect(@builtin(global_invocation_id) id:vec3<u32>){
     let v=id.x;
-    if(!component_valid() || v>=src[0]){return;}
+    if(!component_valid() || v>=src[0] || cfg.cluster_size==1u){return;}
     let r=component_root(v);
     atomicStore(&work[cl(v)],atomicExchange(&work[ch(r)],v));
+    atomicAdd(&work[cc(r)],1u);
 }
 fn next_member(v:u32)->u32{return atomicLoad(&work[cl(v)]);}
 fn set_member(v:u32,next:u32){atomicStore(&work[cl(v)],next);}
@@ -150,8 +153,22 @@ fn sorted_component(first:u32)->u32{
 fn assign_components(@builtin(global_invocation_id) id:vec3<u32>){
     let root=id.x;
     if(!component_valid() || root>=src[0]){return;}
+    if(cfg.cluster_size==1u){
+        dst[ids_offset()+root]=root;
+        atomicStore(&work[cc(root)],1u);
+        atomicStore(&work[cd(root)],src[ROW+root+1u]-src[ROW+root]);
+        return;
+    }
     let first=atomicLoad(&work[ch(root)]);
     if(first==INVALID){return;}
+    let size=atomicLoad(&work[cc(root)]);
+    if(size>=64u){
+        // The atomic forest is no longer needed. Reuse its first words as
+        // a dense list of large component roots; all roots remain independent.
+        let slot=atomicAdd(&work[large_count()],1u);
+        atomicStore(&work[cp(slot)],root);
+        return;
+    }
     let ids=ids_offset();let nb=neighbor_offset();
     var seed=sorted_component(first);
     while(seed!=INVALID){
@@ -187,6 +204,99 @@ fn seed_scan(lane:u32,value:vec3<u32>)->vec3<u32>{
     }
     return seed_prefix[lane];
 }
+// A large connected component gets an entire workgroup. Greedy seed order
+// is still exact, but eligibility, rank, queue linking and assignment of
+// each batch of up to 64 sorted neighbors run cooperatively.
+var<workgroup> coop_n:u32;
+var<workgroup> coop_seed:u32;
+var<workgroup> coop_head:u32;
+var<workgroup> coop_tail:u32;
+var<workgroup> coop_count:u32;
+var<workgroup> coop_budget:u32;
+var<workgroup> coop_begin:u32;
+var<workgroup> coop_end:u32;
+var<workgroup> coop_selected:array<u32,64>;
+
+@compute @workgroup_size(64)
+fn assign_large_components(@builtin(local_invocation_index) lane:u32,
+    @builtin(workgroup_id) g:vec3<u32>,@builtin(num_workgroups) groups:vec3<u32>){
+    if(lane==0u){coop_n=select(0u,atomicLoad(&work[large_count()]),component_valid());}
+    let n=workgroupUniformLoad(&coop_n);
+    let ids=ids_offset();let nb=neighbor_offset();
+    for(var job=g.x;job<n;job+=groups.x){
+        if(lane==0u){
+            let root=atomicLoad(&work[cp(job)]);
+            coop_seed=sorted_component(atomicLoad(&work[ch(root)]));
+        }
+        loop{
+            if(lane==0u){
+                while(coop_seed!=INVALID && dst[ids+coop_seed]!=INVALID){
+                    coop_seed=next_member(coop_seed);
+                }
+                if(coop_seed!=INVALID){
+                    dst[ids+coop_seed]=coop_seed;
+                    coop_count=1u;
+                    coop_budget=src[ROW+coop_seed+1u]-src[ROW+coop_seed];
+                    coop_head=coop_seed;coop_tail=coop_seed;
+                }
+            }
+            let seed=workgroupUniformLoad(&coop_seed);
+            storageBarrier();
+            if(seed==INVALID){break;}
+            loop{
+                let head=workgroupUniformLoad(&coop_head);
+                let initial_count=workgroupUniformLoad(&coop_count);
+                if(head==INVALID || initial_count>=cfg.cluster_size){break;}
+                if(lane==0u){coop_begin=src[ROW+head];coop_end=src[ROW+head+1u];}
+                let begin=workgroupUniformLoad(&coop_begin);
+                let end=workgroupUniformLoad(&coop_end);
+                for(var row=begin;row<end;row+=64u){
+                    let count=workgroupUniformLoad(&coop_count);
+                    if(count>=cfg.cluster_size){break;}
+                    let old_tail=workgroupUniformLoad(&coop_tail);
+                    var v=INVALID;
+                    var eligible=0u;
+                    if(row+lane<end){
+                        v=src[nb+row+lane];
+                        if(dst[ids+v]==INVALID){eligible=1u;}
+                    }
+                    // All neighbor tests complete before any lane assigns.
+                    let rank=seed_scan(lane,vec3<u32>(eligible,0u,0u)).x;
+                    let available=seed_prefix[63u].x;
+                    let take=min(available,cfg.cluster_size-count);
+                    let selected=eligible!=0u && rank<=take;
+                    if(selected){coop_selected[rank-1u]=v;}
+                    workgroupBarrier();storageBarrier();
+                    if(selected){
+                        var previous=old_tail;
+                        if(rank>1u){previous=coop_selected[rank-2u];}
+                        atomicStore(&work[cq(previous)],v);
+                        dst[ids+v]=seed;
+                    }
+                    storageBarrier();workgroupBarrier();
+                    if(lane==0u && take>0u){
+                        coop_tail=coop_selected[take-1u];
+                        coop_count+=take;
+                        for(var k=0u;k<take;k++){
+                            let member=coop_selected[k];
+                            coop_budget+=src[ROW+member+1u]-src[ROW+member];
+                        }
+                    }
+                    workgroupBarrier();
+                }
+                if(lane==0u){coop_head=atomicLoad(&work[cq(head)]);}
+                workgroupBarrier();
+            }
+            if(lane==0u){
+                atomicStore(&work[cc(seed)],coop_count);
+                atomicStore(&work[cd(seed)],coop_budget);
+                coop_seed=next_member(seed);
+            }
+            storageBarrier();workgroupBarrier();
+        }
+    }
+}
+
 fn get_block(b:u32)->vec3<u32>{
     let at=block_at(b);
     return vec3<u32>(atomicLoad(&work[at]),atomicLoad(&work[at+1u]),atomicLoad(&work[at+2u]));

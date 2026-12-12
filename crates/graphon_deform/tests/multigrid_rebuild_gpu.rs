@@ -1312,6 +1312,7 @@ fn gpu_parallel_multigrid_matches_cpu_on_grid_star_and_disconnected_graphs() {
             .filter(|&(a, b)| a % 32 != 15 || b % 32 != 16),
     );
     let star = graph(n, (1..n - 13).map(|i| (0, i)));
+    let interleaved = graph(n, (0..n - 3).map(|i| (i, i + 3)));
     let isolated = graph(n, []);
     let layout = GraphLayout {
         vertices: 560,
@@ -1322,7 +1323,7 @@ fn gpu_parallel_multigrid_matches_cpu_on_grid_star_and_disconnected_graphs() {
         contents: bytemuck::cast_slice(&pack(layout, &grid)),
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
     });
-    for (coarse_size, super_size) in [(1, 1), (5, 7), (32, 8)] {
+    for (coarse_size, super_size) in [(1, 1), (5, 7), (32, 8), (129, 97)] {
         let rebuild = pollster::block_on(GpuMultigridRebuild::new(
             &device,
             &input,
@@ -1331,7 +1332,7 @@ fn gpu_parallel_multigrid_matches_cpu_on_grid_star_and_disconnected_graphs() {
             super_size,
         ))
         .unwrap();
-        for g in [&grid, &split, &star, &isolated, &grid] {
+        for g in [&grid, &split, &star, &interleaved, &isolated, &grid] {
             let expected = ClusterGraph::build(g, coarse_size as usize).unwrap();
             let supers = ClusterGraph::build(&expected.adjacency, super_size as usize).unwrap();
             queue.write_buffer(&input, 0, bytemuck::cast_slice(&pack(layout, g)));
@@ -1357,7 +1358,7 @@ fn gpu_parallel_multigrid_matches_cpu_on_grid_star_and_disconnected_graphs() {
         assert_ne!(read(&device, &queue, rebuild.supers())[2], 0);
     }
     println!(
-        "physical parallel multigrid: {}, {n} vertices, 15 valid and 3 invalid graph transactions",
+        "physical parallel multigrid: {}, {n} vertices, 24 valid and 4 invalid graph transactions",
         adapter.get_info().name
     );
 }
@@ -2182,6 +2183,51 @@ fn gpu_resident_element_deactivation_compacts_indices_and_removes_visual_faces()
         owner.publication().lookup("csr_row_ptr").unwrap(),
     );
     assert_eq!(&graph[..7], &[0, 1, 2, 3, 4, 5, 6]);
+
+    // Hinge-only/edge-only damage in ElementDeactivation must not trigger
+    // vertex splitting, and surviving cut boundaries must stay excluded.
+    let (vertices, faces, edges) = quad();
+    let layout = TopologyLayout {
+        vertices: 8,
+        faces: 2,
+        edges: 6,
+    };
+    let state = layout
+        .create_state(&device, &vertices, &faces, &edges)
+        .unwrap();
+    let transaction = pollster::block_on(GpuTopologyRebuild::new_with_mode(
+        &device,
+        &state,
+        layout,
+        2,
+        2,
+        TearingMode::ElementDeactivation,
+    ))
+    .unwrap();
+    let mut enc = device.create_command_encoder(&Default::default());
+    transaction.encode(&mut enc);
+    mark_cut(&device, &state, layout, &mut enc);
+    transaction.encode(&mut enc);
+    queue.submit([enc.finish()]);
+    let cut = read(&device, &queue, &state);
+    assert_eq!(&cut[..8], &[4, 2, 5, 1, 0, 0, 6, 1]);
+    let e = (layout.edge_offset() + 2 * 12) as usize;
+    assert_eq!(&cut[e + 8..e + 11], &[1, 0, 0]);
+    let face = layout.face_offset() + 16;
+    queue.write_buffer(&state, (face + 3) * 4, bytemuck::cast_slice(&[1u32, 0]));
+    let mut enc = device.create_command_encoder(&Default::default());
+    transaction.encode(&mut enc);
+    queue.submit([enc.finish()]);
+    let deactivated = read(&device, &queue, &state);
+    assert_eq!(&deactivated[..8], &[4, 2, 3, 0, 0, 1, 3, 1]);
+    let at = layout.index_offset() as usize;
+    assert_eq!(&deactivated[at..at + 3], &[0, 1, 2]);
+    let at = layout.edge_offset() as usize;
+    let live = bytemuck::cast_slice::<u32, EdgeState>(&deactivated[at..at + 36]);
+    assert!(live
+        .iter()
+        .any(|e| e.metadata[..2] == [1, 2] && e.fractured == 1 && e.hinge_index == INVALID));
+
     println!(
         "physical element deactivation: {}, 6 fixed vertices, 2 -> 1 -> 0 active triangles",
         adapter.get_info().name

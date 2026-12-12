@@ -47,7 +47,7 @@ impl GraphLayout {
 }
 
 pub struct GpuMultigridRebuild {
-    passes: [wgpu::ComputePipeline; 14],
+    passes: [wgpu::ComputePipeline; 15],
     parallel_groups: u32,
     coarse: wgpu::Buffer,
     supers: wgpu::Buffer,
@@ -114,6 +114,7 @@ impl GpuMultigridRebuild {
             "component_union",
             "component_collect",
             "assign_components",
+            "assign_large_components",
             "cluster_scan_local",
             "cluster_scan_totals",
             "cluster_scatter",
@@ -142,7 +143,7 @@ impl GpuMultigridRebuild {
             })
         };
         let scratch_bytes =
-            (6 * u64::from(layout.vertices) + 1 + 3 * u64::from(layout.vertices.div_ceil(64))) * 4;
+            (6 * u64::from(layout.vertices) + 2 + 3 * u64::from(layout.vertices.div_ceil(64))) * 4;
         if scratch_bytes > device.limits().max_buffer_size
             || scratch_bytes > u64::from(device.limits().max_storage_buffer_binding_size)
         {
@@ -221,7 +222,7 @@ impl GpuMultigridRebuild {
     ) {
         for bind in [&self.coarse_bind, &self.super_bind] {
             for (i, pipeline) in self.passes.iter().enumerate() {
-                let parallel = !matches!(i, 1 | 7 | 11);
+                let parallel = !matches!(i, 1 | 8 | 12);
                 let mut pass = encoder.begin_compute_pass(&Default::default());
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, bind, &[]);
