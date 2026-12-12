@@ -1266,28 +1266,28 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             && rib_item(
                 ui,
                 true,
-                crate::editor::alife_global_graph::is_open(ui.ctx()),
+                crate::editor::simulation_global_graph::is_open(ui.ctx()),
                 RibIcon::Navmesh,
-                "граф A-Life",
-                "Глобальный граф A-Life: регионы, порталы и маршруты НПС (Ctrl+Shift+G)",
+                "граф симуляции",
+                "Глобальный граф симуляции: регионы, порталы и маршруты НПС (Ctrl+Shift+G)",
             )
             .clicked()
         {
-            crate::editor::alife_global_graph::toggle(ui.ctx());
+            crate::editor::simulation_global_graph::toggle(ui.ctx());
         }
 
         if world.project.alife.is_enabled()
             && rib_item(
                 ui,
                 true,
-                crate::editor::alife_panel::is_open(ui.ctx()),
+                crate::editor::simulation_lod_panel::is_open(ui.ctx()),
                 RibIcon::AiDebug,
-                "A-Life",
-                "Редактор и отладчик A-Life (Ctrl+Shift+A)",
+                "Simulation LOD",
+                "Редактор мира и отладчик Simulation LOD (Ctrl+Shift+A)",
             )
             .clicked()
         {
-            crate::editor::alife_panel::toggle(ui.ctx());
+            crate::editor::simulation_lod_panel::toggle(ui.ctx());
         }
         // Диапазон глубины атласа (Shadow Range Min/Max Unity) — только
         // у вида ShadowAtlas. Растягивает контраст глубины в min…max.
@@ -3279,23 +3279,23 @@ mod tests {
         session.ribbon.tab = RibbonTab::View;
         run(&ctx, &mut world, &mut session, vec![]);
         let probe = run(&ctx, &mut world, &mut session, vec![]);
-        assert!(probe.texts.iter().any(|t| t == "граф A-Life"));
-        assert!(!crate::editor::alife_global_graph::is_open(&ctx));
+        assert!(probe.texts.iter().any(|t| t == "граф симуляции"));
+        assert!(!crate::editor::simulation_global_graph::is_open(&ctx));
         run(
             &ctx,
             &mut world,
             &mut session,
-            click_events(&probe, "граф A-Life"),
+            click_events(&probe, "граф симуляции"),
         );
-        assert!(crate::editor::alife_global_graph::is_open(&ctx));
+        assert!(crate::editor::simulation_global_graph::is_open(&ctx));
         let probe = run(&ctx, &mut world, &mut session, vec![]);
         run(
             &ctx,
             &mut world,
             &mut session,
-            click_events(&probe, "граф A-Life"),
+            click_events(&probe, "граф симуляции"),
         );
-        assert!(!crate::editor::alife_global_graph::is_open(&ctx));
+        assert!(!crate::editor::simulation_global_graph::is_open(&ctx));
     }
 
     /// AI-оверлей не меняет кадр по умолчанию и включается из группы

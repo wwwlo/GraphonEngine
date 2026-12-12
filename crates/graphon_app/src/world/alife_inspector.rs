@@ -401,3 +401,63 @@ mod tests {
         assert_eq!(n.action(None), "—");
     }
 }
+
+/// Runtime telemetry, deliberately separate from distance-band estimates.
+#[derive(Clone,Debug)]
+pub struct SimulationChannelReport{
+    pub channel:SimulationChannel,
+    pub counts:Option<[usize;4]>,
+    pub high_budget:Option<usize>,
+    pub requested:usize,
+    pub allowed:usize,
+    pub adapter:bool,
+}
+#[derive(Clone,Debug)]
+pub struct SimulationLodOverview{
+    pub tick:SimulationTick,
+    pub representation:[usize;4],
+    pub materialized:usize,
+    pub channels:Vec<SimulationChannelReport>,
+    pub metrics:RuntimeMetrics,
+    pub streaming:(graphon_simulation::StreamingBudget,usize,usize),
+    pub dropped_trace:u64,
+}
+#[derive(Clone,Copy,Debug)]
+pub struct SimulationEntityChannel{
+    pub channel:SimulationChannel,
+    pub actual:Option<AiLod>,
+    pub decision:Option<ChannelDecision>,
+    pub adapter:bool,
+}
+const CHANNELS:[SimulationChannel;7]=[SimulationChannel::Behavior,SimulationChannel::Navigation,SimulationChannel::Physics,SimulationChannel::Animation,SimulationChannel::Rendering,SimulationChannel::Perception,SimulationChannel::Audio];
+fn channel_adapter(channel:SimulationChannel)->bool{
+    !matches!(channel,SimulationChannel::Rendering|SimulationChannel::Audio)
+}
+impl World{
+    pub fn simulation_lod_overview(&self)->Option<SimulationLodOverview>{
+        let s=self.alife_session.as_ref().filter(|_|self.playing)?;
+        let living=&s.living;
+        let registry=living.runtime().registry();
+        let ids=registry.records().filter(|r|r.is_alive()).map(|r|r.id).collect::<Vec<_>>();
+        let mut representation=[0;4];
+        for &id in &ids{representation[graphon_simulation::lod_index(living.lod.current(id))]+=1;}
+        let channels=CHANNELS.iter().map(|&channel|{
+            let plan=living.channel_plans().iter().find(|p|p.channel==channel);
+            SimulationChannelReport{channel,counts:living.channel_lod().counts(channel,ids.iter().copied()),
+                high_budget:plan.map(|p|p.high_budget),
+                requested:plan.map_or(0,|p|p.decisions.iter().filter(|d|d.previous!=d.desired).count()),
+                allowed:plan.map_or(0,|p|p.decisions.iter().filter(|d|d.allowed).count()),
+                adapter:channel_adapter(channel)}
+        }).collect();
+        Some(SimulationLodOverview{tick:living.runtime().clock().tick(),representation,materialized:living.bridge.agents().count(),
+            channels,metrics:living.runtime().metrics().clone(),streaming:self.simulation_streaming_stats()?,dropped_trace:living.debugger.dropped()})
+    }
+    pub fn simulation_entity_channels(&self,id:AgentId)->Vec<SimulationEntityChannel>{
+        let Some(s)=self.alife_session.as_ref().filter(|_|self.playing)else{return Vec::new()};
+        if !s.living.runtime().registry().get(id).is_some_and(|r|r.is_alive()){return Vec::new()}
+        CHANNELS.iter().map(|&channel|SimulationEntityChannel{
+            channel,actual:s.living.channel_lod().current(channel,id),adapter:channel_adapter(channel),
+            decision:s.living.channel_plans().iter().find(|p|p.channel==channel).and_then(|p|p.decisions.iter().find(|d|d.entity==id)).copied(),
+        }).collect()
+    }
+}

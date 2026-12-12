@@ -71,6 +71,9 @@ pub enum SimulationLod {
     #[serde(alias = "Event")]
     Strategic,
 }
+pub const fn lod_index(lod:SimulationLod)->usize{
+    match lod{SimulationLod::Full=>0,SimulationLod::Reduced=>1,SimulationLod::Abstract=>2,SimulationLod::Strategic=>3}
+}
 impl SimulationLod {
     pub fn online(self) -> bool {
         matches!(self, Self::Full | Self::Reduced)
@@ -471,3 +474,6 @@ pub use residency::*;
 
 mod streaming;
 pub use streaming::*;
+
+mod debugger;
+pub use debugger::*;

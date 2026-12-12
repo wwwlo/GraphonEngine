@@ -1,4 +1,4 @@
-use crate::{LodReason, PersistentEntityId, SimulationLod as Lod, SimulationLodConfig};
+use crate::{lod_index, LodReason, PersistentEntityId, SimulationLod as Lod, SimulationLodConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -141,6 +141,20 @@ impl ChannelLodManager {
             }
         }
         Some(Self { data })
+    }
+    /// Actual confirmed levels; untracked live entities are Strategic.
+    pub fn counts(
+        &self,
+        channel: SimulationChannel,
+        entities: impl IntoIterator<Item = PersistentEntityId>,
+    ) -> Option<[usize; 4]> {
+        let state = self.data.states.get(&channel)?;
+        let mut counts = [0; 4];
+        for id in entities {
+            let lod = state.levels.get(&id).map_or(Lod::Strategic, |v| v.0);
+            counts[lod_index(lod)] += 1;
+        }
+        Some(counts)
     }
     pub fn config(&self) -> &ChannelLodConfig {
         &self.data.config
@@ -509,5 +523,44 @@ mod tests {
         let plan = m.plan(Animation, 15, 0, &[input(1, 511., 0)]).unwrap();
         apply(&mut m, &plan);
         assert_eq!(m.current(Animation, a.entity), Some(Lod::Strategic));
+    }
+}
+
+#[cfg(test)]
+mod diagnostics_tests {
+    use super::*;
+    #[test]
+    fn counts_include_untracked_and_distinguish_unconfigured() {
+        let a = PersistentEntityId::new(1).unwrap();
+        let b = PersistentEntityId::new(2).unwrap();
+        let mut manager = ChannelLodManager::new(
+            [(SimulationChannel::Physics, ChannelLodPolicy::default())]
+                .into_iter()
+                .collect(),
+        )
+        .unwrap();
+        let input = ChannelInput {
+            entity: a,
+            distance: 0.,
+            resident: true,
+            critical: true,
+            visible: true,
+            audible: false,
+            preference: Default::default(),
+        };
+        let plan = manager
+            .plan(SimulationChannel::Physics, 1, 0, &[input])
+            .unwrap();
+        let decision = plan.decisions[0];
+        assert_eq!(
+            manager.counts(SimulationChannel::Physics, [a, b]),
+            Some([0, 0, 0, 2])
+        );
+        assert!(manager.confirm(&plan, decision));
+        assert_eq!(
+            manager.counts(SimulationChannel::Physics, [a, b]),
+            Some([1, 0, 0, 1])
+        );
+        assert_eq!(manager.counts(SimulationChannel::Rendering, [a, b]), None);
     }
 }
