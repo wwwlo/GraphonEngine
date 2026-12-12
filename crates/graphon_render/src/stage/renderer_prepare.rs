@@ -1206,6 +1206,17 @@ impl Renderer {
         view_proj: Mat4,
     ) {
         let cam = &snapshot.camera;
+        let foliage_tables = if std::env::var("GRAPHON_FOLIAGE_GPU_STORAGE").as_deref() == Ok("0") {
+            None
+        } else {
+            snapshot.foliage.tables(&snapshot.instances)
+        };
+        self.last_prep_breakdown.foliage =
+            self.resources
+                .foliage_gpu
+                .sync(device, foliage_tables, |buffer, offset, bytes| {
+                    uploads.write_buffer(buffer, offset, bytes)
+                });
         // Reserve room for every live instance before constructing uploads.
         let instance_count = snapshot.instances.len();
         if self
@@ -1218,6 +1229,9 @@ impl Renderer {
             self.pyramid_valid = false;
             self.prev_models.clear();
             self.lod_state.clear();
+            // Reallocation invalidates the CPU mirror of every GPU slot.
+            self.scratch_instance_data.clear();
+            self.instance_gpu_dirty.clear();
         }
         // GPU-буферы мешей: лениво из библиотеки снапшота (этап 7) — новые
         // файловые меши заливаются при первом кадре с ними, дальше кэш.
@@ -1372,7 +1386,7 @@ impl Renderer {
             &mut self.prev_morph_weights,
             max_morph_matrices,
         );
-        let mut instance_data = std::mem::take(&mut self.scratch_instance_data);
+        let mut instance_data = std::mem::take(&mut self.scratch_instance_pack);
         let mut record_inputs = std::mem::take(&mut self.scratch_record_inputs);
         record_inputs.clear();
         record_inputs.reserve(instance_count);
@@ -1381,11 +1395,15 @@ impl Renderer {
         // Only the main camera may use the cached grass/scatter hierarchy.
         // Generated shader graphs are safe only without vertex deformation;
         // other paths retain their existing per-instance culling behaviour.
+        let gpu_culling_available = std::env::var("GRAPHON_FOLIAGE_GPU_CULL").as_deref() != Ok("0")
+            && self.resources.foliage_gpu.supports_gpu_cull();
         let cluster_camera_cull = std::env::var("GRAPHON_SCATTER_CULL").as_deref() != Ok("0")
             && !snapshot.planar.enabled
             && self.resources.probe_capture_slot < 0
             && !snapshot.occlusion.two_phase
-            && snapshot.camera_visibility.contains(&0);
+            && (gpu_culling_available || snapshot.camera_visibility.contains(&0));
+        let gpu_cluster_cull = cluster_camera_cull && gpu_culling_available;
+        let mut gpu_eligibility = Vec::with_capacity(instance_count);
         let static_graphs: std::collections::HashSet<_> = snapshot
             .surface_graphs
             .iter()
@@ -1431,6 +1449,15 @@ impl Renderer {
             };
             let (morph_base, morph_inflate) = raster_morphs.blocks[record_inputs.len()];
             let scale = conservative_model_scale(instance.model);
+            let static_candidate = snapshot.meshes.skin_of(instance.mesh).is_none()
+                && instance.morph_weights.is_empty()
+                && instance.material.tess.is_none()
+                && !self.resources.deformable_gpu.is_registered(instance.mesh)
+                && !geometry_pass_materials.contains(&instance.material.material_asset)
+                && (instance.material.shader == 0
+                    || static_graphs
+                        .contains(&(instance.material.shader, instance.material.sg_statics_key)));
+            gpu_eligibility.push(gpu_cluster_cull && static_candidate);
             record_inputs.push(InstanceRecordInput {
                 lod,
                 forced,
@@ -1440,18 +1467,10 @@ impl Renderer {
                     || self.resources.deformable_gpu.is_registered(instance.mesh),
                 bounds_inflate: bounds_inflate + morph_inflate * scale,
                 tess_stage2,
-                camera_rejected: cluster_camera_cull
-                    && snapshot.camera_visibility.get(record_inputs.len()) == Some(&0)
-                    && snapshot.meshes.skin_of(instance.mesh).is_none()
-                    && instance.morph_weights.is_empty()
-                    && instance.material.tess.is_none()
-                    && !self.resources.deformable_gpu.is_registered(instance.mesh)
-                    && !geometry_pass_materials.contains(&instance.material.material_asset)
-                    && (instance.material.shader == 0
-                        || static_graphs.contains(&(
-                            instance.material.shader,
-                            instance.material.sg_statics_key,
-                        ))),
+                camera_rejected: !gpu_cluster_cull
+                    && cluster_camera_cull
+                    && static_candidate
+                    && snapshot.camera_visibility.get(record_inputs.len()) == Some(&0),
             });
         }
         write_instance_records(
@@ -1536,18 +1555,65 @@ impl Renderer {
             };
             record[stride - 1] = f32::from_bits(code | (base << 5));
         }
+        if gpu_cluster_cull {
+            let bytes = self.resources.foliage_gpu.prepare_gpu_cull(
+                device,
+                &self.resources.instances_buffer,
+                view_proj,
+                &instance_data,
+                stride,
+                &gpu_eligibility,
+                |buffer, offset, data| uploads.write_buffer(buffer, offset, data),
+            );
+            self.last_prep_breakdown.foliage.uploaded_bytes += bytes;
+            self.last_prep_breakdown.foliage.gpu_cull_input_bytes = bytes;
+            self.last_prep_breakdown.foliage.gpu_cull_dispatches = if bytes != 0 { 4 } else { 0 };
+            self.last_prep_breakdown.foliage.resident_bytes =
+                self.resources.foliage_gpu.resident_bytes();
+        } else {
+            self.resources.foliage_gpu.disable_gpu_cull();
+        }
         self.last_prep_breakdown.instance_pack_ms = instance_start.elapsed().as_secs_f32() * 1000.0;
         self.scratch_record_inputs = record_inputs;
-        if !instance_data.is_empty() {
+        // GPU cluster pass mutates the canonical params5.x lane. If camera
+        // cluster culling is disabled, or unsupported after being active,
+        // restore CPU-authoritative records once before other passes consume
+        // this pool. Camera movement while GPU culling stays enabled is
+        // handled by the compute restore table without a full CPU upload.
+        let gpu_now = self.resources.foliage_gpu.gpu_cull_is_ready();
+        let restore_gpu_markers = self.gpu_cluster_cull_last_frame && !gpu_now;
+        self.gpu_cluster_cull_last_frame = gpu_now; // Pages avoid a queue write per blade while preserving unchanged
+                                                    // records in the existing GPU storage across frames. Bitwise equality
+                                                    // is required: some floating-point lanes carry packed integer bits.
+        let force_full = std::env::var("GRAPHON_INSTANCE_DIRTY_UPLOAD").as_deref() == Ok("0")
+            || restore_gpu_markers;
+        let ranges = dirty_instance_ranges(
+            &self.scratch_instance_data,
+            &instance_data,
+            stride,
+            &self.instance_gpu_dirty,
+            force_full,
+        );
+        self.instance_gpu_dirty.clear();
+        self.instance_gpu_dirty.resize(instance_count, false);
+        self.last_prep_breakdown.instance_upload_ranges = ranges.len() as u32;
+        self.last_prep_breakdown.instance_resident_bytes =
+            self.resources.instance_capacity * crate::resources::INSTANCE_RECORD_SIZE;
+        self.last_prep_breakdown.instance_upload_bytes = 0;
+        for range in ranges {
+            let bytes =
+                frame_uniform_as_bytes(&instance_data[range.start * stride..range.end * stride]);
             uploads.write_buffer(
                 self.resources.instances_buffer(),
-                0,
-                frame_uniform_as_bytes(&instance_data),
+                range.start as u64 * crate::resources::INSTANCE_RECORD_SIZE,
+                bytes,
             );
+            self.last_prep_breakdown.instance_upload_bytes += bytes.len() as u64;
         }
         self.last_prep_breakdown.instance_records_ms =
             instance_start.elapsed().as_secs_f32() * 1000.0;
-        self.scratch_instance_data = instance_data;
+        self.scratch_instance_pack =
+            std::mem::replace(&mut self.scratch_instance_data, instance_data);
 
         // Кастомные параметры поверхностей (42a): блок на инстанс-снапшот —
         // built-in (object_id, surface_index, instance, material_slot) +
@@ -1910,6 +1976,10 @@ impl Renderer {
                     } else {
                         Vec::new()
                     };
+                    mark_gpu_instance_bounds_dirty(
+                        &mut self.instance_gpu_dirty,
+                        &occlusion_bound_jobs,
+                    );
                     for (_, _, refit) in &tess_transfer {
                         if !jobs.contains(refit) {
                             jobs.push(*refit);
@@ -2041,6 +2111,7 @@ impl Renderer {
                     if let Some(arena_base) = self.ray_scene.uploaded_arena_base() {
                         let transfers = self.ray_scene.tess_transfer_jobs(arena_base);
                         let bounds = self.ray_scene.occlusion_bounds_jobs(snapshot, arena_base);
+                        mark_gpu_instance_bounds_dirty(&mut self.instance_gpu_dirty, &bounds);
                         if !transfers.is_empty() || !bounds.is_empty() {
                             let tess_jobs = if transfers
                                 .iter()
@@ -2104,6 +2175,7 @@ impl Renderer {
                     // need their already-current roots republished as bounds.
                     if let Some(arena_base) = self.ray_scene.uploaded_arena_base() {
                         let bounds = self.ray_scene.occlusion_bounds_jobs(snapshot, arena_base);
+                        mark_gpu_instance_bounds_dirty(&mut self.instance_gpu_dirty, &bounds);
                         if !bounds.is_empty() {
                             let timer = self
                                 .gpu_timer
@@ -2251,5 +2323,100 @@ mod foliage_jitter_tests {
     fn zero_jitter_preserves_projection() {
         let projection = Mat4::perspective_rh(0.9, 1.6, 0.1, 100.0);
         assert_eq!(projection_with_ndc_jitter(projection, 0.0, 0.0), projection);
+    }
+}
+
+/// Dirty ranges are expressed in complete GPU records, not bytes.
+/// Limit fragmented uploads: a full write is cheaper than hundreds of
+/// individual queue operations on heavily changing scenes.
+fn dirty_instance_ranges(
+    previous: &[f32],
+    current: &[f32],
+    stride: usize,
+    gpu_dirty: &[bool],
+    force_full: bool,
+) -> Vec<std::ops::Range<usize>> {
+    const PAGE: usize = 64;
+    const MAX_RANGES: usize = 128;
+    debug_assert!(stride > 0 && current.len().is_multiple_of(stride));
+    let count = current.len() / stride;
+    if count == 0 {
+        return Vec::new();
+    }
+    if force_full || previous.is_empty() {
+        return vec![0..count];
+    }
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    for start in (0..count).step_by(PAGE) {
+        let end = (start + PAGE).min(count);
+        let words = start * stride..end * stride;
+        let dirty = previous.get(words.clone()).is_none_or(|old| {
+            frame_uniform_as_bytes(old) != frame_uniform_as_bytes(&current[words])
+        }) || gpu_dirty
+            .get(start..end.min(gpu_dirty.len()))
+            .is_some_and(|page| page.contains(&true));
+        if !dirty {
+            continue;
+        }
+        if let Some(last) = ranges.last_mut().filter(|last| last.end == start) {
+            last.end = end;
+        } else {
+            ranges.push(start..end);
+            if ranges.len() > MAX_RANGES {
+                return vec![0..count];
+            }
+        }
+    }
+    ranges
+}
+
+/// RT refit jobs encode the destination Object slot in word 2. Refresh those
+/// records on the next CPU upload even if their CPU-side bits did not change.
+fn mark_gpu_instance_bounds_dirty(dirty: &mut [bool], jobs: &[[u32; 4]]) {
+    for job in jobs {
+        if let Some(slot) = dirty.get_mut(job[2] as usize) {
+            *slot = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod foliage_upload_tests {
+    use super::*;
+
+    #[test]
+    fn dirty_instance_pages_are_bit_exact_and_reuse_static_storage() {
+        let mut old = vec![0.0; 200 * 4];
+        old[5] = f32::from_bits(0x7fc0_0001);
+        let mut new = old.clone();
+        assert_eq!(
+            dirty_instance_ranges(&[], &new, 4, &[], false),
+            vec![0..200]
+        );
+        assert!(dirty_instance_ranges(&old, &new, 4, &[], false).is_empty());
+        new[5] = f32::from_bits(0x7fc0_0002);
+        new[64 * 4] = -0.0;
+        assert_eq!(
+            dirty_instance_ranges(&old, &new, 4, &[], false),
+            vec![0..128]
+        );
+        assert_eq!(
+            dirty_instance_ranges(&old, &new, 4, &[], true),
+            vec![0..200]
+        );
+    }
+
+    #[test]
+    fn dirty_instance_pages_reupload_gpu_mutations_and_new_slots() {
+        let old = vec![0.0; 128 * 4];
+        let new = vec![0.0; 200 * 4];
+        let mut dirty = vec![false; 128];
+        mark_gpu_instance_bounds_dirty(&mut dirty, &[[0, 0, 5, 0]]);
+        assert_eq!(
+            dirty_instance_ranges(&old, &new, 4, &dirty, false),
+            vec![0..64, 128..200]
+        );
+        assert!(dirty_instance_ranges(&old, &[], 4, &dirty, false).is_empty());
+        assert!(dirty_instance_ranges(&old, &old[..64 * 4], 4, &[], false).is_empty());
     }
 }

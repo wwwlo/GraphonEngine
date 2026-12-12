@@ -742,6 +742,7 @@ pub struct FrameResources {
     pub(crate) sg_material_params_blocks: u64,
     pub(crate) sg_material_params_block_bytes: u64,
     pub instances_buffer: Buffer,
+    pub(crate) foliage_gpu: crate::foliage::FoliageGpuStorage,
     /// Динамическая вместимость GPU-пула инстансов (растёт по факту).
     pub(crate) instance_capacity: u64,
     pub cull_buffer: Buffer,

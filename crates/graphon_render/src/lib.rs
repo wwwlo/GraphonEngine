@@ -15,6 +15,7 @@ pub mod deformable_gpu;
 mod deformable_modifier;
 pub use deformable_modifier::{PostModifierBinding, PostModifierResource};
 pub mod draw_list;
+pub mod foliage;
 pub mod gem;
 pub mod gpu_timer;
 pub mod hash;

@@ -169,6 +169,11 @@ pub fn run(ctx: &mut FrameContext) {
         return;
     }
 
+    // Hierarchy status is GPU-generated every camera frame. The final pass
+    // restores each foliage object's original movement flag, then marks only
+    // camera-rejected instances; the existing indirect compaction consumes it.
+    ctx.resources.foliage_gpu.encode(ctx.encoder);
+
     let stamp = ctx.gpu_stamp_compute("cull early");
     let mut c = ctx
         .encoder

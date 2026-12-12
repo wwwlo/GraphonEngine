@@ -45,6 +45,10 @@ pub struct PrepBreakdown {
     pub gi_upload_ms: f32,
     pub instance_records_ms: f32,
     pub instance_pack_ms: f32,
+    pub instance_upload_bytes: u64,
+    pub instance_upload_ranges: u32,
+    pub instance_resident_bytes: u64,
+    pub foliage: crate::foliage::FoliageUploadStats,
     pub custom_params_ms: f32,
     pub gi_proxy_count: u32,
     pub gi_proxy_bytes: u64,
@@ -195,6 +199,11 @@ pub struct Renderer {
     /// Переиспользуемые CPU-буферы записей кадра: без Vec на каждый инстанс
     /// и без повторного выделения всего массива в установившемся кадре.
     pub(crate) scratch_instance_data: Vec<f32>,
+    // Previous CPU records mirror the persistent GPU instance pool.
+    pub(crate) scratch_instance_pack: Vec<f32>,
+    // Slots whose bounds were overwritten by GPU RT refits last frame.
+    pub(crate) instance_gpu_dirty: Vec<bool>,
+    pub(crate) gpu_cluster_cull_last_frame: bool,
     pub(crate) scratch_record_inputs: Vec<super::frame_data::InstanceRecordInput>,
     pub(crate) scratch_surface_params: Vec<u32>,
     pub(crate) scratch_material_params: Vec<u32>,
@@ -442,7 +451,11 @@ impl Renderer {
             prev_skin_blocks: std::collections::HashMap::new(),
             prev_morph_weights: Default::default(),
             last_instance_ids: Vec::new(),
+
             scratch_instance_data: Vec::new(),
+            scratch_instance_pack: Vec::new(),
+            instance_gpu_dirty: Vec::new(),
+            gpu_cluster_cull_last_frame: false,
             scratch_record_inputs: Vec::new(),
             scratch_surface_params: Vec::new(),
             scratch_material_params: Vec::new(),
@@ -513,6 +526,9 @@ impl Renderer {
         self.resources.wavefront.validation_buffer()
     }
 
+    pub fn foliage_gpu_buffers(&self) -> crate::foliage::FoliageGpuBuffers<'_> {
+        self.resources.foliage_gpu.buffers()
+    }
     pub fn prep_breakdown(&self) -> PrepBreakdown {
         self.last_prep_breakdown
     }
@@ -1304,7 +1320,9 @@ impl Renderer {
                 object_id: 0,
                 lod_override: None,
                 morph_weights: Vec::new(),
-            }],
+            }]
+            .into(),
+            foliage: Default::default(),
             camera_visibility: Vec::new(),
             skin_palette: vec![],
             particles: Default::default(),

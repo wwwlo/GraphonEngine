@@ -1348,7 +1348,7 @@ fn main() {
     inst.section = 0;
     inst.lod_override = None;
     inst.morph_weights = vec![0.0];
-    morph.instances = vec![inst];
+    morph.instances = vec![inst].into();
     let read_gbuffer = |renderer: &Renderer| {
         let (tex, _, _) = renderer.readback_source("gbuffer0").unwrap();
         read_bytes(&device, &queue, &tex, 4)
