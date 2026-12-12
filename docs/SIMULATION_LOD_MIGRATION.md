@@ -815,3 +815,29 @@ Real rotate/demo graphs preserve typed variable and remaining Delay,
 avoid repeated OnStart, stop transform updates while detached, reject
 invalid graph UID, round-trip loaded/dormant YAML and resume movement.
 Log: simulation_lod_stage14f_scene.log.
+
+## Stage 14g - independent local Navigation query representation
+
+Registered mesh owners can detach admission of both local asynchronous
+path-request APIs. The adapter retires queued requests and ready results
+at a drained host boundary; it rejects a still-running A* job rather
+than admitting a stale result under a reused TaskKey. While detached,
+request APIs return Pending without scheduling work (not Ready(None),
+which would incorrectly report an unreachable destination). Resume
+admits new queries. Completion checks owner admission and exact key.
+Request availability now uses the requester's regional NavMesh.
+The optional suspended_navigation map validates persistent ownership
+during save, restore, region load/unload, transfer and destruction.
+
+Scope: local path query admission, not global transit, NavMesh eviction,
+cancellation of running workers, or stopping movement along paths that
+a Behavior node already consumed. Unowned synchronous queries remain
+available. Retired queries must be requested again after resume.
+
+Verification: 57 graphon_navigation tests passed, zero failures.
+alife_scene_smoke --audio-lod exited 0; real regional synchronous A*
+requests, pending/ready retirement, both API gates, rejection of wrong
+saved owner, loaded/dormant YAML roundtrip, independent physics and
+fresh path after resume verified. SIMULATION_INDEPENDENT_NAVIGATION PASS,
+ALIFE_SCENE_SMOKE PASS. Logs: simulation_lod_stage14g_core.log and
+simulation_lod_stage14g_scene.log.

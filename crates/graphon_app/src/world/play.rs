@@ -3510,7 +3510,8 @@ impl World {
                 self.nav_inflight.remove(&key);
             }
             match completion.downcast::<crate::world::NavTaskResult>() {
-                Ok(done) if current && generation == self.nav_epoch && request_key.is_some() => {
+                Ok(done) if current && generation == self.nav_epoch && request_key == Some(done.key)
+                    && self.simulation_local_navigation_enabled(done.key.0) => {
                     self.nav_ready.insert(
                         done.key,
                         crate::world::NavReady {

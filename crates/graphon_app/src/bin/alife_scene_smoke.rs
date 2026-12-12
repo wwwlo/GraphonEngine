@@ -399,6 +399,33 @@ fn main() {
     assert!(world.simulation_behavior_suspended(a));
     world.apply_save(&SaveFile::from_yaml(&detached_behavior.to_yaml().unwrap()).unwrap()).unwrap();
     assert!(world.simulation_behavior_suspended(a)&&!world.has_behavior(dynamic));
+    // Real local A* request lifecycle, separate from Behavior and global transit.
+    use graphon_app::behavior_graph::{BgHost,BgNavPathResult,BgDetailedNavPathResult};
+    let async_navigation=world.behavior_async_navigation;
+    world.behavior_async_navigation=false;
+    let nav_from=Vec3::new(96.,0.,0.);
+    let nav_to=Vec3::new(100.,0.,0.);
+    assert!(matches!(BgHost::nav_path_request(&mut world,physical,901,1,nav_from,nav_to),BgNavPathResult::Pending));
+    world.update(0.);
+    assert!(matches!(BgHost::nav_path_request(&mut world,physical,901,1,nav_from,nav_to),BgNavPathResult::Ready(Some((points,_))) if !points.is_empty()));
+    assert!(matches!(BgHost::nav_path_request(&mut world,physical,901,2,nav_from,nav_to),BgNavPathResult::Pending));
+    world.update(0.);
+    assert!(matches!(BgHost::nav_path_request_detailed(&mut world,physical,901,3,nav_from,nav_to),BgDetailedNavPathResult::Pending));
+    assert_eq!(world.simulation_local_navigation_work(b),Some((1,0,1)));
+    world.simulation_request_navigation(b,false,10).unwrap();
+    assert!(world.simulation_navigation_pending(b));
+    world.update(0.);
+    assert!(world.simulation_navigation_suspended(b));
+    assert!(!world.simulation_navigation_pending(b));
+    assert_eq!(world.simulation_local_navigation_work(b),Some((0,0,0)));
+    for _ in 0..3{
+        assert!(matches!(BgHost::nav_path_request(&mut world,physical,901,2,nav_from,nav_to),BgNavPathResult::Pending));
+        assert!(matches!(BgHost::nav_path_request_detailed(&mut world,physical,901,3,nav_from,nav_to),BgDetailedNavPathResult::Pending));
+        world.update(0.);
+        assert_eq!(world.simulation_local_navigation_work(b),Some((0,0,0)));
+    }
+    assert!(world.simulation_physics_body(b));
+    world.behavior_async_navigation=async_navigation;
     // Real physics resource removal, with node and persistent ID intact.
     // Render detachment does not disable gameplay or remove the physics body.
     let render_before=world.extract(1.6,60.,0.1,1000.);
@@ -586,6 +613,25 @@ fn main() {
     assert_ne!(world.world_transform_of(dynamic),Some(dynamic_pose));
     assert!(world.remove_gameplay_object(delay_node));
     println!("SIMULATION_INDEPENDENT_BEHAVIOR PASS");
+    assert!(world.simulation_navigation_suspended(b));
+    assert_eq!(world.simulation_local_navigation_work(b),Some((0,0,0)));
+    let mut invalid=world.capture_save("invalid navigation").unwrap();
+    invalid.runtime.alife.as_mut().unwrap().suspended_navigation.insert(b,dynamic);
+    assert!(world.apply_save(&invalid).is_err());
+    assert!(world.simulation_navigation_suspended(b));
+    world.behavior_async_navigation=false;
+    assert!(matches!(BgHost::nav_path_request(&mut world,physical,901,2,nav_from,nav_to),BgNavPathResult::Pending));
+    assert_eq!(world.simulation_local_navigation_work(b),Some((0,0,0)));
+    world.simulation_request_navigation(b,true,10).unwrap();
+    world.update(0.);
+    assert!(!world.simulation_navigation_suspended(b));
+    assert!(!world.simulation_navigation_pending(b));
+    assert!(matches!(BgHost::nav_path_request_detailed(&mut world,physical,901,3,nav_from,nav_to),BgDetailedNavPathResult::Pending));
+    assert_eq!(world.simulation_local_navigation_work(b),Some((1,0,0)));
+    world.update(0.);
+    assert!(matches!(BgHost::nav_path_request_detailed(&mut world,physical,901,3,nav_from,nav_to),BgDetailedNavPathResult::Ready(Some(path)) if !path.points.is_empty()));
+    world.behavior_async_navigation=async_navigation;
+    println!("SIMULATION_INDEPENDENT_NAVIGATION PASS");
     if let Some((backend,emitter,name))=audio_probe.as_mut(){
         assert_eq!(world.simulation_object_for_node(dynamic),Some(a));
         assert!(world.simulation_audio_suspended(a));

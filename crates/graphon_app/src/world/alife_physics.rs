@@ -311,6 +311,7 @@ impl AlifeSession {
                 SimulationChannel::Animation => self.execute_animation(world, token),
                 SimulationChannel::Rendering => self.execute_rendering(world, token),
                 SimulationChannel::Behavior => self.execute_behavior(world, token),
+                SimulationChannel::Navigation => self.execute_navigation(world, token),
                 _ => Err("unsupported subsystem adapter".into()),
             };
             let result = match operation {

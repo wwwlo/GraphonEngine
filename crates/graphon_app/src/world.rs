@@ -4028,8 +4028,11 @@ impl crate::behavior_graph::BgHost for World {
         from: glam::Vec3,
         to: glam::Vec3,
     ) -> crate::behavior_graph::BgNavPathResult {
+        if !self.simulation_local_navigation_enabled(requester) {
+            return crate::behavior_graph::BgNavPathResult::Pending;
+        }
         let key = (requester, graph, node);
-        if self.navmesh.is_none() {
+        if self.alife_nav_for(requester).is_none() {
             return crate::behavior_graph::BgNavPathResult::Ready(None);
         }
         // Ответ принадлежит ключу ноды. Цель могла сдвинуться, пока запрос
@@ -4070,8 +4073,11 @@ impl crate::behavior_graph::BgHost for World {
         from: glam::Vec3,
         to: glam::Vec3,
     ) -> crate::behavior_graph::BgDetailedNavPathResult {
+        if !self.simulation_local_navigation_enabled(requester) {
+            return crate::behavior_graph::BgDetailedNavPathResult::Pending;
+        }
         let key = (requester, graph, node);
-        if self.navmesh.is_none() {
+        if self.alife_nav_for(requester).is_none() {
             return crate::behavior_graph::BgDetailedNavPathResult::Ready(None);
         }
         // Сверка с актуальной целью — ответственность вызывающей ноды.
