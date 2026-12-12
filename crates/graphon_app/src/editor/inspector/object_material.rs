@@ -908,26 +908,17 @@ pub(crate) fn material_section(
         } else {
             sm.material.shader
         };
-        // Класс графа против прозрачности поверхности: extract молча роняет
-        // такой граф (graph_applies — kind есть, вариант не собирается) —
-        // предупреждаем здесь, а не молча. Те же входы, что у extract:
-        // объектная прозрачность || прозрачность ассета (или поверхности).
+        // Как и в extract, назначенный материал определяет тип поверхности.
         if active_shader != 0 {
-            let inst_transparent = world
-                .instances
-                .get(idx)
-                .map(|s| s.instance.transparent)
-                .unwrap_or(false);
             let eff_transparent = if sm.material_asset != 0 {
                 world
                     .resolve_material_asset(sm.material_asset)
-                    .map(|a| a.transparent)
-                    .unwrap_or(false)
+                    .map_or(sm.transparent, |a| a.transparent)
             } else {
                 sm.transparent
             };
             if let Some(kind) = world.shader_kind_of(active_shader) {
-                if !world.graph_applies(active_shader, inst_transparent || eff_transparent) {
+                if !world.graph_applies(active_shader, eff_transparent) {
                     ui.colored_label(
                         crate::sg_blackboard::WARN_ORANGE,
                         format!(

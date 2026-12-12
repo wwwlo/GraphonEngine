@@ -512,7 +512,7 @@ impl World {
                     for (k, v) in &o.instance.sg_params {
                         overrides.insert(k.clone(), v.clone());
                     }
-                    (a.shader, overrides, o.instance.transparent || a.transparent)
+                    (a.shader, overrides, a.transparent)
                 }
                 None => (
                     o.instance.material.shader,
@@ -536,10 +536,10 @@ impl World {
                         for (k, v) in &sm.sg_params {
                             overrides.insert(k.clone(), v.clone());
                         }
-                        (a.shader, overrides, o.instance.transparent || a.transparent)
+                        (a.shader, overrides, a.transparent)
                     }
                     None => {
-                        let transparent = o.instance.transparent || sm.transparent;
+                        let transparent = sm.transparent;
                         (sm.material.shader, sm.sg_params.clone(), transparent)
                     }
                 };
@@ -758,7 +758,7 @@ impl World {
             let object_asset = (o.instance.material_asset != 0)
                 .then(|| self.resolve_material_asset(o.instance.material_asset))
                 .flatten();
-            let (mut object_material, object_sg, object_mat_params, asset_transparent) =
+            let (mut object_material, object_sg, object_mat_params, object_transparent) =
                 match &object_asset {
                     Some(a) => {
                         let mut sg = a.sg_params.clone();
@@ -777,16 +777,15 @@ impl World {
                         graphon_render::snapshot::MaterialSnapshot::missing_asset(),
                         Default::default(),
                         Default::default(),
-                        false,
+                        o.instance.transparent,
                     ),
                     None => (
                         o.instance.material,
                         o.instance.sg_params.clone(),
                         o.instance.material_params.clone(),
-                        false,
+                        o.instance.transparent,
                     ),
                 };
-            let object_transparent = o.instance.transparent || asset_transparent;
             resolve_shader(&mut object_material, &object_sg, object_transparent);
             let surface_count = self.meshes.asset(o.instance.mesh).surface_count();
             // Оверрайды поверхностей главенствуют при любом числе секций —
@@ -890,7 +889,7 @@ impl World {
                             let sm_asset = (sm.material_asset != 0)
                                 .then(|| self.resolve_material_asset(sm.material_asset))
                                 .flatten();
-                            let (mut material, sm_sg, sm_mat_params, sm_asset_transparent) =
+                            let (mut material, sm_sg, sm_mat_params, transparent) =
                                 match &sm_asset {
                                     Some(a) => {
                                         let mut sg = a.sg_params.clone();
@@ -908,17 +907,15 @@ impl World {
                                         graphon_render::snapshot::MaterialSnapshot::missing_asset(),
                                         Default::default(),
                                         Default::default(),
-                                        false,
+                                        sm.transparent,
                                     ),
                                     None => (
                                         sm.material,
                                         sm.sg_params.clone(),
                                         sm.material_params.clone(),
-                                        false,
+                                        sm.transparent,
                                     ),
                                 };
-                            let transparent =
-                                object_transparent || sm.transparent || sm_asset_transparent;
                             resolve_shader(&mut material, &sm_sg, transparent);
                             // Все секции кастуют (пер-section тени): каждая
                             // рисует свой диапазон со своими материалами.

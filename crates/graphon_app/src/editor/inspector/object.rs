@@ -3293,6 +3293,8 @@ nodes:
         // (маркера нет). Назначение — UI-путь (сидированный оверрайд 41b).
         session.assign_surface_shader(&mut world, 0, 0, glass_uid);
         session.assign_surface_shader(&mut world, 1, 0, surf_uid);
+        // A stale mesh flag must not change the explicitly opaque section.
+        world.instances[1].instance.transparent = true;
 
         let ctx = egui::Context::default();
         let run = |world: &mut crate::world::World,

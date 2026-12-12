@@ -2634,7 +2634,10 @@ mod sg16_tests {
             Default::default(),
             Default::default(),
         ));
+        // A legacy transparent mesh must not suppress an opaque asset's graph.
+        world.instances[0].instance.transparent = true;
         let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        assert!(!snap.instances[0].transparent);
         // Объект 1: PBR/шейдер из ассета.
         let m0 = &snap.instances[0].material;
         assert_eq!(m0.shader, root, "шейдер из ассета");
@@ -2658,6 +2661,49 @@ mod sg16_tests {
         assert_eq!(m2.shader, 0);
         assert_eq!(m2.albedo, glam::Vec3::new(0.5, 0.5, 0.5));
         assert_eq!(snap.custom_params.material_values[2], 0.6f32.to_bits());
+
+        // Section assets override the base material and legacy mesh flags.
+        mat.transparent = true;
+        mat.shader = None;
+        let glass_path = t.root.join("transparent.gmat");
+        std::fs::write(&glass_path, mat.to_gmat_string().unwrap()).unwrap();
+        let glass_rel = glass_path.to_string_lossy().replace('\\', "/");
+        let glass_uid = world.load_material_asset(&glass_rel).unwrap();
+        let section = |material_asset, transparent| crate::world::SurfaceMat {
+            material: Default::default(),
+            sg_params: Default::default(),
+            material_asset,
+            material_params: Default::default(),
+            transparent,
+        };
+        world.instances[0].instance.material_asset = glass_uid;
+        world.instances[0]
+            .instance
+            .surface_mats
+            .insert(0, section(muid, true));
+        world.instances[1]
+            .instance
+            .surface_mats
+            .insert(0, section(glass_uid, false));
+        world.instances[2].instance.transparent = true;
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        assert!(!snap.instances[0].transparent);
+        assert_eq!(snap.instances[0].material.shader, root);
+        assert!(snap.instances[1].transparent);
+        assert!(snap.instances[2].transparent);
+
+        // A section without an asset owns its explicit inline type as well.
+        world.instances[0]
+            .instance
+            .surface_mats
+            .insert(0, section(0, false));
+        world.instances[1]
+            .instance
+            .surface_mats
+            .insert(0, section(0, true));
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        assert!(!snap.instances[0].transparent);
+        assert!(snap.instances[1].transparent);
     }
 
     /// Потерянный .gmat (uid ссылки ≠ 0, в реестре ассета нет): снапшот —

@@ -2249,6 +2249,17 @@ impl EditorSession {
         if before.as_ref().is_some_and(|b| b.material.shader == uid) {
             return;
         }
+        let (source_asset, inline_transparent) = before.as_ref().map_or(
+            (slot.instance.material_asset, slot.instance.transparent),
+            |surface| (surface.material_asset, surface.transparent),
+        );
+        let transparent = if source_asset == 0 {
+            inline_transparent
+        } else {
+            world
+                .resolve_material_asset(source_asset)
+                .map_or(inline_transparent, |a| a.transparent)
+        };
         let mut material = slot.instance.material;
         material.shader = uid;
         material.sg_params_key = 0;
@@ -2258,7 +2269,7 @@ impl EditorSession {
             sg_params: BTreeMap::new(),
             material_asset: 0,
             material_params: BTreeMap::new(),
-            transparent: before.as_ref().is_some_and(|b| b.transparent),
+            transparent,
         };
         if let Some(slot) = world.instances.get_mut(instance) {
             slot.instance.surface_mats.insert(surface, after.clone());

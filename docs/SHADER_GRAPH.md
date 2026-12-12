@@ -799,3 +799,7 @@ read reconstructed coverage, current binary coverage, variance, and accepted
 sample count respectively. A missing guide or disabled camera reconstruction
 returns (1, 1, 0, 0). Surface and Volume graphs cannot read this later-stage
 texture. See [SHADOW_DENOISER.md](SHADOW_DENOISER.md) for mode semantics.
+
+### Surface transparency precedence
+
+A resolved material asset (including a per-section asset) determines the surface type independently of the legacy mesh transparency flag. An explicit inline section uses its own transparency flag. Sections without an override inherit the object material or the inline mesh flag. Shader variant selection, render snapshots and inspector compatibility checks follow this precedence. Existing material assets do not require a scene rewrite; removing a material restores the applicable inline type.
