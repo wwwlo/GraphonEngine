@@ -395,3 +395,258 @@ fn dynamic_topology_shader_validates() {
     .validate(&module)
     .unwrap();
 }
+
+#[test]
+#[ignore = "physical GPU, native neural kernels after GPU topology rebuild"]
+fn gpu_rebuilt_multigrid_drives_native_neural_cycle() {
+    use graphon_deform::{
+        damage::DynamicTopologyCapacity,
+        gpu::{
+            compute::{ComputePipelines, ShaderTier},
+            multigrid_publish::GpuMultigridPublication,
+            simulation_buffers::{BufferConfig, SimulationBuffers},
+        },
+        preprocess::{build_cloth, MeshOptions},
+        solver::{
+            multigrid::{GridCounts, MultigridCycle},
+            weights::WeightPrecision,
+        },
+        DeformableGpuState, TearingComponent,
+    };
+    let _guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: adapter.features()
+            & (wgpu::Features::SHADER_F16 | wgpu::Features::SUBGROUP),
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .unwrap();
+    // Force a real workgroup boundary crossing (64 -> 66 active vertices).
+    // The isolated vertices also exercise the worst-case hierarchy capacity.
+    let (mut vertices, faces, edges) = quad();
+    for i in 4..64u32 {
+        vertices.push(VertexState {
+            position: [10. + i as f32, 0., 0., 1.],
+            previous: [10. + i as f32, 0., 0., 1.],
+            rest: [10. + i as f32, 0., 0., 1.],
+            lineage: i,
+            ..Default::default()
+        });
+    }
+    let layout = TopologyLayout {
+        vertices: 68,
+        faces: 2,
+        edges: 6,
+    };
+    let graph_layout = layout.graph_layout().unwrap();
+    let raw: Vec<[f32; 3]> = vertices
+        .iter()
+        .map(|v| [v.position[0], v.position[1], v.position[2]])
+        .collect();
+    let mut raw_after = raw.clone();
+    raw_after.extend([[4., 0., 0.], [4., 2., 0.]]);
+    let mut before_mesh = build_cloth(
+        &raw,
+        &[[0, 1, 2], [1, 3, 2]],
+        &[false; 64],
+        MeshOptions::default(),
+    )
+    .unwrap();
+    let mut after_mesh = build_cloth(
+        &raw_after,
+        &[[0, 1, 2], [64, 3, 65]],
+        &[false; 66],
+        MeshOptions::default(),
+    )
+    .unwrap();
+    // Independently built CPU CSR, using the exact post-fracture numbering.
+    for mesh in [&mut before_mesh, &mut after_mesh] {
+        mesh.coarse = ClusterGraph::build(&mesh.fine, 2).unwrap();
+        mesh.super_graph = ClusterGraph::build(&mesh.coarse.adjacency, 2).unwrap();
+    }
+    assert_eq!(before_mesh.positions.len(), 64);
+    assert_eq!(after_mesh.positions.len(), 66);
+    let damage = TearingComponent::default().prepare(&before_mesh).unwrap();
+    let cap = DynamicTopologyCapacity {
+        vertices: 68,
+        faces: 2,
+        edges: 6,
+        hinges: 6,
+        clusters: 68,
+        supers: 68,
+    };
+    let cfg = BufferConfig::for_mesh(&before_mesh).unwrap();
+    let gradients: Vec<[f32; 4]> = (0..66)
+        .map(|i| {
+            let f = i as f32 + 1.;
+            [f * 0.2, -f * 0.1, f * 0.07, if i == 0 { 1. } else { 0. }]
+        })
+        .collect();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut gpu = DeformableGpuState::new(&device, &queue);
+    for tier in [ShaderTier::Fp32, ShaderTier::Fp16, ShaderTier::Fp16Subgroup] {
+        if !tier.supported(&device) {
+            continue;
+        }
+        let precision = if tier.fp16() {
+            WeightPrecision::Fp16
+        } else {
+            WeightPrecision::Fp32
+        };
+        let weights = gpu.shared_weights_for(&root, precision).unwrap();
+        let pipelines = pollster::block_on(ComputePipelines::create(&device, tier)).unwrap();
+        let buffers = SimulationBuffers::create_with_damage(
+            &mut gpu.pool,
+            &before_mesh,
+            cfg,
+            tier.fp16(),
+            &damage,
+            cap,
+            None,
+        )
+        .unwrap();
+        let state = layout
+            .create_state(&device, &vertices, &faces, &edges)
+            .unwrap();
+        let rebuild =
+            pollster::block_on(GpuTopologyRebuild::new(&device, &state, layout, 2, 2)).unwrap();
+        let publication = pollster::block_on(GpuMultigridPublication::new(
+            &device,
+            &rebuild,
+            graph_layout,
+            &pipelines,
+        ))
+        .unwrap();
+        let cycle = pollster::block_on(MultigridCycle::new_gpu_rebuilt(
+            &device,
+            &pipelines,
+            &buffers,
+            weights.clone(),
+            &publication,
+        ))
+        .unwrap();
+        let before_out = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 64 * 16,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(buffers.get("grad_u32"), 0, bytemuck::cast_slice(&gradients));
+        let mut enc = device.create_command_encoder(&Default::default());
+        // Before the first successful topology publication, no neural
+        // dispatch may run. Then execute initial and fractured cycles with
+        // the SAME native bind groups, and no intervening host mapping.
+        publication.encode(&mut enc);
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            cycle.encode(&mut pass);
+        }
+        rebuild.encode(&mut enc);
+        publication.encode(&mut enc);
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            cycle.encode(&mut pass);
+        }
+        enc.copy_buffer_to_buffer(buffers.get("update_out"), 0, &before_out, 0, 64 * 16);
+        mark_cut(&device, &state, layout, &mut enc);
+        rebuild.encode(&mut enc);
+        publication.encode(&mut enc);
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            cycle.encode(&mut pass);
+        }
+        queue.submit([enc.finish()]);
+        let active = read(&device, &queue, publication.lookup("u_nedo").unwrap());
+        assert_eq!(active, [66, 2, after_mesh.coarse.inv_size.len() as u32, 0]);
+        let sp = read(&device, &queue, publication.lookup("sp").unwrap());
+        assert_eq!(
+            sp,
+            [
+                after_mesh.coarse.inv_size.len() as u32,
+                after_mesh.super_graph.inv_size.len() as u32,
+                u32::from(tier.fp16()),
+                0
+            ]
+        );
+        let args = read(&device, &queue, publication.indirect());
+        assert_eq!(args.len(), 39);
+        assert_eq!(args[0], 2);
+        assert_eq!(args[36], 2);
+        assert!(args.chunks_exact(3).all(|a| a[0] > 0 && a[1..] == [1, 1]));
+        check_fine(
+            graph_layout,
+            &read(&device, &queue, rebuild.fine()),
+            &after_mesh.fine,
+        );
+        let got_before = read(&device, &queue, &before_out);
+        let got_after = read(&device, &queue, buffers.get("update_out"));
+        for (mesh, got) in [(&before_mesh, &got_before), (&after_mesh, &got_after)] {
+            let direct = SimulationBuffers::create(&mut gpu.pool, mesh, cfg, tier.fp16()).unwrap();
+            let counts = GridCounts {
+                vertices: mesh.positions.len() as u32,
+                clusters: mesh.coarse.inv_size.len() as u32,
+                supers: mesh.super_graph.inv_size.len() as u32,
+            };
+            let direct_cycle = pollster::block_on(MultigridCycle::new(
+                &device,
+                &pipelines,
+                &direct,
+                weights.clone(),
+                counts,
+            ))
+            .unwrap();
+            queue.write_buffer(
+                direct.get("grad_u32"),
+                0,
+                bytemuck::cast_slice(&gradients[..counts.vertices as usize]),
+            );
+            let mut enc = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                direct_cycle.encode(&mut pass);
+            }
+            queue.submit([enc.finish()]);
+            let want = read(&device, &queue, direct.get("update_out"));
+            let count = counts.vertices as usize * 4;
+            let a = bytemuck::cast_slice::<u32, f32>(&got[..count]);
+            let b = bytemuck::cast_slice::<u32, f32>(&want[..count]);
+            assert!(
+                b.iter().any(|x| x.abs() > 1e-8),
+                "nontrivial CPU-oracle neural output"
+            );
+            let mut max_err = 0.0f32;
+            for (&x, &y) in a.iter().zip(b) {
+                assert!(x.is_finite() && y.is_finite());
+                max_err = max_err.max((x - y).abs());
+                assert!(
+                    (x - y).abs() <= 1e-5 + 1e-4 * y.abs(),
+                    "{tier:?}: {x} != {y}"
+                );
+            }
+            println!(
+                "{tier:?} active={} max_update_error={max_err:e}",
+                counts.vertices
+            );
+        }
+    }
+    println!(
+        "physical GPU neural publication: {}",
+        adapter.get_info().name
+    );
+}
+
+#[test]
+fn multigrid_publish_shader_validates() {
+    let source = include_str!("../shaders/multigrid_publish.wgsl");
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap();
+}

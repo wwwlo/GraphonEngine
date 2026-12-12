@@ -66,3 +66,24 @@ optimizer/pin/collision state), GPU count/uniform and indirect-dispatch
 generation, scheduling after structural damage, GPU render/cage publication
 and capacity-safe contact/BLAS updates. These must be tested with physical
 fracture events in the real solver before removing the CPU path.
+
+## Native neural V-cycle publication
+
+`GpuMultigridPublication` copies committed Fine/Coarse/Super CSR sections into
+persistent native SoA graph buffers and derives `NedoUniforms`, `SuperParams`,
+and all 13 indirect dispatch argument records from GPU headers.
+`MultigridCycle::new_gpu_rebuilt` uses the ordinary production shader pipelines,
+weights and scratch buffers with those graph bindings. It retains the indirect
+buffer in cached bindings. The original constructor and direct schedule are
+unchanged. The reserve must accommodate the worst-case active vertex count at
+every level (including isolated vertices). Before the first successful
+publication, the generated neural dispatches have zero workgroups.
+
+The physical-GPU acceptance test executes both the original and the fractured
+hierarchy with the same native neural bind groups in one command submission,
+without reading back graph data between operations. The 64 -> 66 vertex test
+crosses the 64-thread workgroup boundary and compares native neural updates
+against independent CPU-built graphs for FP32, FP16 and FP16 Subgroup.
+
+The active Play physics stage counts, damage detection/pack/scatter integration,
+collision, render and BLAS paths are still separate from this neural publication.
