@@ -1,4 +1,5 @@
 use crate::*;
+use graphon_simulation::PersistentEntity;
 use std::collections::{BTreeMap,BTreeSet};
 use std::time::Duration;
 use serde::{Serialize,Deserialize};
@@ -72,7 +73,7 @@ impl LivingWorld {
         if saved.lod.iter().any(|s|s.changed>world.runtime.clock().tick()||!world.runtime.registry().get(s.agent).is_some_and(|r|r.is_alive())){return Err(NavigationError::InvalidRoute.into())}
         world.lod=LodController::restore(saved.lod).ok_or(NavigationError::InvalidRoute)?;
         if let Some(saved_channels)=saved.channel_lod {
-            world.channel_lod=ChannelLodManager::restore(saved_channels,world.runtime.clock().tick().get(),|id|world.runtime.registry().get(id).is_some_and(|r|r.is_alive())).ok_or(RegistryError::InvalidCheckpoint)?;
+            world.channel_lod=ChannelLodManager::restore_for_channels(saved_channels,world.runtime.clock().tick().get(),|channel,id|world.runtime.registry().get(id).is_some_and(|r|r.is_alive())||(channel==SimulationChannel::Rendering&&world.runtime.registry().object(id).is_some_and(|r|r.lifecycle().existence().is_alive()))).ok_or(RegistryError::InvalidCheckpoint)?;
         }
         for mut t in saved.travel{
             let record=world.runtime.registry().get(t.agent).ok_or(RegistryError::MissingAgent)?;
@@ -508,6 +509,14 @@ impl LivingWorld {
     }
     pub fn channel_lod(&self)->&ChannelLodManager{&self.channel_lod}
     pub fn channel_plans(&self)->&[ChannelPlan]{&self.channel_plans}
+    /// The physical host owns Rendering observation and synchronous application.
+    pub fn rendering_lod_mut(&mut self)->&mut ChannelLodManager{&mut self.channel_lod}
+    pub fn publish_rendering_plan(&mut self,plan:ChannelPlan){
+        if plan.channel==SimulationChannel::Rendering{
+            self.channel_plans.retain(|p|p.channel!=SimulationChannel::Rendering);
+            self.channel_plans.push(plan);
+        }
+    }
     /// Presentation adapters commit only supported channel plans. Unconfigured
     /// channels preserve the old engine behavior.
     pub fn confirm_presentation_channel(&mut self,channel:SimulationChannel)->bool{
@@ -573,6 +582,7 @@ impl LivingWorld {
         let tick=self.runtime.clock().tick();
         let channels:Vec<_>=self.channel_lod.config().keys().copied().collect();
         for channel in channels {
+            if channel==SimulationChannel::Rendering{continue}
             let logical=matches!(channel,SimulationChannel::Behavior|SimulationChannel::Navigation);
             let channel_inputs:Vec<_>=inputs.iter().filter_map(|i|{
                 let r=self.runtime.registry().get(i.agent).filter(|r|r.is_alive())?;

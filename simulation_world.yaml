@@ -47,3 +47,8 @@ channel_lod:
   perception:
     distances: { full: 18, reduced: 28, strategic: 110, hysteresis: 3, dwell_ticks: 5, max_online: 64, max_changes: 8 }
     require_resident: true
+
+  # Explicitly enrolled registered mesh owners only.
+  rendering:
+    distances: { full: 2, reduced: 5, strategic: 10, hysteresis: 0.5, dwell_ticks: 1, max_online: 16, max_changes: 1 }
+    require_resident: true

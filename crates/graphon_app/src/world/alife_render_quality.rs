@@ -84,6 +84,7 @@ impl World{
     pub fn simulation_set_mesh_quality(&mut self,id:AgentId,lod:AiLod)->Result<(),String>{
         let mut s=self.alife_session.take().ok_or("no Simulation LOD session")?;
         let result=s.set_mesh_quality(self,id,lod);
+        if result.is_ok(){s.disable_auto_rendering(id);}
         self.alife_session=Some(s);
         result
     }
@@ -110,5 +111,152 @@ impl World{
         if cache.len()>=4096{cache.clear()}
         cache.insert(key,selected);
         selected.or(authored)
+    }
+}
+
+struct AutoRenderCandidate {
+    index:usize,
+    node:u64,
+    region:RegionId,
+    generation:u64,
+    reduced:Option<u8>,
+    abstract_lod:Option<u8>,
+}
+fn cached_quality(cache:&MeshQualityCache,asset:&graphon_render::mesh::MeshAsset,authored:Option<u8>,lod:AiLod)->Option<u8>{
+    let mode=quality_mode(lod).ok()?;
+    let key=(asset.generation,authored,lod);
+    let mut cache=cache.borrow_mut();
+    if let Some(selected)=cache.get(&key){return *selected}
+    let selected=select_simulation_mesh_lod(asset,authored,mode);
+    if cache.len()>=4096{cache.clear()}
+    cache.insert(key,selected);
+    selected
+}
+
+impl AlifeSession {
+    pub(super) fn disable_auto_rendering(&mut self,id:AgentId){
+        self.auto_rendering.remove(&id);
+        self.living.rendering_lod_mut().forget_channel(SimulationChannel::Rendering,id);
+    }
+    fn set_auto_rendering(&mut self,world:&World,id:AgentId,enabled:bool)->Result<(),String>{
+        if self.subsystems.pending(rendering_key(id)).is_some(){return Err("rendering transition pending".into())}
+        let owner=self.living.runtime().registry().object(id).ok_or("unknown auto rendering owner")?;
+        if !owner.lifecycle().existence().is_alive(){return Err("dead auto rendering owner".into())}
+        if !enabled{self.disable_auto_rendering(id);return Ok(())}
+        if !self.living.channel_lod().config().contains_key(&SimulationChannel::Rendering){
+            return Err("Rendering channel policy is not configured".into())
+        }
+        if owner.lifecycle().representation()!=graphon_simulation::RepresentationPhase::Attached
+            || self.living.residency.owner(owner.payload().node_uid)!=Some(owner.payload().region){
+            return Err("auto rendering owner is not resident".into())
+        }
+        quality_node(world,owner.payload().node_uid)?;
+        self.auto_rendering.insert(id);
+        Ok(())
+    }
+    pub(super) fn validate_auto_rendering(&self,world:&World)->Result<(),String>{
+        if !self.auto_rendering.is_empty()&&!self.living.channel_lod().config().contains_key(&SimulationChannel::Rendering){
+            return Err("missing automatic Rendering policy".into())
+        }
+        for id in &self.auto_rendering{
+            let owner=self.living.runtime().registry().object(*id).ok_or("missing automatic Rendering owner")?;
+            if !owner.lifecycle().existence().is_alive(){return Err("invalid automatic Rendering owner".into())}
+            if self.living.residency.loaded(owner.payload().region){
+                quality_node(world,owner.payload().node_uid)?;
+            }else{
+                let dormant=self.dormant.get(&owner.payload().region).ok_or("missing automatic Rendering region")?;
+                let scene=crate::scene::SceneData::from_ges_str(&dormant.ges,&world.assets)?;
+                if !scene.objects.iter().any(|o|o.id==owner.payload().node_uid&&!o.nav_source&&o.grass.is_none()&&o.scatter.is_none()){
+                    return Err("invalid dormant automatic Rendering node".into())
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl AlifeSession {
+    pub(super) fn process_auto_rendering(&mut self,world:&mut World){
+        use graphon_simulation::{ChannelInput,ChannelPreference};
+        if self.auto_rendering.is_empty(){return}
+        let Some(policy)=self.living.channel_lod().config().get(&SimulationChannel::Rendering).copied()else{return};
+        let tick=self.living.runtime().clock().tick().get();
+        let eye=world.play_cam.pos;
+        let forward=super::super::camera::camera_dir(world.play_cam.yaw,world.play_cam.pitch);
+        let mut candidates=BTreeMap::new();
+        let mut inputs=Vec::new();
+        let mut observations=Vec::new();
+        for id in self.auto_rendering.iter().copied(){
+            if self.living.runtime().registry().object(id).is_some_and(|o|
+                o.lifecycle().representation()==graphon_simulation::RepresentationPhase::Absent){
+                observations.push((id,AiLod::Strategic));
+            }
+        }
+        for (index,o) in world.instances.iter().enumerate(){
+            let Some(id)=self.living.runtime().registry().object_for_node(o.id)else{continue};
+            if !self.auto_rendering.contains(&id){continue}
+            let Some(owner)=self.living.runtime().registry().object(id)else{continue};
+            if owner.lifecycle().representation()!=graphon_simulation::RepresentationPhase::Attached
+                ||self.living.residency.owner(o.id)!=Some(owner.payload().region){continue}
+            if o.nav_source||o.grass.is_some()||o.scatter.is_some()||world.requires_deformable_pose(o.id){continue}
+            let asset=world.meshes.asset(o.instance.mesh);
+            let reduced=cached_quality(&self.render_quality_cache,asset,o.instance.lod_override,AiLod::Reduced);
+            let abstract_lod=cached_quality(&self.render_quality_cache,asset,o.instance.lod_override,AiLod::Abstract);
+            let actual=if self.suspended_rendering.contains_key(&id){AiLod::Strategic}else{
+                match self.render_quality.get(&id){
+                    Some(AiLod::Reduced) if reduced.is_some()=>AiLod::Reduced,
+                    Some(AiLod::Abstract) if abstract_lod.is_some()=>AiLod::Abstract,
+                    _=>{self.render_quality.remove(&id);AiLod::Full}
+                }
+            };
+            observations.push((id,actual));
+            if self.subsystems.pending(rendering_key(id)).is_some(){continue}
+            let delta=o.instance.transform.w_axis.truncate()-eye;
+            let distance=delta.length();
+            if !distance.is_finite(){continue}
+            let visible=distance<=policy.distances.strategic&&delta.normalize_or_zero().dot(forward)>0.3;
+            inputs.push(ChannelInput{entity:id,distance,resident:true,critical:false,visible,audible:false,preference:ChannelPreference::default()});
+            candidates.insert(id,AutoRenderCandidate{index,node:o.id,region:owner.payload().region,generation:owner.generation(),reduced,abstract_lod});
+        }
+        let manager=self.living.rendering_lod_mut();
+        for (id,actual) in observations{
+            manager.observe(SimulationChannel::Rendering,id,actual,tick);
+        }
+        let Some(plan)=manager.plan(SimulationChannel::Rendering,tick,0,&inputs)else{return};
+        for &decision in &plan.decisions{
+            if !decision.allowed{continue}
+            let Some(c)=candidates.get(&decision.entity)else{continue};
+            let desired=decision.desired;
+            if (desired==AiLod::Reduced&&c.reduced.is_none())||(desired==AiLod::Abstract&&c.abstract_lod.is_none()){continue}
+            let id=decision.entity;
+            manager.apply_with(&plan,decision,||{
+                if super::rendering_lod::apply_rendering_submission(world,&mut self.subsystems,
+                    &mut self.suspended_rendering,id,c.index,c.node,c.region,c.generation,desired!=AiLod::Strategic).is_err(){
+                    return false
+                }
+                match desired{
+                    AiLod::Full|AiLod::Strategic=>{self.render_quality.remove(&id);},
+                    AiLod::Reduced|AiLod::Abstract=>{self.render_quality.insert(id,desired);},
+                }
+                true
+            });
+        }
+        self.living.publish_rendering_plan(plan);
+    }
+}
+
+impl World{
+    /// Opt in per registered mesh. Disabling auto retains its last host
+    /// representation; explicit manual requests also leave automatic mode.
+    pub fn simulation_set_auto_rendering(&mut self,id:AgentId,enabled:bool)->Result<(),String>{
+        let mut s=self.alife_session.take().ok_or("no Simulation LOD session")?;
+        let result=s.set_auto_rendering(self,id,enabled);
+        self.alife_session=Some(s);
+        result
+    }
+    pub fn simulation_auto_rendering_level(&self,id:AgentId)->Option<AiLod>{
+        let s=self.alife_session.as_ref()?;
+        if !s.auto_rendering.contains(&id){return None}
+        s.living.channel_lod().observed(SimulationChannel::Rendering,id)
     }
 }

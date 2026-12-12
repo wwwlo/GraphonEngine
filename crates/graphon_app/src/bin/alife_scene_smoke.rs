@@ -777,5 +777,65 @@ fn main() {
     assert_eq!(world.extract(1.6,60.,0.1,1000.).instances.iter().find(|o|o.object_id==vehicle).unwrap().lod_override,Some(0));
     world.simulation_set_mesh_quality(vehicle_id,graphon_simulation::SimulationLod::Full).unwrap();
     println!("SIMULATION_MESH_QUALITY PASS");
+    // Opt-in camera policy uses the same geometry and independent submission gate.
+    use graphon_simulation::SimulationLod as RenderLod;
+    let base=world.meshes.asset(mesh).cpu.clone();
+    let mut reduced=base.clone(); reduced.indices.truncate(6);
+    let mut coarse=base.clone(); coarse.indices.truncate(3);
+    assert!(std::sync::Arc::make_mut(&mut world.meshes).replace_full(
+        mesh,base,None,None,None,Vec::new(),
+        vec![MeshLod{name:"auto_lod1".into(),cpu:reduced,surfaces:Vec::new()},
+             MeshLod{name:"auto_lod2".into(),cpu:coarse,surfaces:Vec::new()}],Vec::new()));
+    world.simulation_set_auto_rendering(vehicle_id,true).unwrap();
+    let origin=world.world_transform_of(vehicle).unwrap().w_axis.truncate();
+    world.play_cam_manual=true;
+    for (distance,level,pin) in [(0.5,RenderLod::Full,Some(0)),(3.5,RenderLod::Reduced,Some(1)),(7.,RenderLod::Abstract,Some(2)),(12.,RenderLod::Strategic,None)]{
+        for _ in 0..5{
+            world.play_cam.pos=origin+Vec3::X*distance;
+            world.update(0.1);
+        }
+        assert_eq!(world.simulation_auto_rendering_level(vehicle_id),Some(level),"auto distance {distance}");
+        let snapshot=world.extract(1.6,60.,0.1,1000.);
+        let draw=snapshot.instances.iter().find(|o|o.object_id==vehicle);
+        if level==RenderLod::Strategic{
+            assert!(draw.is_none());
+            assert!(world.simulation_rendering_suspended(vehicle_id));
+        }else{
+            assert_eq!(draw.unwrap().lod_override,pin);
+        }
+        assert!(snapshot.instances.iter().any(|o|o.object_id==cargo));
+        assert_eq!(world.simulation_auto_rendering_level(cargo_id),None);
+    }
+    // Persist the real submission state, not the synthetic geometry.
+    let saved=world.capture_save("auto strategic").unwrap();
+    let yaml=saved.to_yaml().unwrap();
+    let mut invalid=SaveFile::from_yaml(&yaml).unwrap();
+    invalid.runtime.alife.as_mut().unwrap().auto_rendering.insert(graphon_alife::AgentId::new(101).unwrap());
+    assert!(world.apply_save(&invalid).is_err());
+    assert!(world.simulation_rendering_suspended(vehicle_id));
+    world.apply_save(&SaveFile::from_yaml(&yaml).unwrap()).unwrap();
+    assert_eq!(world.simulation_auto_rendering_level(vehicle_id),Some(RenderLod::Strategic));
+    assert!(world.simulation_rendering_suspended(vehicle_id));
+    for _ in 0..5{
+        world.play_cam.pos=origin+Vec3::X*0.5;
+        world.update(0.1);
+    }
+    assert_eq!(world.simulation_auto_rendering_level(vehicle_id),Some(RenderLod::Full));
+    assert!(!world.simulation_rendering_suspended(vehicle_id));
+    assert!(world.extract(1.6,60.,0.1,1000.).instances.iter().any(|o|o.object_id==vehicle));
+    // Reloaded cube has no authored lower levels. Never confirm a fake reduction.
+    for _ in 0..5{
+        world.play_cam.pos=origin+Vec3::X*3.5;
+        world.update(0.1);
+    }
+    assert_eq!(world.simulation_auto_rendering_level(vehicle_id),Some(RenderLod::Full));
+    world.simulation_set_mesh_quality(vehicle_id,RenderLod::Full).unwrap();
+    assert_eq!(world.simulation_auto_rendering_level(vehicle_id),None);
+    for _ in 0..5{
+        world.play_cam.pos=origin+Vec3::X*12.;
+        world.update(0.1);
+    }
+    assert!(!world.simulation_rendering_suspended(vehicle_id));
+    println!("SIMULATION_AUTO_RENDERING PASS");
     println!("ALIFE_SCENE_SMOKE PASS");
 }

@@ -124,6 +124,13 @@ impl ChannelLodManager {
         tick: u64,
         exists: impl Fn(PersistentEntityId) -> bool,
     ) -> Option<Self> {
+        Self::restore_for_channels(data, tick, |_, id| exists(id))
+    }
+    pub fn restore_for_channels(
+        data: ChannelLodCheckpoint,
+        tick: u64,
+        exists: impl Fn(SimulationChannel, PersistentEntityId) -> bool,
+    ) -> Option<Self> {
         if data.config.values().any(|p| !p.valid()) || data.states.len() != data.config.len() {
             return None;
         }
@@ -135,7 +142,7 @@ impl ChannelLodManager {
                 || state
                     .levels
                     .iter()
-                    .any(|(&id, &(_, changed))| changed > tick || !exists(id))
+                    .any(|(&id, &(_, changed))| changed > tick || !exists(channel, id))
             {
                 return None;
             }

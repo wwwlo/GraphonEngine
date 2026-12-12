@@ -918,3 +918,28 @@ checkpoint rejection, task/intent retirement and YAML roundtrip.
 Verification: 47 graphon_alife tests passed, zero failed, one ignored;
 full alife_scene_smoke --audio-lod exited 0.
 Logs: smart_terrain_lease_fix_core.log and smart_terrain_lease_fix_scene.log.
+
+## Stage 15c-b - opt-in automatic Rendering LOD
+
+Explicitly enrolled resident mesh owners use the existing Rendering
+channel policy, camera distance and visibility priority, dwell time,
+hysteresis, high-detail admission and bounded transition count.
+Observed levels reflect the actual CPU submission gate and compatible
+mesh quality pin. Strategic retires submission through the subsystem
+manager; Full restores the authored override. Unsupported reductions
+remain unconfirmed. Manual requests leave automatic mode.
+Enrollment and channel state persist across YAML save/restore; the
+Rendering checkpoint admits live registered non-NPC owners. The project
+fixture configures short distances (2/5/10) for integration testing;
+these are not tuned production thresholds.
+Scope: opted-in ordinary meshes, separate CPU submission acknowledgement,
+not GPU completion, billboard, impostor or resource eviction. The
+automatic planner currently scans resident instances and its channel
+transition budget is separate from the explicit subsystem queue budget.
+Verification: 73 Simulation/A-Life tests passed before the lease fix;
+subsequent A-Life suite passed 47 tests, and the full scene smoke
+exited 0 with SIMULATION_AUTO_RENDERING PASS. The smoke covers all four
+levels, per-instance isolation, Strategic YAML restore, reactivation,
+missing geometry rejection and manual override. Logs:
+simulation_lod_stage15c_integration_core_retry.log,
+smart_terrain_lease_fix_core.log and smart_terrain_lease_fix_scene.log.

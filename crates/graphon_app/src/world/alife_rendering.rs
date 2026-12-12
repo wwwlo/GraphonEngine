@@ -9,7 +9,7 @@ pub(super) fn rendering_key(id: AgentId) -> SubsystemKey {
         channel: SimulationChannel::Rendering,
     }
 }
-fn rendering_node(world: &World, node: u64) -> Result<usize, String> {
+pub(super) fn rendering_node(world: &World, node: u64) -> Result<usize, String> {
     let index = world
         .instances
         .iter()
@@ -26,6 +26,48 @@ fn rendering_node(world: &World, node: u64) -> Result<usize, String> {
         );
     }
     Ok(index)
+}
+/// Synchronous CPU submission transition. Complete binding admission before
+/// the infallible snapshot gate update. No GPU acknowledgement is implied.
+pub(super) fn apply_rendering_submission(
+    world: &mut World,
+    subsystems: &mut graphon_simulation::SubsystemRepresentations<RegionId>,
+    suspended: &mut BTreeMap<AgentId,u64>,
+    id: AgentId,
+    index: usize,
+    node: u64,
+    region: RegionId,
+    generation: u64,
+    enabled: bool,
+) -> Result<(),String>{
+    let key=rendering_key(id);
+    if subsystems.pending(key).is_some(){return Err("rendering transition pending".into())}
+    if world.instances.get(index).is_none_or(|o|o.id!=node){return Err("stale render node".into())}
+    if suspended.get(&id).is_some_and(|n|*n!=node){return Err("render owner mismatch".into())}
+    if suspended.contains_key(&id)!=enabled{return Ok(())}
+    let binding=EntityBinding{root:node,entities:vec![node]};
+    if !enabled && subsystems.active(key).is_none(){
+        subsystems.adopt(key,binding.clone(),region).map_err(|e|format!("{e:?}"))?;
+    }
+    let op=if enabled{SubsystemOperation::Attach}else{SubsystemOperation::Detach};
+    let token=subsystems.request(key,op,generation,0).map_err(|e|format!("{e:?}"))?;
+    if subsystems.dispatch_where(1,|k|k==key).first()!=Some(&token){
+        subsystems.cancel_queued(token).map_err(|e|format!("{e:?}"))?;
+        return Err("render transition has no flight capacity".into());
+    }
+    let completion=if enabled{SubsystemCompletion::Attached{binding,region}}else{SubsystemCompletion::Detached};
+    subsystems.complete(token,generation,completion).map_err(|e|format!("{e:?}"))?;
+    if enabled{
+        suspended.remove(&id);
+        let o=&mut world.instances[index];
+        o.instance.prev_transform=o.instance.transform;
+        let cache=world.play_render_cache.get_mut();
+        cache.previous.remove(&node);
+        cache.current.remove(&node);
+    }else{
+        suspended.insert(id,node);
+    }
+    Ok(())
 }
 impl AlifeSession {
     fn rendering_owner(&self, id: AgentId) -> Result<(u64, RegionId, u64), String> {
@@ -170,6 +212,7 @@ impl World {
             .take()
             .ok_or("no Simulation LOD session")?;
         let result = s.request_rendering(self, id, enabled, priority);
+        if result.is_ok(){s.disable_auto_rendering(id);}
         self.alife_session = Some(s);
         result
     }
