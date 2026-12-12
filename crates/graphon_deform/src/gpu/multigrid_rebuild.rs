@@ -26,11 +26,14 @@ impl GraphLayout {
         (self.ids_offset() + 2 * u64::from(self.vertices)) * 4
     }
     pub fn output_bytes(self) -> u64 {
-        (self.ids_offset() + 5 * u64::from(self.vertices) + 1) * 4
+        (self.ids_offset() + 5 * u64::from(self.vertices) + 1 + u64::from(self.neighbors)) * 4
     }
     pub fn validate(self, device: &wgpu::Device) -> Result<(), String> {
         let bytes = self.output_bytes();
         let limits = device.limits();
+        if self.vertices.div_ceil(64) > limits.max_compute_workgroups_per_dimension {
+            return Err("GPU hierarchy dispatch capacity exceeded".into());
+        }
         if self.vertices == 0
             || self.neighbors < self.vertices
             || bytes / 4 > u64::from(u32::MAX)
@@ -44,7 +47,8 @@ impl GraphLayout {
 }
 
 pub struct GpuMultigridRebuild {
-    pipeline: wgpu::ComputePipeline,
+    passes: [wgpu::ComputePipeline; 5],
+    parallel_groups: u32,
     coarse: wgpu::Buffer,
     supers: wgpu::Buffer,
     coarse_bind: wgpu::BindGroup,
@@ -79,13 +83,45 @@ impl GpuMultigridRebuild {
                 include_str!("../../shaders/multigrid_rebuild.wgsl").into(),
             ),
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("GPU multigrid rebuild"),
-            layout: None,
-            module: &module,
-            entry_point: Some("rebuild"),
-            compilation_options: Default::default(),
-            cache: None,
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("GPU multigrid persistent ABI"),
+            entries: &[
+                entry(0, wgpu::BufferBindingType::Uniform),
+                entry(1, wgpu::BufferBindingType::Storage { read_only: true }),
+                entry(2, wgpu::BufferBindingType::Storage { read_only: false }),
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("GPU multigrid persistent ABI"),
+            bind_group_layouts: &[Some(&bind_layout)],
+            immediate_size: 0,
+        });
+        let passes = [
+            "validate_rows",
+            "assign_clusters",
+            "quotient_rows",
+            "scan_rows",
+            "fill_rows",
+        ]
+        .map(|entry| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
         });
         let allocate = |label| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -105,7 +141,7 @@ impl GpuMultigridRebuild {
             });
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("GPU cluster rebuild bindings"),
-                layout: &pipeline.get_bind_group_layout(0),
+                layout: &bind_layout,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -128,7 +164,8 @@ impl GpuMultigridRebuild {
             return Err(error.to_string());
         }
         Ok(Self {
-            pipeline,
+            passes,
+            parallel_groups: layout.vertices.div_ceil(64),
             coarse,
             supers,
             coarse_bind,
@@ -137,25 +174,36 @@ impl GpuMultigridRebuild {
     }
 
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
-        for bind in [&self.coarse_bind, &self.super_bind] {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, bind, &[]);
-            pass.dispatch_workgroups(1, 1, 1);
-        }
+        self.encode_impl(encoder, None);
     }
 
     pub(crate) fn encode_indirect(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         args: &wgpu::Buffer,
-        offset: u64,
+        serial_offset: u64,
+        parallel_offset: u64,
+    ) {
+        self.encode_impl(encoder, Some((args, serial_offset, parallel_offset)));
+    }
+
+    fn encode_impl(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        indirect: Option<(&wgpu::Buffer, u64, u64)>,
     ) {
         for bind in [&self.coarse_bind, &self.super_bind] {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, bind, &[]);
-            pass.dispatch_workgroups_indirect(args, offset);
+            for (i, pipeline) in self.passes.iter().enumerate() {
+                let parallel = matches!(i, 0 | 2 | 4);
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, bind, &[]);
+                if let Some((args, serial, wide)) = indirect {
+                    pass.dispatch_workgroups_indirect(args, if parallel { wide } else { serial });
+                } else {
+                    pass.dispatch_workgroups(if parallel { self.parallel_groups } else { 1 }, 1, 1);
+                }
+            }
         }
     }
 

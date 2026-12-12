@@ -44,7 +44,7 @@ fn args(at:u32,x:u32) {
 }
 
 // Control: [pack args, rebuild args, commit args, scatter args,
-// old vertex count, transaction status, successful transaction count, reserved].
+// old vertex count, transaction status, successful transaction count, reserved, parallel hierarchy args].
 // Status 0 = quiet, 1 = pending, 2 = committed, high bit = failed.
 @compute @workgroup_size(1)
 fn prepare_transaction() {
@@ -56,6 +56,7 @@ fn prepare_transaction() {
     args(3u,select(0u,1u,run));
     args(6u,select(0u,cfg.commit_groups,run));
     args(9u,0u);
+    args(16u,select(0u,groups(cfg.vertices),run));
     control[12]=state[0];
     control[13]=select(select(0u,0x80000001u,has_events),1u,run);
 }

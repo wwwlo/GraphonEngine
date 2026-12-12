@@ -414,6 +414,7 @@ impl GpuTopologyRebuild {
         args: &wgpu::Buffer,
         rebuild_offset: u64,
         commit_offset: u64,
+        hierarchy_parallel_offset: u64,
     ) {
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -422,7 +423,7 @@ impl GpuTopologyRebuild {
             pass.dispatch_workgroups_indirect(args, rebuild_offset);
         }
         self.hierarchy
-            .encode_indirect(encoder, args, rebuild_offset);
+            .encode_indirect(encoder, args, rebuild_offset, hierarchy_parallel_offset);
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.commit);

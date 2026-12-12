@@ -161,3 +161,25 @@ across visual vertices, with serial union and smoothing within each fan.
 Large-mesh performance, actual graphon_app Play selection, raster/BLAS
 consumption, animated pin targets and inter-object active counts still
 require end-to-end acceptance.
+
+## Multi-workgroup deterministic hierarchy rebuild
+
+The hierarchy rebuild now records five stages per level: parallel CSR row
+validation, ordered bounded BFS membership, parallel quotient adjacency
+construction, compact row-prefix scan, and parallel CSR fill. Disjoint
+scratch intervals are sized by the sum of input member degrees, requiring
+only O(nnz) extra words. Sorted unique output and reciprocal cluster sizes
+retain the CPU full-build contract. The resident damage bridge generates
+separate serial and capacity-parallel indirect arguments, both zero for
+quiet substeps. No host count or readback is introduced.
+
+GPU acceptance covers a 544-vertex grid, disconnected grid, high-degree
+star, isolated vertices, and repeated rebuilds for cluster targets
+1/1, 5/7 and 32/8. All 15 valid transactions match the CPU oracle at both
+levels; three asymmetric inputs are rejected. The previous native solver,
+GPU fracture, rollback and render cage tests also pass.
+
+BFS membership and the compact prefix scan remain single-invocation to
+preserve the exact ordered policy. Dynamic physical topology construction
+itself remains serial. This is not a measured real-time speedup; large
+cloth timings and watchdog limits remain to be established.

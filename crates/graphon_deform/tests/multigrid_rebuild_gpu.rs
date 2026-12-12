@@ -1200,3 +1200,101 @@ fn resident_render_cage_shader_validates() {
     .validate(&module)
     .unwrap();
 }
+
+#[test]
+#[ignore = "physical GPU, multi-workgroup hierarchy rebuild"]
+fn gpu_parallel_multigrid_matches_cpu_on_grid_star_and_disconnected_graphs() {
+    let _guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    fn graph(n: u32, edges: impl IntoIterator<Item = (u32, u32)>) -> Csr {
+        let mut rows: Vec<_> = (0..n)
+            .map(|i| std::collections::BTreeSet::from([i]))
+            .collect();
+        for (a, b) in edges {
+            rows[a as usize].insert(b);
+            rows[b as usize].insert(a);
+        }
+        let mut csr = Csr {
+            row_ptr: vec![0],
+            neighbors: Vec::new(),
+        };
+        for row in rows {
+            csr.neighbors.extend(row);
+            csr.row_ptr.push(csr.neighbors.len() as u32);
+        }
+        csr.validate().unwrap();
+        csr
+    }
+    let n = 544;
+    let grid_edges: Vec<_> = (0..n)
+        .flat_map(|i| {
+            [
+                (i % 32 != 31).then_some((i, i + 1)),
+                (i + 32 < n).then_some((i, i + 32)),
+            ]
+            .into_iter()
+            .flatten()
+        })
+        .collect();
+    let grid = graph(n, grid_edges.iter().copied());
+    let split = graph(
+        n,
+        grid_edges
+            .iter()
+            .copied()
+            .filter(|&(a, b)| a % 32 != 15 || b % 32 != 16),
+    );
+    let star = graph(n, (1..n - 13).map(|i| (0, i)));
+    let isolated = graph(n, []);
+    let layout = GraphLayout {
+        vertices: 560,
+        neighbors: grid.neighbors.len() as u32,
+    };
+    let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None,
+        contents: bytemuck::cast_slice(&pack(layout, &grid)),
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+    });
+    for (coarse_size, super_size) in [(1, 1), (5, 7), (32, 8)] {
+        let rebuild = pollster::block_on(GpuMultigridRebuild::new(
+            &device,
+            &input,
+            layout,
+            coarse_size,
+            super_size,
+        ))
+        .unwrap();
+        for g in [&grid, &split, &star, &isolated, &grid] {
+            let expected = ClusterGraph::build(g, coarse_size as usize).unwrap();
+            let supers = ClusterGraph::build(&expected.adjacency, super_size as usize).unwrap();
+            queue.write_buffer(&input, 0, bytemuck::cast_slice(&pack(layout, g)));
+            let mut enc = device.create_command_encoder(&Default::default());
+            rebuild.encode(&mut enc);
+            queue.submit([enc.finish()]);
+            check(layout, &read(&device, &queue, rebuild.coarse()), &expected);
+            check(layout, &read(&device, &queue, rebuild.supers()), &supers);
+        }
+        // Valid header and sorted rows, but asymmetric adjacency in a later
+        // workgroup. The parallel validator must reject it.
+        let mut bad = isolated.clone();
+        let index = 500usize;
+        bad.neighbors.insert(index + 1, 501);
+        for p in &mut bad.row_ptr[index + 1..] {
+            *p += 1;
+        }
+        queue.write_buffer(&input, 0, bytemuck::cast_slice(&pack(layout, &bad)));
+        let mut enc = device.create_command_encoder(&Default::default());
+        rebuild.encode(&mut enc);
+        queue.submit([enc.finish()]);
+        assert_ne!(read(&device, &queue, rebuild.coarse())[2], 0);
+        assert_ne!(read(&device, &queue, rebuild.supers())[2], 0);
+    }
+    println!(
+        "physical parallel multigrid: {}, {n} vertices, 15 valid and 3 invalid graph transactions",
+        adapter.get_info().name
+    );
+}

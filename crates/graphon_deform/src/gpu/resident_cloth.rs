@@ -20,6 +20,7 @@ const PACK: u64 = 0;
 const REBUILD: u64 = 12;
 const COMMIT: u64 = 24;
 const SCATTER: u64 = 36;
+const HIERARCHY_PARALLEL: u64 = 64;
 
 struct Dispatch {
     pipeline: wgpu::ComputePipeline,
@@ -184,7 +185,7 @@ impl GpuResidentCloth {
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let control = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("GPU cloth topology transaction control"),
-            size: 64,
+            size: 80,
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::INDIRECT
                 | wgpu::BufferUsages::COPY_SRC,
@@ -378,7 +379,7 @@ impl GpuResidentCloth {
             d.record(encoder, Some((&self.control, PACK)));
         }
         self.rebuild
-            .encode_indirect(encoder, &self.control, REBUILD, COMMIT);
+            .encode_indirect(encoder, &self.control, REBUILD, COMMIT, HIERARCHY_PARALLEL);
         self.finish.record(encoder, None);
         for d in &self.scatter {
             d.record(encoder, Some((&self.control, SCATTER)));
