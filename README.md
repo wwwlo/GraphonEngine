@@ -27,10 +27,10 @@
 
 ---
 ## Созданный мощностями:
-GLM 5.3 Flash
-Kimi k3.1 pro
-Deepseek 4.1 Flash
-ChatGPT
+- GLM 5.3 Flash
+- Kimi k3.1 pro
+- Deepseek 4.1 Flash
+- ChatGPT
 
 ## Возможности
 
