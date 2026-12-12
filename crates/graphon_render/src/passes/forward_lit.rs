@@ -1,24 +1,22 @@
-//! `forward_lit` — непрозрачный forward-пасс (2026-11-11): shading
-//! forward-материалов (render_path=Forward) тем же кодом, что deferred
-//! (shading.wgsl), поверх готового кадра. Стоит между `gi_apply` и
-//! `volumetric_fog`: вход у него `gi_applied` (deferred-свет + GI + SSR),
-//! выход — туда же (Load + replace): deferred под forward-пикселями
-//! посчитал мусор из фонового gbuffer (gbuffer рисовал эти инстансы
-//! masked-заливкой — depth/velocity/mask только), forward его перекрывает.
-//! Туман и TAA достаются штатно; velocity/id валидации истории уже в
-//! таргетах (заливка gbuffer).
+//! Opaque Forward base. The GBuffer fill has already written depth and
+//! material metadata; this pass shades the same visible surface into the
+//! shared HDR light_buffer after deferred_light and before indirect/SSR/GI.
+//! SSR sees the actual forward color as an emitter/reflector, while GI Apply
+//! resolves indirect and reflection-probe contributions without a mandatory
+//! second Forward geometry draw.
 //!
-//! Глубина read-only LessEqual: заливка уже записала точную глубину
-//! forward-инстансов — тест пропускает ровно их пиксели. Скип в debug-
-//! override режимах (gbuffer рисует debug-пайплайном, заливки нет — глубины
-//! forward-объектов в кадре нет) и в PathTrace.
-
+//! Depth is read-only LessEqual to match the fill surface. The pass is
+//! disabled in material-override diagnostics and PathTrace.
 use crate::resources::CullRegion;
 use crate::stage::FrameContext;
 
 pub fn run(ctx: &mut FrameContext) {
     if ctx.snapshot.debug_view == crate::debug_view::DebugView::PathTrace {
         ctx.note_skip("PathTrace");
+        return;
+    }
+    if super::gbuffer::override_mode(ctx.snapshot.debug_view.mode()) {
+        ctx.note_skip("material override");
         return;
     }
     // Гейт пустого прохода (Э3 v2): нет forward-инстансов — нет ни
@@ -34,8 +32,8 @@ pub fn run(ctx: &mut FrameContext) {
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("forward lit"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            // gi_applied с мип-цепочкой — attachment строго single-mip.
-            view: &rt.gi_applied_mips[0],
+            // Shared HDR opaque radiance: SSR and GI sample this later.
+            view: &rt.light_buffer,
             resolve_target: None,
             ops: wgpu::Operations {
                 load: wgpu::LoadOp::Load,

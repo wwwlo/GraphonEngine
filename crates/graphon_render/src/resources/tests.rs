@@ -590,59 +590,56 @@ fn custom_indirect_late_has_single_color_target() {
     assert!(late.contains("entry_point: Some(\"fs_gbuffer_late\")"));
 }
 
-/// Э2 (v2 forward_lit): masked-заливка forward-региона пишет gbuffer1
-/// (нормаль view, кодировка по режиму) — иначе GTAO/normal-offset марша теней/
-/// TAA-валидация читают на forward-пикселях ФОНОВУЮ нормаль (глубина верная
-/// с v1). gbuffer0/2 фоновые (перекрываются forward_lit) — КРОМЕ режимов
-/// нормалей RG16/RGB10A2: там шероховатость живёт в g0.a, fill обязан писать
-/// gbuffer0, иначе под forward-пикселями фоновое значение.
+/// Forward geometry must publish a complete PBR surface contract for SSR,
+/// GI, screen-space occlusion and temporal consumers. The light/emissive
+/// target alone stays untouched; its base is produced by forward_opaque_base.
 #[test]
-fn forward_fill_writes_gbuffer1_normals() {
+fn forward_fill_writes_pbr_gbuffer_contract() {
     let src = crate::shader_graph::MESH_FORWARD_FILL_WGSL;
-    assert!(
-        src.contains("@location(2) gbuffer1"),
-        "fs_forward_fill обязан выводить gbuffer1 (нормаль листвы для экранных эффектов)"
-    );
-    assert!(
-        src.contains(
-            "out.gbuffer1 = pack_gbuffer1(dither_guide_normal(n_view), rough, in.pos.xy);"
-        ),
-        "gbuffer1: общий хелпер кодировки+дизера, бит-в-бит формат mesh.wgsl fs_gbuffer"
-    );
-    // Режим RGBA8 (явно: дефолт с 11-18 — RG16, см. второй блок): gbuffer1
-    // (индекс 2) writable, gbuffer0/2 (1/3) пустые.
-    let targets =
-        super::gbuffer_fill_target_states_normals(crate::passes::gbuffer::NormalsMode::Rgba8Oct);
-    assert!(
-        targets[2].as_ref().unwrap().write_mask == ColorWrites::ALL,
-        "gbuffer1 fill-таргет обязан быть writable"
-    );
-    for i in [0usize, 1, 3] {
-        assert!(
-            targets[i].as_ref().unwrap().write_mask == ColorWrites::empty(),
-            "gbuffer target {i}: fill не должен писать (фон перекрывается forward_lit)"
-        );
-    }
-    // Режимы RG16/RGB10A2: rough в g0.a — fill пишет и gbuffer0.
+    assert!(src.contains("@location(1) gbuffer0"));
+    assert!(src.contains("@location(2) gbuffer1"));
+    assert!(src.contains("@location(3) gbuffer2"));
+    assert!(src.contains("out.gbuffer1 = pack_gbuffer1(dither_guide_normal(n_view), rough, in.pos.xy);"));
+    assert!(src.contains("out.gbuffer2 = vec4f("));
+    assert!(src.contains("clamp(sg_metal, 0.0, 1.0)"));
+    assert!(src.contains("clamp(sg_shading_model * 0.5, 0.0, 1.0)"));
+    assert!(src.contains("MASK_BIT_FORWARD"));
+    let mesh = include_str!("../../../../shaders/mesh.wgsl");
+    assert!(mesh.contains("fn fs_forward_fill_default("));
+    assert!(mesh.contains("select(0u, MASK_BIT_FORWARD, forward_fill)"));
+
     for mode in [
+        crate::passes::gbuffer::NormalsMode::Rgba8Oct,
         crate::passes::gbuffer::NormalsMode::Rg16Oct,
         crate::passes::gbuffer::NormalsMode::Rgb10a2Xyz,
     ] {
         let targets = super::gbuffer_fill_target_states_normals(mode);
-        assert_eq!(
-            targets[1].as_ref().unwrap().write_mask,
-            ColorWrites::ALL,
-            "режим {mode:?}: fill обязан писать gbuffer0 (шероховатость в g0.a)"
-        );
-        assert_eq!(targets[2].as_ref().unwrap().write_mask, ColorWrites::ALL);
-        assert_eq!(
-            targets[3].as_ref().unwrap().write_mask,
-            ColorWrites::empty(),
-            "gbuffer2 fill не трогает в любом режиме"
-        );
+        assert_eq!(targets[0].as_ref().unwrap().write_mask, ColorWrites::empty());
+        for i in [1usize, 2, 3, 4, 5, 6] {
+            assert_eq!(targets[i].as_ref().unwrap().write_mask, ColorWrites::ALL);
+        }
     }
 }
 
+#[test]
+fn forward_opaque_base_feeds_indirect_ssr_and_gi_once() {
+    let stages = crate::default_stages();
+    let names: Vec<_> = stages.iter().map(|stage| stage.name).collect();
+    let index = |name| names.iter().position(|stage| *stage == name).unwrap();
+    let forward = index("forward_opaque_base");
+    assert!(index("gbuffer") < forward);
+    assert!(index("deferred_light") < forward);
+    assert!(forward < index("indirect_apply"));
+    assert!(forward < index("ssr"));
+    assert!(forward < index("ssr_accumulate"));
+    assert!(forward < index("gi_trace"));
+    assert!(forward < index("gi_apply"));
+    assert!(forward < index("custom_indirect"));
+    assert!(forward < index("material_passes_post_light"));
+    assert_eq!(names.iter().filter(|name| **name == "forward_opaque_base").count(), 1);
+    // Standard Forward geometry must never be repainted after GI.
+    assert!(!names.contains(&"forward_lit"));
+}
 /// Э3 (v2 forward_lit): диагностика «forward mask» — маркер forward-пикселей
 /// (бит 31 mask) ставит masked-заливка forward-региона, композит подсвечивает
 /// по чекбоксу ленты «Вид» (frame.sky.z). Бит вне id (биты 1..30) — TAA

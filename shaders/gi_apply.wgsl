@@ -352,8 +352,10 @@ fn fs_gi_apply_directional(in: VsOut) -> @location(0) vec4f {
     let g1 = textureLoad(g_normal_rough, pix, 0);
     let g2 = textureLoad(g_metal, pix, 0);
     let mask = textureLoad(g_mask, pix, 0).x;
-    // Forward opaque is shaded later; Unlit must remain untouched except GI diagnostics.
-    if (!debug_sh && g2.b * 2.0 >= 1.5) || (mask & MASK_BIT_FORWARD) != 0u {
+    // Forward opaque has already written its radiance into the SSR/GI input.
+    // Forward fills the complete GBuffer contract, so both render paths get
+    // the same directional GI/probe resolve. Unlit remains excluded.
+    if !debug_sh && g2.b * 2.0 >= 1.5 {
         return vec4f(select(color, vec3f(0.0), debug_gi), 1.0);
     }
     let n = g1_normal_world(g1);

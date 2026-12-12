@@ -497,7 +497,7 @@ impl GeometryPipelines {
             },
             fragment: Some(FragmentState {
                 module: &mesh_shader,
-                entry_point: Some("fs_gbuffer"),
+                entry_point: Some("fs_forward_fill_default"),
                 targets: &gbuffer_fill_targets,
                 compilation_options: Default::default(),
             }),
@@ -522,7 +522,7 @@ impl GeometryPipelines {
                 },
                 fragment: Some(FragmentState {
                     module: &mesh_shader,
-                    entry_point: Some("fs_gbuffer"),
+                    entry_point: Some("fs_forward_fill_default"),
                     targets: &gbuffer_fill_targets,
                     compilation_options: Default::default(),
                 }),

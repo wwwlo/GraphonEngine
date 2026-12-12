@@ -215,7 +215,7 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "particles" => ("Частицы", PassCategory::Transparent),
         "volumetric_fog" => ("Объёмный туман", PassCategory::Atmosphere),
         "particles_distortion" => ("Частицы: hot-air", PassCategory::Transparent),
-        "forward_lit" => ("Forward (непрозрачный)", PassCategory::Transparent),
+        "forward_opaque_base" => ("Forward Opaque Base", PassCategory::Lighting),
         "forward_transparent" => ("Стекло (forward)", PassCategory::Transparent),
         "surface_flash" => ("Вспышка поверхности", PassCategory::Editor),
         "editor_grid" => ("Сетка редактора", PassCategory::Editor),
@@ -1396,26 +1396,26 @@ fn build_topology() -> Topology {
     // Читает gi_apply (gi_applied), пишет туда же (replace поверх deferred);
     // depth read-only; световой набор — shadow_vis/ssao/sao/point_atlas/probes
     // по паритету; списки — третий регион кулл-буфера.
-    r(&mut topo, "forward_lit", "gi_applied", EdgeKind::SameFrame);
-    r(&mut topo, "forward_lit", "cull_list", EdgeKind::SameFrame);
-    r(&mut topo, "forward_lit", "depth", EdgeKind::SameFrame);
-    r(&mut topo, "forward_lit", "shadow_hist", EdgeKind::SameFrame);
+    r(&mut topo, "forward_opaque_base", "light_buffer", EdgeKind::SameFrame);
+    r(&mut topo, "forward_opaque_base", "cull_list", EdgeKind::SameFrame);
+    r(&mut topo, "forward_opaque_base", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "forward_opaque_base", "shadow_hist", EdgeKind::SameFrame);
     r(
         &mut topo,
-        "forward_lit",
+        "forward_opaque_base",
         "local_shadow_mask",
         EdgeKind::SameFrame,
     );
     r(
         &mut topo,
-        "forward_lit",
+        "forward_opaque_base",
         "contact_local",
         EdgeKind::SameFrame,
     );
-    r(&mut topo, "forward_lit", "contact_sun", EdgeKind::SameFrame);
-    r(&mut topo, "forward_lit", "ssao", EdgeKind::SameFrame);
-    r(&mut topo, "forward_lit", "probe_cubes", EdgeKind::SameFrame);
-    w(&mut topo, "forward_lit", "gi_applied");
+    r(&mut topo, "forward_opaque_base", "contact_sun", EdgeKind::SameFrame);
+    r(&mut topo, "forward_opaque_base", "ssao", EdgeKind::SameFrame);
+    r(&mut topo, "forward_opaque_base", "probe_cubes", EdgeKind::SameFrame);
+    w(&mut topo, "forward_opaque_base", "light_buffer");
     // MaterialPass post-light: overlay поверх готового gi_applied.
     r(
         &mut topo,
