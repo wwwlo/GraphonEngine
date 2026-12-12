@@ -524,3 +524,25 @@ Logs: logs/builds/simulation_lod_stage12_{core,headless,scene}.log.
 This proves the tested checkpoint and malformed binding case, not every
 possible invalid runtime section or in-flight asynchronous transition.
 Full GPU/editor Play parity and general asynchronous save remain open.
+
+## Stage 13a — mixed entity registry contract (core only)
+
+Extend the existing PersistentEntityRegistry with SimulationEntityRecord<P>
+and six authored entity kinds (NPC, vehicle, physical, interactive, dynamic,
+procedural). One registry instance allocates stable IDs across all those
+kinds. The payload is separate from the runtime representation handles.
+Explicit activate/deactivate confirmation uses the existing EntityLifecycle
+and its monotonic generations. Suspend/resume require detached live state;
+destroy requires detachment and leaves a tombstone. Restore preserves the
+payload and suspension, normalizes transient representation state to absent,
+and invalidates pending tokens. Owner-thread payload updates reject stale
+generations and suspended/dead records. The existing AgentRecord remains
+unchanged: migration of the actual NPC registry into mixed world ownership
+and scene registration of non-NPC objects are still required.
+
+Verification: graphon_simulation 22 unit tests + 1 compile-fail doc test
+passed, zero failed/ignored. Mixed-kind lifecycle, YAML payload and
+suspension restoration, invalidated transition tokens, stale payload writes,
+and existing representation-manager ownership are covered in core tests.
+Log: logs/builds/simulation_lod_stage13_registry.log.
+No actual mixed-scene integration or performance claim; stage 13 is open.
