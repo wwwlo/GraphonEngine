@@ -135,6 +135,7 @@ impl GpuResidentRenderCage {
             &frames,
             &normals,
             &tangents,
+            owner.visual_animation_targets(),
         ];
         let make = |entry, ids: &[u32], count: u32| {
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -165,7 +166,7 @@ impl GpuResidentRenderCage {
         };
         let passes = [
             make("weld", &[0, 1, 2, 3, 4], groups),
-            make("reconstruct", &[0, 2, 3, 4, 5, 6], vertices),
+            make("reconstruct", &[0, 2, 3, 4, 5, 6, 11], vertices),
             make("face_frames", &[0, 6, 7, 8], vertices / 3),
             make("smooth_frames", &[0, 1, 4, 8, 9, 10], groups),
         ];

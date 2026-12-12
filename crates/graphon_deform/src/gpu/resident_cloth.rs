@@ -46,10 +46,12 @@ pub struct GpuResidentCloth {
     rebuild: GpuTopologyRebuild,
     publication: GpuMultigridPublication,
     native_identity: wgpu::Buffer,
+    pub(crate) animation: super::resident_animation::ResidentAnimation,
     prepare: Dispatch,
     pack: [Dispatch; 3],
     finish: Dispatch,
     scatter: [Dispatch; 6],
+    clear_edge_tail: Dispatch,
 }
 
 impl GpuResidentCloth {
@@ -182,6 +184,14 @@ impl GpuResidentCloth {
             GpuMultigridPublication::new(device, &rebuild, layout.graph_layout()?, pipelines)
                 .await?;
         publication.capacity_counts(buffers, pipelines)?;
+        let animation = super::resident_animation::ResidentAnimation::new(
+            device,
+            &state,
+            buffers.get("pin_targets"),
+            mesh.positions.len(),
+            layout.vertices,
+        )
+        .await?;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let control = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("GPU cloth topology transaction control"),
@@ -278,6 +288,7 @@ impl GpuResidentCloth {
             make("scatter_hinges", &[0, 1, 18, 19]),
             make("clear_committed_events", &[1, 3]),
         ];
+        let clear_edge_tail = make("clear_inactive_edges", &[1, 20]);
         if let Some(e) = scope.pop().await {
             return Err(e.to_string());
         }
@@ -285,6 +296,12 @@ impl GpuResidentCloth {
         // geometry already lives in native buffers; do not overwrite it.
         let mut enc = device.create_command_encoder(&Default::default());
         rebuild.encode(&mut enc);
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&clear_edge_tail.pipeline);
+            pass.set_bind_group(0, &clear_edge_tail.bind, &[]);
+            pass.dispatch_workgroups(layout.edges.div_ceil(64), 1, 1);
+        }
         publication.encode(&mut enc);
         queue.submit([enc.finish()]);
         Ok(Self {
@@ -294,10 +311,12 @@ impl GpuResidentCloth {
             rebuild,
             publication,
             native_identity: buffers.get("pos_curr").clone(),
+            animation,
             prepare,
             pack,
             finish,
             scatter,
+            clear_edge_tail,
         })
     }
 
@@ -324,6 +343,9 @@ impl GpuResidentCloth {
     }
     pub fn transaction_control(&self) -> &wgpu::Buffer {
         &self.control
+    }
+    pub fn visual_animation_targets(&self) -> &wgpu::Buffer {
+        self.animation.visual()
     }
     pub fn publication(&self) -> &GpuMultigridPublication {
         &self.publication
@@ -384,6 +406,10 @@ impl GpuResidentCloth {
         for d in &self.scatter {
             d.record(encoder, Some((&self.control, SCATTER)));
         }
+        // The reserved tail is never a physical edge, including after
+        // repeated face deactivation or edge-count contraction.
+        self.clear_edge_tail
+            .record(encoder, Some((&self.control, HIERARCHY_PARALLEL)));
         // Uses last committed hierarchy, including the no-event/error paths.
         self.publication.encode(encoder);
     }

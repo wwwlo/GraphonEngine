@@ -16,6 +16,7 @@ struct Frame { normal: vec4<f32>, tangent: vec4<f32>, bitangent: vec4<f32> };
 @group(0) @binding(8) var<storage, read_write> frames: array<Frame>;
 @group(0) @binding(9) var<storage, read_write> normals: array<vec4<f32>>;
 @group(0) @binding(10) var<storage, read_write> tangents: array<vec4<f32>>;
+@group(0) @binding(11) var<storage, read> anim: array<vec4<f32>>;
 const NONE: u32=0xffffffffu;
 fn root(slot:u32)->u32 {
     var r=slot;
@@ -57,16 +58,22 @@ fn unit(v:vec3<f32>,fallback:vec3<f32>)->vec3<f32>{
     if(d<=1e-20){return fallback;}
     return v*inverseSqrt(d);
 }
+fn visual_pos(i:u32)->vec3<f32>{
+    let p=physical_pos[i].xyz;
+    let a=anim[i];
+    if(a.w>0. && a.w<1.){return mix(p,a.xyz,a.w);}
+    return p;
+}
 @compute @workgroup_size(64)
 fn reconstruct(@builtin(global_invocation_id) gid:vec3<u32>){
     let i=gid.x;
     if(i>=cfg.slots){return;}
     let b=bindings[roots[i]];
     let f=physical_faces[b.owner.x];
-    let a=physical_pos[f.x].xyz;
+    let a=visual_pos(f.x);
     if(f.w!=0u){current[i]=vec4<f32>(a,1.);return;}
-    let c=physical_pos[f.y].xyz;
-    let d=physical_pos[f.z].xyz;
+    let c=visual_pos(f.y);
+    let d=visual_pos(f.z);
     let t=unit(c-a,vec3<f32>(1.,0.,0.));
     var n=unit(cross(c-a,d-a),vec3<f32>(0.,1.,0.));
     var bt=cross(n,t);

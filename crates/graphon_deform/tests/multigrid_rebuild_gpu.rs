@@ -1298,3 +1298,219 @@ fn gpu_parallel_multigrid_matches_cpu_on_grid_star_and_disconnected_graphs() {
         adapter.get_info().name
     );
 }
+
+#[test]
+#[ignore = "physical GPU, animation lineage expansion after real fracture"]
+fn gpu_resident_animation_follows_material_lineage_across_batched_ticks() {
+    use graphon_deform::{
+        animation::{AnimationCursor, AnimationFrame, AnimationSample},
+        collision::PackedCollisionFrame,
+        gpu::{
+            compute::{ComputePipelines, ShaderTier},
+            resident_cloth::GpuResidentCloth,
+            resident_render_cage::GpuResidentRenderCage,
+            simulation_buffers::BufferConfig,
+        },
+        solver::{
+            gpu_schedule::{GpuResidentClothScheduler, SolverSubmissionBatch},
+            schedule::FrameClock,
+            step_params::StepOptions,
+            weights::WeightPrecision,
+        },
+        DeformableBackend, DeformableGpuState, DeformableSolverConfig, TearingComponent,
+        TearingMode,
+    };
+    let _guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .unwrap();
+    let (mesh, plan) = render_cage_fixture();
+    let tearing = TearingComponent {
+        mode: TearingMode::DynamicVertexSplit,
+        enable_plasticity: true,
+        yield_threshold: 1.01,
+        tear_threshold: 1.08,
+        weakening_start: 1.01,
+        weakening_rate: 200.,
+        min_strength: 1.02,
+        event_capacity: 256,
+        cluster_size: 2,
+        ..Default::default()
+    };
+    let config = DeformableSolverConfig {
+        backend: DeformableBackend::Gpu,
+        substeps: 2,
+        iterations: 1,
+        ..Default::default()
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut gpu = DeformableGpuState::new(&device, &queue);
+    let weights = gpu
+        .shared_weights_for(&root, WeightPrecision::Fp32)
+        .unwrap();
+    let pipelines =
+        pollster::block_on(ComputePipelines::create(&device, ShaderTier::Fp32)).unwrap();
+    let (buffers, owner) = pollster::block_on(GpuResidentCloth::allocate(
+        &device,
+        &queue,
+        &mut gpu.pool,
+        &mesh,
+        BufferConfig::for_mesh(&mesh).unwrap(),
+        &pipelines,
+        tearing,
+        None,
+    ))
+    .unwrap();
+    let solver = pollster::block_on(GpuResidentClothScheduler::new(
+        &device, &queue, &pipelines, &buffers, weights, &owner,
+    ))
+    .unwrap();
+    let cage =
+        pollster::block_on(GpuResidentRenderCage::new(&device, &owner, &buffers, &plan)).unwrap();
+    let mut displaced = mesh.positions.clone();
+    for p in &mut displaced[1..] {
+        p[0] *= 2.4;
+        p[2] *= 2.4;
+    }
+    queue.write_buffer(buffers.get("pos_curr"), 0, bytemuck::cast_slice(&displaced));
+    let options = StepOptions {
+        gravity: 0.,
+        floor_y: -100.,
+        mu: 0.,
+        ka: 0.,
+        damping: 0.,
+        enable_vt: true,
+        enable_ee: true,
+        rest_excl_r2: mesh.rest_excl_r2,
+        ..Default::default()
+    };
+    let rigid = PackedCollisionFrame {
+        current: Default::default(),
+        poses: Vec::new(),
+    };
+    let mut clock = FrameClock::new(&config, 8).unwrap();
+    let mut cursor = AnimationCursor::default();
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut batch = SolverSubmissionBatch::new(&device, &queue);
+    let mut sample = AnimationSample::empty(mesh.positions.len());
+    sample.set_pin(0, glam::Vec3::new(0., 2., 0.), 1.).unwrap();
+    sample
+        .set_pin(1, glam::Vec3::new(0.7, 2., 0.), 0.25)
+        .unwrap();
+    sample
+        .set_soft_attachment(2, glam::Vec3::new(0., 2., 0.7), 0.4)
+        .unwrap();
+    let first = AnimationFrame::next(None, sample.clone(), 0., 1);
+    let dt = f64::from(config.fixed_dt);
+    let report = solver
+        .advance_batched(
+            &mut clock,
+            &config,
+            dt,
+            0,
+            options,
+            Some((&first, &mut cursor)),
+            &mut (),
+            &rigid,
+            &mut batch,
+        )
+        .unwrap();
+    assert_eq!(report.steps, 1);
+    sample.targets[0][1] = 2.4;
+    sample.targets[1][1] = 2.3;
+    sample.targets[2][1] = 2.2;
+    let second = AnimationFrame::next(Some(&first), sample.clone(), config.fixed_dt as f32, 1);
+    let report = solver
+        .advance_batched(
+            &mut clock,
+            &config,
+            dt,
+            0,
+            options,
+            Some((&second, &mut cursor)),
+            &mut (),
+            &rigid,
+            &mut batch,
+        )
+        .unwrap();
+    assert_eq!(report.total_ticks, 2);
+    cage.encode(batch.encoder(), true);
+    batch.flush();
+    assert_eq!(batch.submissions, 1);
+    assert_eq!(batch.maps_started, 0);
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "{error:?}");
+    let state = read(&device, &queue, owner.state());
+    let n = state[0] as usize;
+    assert!(n > mesh.positions.len());
+    let at = owner.layout().vertex_offset() as usize;
+    let lineage = bytemuck::cast_slice::<u32, VertexState>(&state[at..at + n * 20]);
+    let pin = read(&device, &queue, buffers.get("pin_targets"));
+    let visual = read(&device, &queue, owner.visual_animation_targets());
+    let pos = read(&device, &queue, solver.current_positions());
+    let pin = bytemuck::cast_slice::<u32, [f32; 4]>(&pin[..n * 4]);
+    let visual = bytemuck::cast_slice::<u32, [f32; 4]>(&visual[..n * 4]);
+    let pos = bytemuck::cast_slice::<u32, [f32; 4]>(&pos[..n * 4]);
+    let expected = sample.pin_buffer();
+    let mut pinned = 0;
+    for (i, v) in lineage.iter().enumerate() {
+        let src = v.lineage as usize;
+        assert_eq!(pin[i], expected[src]);
+        assert_eq!(visual[i], sample.targets[src]);
+        if src == 0 {
+            assert!(
+                (pos[i][1] - 2.4).abs() < 1e-4,
+                "split hard pin {i} did not follow animated target: {:?}",
+                pos[i]
+            );
+            pinned += 1;
+        }
+    }
+    assert!(pinned > 1);
+    // Zero-tick animation updates are also GPU-expanded, and removing
+    // animation clears all material and visual targets without a host remap.
+    let mut zero = SolverSubmissionBatch::new(&device, &queue);
+    solver
+        .advance_batched(
+            &mut clock,
+            &config,
+            0.,
+            0,
+            options,
+            None,
+            &mut (),
+            &rigid,
+            &mut zero,
+        )
+        .unwrap();
+    zero.flush();
+    assert!(read(&device, &queue, owner.visual_animation_targets())
+        .iter()
+        .all(|&x| x == 0));
+    assert!(read(&device, &queue, buffers.get("pin_targets"))[..n * 4]
+        .iter()
+        .all(|&x| x == 0));
+    println!(
+        "physical resident animation: {}, {n} live vertices, {pinned} animated hard-pin copies",
+        adapter.get_info().name
+    );
+}
+
+#[test]
+fn resident_animation_shader_validates() {
+    let module =
+        naga::front::wgsl::parse_str(include_str!("../shaders/resident_animation.wgsl")).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap();
+}

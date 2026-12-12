@@ -183,3 +183,20 @@ BFS membership and the compact prefix scan remain single-invocation to
 preserve the exact ordered policy. Dynamic physical topology construction
 itself remains serial. This is not a measured real-time speedup; large
 cloth timings and watchdog limits remain to be established.
+
+## Material-lineage animation and resident batched scheduling
+
+The material-space animation target stream retains the authored vertex count.
+A device pass expands it through the current topology lineage into physical
+hard/soft pin targets and fractional visual targets. The native cage uses
+fractional skin blend without applying a second physical pin displacement.
+The resident scheduler shares the existing rigid pose atlas, fixed-clock
+interpolation and staged frame-batch uploads. Final visual targets expand
+even on zero-tick frames. Reset epochs require recreating the resident owner
+rather than overwriting just the original vertices. Inactive edge slots
+are invalidated on the GPU for reserved-range peer BVH consumers.
+
+Acceptance: after actual solver-generated fracture, all four hard-pin copies
+track the moved target. The test verifies physical and visual target values
+for all 12 live vertices, two ticks in one submission, no intermediate maps,
+and clearing animation on a zero-tick frame. All 14 GPU/reference tests pass.
