@@ -960,3 +960,20 @@ Verification: 27 pt_scene_tests and 2 simulation_mesh_lod tests passed,
 zero failures. This verifies CPU preparation and geometry cache, not
 GPU draws or hardware ray intersections.
 Logs: simulation_lod_stage15d_rt.log and simulation_lod_stage15d_mesh.log.
+
+## Stage 15d-b - GPU raster readback and triangle RT preparation
+
+simulation_mesh_lod_gpu_smoke renders a synthetic two-quad mesh with
+four, two and one triangle across the authored levels, then removes
+the instance. It asserts exact restoration of the Full GBuffer and
+equality of detached/empty readback, and checks triangle RT arena
+counts at every transition. Verified on NVIDIA GeForce RTX 4070 Ti,
+Vulkan driver 581.80, 320x256: changed GBuffer pixels 4842 / 2421 /
+1156 / 0. GPU_EXIT=0, SIMULATION_MESH_LOD_GPU PASS.
+The test requests SoftwareTriangles with GRAPHON_GPU_BVH=1; this
+does not establish hardware ray-query intersection parity or speedup.
+Tessellation, shadow geometry and GPU asset eviction remain separate.
+Earlier failures were stale internal crate artifacts and a missing
+required settings block in the test GES fixture. Internal crates
+were rebuilt in the existing target, without deleting caches.
+Log: simulation_lod_stage15d_gpu_retry4.log.
