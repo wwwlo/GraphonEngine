@@ -204,7 +204,8 @@ pub fn fragment_source_with(
 ) -> Result<String, SgError> {
     generate_fragment(
         base, graph, statics, false, fns, custom, false, 1, false, None,
-    false, )
+1false,
+1)
 }
 
 /// Вариант с явным индексом биндинг-группы графовых ресурсов: forward-пасс
@@ -220,7 +221,8 @@ pub fn fragment_source_with_group(
 ) -> Result<String, SgError> {
     generate_fragment(
         base, graph, statics, false, fns, custom, false, group, false, None,
-    false, )
+1false,
+1)
 }
 
 /// Main-camera Forward surface diagnostics read current VGSF history only.
@@ -242,7 +244,8 @@ pub fn forward_fragment_source_with(
         2,
         true,
         None,
-    false, )
+1false,
+1)
 }
 
 /// Late Forward surface specialization: only material graphs that actually
@@ -281,7 +284,8 @@ pub fn material_pass_fragment_source(
         1,
         false,
         Some(layout),
-    false, )
+1false,
+1)
 }
 
 /// Поздний custom-indirect вариант (стадия custom_indirect, между gi_apply
@@ -297,7 +301,8 @@ pub fn late_fragment_source_with(
 ) -> Result<String, SgError> {
     generate_fragment(
         base, graph, statics, false, fns, custom, false, 1, true, None,
-    false, )
+1false,
+1)
 }
 
 /// Обратный DFS от выходных нод класса: ноды, реально участвующие в
@@ -426,7 +431,8 @@ pub fn shadow_fragment_source(
 ) -> Result<String, SgError> {
     generate_fragment(
         base, graph, statics, false, fns, custom, true, 1, false, None,
-    false, )
+1false,
+1)
 }
 
 /// Код для экспорта в .wgsl (SG14c): константы-слоты SG17a инлайнятся
@@ -450,7 +456,8 @@ pub fn fragment_source_export(
         1,
         false,
         None,
-    false, )
+1false,
+1)
 }
 
 /// План функций графа (SG19): все вызовы (включая вложенные — из тел

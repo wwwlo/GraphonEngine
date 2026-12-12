@@ -625,6 +625,20 @@ fn forward_fill_writes_pbr_gbuffer_contract() {
     }
 }
 
+/// Main-camera Directional SH GI replaces the Forward hemi diffuse term,
+/// while auxiliary planar/probe cameras retain ambient via output.w = 0.
+#[test]
+fn forward_opaque_ambient_does_not_double_count_directional_gi() {
+    let source = include_str!("../../../../shaders/mesh_forward.wgsl");
+    assert!(source.contains(
+        "result += deferred_ambient_lighting(in.world, n, v, sg_albedo, rough, f0, ao);"
+    ));
+    let shading = include_str!("../../../../shaders/shading.wgsl");
+    assert!(shading.contains("fn deferred_ambient_lighting("));
+    assert!(shading.contains("if frame.output.w > 0.5 {"));
+    let gi = include_str!("../../../../shaders/gi_apply.wgsl");
+    assert!(!gi.contains("(mask & MASK_BIT_FORWARD) != 0u"));
+}
 #[test]
 fn forward_opaque_base_feeds_indirect_ssr_and_gi_once() {
     let stages = crate::default_stages();

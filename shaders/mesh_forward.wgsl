@@ -343,6 +343,10 @@ fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {
         result += sun_lighting(n, l, v, f0, rough, sg_albedo, metal, sg_translucency, in.world, view_dist, screen_uv);
     }
     result += clustered_contact_points(screen_uv, view_dist, in.world, n, v, f0, rough, sg_albedo, metal, sg_translucency);
-    result += ambient_lighting(in.world, n, v, sg_albedo, rough, f0, ao);
+    // Keep Forward parity with deferred_ambient_lighting in the main view.
+    // Directional SH GI replaces diffuse ambient only when frame.output.w
+    // marks the main-camera SH resolve. Probe/planar camera uniforms carry
+    // output.w = 0 and retain their original hemi/probe lighting.
+    result += deferred_ambient_lighting(in.world, n, v, sg_albedo, rough, f0, ao);
     return vec4f(result, 1.0);
 }
