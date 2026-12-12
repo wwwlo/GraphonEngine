@@ -106,7 +106,16 @@ fn validate_source(world: &World, o: &WorldObject) -> Result<(), String> {
         || asset.morphs.is_some()
         || asset.cpu.indices.len() <= 6
         || o.instance.transparent
-        || !o.instance.surface_mats.is_empty()
+        || o.instance.surface_mats.values().any(|slot| {
+            // World::materialize_surface_materials fills ordinary slots with
+            // the owner's uniform material. Only genuine per-surface overrides
+            // prevent a faithful single-material billboard.
+            slot.material != o.instance.material
+                || slot.sg_params != o.instance.sg_params
+                || slot.material_asset != o.instance.material_asset
+                || slot.material_params != o.instance.material_params
+                || slot.transparent != o.instance.transparent
+        })
     {
         return Err("billboard requires a static ordinary mesh with more than two triangles".into());
     }
@@ -213,6 +222,29 @@ impl AlifeSession {
         }
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn materialized_uniform_slots_allow_billboard_but_custom_surface_does_not() {
+        let mut world = World::new();
+        let node = world.spawn_gameplay_object("billboard probe", "cube", Mat4::IDENTITY, None);
+        assert_ne!(node, 0);
+        let index = world.instances.iter().position(|o| o.id == node).unwrap();
+        assert!(!world.instances[index].instance.surface_mats.is_empty());
+        assert!(validate_source(&world, &world.instances[index]).is_ok());
+        world.instances[index]
+            .instance
+            .surface_mats
+            .get_mut(&0)
+            .unwrap()
+            .material
+            .roughness = 0.25;
+        assert!(validate_source(&world, &world.instances[index]).is_err());
+    }
+}
+
 impl World {
     pub(crate) fn simulation_preload_billboard_assets(
         &mut self,

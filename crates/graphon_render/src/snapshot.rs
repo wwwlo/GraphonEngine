@@ -24,7 +24,7 @@ pub struct CameraSnapshot {
 }
 
 /// PBR-материал инстанса (фаза 1 — упрощённо, без карты).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialSnapshot {
     pub albedo: Vec3,
     pub roughness: f32,
