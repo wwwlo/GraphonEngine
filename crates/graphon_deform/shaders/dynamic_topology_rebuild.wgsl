@@ -59,6 +59,19 @@ fn join(a: u32, b: u32) {
     let y = root(b);
     dst[parents()+max(x,y)] = min(x,y);
 }
+// A triangle corner has at most two incident material edges. Reserve the
+// area and target words as temporary neighbor slots until fan discovery.
+// The preceding incidence validation ensures at most two links per corner.
+fn add_fan_neighbor(a:u32,b:u32)->bool{
+    if(dst[areas()+a]==NONE){dst[areas()+a]=b;return true;}
+    if(dst[targets()+a]==NONE){dst[targets()+a]=b;return true;}
+    return false;
+}
+fn link_fan(a:u32,b:u32)->bool{
+    if(a==NONE || b==NONE){return false;}
+    if(!add_fan_neighbor(a,b)){return false;}
+    return add_fan_neighbor(b,a);
+}
 fn copy_vertex(source_word: u32, destination_word: u32) {
     for (var k = 0u; k < VERTEX_WORDS; k++) {
         dst[vertex_at(destination_word)+k] = src[vertex_at(source_word)+k];
@@ -106,7 +119,7 @@ fn emit_edge(source: u32, e: u32, h: u32, a: u32, b: u32, f0: u32, f1: u32) {
     dst[base+7u] = 0u;
 }
 
-// Reference implementation: one invocation owns the topology transaction.
+// Ordered incidence validation and fan adjacency. Union-find discovery and splitting run per vertex in parallel.
 // Uses linear storage; union-find of face corners preserves connected fans.
 // No host mapping, no buffer reallocation, no readback-dependent branches.
 @compute @workgroup_size(1)
@@ -139,7 +152,7 @@ fn rebuild() {
             let v = src[base+k];
             dst[parents()+at] = at;
             dst[targets()+at] = NONE;
-            dst[areas()+at] = 0u;
+            dst[areas()+at] = NONE;
             dst[coverage()+at] = 0u;
             dst[links()+at] = dst[heads()+v];
             dst[heads()+v] = at;
@@ -170,8 +183,8 @@ fn rebuild() {
         }
         if (live0 && live1) {
             if (src[base+8u] == 0u) {
-                join(corner(f0,a),corner(f1,a));
-                join(corner(f0,b),corner(f1,b));
+                if(!link_fan(corner(f0,a),corner(f1,a))){return;}
+                if(!link_fan(corner(f0,b),corner(f1,b))){return;}
             } else {
                 has_cut = true;
             }
@@ -184,78 +197,175 @@ fn rebuild() {
         }
     }
 
-    var new_n = n;
-    if (has_cut) {
-        for (var v = 0u; v < n; v++) {
-            var total = 0.0;
-            var at = dst[heads()+v];
-            while (at != NONE) {
-                let r = root(at);
-                let area = bitcast<f32>(src[face_at(at/3u)+4u]);
-                dst[areas()+r] = bitcast<u32>(bitcast<f32>(dst[areas()+r])+area);
-                total += area;
-                at = dst[links()+at];
-            }
-            if (!finite_bits(bitcast<u32>(total))) { return; }
-            var first = true;
-            at = dst[heads()+v];
-            while (at != NONE) {
-                let r = root(at);
-                if (dst[targets()+r] == NONE) {
-                    var id = v;
-                    if (!first) {
-                        if (new_n >= cfg.vertices) { dst[4] = 2u; return; }
-                        id = new_n;
-                        new_n++;
-                        copy_vertex(v,id);
-                    }
-                    first = false;
-                    dst[targets()+r] = id;
-                    // Current and previous position w carry nodal mass.
-                    let mass = bitcast<f32>(src[vertex_at(v)+3u]) *
-                        (bitcast<f32>(dst[areas()+r])/total);
-                    dst[vertex_at(id)+3u] = bitcast<u32>(mass);
-                    dst[vertex_at(id)+7u] = bitcast<u32>(mass);
-                }
-                dst[face_at(at/3u)+at%3u] = dst[targets()+r];
-                at = dst[links()+at];
-            }
-        }
-    }
+    // Candidate counts and the temporary has-cut flag. No graph publication
+    // occurs until the remaining topology and CSR passes succeed.
+    dst[0]=n;dst[1]=f_count;dst[2]=e_count;
+    dst[7]=select(0u,1u,has_cut);
+    atomicStore(&cursors[cfg.vertices],0u);
+    dst[4]=0u;
+}
 
-    // Splitting cannot introduce a material edge that did not exist in src.
-    // Each old edge becomes zero, one, or two edges; preserve damage and hinge
-    // state, and keep an unsplit crack tip disabled until a later transaction.
-    var new_e = 0u;
-    var new_h = 0u;
-    for (var e = 0u; e < e_count; e++) {
-        let base = edge_at(e);
-        let a = src[base]; let b = src[base+1u];
-        let f0 = src[base+2u]; let f1 = src[base+3u];
-        let live0 = face_live(f0);
-        let live1 = face_live(f1);
-        if (!live0 && !live1) { continue; }
-        if (live0 && live1) {
-            let a0 = mapped(f0,a); let b0 = mapped(f0,b);
-            let a1 = mapped(f1,a); let b1 = mapped(f1,b);
-            if (a0 == a1 && b0 == b1) {
-                if (new_e >= cfg.edges || new_h >= cfg.edges) { dst[4] = 2u; return; }
-                emit_edge(e,new_e,new_h,a0,b0,f0,f1);
-                new_e++; new_h++;
-            } else {
-                if (cfg.edges-new_e < 2u) { dst[4] = 2u; return; }
-                emit_edge(e,new_e,0u,a0,b0,f0,NONE);
-                new_e++;
-                emit_edge(e,new_e,0u,a1,b1,f1,NONE);
-                new_e++;
+// Each invocation discovers connected fans and exclusively owns all corners
+// of one old vertex; the ordered allocator below preserves exact lineage IDs.
+@compute @workgroup_size(64)
+fn split_count(@builtin(global_invocation_id) gid:vec3<u32>){
+    let v=gid.x;
+    if(dst[4]!=0u || v>=src[0]){return;}
+    atomicStore(&cursors[v],0u);
+    if(dst[7]==0u){return;}
+    // All neighbors of a corner refer to the same original vertex.
+    // Thus independent vertex invocations can use ordinary union-find
+    // writes, and minimum-corner roots preserve the serial reference order.
+    var at=dst[heads()+v];
+    while(at!=NONE){
+        let a=dst[areas()+at];
+        let b=dst[targets()+at];
+        if(a!=NONE){join(at,a);}
+        if(b!=NONE){join(at,b);}
+        dst[areas()+at]=0u;
+        dst[targets()+at]=NONE;
+        at=dst[links()+at];
+    }
+    var total=0.0;
+    at=dst[heads()+v];
+    while(at!=NONE){
+        let r=root(at);
+        let area=bitcast<f32>(src[face_at(at/3u)+4u]);
+        dst[areas()+r]=bitcast<u32>(bitcast<f32>(dst[areas()+r])+area);
+        total+=area;
+        at=dst[links()+at];
+    }
+    if(!finite_bits(bitcast<u32>(total))){
+        atomicStore(&cursors[cfg.vertices],1u);
+        return;
+    }
+    var fans=0u;
+    at=dst[heads()+v];
+    while(at!=NONE){
+        let r=root(at);
+        if(dst[targets()+r]==NONE){
+            dst[targets()+r]=fans;
+            fans++;
+        }
+        at=dst[links()+at];
+    }
+    atomicStore(&cursors[v],fans-min(fans,1u));
+}
+
+@compute @workgroup_size(1)
+fn split_allocate(){
+    if(dst[4]!=0u){return;}
+    if(atomicLoad(&cursors[cfg.vertices])!=0u){dst[4]=1u;return;}
+    var next=src[0];
+    for(var v=0u;v<src[0];v++){
+        let count=atomicLoad(&cursors[v]);
+        if(count>cfg.vertices-next){dst[4]=2u;return;}
+        atomicStore(&cursors[v],next);
+        next+=count;
+    }
+    dst[0]=next;
+}
+
+@compute @workgroup_size(64)
+fn split_emit(@builtin(global_invocation_id) gid:vec3<u32>){
+    let v=gid.x;
+    if(dst[4]!=0u || dst[7]==0u || v>=src[0]){return;}
+    var total=0.0;
+    var at=dst[heads()+v];
+    while(at!=NONE){
+        total+=bitcast<f32>(src[face_at(at/3u)+4u]);
+        at=dst[links()+at];
+    }
+    let base=atomicLoad(&cursors[v]);
+    at=dst[heads()+v];
+    while(at!=NONE){
+        let r=root(at);
+        let ordinal=dst[targets()+r];
+        var id=v;
+        if(ordinal!=0u){id=base+ordinal-1u;}
+        // Union chooses minimum corner as root. The ascending incident
+        // list encounters it exactly once, so no mass or vertex write races.
+        if(at==r){
+            if(ordinal!=0u){copy_vertex(v,id);}
+            let mass=bitcast<f32>(src[vertex_at(v)+3u])*
+                (bitcast<f32>(dst[areas()+r])/total);
+            dst[vertex_at(id)+3u]=bitcast<u32>(mass);
+            dst[vertex_at(id)+7u]=bitcast<u32>(mass);
+        }
+        dst[face_at(at/3u)+at%3u]=id;
+        at=dst[links()+at];
+    }
+}
+
+// One old edge owns zero, one or two consecutive output records and at
+// most one hinge. The prefix order is independent of GPU scheduling.
+@group(0) @binding(11) var<storage,read_write> edge_ranges:array<vec2<u32>>;
+@compute @workgroup_size(64)
+fn edge_classify(@builtin(global_invocation_id) gid:vec3<u32>,
+                 @builtin(num_workgroups) groups:vec3<u32>){
+    if(dst[4]!=0u){return;}
+    for(var e=gid.x;e<src[2];e+=groups.x*64u){
+        let base=edge_at(e);
+        let a=src[base];let b=src[base+1u];
+        let f0=src[base+2u];let f1=src[base+3u];
+        let live0=face_live(f0);let live1=face_live(f1);
+        var count=select(0u,1u,live0||live1);
+        var hinges=0u;
+        if(live0 && live1){
+            if(mapped(f0,a)==mapped(f1,a) && mapped(f0,b)==mapped(f1,b)){
+                hinges=1u;
+            }else{count=2u;}
+        }
+        edge_ranges[e]=vec2<u32>(count,hinges);
+    }
+}
+
+@compute @workgroup_size(1)
+fn edge_allocate(){
+    if(dst[4]!=0u){return;}
+    var edges=0u;var hinges=0u;
+    for(var e=0u;e<src[2];e++){
+        let count=edge_ranges[e];
+        if(count.x>cfg.edges-edges || count.y>cfg.edges-hinges){dst[4]=2u;return;}
+        edge_ranges[e]=vec2<u32>(edges,hinges);
+        edges+=count.x;hinges+=count.y;
+    }
+    dst[2]=edges;dst[3]=hinges;
+}
+
+@compute @workgroup_size(64)
+fn edge_emit(@builtin(global_invocation_id) gid:vec3<u32>,
+             @builtin(num_workgroups) groups:vec3<u32>){
+    if(dst[4]!=0u){return;}
+    for(var e=gid.x;e<src[2];e+=groups.x*64u){
+        let base=edge_at(e);
+        let a=src[base];let b=src[base+1u];
+        let f0=src[base+2u];let f1=src[base+3u];
+        let live0=face_live(f0);let live1=face_live(f1);
+        let allocation=edge_ranges[e];
+        if(!live0 && !live1){continue;}
+        if(live0 && live1){
+            let a0=mapped(f0,a);let b0=mapped(f0,b);
+            let a1=mapped(f1,a);let b1=mapped(f1,b);
+            if(a0==a1 && b0==b1){
+                emit_edge(e,allocation.x,allocation.y,a0,b0,f0,f1);
+            }else{
+                emit_edge(e,allocation.x,0u,a0,b0,f0,NONE);
+                emit_edge(e,allocation.x+1u,0u,a1,b1,f1,NONE);
             }
-        } else {
-            let f = select(f1,f0,live0);
-            if (new_e >= cfg.edges) { dst[4] = 2u; return; }
-            emit_edge(e,new_e,0u,mapped(f,a),mapped(f,b),f,NONE);
-            new_e++;
+        }else{
+            let f=select(f1,f0,live0);
+            emit_edge(e,allocation.x,0u,mapped(f,a),mapped(f,b),f,NONE);
         }
     }
+}
+
+@compute @workgroup_size(1)
+fn topology_finalize(){
+    if(dst[4]!=0u){return;}
+    dst[4]=1u;
+    let n=src[0];let e_count=src[2];let f_count=src[1];
+    let new_n=dst[0];let new_e=dst[2];let new_h=dst[3];
 
     // Match the CPU full-rebuild policy: exclude same-rest-layer neighbors
     // using the average length of the *committed* edge set, including split

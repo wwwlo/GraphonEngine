@@ -237,8 +237,7 @@ impl TopologyLayout {
 /// by DrawIndexedIndirect (5 words), then the squared rest exclusion radius. State data is
 /// capacity-strided. The fine CSR and both hierarchy outputs use GraphLayout.
 pub struct GpuTopologyRebuild {
-    topology: wgpu::ComputePipeline,
-    topology_bind: wgpu::BindGroup,
+    topology_passes: [(wgpu::ComputePipeline, wgpu::BindGroup, bool); 8],
     fine_passes: [(wgpu::ComputePipeline, wgpu::BindGroup, bool); 8],
     fine_groups: u32,
     commit: wgpu::ComputePipeline,
@@ -306,7 +305,7 @@ impl GpuTopologyRebuild {
                 cache: None,
             })
         };
-        let topology = make_pipeline("rebuild");
+
         let commit = make_pipeline("commit");
         let make_bind = |pipeline: &wgpu::ComputePipeline, bindings: &[(u32, &wgpu::Buffer)]| {
             let entries: Vec<_> = bindings
@@ -322,16 +321,44 @@ impl GpuTopologyRebuild {
                 entries: &entries,
             })
         };
-        let topology_bind = make_bind(
-            &topology,
-            &[(0, &params), (1, state), (2, &output), (3, &fine_candidate)],
-        );
+
         let cursor_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("fine CSR atomic cursors and error"),
             size: (u64::from(layout.vertices) + 1) * 4,
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
+        let edge_ranges = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("deterministic edge/hinge allocation ranges"),
+            size: u64::from(layout.edges) * 8,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let make_topology = |entry: &str, graph: bool, cursors: bool, edges: bool, wide: bool| {
+            let pipeline = make_pipeline(entry);
+            let mut bindings = vec![(0, &params), (1, state), (2, &output)];
+            if graph {
+                bindings.push((3, &fine_candidate));
+            }
+            if cursors {
+                bindings.push((10, &cursor_buffer));
+            }
+            if edges {
+                bindings.push((11, &edge_ranges));
+            }
+            let bind = make_bind(&pipeline, &bindings);
+            (pipeline, bind, wide)
+        };
+        let topology_passes = [
+            make_topology("rebuild", true, true, false, false),
+            make_topology("split_count", false, true, false, true),
+            make_topology("split_allocate", false, true, false, false),
+            make_topology("split_emit", false, true, false, true),
+            make_topology("edge_classify", false, false, true, true),
+            make_topology("edge_allocate", false, false, true, false),
+            make_topology("edge_emit", false, false, true, true),
+            make_topology("topology_finalize", true, false, false, false),
+        ];
         let make_fine = |entry: &str, graph: bool, wide: bool| {
             let pipeline = make_pipeline(entry);
             let mut bindings = vec![(0, &params), (2, &output), (10, &cursor_buffer)];
@@ -397,8 +424,7 @@ impl GpuTopologyRebuild {
                 device.limits().max_compute_workgroups_per_dimension,
             )) as u32;
         Ok(Self {
-            topology,
-            topology_bind,
+            topology_passes,
             fine_passes,
             fine_groups: layout.vertices.div_ceil(64),
             commit,
@@ -416,12 +442,7 @@ impl GpuTopologyRebuild {
     /// Record one complete GPU transaction. The authoritative state is
     /// replaced only if topology and both hierarchy levels report success.
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.topology);
-            pass.set_bind_group(0, &self.topology_bind, &[]);
-            pass.dispatch_workgroups(1, 1, 1);
-        }
+        self.encode_topology(encoder, None);
         self.encode_fine(encoder, None);
         self.hierarchy.encode(encoder);
         {
@@ -446,12 +467,10 @@ impl GpuTopologyRebuild {
         commit_offset: u64,
         hierarchy_parallel_offset: u64,
     ) {
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.topology);
-            pass.set_bind_group(0, &self.topology_bind, &[]);
-            pass.dispatch_workgroups_indirect(args, rebuild_offset);
-        }
+        self.encode_topology(
+            encoder,
+            Some((args, rebuild_offset, hierarchy_parallel_offset)),
+        );
         self.encode_fine(
             encoder,
             Some((args, rebuild_offset, hierarchy_parallel_offset)),
@@ -463,6 +482,23 @@ impl GpuTopologyRebuild {
             pass.set_pipeline(&self.commit);
             pass.set_bind_group(0, &self.commit_bind, &[]);
             pass.dispatch_workgroups_indirect(args, commit_offset);
+        }
+    }
+
+    fn encode_topology(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        indirect: Option<(&wgpu::Buffer, u64, u64)>,
+    ) {
+        for (pipeline, bind, wide) in &self.topology_passes {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, bind, &[]);
+            if let Some((args, serial, parallel)) = indirect {
+                pass.dispatch_workgroups_indirect(args, if *wide { parallel } else { serial });
+            } else {
+                pass.dispatch_workgroups(if *wide { self.fine_groups } else { 1 }, 1, 1);
+            }
         }
     }
 

@@ -1785,6 +1785,91 @@ fn mark(@builtin(global_invocation_id) id:vec3<u32>){{
         &words[index_at..index_at + expected_indices.len()],
         &expected_indices
     );
+
+    let mut masses = vec![0.0f32; original as usize];
+    let at = layout.vertex_offset() as usize;
+    let live = bytemuck::cast_slice::<u32, VertexState>(&words[at..at + n as usize * 20]);
+    for v in live {
+        let authored = vertices[v.lineage as usize];
+        assert_eq!(v.position[..3], authored.position[..3]);
+        assert_eq!(v.previous[..3], authored.previous[..3]);
+        assert_eq!(v.velocity, authored.velocity);
+        assert_eq!(v.rest, authored.rest);
+        assert_eq!(v.pinned, authored.pinned);
+        assert_eq!(v.position[3], v.previous[3]);
+        masses[v.lineage as usize] += v.position[3];
+    }
+    assert!(masses.iter().all(|&m| (m - 4.).abs() < 1e-6));
+    let edge_at = layout.edge_offset() as usize;
+    let actual_edges =
+        bytemuck::cast_slice::<u32, EdgeState>(&words[edge_at..edge_at + words[2] as usize * 12]);
+    let hinge_at = layout.hinge_offset() as usize;
+    let actual_hinges = &words[hinge_at..hinge_at + words[3] as usize * 8];
+    let mut edge_id = 0;
+    let mut hinge_id = 0;
+    for authored in &edges {
+        let [a, b, f0, f1] = authored.metadata;
+        let map = |f: u32, v: u32| {
+            let k = faces[f as usize].indices[..3]
+                .iter()
+                .position(|&x| x == v)
+                .unwrap();
+            expected_indices[f as usize * 3 + k]
+        };
+        let (a0, b0) = (map(f0, a), map(f0, b));
+        let check_edge = |id: usize, u: u32, v: u32, left: u32, right: u32, hinge: u32| {
+            let e = actual_edges[id];
+            assert_eq!(e.metadata, [u.min(v), u.max(v), left, right]);
+            assert_eq!(e.hinge_index, hinge);
+            assert_eq!(e.damage[..3], authored.damage[..3]);
+            assert_eq!(e.fractured, 0);
+            if right == INVALID {
+                assert_eq!(e.hinge_weight, 0.);
+                assert_eq!(e.damage[3], 0.);
+            } else {
+                assert_eq!(e.hinge_weight, authored.hinge_weight);
+                assert_eq!(e.damage[3], authored.damage[3]);
+            }
+        };
+        if f1 == INVALID {
+            check_edge(edge_id, a0, b0, f0, INVALID, INVALID);
+            edge_id += 1;
+        } else {
+            let (a1, b1) = (map(f1, a), map(f1, b));
+            if a0 == a1 && b0 == b1 {
+                check_edge(edge_id, a0, b0, f0, f1, hinge_id as u32);
+                let opposite = |f: u32| {
+                    expected_indices[f as usize * 3..f as usize * 3 + 3]
+                        .iter()
+                        .copied()
+                        .find(|&v| v != a0 && v != b0)
+                        .unwrap()
+                };
+                assert_eq!(
+                    &actual_hinges[hinge_id * 8..hinge_id * 8 + 8],
+                    &[
+                        opposite(f0),
+                        opposite(f1),
+                        a0.min(b0),
+                        a0.max(b0),
+                        authored.hinge_weight.to_bits(),
+                        0,
+                        0,
+                        0
+                    ]
+                );
+                hinge_id += 1;
+                edge_id += 1;
+            } else {
+                check_edge(edge_id, a0, b0, f0, INVALID, INVALID);
+                check_edge(edge_id + 1, a1, b1, f1, INVALID, INVALID);
+                edge_id += 2;
+            }
+        }
+    }
+    assert_eq!(edge_id, actual_edges.len());
+    assert_eq!(hinge_id, words[3] as usize);
+
     let mut expected = Csr {
         row_ptr: vec![0],
         neighbors: Vec::new(),
@@ -1819,5 +1904,90 @@ fn mark(@builtin(global_invocation_id) id:vec3<u32>){{
         n,
         cuts,
         expected.neighbors.len()
+    );
+}
+
+#[test]
+#[ignore = "physical GPU, independent edge-capacity rollback and retry"]
+fn gpu_parallel_edge_allocation_rolls_back_without_losing_last_hierarchy() {
+    let _guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let (vertices, faces, edges) = quad();
+    // Splitting has sufficient vertex reserve; only the edge allocator
+    // must reject the transaction. This is distinct from vertex overflow.
+    let layout = TopologyLayout {
+        vertices: 8,
+        faces: 2,
+        edges: 5,
+    };
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let state = layout
+        .create_state(&device, &vertices, &faces, &edges)
+        .unwrap();
+    let rebuild =
+        pollster::block_on(GpuTopologyRebuild::new(&device, &state, layout, 2, 2)).unwrap();
+    let mut enc = device.create_command_encoder(&Default::default());
+    rebuild.encode(&mut enc);
+    queue.submit([enc.finish()]);
+    let initial = read(&device, &queue, &state);
+    assert_eq!(&initial[..8], &[4, 2, 5, 1, 0, 0, 6, 1]);
+    let fine = read(&device, &queue, rebuild.fine());
+    let coarse = read(&device, &queue, rebuild.coarse());
+    let supers = read(&device, &queue, rebuild.supers());
+    let mut enc = device.create_command_encoder(&Default::default());
+    mark_cut(&device, &state, layout, &mut enc);
+    rebuild.encode(&mut enc);
+    queue.submit([enc.finish()]);
+    let candidate = read(&device, &queue, rebuild.transaction());
+    assert_eq!(candidate[0], 6, "vertex allocation must have succeeded");
+    assert_eq!(candidate[4], 2, "edge capacity must reject the transaction");
+    let at = (layout.edge_offset() + 2 * 12 + 8) as usize;
+    let mut marked = initial.clone();
+    marked[at] = 1;
+    marked[at + 1] = 0;
+    assert_eq!(read(&device, &queue, &state), marked);
+    assert_eq!(read(&device, &queue, rebuild.fine()), fine);
+    assert_eq!(read(&device, &queue, rebuild.coarse()), coarse);
+    assert_eq!(read(&device, &queue, rebuild.supers()), supers);
+    // Correct the test-only damage input, then retry with the same buffers.
+    queue.write_buffer(
+        &state,
+        at as u64 * 4,
+        bytemuck::cast_slice(&initial[at..at + 2]),
+    );
+    let mut enc = device.create_command_encoder(&Default::default());
+    rebuild.encode(&mut enc);
+    queue.submit([enc.finish()]);
+    let recovered = read(&device, &queue, &state);
+    assert_eq!(&recovered[..8], &initial[..8]);
+    // The failed transaction may have touched inactive candidate capacity;
+    // compare only the authoritative live streams and graph rows.
+    for (offset, words) in [
+        (layout.vertex_offset(), 4 * 20),
+        (layout.face_offset(), 2 * 16),
+        (layout.edge_offset(), 5 * 12),
+        (layout.hinge_offset(), 8),
+        (layout.index_offset(), 6),
+    ] {
+        let at = offset as usize;
+        assert_eq!(&recovered[at..at + words], &initial[at..at + words]);
+    }
+    let expected = Csr {
+        row_ptr: vec![0, 3, 7, 11, 14],
+        neighbors: vec![0, 1, 2, 0, 1, 2, 3, 0, 1, 2, 3, 1, 2, 3],
+    };
+    check_fine(
+        layout.graph_layout().unwrap(),
+        &read(&device, &queue, rebuild.fine()),
+        &expected,
+    );
+    assert!(pollster::block_on(scope.pop()).is_none());
+    println!(
+        "physical edge allocation rollback and retry: {}",
+        adapter.get_info().name
     );
 }

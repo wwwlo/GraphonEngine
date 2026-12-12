@@ -330,3 +330,37 @@ retains exact ordered BFS; block scan and quotient/CSR construction
 are parallel. Additional dispatches and atomic scatter need measured
 performance acceptance. The application executable has not been
 rebuilt for these latest two changes.
+
+## Parallel vertex fan splitting and edge/hinge emission
+
+The initial ordered incidence validation constructs at most two material
+neighbor links per face corner, reusing temporary area and target scratch.
+One GPU invocation per source vertex discovers connected fans using
+minimum-corner union-find, accumulates area and assigns local fan ordinals.
+An ordered allocation pass reserves the exact duplicate vertex IDs.
+Parallel emission preserves position/history, optimizer lineage, pin
+state and nodal mass. The original source-vertex and ascending-corner
+ordering is preserved, rather than using nondeterministic atomic IDs.
+
+Edge classification is parallel over the source edge array, with zero,
+one or two output edges and at most one hinge per source edge. A compact
+ordered allocation pass computes non-overlapping edge/hinge ranges.
+Parallel emission preserves the source order, boundary damage state,
+interior hinge weights and opposite vertices. Additional allocation
+is eight bytes per reserved edge; existing vertex cursor and corner
+scratch are reused. The GPU transaction gate covers every pass.
+
+Validation: standalone Naga succeeds. All 17 tests pass on RTX 4070 Ti,
+including 513 simultaneous cuts, exact index/edge/hinge oracle checks,
+per-material-vertex mass conservation and native neural/animation/render
+regressions. A distinct edge-capacity exhaustion test confirms that
+vertex allocation can succeed while the edge allocation fails, without
+changing the authoritative topology or published hierarchy; retry with
+the same allocations succeeds.
+
+Remaining serial GPU work includes initial incidence validation and
+adjacency setup, the ordered duplicate/edge/hinge allocation scans,
+the rest-radius and draw-index finalization, and bounded BFS cluster
+assignment. The additional dispatches have not been benchmarked for
+real-time performance. No fresh full graphon_app build was performed
+for this change.
