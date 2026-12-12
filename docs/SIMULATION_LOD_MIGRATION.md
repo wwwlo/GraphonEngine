@@ -546,3 +546,32 @@ suspension restoration, invalidated transition tokens, stale payload writes,
 and existing representation-manager ownership are covered in core tests.
 Log: logs/builds/simulation_lod_stage13_registry.log.
 No actual mixed-scene integration or performance claim; stage 13 is open.
+
+## Stage 13b — shared registry and region-owned scene objects (in progress)
+
+AgentRegistry now adapts a single PersistentEntityRegistry<StoredEntity>
+containing NPC and generic object records. NPC-only counters, links and
+scheduler interfaces still operate on AgentRecord. Object lookup uses a
+derived stable scene-node UID index; the persistent ID is allocated
+independently of that UID. Registry checkpoint version 1 stays readable and
+is still emitted for NPC-only records; version 2 additionally stores objects.
+Duplicate persistent IDs and live node owners are rejected during restore.
+
+World::simulation_register_entity opts a real loaded object/group into
+simulation with an explicit kind and profile. NPC-owned nodes are rejected.
+Normal gameplay removal retires the record only when its attached scene node
+actually existed. Regional streaming preflights generic transitions and
+confirms them after backend attach/detach succeeds. Saves capture the live
+node transform or validate dormant ownership; staged restore checks generic
+records against the scene/region and NPC binding ownership. Smoke coverage
+adds real spawned dynamic and physical cubes, duplicate registration,
+loaded/dormant YAML saves, region reloading, stale deletion and tombstones.
+
+Verification so far: preliminary graphon_alife and graphon_simulation
+regression run 66 passed, 0 failed, 1 ignored
+(logs/builds/simulation_lod_stage13b_core.log). Final core regression: 67 passed, 0 failed, 1 ignored, including mixed registry checkpoint test. Initial scene run failed on stale removal of a dormant object (compiled before guard correction). Fresh Debug scene smoke: SIMULATION_MIXED_REGISTRY PASS and ALIFE_SCENE_SMOKE PASS, including loaded and dormant saves, reload with unchanged persistent IDs, stale removal rejection and tombstones. Logs: simulation_lod_stage13b_core_final.log and simulation_lod_stage13b_scene_retry.log. Do not mark Stage 13 complete. Registration is
+explicit and currently limited to scene objects/groups in a Simulation
+LOD session. Actual vehicle/interactive/procedural authoring integration,
+independent subsystem lifecycle, generic scheduling, per-channel
+representations, cross-region movement outside streaming and performance
+at large mixed populations remain open.

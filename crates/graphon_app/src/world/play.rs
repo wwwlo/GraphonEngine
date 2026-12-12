@@ -5026,13 +5026,14 @@ impl World {
     /// [`World::spawn_gameplay_object`]): вне undo — снимок Play откатит.
     /// Дети (объекты и пустышки) переезжают в корень, тело физики сносится.
     pub fn remove_gameplay_object(&mut self, id: u64) -> bool {
+        let previous = self.simulation_object_for_node(id).and_then(|_|self.world_transform_of(id));
         let removed = self.remove_gameplay_object_inner(id);
         // Отряды: ссылку забываем только когда сущности больше нет
         // (удалена или не существовала). Живой неподдерживаемый пул
         // (камера/эмиттер/декаль) остаётся целью — inner вернул false.
         if removed || !self.entity_exists(id) {
             self.bg_forget_entity(id);
-            self.alife_on_destroy(id);
+            self.alife_on_destroy(id,previous);
             self.vehicle_telemetry.remove(&id);
             self.vehicle_resources.remove(&id);
             self.vehicle_drivetrain_commands.remove(&id);

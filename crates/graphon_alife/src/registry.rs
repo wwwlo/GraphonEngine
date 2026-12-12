@@ -4,6 +4,7 @@ use crate::{
     TransitionToken, InventoryItem, ItemInstanceId, AgentIntent, AgentHandoffState, LootRecord,
 };
 use serde::{Deserialize, Serialize};
+use graphon_simulation::{PersistentEntity, SimulationEntityRecord, SimulationEntityKind, SimulationProfile, ManagedEntityError};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,7 +34,49 @@ pub struct RegistryCheckpoint {
     pub version: u32,
     pub next_id: u64,
     pub agents: Vec<AgentRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<SimulationObjectRecord>,
     #[serde(default)] pub loot:Vec<LootRecord>,
+}
+
+/// Stable scene-node reference, not a transient physics/render handle.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SimulationObjectState {
+    pub node_uid: u64,
+    pub region: RegionId,
+    pub transform: [f32; 16],
+}
+impl SimulationObjectState {
+    fn valid(&self) -> bool {
+        self.node_uid != 0 && self.transform.iter().all(|v| v.is_finite())
+    }
+}
+pub type SimulationObjectRecord = SimulationEntityRecord<SimulationObjectState>;
+
+#[derive(Clone, Debug)]
+enum StoredEntity {
+    Agent(AgentRecord),
+    Object(SimulationObjectRecord),
+}
+impl PersistentEntity for StoredEntity {
+    fn persistent_id(&self) -> AgentId {
+        match self { Self::Agent(a) => a.id, Self::Object(o) => o.persistent_id() }
+    }
+    fn lifecycle(&self) -> graphon_simulation::EntityLifecycle {
+        match self { Self::Agent(a) => a.lifecycle(), Self::Object(o) => o.lifecycle() }
+    }
+    fn simulation_profile(&self) -> SimulationProfile {
+        match self { Self::Agent(a) => a.simulation_profile, Self::Object(o) => o.simulation_profile() }
+    }
+}
+impl StoredEntity {
+    fn agent(&self) -> Option<&AgentRecord> {
+        match self { Self::Agent(a) => Some(a), _ => None }
+    }
+    fn object(&self) -> Option<&SimulationObjectRecord> {
+        match self { Self::Object(o) => Some(o), _ => None }
+    }
 }
 
 type Index<K> = BTreeMap<K, BTreeSet<AgentId>>;
@@ -56,7 +99,9 @@ fn remove<K: Ord + Copy>(index: &mut Index<K>, key: K, id: AgentId) {
 #[derive(Clone, Debug)]
 pub struct AgentRegistry {
 
-    agents: PersistentEntityRegistry<AgentRecord>,
+    entities: PersistentEntityRegistry<StoredEntity>,
+    agent_count: usize,
+    object_nodes: BTreeMap<u64, AgentId>,
     regions: Index<RegionId>,
     channel_preferences: BTreeSet<AgentId>,
     factions: Index<FactionId>,
@@ -77,7 +122,9 @@ impl Default for AgentRegistry {
     fn default() -> Self {
         Self {
 
-            agents: PersistentEntityRegistry::default(),
+            entities: PersistentEntityRegistry::default(),
+            agent_count: 0,
+            object_nodes: BTreeMap::new(),
             regions: BTreeMap::new(),
             channel_preferences: BTreeSet::new(),
             factions: BTreeMap::new(),
@@ -95,7 +142,7 @@ impl Default for AgentRegistry {
 
 impl AgentRegistry {
     pub fn get(&self, id: AgentId) -> Option<&AgentRecord> {
-        self.agents.get(&id)
+        self.entities.get(&id).and_then(StoredEntity::agent)
     }
 
     pub(crate) fn take_dirty(&mut self) -> BTreeSet<AgentId> { std::mem::take(&mut self.dirty) }
@@ -112,7 +159,7 @@ impl AgentRegistry {
         force_full: bool,
     ) -> usize {
         let changed = std::mem::take(&mut self.snapshot_dirty);
-        if force_full || (records.is_empty() && !self.agents.is_empty()) {
+        if force_full || (records.is_empty() && self.agent_count != 0) {
             records.clear();
             records.extend(self.records().cloned());
             return records.len();
@@ -124,9 +171,9 @@ impl AgentRegistry {
         if changed.len()>=64 && changed.len()>records.len()/8 {
             let old=std::mem::take(records);
             let mut previous=old.into_iter().peekable();
-            let mut merged=Vec::with_capacity(self.agents.len());
+            let mut merged=Vec::with_capacity(self.agent_count);
             let mut copied=0usize;
-            for (id,actual) in self.agents.iter() {
+            for (id,actual) in self.entities.iter().filter_map(|(id, entity)| entity.agent().map(|a| (id, a))) {
                 while previous.peek().is_some_and(|p|p.id<*id){previous.next();}
                 let cached=if previous.peek().is_some_and(|p|p.id==*id){
                     previous.next()
@@ -141,7 +188,7 @@ impl AgentRegistry {
         }
         let mut copied = 0usize;
         for id in changed {
-            let Some(record) = self.agents.get(&id) else { continue };
+            let Some(record) = self.entities.get(&id).and_then(StoredEntity::agent) else { continue };
             match records.binary_search_by_key(&id, |r| r.id) {
                 Ok(index) => records[index] = record.clone(),
                 Err(index) => records.insert(index, record.clone()),
@@ -151,7 +198,7 @@ impl AgentRegistry {
 
         // Defensive recovery if a future registry operation introduces a
         // physical erase without teaching the incremental snapshot path.
-        if records.len() != self.agents.len() {
+        if records.len() != self.agent_count {
             records.clear();
             records.extend(self.records().cloned());
             return records.len();
@@ -160,15 +207,75 @@ impl AgentRegistry {
     }
 
     pub fn records(&self) -> impl Iterator<Item = &AgentRecord> {
-        self.agents.values()
+        self.entities.values().filter_map(StoredEntity::agent)
     }
 
     pub fn len(&self) -> usize {
-        self.agents.len()
+        self.agent_count
     }
 
     pub fn is_empty(&self) -> bool {
-        self.agents.is_empty()
+        self.agent_count == 0
+    }
+
+    /// All persistent records share the allocator. NPC-specific indices and
+    /// scheduler APIs deliberately continue to expose only NPCs.
+    pub fn entity_count(&self) -> usize { self.entities.len() }
+    pub fn objects(&self) -> impl Iterator<Item = &SimulationObjectRecord> {
+        self.entities.values().filter_map(StoredEntity::object)
+    }
+    pub fn object(&self, id: AgentId) -> Option<&SimulationObjectRecord> {
+        self.entities.get(&id).and_then(StoredEntity::object)
+    }
+    pub fn object_for_node(&self, node_uid: u64) -> Option<AgentId> {
+        self.object_nodes.get(&node_uid).copied()
+    }
+    pub fn register_object(&mut self, kind: SimulationEntityKind, profile: SimulationProfile,
+        state: SimulationObjectState) -> Result<AgentId, RegistryError> {
+        if kind == SimulationEntityKind::Npc || !state.valid() {
+            return Err(RegistryError::InvalidRecord);
+        }
+        if self.object_nodes.contains_key(&state.node_uid) { return Err(RegistryError::DuplicateId); }
+        let id = self.entities.allocate_id()?;
+        let node = state.node_uid;
+        self.entities.register(StoredEntity::Object(SimulationEntityRecord::new(id, kind, profile, state)))?;
+        self.object_nodes.insert(node, id);
+        Ok(id)
+    }
+    /// Called only after the actual host representation exists or is retired.
+    /// This operation is atomic with the persistent payload update.
+    fn prepare_object_residency(&self, id: AgentId, resident: bool,
+        transform: [f32;16]) -> Result<SimulationObjectRecord, RegistryError> {
+        if transform.iter().any(|v| !v.is_finite()) { return Err(RegistryError::InvalidRecord); }
+        let mut record = self.object(id).cloned().ok_or(RegistryError::MissingAgent)?;
+        if !record.lifecycle().existence().is_alive() { return Err(RegistryError::InvalidLifecycle); }
+        let expected = if resident { RepresentationPhase::Attached } else { RepresentationPhase::Absent };
+        record.update(record.generation(), |state| state.transform = transform)?;
+        if record.lifecycle().representation() != expected {
+            let phase = if resident { RepresentationPhase::Attaching } else { RepresentationPhase::Detaching };
+            let token = record.begin_transition(phase)?;
+            record.finish_transition(token, true)?;
+        }
+        Ok(record)
+    }
+    pub fn validate_object_residency(&self,id:AgentId,resident:bool,transform:[f32;16])->Result<(),RegistryError>{
+        self.prepare_object_residency(id,resident,transform).map(|_|())
+    }
+    pub fn confirm_object_residency(&mut self,id:AgentId,resident:bool,transform:[f32;16])->Result<(),RegistryError>{
+        let record=self.prepare_object_residency(id,resident,transform)?;
+        self.entities.replace(StoredEntity::Object(record))?;
+        Ok(())
+    }
+    pub fn destroy_object(&mut self, id: AgentId) -> Result<(), RegistryError> {
+        let mut record = self.object(id).cloned().ok_or(RegistryError::MissingAgent)?;
+        if !record.lifecycle().existence().is_alive()||self.object_nodes.get(&record.payload().node_uid)!=Some(&id){
+            return Err(RegistryError::InvalidLifecycle);
+        }
+        record.terminate_detached()?;
+        let node = record.payload().node_uid;
+        self.entities.replace(StoredEntity::Object(record))?;
+        self.object_nodes.remove(&node);
+        Ok(())
     }
 
     pub fn channel_preferred(&self) -> impl Iterator<Item=AgentId> + '_ { self.channel_preferences.iter().copied() }
@@ -222,7 +329,7 @@ impl AgentRegistry {
         region: RegionId,
         max_health: f32,
     ) -> Result<AgentId, RegistryError> {
-        let id = self.agents.allocate_id()?;
+        let id = self.entities.allocate_id()?;
         self.register(AgentRecord::new(id, archetype, region, max_health))?;
         Ok(id)
     }
@@ -230,7 +337,7 @@ impl AgentRegistry {
     /// Register authored identities as well as automatically allocated ones.
     /// The maximum ID is reserved for the exhausted allocator cursor.
     pub fn register(&mut self, agent: AgentRecord) -> Result<(), RegistryError> {
-        if self.agents.contains_key(&agent.id) {
+        if self.entities.contains_key(&agent.id) {
             return Err(RegistryError::DuplicateId);
         }
         if agent.life() != LifeState::Unmaterialized || agent.revision != 0 || agent.generation != 0 {
@@ -242,31 +349,45 @@ impl AgentRegistry {
         self.index(&agent);
         self.dirty.insert(agent.id);
         self.snapshot_dirty.insert(agent.id);
-        self.agents.register(agent).expect("prevalidated registration");
+        self.entities.register(StoredEntity::Agent(agent)).expect("prevalidated registration");
+        self.agent_count += 1;
         Ok(())
     }
 
     pub fn checkpoint(&self) -> RegistryCheckpoint {
         RegistryCheckpoint {
-            version: 1,
-            next_id: self.agents.next_id(),
+            version: if self.entities.len() == self.agent_count { 1 } else { 2 },
+            next_id: self.entities.next_id(),
             agents: self.records().cloned().collect(),
+            objects: self.objects().cloned().collect(),
             loot:self.loot_records().cloned().collect(),
         }
     }
 
     pub fn restore(state: RegistryCheckpoint) -> Result<Self, RegistryError> {
-        if state.version != 1 || state.next_id == 0 {
+        if !matches!(state.version, 1 | 2) || state.next_id == 0 || (state.version == 1 && !state.objects.is_empty()) {
             return Err(RegistryError::InvalidCheckpoint);
         }
         for record in &state.agents { Self::validate_record(record)?; }
-        let agents = PersistentEntityRegistry::restore(state.next_id, state.agents)?;
-        let mut registry = Self { agents, ..Self::default() };
+        let agent_count = state.agents.len();
+        let mut object_nodes = BTreeMap::new();
+        for object in &state.objects {
+            if object.kind() == SimulationEntityKind::Npc || !object.payload().valid()
+                || object.validate_lifecycle().is_err() || object.lifecycle().existence()==PersistentLife::Dead
+                || (object.lifecycle().existence().is_alive()
+                    && object_nodes.insert(object.payload().node_uid, object.persistent_id()).is_some()) {
+                return Err(RegistryError::InvalidCheckpoint);
+            }
+        }
+        let entities = PersistentEntityRegistry::restore(state.next_id,
+            state.agents.into_iter().map(StoredEntity::Agent)
+                .chain(state.objects.into_iter().map(StoredEntity::Object)))?;
+        let mut registry = Self { entities, agent_count, object_nodes, ..Self::default() };
         // All IDs now exist, so forward references are valid.
         // Rebuild derived indices in canonical ID order.
-        let ids: Vec<_> = registry.agents.keys().copied().collect();
+        let ids: Vec<_> = registry.records().map(|a|a.id).collect();
         for id in ids {
-            let record = registry.agents[&id].clone();
+            let record = registry.get(id).expect("existing agent").clone();
             registry.validate_links(&record)?;
             registry.index(&record);
             registry.dirty.insert(id);
@@ -276,10 +397,10 @@ impl AgentRegistry {
         // Migrate it once to independent loot; no physical corpse is needed.
         let legacy:Vec<_>=registry.records().filter(|r|r.life()==LifeState::Dead&&!r.inventory.is_empty()).map(|r|r.id).collect();
         for id in legacy{
-            let mut record=registry.agents[&id].clone();
+            let mut record=registry.get(id).expect("existing agent").clone();
             let items=std::mem::take(&mut record.inventory);
             let loot=LootRecord{source:id,region:record.region,position:record.position,items,revision:0};
-            registry.agents.replace(record).expect("existing tombstone");
+            registry.entities.replace(StoredEntity::Agent(record)).expect("existing tombstone");
             for item in &loot.items{registry.items.remove(&item.id);}
             registry.insert_loot(loot)?;
         }
@@ -377,7 +498,7 @@ impl AgentRegistry {
         change: impl FnOnce(&mut AgentRecord) -> Result<(), RegistryError>,
     ) -> Result<(), RegistryError> {
         self.require_revision(id, revision)?;
-        let old = self.agents[&id].clone();
+        let old = self.get(id).expect("existing agent").clone();
         let mut new = old.clone();
         change(&mut new)?;
         new.revision = old.revision.checked_add(1).ok_or(RegistryError::Exhausted)?;
@@ -385,7 +506,7 @@ impl AgentRegistry {
         self.validate_links(&new)?;
         self.unindex(&old);
         self.index(&new);
-        self.agents.replace(new).expect("prevalidated update");
+        self.entities.replace(StoredEntity::Agent(new)).expect("prevalidated update");
         self.dirty.insert(id);
         self.snapshot_dirty.insert(id);
         Ok(())
@@ -455,7 +576,7 @@ impl AgentRegistry {
         self.validate_links(&validation_b)?;
         self.unindex(&old_a);self.unindex(&old_b);
         self.index(&next_a);self.index(&next_b);
-        self.agents.replace(next_a).expect("prevalidated inventory");self.agents.replace(next_b).expect("prevalidated inventory");
+        self.entities.replace(StoredEntity::Agent(next_a)).expect("prevalidated inventory");self.entities.replace(StoredEntity::Agent(next_b)).expect("prevalidated inventory");
         self.dirty.extend([a,b]);self.snapshot_dirty.extend([a,b]);
         Ok(())
     }
@@ -516,7 +637,7 @@ impl AgentRegistry {
             };
             r.lifecycle.begin(&mut r.generation, phase).map_err(Into::into)
         })?;
-        Ok(TransitionToken { agent: id, generation: self.agents[&id].generation, phase })
+        Ok(TransitionToken { agent: id, generation: self.get(id).expect("existing agent").generation, phase })
     }
 
     pub fn finish_transition(
@@ -554,19 +675,19 @@ impl AgentRegistry {
     }
 
     fn terminate(&mut self, id: AgentId, state: LifeState) -> Result<(), RegistryError> {
-        let old = self.agents[&id].clone();
+        let old = self.get(id).expect("existing agent").clone();
         let incoming: Vec<_> = self.targets.get(&id).into_iter().flatten().copied().collect();
         // Preflight every revision before changing any record or index.
         if old.revision == u64::MAX
-            || incoming.iter().any(|a| self.agents[a].revision == u64::MAX)
+            || incoming.iter().any(|a| self.get(*a).expect("existing agent").revision == u64::MAX)
         {
             return Err(RegistryError::Exhausted);
         }
         for other in incoming {
-            let mut record = self.agents[&other].clone();
+            let mut record = self.get(other).expect("existing agent").clone();
             record.target = None;
             record.revision += 1;
-            self.agents.replace(record).expect("existing target");
+            self.entities.replace(StoredEntity::Agent(record)).expect("existing target");
             self.dirty.insert(other);
             self.snapshot_dirty.insert(other);
         }
@@ -590,10 +711,19 @@ impl AgentRegistry {
             self.loot.insert(id,loot);
         }
         self.index(&terminal);
-        self.agents.replace(terminal).expect("existing terminal record");
+        self.entities.replace(StoredEntity::Agent(terminal)).expect("existing terminal record");
         self.dirty.insert(id);
         self.snapshot_dirty.insert(id);
         Ok(())
+    }
+}
+
+impl From<ManagedEntityError> for RegistryError {
+    fn from(error: ManagedEntityError) -> Self {
+        match error {
+            ManagedEntityError::Registry(error) => error.into(),
+            ManagedEntityError::Lifecycle(error) => error.into(),
+        }
     }
 }
 

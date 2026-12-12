@@ -3,6 +3,7 @@ pub use graphon_navigation::bake_region_portals;
 use graphon_navigation::{start_paths, OnlinePath, OnlineNeighbour, horizontal, choose_online_detour};
 use super::*;
 use graphon_alife::*;
+use graphon_simulation::{PersistentEntity, SimulationEntityKind};
 use serde::{Deserialize,Serialize};
 use std::collections::{BTreeMap,BTreeSet};
 use std::sync::Arc;
@@ -370,6 +371,10 @@ impl AlifeSession {
             if names.iter().any(|name|world.probe_volumes.iter().any(|p|p.name==*name)){
                 let _=self.living.residency.rollback(token);log::warn!("A-Life APV name collision");continue
             }
+            let object_transitions=match self.prepare_object_transitions(&ready.additive,token.region,true){
+                Ok(plan)=>plan,
+                Err(e)=>{let _=self.living.residency.rollback(token);log::warn!("Simulation object attach preflight: {e}");continue}
+            };
             let mut backend=WorldRegionBackend{world,nav:None};
             let result=self.living.residency.commit_load(token,ready,&mut backend);
             match result{
@@ -377,6 +382,7 @@ impl AlifeSession {
                     if let Some(nav)=backend.nav.take(){self.navmeshes.insert(token.region,nav);}
                     self.static_entities.insert(token.region,backend.world.alife_region_entities(token.region,&self.living.residency));
                     self.region_probes.insert(token.region,names);
+                    self.confirm_object_transitions(object_transitions,true);
                     self.dormant.remove(&token.region);
                     if let Some(rel)=ui{self.region_ui.insert(token.region,rel.clone());backend.world.alife_region_ui.insert(token.region,rel);}
                     backend.world.rebuild_ui();
@@ -414,13 +420,34 @@ impl AlifeSession {
             }
         }
     }
+    fn prepare_object_transitions(&self,world:&World,region:RegionId,resident:bool)
+        ->Result<Vec<(AgentId,[f32;16])>,String>{
+        let registry=self.living.runtime().registry();
+        let mut plan=Vec::new();
+        for object in registry.objects().filter(|o|o.lifecycle().existence().is_alive()&&o.payload().region==region){
+            let id=object.persistent_id();
+            let transform=world.world_transform_of(object.payload().node_uid).filter(|m|m.is_finite())
+                .ok_or("missing simulation object during region transition")?.to_cols_array();
+            registry.validate_object_residency(id,resident,transform).map_err(|e|e.to_string())?;
+            plan.push((id,transform));
+        }
+        Ok(plan)
+    }
+    fn confirm_object_transitions(&mut self,plan:Vec<(AgentId,[f32;16])>,resident:bool){
+        for (id,transform) in plan{
+            self.living.runtime_mut().confirm_object_residency(id,resident,transform)
+                .expect("prevalidated synchronous region transition");
+        }
+    }
     fn unload(&mut self,world:&mut World,region:RegionId)->Result<(),String>{
         if region==self.primary&&!self.stream_primary{return Err("primary region is pinned".into())}
         if self.living.residency.pinned(region){return Err("region is pinned".into())}
+        let object_transitions=self.prepare_object_transitions(world,region,false)?;
         let snapshot=self.capture_dormant(world,region)?;
         let token=self.living.residency.begin(region,ResidencyState::Unloading).map_err(|e|format!("{e:?}"))?;
         let mut backend=WorldRegionBackend{world,nav:None};
         self.living.residency.commit_unload(token,&mut backend).map_err(|e|format!("{e:?}"))?;
+        self.confirm_object_transitions(object_transitions,false);
         if let Some(names)=self.region_probes.remove(&region){backend.world.probe_volumes.retain(|p|!names.contains(&p.name));}
         self.region_ui.remove(&region);backend.world.alife_region_ui.remove(&region);
         backend.world.rebuild_ui();
@@ -942,7 +969,43 @@ impl World {
         let region=s.streaming.iter().filter(|p|s.living.residency.loaded(p.region)&&p.distance(position)==0.).map(|p|p.region).min().unwrap_or(s.player_region);
         s.living.residency.adopt_entities(region,ids).map_err(|e|format!("regional spawn: {e:?}"))
     }
-    pub(super) fn alife_on_destroy(&mut self,id:u64){if let Some(s)=self.alife_session.as_mut(){s.living.residency.release_entity(id);s.living.bridge.forget_child(id);s.living.bridge.forget_corpse_entity(id);s.gc_pending=true;}}
+    /// Explicit opt-in for real, region-owned scene objects. Category and
+    /// profile are author/caller data, never inferred from names or tags.
+    pub fn simulation_register_entity(&mut self, node_uid:u64, kind:SimulationEntityKind,
+        profile:SimulationProfile)->Result<AgentId,String>{
+        let transform=self.world_transform_of(node_uid).filter(|m|m.is_finite())
+            .ok_or("simulation node has no finite transform")?.to_cols_array();
+        if !self.instances.iter().any(|o|o.id==node_uid)&&!self.groups.iter().any(|o|o.id==node_uid){
+            return Err("unsupported simulation node kind".into());
+        }
+        let s=self.alife_session.as_mut().ok_or("no Simulation LOD session")?;
+        if s.living.bridge.agent_for(node_uid).is_some(){return Err("node already owned by NPC".into())}
+        let region=s.living.residency.owner(node_uid).ok_or("simulation node has no region owner")?;
+        if !s.living.residency.loaded(region){return Err("simulation node region not loaded".into())}
+        let runtime=s.living.runtime_mut();
+        let id=runtime.register_object(kind,profile,SimulationObjectState{node_uid,region,transform})
+            .map_err(|e|e.to_string())?;
+        runtime.confirm_object_residency(id,true,transform).map_err(|e|e.to_string())?;
+        Ok(id)
+    }
+    pub fn simulation_object_for_node(&self,node_uid:u64)->Option<AgentId>{
+        self.alife_session.as_ref()?.living.runtime().registry().object_for_node(node_uid)
+    }
+    pub fn simulation_object(&self,id:AgentId)->Option<&SimulationObjectRecord>{
+        self.alife_session.as_ref()?.living.runtime().registry().object(id)
+    }
+    pub(super) fn alife_on_destroy(&mut self,id:u64,previous:Option<Mat4>){
+        if let Some(s)=self.alife_session.as_mut(){
+            let runtime=s.living.runtime_mut();
+            if let Some(object)=runtime.registry().object_for_node(id).filter(|object| previous.is_some() && runtime.registry().object(*object).is_some_and(|o|o.lifecycle().representation()==graphon_simulation::RepresentationPhase::Attached)){
+                let transform=previous.filter(|m|m.is_finite()).map(|m|m.to_cols_array())
+                    .unwrap_or_else(||runtime.registry().object(object).unwrap().payload().transform);
+                if let Err(e)=runtime.confirm_object_residency(object,false,transform)
+                    .and_then(|_|runtime.destroy_object(object)){log::error!("Simulation object destruction: {e}");}
+            }
+            s.living.residency.release_entity(id);s.living.bridge.forget_child(id);s.living.bridge.forget_corpse_entity(id);s.gc_pending=true;
+        }
+    }
     pub(super) fn alife_portable_graph_suspended(&self,entity:u64,graph_uid:u64,graph:&crate::behavior_graph::BehaviorGraph,rt:&crate::behavior_graph::BgRuntime)->bool{
         let Some(s)=self.alife_session.as_ref()else{return false};
         let Some(id)=s.living.bridge.agent_for(entity)else{return false};
@@ -1728,7 +1791,26 @@ impl World {
         let ok=s.living.runtime_mut().apply_owner_command(command).is_ok();
         if ok{self.bg_set_var_f32(entity,var,value);}Some(ok)
     }
-    pub(super) fn alife_capture(&self)->Option<AlifeSave>{self.alife_session.as_ref().map(AlifeSession::save)}
+    pub(super) fn alife_capture(&self)->Result<Option<AlifeSave>,String>{
+        let Some(s)=self.alife_session.as_ref()else{return Ok(None)};
+        let mut save=s.save();
+        for object in &mut save.logical.runtime.registry.objects{
+            if !object.lifecycle().existence().is_alive(){continue}
+            let node=object.payload().node_uid;
+            let region=object.payload().region;
+            if object.lifecycle().representation()==graphon_simulation::RepresentationPhase::Attached{
+                if s.living.residency.owner(node)!=Some(region){return Err("simulation object region mismatch".into())}
+                let transform=self.world_transform_of(node).filter(|m|m.is_finite())
+                    .ok_or("missing live simulation object")?.to_cols_array();
+                object.update(object.generation(),|p|p.transform=transform).map_err(|e|format!("{e:?}"))?;
+            }else if object.lifecycle().representation()!=graphon_simulation::RepresentationPhase::Absent
+                || s.living.residency.loaded(region)
+                || !s.dormant.get(&region).is_some_and(|d|d.entities.contains(&node)){
+                return Err("invalid dormant simulation object".into());
+            }
+        }
+        Ok(Some(save))
+    }
     pub(super) fn prepare_alife_restore(&self,save:AlifeSave)->Result<AlifeSession,String>{
         if save.schema>3{return Err(format!("unsupported Simulation LOD save schema {}",save.schema))}
         if save.logical.schema>2{return Err("unsupported A-Life checkpoint schema".into())}
@@ -1762,6 +1844,18 @@ impl World {
         for (id,root,entities) in save.bindings{
             if entities.iter().any(|e|!self.alife_entity_exists(*e)){return Err("missing saved agent entity".into())}
             s.living.adopt_binding(id,EntityBinding{root,entities}).map_err(|e|format!("{e:?}"))?;
+        }
+        for object in s.living.runtime().registry().objects(){
+            if !object.lifecycle().existence().is_alive(){continue}
+            let node=object.payload().node_uid;let region=object.payload().region;
+            let valid=match object.lifecycle().representation(){
+                graphon_simulation::RepresentationPhase::Attached=>s.living.residency.owner(node)==Some(region)
+                    &&self.world_transform_of(node).is_some_and(|m|m.is_finite())&&s.living.bridge.agent_for(node).is_none(),
+                graphon_simulation::RepresentationPhase::Absent=>!s.living.residency.loaded(region)
+                    &&s.dormant.get(&region).is_some_and(|d|d.entities.contains(&node)),
+                _=>false,
+            };
+            if !valid||object.is_suspended(){return Err("invalid saved simulation object ownership".into())}
         }
         let mut probe_names=BTreeSet::new();
         for (region,names) in &s.region_probes{

@@ -146,7 +146,7 @@ pub enum SimulationEntityKind {
 
 /// Domain payload and lifecycle are persistent; runtime handles live in
 /// EntityRepresentationManager, never in this record.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SimulationEntityRecord<P> {
     id: PersistentEntityId,
@@ -171,6 +171,97 @@ impl<P> PersistentEntity for SimulationEntityRecord<P> {
 }
 
 impl<P> SimulationEntityRecord<P> {
+    pub fn new(
+        id: PersistentEntityId,
+        kind: SimulationEntityKind,
+        profile: SimulationProfile,
+        payload: P,
+    ) -> Self {
+        Self {
+            id,
+            kind,
+            profile,
+            lifecycle: EntityLifecycle::default(),
+            generation: 0,
+            suspended: false,
+            payload,
+        }
+    }
+
+    pub fn begin_transition(
+        &mut self,
+        phase: RepresentationPhase,
+    ) -> Result<EntityTransition, ManagedEntityError> {
+        if self.suspended {
+            return Err(EntityRegistryError::InvalidLifecycle.into());
+        }
+        self.lifecycle.begin(&mut self.generation, phase)?;
+        Ok(EntityTransition {
+            entity: self.id,
+            generation: self.generation,
+            phase,
+        })
+    }
+
+    pub fn finish_transition(
+        &mut self,
+        token: EntityTransition,
+        success: bool,
+    ) -> Result<(), ManagedEntityError> {
+        if token.entity != self.id {
+            return Err(crate::LifecycleError::StaleTransition.into());
+        }
+        self.lifecycle
+            .finish(self.generation, token.generation, token.phase, success)?;
+        Ok(())
+    }
+
+    pub fn update(
+        &mut self,
+        generation: u64,
+        change: impl FnOnce(&mut P),
+    ) -> Result<(), ManagedEntityError> {
+        if generation != self.generation {
+            return Err(crate::LifecycleError::StaleTransition.into());
+        }
+        if self.suspended || !self.lifecycle.existence().is_alive() {
+            return Err(EntityRegistryError::InvalidLifecycle.into());
+        }
+        change(&mut self.payload);
+        Ok(())
+    }
+
+    pub fn set_suspended(&mut self, suspended: bool) -> Result<(), ManagedEntityError> {
+        if !self.lifecycle.existence().is_alive()
+            || self.lifecycle.representation() != RepresentationPhase::Absent
+            || self.suspended == suspended
+        {
+            return Err(EntityRegistryError::InvalidLifecycle.into());
+        }
+        self.suspended = suspended;
+        Ok(())
+    }
+
+    pub fn terminate_detached(&mut self) -> Result<(), ManagedEntityError> {
+        if self.lifecycle.representation() != RepresentationPhase::Absent {
+            return Err(EntityRegistryError::InvalidLifecycle.into());
+        }
+        self.lifecycle.terminate(PersistentLife::Removed)?;
+        self.suspended = false;
+        Ok(())
+    }
+
+    pub fn validate_lifecycle(&self) -> Result<(), ManagedEntityError> {
+        if (self.suspended
+            && (!self.lifecycle.existence().is_alive()
+                || self.lifecycle.representation() != RepresentationPhase::Absent))
+            || (self.lifecycle.representation() != RepresentationPhase::Absent
+                && self.generation == 0)
+        {
+            return Err(EntityRegistryError::InvalidLifecycle.into());
+        }
+        Ok(())
+    }
     pub fn kind(&self) -> SimulationEntityKind {
         self.kind
     }
@@ -228,15 +319,7 @@ impl<P> PersistentEntityRegistry<SimulationEntityRecord<P>> {
         payload: P,
     ) -> Result<PersistentEntityId, ManagedEntityError> {
         let id = self.allocate_id()?;
-        self.register(SimulationEntityRecord {
-            id,
-            kind,
-            profile,
-            lifecycle: EntityLifecycle::default(),
-            generation: 0,
-            suspended: false,
-            payload,
-        })?;
+        self.register(SimulationEntityRecord::new(id, kind, profile, payload))?;
         Ok(id)
     }
 
@@ -257,15 +340,7 @@ impl<P> PersistentEntityRegistry<SimulationEntityRecord<P>> {
         expected_generation: u64,
         update: impl FnOnce(&mut P),
     ) -> Result<(), ManagedEntityError> {
-        let record = self.entity_mut(id)?;
-        if record.generation != expected_generation {
-            return Err(crate::LifecycleError::StaleTransition.into());
-        }
-        if record.suspended || !record.lifecycle.existence().is_alive() {
-            return Err(EntityRegistryError::InvalidLifecycle.into());
-        }
-        update(&mut record.payload);
-        Ok(())
+        self.entity_mut(id)?.update(expected_generation, update)
     }
 
     pub fn activate(
@@ -287,16 +362,7 @@ impl<P> PersistentEntityRegistry<SimulationEntityRecord<P>> {
         id: PersistentEntityId,
         phase: RepresentationPhase,
     ) -> Result<EntityTransition, ManagedEntityError> {
-        let record = self.entity_mut(id)?;
-        if record.suspended {
-            return Err(EntityRegistryError::InvalidLifecycle.into());
-        }
-        record.lifecycle.begin(&mut record.generation, phase)?;
-        Ok(EntityTransition {
-            entity: id,
-            generation: record.generation,
-            phase,
-        })
+        self.entity_mut(id)?.begin_transition(phase)
     }
 
     /// The host must confirm actual attach/detach or report failure. Tokens
@@ -306,52 +372,23 @@ impl<P> PersistentEntityRegistry<SimulationEntityRecord<P>> {
         token: EntityTransition,
         success: bool,
     ) -> Result<(), ManagedEntityError> {
-        let record = self.entity_mut(token.entity)?;
-        record
-            .lifecycle
-            .finish(record.generation, token.generation, token.phase, success)?;
-        Ok(())
-    }
-
-    fn detached_alive(
-        &mut self,
-        id: PersistentEntityId,
-    ) -> Result<&mut SimulationEntityRecord<P>, ManagedEntityError> {
-        let record = self.entity_mut(id)?;
-        if !record.lifecycle.existence().is_alive()
-            || record.lifecycle.representation() != RepresentationPhase::Absent
-        {
-            return Err(EntityRegistryError::InvalidLifecycle.into());
-        }
-        Ok(record)
+        self.entity_mut(token.entity)?
+            .finish_transition(token, success)
     }
 
     /// Pause logical simulation only after the host has detached its handles.
     pub fn suspend(&mut self, id: PersistentEntityId) -> Result<(), ManagedEntityError> {
-        let record = self.detached_alive(id)?;
-        if record.suspended {
-            return Err(EntityRegistryError::InvalidLifecycle.into());
-        }
-        record.suspended = true;
-        Ok(())
+        self.entity_mut(id)?.set_suspended(true)
     }
 
     pub fn resume(&mut self, id: PersistentEntityId) -> Result<(), ManagedEntityError> {
-        let record = self.detached_alive(id)?;
-        if !record.suspended {
-            return Err(EntityRegistryError::InvalidLifecycle.into());
-        }
-        record.suspended = false;
-        Ok(())
+        self.entity_mut(id)?.set_suspended(false)
     }
 
     /// Destruction is terminal; an attached or transitioning record must
     /// first be detached, so no host representation is silently orphaned.
     pub fn destroy(&mut self, id: PersistentEntityId) -> Result<(), ManagedEntityError> {
-        let record = self.detached_alive(id)?;
-        record.lifecycle.terminate(PersistentLife::Removed)?;
-        record.suspended = false;
-        Ok(())
+        self.entity_mut(id)?.terminate_detached()
     }
 
     /// Restore logical state with no transient handles. Previously attached

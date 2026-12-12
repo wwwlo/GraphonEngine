@@ -516,7 +516,7 @@ impl World {
             mods: crate::mods::stamps(),
             ges,
             runtime: RuntimeSave {
-                alife: self.alife_capture(),
+                alife: self.alife_capture()?,
                 play_time_s: self.play_time_s,
                 play_cam: Some(self.play_cam.into()),
                 machine_fade_scale: self.machine_fade_scale,

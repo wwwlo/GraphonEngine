@@ -173,3 +173,26 @@ fn long_world_simulation(){
     }
     assert_eq!(world.runtime().clock().tick().get(),864_000);
 }
+
+#[test]
+fn mixed_registry_shares_ids_and_restores_legacy_and_generic_records() {
+    use graphon_simulation::{PersistentEntity, SimulationEntityKind, SimulationProfile, RepresentationPhase};
+    let mut registry=AgentRegistry::default();
+    let npc=registry.spawn(asset(1),region(1),100.0).unwrap();
+    let pose=[1.0;16];
+    let object=registry.register_object(SimulationEntityKind::Vehicle,SimulationProfile::default(),
+        SimulationObjectState{node_uid:999,region:region(1),transform:pose}).unwrap();
+    assert!(object>npc);
+    assert_eq!(registry.register(AgentRecord::new(object,asset(1),region(1),100.)),Err(RegistryError::DuplicateId));
+    assert_eq!(registry.len(),1);
+    assert_eq!(registry.entity_count(),2);
+    registry.confirm_object_residency(object,true,pose).unwrap();
+    let yaml=serde_yaml_ng::to_string(&registry.checkpoint()).unwrap();
+    let mut restored=AgentRegistry::restore(serde_yaml_ng::from_str(&yaml).unwrap()).unwrap();
+    assert_eq!(restored.object_for_node(999),Some(object));
+    assert_eq!(restored.object(object).unwrap().lifecycle().representation(),RepresentationPhase::Attached);
+    restored.confirm_object_residency(object,false,pose).unwrap();
+    restored.destroy_object(object).unwrap();
+    assert_eq!(restored.object_for_node(999),None);
+    assert!(restored.spawn(asset(1),region(1),100.).unwrap()>object);
+}

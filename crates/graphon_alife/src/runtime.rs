@@ -214,6 +214,16 @@ impl SimulationRuntime {
     }
 
     pub fn registry(&self) -> &AgentRegistry { &self.registry }
+    pub fn register_object(&mut self, kind: graphon_simulation::SimulationEntityKind,
+        profile: graphon_simulation::SimulationProfile, state: crate::SimulationObjectState) -> Result<AgentId, RegistryError> {
+        self.registry.register_object(kind, profile, state)
+    }
+    pub fn confirm_object_residency(&mut self, id: AgentId, resident: bool, transform: [f32;16]) -> Result<(), RegistryError> {
+        self.registry.confirm_object_residency(id, resident, transform)
+    }
+    pub fn destroy_object(&mut self, id: AgentId) -> Result<(), RegistryError> {
+        self.registry.destroy_object(id)
+    }
     pub fn config(&self) -> SimulationConfig { self.config }
     pub(crate) fn registry_mut(&mut self) -> &mut AgentRegistry { &mut self.registry }
     pub fn clock(&self) -> &WorldClock { &self.clock }

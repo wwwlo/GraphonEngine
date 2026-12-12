@@ -276,6 +276,29 @@ fn main() {
     world.alife_validate_residency().expect("ownership after rejected load");
     println!("SIMULATION_REJECTED_SAVE_ATOMIC PASS");
     world.apply_save(&migrated).expect("restore migrated save");
+    // Real mixed scene: persistent NPCs plus authored/explicitly registered
+    // scene objects. The actual engine owns the physical representation.
+    use graphon_simulation::{PersistentEntity, SimulationEntityKind, SimulationProfile, RepresentationPhase, PersistentLife};
+    let dynamic = world.spawn_gameplay_object("registry dynamic probe","cube",
+        glam::Mat4::from_translation(Vec3::new(96., 8., 4.)),None);
+    let physical = world.spawn_gameplay_object("registry physical probe","cube",
+        glam::Mat4::from_translation(Vec3::new(98., 8., 4.)),
+        Some(graphon_physics::BodyParams{kind:graphon_physics::BodyKind::Dynamic,..Default::default()}));
+    assert_ne!(dynamic,0); assert_ne!(physical,0);
+    let a=world.simulation_register_entity(dynamic,SimulationEntityKind::Dynamic,SimulationProfile::default()).unwrap();
+    let b=world.simulation_register_entity(physical,SimulationEntityKind::Physical,SimulationProfile::default()).unwrap();
+    assert_ne!(a,b);
+    assert!(world.simulation_register_entity(dynamic,SimulationEntityKind::Dynamic,SimulationProfile::default()).is_err());
+    let npc=world.alife_nameplates(world.play_cam.pos,1000.,256)[0].root;
+    assert!(world.simulation_register_entity(npc,SimulationEntityKind::Physical,SimulationProfile::default()).is_err());
+    for id in [a,b]{
+        let record=world.simulation_object(id).unwrap();
+        assert_eq!(record.payload().region,region(3));
+        assert_eq!(record.lifecycle().representation(),RepresentationPhase::Attached);
+        assert!(world.alife_session.as_ref().unwrap().living.runtime().registry().get(id).is_none());
+    }
+    let mixed=world.capture_save("mixed loaded").unwrap();
+    world.apply_save(&SaveFile::from_yaml(&mixed.to_yaml().unwrap()).unwrap()).unwrap();
     let after = world.alife_debug_snapshot(None, 100).unwrap();
     assert_eq!(before.tick, after.tick);
     assert_eq!(before.total_agents, after.total_agents);
@@ -315,5 +338,25 @@ fn main() {
         .alife_nameplates(world.play_cam.pos, 1000., 256)
         .iter()
         .all(|p| p.region == region(1)));
+    for id in [a,b]{
+        assert_eq!(world.simulation_object(id).unwrap().lifecycle().representation(),RepresentationPhase::Absent);
+    }
+    assert!(world.world_transform_of(dynamic).is_none());
+    assert!(world.world_transform_of(physical).is_none());
+    assert!(!world.remove_gameplay_object(physical));
+    assert_eq!(world.simulation_object_for_node(physical),Some(b));
+    // Round-trip the dormant mixed region, then use the real streaming loader.
+    let dormant=world.capture_save("mixed dormant").unwrap();
+    world.apply_save(&SaveFile::from_yaml(&dormant.to_yaml().unwrap()).unwrap()).unwrap();
+    visit(&mut world,96.,3);
+    for (node,id) in [(dynamic,a),(physical,b)]{
+        assert_eq!(world.simulation_object_for_node(node),Some(id));
+        assert_eq!(world.simulation_object(id).unwrap().lifecycle().representation(),RepresentationPhase::Attached);
+        assert!(world.world_transform_of(node).is_some());
+        assert!(world.remove_gameplay_object(node));
+        assert_eq!(world.simulation_object(id).unwrap().lifecycle().existence(),PersistentLife::Removed);
+        assert_eq!(world.simulation_object_for_node(node),None);
+    }
+    println!("SIMULATION_MIXED_REGISTRY PASS");
     println!("ALIFE_SCENE_SMOKE PASS");
 }
