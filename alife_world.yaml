@@ -19,6 +19,7 @@ agents:
   - { id: 107, prefab: 7000202, region: 1, position: [5, 0, -4], max_health: 100.0, presentation: { root_height: 1.05 }, inventory: [{ id: 10002, asset: 9102, quantity: 1 }] }
   - { id: 108, prefab: 7000201, region: 3, position: [91, 0, 2], max_health: 100.0, presentation: { root_height: 1.05 } }
 stream_primary: false
+streaming_budget: { max_in_flight: 8, max_loads_per_frame: 2, max_attaches_per_frame: 2, max_unloads_per_frame: 1 }
 streaming:
   - { region: 1, min: [-24, -10, -16], max: [24, 30, 16], load_distance: 12, unload_distance: 28 }
   - { region: 2, min: [24, -10, -16], max: [72, 30, 16], load_distance: 12, unload_distance: 28 }

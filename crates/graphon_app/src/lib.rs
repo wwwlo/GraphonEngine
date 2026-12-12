@@ -58,6 +58,7 @@ pub mod rails;
 pub mod refs_index;
 pub mod render_graph_panel;
 pub mod render_thread;
+pub use graphon_simulation_gpu as simulation_gpu;
 pub mod ribbon;
 pub mod ribbon_icons;
 pub mod rt_preview;

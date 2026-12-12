@@ -114,6 +114,7 @@ pub struct AlifeWorldDefinition {
     pub portals:Vec<Portal>,
     pub agents:Vec<AlifeAgentDefinition>,
     #[serde(default)] pub streaming:Vec<RegionStreamingPolicy>,
+    #[serde(default)] pub streaming_budget:graphon_simulation::StreamingBudget,
     #[serde(default)] pub local_bakes:Vec<RegionNavBake>,
     #[serde(default)] pub portal_capacity:BTreeMap<PortalId,u32>,
     #[serde(default)] pub portal_markers:Vec<PortalMarkers>,
@@ -192,6 +193,7 @@ pub struct AlifeSave {
     #[serde(default)] pub animation_cache:BTreeMap<AgentId,String>,
     #[serde(default)] pub presentation:BTreeMap<AgentId,AgentPresentation>,
     #[serde(default)] pub streaming:Vec<RegionStreamingPolicy>,
+    #[serde(default)] pub streaming_budget:graphon_simulation::StreamingBudget,
     #[serde(default)] pub lod:LodConfig,
     #[serde(default)] pub lod_overrides:BTreeMap<AgentId,AiLod>,
     #[serde(default)] pub region_ui:BTreeMap<RegionId,String>,
@@ -215,7 +217,16 @@ pub struct AlifeSession {
     static_entities:BTreeMap<RegionId,Vec<u64>>,
     io:Option<crate::background::BackgroundExecutor>,
     pending:BTreeMap<u64,RegionToken>,
+    streaming_budget:graphon_simulation::StreamingBudget,
+    ready_regions:std::collections::VecDeque<crate::background::Completion>,
+    streaming_inputs:Vec<graphon_simulation::StreamingInput>,
+    streaming_requests:Vec<graphon_simulation::StreamingRequest>,
+    spatial_sample:Option<crate::simulation_gpu::SpatialBandSample>,
+    spatial_sample_at:Option<std::time::Instant>,
+    spatial_pending:Option<std::sync::mpsc::Receiver<Result<crate::simulation_gpu::SpatialBandSample,String>>>,
+    spatial_gpu_failed:bool,
     reports:Vec<TickReport>,
+    batch_scratch:Vec<Result<Action,crate::background::BatchError>>,
     fractional_ns:f64,
     lod_config:LodConfig,
     presentation:BTreeMap<AgentId,AgentPresentation>,
@@ -239,7 +250,7 @@ pub struct AlifeSession {
 }
 impl AlifeSession {
     fn new(living:LivingWorld,primary:RegionId)->Self{
-        Self{living,portable_graph_owners:BTreeMap::new(),names:AlifeDisplayNames::default(),primary,player_region:primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),reports:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false,templates:BTreeMap::new(),lod_overrides:BTreeMap::new(),retry_lod:BTreeMap::new(),region_ui:BTreeMap::new(),region_probes:BTreeMap::new(),loot_prefab:None,loot_visuals:BTreeMap::new(),asset_keep:None,gc_pending:false,portal_yaw:BTreeMap::new(),stream_primary:false,dormant:BTreeMap::new(),opaque_shader_leases:BTreeMap::new()}
+        Self{living,portable_graph_owners:BTreeMap::new(),names:AlifeDisplayNames::default(),primary,player_region:primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),streaming_budget:Default::default(),ready_regions:Default::default(),streaming_inputs:Vec::new(),streaming_requests:Vec::new(),spatial_sample:None,spatial_sample_at:None,spatial_pending:None,spatial_gpu_failed:false,reports:Vec::new(),batch_scratch:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false,templates:BTreeMap::new(),lod_overrides:BTreeMap::new(),retry_lod:BTreeMap::new(),region_ui:BTreeMap::new(),region_probes:BTreeMap::new(),loot_prefab:None,loot_visuals:BTreeMap::new(),asset_keep:None,gc_pending:false,portal_yaw:BTreeMap::new(),stream_primary:false,dormant:BTreeMap::new(),opaque_shader_leases:BTreeMap::new()}
     }
     fn capture_portable_graphs(&mut self,world:&World){
         for entry in &world.play_bg{
@@ -302,9 +313,10 @@ impl AlifeSession {
         Ok(())
     }
     fn save(&self)->AlifeSave{
-        AlifeSave{schema:2,logical:self.living.checkpoint(),primary:self.primary,player_region:Some(self.player_region),loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone(),lod:self.lod_config,lod_overrides:self.lod_overrides.clone(),region_ui:self.region_ui.clone(),region_probes:self.region_probes.clone(),loot_prefab:self.loot_prefab,loot_visuals:self.loot_visuals.clone(),asset_keep:self.asset_keep.clone(),portal_yaw:self.portal_yaw.clone(),stream_primary:self.stream_primary,dormant:self.dormant.clone(),opaque_shader_leases:self.opaque_shader_leases.clone()}
+        AlifeSave{schema:2,logical:self.living.checkpoint(),primary:self.primary,player_region:Some(self.player_region),loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone(),streaming_budget:self.streaming_budget,lod:self.lod_config,lod_overrides:self.lod_overrides.clone(),region_ui:self.region_ui.clone(),region_probes:self.region_probes.clone(),loot_prefab:self.loot_prefab,loot_visuals:self.loot_visuals.clone(),asset_keep:self.asset_keep.clone(),portal_yaw:self.portal_yaw.clone(),stream_primary:self.stream_primary,dormant:self.dormant.clone(),opaque_shader_leases:self.opaque_shader_leases.clone()}
     }
     fn request_load(&mut self,world:&World,region:RegionId)->Result<(),String>{
+        if self.pending.len()>=self.streaming_budget.max_in_flight{return Err("simulation streaming budget exhausted".into())}
         let uid=self.living.residency.scene(region).ok_or("unknown A-Life region")?;
         let dormant=self.dormant.get(&region).cloned();
         let path=if dormant.is_some(){String::new()}else{let rel=world.assets.path_of(uid.get()).ok_or("region scene UID not resolved")?;crate::gltf::resolve_asset_path(rel).to_string_lossy().to_string()};
@@ -312,7 +324,8 @@ impl AlifeSession {
         let mut used:std::collections::HashSet<_>=world.alife_entity_ids().into_iter().collect();
         used.extend(self.dormant.values().flat_map(|d|d.entities.iter().copied()));
         let token=self.living.residency.begin(region,ResidencyState::Loading).map_err(|e|format!("{e:?}"))?;
-        let io=self.io.get_or_insert_with(||crate::background::BackgroundExecutor::new(1,8));
+        let capacity=self.streaming_budget.max_in_flight;
+        let io=self.io.get_or_insert_with(||crate::background::BackgroundExecutor::new(1,capacity));
         let key=crate::background::TaskKey::new("alife-region",region.get().to_string(),token.generation);
         match io.try_submit(key,move |cancel|{
             if cancel.is_cancelled(){return Err("cancelled".to_owned())}
@@ -326,7 +339,9 @@ impl AlifeSession {
     }
     fn poll_loads(&mut self,world:&mut World){
         let Some(io)=&self.io else{return};
-        for completion in io.drain_ready(){
+        self.ready_regions.extend(io.drain_ready());
+        for _ in 0..self.streaming_budget.max_attaches_per_frame{
+            let Some(completion)=self.ready_regions.pop_front()else{break};
             let Some(token)=self.pending.remove(&completion.id)else{continue};
             let result=completion.downcast::<Result<PreparedRegion,String>>();
             let prepared=match result{
@@ -373,17 +388,28 @@ impl AlifeSession {
     fn cancel_load(&mut self,region:RegionId){
         let Some((id,token))=self.pending.iter().find(|(_,t)|t.region==region).map(|(i,t)|(*i,*t))else{return};
         if let Some(io)=&self.io{io.cancel(&crate::background::TaskKey::new("alife-region",region.get().to_string(),token.generation));}
-        self.pending.remove(&id);let _=self.living.residency.rollback(token);
+        self.pending.remove(&id);self.ready_regions.retain(|c|c.id!=id);let _=self.living.residency.rollback(token);
     }
     fn auto_stream(&mut self,world:&mut World){
-        for policy in self.streaming.clone(){
+        use graphon_simulation::{StreamingInput, StreamingRequest, plan_streaming};
+        self.streaming_inputs.clear();
+        for policy in &self.streaming{
             if policy.region==self.primary&&!self.stream_primary{continue}
             let distance=policy.distance(world.play_cam.pos);
             if distance==0.{let _=self.living.residency.pin(policy.region,Pin::Observer);}else{self.living.residency.unpin(policy.region,Pin::Observer);}
-            match self.living.residency.state(policy.region){
-                Some(ResidencyState::Unloaded) if distance<=policy.load_distance||self.living.residency.pinned(policy.region)=>{if let Err(e)=self.request_load(world,policy.region){log::warn!("A-Life load: {e}");}},
-                Some(ResidencyState::Loading) if distance>policy.unload_distance&&!self.living.residency.pinned(policy.region)=>self.cancel_load(policy.region),
-                Some(ResidencyState::Loaded) if distance>policy.unload_distance=>{let _=self.unload(world,policy.region);},
+            if let Some(state)=self.living.residency.state(policy.region){
+                self.streaming_inputs.push(StreamingInput{region:policy.region,state,distance,load_distance:policy.load_distance,unload_distance:policy.unload_distance,pinned:self.living.residency.pinned(policy.region)});
+            }
+        }
+        let budget=self.streaming_budget;
+        plan_streaming(&mut self.streaming_inputs,budget,self.pending.len(),&mut self.streaming_requests);
+        for index in 0..self.streaming_requests.len(){
+            match self.streaming_requests[index]{
+                StreamingRequest::Cancel(region)=>self.cancel_load(region),
+                StreamingRequest::Unload(region)=>{let _=self.unload(world,region);},
+                StreamingRequest::Load(region) if self.pending.len()<budget.max_in_flight=>{
+                    if let Err(e)=self.request_load(world,region){log::warn!("Simulation streaming load: {e}");}
+                },
                 _=>{}
             }
         }
@@ -685,7 +711,7 @@ impl World {
                     log::warn!("A-Life requires an authored primary region");return
                 };
                 AlifeWorldDefinition{primary,regions:Vec::new(),portals:Vec::new(),
-                    agents:Vec::new(),streaming:Vec::new(),local_bakes:Vec::new(),
+                    agents:Vec::new(),streaming:Vec::new(),streaming_budget:Default::default(),local_bakes:Vec::new(),
                     portal_capacity:BTreeMap::new(),portal_markers:Vec::new(),
                     stream_primary:false,opaque_shader_leases:BTreeMap::new(),
                     loot_prefab:None,lod:LodConfig::default(),channel_lod:Default::default()}
@@ -782,13 +808,13 @@ impl World {
             presentation.insert(a.id,a.presentation);
         }
         if !def.lod.valid(){return Err("invalid LOD configuration".into())}
-        if def.streaming.iter().any(|p|!p.valid()||living.navigation.region(p.region).is_none()){return Err("invalid streaming policy".into())}
+        if !def.streaming_budget.valid()||def.streaming.iter().any(|p|!p.valid()||living.navigation.region(p.region).is_none())||def.streaming.iter().map(|p|p.region).collect::<BTreeSet<_>>().len()!=def.streaming.len(){return Err("invalid streaming policy or budget".into())}
         living.initialize_decisions();
         let mut session=AlifeSession::new(living,def.primary);
         session.names=AlifeDisplayNames::load(&self.project_path);
         session.portal_yaw=portal_yaw;session.stream_primary=def.stream_primary;session.opaque_shader_leases=def.opaque_shader_leases;
         session.loot_prefab=def.loot_prefab;session.asset_keep=Some(AssetKeep::capture(self));
-        session.navmeshes=navmeshes;session.presentation=presentation;session.streaming=def.streaming;session.lod_config=def.lod;
+        session.navmeshes=navmeshes;session.presentation=presentation;session.streaming=def.streaming;session.streaming_budget=def.streaming_budget;session.lod_config=def.lod;
         let settings=self.project.alife.settings();session.lod_config.max_online=settings.max_active_agents as usize;session.lod_config.max_changes=settings.max_materializations_per_frame as usize;
         session.mark_loaded(def.primary,self.alife_entity_ids(),self.navmesh.clone())?;
         if !session.stream_primary{session.living.residency.pin(def.primary,Pin::Session).map_err(|e|format!("{e:?}"))?;}
@@ -964,8 +990,9 @@ impl World {
             if nanos<u64::MAX as f64{
                 s.fractional_ns=nanos-nanos.floor();
                 let elapsed=Duration::from_nanos(nanos.floor() as u64);
-                let mut executor=crate::alife_executor::AlifeBatchExecutor::new(&self.behavior_executor,64);
+                let mut executor=crate::alife_executor::AlifeBatchExecutor::with_scratch(&self.behavior_executor,64,std::mem::take(&mut s.batch_scratch));
                 if let Err(e)=s.living.advance(elapsed,&mut executor,|_|Action::None,&mut s.reports){log::warn!("A-Life advance: {e:?}");}
+                s.batch_scratch=executor.into_scratch();
                 for delivery in s.living.strategic.drain_deliveries(){
                     let Some(agent)=AgentId::new(delivery.listener).ok()else{continue};
                     let Some(binding)=s.living.bridge.binding(agent)else{continue};
@@ -1111,6 +1138,43 @@ impl World {
             Some(AiLod::Abstract)=>1.0,
             Some(AiLod::Strategic)=>2.0,
             _=>0.0,
+        }
+    }
+    pub fn simulation_streaming_stats(&self)->Option<(graphon_simulation::StreamingBudget,usize,usize)>{
+        let s=self.alife_session.as_ref()?;
+        Some((s.streaming_budget,s.pending.len(),s.ready_regions.len()))
+    }
+    pub fn simulation_spatial_sample(&self)->Option<crate::simulation_gpu::SpatialBandSample>{
+        self.alife_session.as_ref()?.spatial_sample
+    }
+    /// Spatial diagnostics never influence authoritative simulation.
+    pub fn sample_simulation_spatial(&mut self,render:&crate::render_thread::RenderThread){
+        use crate::simulation_gpu::{SpatialBatch,MIN_GPU_BATCH,MAX_GPU_BATCH};
+        use std::sync::mpsc::{self,TryRecvError};
+        if !self.playing{return}
+        let Some(s)=self.alife_session.as_mut()else{return};
+        if let Some(pending)=s.spatial_pending.as_ref(){
+            match pending.try_recv(){
+                Ok(Ok(sample))=>{s.spatial_sample=Some(sample);s.spatial_pending=None;},
+                Ok(Err(e))=>{log::warn!("Simulation GPU batch failed: {e}");s.spatial_pending=None;s.spatial_gpu_failed=true;},
+                Err(TryRecvError::Disconnected)=>{s.spatial_pending=None;s.spatial_gpu_failed=true;},
+                Err(TryRecvError::Empty)=>return,
+            }
+        }
+        if !s.living.debugger.enabled(){return}
+        let now=std::time::Instant::now();
+        if s.spatial_sample_at.is_some_and(|t|now.duration_since(t)<Duration::from_secs(1)){return}
+        s.spatial_sample_at=Some(now);
+        let (reply,receiver)=mpsc::channel();
+        let job=SpatialBatch{tick:s.living.runtime().clock().tick(),eye:self.play_cam.pos.to_array(),
+            distances:[s.lod_config.full,s.lod_config.reduced,s.lod_config.strategic],
+            positions:s.living.runtime().registry().records().filter(|r|r.is_alive()).map(|r|r.position).collect(),reply};
+        if s.spatial_gpu_failed||job.positions.len()<MIN_GPU_BATCH||job.positions.len()>MAX_GPU_BATCH{
+            s.spatial_sample=Some(job.cpu());return
+        }
+        match render.try_simulation_batch(job){
+            Ok(())=>s.spatial_pending=Some(receiver),
+            Err(job)=>s.spatial_sample=Some(job.cpu()),
         }
     }
     pub fn alife_lod_diagnostics(&self)->Option<&[(LodDecision,Result<(),BridgeError>)]>{self.alife_session.as_ref().map(|s|s.living.lod_diagnostics())}
@@ -1641,7 +1705,7 @@ impl World {
         s.portal_yaw=save.portal_yaw;
         if s.portal_yaw.iter().any(|(id,yaw)|!yaw.is_finite()||s.living.navigation.portal(*id).is_none()){return Err("invalid saved portal orientation".into())}
         s.region_ui=save.region_ui;s.region_probes=save.region_probes;s.loot_prefab=save.loot_prefab;s.asset_keep=save.asset_keep.or_else(||Some(AssetKeep::capture(self)));
-        s.presentation=save.presentation;s.streaming=save.streaming;s.animation_cache=save.animation_cache;s.lod_config=save.lod;s.lod_overrides=save.lod_overrides;
+        s.presentation=save.presentation;s.streaming=save.streaming;s.streaming_budget=save.streaming_budget;s.animation_cache=save.animation_cache;s.lod_config=save.lod;s.lod_overrides=save.lod_overrides;
         if !s.lod_config.valid(){return Err("invalid saved LOD configuration".into())}
         let settings=self.project.alife.settings();s.lod_config.max_online=settings.max_active_agents as usize;s.lod_config.max_changes=settings.max_materializations_per_frame as usize;
         for region in s.living.navigation.regions(){if region.id!=s.primary{if let Some(nav)=read_region_nav(&self.assets,region)?{s.navmeshes.insert(region.id,nav);}}}
@@ -1684,7 +1748,7 @@ impl World {
         if s.living.runtime().registry().records().any(|r|r.life()==LifeState::Active&&s.living.bridge.binding(r.id).is_none()){return Err("missing active agent binding".into())}
         if s.living.runtime().registry().records().any(|r|matches!(r.life(),LifeState::Activating|LifeState::Deactivating)){return Err("save contains unfinished agent transition".into())}
         if s.presentation.iter().any(|(id,p)|!p.valid()||s.living.runtime().registry().get(*id).is_none()){return Err("invalid saved presentation policy".into())}
-        if s.streaming.iter().any(|p|!p.valid()||s.living.navigation.region(p.region).is_none()){return Err("invalid saved streaming policy".into())}
+        if !s.streaming_budget.valid()||s.streaming.iter().any(|p|!p.valid()||s.living.navigation.region(p.region).is_none())||s.streaming.iter().map(|p|p.region).collect::<BTreeSet<_>>().len()!=s.streaming.len(){return Err("invalid saved streaming policy or budget".into())}
         Ok(s)
     }
     pub(super) fn install_alife_restore(&mut self,mut s:AlifeSession){

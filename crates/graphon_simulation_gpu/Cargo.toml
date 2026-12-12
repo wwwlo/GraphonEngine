@@ -1,0 +1,12 @@
+[package]
+name = "graphon_simulation_gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+graphon_simulation = { path = "../graphon_simulation" }
+wgpu = "30.0.1"
+
+[dev-dependencies]
+pollster = "1.0.1"

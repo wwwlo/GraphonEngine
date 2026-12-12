@@ -1,7 +1,7 @@
 use crate::{
     deterministic_random, AgentId, AgentRecord, AgentRegistry, AlifeError, AssetUid,
     ClaimKey, ClockCheckpoint, FactionId, RegionId, RegistryCheckpoint, RegistryError,
-    ScheduledJob, Scheduler, SimulationConfig, SimulationTick, SquadId, TaskId, WorldClock,
+    ScheduledJob, Scheduler, SelectionScratch, SimulationConfig, SimulationTick, SquadId, TaskId, WorldClock,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -185,6 +185,7 @@ pub struct SimulationRuntime {
     scale_remainder: u32,
     snapshot: Arc<SimulationSnapshot>,
     selected: Vec<ScheduledJob>,
+    selection_scratch: SelectionScratch,
     jobs: Vec<EvaluationJob>,
     output: Vec<Result<Action, EvaluationError>>,
     commands: Vec<Command>,
@@ -204,6 +205,7 @@ impl SimulationRuntime {
             scale_remainder: 0,
             snapshot: Arc::new(SimulationSnapshot::default()),
             selected: Vec::new(),
+            selection_scratch: SelectionScratch::default(),
             jobs: Vec::new(),
             output: Vec::new(),
             commands: Vec::new(),
@@ -361,13 +363,14 @@ impl SimulationRuntime {
     where E: JobExecutor, F: Fn(&EvaluationJob) -> Action + Send + Sync + 'static {
         let capacities = [
             self.snapshot.records.capacity(), self.selected.capacity(), self.jobs.capacity(),
-            self.output.capacity(), self.commands.capacity(),
+            self.output.capacity(), self.commands.capacity(), self.selection_scratch.capacity(),
         ];
         let selection_start = Instant::now();
         let selection = self.scheduler.select_into_with_stats(
             tick,
             self.config.settings().max_work_per_tick as usize,
             &mut self.selected,
+            &mut self.selection_scratch,
         );
         let selection_nanos = selection_start.elapsed().as_nanos();
         let due_jobs = selection.due_jobs;
@@ -435,7 +438,7 @@ impl SimulationRuntime {
         }
         let after = [
             self.snapshot.records.capacity(), self.selected.capacity(), self.jobs.capacity(),
-            self.output.capacity(), self.commands.capacity(),
+            self.output.capacity(), self.commands.capacity(), self.selection_scratch.capacity(),
         ];
         self.metrics = RuntimeMetrics {
             queue_depth: self.scheduler.len(),

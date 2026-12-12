@@ -9,6 +9,7 @@ members = [
     "crates/graphon_jolt",
     "crates/graphon_behavior",
     "crates/graphon_simulation",
+    "crates/graphon_simulation_gpu",
     "crates/graphon_navigation",
     "crates/graphon_alife",
     "crates/graphon_ui",

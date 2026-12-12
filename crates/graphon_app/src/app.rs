@@ -1224,6 +1224,7 @@ impl App {
             }
             let (cloth, soft_body, rods) =
                 crate::deformable_runtime::collect_play_frames(&self.world);
+            self.world.sample_simulation_spatial(render);
             render.send(Job::Frame {
                 snapshot: Box::new(snapshot),
                 cloth,

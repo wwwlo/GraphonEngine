@@ -1598,6 +1598,8 @@ dependencies = [
  "graphon_navigation",
  "graphon_physics",
  "graphon_render",
+ "graphon_simulation",
+ "graphon_simulation_gpu",
  "graphon_ui",
  "image",
  "log",
@@ -1715,6 +1717,15 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_yaml_ng",
+]
+
+[[package]]
+name = "graphon_simulation_gpu"
+version = "0.1.0"
+dependencies = [
+ "graphon_simulation",
+ "pollster 1.0.1",
+ "wgpu",
 ]
 
 [[package]]

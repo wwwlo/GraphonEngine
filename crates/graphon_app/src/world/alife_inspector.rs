@@ -322,6 +322,7 @@ impl World {
                     portals: Vec::new(),
                     agents: Vec::new(),
                     streaming: Vec::new(),
+                    streaming_budget: Default::default(),
                     local_bakes: Vec::new(),
                     portal_capacity: BTreeMap::new(),
                     portal_markers: Vec::new(),

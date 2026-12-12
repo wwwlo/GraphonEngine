@@ -86,6 +86,7 @@ pub enum Job {
 /// Ручка рендер-потока. Drop отправителя останавливает поток.
 pub struct RenderThread {
     tx: Option<std::sync::mpsc::Sender<Job>>,
+    simulation_tx: std::sync::mpsc::SyncSender<crate::simulation_gpu::SpatialBatch>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -102,11 +103,13 @@ impl RenderThread {
         rt_preview: std::sync::Arc<crate::rt_preview::RtPreview>,
     ) -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        let (simulation_tx, simulation_rx) = std::sync::mpsc::sync_channel(1);
         let handle = std::thread::Builder::new()
             .name("graphon-render".into())
             .spawn(move || {
                 run(
                     rx,
+                    simulation_rx,
                     surface,
                     instance,
                     window,
@@ -121,8 +124,15 @@ impl RenderThread {
             .expect("не удалось запустить рендер-поток");
         Self {
             tx: Some(tx),
+            simulation_tx,
             handle: Some(handle),
         }
+    }
+
+    pub fn try_simulation_batch(&self,job:crate::simulation_gpu::SpatialBatch)->Result<(),crate::simulation_gpu::SpatialBatch>{
+        self.simulation_tx.try_send(job).map_err(|e|match e{
+            std::sync::mpsc::TrySendError::Full(job)|std::sync::mpsc::TrySendError::Disconnected(job)=>job,
+        })
     }
 
     pub fn send(&self, job: Job) {
@@ -711,6 +721,7 @@ impl OutputPacing {
 
 fn run(
     rx: std::sync::mpsc::Receiver<Job>,
+    simulation_rx: std::sync::mpsc::Receiver<crate::simulation_gpu::SpatialBatch>,
     surface: wgpu::Surface<'static>,
     instance: wgpu::Instance,
     window: Arc<Window>,
@@ -823,7 +834,19 @@ fn run(
     // по кругу «present → request_redraw → extract → Frame», темп задаёт
     // рендер-поток (vsync), а главный поток не успевает за очередью.
     window.request_redraw();
+    // Separate bounded work channel; frame coalescing cannot discard a batch.
+    let mut simulation_gpu:Option<crate::simulation_gpu::SpatialGpuExecutor>=None;
     loop {
+        if let Some(executor)=simulation_gpu.as_mut(){
+            if executor.busy(){let _=gfx.device.poll(wgpu::PollType::Poll);}
+            executor.poll();
+        }
+        if simulation_gpu.as_ref().is_none_or(|e|!e.busy()){
+            if let Ok(job)=simulation_rx.try_recv(){
+                simulation_gpu.get_or_insert_with(||crate::simulation_gpu::SpatialGpuExecutor::new(&gfx.device))
+                    .submit(&gfx.device,&gfx.queue,job);
+            }
+        }
         // Ждём с таймаутом, а не вечно: request_redraw может быть молча
         // проглочен обработчиком WM_PAINT в winit (флаг перезаписывается на
         // входе, висящий internal-paint поглощает DefWindowProcW). Один

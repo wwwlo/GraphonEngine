@@ -29,6 +29,7 @@ struct GraphState {
     initialized: bool,
     was_live: bool,
     filter: String,
+    spatial_sample: Option<crate::simulation_gpu::SpatialBandSample>,
 }
 fn id() -> egui::Id {
     egui::Id::new("alife_global_graph_v1")
@@ -599,6 +600,7 @@ pub(super) fn show(ctx: &egui::Context, world: &World) {
         }
         state.last_refresh = now;
     }
+    state.spatial_sample=world.simulation_spatial_sample();
     show_window(ctx, &mut state);
     ctx.data_mut(|d| d.insert_temp(id(), state));
 }
@@ -624,6 +626,11 @@ fn show_window(ctx: &egui::Context, state: &mut GraphState) -> Option<Rect> {
                 ui.checkbox(&mut state.show_closed, "Закрытые порталы");
                 ui.label(format!("Масштаб {:.0}%", state.zoom * 100.));
             });
+            if let Some(sample)=state.spatial_sample{
+                ui.label(format!("Distance bands ({}, tick {}): {} / {} / {} / {}",
+                    if sample.gpu{"GPU"}else{"CPU"},sample.tick.get(),
+                    sample.counts[0],sample.counts[1],sample.counts[2],sample.counts[3]));
+            }
             if let Some(s) = state.snapshot.clone() {
                 ui.label(format!(
                     "{} | такт {} | регионы {} | порталы {} | НПС {} | в мире {}",

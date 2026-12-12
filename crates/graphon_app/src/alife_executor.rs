@@ -20,6 +20,10 @@ impl<'a> AlifeBatchExecutor<'a> {
         }
     }
 
+    pub fn with_scratch(pool:&'a BatchExecutor,serial_threshold:usize,scratch:Vec<Result<Action,BatchError>>)->Self{
+        Self{pool,force_workers:false,serial_threshold,scratch}
+    }
+    pub fn into_scratch(self)->Vec<Result<Action,BatchError>>{self.scratch}
     /// Diagnostic A/B mode; not the default gameplay policy.
     pub fn force_workers(&mut self, force: bool) {
         self.force_workers = force;
