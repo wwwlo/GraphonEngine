@@ -1,8 +1,6 @@
 # GPU dynamic cloth topology and multigrid reference transaction
 
-This branch introduces a GPU-only topology transaction and a deterministic
-two-level hierarchy builder. It is an independently tested reference path,
-not the active GraphonEngine Play/solver path.
+This branch introduces a GPU-only topology transaction and a deterministic two-level hierarchy builder. The reference core is physically GPU-tested. The latest Play integration is described at the end of this document; earlier boundary descriptions record historical milestones.
 
 ## Device-resident transaction
 
@@ -13,7 +11,7 @@ not the active GraphonEngine Play/solver path.
 - `VertexState`, `FaceState`, `EdgeState` preserve current/previous positions,
   velocities, rest data, pins, material lineage, face inverse rest matrices,
   fibers, face area, damage and hinge weight.
-- `GpuTopologyRebuild::encode` records four passes: connected corner-fan
+- `GpuTopologyRebuild::encode` records four logical phases: connected corner-fan
   reconstruction and fine CSR, coarse graph, super graph, conditional commit.
   A split preserves material-vertex mass by incident face area. Unsplit
   interior crack tips retain the fracture flag; separated boundary edges
@@ -29,7 +27,7 @@ not the active GraphonEngine Play/solver path.
   exhausted capacity. Zero graph counts mean no successful publication yet.
 
 No CPU readback, CPU allocation, or host decision is required between these
-four dispatches. Initial state upload is CPU-authored; the integration test
+four logical phases. Initial state upload is CPU-authored; the integration test
 then produces a fracture flag with a GPU compute pass and runs repeated
 transactions without intermediate host mapping.
 
@@ -45,7 +43,7 @@ two-triangle fracture on a physical GPU, check mass/lineage/velocity/pins,
 plastic face data, edges, indices and graph contents, and exercise a
 capacity failure after a successful transaction.
 
-## Production integration boundary
+## Initial reference integration boundary (historical)
 
 The topology transaction and hierarchy construction currently use one
 invocation per reference build. This is intentionally deterministic for
@@ -200,3 +198,35 @@ Acceptance: after actual solver-generated fracture, all four hard-pin copies
 track the moved target. The test verifies physical and visual target values
 for all 12 live vertices, two ticks in one submission, no intermediate maps,
 and clearing animation on a zero-tick frame. All 14 GPU/reference tests pass.
+
+## Play integration and inter-object active counts
+
+DynamicVertexSplit with tearing enabled selects the resident owner and stable
+GPU visual cage during instance construction. Other tearing modes retain their
+legacy paths. The resident branch uses frame-batched scheduler bindings, rigid
+pose atlas, material-lineage animation, existing fixed-clock budgeting and
+renderer publication. It does not schedule damage header or damage snapshot
+readback. Contact diagnostics are still asynchronous and are not topology
+readbacks. Peer BVH source dimensions use reserved edge ranges with invalid
+inactive slots; VT and EE local queries read actual counts from the GPU state
+header. Legacy peer owners supply their existing counts through a small buffer.
+The immutable visual topology is published through the existing renderer ABI,
+including the normal, tangent and previous-position streams. Diagnostic callers
+use live_gpu_topology instead of the legacy CPU-count accessor.
+
+Acceptance status: the core animation and topology suite passed 14/14 on
+RTX 4070 Ti. The initial application compilation identified an extraneous
+argument in the legacy render-rebuild call; it has been removed. The repeat
+application build was blocked by the shared Cargo artifact lock. Full-scene
+fracture, peer-contact, raster, software triangle BLAS and profiler acceptance
+are not established by the core tests and must not be reported as passed.
+The adapted full-scene test observes the GPU header only for acceptance and
+requires physical vertex growth with unchanged visual slot capacity.
+
+Remaining boundaries: serial physical topology reconstruction and ordered
+cluster BFS/prefix scan; full rebuild rather than local-recluster trajectory
+parity; preclipped visual allocation overhead and finite-edge limitations;
+rest-exclusion radius still derives from the initial prepared mesh; quiet
+substeps retain graph publication copies. ElementDeactivation is not migrated
+by this change. Large-mesh timings and the 180 FPS target remain unmeasured.
+The branch exposes software triangle tracing, not a hardware BLAS backend.

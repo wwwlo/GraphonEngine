@@ -187,23 +187,59 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
     });
     let target_view = target.create_view(&Default::default());
     let mut runtime = ClothGpuRuntime::default();
+    let mut peers =
+        graphon_app::deformable_interobject::InterObjectGpuContacts::new(&device).unwrap();
     let mut before = None;
     let mut after = None;
 
-    // Real fixed-time GPU solver, not a synthetic DamageReadback or a
-    // manually published pre-fractured mesh. Stop only when the Play runtime
-    // actually duplicates vertices and publishes a new render lineage.
+    // Real fixed-time solver; require GPU vertex duplication while the
+    // immutable visual layout is retained for raster and triangle RT.
     for tick in 0..=180 {
         world.time_s = tick as f32 / 60.0;
         let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, 50.0, 0.1, 100.0);
+        peers
+            .prepare(&device, &queue, &runtime.peer_meshes())
+            .unwrap();
         runtime
-            .update_and_publish(&device, &queue, &mut renderer, &mut snapshot, &frames)
+            .update_and_publish_with_peers(
+                &device,
+                &queue,
+                &mut renderer,
+                &mut snapshot,
+                &frames,
+                Some(&peers),
+            )
             .expect("live GPU solver -> deformable publish");
         // Production never waits for readback. This deterministic acceptance
         // loop has no real-time swapchain pacing, so drain GPU work between ticks.
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
 
-        let state = runtime.live_topology(30).expect("fracture cloth topology");
+        // Test-only diagnostic: normal Play never maps the resident topology.
+        let (topology, visual_slots) = runtime
+            .live_gpu_topology(30)
+            .expect("resident fracture cloth topology");
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test-only resident topology header"),
+            size: 24,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(topology, 0, &staging, 0, 24);
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        let state = {
+            let data = staging.slice(..).get_mapped_range().unwrap();
+            let word = |i: usize| u32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap());
+            assert_eq!(word(4), 0);
+            (u64::from(word(5)), word(0) as usize, visual_slots as usize)
+        };
+        staging.unmap();
         if tick == 0 {
             before = Some(state);
             // Render initial unsplit geometry with two-phase occlusion,
@@ -217,7 +253,7 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
                 false,
             )]);
         } else if let Some(initial) = before {
-            if state.0 > initial.0 && state.1 > initial.1 && state.2 > initial.2 {
+            if state.0 > initial.0 && state.1 > initial.1 && state.2 == initial.2 {
                 after = Some((tick, state));
                 // Custom WGSL runs after the cloth solver; its final stream
                 // must also drive the shadow/occlusion/triangle RT passes.
@@ -271,8 +307,8 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
         "solver must duplicate simulation vertices"
     );
     assert!(
-        fractured.2 > original.2,
-        "render lineage must grow with split topology"
+        fractured.2 == original.2,
+        "preclipped visual allocation must remain stable across a GPU fracture"
     );
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     println!(
@@ -692,7 +728,11 @@ fn tinynedo_cloth_profiler_gpu() {
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
     assert!(steps > 0);
-    assert!(probe_requests > 0 && probe_completed > 0);
+    assert_eq!(
+        (probe_requests, probe_completed),
+        (0, 0),
+        "resident dynamic split must not probe damage headers"
+    );
     assert!(contact_requests > 0 && contact_completed > 0);
     assert!(
         broadphase_reuse > 0,
@@ -848,7 +888,11 @@ fn tinynedo_quiet_damage_stream_uncapped_clocks_gpu() {
                 "{fps} FPS: object ticks={ticks}"
             );
         }
-        assert!(probes > 0 && probe_pending > 0);
+        assert_eq!(
+            (probes, probe_pending),
+            (0, 0),
+            "resident dynamic split must not read damage headers"
+        );
         assert!(peer_refits > 0 && peer_reuse > peer_refits && peer_queries > peer_refits);
         println!("peer refits={peer_refits} reused={peer_reuse} queries={peer_queries}");
         assert_eq!(snapshots, 0, "quiet cloth must never read a full snapshot");
