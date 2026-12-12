@@ -125,3 +125,39 @@ runtime's CPU-derived post-fracture radius policy has not been ported.
 The graph reference builders remain single-invocation; large-mesh timing
 and interactive acceptance are not established. Graph SoA copy operations
 currently still record on quiet substeps (no actual topology rebuild).
+
+## Stable GPU visual cage for dynamic fracture
+
+`FractureAwareCage::prepare_gpu` prepares a fixed triangle-corner render
+layout once in the intact rest mesh. It preclips potential material crack
+edges using the existing finite-edge clipping algorithm, preserves
+barycentric source attributes and material surface ranges, and builds
+visual fan adjacency annotated with shared physical corner comparisons.
+This trades a larger initial visual allocation for stable indices and no
+runtime topology-dependent renderer allocations.
+
+`GpuResidentRenderCage` resolves those visual fans on the device, using
+the current native face corner IDs. Intact fans share one representative
+position and a smooth normal/tangent frame; separated fans reconstruct
+independently. Four parallel kernels weld fans, reconstruct positions,
+compute triangle frames and smooth per-fan frames. The last published
+render position stream is retained exactly for motion history, including
+frames with fracture. The fixed index list is compatible with the existing
+CPU-authored renderer topology ABI without needing per-fracture host data.
+
+Acceptance: a visual triangle crosses a radial material edge in a
+four-triangle simulation fan. Rest-space preclipping produces three
+triangles, preserves area and interpolated source attributes. The native
+solver fractures the fan, a GPU-only test producer opens one separated
+triangle, and the visual cage reconstructs without host rebinding.
+The test verifies three disconnected visual slot pairs, orthonormal
+frames, and the exact previous-render position stream on RTX 4070 Ti.
+
+Limitations: this is a fixed preclipped layout, not identical to the
+legacy on-demand clipping representation. The prepass inherits the
+existing nearest-owner / finite-edge clipping limitations for arbitrary
+nonlocal or overlapping visual projections. Fan processing is parallel
+across visual vertices, with serial union and smoothing within each fan.
+Large-mesh performance, actual graphon_app Play selection, raster/BLAS
+consumption, animated pin targets and inter-object active counts still
+require end-to-end acceptance.

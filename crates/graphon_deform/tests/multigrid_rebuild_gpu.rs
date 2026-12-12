@@ -883,3 +883,320 @@ fn dynamic_topology_bridge_shader_validates() {
     .validate(&module)
     .unwrap();
 }
+
+fn render_cage_fixture() -> (
+    graphon_deform::preprocess::PreparedMesh,
+    graphon_deform::render_mesh::fracture::GpuFractureRenderPlan,
+) {
+    use graphon_deform::{
+        preprocess::{build_cloth, MeshOptions},
+        render_mesh::{fracture::FractureAwareCage, RenderMeshAsset, SimulationCageComponent},
+    };
+    let mesh = build_cloth(
+        &[
+            [0., 2., 0.],
+            [0.28, 2., 0.],
+            [0., 2., 0.28],
+            [-0.28, 2., 0.],
+            [0., 2., -0.28],
+        ],
+        &[[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1]],
+        &[true, false, false, false, false],
+        MeshOptions {
+            cluster_size: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // One authored visual triangle crosses the future radial crack.
+    let visual = RenderMeshAsset {
+        positions: vec![[-0.12, 2., 0.12], [0.12, 2., 0.12], [0.12, 2., 0.02]],
+        triangles: vec![[0, 1, 2]],
+        uvs: vec![[0., 1.], [1., 1.], [1., 0.]],
+    };
+    let cage = FractureAwareCage::new(
+        &mesh,
+        visual,
+        vec![0],
+        1,
+        SimulationCageComponent::default(),
+    )
+    .unwrap();
+    let plan = cage.prepare_gpu(&mesh).unwrap();
+    (mesh, plan)
+}
+
+#[test]
+fn gpu_visual_plan_preclips_potential_crack_preserves_attributes_and_area() {
+    let (_, plan) = render_cage_fixture();
+    assert_eq!(
+        plan.vertex_count(),
+        9,
+        "one triangle should be split into three"
+    );
+    assert_eq!(plan.indices(), (0..9).collect::<Vec<_>>());
+    assert_eq!(plan.surface_ranges, vec![(0, 9)]);
+    let area: f32 = plan
+        .rest_positions
+        .chunks_exact(3)
+        .map(|p| {
+            let a = glam::Vec3::from_array(p[1]) - glam::Vec3::from_array(p[0]);
+            let b = glam::Vec3::from_array(p[2]) - glam::Vec3::from_array(p[0]);
+            a.cross(b).length() * 0.5
+        })
+        .sum();
+    assert!((area - 0.012).abs() < 1e-6);
+    let source = [[-0.12, 2., 0.12], [0.12, 2., 0.12], [0.12, 2., 0.02]];
+    let mut intersection_count = 0;
+    for (p, s) in plan.rest_positions.iter().zip(&plan.vertex_sources) {
+        assert!((s.weights.iter().sum::<f32>() - 1.).abs() < 1e-6);
+        for axis in 0..3 {
+            let expected: f32 = s
+                .vertices
+                .iter()
+                .zip(s.weights)
+                .map(|(&v, w)| source[v as usize][axis] * w)
+                .sum();
+            assert!((p[axis] - expected).abs() < 1e-6);
+        }
+        if p[0].abs() < 1e-6 {
+            intersection_count += 1;
+        }
+    }
+    assert!(intersection_count >= 4);
+}
+
+#[test]
+#[ignore = "physical GPU, fractured visual cage reconstruction and motion history"]
+fn gpu_visual_cage_follows_native_fracture_without_host_rebinding() {
+    use graphon_deform::{
+        gpu::{
+            compute::{ComputePipelines, ShaderTier},
+            resident_cloth::GpuResidentCloth,
+            resident_render_cage::GpuResidentRenderCage,
+            simulation_buffers::BufferConfig,
+        },
+        solver::{
+            gpu_schedule::GpuResidentClothScheduler, schedule::FrameClock,
+            step_params::StepOptions, uniforms::CapsuleSet, weights::WeightPrecision,
+        },
+        DeformableBackend, DeformableGpuState, DeformableSolverConfig, TearingComponent,
+        TearingMode,
+    };
+    let _guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .unwrap();
+    let (mesh, plan) = render_cage_fixture();
+    let tearing = TearingComponent {
+        mode: TearingMode::DynamicVertexSplit,
+        enable_plasticity: true,
+        yield_threshold: 1.01,
+        tear_threshold: 1.08,
+        weakening_start: 1.01,
+        weakening_rate: 200.,
+        min_strength: 1.02,
+        event_capacity: 256,
+        cluster_size: 2,
+        ..Default::default()
+    };
+    let config = DeformableSolverConfig {
+        backend: DeformableBackend::Gpu,
+        substeps: 2,
+        iterations: 1,
+        ..Default::default()
+    };
+    let mut gpu = DeformableGpuState::new(&device, &queue);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let weights = gpu
+        .shared_weights_for(&root, WeightPrecision::Fp32)
+        .unwrap();
+    let pipelines =
+        pollster::block_on(ComputePipelines::create(&device, ShaderTier::Fp32)).unwrap();
+    let (native, owner) = pollster::block_on(GpuResidentCloth::allocate(
+        &device,
+        &queue,
+        &mut gpu.pool,
+        &mesh,
+        BufferConfig::for_mesh(&mesh).unwrap(),
+        &pipelines,
+        tearing,
+        None,
+    ))
+    .unwrap();
+    let solver = pollster::block_on(GpuResidentClothScheduler::new(
+        &device, &queue, &pipelines, &native, weights, &owner,
+    ))
+    .unwrap();
+    let cage =
+        pollster::block_on(GpuResidentRenderCage::new(&device, &owner, &native, &plan)).unwrap();
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let snapshot = |src: &wgpu::Buffer| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: src.size(),
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    };
+    let old_positions = snapshot(cage.current());
+    let old_roots = snapshot(cage.roots());
+    let old_normals = snapshot(cage.normals());
+    let old_tangents = snapshot(cage.tangents());
+    let mut enc = device.create_command_encoder(&Default::default());
+    cage.encode(&mut enc, true);
+    for (a, b) in [
+        (cage.current(), &old_positions),
+        (cage.roots(), &old_roots),
+        (cage.normals(), &old_normals),
+        (cage.tangents(), &old_tangents),
+    ] {
+        enc.copy_buffer_to_buffer(a, 0, b, 0, a.size());
+    }
+    queue.submit([enc.finish()]);
+    let mut displaced = mesh.positions.clone();
+    for p in &mut displaced[1..] {
+        p[0] *= 2.4;
+        p[2] *= 2.4;
+    }
+    queue.write_buffer(native.get("pos_curr"), 0, bytemuck::cast_slice(&displaced));
+    let options = StepOptions {
+        gravity: 0.,
+        floor_y: -100.,
+        mu: 0.,
+        ka: 0.,
+        damping: 0.,
+        enable_vt: true,
+        enable_ee: true,
+        rest_excl_r2: mesh.rest_excl_r2,
+        ..Default::default()
+    };
+    let mut clock = FrameClock::new(&config, 8).unwrap();
+    solver
+        .advance_frame(&mut clock, &config, f64::from(config.fixed_dt), 0, |_| {
+            (options, CapsuleSet::default())
+        })
+        .unwrap();
+    // A compute-only test producer separates one of the newly independent
+    // triangles in Y. No CPU has inspected the fracture topology.
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("GPU crack opening test"),
+        source: wgpu::ShaderSource::Wgsl(
+            r#"
+@group(0) @binding(0) var<storage, read> faces: array<vec4<u32>>;
+@group(0) @binding(1) var<storage, read_write> pos: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn open_crack(){
+    let f=faces[0];
+    for(var i=0u;i<3u;i++){pos[f[i]].y+=0.3;}
+}
+"#
+            .into(),
+        ),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("open_crack"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: native.get("faces").as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: native.get("pos_curr").as_entire_binding(),
+            },
+        ],
+    });
+    let mut enc = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    cage.encode(&mut enc, false);
+    queue.submit([enc.finish()]);
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    assert!(
+        pollster::block_on(scope.pop()).is_none(),
+        "visual cage validation"
+    );
+    let state = read(&device, &queue, owner.state());
+    assert_eq!(state[0], 12);
+    let before = read(&device, &queue, &old_positions);
+    assert_eq!(read(&device, &queue, cage.previous()), before);
+    let after = read(&device, &queue, cage.current());
+    let before = bytemuck::cast_slice::<u32, [f32; 4]>(&before);
+    let after = bytemuck::cast_slice::<u32, [f32; 4]>(&after);
+    for (p, r) in before.iter().zip(&plan.rest_positions) {
+        for axis in 0..3 {
+            assert!((p[axis] - r[axis]).abs() < 1e-5);
+        }
+    }
+    let old = read(&device, &queue, &old_roots);
+    let new = read(&device, &queue, cage.roots());
+    let mut separated = 0;
+    for i in 0..old.len() {
+        for j in i + 1..old.len() {
+            if old[i] == old[j] && new[i] != new[j] {
+                separated += 1;
+                assert!(
+                    (after[i][1] - after[j][1]).abs() > 0.2,
+                    "visual crack remained welded"
+                );
+            }
+        }
+    }
+    assert!(separated >= 2, "no preclipped fan disconnected");
+    for (a, b) in [
+        (cage.normals(), cage.tangents()),
+        (&old_normals, &old_tangents),
+    ] {
+        let n = read(&device, &queue, a);
+        let t = read(&device, &queue, b);
+        for (n, t) in bytemuck::cast_slice::<u32, [f32; 4]>(&n)
+            .iter()
+            .zip(bytemuck::cast_slice::<u32, [f32; 4]>(&t))
+        {
+            let nv = glam::Vec3::new(n[0], n[1], n[2]);
+            let tv = glam::Vec3::new(t[0], t[1], t[2]);
+            assert!((nv.length() - 1.).abs() < 1e-5);
+            assert!((tv.length() - 1.).abs() < 1e-5);
+            assert!(nv.dot(tv).abs() < 1e-5);
+            assert_eq!(t[3].abs(), 1.);
+        }
+    }
+    println!(
+        "physical visual cage GPU: {}, {} stable slots, {} separated slot pairs",
+        adapter.get_info().name,
+        cage.vertices(),
+        separated
+    );
+}
+
+#[test]
+fn resident_render_cage_shader_validates() {
+    let module =
+        naga::front::wgsl::parse_str(include_str!("../shaders/resident_render_cage.wgsl")).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap();
+}

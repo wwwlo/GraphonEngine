@@ -51,3 +51,5 @@ pub mod dynamic_topology;
 pub mod multigrid_publish;
 
 pub mod resident_cloth;
+
+pub mod resident_render_cage;
