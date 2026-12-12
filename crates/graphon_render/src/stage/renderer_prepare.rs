@@ -1413,6 +1413,9 @@ impl Renderer {
             && (gpu_culling_available || snapshot.camera_visibility.contains(&0));
         let gpu_cluster_cull = cluster_camera_cull && gpu_culling_available;
         let mut gpu_eligibility = Vec::with_capacity(instance_count);
+        // Shadow volume hierarchy must be independent of main-camera
+        // cluster-cull toggles. Only static, nondeforming objects are safe.
+        let mut shadow_static = Vec::with_capacity(instance_count);
         let static_graphs: std::collections::HashSet<_> = snapshot
             .surface_graphs
             .iter()
@@ -1467,6 +1470,7 @@ impl Renderer {
                     || static_graphs
                         .contains(&(instance.material.shader, instance.material.sg_statics_key)));
             gpu_eligibility.push(gpu_cluster_cull && static_candidate);
+            shadow_static.push(static_candidate);
             record_inputs.push(InstanceRecordInput {
                 lod,
                 forced,
@@ -1482,6 +1486,7 @@ impl Renderer {
                     && snapshot.camera_visibility.get(record_inputs.len()) == Some(&0),
             });
         }
+        self.resources.foliage_gpu.set_shadow_static(&shadow_static);
         write_instance_records(
             &snapshot.instances[..instance_count],
             &snapshot.meshes,

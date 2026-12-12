@@ -217,3 +217,91 @@ Stage 7 reuses the already GPU-populated per-mesh/LOD indirect draw slots
 forward/shadow alternatives). As designed, the density stage does not
 allocate per-plant draw calls, add CPU-visible membership readback, or
 change shadow/probe/RT source geometry.
+## Stage 8 — GPU-driven shadow-volume cluster culling
+
+This stage adds multi-volume hierarchy classification without reusing the
+editor-camera visibility marker or camera-dependent foliage Density LOD.
+The original CSM/point-shadow rendering, per-mesh-section compaction
+and draw_indexed_indirect stay authoritative.
+
+- The extractor writes a parent-region index in parent.children.z and
+  parent-leaf index in leaf.children.z. They are GPU-resident and preserve
+  the contiguous child ranges of the scene hierarchy.
+- shaders/foliage_shadow_cull.wgsl classifies each region, parent and leaf
+  against exactly the normalized six-plane frusta already uploaded for
+  up to 40 shadow volumes (CSM cascades and point-light faces).
+  Classification is inherited: once outside/inside, descendants need no
+  further plane tests. Intersecting nodes continue recursively.
+- Two u32 words encode **outside** bits for volumes 0–39; another two
+  encode **inside** bits. A final GPU scatter writes the four-word mask
+  directly into the canonical Object slot. It does not duplicate model
+  transforms and does not use a CPU-visible list or GPU-to-CPU readback.
+- shaders/shadow_cull.wgsl consumes the masks before its existing
+  per-instance, per-volume test. Outside clusters skip entirely; inside
+  clusters bypass six plane tests. Intersecting clusters run the original
+  per-instance tests. The shader continues to perform shadow-caster
+  filtering and populate existing indirect command counters/lists.
+- Only static, nondeforming meshes have nonzero masks. Skinning, morph
+  targets, tessellation, GPU deformation, vertex-displacing Shader Graph
+  materials and special geometry passes remain on the conservative
+  per-instance fallback. Masking does not depend on camera culling.
+- Mask buffers are cleared before each shadow pass, even when hierarchy
+  support is unavailable or disabled, so an opt-out cannot reuse a stale
+  outside/inside decision from a previous frame. Reallocation rebuilds
+  the dedicated bind group. A short/incomplete mask buffer is read only
+  within arrayLength; all remaining objects use the original fallback.
+- The pipeline uses at most seven storage buffers per compute stage;
+  devices with fewer supported bindings keep their original shadow cull.
+  The storage cost is 16 bytes per canonical Object, 16 bytes per cluster,
+  and 4 bytes per canonical Object for static-eligibility flags. Static
+  eligibility uploads use changed 64-element ranges.
+
+Use GRAPHON_FOLIAGE_SHADOW_CULL=0 to disable the new GPU hierarchy while
+retaining original per-object shadow filtering and indirect rendering.
+
+The physical-GPU regression
+foliage_shadow::tests::foliage_shadow_hierarchy_physical_gpu
+checks nested classification, both halves of the 40-volume bitset,
+intersecting leaves, deformation eligibility, camera-independent stable
+mask membership, and clearing on a disabled subsequent frame.
+### Independent physical-GPU integration validation (2026-12-12)
+
+While the shared Cargo target was locked by other builds, an independent
+wgpu harness in artifacts/foliage_gpu_logs/shadow_stage8_standalone_gpu.rs
+compiled and executed the exact foliage_shadow_cull.wgsl and the production
+shadow_cull.wgsl (with objects.wgsl expanded). Both shaders passed Naga
+module validation. On a physical GPU:
+
+- Four compute stages produced the expected outside/inside mask for 34
+  independent shadow volumes: [0x2, 0x1, 0xfffffffd, 0x2].
+- The production cs_shadow_cull used the actual bound hierarchy mask to
+  populate its existing per-volume indirect args. All 40 instance counts
+  were correct with the hierarchy enabled.
+- Repeating the same shadow workload with hierarchy masks zeroed
+  produced exactly the same 40 indirect instance counts. This verifies
+  that the conservative GPU fallback matches the original culling.
+
+The harness exercises the production shader and GPU indirect buffers,
+but is not a substitute for the full crate tests/editor/Vulkan smoke.
+### Stage 8 Rust regression results (Windows, 2026-12-12)
+
+- cargo check --locked -p graphon_render -p graphon_app --lib: PASS.
+- cargo test --locked -p graphon_render --lib
+  foliage_shadow_hierarchy_physical_gpu -- --ignored --nocapture:
+  one physical-GPU test passed; zero failures.
+- The current graphon_render test executable ran the foliage test filter:
+  seven ordinary tests passed; the two opt-in GPU tests were skipped
+  by the filter, then run explicitly and each passed.
+- The earlier GPU camera-hierarchy test and the new 40-volume shadow
+  hierarchy GPU test both passed on the updated renderer.
+- cargo test --locked -p graphon_app --lib world::extract::tests:
+  six tests passed; zero failures.
+- The current graphon_app test executable passed
+  thirty_thousand_grass_instances_survive_camera_cluster_culling with
+  GRAPHON_FOLIAGE_GPU_CULL=1 and =0, plus
+  scatter_instances_have_derived_object_ids. The 30,000-instance test
+  checks all leaf->parent and parent->region indices.
+
+Full text logs: artifacts/foliage_gpu_logs/foliage_stage8_check2.log,
+foliage_stage8_gpu_test.log, foliage_stage8_extract_tests.log,
+and shadow_stage8_standalone_gpu.log (all relative to the project root).

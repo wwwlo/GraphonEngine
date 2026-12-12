@@ -1080,7 +1080,10 @@ impl FrameResources {
             bgl_geometry,
             bgl_geometry_sg,
             bgl_cull_compute,
-            foliage_gpu: crate::foliage::FoliageGpuStorage::new(device),
+            foliage_gpu: crate::foliage::FoliageGpuStorage::new_with_shadow(
+                device,
+                &shadow_cull_pipeline,
+            ),
             bgl_light,
             bgl_forward_light,
             normals_mode,

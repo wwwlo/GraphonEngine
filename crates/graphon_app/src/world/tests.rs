@@ -308,12 +308,24 @@ fn thirty_thousand_grass_instances_survive_camera_cluster_culling() {
         assert_eq!(counts.instances, 30_000);
         assert!(counts.regions > 0 && counts.parents > 0 && counts.leaves > 0);
         let mut visited = vec![false; snap.instances.len()];
-        for region in &tables.regions {
+        for (region_index, region) in tables.regions.iter().enumerate() {
             let r = region.0.children;
-            for parent in &tables.parents[r[0] as usize..(r[0] + r[1]) as usize] {
+            for (relative_parent, parent) in tables.parents[r[0] as usize..(r[0] + r[1]) as usize]
+                .iter()
+                .enumerate()
+            {
                 let p = parent.children;
+                let parent_index = r[0] + relative_parent as u32;
+                assert_eq!(
+                    p[2], region_index as u32,
+                    "shadow parent must point to its containing region"
+                );
                 for leaf in &tables.leaves[p[0] as usize..(p[0] + p[1]) as usize] {
                     let l = leaf.children;
+                    assert_eq!(
+                        l[2], parent_index,
+                        "shadow leaf must point to its containing parent"
+                    );
                     assert!(l[1] > 0 && l[1] <= 256);
                     assert!(
                         leaf.aabb_min[3].is_finite() && leaf.aabb_min[3] > 0.0,

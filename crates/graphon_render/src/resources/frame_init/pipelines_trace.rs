@@ -290,10 +290,27 @@ impl TracePipelines {
         // Отсев кастеров теней (38c): та же атомарная компакция, что cs_cull,
         // но по объёмам теней (каскады CSM, с 38d грани точечных) и с фильтром
         // cast_shadows (38a, params2.w).
+        let foliage_shadow_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("foliage shadow hierarchy mask input"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(16),
+                    },
+                    count: None,
+                }],
+            });
         let shadow_cull_pipeline =
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("shadow cull"),
-                layout: Some(&pipeline_layout(device, &[Some(&bgl_shadow_cull)])),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_shadow_cull), Some(&foliage_shadow_layout)],
+                )),
                 module: &shadow_cull_shader,
                 entry_point: Some("cs_shadow_cull"),
                 compilation_options: Default::default(),

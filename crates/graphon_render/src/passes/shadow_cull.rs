@@ -13,6 +13,14 @@ pub fn run(ctx: &mut FrameContext) {
         return;
     }
 
+    // The multi-volume foliage pass runs independently of the editor camera:
+    // region -> parent -> leaf -> canonical-Object masks for all CSM cascades
+    // and point-light faces. Disabled/unsupported paths clear masks to zero,
+    // preserving the exact existing per-instance six-plane fallback.
+    ctx.resources
+        .foliage_gpu
+        .encode_shadow(ctx.encoder, instances);
+
     let stamp = ctx.gpu_stamp_compute("shadow cull");
     let mut c = ctx
         .encoder
@@ -22,5 +30,6 @@ pub fn run(ctx: &mut FrameContext) {
         });
     c.set_pipeline(ctx.resources.shadow_cull_pipeline());
     c.set_bind_group(0, ctx.resources.shadow_cull_group(), &[]);
+    c.set_bind_group(1, ctx.resources.foliage_gpu.shadow_main_group(), &[]);
     c.dispatch_workgroups(instances.div_ceil(CULL_WORKGROUP), 1, 1);
 }

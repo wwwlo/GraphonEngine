@@ -3,6 +3,9 @@
 //! Region -> parent -> leaf -> instance ranges are contiguous and independent
 //! of the camera. The GPU traversal consumes these tables directly.
 
+#[path = "foliage_shadow.rs"]
+mod shadow;
+
 use std::{
     mem::size_of,
     sync::{
@@ -529,6 +532,8 @@ pub struct FoliageGpuStorage {
     previous: Option<Arc<FoliageTables>>,
     counts: FoliageCounts,
     cull: Option<FoliageCullCompute>,
+    shadow: Option<shadow::ShadowCull>,
+    shadow_static: Vec<u32>,
 }
 
 pub struct FoliageGpuBuffers<'a> {
@@ -551,7 +556,69 @@ impl FoliageGpuStorage {
             previous: None,
             counts: Default::default(),
             cull: FoliageCullCompute::new(device),
+            shadow: None,
+            shadow_static: Vec::new(),
         }
+    }
+
+    /// The main shadow pipeline owns an extra, permanently bound hierarchy
+    /// mask group. Ordinary GPU-culling tests can still use new().
+    pub(crate) fn new_with_shadow(
+        device: &wgpu::Device,
+        main_pipeline: &wgpu::ComputePipeline,
+    ) -> Self {
+        let mut result = Self::new(device);
+        result.shadow = Some(shadow::ShadowCull::new(device, main_pipeline));
+        result
+    }
+
+    /// Independently of camera culling, remember the static/deformation
+    /// safety decision for each canonical Object slot. Only safe foliage
+    /// receives cluster shadow masks; every other object fails open.
+    pub(crate) fn set_shadow_static(&mut self, flags: &[bool]) {
+        self.shadow_static.clear();
+        self.shadow_static
+            .reserve(flags.len().saturating_sub(self.shadow_static.capacity()));
+        self.shadow_static
+            .extend(flags.iter().map(|&flag| u32::from(flag)));
+    }
+
+    pub(crate) fn prepare_gpu_shadow(
+        &mut self,
+        device: &wgpu::Device,
+        main_pipeline: &wgpu::ComputePipeline,
+        shadow_planes: &wgpu::Buffer,
+        object_count: usize,
+        volumes: u32,
+        mut upload: impl FnMut(&wgpu::Buffer, u64, &[u8]),
+    ) -> bool {
+        let Some(shadow) = &mut self.shadow else {
+            return false;
+        };
+        shadow.prepare(
+            device,
+            main_pipeline,
+            shadow_planes,
+            (&self.regions, &self.parents, &self.leaves, &self.instances),
+            self.counts,
+            object_count,
+            volumes,
+            &self.shadow_static,
+            &mut upload,
+        )
+    }
+
+    pub(crate) fn encode_shadow(&self, encoder: &mut wgpu::CommandEncoder, object_count: u32) {
+        if let Some(shadow) = &self.shadow {
+            shadow.encode(encoder, self.counts, object_count);
+        }
+    }
+
+    pub(crate) fn shadow_main_group(&self) -> &wgpu::BindGroup {
+        self.shadow
+            .as_ref()
+            .expect("shadow pipeline bound at renderer initialization")
+            .main_group()
     }
 
     /// Restore inputs are generated from the current CPU record stream,
@@ -628,6 +695,10 @@ impl FoliageGpuStorage {
                 .cull
                 .as_ref()
                 .map_or(0, |c| c.status_capacity * 4 + c.restore_capacity * 8 + 112)
+            + self
+                .shadow
+                .as_ref()
+                .map_or(0, shadow::ShadowCull::resident_bytes)
     }
 
     pub(crate) fn sync(

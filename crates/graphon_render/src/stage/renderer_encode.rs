@@ -2120,6 +2120,36 @@ impl Renderer {
             0,
             f32_bytes(&plane_data),
         );
+        // Independent foliage shadow-volume culling. It consumes the same
+        // conservative normalized planes as cs_shadow_cull, emits per-Object
+        // 40-volume masks on the GPU, then lets the existing indirect
+        // compaction skip rejected leaves and fully-inside per-object tests.
+        // Changes to the main camera's density/culling never affect shadows.
+        let active_instances = snapshot
+            .instances
+            .len()
+            .min(self.resources.instance_capacity as usize);
+        let shadow_ready = {
+            let resource = &mut self.resources;
+            let (gpu, planes, pipeline) = (
+                &mut resource.foliage_gpu,
+                &resource.shadow_volume_vps,
+                &resource.shadow_cull_pipeline,
+            );
+            gpu.prepare_gpu_shadow(
+                device,
+                pipeline,
+                planes,
+                active_instances,
+                volumes as u32,
+                |buffer, offset, data| uploads.write_buffer(buffer, offset, data),
+            )
+        };
+        if shadow_ready {
+            self.last_prep_breakdown.foliage.gpu_cull_dispatches += 4;
+            self.last_prep_breakdown.foliage.resident_bytes =
+                self.resources.foliage_gpu.resident_bytes();
+        }
         let mut shadow_args = vec![
             0u32;
             resources::shadow_args_base(mesh_count as u64, total_slots as u64)

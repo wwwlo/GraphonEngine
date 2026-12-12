@@ -2023,6 +2023,7 @@ fn build_foliage_tables(
         start: usize,
         end: usize,
         instance_radius: f32,
+        owner_index: u32,
     ) -> FoliageCluster {
         FoliageCluster {
             sphere: b.center.extend(b.radius).to_array(),
@@ -2030,7 +2031,7 @@ fn build_foliage_tables(
             aabb_max: b.max.extend(0.0).to_array(),
             cell_page: [cell.0, cell.1, cell.2, page as i32],
             owner_layer: owner,
-            children: [index(start), index(end - start), 0, 0],
+            children: [index(start), index(end - start), owner_index, 0],
         }
     }
     let mut sorted: Vec<_> = batches.iter().collect();
@@ -2077,8 +2078,10 @@ fn build_foliage_tables(
                 });
         }
         for region in &batch.models.regions {
+            let region_index = index(tables.regions.len());
             let parent_start = tables.parents.len();
             for parent in &region.children {
+                let parent_index = index(tables.parents.len());
                 let leaf_start = tables.leaves.len();
                 for leaf in &parent.children {
                     let instance_start = tables.instances.len();
@@ -2117,6 +2120,7 @@ fn build_foliage_tables(
                         instance_start,
                         tables.instances.len(),
                         mean_radius,
+                        parent_index,
                     ));
                 }
                 tables.parents.push(cluster(
@@ -2127,6 +2131,7 @@ fn build_foliage_tables(
                     leaf_start,
                     tables.leaves.len(),
                     0.0,
+                    region_index,
                 ));
             }
             tables.regions.push(FoliageRegion(cluster(
@@ -2137,6 +2142,7 @@ fn build_foliage_tables(
                 parent_start,
                 tables.parents.len(),
                 0.0,
+                0,
             )));
         }
     }
