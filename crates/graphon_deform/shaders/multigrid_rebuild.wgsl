@@ -125,19 +125,92 @@ fn quotient_rows(@builtin(global_invocation_id) gid:vec3<u32>){
     dst[ROW+c+1u]=used;
 }
 
-// Prefix of compact row lengths. Kept deterministic, bounded by the input
-// nnz. Only this small scan and ordered membership assignment are serial.
-@compute @workgroup_size(1)
-fn scan_rows(){
-    if(dst[2]!=0u){return;}
-    var cursor=0u;dst[ROW]=0u;
-    for(var c=0u;c<dst[0];c++){
-        let count=dst[ROW+c+1u];
-        if(count==0u || count>cfg.neighbors-cursor){dst[2]=2u;return;}
-        cursor+=count;dst[ROW+c+1u]=cursor;
-    }
-    dst[1]=cursor;
+// Hierarchical inclusive scan, with the old BFS queue reused for one
+// sum per block. Membership traversal is finished before this phase.
+// Each pass is separated by a dispatch boundary, so no inter-group
+// spinlocks, subgroup-size dependencies or global atomics are needed.
+var<workgroup> prefix: array<u32,64>;
+
+fn scan_add(a:u32,b:u32)->u32 {
+    if(a>cfg.neighbors || b>cfg.neighbors){return INVALID;}
+    if(a>cfg.neighbors-b){return INVALID;}
+    return a+b;
 }
+
+fn scan_shared(lane:u32,value:u32)->u32 {
+    prefix[lane]=value;
+    workgroupBarrier();
+    for(var step=1u;step<64u;step*=2u){
+        var left=0u;
+        if(lane>=step){left=prefix[lane-step];}
+        let current=prefix[lane];
+        workgroupBarrier();
+        prefix[lane]=scan_add(current,left);
+        workgroupBarrier();
+    }
+    return prefix[lane];
+}
+
+@compute @workgroup_size(64)
+fn scan_rows_local(@builtin(global_invocation_id) gid:vec3<u32>,
+                   @builtin(local_invocation_index) lane:u32,
+                   @builtin(workgroup_id) group:vec3<u32>){
+    let c=gid.x;
+    let row_live=dst[2]==0u && c<dst[0] && c<cfg.vertices;
+    var count=0u;
+    if(row_live){
+        count=dst[ROW+c+1u];
+        if(count==0u){count=INVALID;}
+    }
+    let sum=scan_shared(lane,count);
+    if(row_live){dst[ROW+c+1u]=sum;}
+    // The full capacity dispatch also initializes the inactive blocks.
+    if(lane==63u){dst[queue_offset()+group.x]=sum;}
+}
+
+// Scan block totals cooperatively. Each lane handles a contiguous
+// range of blocks, then scans the 64 range totals. This keeps the
+// worst-case serial span bounded by ceil(capacity/4096), not capacity.
+@compute @workgroup_size(64)
+fn scan_block_totals(@builtin(local_invocation_index) lane:u32){
+    let valid=dst[2]==0u;
+    let blocks=(cfg.vertices+63u)/64u;
+    let per_lane=(blocks+63u)/64u;
+    let begin=min(lane*per_lane,blocks);
+    let end=min(begin+per_lane,blocks);
+    let q=queue_offset();
+    var sum=0u;
+    if(valid){
+        for(var b=begin;b<end;b++){sum=scan_add(sum,dst[q+b]);}
+    }
+    let inclusive=scan_shared(lane,sum);
+    var offset=0u;
+    if(lane>0u){offset=prefix[lane-1u];}
+    let total=prefix[63u];
+    // Ensure every lane has read the initial status and all block
+    // sums before any lane writes offsets or the new status.
+    storageBarrier();
+    if(valid && total!=INVALID){
+        for(var b=begin;b<end;b++){
+            let value=dst[q+b];
+            dst[q+b]=offset;
+            offset=scan_add(offset,value);
+        }
+    }
+    if(lane==63u && valid){
+        if(inclusive==INVALID){dst[2]=2u;}
+        else{dst[ROW]=0u;dst[1]=total;}
+    }
+}
+
+@compute @workgroup_size(64)
+fn scan_rows_offsets(@builtin(global_invocation_id) gid:vec3<u32>,
+                     @builtin(workgroup_id) group:vec3<u32>){
+    let c=gid.x;
+    if(dst[2]!=0u || c>=dst[0] || c>=cfg.vertices){return;}
+    dst[ROW+c+1u]+=dst[queue_offset()+group.x];
+}
+
 
 @compute @workgroup_size(64)
 fn fill_rows(@builtin(global_invocation_id) gid:vec3<u32>){

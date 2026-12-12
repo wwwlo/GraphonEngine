@@ -275,3 +275,29 @@ Remaining: ordered BFS membership and prefix scan, serial physical
 topology reconstruction, non-dynamic tearing modes, large-mesh stress
 tests and measured real-time performance. Do not equate synthetic clock
 cadence or the standalone peer BVH benchmark with achieved scene FPS.
+
+## Hierarchical parallel CSR prefix scan
+
+The sequential row prefix loop is replaced by three GPU phases:
+64-thread inclusive block scans, cooperative scan of block totals, and
+parallel application of the exclusive block offsets. The block totals
+reuse the BFS queue scratch after quotient construction; no extra buffer
+or host readback is required. The cooperative pass assigns contiguous
+ranges of blocks to its 64 lanes. Its per-lane serial span is bounded by
+ceil(vertex_capacity / 4096) blocks. Overflow and zero live-row counts
+propagate a failure sentinel, preventing publication of an invalid CSR.
+The existing GPU indirect transaction gate controls all three passes.
+
+Hardware acceptance: 15/15 multigrid/topology tests on RTX 4070 Ti.
+The new regression exercises 36 transactions with a fixed 8257-vertex
+capacity, sizes 1/63/64/65/127/128/129/4095/4096/4097/8193/8257,
+variable row degrees, disconnected components and targets 1/1, 3/5,
+16/7. Both hierarchy levels match the CPU oracle across shrink/regrow
+cycles. Existing fracture rollback, quiet-step publication, animation,
+render cage and FP32/FP16/subgroup neural tests pass.
+
+The scan retains one cooperative block-total pass with bounded per-lane
+loops, not a fully recursive device-wide scan. Ordered BFS cluster
+assignment and physical topology reconstruction remain serial. No
+full application rebuild or real-time performance measurement was
+performed for this change.

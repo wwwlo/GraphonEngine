@@ -1,6 +1,6 @@
 //! GPU-resident deterministic coarse/super graph reconstruction.
-//! Packed CSR input and both outputs stay on the device. This is a reference
-//! rebuild kernel, not yet a replacement for the production V-cycle bindings.
+//! Packed CSR input and both outputs stay on the device.
+//! Publication consumes these graphs in the native resident V-cycle.
 use wgpu::util::DeviceExt;
 
 #[derive(Clone, Copy, Debug)]
@@ -47,7 +47,7 @@ impl GraphLayout {
 }
 
 pub struct GpuMultigridRebuild {
-    passes: [wgpu::ComputePipeline; 5],
+    passes: [wgpu::ComputePipeline; 7],
     parallel_groups: u32,
     coarse: wgpu::Buffer,
     supers: wgpu::Buffer,
@@ -110,7 +110,9 @@ impl GpuMultigridRebuild {
             "validate_rows",
             "assign_clusters",
             "quotient_rows",
-            "scan_rows",
+            "scan_rows_local",
+            "scan_block_totals",
+            "scan_rows_offsets",
             "fill_rows",
         ]
         .map(|entry| {
@@ -194,7 +196,7 @@ impl GpuMultigridRebuild {
     ) {
         for bind in [&self.coarse_bind, &self.super_bind] {
             for (i, pipeline) in self.passes.iter().enumerate() {
-                let parallel = matches!(i, 0 | 2 | 4);
+                let parallel = matches!(i, 0 | 2 | 3 | 5 | 6);
                 let mut pass = encoder.begin_compute_pass(&Default::default());
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, bind, &[]);

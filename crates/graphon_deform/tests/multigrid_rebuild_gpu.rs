@@ -1577,3 +1577,60 @@ fn resident_animation_shader_validates() {
     .validate(&module)
     .unwrap();
 }
+
+#[test]
+#[ignore = "physical GPU, hierarchical prefix scan across many workgroups"]
+fn gpu_multigrid_prefix_scan_handles_block_boundaries_and_capacity_reuse() {
+    let _guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let capacity = 8257u32;
+    let layout = GraphLayout {
+        vertices: capacity,
+        neighbors: capacity * 3,
+    };
+    let graph = |n: u32, cut: bool| {
+        let mut row_ptr = vec![0];
+        let mut neighbors = Vec::new();
+        let link = |i: u32| !cut || i % 11 != 0;
+        for i in 0..n {
+            if i > 0 && link(i - 1) {
+                neighbors.push(i - 1);
+            }
+            neighbors.push(i);
+            if i + 1 < n && link(i) {
+                neighbors.push(i + 1);
+            }
+            row_ptr.push(neighbors.len() as u32);
+        }
+        Csr { row_ptr, neighbors }
+    };
+    let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("multi-block scan input"),
+        contents: bytemuck::cast_slice(&pack(layout, &graph(capacity, false))),
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+    });
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut transactions = 0;
+    for (a, b) in [(1, 1), (3, 5), (16, 7)] {
+        let rebuild =
+            pollster::block_on(GpuMultigridRebuild::new(&device, &input, layout, a, b)).unwrap();
+        for n in [8193, 1, 63, 64, 65, 127, 128, 129, 4095, 4096, 4097, 8257] {
+            let csr = graph(n, transactions % 2 == 0);
+            let expected = ClusterGraph::build(&csr, a as usize).unwrap();
+            let supers = ClusterGraph::build(&expected.adjacency, b as usize).unwrap();
+            queue.write_buffer(&input, 0, bytemuck::cast_slice(&pack(layout, &csr)));
+            let mut enc = device.create_command_encoder(&Default::default());
+            rebuild.encode(&mut enc);
+            queue.submit([enc.finish()]);
+            check(layout, &read(&device, &queue, rebuild.coarse()), &expected);
+            check(layout, &read(&device, &queue, rebuild.supers()), &supers);
+            transactions += 1;
+        }
+    }
+    assert!(pollster::block_on(scope.pop()).is_none());
+    println!("physical hierarchical prefix scan: {}, {capacity} vertex capacity, {transactions} transactions",adapter.get_info().name);
+}
