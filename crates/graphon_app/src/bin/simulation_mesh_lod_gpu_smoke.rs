@@ -250,4 +250,67 @@ fn main() {
         "Strategic geometry remained visible"
     );
     println!("SIMULATION_MESH_LOD_GPU PASS");
+
+    // A real RGBA cutout on the same camera-facing plane used by Simulation.
+    // No disk assets or changes to the earlier mesh fixture.
+    use graphon_render::simulation_billboard::billboard_model;
+    let proxy_mesh = std::sync::Arc::make_mut(&mut snapshot.meshes)
+        .push("billboard GPU probe".into(), mesh::plane());
+    let mut rgba = vec![255u8; 8 * 8 * 4];
+    for y in 0..8 {
+        for x in 0..8 {
+            let at = (y * 8 + x) * 4;
+            rgba[at..at + 4].copy_from_slice(&[200, 80, 30, if x < 4 { 255 } else { 0 }]);
+        }
+    }
+    let layer = std::sync::Arc::make_mut(&mut snapshot.textures).push(
+        "billboard alpha GPU probe".into(),
+        &rgba,
+        8,
+        8,
+    );
+    let mut proxy = original.clone();
+    proxy.mesh = proxy_mesh;
+    proxy.model = billboard_model(
+        Vec3::ZERO,
+        [2., 2.],
+        snapshot.camera.position,
+        snapshot.camera.inv_view.y_axis.truncate(),
+    )
+    .unwrap();
+    proxy.prev_model = proxy.model;
+    proxy.lod_override = Some(0);
+    proxy.cast_shadows = false;
+    proxy.material.texture = layer;
+    proxy.material.alpha_cutoff = 0.;
+    let mut render_proxy = |item: Option<graphon_render::snapshot::InstanceSnapshot>| {
+        snapshot.instances.clear();
+        snapshot.instances.extend(item);
+        for _ in 0..3 {
+            queue.submit([renderer.render(&device, &queue, &snapshot, &view, SIZE, false)]);
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        }
+        let stats = renderer.prep_breakdown().ray_scene;
+        assert_eq!(
+            stats.triangles,
+            if snapshot.instances.is_empty() { 0 } else { 2 }
+        );
+        read_gbuffer(&renderer, &device, &queue)
+    };
+    let empty = render_proxy(None);
+    let opaque = render_proxy(Some(proxy.clone()));
+    proxy.material.alpha_cutoff = 0.5;
+    let cutout = render_proxy(Some(proxy));
+    let detached = render_proxy(None);
+    let opaque_pixels = difference(&opaque, &empty);
+    let cutout_pixels = difference(&cutout, &empty);
+    println!("Billboard coverage: opaque={opaque_pixels} cutout={cutout_pixels}");
+    assert!(
+        opaque_pixels > 128
+            && cutout_pixels > opaque_pixels / 3
+            && cutout_pixels < opaque_pixels * 2 / 3,
+        "GPU alpha cutoff did not mask half the quad"
+    );
+    assert_eq!(difference(&detached, &empty), 0);
+    println!("SIMULATION_BILLBOARD_GPU PASS");
 }

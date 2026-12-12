@@ -760,6 +760,7 @@ impl World {
             let mut world = Self::from_scene_in(&scene, &self.assets);
             world.project = self.project.clone();
             world.project_path = self.project_path.clone();
+            world.simulation_preload_billboard_assets(&alife.billboard_materials)?;
             let session = world.prepare_alife_restore(alife.clone())?;
             Some((world, session))
         } else { None };

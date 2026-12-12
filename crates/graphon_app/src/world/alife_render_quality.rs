@@ -41,6 +41,10 @@ impl AlifeSession{
             self.render_quality.remove(&id);
             return Ok(())
         }
+        if lod==AiLod::Abstract&&self.billboard_definition(world,id).is_ok(){
+            self.render_quality.insert(id,lod);
+            return Ok(())
+        }
         let selected=validated_lod(world,node,lod)?;
         let o=quality_node(world,node)?;
         let asset=world.meshes.asset(o.instance.mesh);
@@ -53,7 +57,9 @@ impl AlifeSession{
     pub(super) fn validate_render_quality_node(&self,world:&World,id:AgentId)->Result<(),String>{
         if let Some(lod)=self.render_quality.get(&id){
             let owner=self.living.runtime().registry().object(id).ok_or("missing mesh quality owner")?;
-            validated_lod(world,owner.payload().node_uid,*lod)?;
+            if *lod!=AiLod::Abstract||self.billboard_definition(world,id).is_err(){
+                validated_lod(world,owner.payload().node_uid,*lod)?;
+            }
         }
         Ok(())
     }
@@ -120,7 +126,7 @@ struct AutoRenderCandidate {
     region:RegionId,
     generation:u64,
     reduced:Option<u8>,
-    abstract_lod:Option<u8>,
+    abstract_supported:bool,
 }
 fn cached_quality(cache:&MeshQualityCache,asset:&graphon_render::mesh::MeshAsset,authored:Option<u8>,lod:AiLod)->Option<u8>{
     let mode=quality_mode(lod).ok()?;
@@ -182,7 +188,8 @@ impl AlifeSession {
         let Some(policy)=self.living.channel_lod().config().get(&SimulationChannel::Rendering).copied()else{return};
         let tick=self.living.runtime().clock().tick().get();
         let eye=world.play_cam.pos;
-        let forward=super::super::camera::camera_dir(world.play_cam.yaw,world.play_cam.pitch);
+        let basis=world.view_basis();
+        let forward=basis.forward;
         let mut candidates=BTreeMap::new();
         let mut inputs=Vec::new();
         let mut observations=Vec::new();
@@ -201,11 +208,12 @@ impl AlifeSession {
             if o.nav_source||o.grass.is_some()||o.scatter.is_some()||world.requires_deformable_pose(o.id){continue}
             let asset=world.meshes.asset(o.instance.mesh);
             let reduced=cached_quality(&self.render_quality_cache,asset,o.instance.lod_override,AiLod::Reduced);
-            let abstract_lod=cached_quality(&self.render_quality_cache,asset,o.instance.lod_override,AiLod::Abstract);
+            let abstract_supported=self.billboard_for(world,id,o,o.instance.transform,eye,basis.up).is_some()
+                ||cached_quality(&self.render_quality_cache,asset,o.instance.lod_override,AiLod::Abstract).is_some();
             let actual=if self.suspended_rendering.contains_key(&id){AiLod::Strategic}else{
                 match self.render_quality.get(&id){
                     Some(AiLod::Reduced) if reduced.is_some()=>AiLod::Reduced,
-                    Some(AiLod::Abstract) if abstract_lod.is_some()=>AiLod::Abstract,
+                    Some(AiLod::Abstract) if abstract_supported=>AiLod::Abstract,
                     _=>{self.render_quality.remove(&id);AiLod::Full}
                 }
             };
@@ -216,7 +224,7 @@ impl AlifeSession {
             if !distance.is_finite(){continue}
             let visible=distance<=policy.distances.strategic&&delta.normalize_or_zero().dot(forward)>0.3;
             inputs.push(ChannelInput{entity:id,distance,resident:true,critical:false,visible,audible:false,preference:ChannelPreference::default()});
-            candidates.insert(id,AutoRenderCandidate{index,node:o.id,region:owner.payload().region,generation:owner.generation(),reduced,abstract_lod});
+            candidates.insert(id,AutoRenderCandidate{index,node:o.id,region:owner.payload().region,generation:owner.generation(),reduced,abstract_supported});
         }
         let manager=self.living.rendering_lod_mut();
         for (id,actual) in observations{
@@ -227,7 +235,7 @@ impl AlifeSession {
             if !decision.allowed{continue}
             let Some(c)=candidates.get(&decision.entity)else{continue};
             let desired=decision.desired;
-            if (desired==AiLod::Reduced&&c.reduced.is_none())||(desired==AiLod::Abstract&&c.abstract_lod.is_none()){continue}
+            if (desired==AiLod::Reduced&&c.reduced.is_none())||(desired==AiLod::Abstract&&!c.abstract_supported){continue}
             let id=decision.entity;
             manager.apply_with(&plan,decision,||{
                 if super::rendering_lod::apply_rendering_submission(world,&mut self.subsystems,

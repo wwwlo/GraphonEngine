@@ -29,6 +29,7 @@ use navigation_lod::navigation_key;
 use perception_lod::perception_key;
 #[path = "alife_render_quality.rs"] mod render_quality;
 use render_quality::MeshQualityCache;
+#[path = "alife_billboard.rs"] mod billboard_lod;
 
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(default,deny_unknown_fields)]
@@ -243,6 +244,8 @@ pub struct AlifeSave {
     pub render_quality:BTreeMap<AgentId,AiLod>,
     #[serde(default,skip_serializing_if="BTreeSet::is_empty")]
     pub auto_rendering:BTreeSet<AgentId>,
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub billboard_materials:BTreeMap<AgentId,u64>,
 }
 pub struct AlifeSession {
     pub living:LivingWorld,
@@ -295,12 +298,13 @@ pub struct AlifeSession {
     suspended_perception:BTreeMap<AgentId,u64>,
     render_quality:BTreeMap<AgentId,AiLod>,
     auto_rendering:BTreeSet<AgentId>,
+    billboard_materials:BTreeMap<AgentId,u64>,
     render_quality_cache:MeshQualityCache,
     audio_dispatch_budget:usize,
 }
 impl AlifeSession {
     fn new(living:LivingWorld,primary:RegionId)->Self{
-        Self{living,portable_graph_owners:BTreeMap::new(),names:AlifeDisplayNames::default(),primary,player_region:primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),streaming_budget:Default::default(),ready_regions:Default::default(),streaming_inputs:Vec::new(),streaming_requests:Vec::new(),spatial_sample:None,spatial_sample_at:None,spatial_pending:None,spatial_gpu_failed:false,reports:Vec::new(),batch_scratch:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false,templates:BTreeMap::new(),lod_overrides:BTreeMap::new(),retry_lod:BTreeMap::new(),region_ui:BTreeMap::new(),region_probes:BTreeMap::new(),loot_prefab:None,loot_visuals:BTreeMap::new(),asset_keep:None,gc_pending:false,portal_yaw:BTreeMap::new(),stream_primary:false,dormant:BTreeMap::new(),opaque_shader_leases:BTreeMap::new(),subsystems:graphon_simulation::SubsystemRepresentations::new(1024,64),suspended_physics:BTreeMap::new(),suspended_animation:BTreeMap::new(),suspended_rendering:BTreeMap::new(),suspended_audio:BTreeMap::new(),suspended_behavior:BTreeMap::new(),suspended_navigation:BTreeMap::new(),suspended_perception:BTreeMap::new(),render_quality:BTreeMap::new(),auto_rendering:BTreeSet::new(),render_quality_cache:Default::default(),audio_dispatch_budget:0}
+        Self{living,portable_graph_owners:BTreeMap::new(),names:AlifeDisplayNames::default(),primary,player_region:primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),streaming_budget:Default::default(),ready_regions:Default::default(),streaming_inputs:Vec::new(),streaming_requests:Vec::new(),spatial_sample:None,spatial_sample_at:None,spatial_pending:None,spatial_gpu_failed:false,reports:Vec::new(),batch_scratch:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false,templates:BTreeMap::new(),lod_overrides:BTreeMap::new(),retry_lod:BTreeMap::new(),region_ui:BTreeMap::new(),region_probes:BTreeMap::new(),loot_prefab:None,loot_visuals:BTreeMap::new(),asset_keep:None,gc_pending:false,portal_yaw:BTreeMap::new(),stream_primary:false,dormant:BTreeMap::new(),opaque_shader_leases:BTreeMap::new(),subsystems:graphon_simulation::SubsystemRepresentations::new(1024,64),suspended_physics:BTreeMap::new(),suspended_animation:BTreeMap::new(),suspended_rendering:BTreeMap::new(),suspended_audio:BTreeMap::new(),suspended_behavior:BTreeMap::new(),suspended_navigation:BTreeMap::new(),suspended_perception:BTreeMap::new(),render_quality:BTreeMap::new(),auto_rendering:BTreeSet::new(),billboard_materials:BTreeMap::new(),render_quality_cache:Default::default(),audio_dispatch_budget:0}
     }
     fn capture_portable_graphs(&mut self,world:&World){
         for entry in &world.play_bg{
@@ -363,7 +367,7 @@ impl AlifeSession {
         Ok(())
     }
     fn save(&self)->AlifeSave{
-        AlifeSave{schema:3,logical:self.living.checkpoint(),primary:self.primary,player_region:Some(self.player_region),loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone(),streaming_budget:self.streaming_budget,lod:self.lod_config,lod_overrides:self.lod_overrides.clone(),region_ui:self.region_ui.clone(),region_probes:self.region_probes.clone(),loot_prefab:self.loot_prefab,loot_visuals:self.loot_visuals.clone(),asset_keep:self.asset_keep.clone(),portal_yaw:self.portal_yaw.clone(),stream_primary:self.stream_primary,dormant:self.dormant.clone(),opaque_shader_leases:self.opaque_shader_leases.clone(),suspended_physics:self.suspended_physics.clone(),suspended_animation:self.suspended_animation.clone(),suspended_rendering:self.suspended_rendering.clone(),suspended_audio:self.suspended_audio.clone(),suspended_behavior:self.suspended_behavior.clone(),suspended_navigation:self.suspended_navigation.clone(),suspended_perception:self.suspended_perception.clone(),render_quality:self.render_quality.clone(),auto_rendering:self.auto_rendering.clone()}
+        AlifeSave{schema:3,logical:self.living.checkpoint(),primary:self.primary,player_region:Some(self.player_region),loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone(),streaming_budget:self.streaming_budget,lod:self.lod_config,lod_overrides:self.lod_overrides.clone(),region_ui:self.region_ui.clone(),region_probes:self.region_probes.clone(),loot_prefab:self.loot_prefab,loot_visuals:self.loot_visuals.clone(),asset_keep:self.asset_keep.clone(),portal_yaw:self.portal_yaw.clone(),stream_primary:self.stream_primary,dormant:self.dormant.clone(),opaque_shader_leases:self.opaque_shader_leases.clone(),suspended_physics:self.suspended_physics.clone(),suspended_animation:self.suspended_animation.clone(),suspended_rendering:self.suspended_rendering.clone(),suspended_audio:self.suspended_audio.clone(),suspended_behavior:self.suspended_behavior.clone(),suspended_navigation:self.suspended_navigation.clone(),suspended_perception:self.suspended_perception.clone(),render_quality:self.render_quality.clone(),auto_rendering:self.auto_rendering.clone(),billboard_materials:self.billboard_materials.clone()}
     }
     fn request_load(&mut self,world:&World,region:RegionId)->Result<(),String>{
         if self.pending.len()>=self.streaming_budget.max_in_flight{return Err("simulation streaming budget exhausted".into())}
@@ -523,6 +527,7 @@ impl AlifeSession {
             self.validate_behavior_node(world,id,!resident)?;
             self.validate_navigation_node(world,id)?;
             self.validate_perception_node(world,id)?;
+            self.validate_billboard_node(world,id)?;
             self.validate_render_quality_node(world,id)?;
             if self.suspended_physics.contains_key(&id)
                 &&world.instances.iter().find(|o|o.id==object.payload().node_uid).is_none_or(|o|o.physics.is_some()){
@@ -1145,6 +1150,7 @@ impl World {
                     s.suspended_perception.remove(&object);
                     s.render_quality.remove(&object);
                     s.disable_auto_rendering(object);
+                    s.billboard_materials.remove(&object);
                     for key in [physics_key(object),animation_key(object),rendering_key(object),audio_key(object),behavior_key(object),navigation_key(object),perception_key(object)]{
                         s.subsystems.forget_binding(key).expect("owner-thread destruction");
                     }
@@ -1950,6 +1956,7 @@ impl World {
         s.validate_suspended_behavior(self,true)?;
         s.validate_suspended_navigation(self)?;
         s.validate_suspended_perception(self)?;
+        s.validate_billboards(self)?;
         s.validate_render_quality(self)?;
         s.validate_auto_rendering(self)?;
         let mut save=s.save();
@@ -1977,7 +1984,7 @@ impl World {
         let mut s=AlifeSession::new(living,save.primary);
         s.names=AlifeDisplayNames::load(&self.project_path);
         s.player_region=save.player_region.unwrap_or(save.primary);
-        s.stream_primary=save.stream_primary;s.dormant=save.dormant;s.opaque_shader_leases=save.opaque_shader_leases;s.suspended_physics=save.suspended_physics;s.suspended_animation=save.suspended_animation;s.suspended_rendering=save.suspended_rendering;s.suspended_audio=save.suspended_audio;s.suspended_behavior=save.suspended_behavior;s.suspended_navigation=save.suspended_navigation;s.suspended_perception=save.suspended_perception;s.render_quality=save.render_quality;s.auto_rendering=save.auto_rendering;
+        s.stream_primary=save.stream_primary;s.dormant=save.dormant;s.opaque_shader_leases=save.opaque_shader_leases;s.suspended_physics=save.suspended_physics;s.suspended_animation=save.suspended_animation;s.suspended_rendering=save.suspended_rendering;s.suspended_audio=save.suspended_audio;s.suspended_behavior=save.suspended_behavior;s.suspended_navigation=save.suspended_navigation;s.suspended_perception=save.suspended_perception;s.render_quality=save.render_quality;s.auto_rendering=save.auto_rendering;s.billboard_materials=save.billboard_materials;
         s.portal_yaw=save.portal_yaw;
         if s.portal_yaw.iter().any(|(id,yaw)|!yaw.is_finite()||s.living.navigation.portal(*id).is_none()){return Err("invalid saved portal orientation".into())}
         s.region_ui=save.region_ui;s.region_probes=save.region_probes;s.loot_prefab=save.loot_prefab;s.asset_keep=save.asset_keep.or_else(||Some(AssetKeep::capture(self)));
@@ -2023,6 +2030,7 @@ impl World {
         s.validate_suspended_behavior(self,false)?;
         s.validate_suspended_navigation(self)?;
         s.validate_suspended_perception(self)?;
+        s.validate_billboards(self)?;
         s.validate_render_quality(self)?;
         s.validate_auto_rendering(self)?;
         let mut probe_names=BTreeSet::new();
@@ -2148,6 +2156,7 @@ impl AlifeSession {
         for o in &world.instances{if let Some(scatter)=&o.scatter{for ty in &scatter.types{if let Some(path)=&ty.noise_texture{if let Some(id)=world.textures.id_of(path){color.insert(id);}if let Some(id)=world.textures_data.id_of(path){data.insert(id);}}}}}
         let empty_mesh_keep=BTreeSet::new();
         let mesh_keep=if self.stream_primary{&empty_mesh_keep}else{&keep.meshes};
+        self.retain_billboard_mesh(world,&mut meshes);
         let reclaimed_mesh=Arc::make_mut(&mut world.meshes).retire_unused(&meshes,mesh_keep);
         let mut reclaimed_tex=0;
         // A handwritten shader can use numeric layers directly. Typed graph

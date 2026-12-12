@@ -745,6 +745,7 @@ impl World {
         let custom_frame = self.custom_params_frame();
         let mut surface_values: Vec<u32> = Vec::new();
         let mut material_values: Vec<u32> = Vec::new();
+        let billboard_up = view.inverse().y_axis.truncate();
         for (i, o) in self
             .instances
             .iter()
@@ -812,7 +813,16 @@ impl World {
             if render_model.is_some() {
                 render_cache.current.insert(o.id, model);
             }
-            let lod_override = self.simulation_render_quality_override(o);
+            let billboard = self.simulation_billboard_snapshot(o, model, position, billboard_up);
+            let (mesh, model, prev_model, lod_override, skin_base, morph_weights) =
+                if let Some((mesh, proxy_model, _)) = billboard {
+                    // Geometry topology changes at the transition. Do not feed
+                    // a source-mesh transform to the quad's velocity path.
+                    (mesh, proxy_model, proxy_model, Some(0), 0, &[][..])
+                } else {
+                    (o.instance.mesh, model, prev_model, self.simulation_render_quality_override(o),
+                     skin_bases[i], o.instance.morph_weights.as_slice())
+                };
             let mut push = |material,
                             transparent,
                             cast_shadows,
@@ -820,18 +830,18 @@ impl World {
                             sectioned,
                             mat_values: &BTreeMap<String, f32>| {
                 instance_snaps.push(InstanceSnapshot {
-                    mesh: o.instance.mesh,
+                    mesh,
                     model,
                     prev_model,
                     material,
                     transparent,
                     cast_shadows,
-                    skin_base: skin_bases[i],
+                    skin_base,
                     section,
                     sectioned,
                     object_id: o.id,
                     lod_override,
-                    morph_weights: o.instance.morph_weights.clone(),
+                    morph_weights: morph_weights.to_vec(),
                     refl_probe,
                 });
                 camera_visibility.push(u8::MAX);
@@ -859,7 +869,10 @@ impl World {
                     );
                 }
             };
-            if !sectioned {
+            if let Some((_, _, proxy_material)) = billboard {
+                // A camera-facing proxy is not a light-facing shadow caster.
+                push(proxy_material, false, false, 0, false, &BTreeMap::new());
+            } else if !sectioned {
                 push(
                     object_material,
                     object_transparent,

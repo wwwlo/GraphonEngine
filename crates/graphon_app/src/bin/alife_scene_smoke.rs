@@ -837,5 +837,58 @@ fn main() {
     }
     assert!(!world.simulation_rendering_suspended(vehicle_id));
     println!("SIMULATION_AUTO_RENDERING PASS");
+    // Authored single-view alpha-tested material, not a generated impostor.
+    let proxy_uid=world.assets.uid_of("meshes/Smoke_Mat.gmat").expect("fixture material UID");
+    let source_mesh=world.instances.iter().find(|o|o.id==vehicle).unwrap().instance.mesh;
+    let original_mat=world.instances.iter().find(|o|o.id==vehicle).unwrap().instance.material_asset;
+    assert!(world.simulation_set_billboard_material(vehicle_id,Some(0)).is_err());
+    world.simulation_set_billboard_material(vehicle_id,Some(proxy_uid)).unwrap();
+    world.simulation_set_mesh_quality(vehicle_id,RenderLod::Abstract).unwrap();
+    let origin=world.world_transform_of(vehicle).unwrap().w_axis.truncate();
+    world.play_cam_manual=true;
+    for offset in [Vec3::X*7.,Vec3::Z*7.,Vec3::Y*7.] {
+        world.play_cam.pos=origin+offset;
+        let snapshot=world.extract(1.6,60.,0.1,1000.);
+        let draw=snapshot.instances.iter().find(|o|o.object_id==vehicle).unwrap();
+        assert_ne!(draw.mesh,source_mesh);
+        assert_eq!(snapshot.meshes.asset(draw.mesh).cpu.indices.len(),6);
+        assert_eq!(draw.material.material_asset,proxy_uid);
+        assert!(draw.material.texture>1&&draw.material.alpha_cutoff>0.);
+        assert!(!draw.cast_shadows);
+        let direction=(world.play_cam.pos-draw.model.w_axis.truncate()).normalize();
+        assert!(draw.model.y_axis.truncate().normalize().dot(direction)>0.999);
+        assert_eq!(world.instances.iter().find(|o|o.id==vehicle).unwrap().instance.mesh,source_mesh);
+        assert_eq!(world.instances.iter().find(|o|o.id==vehicle).unwrap().instance.material_asset,original_mat);
+        assert_eq!(snapshot.instances.iter().find(|o|o.object_id==cargo).unwrap().mesh,source_mesh);
+    }
+    let saved=world.capture_save("abstract billboard").unwrap();
+    let yaml=saved.to_yaml().unwrap();
+    let mut invalid=SaveFile::from_yaml(&yaml).unwrap();
+    invalid.runtime.alife.as_mut().unwrap().billboard_materials.insert(vehicle_id,0);
+    assert!(world.apply_save(&invalid).is_err());
+    assert_eq!(world.simulation_billboard_material(vehicle_id),Some(proxy_uid));
+    world.apply_save(&SaveFile::from_yaml(&yaml).unwrap()).unwrap();
+    assert_eq!(world.simulation_billboard_material(vehicle_id),Some(proxy_uid));
+    assert_eq!(world.simulation_mesh_quality(vehicle_id),Some(RenderLod::Abstract));
+    let snapshot=world.extract(1.6,60.,0.1,1000.);
+    let draw=snapshot.instances.iter().find(|o|o.object_id==vehicle).unwrap();
+    assert_eq!(snapshot.meshes.asset(draw.mesh).cpu.indices.len(),6);
+    assert_eq!(draw.material.material_asset,proxy_uid);
+    world.simulation_set_mesh_quality(vehicle_id,RenderLod::Full).unwrap();
+    let source_mesh=world.instances.iter().find(|o|o.id==vehicle).unwrap().instance.mesh;
+    assert_eq!(world.extract(1.6,60.,0.1,1000.).instances.iter().find(|o|o.object_id==vehicle).unwrap().mesh,source_mesh);
+    world.simulation_set_auto_rendering(vehicle_id,true).unwrap();
+    for _ in 0..5{
+        world.play_cam_manual=true;
+        world.play_cam.pos=origin+Vec3::X*7.;
+        world.update(0.1);
+    }
+    assert_eq!(world.simulation_auto_rendering_level(vehicle_id),Some(RenderLod::Abstract));
+    let snapshot=world.extract(1.6,60.,0.1,1000.);
+    assert_eq!(snapshot.meshes.asset(snapshot.instances.iter().find(|o|o.object_id==vehicle).unwrap().mesh).cpu.indices.len(),6);
+    world.simulation_set_billboard_material(vehicle_id,None).unwrap();
+    assert_eq!(world.simulation_billboard_material(vehicle_id),None);
+    assert_eq!(world.extract(1.6,60.,0.1,1000.).instances.iter().find(|o|o.object_id==vehicle).unwrap().mesh,source_mesh);
+    println!("SIMULATION_BILLBOARD PASS");
     println!("ALIFE_SCENE_SMOKE PASS");
 }
