@@ -1,0 +1,49 @@
+# World-space coordinates: camp x=0, market x=48, factory x=96.
+primary: 1
+regions:
+  - { id: 1, scene: 7000101 }
+  - { id: 2, scene: 7000102 }
+  - { id: 3, scene: 7000103 }
+portals:
+  - { id: 11, from: 1, to: 2, exit: [20, 0, 0], entry: [28, 0, 0], travel_ticks: 40, allowed_classes: 18446744073709551615, danger_cost: 1, open: true }
+  - { id: 12, from: 2, to: 1, exit: [28, 0, 0], entry: [20, 0, 0], travel_ticks: 40, allowed_classes: 18446744073709551615, danger_cost: 1, open: true }
+  - { id: 13, from: 2, to: 3, exit: [68, 0, 0], entry: [76, 0, 0], travel_ticks: 40, allowed_classes: 18446744073709551615, danger_cost: 4, open: true }
+  - { id: 14, from: 3, to: 2, exit: [76, 0, 0], entry: [68, 0, 0], travel_ticks: 40, allowed_classes: 18446744073709551615, danger_cost: 4, open: true }
+agents:
+  - { id: 101, prefab: 7000201, region: 1, position: [-4, 0, -1], max_health: 100.0, presentation: { root_height: 1.05 }, inventory: [{ id: 10001, asset: 9101, quantity: 3 }] }
+  - { id: 102, prefab: 7000201, region: 1, position: [-1, 0, 2], max_health: 100.0, presentation: { root_height: 1.05 }, destination: 3 }
+  - { id: 103, prefab: 7000202, region: 3, position: [99, 0, -3], max_health: 100.0, presentation: { root_height: 1.05 } }
+  - { id: 104, prefab: 7000202, region: 3, position: [103, 0, 2], max_health: 100.0, presentation: { root_height: 1.05 }, destination: 1 }
+  - { id: 105, prefab: 7000203, region: 2, position: [50, 0, 1], max_health: 100.0, presentation: { root_height: 1.05 } }
+  - { id: 106, prefab: 7000201, region: 2, position: [43, 0, 4], max_health: 100.0, presentation: { root_height: 1.05 } }
+  - { id: 107, prefab: 7000202, region: 1, position: [5, 0, -4], max_health: 100.0, presentation: { root_height: 1.05 }, inventory: [{ id: 10002, asset: 9102, quantity: 1 }] }
+  - { id: 108, prefab: 7000201, region: 3, position: [91, 0, 2], max_health: 100.0, presentation: { root_height: 1.05 } }
+stream_primary: false
+streaming_budget: { max_in_flight: 8, max_loads_per_frame: 2, max_attaches_per_frame: 2, max_unloads_per_frame: 1 }
+streaming:
+  - { region: 1, min: [-24, -10, -16], max: [24, 30, 16], load_distance: 12, unload_distance: 28 }
+  - { region: 2, min: [24, -10, -16], max: [72, 30, 16], load_distance: 12, unload_distance: 28 }
+  - { region: 3, min: [72, -10, -16], max: [120, 30, 16], load_distance: 12, unload_distance: 28 }
+portal_capacity: { 11: 2, 12: 2, 13: 2, 14: 2 }
+lod: { full: 22, reduced: 32, strategic: 110, hysteresis: 4, dwell_ticks: 5, max_online: 64, max_changes: 8 }
+
+# Independent offline channels. Existing representation LOD remains unchanged.
+channel_lod:
+  behavior:
+    distances: { full: 22, reduced: 40, strategic: 110, hysteresis: 4, dwell_ticks: 5, max_online: 64, max_changes: 8 }
+    burst: 32
+    full_burst_at: 32
+  navigation:
+    distances: { full: 16, reduced: 48, strategic: 120, hysteresis: 4, dwell_ticks: 5, max_online: 64, max_changes: 8 }
+    burst: 16
+    full_burst_at: 16
+
+  physics:
+    distances: { full: 16, reduced: 28, strategic: 110, hysteresis: 3, dwell_ticks: 5, max_online: 64, max_changes: 8 }
+    require_resident: true
+  animation:
+    distances: { full: 18, reduced: 28, strategic: 110, hysteresis: 3, dwell_ticks: 5, max_online: 64, max_changes: 8 }
+    require_resident: true
+  perception:
+    distances: { full: 18, reduced: 28, strategic: 110, hysteresis: 3, dwell_ticks: 5, max_online: 64, max_changes: 8 }
+    require_resident: true

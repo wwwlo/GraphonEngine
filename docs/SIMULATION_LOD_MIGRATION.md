@@ -471,3 +471,34 @@ graphon_alife and graphon_simulation; graphon_app all-targets check passed.
 - The terminal timed action atomically clears the intent and applies the staged pose through the registry. A changed base position, active route or invalid action token rejects the write. Checkpoint and LOD handoff retain the staged pose. Physical execution validates the live root against the canonical base plus root height and updates the representation after successful registry commit.
 - These are direct same-region transforms, not collision-aware character movement, pathfinding, impulses, raycasts or cross-region travel. Unsupported operations remain rejected; no approximate physics success is reported.
 - Verification: cargo test --locked -p graphon_behavior -p graphon_alife -p graphon_simulation: 259 passed, 0 failed, 2 ignored. Tests cover staged reads, checkpoint recovery, handoff and rejection after intervening physical motion. cargo check --locked -p graphon_app --all-targets: passed (116 existing warnings). Live editor Play validation remains outstanding.
+
+## Stage 11 — restore project fixture and regression checks
+
+The deletion in 4b99a685 removed all five canonical simulation YAML files and
+both CI workflows. The three location scenes contain only their own authored
+Region components; their authored assets are empty. They do not replace the
+project-level four portals, eight persistent NPCs, cognition policies, faction/
+economy rules, quest constraints, or names. Without the world definition Play
+falls back to an empty authored region; the headless fixture requires the
+world/cognition/strategy/quest files and fails if they are missing.
+
+Restore the authored data in the current canonical simulation_*.yaml format
+used by SimulationConfigFile, not the legacy alife_*.yaml names. Existing
+scene/prefab/Behavior Graph UIDs, NavMeshes, and portal IDs are unchanged.
+Simulation settings remain in project.gproj. Authored IDs are data, not new
+runtime constants. No scene geometry or asset metadata is changed.
+
+The two proposed replacement CI workflows were removed at the project owner's request. No replacement workflows are installed.
+Acceptance requires successful fresh builds and actual scene/headless runs;
+restoring the files alone does not establish runtime parity.
+
+Verification: fresh Debug cargo run --locked builds succeeded for both smoke
+binaries. ALIFE_SCENE_SMOKE PASS: three regions, four portals, eight initial
+agents, region streaming/unloading, named goals, save/load at tick 168 and
+valid residency. Headless seed 42, 300 ticks, eight initial agents:
+fingerprint 74904a79b53cc449, P50/P95/P99 wall 8/27/47 us, no deferred jobs.
+The headless roundtrip is still in-memory; YAML parity and direct editor
+startup of every region remain separate checks. Named actions were zero in
+the final smoke snapshot; sustained action execution is not proven.
+Logs: logs/builds/simulation_lod_stage11_scene.log and
+logs/builds/simulation_lod_stage11_headless.log.
