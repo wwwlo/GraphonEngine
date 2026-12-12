@@ -425,6 +425,13 @@ pub trait BgHost {
     fn alife_portable_subgraph(&self,_entity:u64,_path:&str)->Option<std::sync::Arc<crate::BgPlan>>{None}
     fn alife_set_action_progress(&mut self,_entity:u64,_generation:&str,_cursor:&str)->bool{false}
     fn alife_advance_action(&mut self,_entity:u64,_generation:&str)->bool{false}
+    /// Canonical position, not a physical handle or collider query.
+    fn alife_portable_position(&self,_entity:u64)->Option<[f32;3]>{None}
+    /// Commit staged direct transforms with the terminal action. Other hosts
+    /// must explicitly opt in; a missing adapter cannot fake success.
+    fn alife_portable_advance_action(&mut self,entity:u64,generation:&str,pose:Option<&crate::runtime::BgPoseChange>)->bool{
+        pose.is_none() && self.alife_advance_action(entity,generation)
+    }
     fn alife_request_goal(&mut self, _entity:u64, _goal:&str)->bool{false}
     fn alife_claim_job(&mut self, _entity:u64, _terrain:&str, _job:&str, _ttl:u64)->bool{false}
     fn alife_resolve_target(&self, _entity:u64, _target:&str)->u64{0}

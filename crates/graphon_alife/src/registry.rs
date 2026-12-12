@@ -467,10 +467,14 @@ impl AgentRegistry {
     }
     /// Clear a completed invocation and only its matching task atomically.
     pub fn finish_intent(&mut self,id:AgentId,revision:u64,action:AssetUid,task:Option<TaskId>)->Result<(),RegistryError>{
+        self.finish_intent_at(id,revision,action,task,None)
+    }
+    pub fn finish_intent_at(&mut self,id:AgentId,revision:u64,action:AssetUid,task:Option<TaskId>,position:Option<[f32;3]>)->Result<(),RegistryError>{
         self.update(id,revision,|r|{
             if r.intent.is_none_or(|i|i.action!=action){return Err(RegistryError::InvalidReference)}
             r.intent=None;
             if task.is_some()&&r.task==task{r.task=None;}
+            if let Some(position)=position{r.position=position;}
             Ok(())
         })
     }

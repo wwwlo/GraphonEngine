@@ -57,11 +57,23 @@ pub struct BgWaitFrame {
     pub tick_micros: u64,
 }
 
+/// Transactional direct transform in canonical simulation coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BgPoseChange {
+    pub base: [f32;3],
+    pub position: [f32;3],
+}
+impl BgPoseChange {
+    pub fn valid(&self)->bool { self.base.iter().chain(&self.position).all(|v|v.is_finite()) }
+}
+
 /// The active fresh call owns its independent variables and continuation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BgCallFrame {
     pub node: u64,
     pub path: String,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub pose_before: Option<BgPoseChange>,
     pub runtime: Box<crate::BgRuntimeSave>,
 }
 
@@ -81,12 +93,14 @@ pub struct BgContinuation {
     pub call: Option<BgCallFrame>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub call_outputs: BTreeMap<u64, BTreeMap<u32, BgValue>>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub pose: Option<BgPoseChange>,
     pub advance: Option<u64>,
     pub work: String,
 }
 impl BgContinuation {
     pub fn is_active(&self) -> bool { !self.nodes.is_empty() || self.advance.is_some() || self.wait.is_some() || self.call.is_some() }
-    pub fn is_empty(&self) -> bool { !self.is_active() && self.work.is_empty() && self.for_frames.is_empty() && self.while_frames.is_empty() && self.call_outputs.is_empty() }
+    pub fn is_empty(&self) -> bool { !self.is_active() && self.work.is_empty() && self.for_frames.is_empty() && self.while_frames.is_empty() && self.call_outputs.is_empty() && self.pose.is_none() }
     fn wait_frame(&self) -> Option<&BgWaitFrame> {
         self.wait.as_ref().or_else(|| self.call.as_ref().and_then(|c| c.runtime.continuation.wait_frame()))
     }
@@ -340,6 +354,19 @@ impl BgRuntime {
     }
     pub fn has_continuation(&self) -> bool { self.continuation.is_active() }
     pub fn is_resumable(&self) -> bool { self.resumable }
+    pub(crate) fn portable_position(&mut self,host:&dyn BgHost,id:u64)->Option<[f32;3]> {
+        let p=self.continuation.pose.map(|p|p.position).or_else(||host.alife_portable_position(id));
+        if p.is_none_or(|p|p.iter().any(|v|!v.is_finite())) { self.continuation_invalid=true; None }else{p}
+    }
+    pub(crate) fn stage_portable_pose(&mut self,host:&dyn BgHost,id:u64,value:[f32;3],relative:bool)->bool {
+        let Some(current)=self.portable_position(host,id)else{return false;};
+        let base=self.continuation.pose.map_or(current,|p|p.base);
+        let position=if relative{std::array::from_fn(|i|current[i]+value[i])}else{value};
+        let change=BgPoseChange{base,position};
+        if !change.valid(){self.continuation_invalid=true;return false;}
+        self.continuation.pose=Some(change);
+        true
+    }
     pub fn portable_slice_ready(&self, now:u64) -> bool {
         self.portable_slice_tick.is_none_or(|last|last<now)
     }
@@ -1018,6 +1045,7 @@ fn tick_resumable(
         }
     }
     while cx.rt.steps < budget {
+        if cx.rt.continuation_invalid {break;}
         if cx.rt.continuation.call.is_some() {
             if !resume_portable_call(&mut cx, budget) { break; }
             continue;
@@ -1172,6 +1200,15 @@ fn tick_resumable(
             }
         } else {
             cx.rt.continuation.advance = None;
+            cx.rt.steps+=1;
+            cx.node=node;
+            let token=cx.eval_in_str(1);
+            if cx.rt.continuation_invalid || !cx.host.alife_portable_advance_action(self_id,&token,cx.rt.continuation.pose.as_ref()){
+                cx.rt.continuation_invalid=true;break;
+            }
+            if frame.trace{cx.rt.trace.exec(frame.play_time,node);}
+            cx.rt.continuation.pose=None;
+            continue;
         }
         exec_node(&mut cx, node);
     }
@@ -1182,7 +1219,9 @@ fn tick_resumable(
         cx.rt.warn_once("portable-continuation", "invalid portable graph continuation");
         cx.rt.continuation = BgContinuation::default();
     } else if !cx.rt.continuation.is_active() {
+        let pose=if cx.rt.depth>0{cx.rt.continuation.pose.take()}else{None};
         cx.rt.continuation = BgContinuation::default();
+        cx.rt.continuation.pose=pose;
     }
 }
 
@@ -1216,7 +1255,7 @@ fn begin_portable_call(cx: &mut ExecCx, id: u64) -> bool {
     let rt = BgRuntime::from_graph_with(&plan.graph,&args);
     cx.rt.continuation.call_outputs.remove(&id);
     cx.rt.continuation.call = Some(BgCallFrame {
-        node:id, path:path.to_owned(),
+        node:id, path:path.to_owned(), pose_before:cx.rt.continuation.pose,
         runtime:Box::new(crate::BgRuntimeSave { vars:rt.vars, pending:Vec::new(), started:false,
             portable_slice_tick:None, continuation:BgContinuation::default(),locals:Vec::new() }),
     });
@@ -1241,12 +1280,14 @@ fn portable_call_failure(cx:&mut ExecCx,node:u64)->bool {
 fn resume_portable_call(cx: &mut ExecCx, budget: u32) -> bool {
     let Some(mut call) = cx.rt.continuation.call.take() else { return false; };
     let Some(plan) = cx.host.alife_portable_subgraph(cx.self_id,&call.path) else {
+        cx.rt.continuation.pose=call.pose_before;
         return portable_call_failure(cx,call.node);
     };
     let mut child = BgRuntime::from_graph(&plan.graph);
     child.vars=std::mem::take(&mut call.runtime.vars);
     child.started=call.runtime.started;
     child.continuation=std::mem::take(&mut call.runtime.continuation);
+    child.continuation.pose=cx.rt.continuation.pose;
     child.depth=cx.rt.depth+1;
     child.enable_resumable();
     // Root debugger is not a child debugger: node IDs can overlap.
@@ -1255,8 +1296,10 @@ fn resume_portable_call(cx: &mut ExecCx, budget: u32) -> bool {
     tick_resumable(cx.host,cx.self_id,&plan,&mut child,&frame,budget-cx.rt.steps);
     cx.rt.steps+=child.steps;
     if child.continuation_invalid || child.vars.iter().any(|v|!crate::portable_action::portable_value(v)) {
+        cx.rt.continuation.pose=call.pose_before;
         return portable_call_failure(cx,call.node);
     }
+    cx.rt.continuation.pose=child.continuation.pose.take();
     if child.has_continuation() {
         call.runtime.vars=child.vars;
         call.runtime.started=child.started;
@@ -1265,6 +1308,7 @@ fn resume_portable_call(cx: &mut ExecCx, budget: u32) -> bool {
         return false;
     }
     let Some(outputs)=crate::portable_action::call_outputs(cx.plan,call.node,&plan,&child.vars) else {
+        cx.rt.continuation.pose=call.pose_before;
         return portable_call_failure(cx,call.node);
     };
     cx.rt.continuation.call_outputs.insert(call.node,outputs);

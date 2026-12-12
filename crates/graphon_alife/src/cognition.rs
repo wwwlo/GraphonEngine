@@ -254,6 +254,9 @@ impl CognitionRuntime {
         self.advance_timed(registry,token,ActionExecution::Online,now)
     }
     fn advance_timed(&mut self,registry:&mut AgentRegistry,token:ActionToken,mode:ActionExecution,now:SimulationTick)->Result<(),CognitionError>{
+        self.advance_timed_pose(registry,token,mode,now,None)
+    }
+    pub fn advance_timed_pose(&mut self,registry:&mut AgentRegistry,token:ActionToken,mode:ActionExecution,now:SimulationTick,pose:Option<graphon_behavior::runtime::BgPoseChange>)->Result<(),CognitionError>{
         if !self.behavior.accepts(token,mode,now){return Err(CognitionError::Stale)}
         let ticket=self.active_action(token.agent).cloned().ok_or(CognitionError::Stale)?;
         let record=registry.get(token.agent).filter(|r|r.is_alive()).ok_or(CognitionError::MissingAgent)?;
@@ -263,13 +266,18 @@ impl CognitionRuntime {
         let elapsed=ticket.progress_tick.map_or_else(||if mode==ActionExecution::Offline&&self.offline_finish.get(&token.agent).is_some_and(|t|*t<=now){u64::from(action.cost)}else{0},|t|now.get().saturating_sub(t.get()));
         let cursor=intent.cursor.saturating_add(elapsed.min(u64::from(u32::MAX)) as u32).min(action.cost);
         let cost=action.cost;
-        if cursor==cost{return self.complete(registry,token,mode,now)}
+        if pose.is_some_and(|p|!p.valid()||p.base!=record.position||cursor!=cost){return Err(CognitionError::Stale)}
+        if cursor==cost{return self.complete_at(registry,token,mode,now,pose.map(|p|p.position))}
         self.set_progress(registry,token,mode,cursor,now)?;
         if mode==ActionExecution::Offline{let finish=SimulationTick::new(now.get().saturating_add(u64::from(cost-cursor)));self.offline_finish.insert(token.agent,finish);self.next_decision.insert(token.agent,finish.min(ticket.due));}
         Ok(())
     }
     pub fn complete(&mut self,registry:&mut AgentRegistry,token:ActionToken,
         execution:ActionExecution,now:SimulationTick)->Result<(),CognitionError>{
+        self.complete_at(registry,token,execution,now,None)
+    }
+    fn complete_at(&mut self,registry:&mut AgentRegistry,token:ActionToken,
+        execution:ActionExecution,now:SimulationTick,position:Option<[f32;3]>)->Result<(),CognitionError>{
         if !self.behavior.accepts(token,execution,now){return Err(CognitionError::Stale)}
         let ticket=self.behavior.active(token.agent).cloned().ok_or(CognitionError::Stale)?;
         let agent=registry.get(token.agent).filter(|r|r.is_alive()).ok_or(CognitionError::MissingAgent)?;
@@ -282,7 +290,7 @@ impl CognitionRuntime {
         let relief=program.relief.get(&ticket.action).cloned();
         let revision=self.fact_revision.get(&token.agent).copied().unwrap_or_default()
             .checked_add(1).ok_or(CognitionError::InvalidPolicy)?;
-        registry.finish_intent(token.agent,agent.revision,ticket.action,ticket.task)?;
+        registry.finish_intent_at(token.agent,agent.revision,ticket.action,ticket.task,position)?;
         self.behavior.complete(token,now).expect("prevalidated action completion");
         self.facts.insert(token.agent,result);
         self.fact_revision.insert(token.agent,revision);
@@ -389,7 +397,13 @@ impl CognitionRuntime {
     pub fn tick_with_lod(&mut self,now:SimulationTick,tick_micros:u64,registry:&mut AgentRegistry,
         max_work:usize,mut locked:impl FnMut(AgentId)->bool,
         mut claim_allowed:impl FnMut(AgentId,TerrainId,TaskId)->bool,
-        mut lod_for:impl FnMut(AgentId)->Option<AiLod>) {
+        lod_for:impl FnMut(AgentId)->Option<AiLod>) {
+        self.tick_with_lod_and_pose(now,tick_micros,registry,max_work,locked,claim_allowed,lod_for,|_|true)
+    }
+    pub fn tick_with_lod_and_pose(&mut self,now:SimulationTick,tick_micros:u64,registry:&mut AgentRegistry,
+        max_work:usize,mut locked:impl FnMut(AgentId)->bool,
+        mut claim_allowed:impl FnMut(AgentId,TerrainId,TaskId)->bool,
+        mut lod_for:impl FnMut(AgentId)->Option<AiLod>,mut pose_allowed:impl FnMut(AgentId)->bool) {
         if max_work==0{return}
         self.terrains.reap(now,|id|registry.get(id).is_some_and(|r|r.is_alive()));
         // Bounded logical work: advance needs analytically since the last
@@ -431,22 +445,22 @@ impl CognitionRuntime {
                     let _=self.fail_with_registry(registry,ticket.token,ticket.execution,ActionFailure::ClaimLost,now);
                 }else if ticket.execution==ActionExecution::Offline&&
                     (if portable{ready.is_some_and(|t|t<=now)}else{self.offline_finish.get(&id).is_some_and(|t|*t<=now)}){
-                    let graph_result=self.logical_graphs.get(&agent.archetype).map_or(Ok(PortableActionOutcome::Advanced),|plan|{
+                    let graph_result=self.logical_graphs.get(&agent.archetype).map_or(Ok((PortableActionOutcome::Advanced,None)),|plan|{
                         let (owner,runtime)=self.logical_contexts.entry(id).or_insert_with(||(agent.archetype,plan.new_runtime()));
                         if *owner!=agent.archetype{*owner=agent.archetype;*runtime=plan.new_runtime();}
-                        plan.advance_at(runtime,id.get(),&ticket.action.get().to_string(),&ticket.token.generation.to_string(),
+                        plan.advance_world_at(runtime,id.get(),&ticket.action.get().to_string(),&ticket.token.generation.to_string(),
                             &ticket.goal.map(|g|g.get().to_string()).unwrap_or_default(),&ticket.invocation_id().to_string(),
-                            &agent.intent.map(|i|i.cursor.to_string()).unwrap_or_default(),&format!("{:?}",lod.unwrap_or(AiLod::Abstract)),now.get(),tick_micros)
+                            &agent.intent.map(|i|i.cursor.to_string()).unwrap_or_default(),&format!("{:?}",lod.unwrap_or(AiLod::Abstract)),now.get(),tick_micros,agent.position)
                     });
                     match graph_result {
                         Err(_)=>{let _=self.fail_with_registry(registry,ticket.token,ActionExecution::Offline,ActionFailure::Backend,now);},
-                        Ok(PortableActionOutcome::Pending)=>{
+                        Ok((PortableActionOutcome::Pending,_))=>{
                             let next=now.get().saturating_add(1);
                             let wake=self.logical_contexts.get(&id).and_then(|(_,rt)|rt.portable_wake_tick()).unwrap_or(next).max(next);
                             self.next_decision.insert(id,SimulationTick::new(wake).min(ticket.due));
                         },
-                        Ok(PortableActionOutcome::Advanced)=>{
-                            if self.advance_timed(registry,ticket.token,ActionExecution::Offline,now).is_err(){
+                        Ok((PortableActionOutcome::Advanced,pose))=>{
+                            if (pose.is_some()&&!pose_allowed(id)) || self.advance_timed_pose(registry,ticket.token,ActionExecution::Offline,now,pose).is_err(){
                                 let _=self.fail_with_registry(registry,ticket.token,ActionExecution::Offline,ActionFailure::Preconditions,now);
                             }
                         },

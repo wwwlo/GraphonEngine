@@ -97,6 +97,10 @@ impl BgNodeDef for Translate {
     }
     fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
         let d = cx.eval_in_vec3(1);
+        if cx.rt.resumable {
+            if cx.rt.stage_portable_pose(cx.host,cx.self_id,d,true){cx.next();}
+            return;
+        }
         cx.host.translate(cx.self_id, glam::vec3(d[0], d[1], d[2]));
         cx.next();
     }
@@ -185,6 +189,10 @@ impl BgNodeDef for SetPosition {
     }
     fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
         let pos = cx.eval_in_vec3(1);
+        if cx.rt.resumable {
+            if cx.rt.stage_portable_pose(cx.host,cx.self_id,pos,false){cx.next();}
+            return;
+        }
         let target = cx.eval_in_entity(2);
         cx.host.set_position(
             own_or(cx.self_id, target),

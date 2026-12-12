@@ -2576,6 +2576,12 @@ impl crate::behavior_graph::BgHost for World {
     fn alife_advance_action(&mut self,entity:u64,generation:&str)->bool{
         generation.parse::<u64>().ok().is_some_and(|g|World::alife_advance_action(self,entity,g))
     }
+    fn alife_portable_position(&self,entity:u64)->Option<[f32;3]>{
+        World::alife_portable_position(self,entity)
+    }
+    fn alife_portable_advance_action(&mut self,entity:u64,generation:&str,pose:Option<&graphon_behavior::runtime::BgPoseChange>)->bool{
+        generation.parse::<u64>().ok().is_some_and(|g|World::alife_commit_portable_action(self,entity,g,pose.copied()))
+    }
     fn alife_goal(&self,entity:u64)->String{
         self.alife_get_goal(entity).map_or_else(String::new,|g|g.get().to_string())
     }

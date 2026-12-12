@@ -63,6 +63,9 @@ impl BgNodeDef for GetPosition {
         VEC3_VAL
     }
     fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        if cx.rt.resumable {
+            return cx.rt.portable_position(cx.host,cx.self_id).map(BgValue::Vec3);
+        }
         let who = cx.eval_in_entity(0);
         let id = own_or(cx.self_id, who);
         match cx.host.entity_position(id) {

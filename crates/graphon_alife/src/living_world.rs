@@ -402,10 +402,11 @@ impl LivingWorld {
                 code:"offline_advance".into(),elapsed_micros:nav_elapsed,
                 details:format!("pending_routes={}",travel.len())});
             let cognition_start=std::time::Instant::now();
-            cognition.tick_with_lod(tick,quantum,registry,work_budget,
+            cognition.tick_with_lod_and_pose(tick,quantum,registry,work_budget,
                 |id|quests.schedule_locked(id,tick),
                 |id,terrain,job|!quests.terrain_reserved(terrain,job,id,tick),
-                |id|channels.current(SimulationChannel::Behavior,id));
+                |id|channels.current(SimulationChannel::Behavior,id),
+                |id|!travel.get(&id).is_some_and(|t|matches!(t.status,TravelStatus::Moving|TravelStatus::Waiting)));
             debugger.record(TraceRecord{tick,agent:None,stage:DebugStage::Cognition,
                 code:"decision_tick".into(),
                 elapsed_micros:cognition_start.elapsed().as_micros().min(u64::MAX as u128) as u64,
@@ -553,6 +554,12 @@ impl LivingWorld {
         if self.behavior_execution(token.agent)!=ActionExecution::Online{return Err(CognitionError::Stale)}
         let now=self.runtime.clock().tick();
         self.cognition.advance_timed_online(self.runtime.registry_mut(),token,now)
+    }
+    pub fn advance_portable_behavior(&mut self,token:ActionToken,pose:Option<graphon_behavior::runtime::BgPoseChange>)->Result<(),CognitionError>{
+        if self.behavior_execution(token.agent)!=ActionExecution::Online{return Err(CognitionError::Stale)}
+        if pose.is_some()&&self.travel(token.agent).is_some_and(|t|matches!(t.status,TravelStatus::Moving|TravelStatus::Waiting)){return Err(CognitionError::Stale)}
+        let now=self.runtime.clock().tick();
+        self.cognition.advance_timed_pose(self.runtime.registry_mut(),token,ActionExecution::Online,now,pose)
     }
     pub fn set_behavior_progress(&mut self,token:ActionToken,cursor:u32)->Result<(),CognitionError>{
         if self.behavior_execution(token.agent)!=ActionExecution::Online{return Err(CognitionError::Stale)}

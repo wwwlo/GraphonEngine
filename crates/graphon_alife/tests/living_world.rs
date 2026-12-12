@@ -45,7 +45,7 @@ fn offline_travel_fps_independent(){
     assert_eq!(outputs[0],outputs[1]);assert_eq!(outputs[0],outputs[2]);
 }
 #[derive(Default)]
-struct Host{entities:BTreeSet<u64>,next:u64,visible:bool,fail:bool}
+struct Host{entities:BTreeSet<u64>,next:u64,visible:bool,fail:bool,preserve_position:bool}
 impl RegionBackend for Host{
     type Prepared=Vec<u64>;
     fn entity_ids(p:&Self::Prepared)->Vec<u64>{p.clone()}
@@ -59,7 +59,7 @@ impl AgentBackend for Host{
         if self.fail{return Err(BridgeError::Backend)}
         self.next+=1;let root=1000+self.next;self.entities.insert(root);Ok(EntityBinding{root,entities:vec![root]})
     }
-    fn observe(&mut self,a:&AgentRecord,_:&EntityBinding)->Result<LocalObservation,BridgeError>{Ok(LocalObservation{region:region(1),position:[1.,2.,3.],state:AgentHandoffState::from_record(a)})}
+    fn observe(&mut self,a:&AgentRecord,_:&EntityBinding)->Result<LocalObservation,BridgeError>{Ok(LocalObservation{region:region(1),position:if self.preserve_position{a.position}else{[1.,2.,3.]},state:AgentHandoffState::from_record(a)})}
     fn despawn(&mut self,b:&EntityBinding)->Result<(),BridgeError>{if self.fail{return Err(BridgeError::Backend)}for id in &b.entities{self.entities.remove(id);}Ok(())}
     fn retire(&mut self,b:&EntityBinding)->Result<(),BridgeError>{self.despawn(b)}
 }
@@ -301,15 +301,25 @@ fn for_loop_survives_lod_handoffs_and_checkpoint(){
 
 #[test]
 fn delay_survives_checkpoint_and_lod_handoffs_without_early_completion(){
-    delayed_checkpoint_case(false);
+    delayed_checkpoint_case(false,false,false);
 }
 
 #[test]
 fn nested_run_graph_survives_checkpoint_and_lod_handoffs(){
-    delayed_checkpoint_case(true);
+    delayed_checkpoint_case(true,false,false);
 }
 
-fn delayed_checkpoint_case(nested:bool){
+#[test]
+fn staged_transform_commits_once_after_checkpoint_and_lod_handoffs(){
+    delayed_checkpoint_case(false,true,false);
+}
+
+#[test]
+fn staged_transform_does_not_overwrite_intervening_physical_motion(){
+    delayed_checkpoint_case(false,true,true);
+}
+
+fn delayed_checkpoint_case(nested:bool,pose:bool,conflict:bool){
     use graphon_behavior::{BehaviorGraph,BgRuntime,BgParamValue};
     let (mut w,id)=fixture();
     let goal=GoalDefinition{id:asset(8501),base:1.,weight:1.,considerations:vec![],emergency:false,cooldown_ticks:0,min_commit_ticks:0,inertia:0.};
@@ -330,6 +340,23 @@ edges:
     graph.edges.retain(|e|!(e.from_node==1&&e.to_node==2));
     graph.nodes.extend(extra.nodes);
     graph.edges.extend(extra.edges);
+    let base=w.runtime().registry().get(id).unwrap().position;
+    if pose {
+        let fragment:BehaviorGraph=serde_yaml_ng::from_str(r#"
+version: 2
+vars:
+  - { name: delta, value: [1.0, 0.0, 2.0] }
+nodes:
+  - { id: 10, pos: [0.0, 0.0], kind: translate }
+  - { id: 11, pos: [0.0, 0.0], kind: get-var-vec3, params: { var: delta } }
+edges:
+  - { from_node: 1, from_port: 0, to_node: 10, to_port: 0 }
+  - { from_node: 11, from_port: 0, to_node: 10, to_port: 1 }
+  - { from_node: 10, from_port: 0, to_node: 8, to_port: 0 }
+"#).unwrap();
+        graph.edges.retain(|e|!(e.from_node==1&&e.to_node==8));
+        graph.nodes.extend(fragment.nodes);graph.edges.extend(fragment.edges);graph.vars.extend(fragment.vars);
+    }
     if nested {
         let delay=graph.nodes.iter().find(|n|n.id==8).unwrap().clone();
         let mut child:BehaviorGraph=serde_yaml_ng::from_str(r#"
@@ -357,6 +384,10 @@ edges:
     let partial=w.cognition.logical_context(id).unwrap();
     let now=w.runtime().clock().tick().get();
     let continuation=&partial.runtime.continuation;
+    if pose{
+        assert_eq!(continuation.pose.unwrap().position,[base[0]+1.,base[1],base[2]+2.]);
+        assert_eq!(w.runtime().registry().get(id).unwrap().position,base);
+    }
     let wake=if nested{continuation.call.as_ref().unwrap().runtime.continuation.wait.as_ref().unwrap().wake_tick}
         else{continuation.wait.as_ref().unwrap().wake_tick};
     assert_eq!(wake,now+4);
@@ -369,7 +400,7 @@ edges:
     assert_eq!(w.cognition.logical_context(id).unwrap(),partial);
     let load=w.residency.begin(region(1),ResidencyState::Loading).unwrap();
     w.residency.finish_load(load,&[]).unwrap();
-    let mut host=Host::default();
+    let mut host=Host{preserve_position:pose&&!conflict,..Default::default()};
     let mut cfg=LodConfig::default();
     cfg.dwell_ticks=0;
     let near=LodInput{agent:id,distance:0.,resident:true,critical:false,visible:false,audible:false,override_lod:None};
@@ -384,10 +415,18 @@ edges:
     assert!(w.apply_lod(cfg,&[far],&mut host).iter().all(|(_,r)|r.is_ok()));
     ticks(&mut w,2);
     assert_eq!(w.runtime().clock().tick().get(),wake-1);
+    if pose{assert_eq!(w.runtime().registry().get(id).unwrap().position,if conflict{[1.,2.,3.]}else{base});}
     assert_eq!(w.cognition.logical_context(id).unwrap().runtime.continuation,partial.runtime.continuation);
     assert!(w.cognition.active_action(id).is_some());
     ticks(&mut w,1);
     assert_eq!(w.runtime().clock().tick().get(),wake);
+    if conflict{
+        assert_eq!(w.runtime().registry().get(id).unwrap().position,[1.,2.,3.]);
+        assert!(w.cognition.active_action(id).is_none());
+        assert_ne!(w.cognition.facts(id).map(|f|f.0.get(&asset(9001))),Some(Some(&FactValue::Bool(true))));
+        return;
+    }
+    if pose{assert_eq!(w.runtime().registry().get(id).unwrap().position,[base[0]+1.,base[1],base[2]+2.]);}
     assert!(w.cognition.active_action(id).is_none());
     assert_eq!(w.cognition.facts(id).unwrap().0.get(&asset(9001)),Some(&FactValue::Bool(true)));
     assert!(w.cognition.logical_context(id).unwrap().runtime.continuation.is_empty());

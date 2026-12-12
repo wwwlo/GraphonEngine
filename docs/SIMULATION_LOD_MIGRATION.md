@@ -464,3 +464,10 @@ their existing scheduling behavior. Physical frame execution can still
 observe a later tick when the simulation advances multiple ticks per frame.
 Verification: 256 tests passed, 0 failed, 2 ignored across graphon_behavior,
 graphon_alife and graphon_simulation; graphon_app all-targets check passed.
+
+### LOD-aware operation resolver: transactional self transforms
+
+- Portable GetPosition, Translate and SetPosition use canonical persistent self position; arbitrary entity targets and collision-dependent operations are not admitted. Translate/SetPosition stage a finite pose in the continuation, GetPosition reads staged writes, and nested calls inherit the staged pose with rollback on failed calls.
+- The terminal timed action atomically clears the intent and applies the staged pose through the registry. A changed base position, active route or invalid action token rejects the write. Checkpoint and LOD handoff retain the staged pose. Physical execution validates the live root against the canonical base plus root height and updates the representation after successful registry commit.
+- These are direct same-region transforms, not collision-aware character movement, pathfinding, impulses, raycasts or cross-region travel. Unsupported operations remain rejected; no approximate physics success is reported.
+- Verification: cargo test --locked -p graphon_behavior -p graphon_alife -p graphon_simulation: 259 passed, 0 failed, 2 ignored. Tests cover staged reads, checkpoint recovery, handoff and rejection after intervening physical motion. cargo check --locked -p graphon_app --all-targets: passed (116 existing warnings). Live editor Play validation remains outstanding.

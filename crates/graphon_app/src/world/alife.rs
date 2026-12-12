@@ -1593,6 +1593,38 @@ impl World {
         let Some(id)=s.living.bridge.agent_for(entity)else{return false};
         s.living.advance_timed_behavior(ActionToken{agent:id,generation}).is_ok()
     }
+    pub fn alife_portable_position(&self,entity:u64)->Option<[f32;3]>{
+        let s=self.alife_session.as_ref()?;
+        let id=s.living.bridge.agent_for(entity)?;
+        if s.living.bridge.binding(id)?.root!=entity{return None;}
+        s.living.runtime().registry().get(id).filter(|r|r.is_alive()).map(|r|r.position)
+    }
+    pub fn alife_commit_portable_action(&mut self,entity:u64,generation:u64,pose:Option<graphon_behavior::runtime::BgPoseChange>)->bool{
+        let Some(s)=self.alife_session.as_ref()else{return false;};
+        let Some(id)=s.living.bridge.agent_for(entity)else{return false;};
+        if s.living.bridge.binding(id).is_none_or(|b|b.root!=entity){return false;}
+        let token=ActionToken{agent:id,generation};
+        let height=s.presentation.get(&id).map_or(AgentPresentation::default().root_height,|p|p.root_height);
+        let target=if let Some(p)=pose{
+            let Some(current)=self.bg_self_pos(entity)else{return false;};
+            let expected=Vec3::from_array(p.base)+Vec3::Y*height;
+            let target=Vec3::from_array(p.position)+Vec3::Y*height;
+            // Do not overwrite an intervening physical movement or an invalid
+            // representation. Direct transforms are not collision queries.
+            if !target.is_finite()||current.distance(expected)>0.001{
+                let _=self.alife_session.as_mut().unwrap().living.fail_behavior(token,ActionFailure::Preconditions);
+                return false;
+            }
+            Some(target)
+        }else{None};
+        let s=self.alife_session.as_mut().unwrap();
+        if s.living.advance_portable_behavior(token,pose).is_err(){
+            let _=s.living.fail_behavior(token,ActionFailure::Preconditions);
+            return false;
+        }
+        if let Some(target)=target{self.bg_set_position(entity,target);}
+        true
+    }
     pub fn alife_portable_subgraph(&self,entity:u64,path:&str)->Option<std::sync::Arc<crate::behavior_graph::BgPlan>>{
         let s=self.alife_session.as_ref()?;
         let id=s.living.bridge.agent_for(entity)?;
