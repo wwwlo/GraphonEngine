@@ -812,6 +812,7 @@ impl World {
             if render_model.is_some() {
                 render_cache.current.insert(o.id, model);
             }
+            let lod_override = self.simulation_render_quality_override(o);
             let mut push = |material,
                             transparent,
                             cast_shadows,
@@ -829,7 +830,7 @@ impl World {
                     section,
                     sectioned,
                     object_id: o.id,
-                    lod_override: o.instance.lod_override,
+                    lod_override,
                     morph_weights: o.instance.morph_weights.clone(),
                     refl_probe,
                 });

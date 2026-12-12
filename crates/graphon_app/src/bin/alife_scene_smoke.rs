@@ -745,5 +745,37 @@ fn main() {
     assert_eq!(world.simulation_object(cargo_id).unwrap().payload().region,region(2));
     world.alife_validate_residency().unwrap();
     println!("SIMULATION_PORTAL_REGISTRY PASS");
+    // Synthetic authored levels on the fixture mesh, in memory only.
+    // Run after the serialized portal test: do not persist synthetic geometry.
+    use graphon_render::mesh::MeshLod;
+    let mesh_index=world.instances.iter().position(|o|o.id==vehicle).unwrap();
+    let mesh=world.instances[mesh_index].instance.mesh;
+    let base=world.meshes.asset(mesh).cpu.clone();
+    assert!(base.indices.len()>=12);
+    assert!(world.simulation_set_mesh_quality(vehicle_id,graphon_simulation::SimulationLod::Reduced).is_err());
+    let mut reduced=base.clone();
+    reduced.indices.truncate(6);
+    let mut abstract_mesh=base.clone();
+    abstract_mesh.indices.truncate(3);
+    assert!(std::sync::Arc::make_mut(&mut world.meshes).replace_full(
+        mesh,base.clone(),None,None,None,Vec::new(),
+        vec![MeshLod{name:"probe_lod1".into(),cpu:reduced,surfaces:Vec::new()},
+             MeshLod{name:"probe_lod2".into(),cpu:abstract_mesh,surfaces:Vec::new()}],
+        Vec::new()));
+    world.instances[mesh_index].instance.lod_override=Some(0);
+    world.simulation_set_mesh_quality(vehicle_id,graphon_simulation::SimulationLod::Reduced).unwrap();
+    assert_eq!(world.extract(1.6,60.,0.1,1000.).instances.iter().find(|o|o.object_id==vehicle).unwrap().lod_override,Some(1));
+    world.simulation_set_mesh_quality(vehicle_id,graphon_simulation::SimulationLod::Abstract).unwrap();
+    assert_eq!(world.extract(1.6,60.,0.1,1000.).instances.iter().find(|o|o.object_id==vehicle).unwrap().lod_override,Some(2));
+    assert_eq!(world.instances[mesh_index].instance.lod_override,Some(0));
+    assert_eq!(world.extract(1.6,60.,0.1,1000.).instances.iter().find(|o|o.object_id==cargo).unwrap().lod_override,None);
+    world.simulation_set_mesh_quality(vehicle_id,graphon_simulation::SimulationLod::Full).unwrap();
+    assert_eq!(world.extract(1.6,60.,0.1,1000.).instances.iter().find(|o|o.object_id==vehicle).unwrap().lod_override,Some(0));
+    world.simulation_set_mesh_quality(vehicle_id,graphon_simulation::SimulationLod::Reduced).unwrap();
+    assert!(std::sync::Arc::make_mut(&mut world.meshes).replace_full(
+        mesh,base,None,None,None,Vec::new(),Vec::new(),Vec::new()));
+    assert_eq!(world.extract(1.6,60.,0.1,1000.).instances.iter().find(|o|o.object_id==vehicle).unwrap().lod_override,Some(0));
+    world.simulation_set_mesh_quality(vehicle_id,graphon_simulation::SimulationLod::Full).unwrap();
+    println!("SIMULATION_MESH_QUALITY PASS");
     println!("ALIFE_SCENE_SMOKE PASS");
 }

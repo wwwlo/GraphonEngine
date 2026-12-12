@@ -872,3 +872,22 @@ incompatible levels are rejected rather than synthesized. This helper is
 not an automatic LOD policy or GPU completion acknowledgement.
 Verification: 2 targeted graphon_render unit tests passed, zero failures.
 Log: simulation_lod_stage15a_core.log.
+
+## Stage 15b - explicit render snapshot mesh quality
+
+Registered resident meshes accept Full (clear pin), Reduced or Abstract
+using the validated authored geometry selector. The override is passed
+to the existing InstanceSnapshot LOD path without changing authored
+material, mesh or LOD properties. A bounded generation-keyed cache
+shares selection results; incompatible content after reimport falls back
+to authored settings. The optional render_quality save map is validated
+for ownership and compatible resident geometry; dormant geometry is
+validated on staged region load. Strategic remains the separate render
+detachment API. This is a CPU snapshot policy, not GPU acknowledgement.
+Verification: alife_scene_smoke --audio-lod exited 0;
+SIMULATION_MESH_QUALITY PASS and ALIFE_SCENE_SMOKE PASS. The synthetic
+in-memory three-level mesh tests missing-LOD rejection, both pins,
+per-instance isolation, Full restoration and reimport fallback.
+The synthetic asset is not serialized; quality save/streaming with an
+actual multi-LOD asset and hardware GPU rendering remain unverified.
+Log: simulation_lod_stage15b_scene.log.
