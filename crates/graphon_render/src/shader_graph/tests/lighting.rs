@@ -496,6 +496,7 @@ fn screen_indirect_nodes_early_and_late() {
     ];
     g.edges = vec![e(1, 0, 3, 0), e(2, 0, 3, 1), e(3, 0, 4, 3), e(5, 0, 4, 5)];
     assert!(graph_uses_screen_indirect(&g, &NoFnSource));
+    assert!(graph_requires_forward_late_resolve(&g, &NoFnSource));
 
     let early = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&early).unwrap();
@@ -1151,6 +1152,10 @@ fn vgsf_nodes_use_current_late_bindings() {
         ];
         g.edges = vec![e(1, 0, 2, 3)];
         assert!(graph_uses_screen_indirect(&g, &NoFnSource));
+        assert!(
+            !graph_requires_forward_late_resolve(&g, &NoFnSource),
+            "VGSF data is available in the early Forward pass"
+        );
         let early = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&early).unwrap();
         assert!(!early.contains("var sg_vgsf_moments"));

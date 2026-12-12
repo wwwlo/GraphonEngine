@@ -204,8 +204,7 @@ pub fn fragment_source_with(
 ) -> Result<String, SgError> {
     generate_fragment(
         base, graph, statics, false, fns, custom, false, 1, false, None,
-1false,
-1)
+    false, )
 }
 
 /// Вариант с явным индексом биндинг-группы графовых ресурсов: forward-пасс
@@ -221,8 +220,7 @@ pub fn fragment_source_with_group(
 ) -> Result<String, SgError> {
     generate_fragment(
         base, graph, statics, false, fns, custom, false, group, false, None,
-1false,
-1)
+    false, )
 }
 
 /// Main-camera Forward surface diagnostics read current VGSF history only.
@@ -244,8 +242,7 @@ pub fn forward_fragment_source_with(
         2,
         true,
         None,
-1false,
-1)
+    false, )
 }
 
 /// Late Forward surface specialization: only material graphs that actually
@@ -284,8 +281,7 @@ pub fn material_pass_fragment_source(
         1,
         false,
         Some(layout),
-1false,
-1)
+    false, )
 }
 
 /// Поздний custom-indirect вариант (стадия custom_indirect, между gi_apply
@@ -301,8 +297,7 @@ pub fn late_fragment_source_with(
 ) -> Result<String, SgError> {
     generate_fragment(
         base, graph, statics, false, fns, custom, false, 1, true, None,
-1false,
-1)
+    false, )
 }
 
 /// Обратный DFS от выходных нод класса: ноды, реально участвующие в
@@ -348,8 +343,27 @@ fn output_reachable(flat: &ShaderGraph) -> HashSet<u64> {
 /// каждом шаге (как visit_graph у кодогена). `reachable_only`: true —
 /// только ноды, достижимые от выхода (болтающиеся не считаются); false —
 /// все ноды и все вызовы (для инжектов: тела fn_defs эмитятся все).
-fn screen_indirect_scan(graph: &ShaderGraph, fns: &dyn SgFnSource, reachable_only: bool) -> bool {
-    let is_screen = |n: &SgNode| n.kind.late_indirect_only();
+fn screen_indirect_scan(
+    graph: &ShaderGraph,
+    fns: &dyn SgFnSource,
+    reachable_only: bool,
+    forward_resolve_only: bool,
+) -> bool {
+    let is_screen = |n: &SgNode| {
+        if forward_resolve_only {
+            matches!(
+                &n.kind,
+                SgNodeKind::SampleScreenGi
+                    | SgNodeKind::SampleSsr
+                    | SgNodeKind::SampleDirectionalGi
+                    | SgNodeKind::GiDominantDirection
+                    | SgNodeKind::GiDirectionality
+                    | SgNodeKind::GiConfidence
+            )
+        } else {
+            n.kind.late_indirect_only()
+        }
+    };
     let Ok(flat) = crate::shader_graph::prepare_graph(graph) else {
         return false;
     };
@@ -402,7 +416,17 @@ fn screen_indirect_scan(graph: &ShaderGraph, fns: &dyn SgFnSource, reachable_onl
 /// заменяет цвет целиком, а сами SSR/GI служат источниками для нод.
 /// Болтающаяся (неподключённая) нода сюда не входит — материал не меняется.
 pub fn graph_uses_screen_indirect(graph: &ShaderGraph, fns: &dyn SgFnSource) -> bool {
-    screen_indirect_scan(graph, fns, true)
+    screen_indirect_scan(graph, fns, true, false)
+}
+
+/// Only GI/SSR/Directional GI consumers need the optional second Forward
+/// draw. VGSF/contact-shadow nodes are available in the early Forward
+/// shader and must not trigger the additional geometry pass.
+pub fn graph_requires_forward_late_resolve(
+    graph: &ShaderGraph,
+    fns: &dyn SgFnSource,
+) -> bool {
+    screen_indirect_scan(graph, fns, true, true)
 }
 
 /// Широкий детект для инжектов decls/stubs: любое вхождение ноды в граф
@@ -410,7 +434,7 @@ pub fn graph_uses_screen_indirect(graph: &ShaderGraph, fns: &dyn SgFnSource) -> 
 /// вызовы — им тоже нужны объявления функций). Для force shading model и
 /// late-варианта использовать узкий [`graph_uses_screen_indirect`].
 pub(crate) fn graph_has_screen_indirect_decls(graph: &ShaderGraph, fns: &dyn SgFnSource) -> bool {
-    screen_indirect_scan(graph, fns, false)
+    screen_indirect_scan(graph, fns, false, false)
 }
 
 /// Теневой вариант фрагмента (per-графный срез альфы в тенях): тот же
@@ -431,8 +455,7 @@ pub fn shadow_fragment_source(
 ) -> Result<String, SgError> {
     generate_fragment(
         base, graph, statics, false, fns, custom, true, 1, false, None,
-1false,
-1)
+    false, )
 }
 
 /// Код для экспорта в .wgsl (SG14c): константы-слоты SG17a инлайнятся
@@ -456,8 +479,7 @@ pub fn fragment_source_export(
         1,
         false,
         None,
-1false,
-1)
+    false, )
 }
 
 /// План функций графа (SG19): все вызовы (включая вложенные — из тел

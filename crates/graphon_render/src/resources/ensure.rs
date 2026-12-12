@@ -4500,7 +4500,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             Some(_) => None,
             None => {
                 let mut pipes = pipes;
-                if crate::shader_graph::graph_uses_screen_indirect(graph, fns) {
+                if crate::shader_graph::graph_requires_forward_late_resolve(graph, fns) {
                     if let Ok(late_source) = crate::shader_graph::forward_fragment_late_source_with(
                         graph, statics, fns, custom,
                     ) {
