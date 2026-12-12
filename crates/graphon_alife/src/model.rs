@@ -1,20 +1,9 @@
-use crate::{AgentId, AssetUid, FactionId, ItemInstanceId, RegionId, SmartObjectId, SquadId, TaskId};
+use crate::{AgentId, AssetUid, FactionId, RegionId, SquadId, TaskId};
 use serde::{Deserialize, Serialize};
 
 pub use graphon_simulation::{EntityLifecycle, PersistentLife, RepresentationPhase, LifeState};
 
-/// A slot within an authored object; the object/slot definition is resolved
-/// by the future Smart Object adapter, not by a transient World entity ID.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ClaimKey {
-    pub object: SmartObjectId,
-    pub slot: u32,
-}
-
-/// Minimal authoritative inventory payload. Transfers/economy build on this
-/// without copying item ownership into transient entity representations.
-#[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
-pub struct InventoryItem {pub id:ItemInstanceId,pub asset:AssetUid,pub quantity:u32}
+pub use graphon_simulation::{ClaimKey, InventoryItem, AgentIntent};
 /// Independent persistent loot stash, keyed by its unique deceased source.
 #[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 pub struct LootRecord {
@@ -24,8 +13,7 @@ pub struct LootRecord {
     pub items:Vec<InventoryItem>,
     pub revision:u64,
 }
-#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
-pub struct AgentIntent {pub action:AssetUid,pub cursor:u32}
+
 
 /// Persistent facts mirrored across Online/Offline ownership. The registry is
 /// authoritative; a bridge commits this bundle only against the exact

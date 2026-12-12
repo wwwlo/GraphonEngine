@@ -352,7 +352,7 @@ impl World {
                     {
                         graphon_render::anim::AnimationLod::Full
                     } else {
-                        animation_lod_for(self.playing, position, object, a)
+                        animation_lod_for(self, self.playing, position, object, a)
                     };
                     Some((
                         &a.controller,
@@ -419,7 +419,7 @@ impl World {
                                 {
                                     graphon_render::anim::AnimationLod::Full
                                 } else {
-                                    animation_lod_for(self.playing, position, o, a)
+                                    animation_lod_for(self, self.playing, position, o, a)
                                 },
                                 o.id,
                             )
@@ -1961,6 +1961,7 @@ fn scatter_camera_visibility_with_stats(
 /// Select pose sampling frequency without changing time/event/physics ticks.
 /// Authoring, NLA and procedural rig constraints require full-rate poses.
 fn animation_lod_for(
+    world: &World,
     playing: bool,
     camera: Vec3,
     object: &WorldObject,
@@ -1984,6 +1985,13 @@ fn animation_lod_for(
             .any(|layer| layer.fade_mode == graphon_render::anim::FadeMode::Inertialize)
     {
         return AnimationLod::Full;
+    }
+    if let Some(lod)=world.simulation_channel_for_entity(object.id,graphon_alife::SimulationChannel::Animation){
+        return match lod{
+            graphon_alife::AiLod::Full=>AnimationLod::Full,
+            graphon_alife::AiLod::Reduced=>AnimationLod::Half,
+            graphon_alife::AiLod::Abstract|graphon_alife::AiLod::Strategic=>AnimationLod::Quarter,
+        };
     }
     let delta = object.instance.transform.w_axis.truncate() - camera;
     let distance_sq = delta.length_squared();

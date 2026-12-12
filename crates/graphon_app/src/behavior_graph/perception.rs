@@ -29,6 +29,7 @@ const FIND_TARGET_OUT: &[BgPort] = &[
 /// последней увиденной точки.
 #[derive(Clone, Copy, Debug, Default)]
 struct FindTargetState {
+    last_scan: Option<f32>,
     last_target: u64,
     last_known_pos: [f32; 3],
     /// Игровое время последнего «цель видна».
@@ -41,6 +42,7 @@ impl FindTargetState {
     /// Свежая видимая цель.
     fn visible(id: u64, pos: Vec3, dist: f32, now: f32) -> Self {
         Self {
+            last_scan: None,
             last_target: id,
             last_known_pos: pos.to_array(),
             last_seen: now,
@@ -77,6 +79,7 @@ impl FindTargetSave {
     }
     fn into_state(self) -> FindTargetState {
         FindTargetState {
+            last_scan: None,
             last_target: self.last_target,
             last_known_pos: self.last_known_pos,
             last_seen: self.last_seen,
@@ -262,6 +265,26 @@ impl BgNodeDef for FindTarget {
             cos.acos() <= half_fov
         };
         let eye_of = |pos: Vec3| pos + Vec3::Y * eye_height;
+        let interval=cx.host.perception_scan_interval(self_id);
+        let last_scan=cx.rt.local_ref::<FindTargetState>(node.id).and_then(|state|state.last_scan);
+        if interval.is_finite() && interval>0.0 && last_scan.is_some_and(|t|now>=t && now-t<interval){
+            // Revalidate the retained target every invocation: no stale positive
+            // LOS, dead target or out-of-range target can authorize an action.
+            let mut out=FindTargetState{last_scan,..Default::default()};
+            if prev.last_target!=0 && cx.host.entity_targetable(prev.last_target){
+                if let Some(pos)=cx.host.entity_position(prev.last_target){
+                    let dist=pos.distance(self_pos);
+                    if dist<=range && in_cone(pos) && has_los(cx.host,eye_of(self_pos),eye_of(pos),self_id,prev.last_target){
+                        out=FindTargetState{last_scan,..FindTargetState::visible(prev.last_target,pos,dist,now)};
+                    }else if memory_s>0.0 && now-prev.last_seen<=memory_s{
+                        out=FindTargetState{last_scan,visible:false,dist:Vec3::from(prev.last_known_pos).distance(self_pos),..prev};
+                    }
+                }
+            }
+            cx.rt.local_set(node.id,out);
+            cx.next();
+            return;
+        }
 
         // Кандидаты в радиусе и конусе, по возрастанию дистанции: лучи LOS
         // идут в этом порядке до первого видимого.
@@ -331,6 +354,7 @@ impl BgNodeDef for FindTarget {
                 out = match switched {
                     Some(c) => FindTargetState::visible(c.id, c.pos, c.dist, now),
                     None => FindTargetState {
+                        last_scan: None,
                         last_target: prev.last_target,
                         last_known_pos: prev_pos.to_array(),
                         last_seen: now,
@@ -343,6 +367,7 @@ impl BgNodeDef for FindTarget {
                 // последняя увиденная точка, дистанция считается до неё.
                 let known = Vec3::from(prev.last_known_pos);
                 out = FindTargetState {
+                    last_scan: None,
                     last_target: prev.last_target,
                     last_known_pos: prev.last_known_pos,
                     last_seen: prev.last_seen,
@@ -375,6 +400,7 @@ impl BgNodeDef for FindTarget {
                 out.last_target,
             );
         }
+        out.last_scan=Some(now);
         cx.rt.local_set(node.id, out);
         cx.next();
     }
@@ -461,6 +487,28 @@ mod tests {
         host.tags.entry(id).or_default().push(name.to_string());
     }
 
+    #[test]
+    fn reduced_perception_rescans_on_deadline_and_revalidates_los(){
+        let plan=enemy_plan();
+        let mut host=FakeHost::default();
+        host.perception_interval=1.0;
+        host.positions.insert(SELF,Vec3::ZERO);
+        host.positions.insert(10,Vec3::new(0.,0.,-5.));
+        tag(&mut host,10,"enemy");
+        let mut rt=BgRuntime::from_graph(&plan.graph);
+        tick_fake(&mut host,0.0,&IDLE,&plan,&mut rt);
+        assert_eq!(out_of(&plan,&mut rt,&host,2,1),BgValue::Entity(10));
+        host.positions.insert(11,Vec3::new(0.,0.,-2.));
+        tag(&mut host,11,"enemy");
+        tick_fake(&mut host,0.5,&IDLE,&plan,&mut rt);
+        assert_eq!(out_of(&plan,&mut rt,&host,2,1),BgValue::Entity(10));
+        host.ray=Some(BgRayHit{target:99,dist:1.,point:Vec3::ZERO,normal:Vec3::Z});
+        tick_fake(&mut host,0.75,&IDLE,&plan,&mut rt);
+        assert_eq!(out_of(&plan,&mut rt,&host,2,3),BgValue::Bool(false));
+        host.ray=None;
+        tick_fake(&mut host,1.0,&IDLE,&plan,&mut rt);
+        assert_eq!(out_of(&plan,&mut rt,&host,2,1),BgValue::Entity(11));
+    }
     #[test]
     fn nearest_target_by_tag_wins() {
         let plan = enemy_plan();

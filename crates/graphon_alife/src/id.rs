@@ -36,17 +36,14 @@ macro_rules! persistent_ids {
 pub use graphon_simulation::PersistentEntityId as AgentId;
 persistent_ids!(
     TerrainId,
-    SmartObjectId,
-    TaskId,
     SquadId,
     FactionId,
     EventId,
     ItemId,
-    ItemInstanceId,
     SpawnerId,
 );
 
-pub use graphon_simulation::{RegionId, PortalId, AssetUid, SimulationTick};
+pub use graphon_simulation::{RegionId, PortalId, AssetUid, SimulationTick, SmartObjectId, TaskId, ItemInstanceId};
 
 #[cfg(test)]
 mod tests {

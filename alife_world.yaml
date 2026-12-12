@@ -36,3 +36,13 @@ channel_lod:
     distances: { full: 16, reduced: 48, strategic: 120, hysteresis: 4, dwell_ticks: 5, max_online: 64, max_changes: 8 }
     burst: 16
     full_burst_at: 16
+
+  physics:
+    distances: { full: 16, reduced: 28, strategic: 110, hysteresis: 3, dwell_ticks: 5, max_online: 64, max_changes: 8 }
+    require_resident: true
+  animation:
+    distances: { full: 18, reduced: 28, strategic: 110, hysteresis: 3, dwell_ticks: 5, max_online: 64, max_changes: 8 }
+    require_resident: true
+  perception:
+    distances: { full: 18, reduced: 28, strategic: 110, hysteresis: 3, dwell_ticks: 5, max_online: 64, max_changes: 8 }
+    require_resident: true

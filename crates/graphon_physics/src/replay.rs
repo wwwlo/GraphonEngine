@@ -110,6 +110,7 @@ pub enum Op {
         inertia_scale: Vec3,
     },
     /// Opcode 26: persistent dynamic chassis mass from VehicleConfig.
+    SetVelocityIterationCap { id: u64, cap: u8 },
     SetBodyMass {
         id: u64,
         mass: f32,
@@ -399,6 +400,12 @@ impl ReplayWorld {
     }
 
     /// Set authored chassis mass. Replay records an explicit operation so it is deterministic.
+    pub fn set_velocity_iteration_cap(&mut self,id:u64,cap:u8)->bool{
+        if self.inner.velocity_iteration_cap(id)==Some(cap){return true}
+        let ok=self.inner.set_velocity_iteration_cap(id,cap);
+        if ok{self.record(Op::SetVelocityIterationCap{id,cap});}
+        ok
+    }
     pub fn set_body_mass(&mut self, id: u64, mass: f32) -> bool {
         let ok = self.inner.set_body_mass(id, mass);
         if ok {
@@ -725,6 +732,7 @@ pub fn replay(ops: &[Op]) -> Result<usize, ReplayDivergence> {
             Op::SetBodyKind { id, kind, mass } => {
                 world.set_body_kind(*id, *kind, *mass);
             }
+            Op::SetVelocityIterationCap { id, cap } => { world.set_velocity_iteration_cap(*id,*cap); }
             Op::SetBodyMass { id, mass } => {
                 world.set_body_mass(*id, *mass);
             }
@@ -1093,6 +1101,7 @@ fn encode_op(buf: &mut Vec<u8>, op: &Op) {
             );
             push_f32(buf, *mass);
         }
+        Op::SetVelocityIterationCap { id, cap } => { push_u8(buf,27); push_u64(buf,*id); push_u8(buf,*cap); }
         Op::SetBodyMass { id, mass } => {
             push_u8(buf, 26);
             push_u64(buf, *id);
@@ -1465,6 +1474,7 @@ fn decode_op(r: &mut Reader) -> io::Result<Op> {
             lin: r.vec3()?,
             ang: r.vec3()?,
         },
+        27 => Op::SetVelocityIterationCap { id: r.u64()?, cap: r.u8()? },
         26 => Op::SetBodyMass {
             id: r.u64()?,
             mass: r.f32()?,
@@ -1543,6 +1553,20 @@ pub fn read_replay(path: impl AsRef<Path>) -> io::Result<Vec<Op>> {
 mod vehicle_mass_replay_tests {
     use super::*;
 
+    #[test]
+    fn solver_quality_replay_roundtrip(){
+        let mut w=ReplayWorld::new(Vec3::new(0.,-9.81,0.));
+        let params=BodyParams{kind:crate::BodyKind::Dynamic,..Default::default()};
+        w.add_body(7,&params,Mat4::from_translation(Vec3::Y*3.));
+        assert!(w.set_velocity_iteration_cap(7,4));
+        assert!(!w.set_velocity_iteration_cap(7,1));
+        assert_eq!(w.velocity_iteration_cap(7),Some(4));
+        w.step(1./60.);
+        assert!(w.set_velocity_iteration_cap(7,0));
+        w.step(1./60.);
+        let ops=decode_replay(&encode_replay(w.ops())).unwrap();
+        assert_eq!(replay(&ops).unwrap(),2);
+    }
     #[test]
     fn mass_update_opcode_roundtrips_with_legacy_replay_format() {
         let bytes = encode_replay(&[Op::SetBodyMass { id: 7, mass: 38.0 }]);

@@ -274,6 +274,9 @@ fn independent_channels_drive_offline_cadence_and_roundtrip() {
     assert_eq!(world.channel_lod().current(Navigation,id),Some(AiLod::Strategic));
     assert_eq!(world.channel_lod().current(Physics,id),Some(AiLod::Strategic));
     assert_eq!(world.channel_plans().iter().find(|p|p.channel==Physics).unwrap().decisions[0].desired,AiLod::Abstract);
+    assert!(world.confirm_presentation_channel(Physics));
+    assert_eq!(world.channel_lod().current(Physics,id),Some(AiLod::Abstract));
+    assert!(!world.confirm_presentation_channel(Rendering));
     let quantum=world.runtime().clock().tick_micros();
     assert_eq!(world.runtime().scheduler().jobs().next().unwrap().interval,AiLod::Full.interval_ticks(quantum));
     world.set_destination(id,region(3),0,0,0).unwrap();

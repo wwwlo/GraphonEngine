@@ -288,13 +288,7 @@ impl AgentRegistry {
     }
 
     fn validate_record(record: &AgentRecord) -> Result<(), RegistryError> {
-        let mut items=BTreeSet::new();
-        if record.inventory.iter().any(|item|item.quantity==0||!items.insert(item.id)){return Err(RegistryError::InvalidRecord)}
-        if !record.max_health.is_finite()
-            || record.max_health <= 0.0
-            || !record.health.is_finite()
-            || record.health < 0.0
-            || record.health > record.max_health
+        if !graphon_simulation::valid_inventory(&record.inventory) || graphon_simulation::HealthState::new(record.health,record.max_health).is_none()
             || record.position.iter().any(|v| !v.is_finite())
             || record.is_alive() != (record.health > 0.0)
             || (!record.is_alive()

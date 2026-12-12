@@ -1410,6 +1410,17 @@ impl PhysicsWorldJolt {
         }
     }
 
+    pub fn velocity_iteration_cap(&self,id:u64)->Option<u8>{
+        Some(self.sys.body(*self.ids.get(&id)?)?.velocity_iteration_cap)
+    }
+    pub fn set_velocity_iteration_cap(&mut self,id:u64,cap:u8)->bool{
+        if cap!=0 && !(4..=10).contains(&cap){return false}
+        let Some(&body)=self.ids.get(&id)else{return false};
+        let Some(b)=self.sys.body_mut(body)else{return false};
+        b.velocity_iteration_cap=cap;
+        true
+    }
+
     pub fn body_kind(&self, id: u64) -> Option<BodyKind> {
         let body_id = *self.ids.get(&id)?;
         let mt = self.sys.body(body_id)?.motion_type;

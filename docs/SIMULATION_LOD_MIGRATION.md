@@ -317,3 +317,33 @@ cargo check --locked -p graphon_navigation -p graphon_alife -p graphon_app
 --all-targets — успешно. Play/GPU smoke и производительность на большой
 толпе не проверялись. Фактическое создание физических представлений
 остаётся в адаптере World; общий crate не зависит от World или A-Life.
+
+## Этап 6 — Physics, Animation, Perception LOD
+
+Physics LOD подключён к Jolt: velocity_iteration_cap (Full=0/default 10,
+Reduced=8, Abstract=6, Strategic=4). Сокращаются итерации только для
+контактов dynamic/static без CCD и без joints в острове. Для остальных
+взаимодействий остаётся полный solver; интегрирование, position solver и
+коллизии не отключаются. Оба пути solver используют одинаковый предел.
+Replay opcode 27 и state hash учитывают ненулевой cap; старые значения
+по умолчанию сохраняют прежний hash.
+Animation LOD применяет существующий кэш поз Full/Half/Quarter; NLA, IK,
+процедурные модификаторы и другие обязательные full-rate пути не урезаются.
+Playback и события не замедляются. Perception LOD ограничивает широкий
+поиск find-target (0/0.2/1/2 секунды), но проверяет актуальность цели и LOS
+между поисками. После загрузки сканирование выполняется заново.
+В alife_world.yaml активированы три канала с require_resident.
+Общие ActionBridge, ActionTicket, ClaimKey, AgentIntent, InventoryItem,
+HealthState и валидация вынесены в graphon_simulation; authoritative
+изменения здоровья и инвентаря остаются в доменном реестре.
+Совместимые импорты и форматы прежних сохранений сохранены.
+
+Проверки: 479 passed, 0 failed, 17 ignored в шести core/physics crates;
+solver_quality_replay_roundtrip пройден. cargo check --locked
+-p graphon_app --all-targets — успешно, включая компиляцию теста find-target.
+Local Commander пометил завершившуюся команду тестов TIMEOUT, но полный
+журнал содержит все результаты и TEST_EXIT=0. Тест graphon_app
+не выполнялся (только check), полноценный Play/GPU и замеры качества и
+производительности не проводились. Независимые каналы Rendering и Audio
+пока не подключены. Физические LOD применяются к текущим представлениям
+зарегистрированных сущностей; не универсально ко всем объектам сцены.

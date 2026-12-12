@@ -125,6 +125,7 @@ fn tag_matches_for_test(query: &str, tag: &str, include_children: bool) -> bool 
 /// Фейковый хост: журналы вызовов доменных групп + консервированные
 /// ответы (луч, путь нава, теги, переменные сущностей). Мира нет.
 pub struct FakeHost {
+    pub perception_interval: f32,
     pub posted: Vec<BgEvent>,
     pub translated: Option<(u64, glam::Vec3)>,
     /// Позиции сущностей (нет в карте — ноль).
@@ -197,6 +198,7 @@ pub struct FakeHost {
 impl Default for FakeHost {
     fn default() -> Self {
         FakeHost {
+            perception_interval: 0.0,
             posted: Vec::new(),
             translated: None,
             positions: std::collections::HashMap::new(),
@@ -243,6 +245,7 @@ impl FakeHost {
 }
 
 impl BgHost for FakeHost {
+    fn perception_scan_interval(&self,_entity:u64)->f32{self.perception_interval}
     fn load_scene_request(&mut self, scene: &str, _fade_s: f32) {
         self.scene_requests.push(scene.to_string());
     }

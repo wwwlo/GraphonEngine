@@ -1423,6 +1423,7 @@ impl PhysicsSystem {
                     eat(&v.to_bits().to_le_bytes());
                 }
             }
+            if b.velocity_iteration_cap != 0 { eat(b"VLOD"); eat(&[b.velocity_iteration_cap]); }
             eat(&[b.sleeping as u8]);
         }
         eat(&self.step_counter.to_le_bytes());
@@ -1430,6 +1431,20 @@ impl PhysicsSystem {
     }
 
     /// Решение острова по скоростям: warm start + итерации.
+    fn contact_iteration_cap(bodies: &[Body], c: &ContactConstraint) -> usize {
+        let a = &bodies[c.body_a as usize];
+        let b = &bodies[c.body_b as usize];
+        let dynamic = match (a.motion_type, b.motion_type) {
+            (MotionType::Dynamic, MotionType::Static) => a,
+            (MotionType::Static, MotionType::Dynamic) => b,
+            _ => return VELOCITY_ITERATIONS,
+        };
+        if dynamic.ccd_active || dynamic.velocity_iteration_cap == 0 {
+            VELOCITY_ITERATIONS
+        } else {
+            usize::from(dynamic.velocity_iteration_cap).clamp(4, VELOCITY_ITERATIONS)
+        }
+    }
     fn solve_island(
         &mut self,
         contacts: &mut [ContactConstraint],
@@ -1456,7 +1471,11 @@ impl PhysicsSystem {
             Self::apply_joint_warm_start(&mut self.bodies, j);
         }
         // Итерации.
-        for _ in 0..VELOCITY_ITERATIONS {
+        let iterations = if joint_idx.is_empty() {
+            contact_idx.iter().map(|&ci| Self::contact_iteration_cap(&self.bodies, &contacts[ci]))
+                .max().unwrap_or(VELOCITY_ITERATIONS)
+        } else { VELOCITY_ITERATIONS };
+        for _ in 0..iterations {
             for &ci in contact_idx {
                 Self::solve_contact_channels(&mut self.bodies, &mut contacts[ci]);
             }
@@ -1491,7 +1510,11 @@ impl PhysicsSystem {
         for j in joints.iter() {
             Self::apply_joint_warm_start(bodies, j);
         }
-        for _ in 0..VELOCITY_ITERATIONS {
+        let iterations = if joints.is_empty() {
+            contacts.iter().map(|c| Self::contact_iteration_cap(bodies,c))
+                .max().unwrap_or(VELOCITY_ITERATIONS)
+        } else { VELOCITY_ITERATIONS };
+        for _ in 0..iterations {
             for c in contacts.iter_mut() {
                 Self::solve_contact_channels(bodies, c);
             }

@@ -119,6 +119,9 @@ pub struct Body {
     /// клампа остаточная скорость падала ниже входного порога и тело
     /// дотоннеливало стену (ccd.rs).
     pub ccd_active: bool,
+    /// Zero means default solver quality. Nonzero is a requested velocity iteration cap.
+    #[serde(default)]
+    pub velocity_iteration_cap: u8,
 }
 
 impl Body {
@@ -197,6 +200,7 @@ impl Body {
             sleeping: false,
             sleep_steps: 0,
             ccd_active: false,
+            velocity_iteration_cap: 0,
         }
     }
 

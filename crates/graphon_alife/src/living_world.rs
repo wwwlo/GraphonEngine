@@ -505,6 +505,19 @@ impl LivingWorld {
     }
     pub fn channel_lod(&self)->&ChannelLodManager{&self.channel_lod}
     pub fn channel_plans(&self)->&[ChannelPlan]{&self.channel_plans}
+    /// Presentation adapters commit only supported channel plans. Unconfigured
+    /// channels preserve the old engine behavior.
+    pub fn confirm_presentation_channel(&mut self,channel:SimulationChannel)->bool{
+        if !matches!(channel,SimulationChannel::Physics|SimulationChannel::Animation|SimulationChannel::Perception){return false}
+        let Some(plan)=self.channel_plans.iter().find(|p|p.channel==channel)else{return false};
+        for &decision in &plan.decisions{
+            if decision.allowed{self.channel_lod.confirm(plan,decision);}
+        }
+        true
+    }
+    pub fn presentation_channel(&self,id:AgentId,channel:SimulationChannel)->Option<AiLod>{
+        self.channel_lod.current(channel,id)
+    }
     pub fn navigation_lod(&self,id:AgentId)->AiLod{
         self.channel_lod.current(SimulationChannel::Navigation,id).unwrap_or_else(||self.lod.current(id))
     }
@@ -647,4 +660,4 @@ impl LivingWorld {
     }
 }
 
-fn health(r:&AgentRecord)->u16{((r.health/r.max_health)*1000.).clamp(0.,1000.) as u16}
+fn health(r:&AgentRecord)->u16{graphon_simulation::HealthState::new(r.health,r.max_health).map_or(0,|h|h.permille())}

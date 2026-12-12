@@ -1012,6 +1012,25 @@ impl World {
                 s.online_paths.remove(&id);
             }
         }
+        // Channel consumers read the confirmed policy. No runtime handles are
+        // persisted by the policy, and newly materialized bodies get it too.
+        s.living.confirm_presentation_channel(SimulationChannel::Animation);
+        s.living.confirm_presentation_channel(SimulationChannel::Perception);
+        if let Some(physics)=self.play_physics.as_mut(){
+            if s.living.confirm_presentation_channel(SimulationChannel::Physics){
+                for id in s.living.bridge.agents(){
+                    let lod=s.living.presentation_channel(id,SimulationChannel::Physics).unwrap_or(AiLod::Full);
+                    let cap=match lod{AiLod::Full=>0,AiLod::Reduced=>8,AiLod::Abstract=>6,AiLod::Strategic=>4};
+                    if let Some(binding)=s.living.bridge.binding(id){
+                        for &entity in &binding.entities{
+                            if physics.body_kind(entity)==Some(graphon_physics::BodyKind::Dynamic){
+                                let _=physics.set_velocity_iteration_cap(entity,cap);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         s.drive_online(self,dt);
         s.bind_portable_graphs(self,false);
         // Dispatch only the current physical lease, after this frame's LOD decisions.
@@ -1081,6 +1100,18 @@ impl World {
         if !s.living.runtime().registry().get(agent).is_some_and(|r|r.is_alive()){return Err("unknown live agent".into())}
         if let Some(lod)=lod{s.lod_overrides.insert(agent,lod);}else{s.lod_overrides.remove(&agent);}
         s.retry_lod.remove(&agent);Ok(())
+    }
+    pub fn simulation_channel_for_entity(&self,entity:u64,channel:SimulationChannel)->Option<AiLod>{
+        let s=self.alife_session.as_ref()?;
+        s.living.presentation_channel(s.living.bridge.agent_for(entity)?,channel)
+    }
+    pub fn simulation_perception_interval(&self,entity:u64)->f32{
+        match self.simulation_channel_for_entity(entity,SimulationChannel::Perception){
+            Some(AiLod::Reduced)=>0.2,
+            Some(AiLod::Abstract)=>1.0,
+            Some(AiLod::Strategic)=>2.0,
+            _=>0.0,
+        }
     }
     pub fn alife_lod_diagnostics(&self)->Option<&[(LodDecision,Result<(),BridgeError>)]>{self.alife_session.as_ref().map(|s|s.living.lod_diagnostics())}
     pub fn alife_lod_assessments(&self)->Option<&[LodAssessment]>{self.alife_session.as_ref().map(|s|s.living.lod_assessments())}
