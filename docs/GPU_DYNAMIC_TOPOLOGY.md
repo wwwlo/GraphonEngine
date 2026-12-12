@@ -243,3 +243,35 @@ snapshots, and zero damage-blocked frames. This establishes cadence
 correctness, not measured interactive FPS. Logs are retained under
 logs/builds/gpu_dynamic_topology_play_*.log. Subsequent core changes require
 their own validation.
+
+## Commit-conditional publication and post-fracture exclusion radius
+
+The transaction header word 11 now contains the squared rest-space
+exclusion radius computed from the average length of the committed edge
+set, including duplicated boundary edges. It is patched into the native
+SimParams uniform before each physical substep. This follows the CPU
+full-rebuild formula using GPU FP32 arithmetic. Failed transactions retain
+the prior header. SimParams COPY_SRC is enabled for diagnostic acceptance.
+
+Three parallel publication passes copy fine, coarse, and super CSR data
+into the native graph streams only after a committed transaction; the
+same indirect dispatch condition controls neural uniforms and schedule
+publication. Quiet and failed substeps execute zero publication workgroups.
+Initial publication retains the existing direct-copy path. The GPU test
+writes a sentinel into an unused native CSR row and verifies that a quiet
+substep does not overwrite it. Radius tests compare against independently
+computed CPU edge lengths and verify the actual native solver uniform.
+The former reserved-word assertion was updated to check its new value.
+
+GPU acceptance: 14/14 multigrid/topology/animation tests and 1/1 peer BVH
+oracle/benchmark test passed on RTX 4070 Ti. The peer test changes the live
+header from 100 to 73 vertices without reallocating or changing dispatch
+dimensions, verifies zero gradients outside the active range, and matches
+the exhaustive oracle to within 5.69e-14. Full-scene Play tests passed on
+the preceding application build; the new core changes are verified by
+physical GPU tests, not by a fresh full application build.
+
+Remaining: ordered BFS membership and prefix scan, serial physical
+topology reconstruction, non-dynamic tearing modes, large-mesh stress
+tests and measured real-time performance. Do not equate synthetic clock
+cadence or the standalone peer BVH benchmark with achieved scene FPS.

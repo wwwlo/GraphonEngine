@@ -8,7 +8,7 @@ const ORACLE: &str = r#"
 @compute @workgroup_size(64)
 fn brute_vt(@builtin(global_invocation_id) gid: vec3<u32>) {
     let id = gid.x;
-    if (id >= query.vertex_count || candidate[id].w > 0.5) { return; }
+    if (id >= min(query.vertex_count,active_counts[0]) || candidate[id].w > 0.5) { return; }
     var sum = vec3<f32>(0.0);
     for (var i = 0u; i < query.triangle_count; i++) {
         sum += vertex_force(scene_faces[i], candidate[id].xyz);
@@ -18,9 +18,9 @@ fn brute_vt(@builtin(global_invocation_id) gid: vec3<u32>) {
 @compute @workgroup_size(64)
 fn brute_ee(@builtin(global_invocation_id) gid: vec3<u32>) {
     let id = gid.x;
-    if (id >= edge_query.local_count) { return; }
+    if (id >= min(edge_query.local_count,active_counts[2])) { return; }
     let e = local_edges[id];
-    if (any(e >= vec2<u32>(arrayLength(&candidate)))) { return; }
+    if (any(e >= vec2<u32>(min(arrayLength(&candidate),active_counts[0])))) { return; }
     let p = candidate[e.x].xyz;
     let q = candidate[e.y].xyz;
     var g0 = vec3<f32>(0.0);
@@ -353,6 +353,12 @@ fn peer_bvh_gpu_oracle_and_benchmark() {
                 50.0f32.to_bits(),
             ],
         );
+        let full_counts = [positions.len() as u32, 0, local_edges.len() as u32, 0];
+        let counts = storage(
+            &device,
+            "live GPU topology counts",
+            bytemuck::bytes_of(&full_counts),
+        );
         let gx = (positions.len() as u32).div_ceil(64);
         let gy = (local_edges.len() as u32).div_ceil(64);
         let rf = Dispatch::new(
@@ -382,6 +388,7 @@ fn peer_bvh_gpu_oracle_and_benchmark() {
                 (11, &eb),
                 (13, &local),
                 (14, &eu),
+                (15, &counts),
             ],
             gx.max(gy),
             2,
@@ -389,14 +396,21 @@ fn peer_bvh_gpu_oracle_and_benchmark() {
         let bf = Dispatch::new(
             &device,
             pipeline(&device, &module, "brute_vt"),
-            &[(3, &f), (6, &fu), (7, &cand), (8, &grad)],
+            &[(3, &f), (6, &fu), (7, &cand), (8, &grad), (15, &counts)],
             gx,
             1,
         );
         let be = Dispatch::new(
             &device,
             pipeline(&device, &module, "brute_ee"),
-            &[(10, &e), (14, &eu), (7, &cand), (8, &grad), (13, &local)],
+            &[
+                (10, &e),
+                (14, &eu),
+                (7, &cand),
+                (8, &grad),
+                (13, &local),
+                (15, &counts),
+            ],
             gy,
             1,
         );
@@ -425,6 +439,31 @@ fn peer_bvh_gpu_oracle_and_benchmark() {
         assert!(actual.iter().all(|v| v.is_finite()));
         assert!(max_error < 1e-4, "max error {max_error}");
         assert_eq!(expected.iter().any(|v| v.abs() > 1e-6), !separated);
+        // Keep reserved dispatch counts and bind groups unchanged while
+        // changing only the live GPU header. Stale valid vertices/edges in
+        // the reserved tail must never receive gradients.
+        let reduced = [73u32, 0, 127, 0];
+        queue.write_buffer(&counts, 0, bytemuck::bytes_of(&reduced));
+        let actual_reduced = run(&[&rf, &re, &combined]);
+        let expected_reduced = run(&[&bf, &be]);
+        let reduced_error = actual_reduced
+            .iter()
+            .zip(&expected_reduced)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            reduced_error < 1e-4,
+            "resident count oracle error {reduced_error}"
+        );
+        assert!(actual_reduced[reduced[0] as usize * 4..]
+            .iter()
+            .all(|&x| x == 0.));
+        assert_eq!(expected_reduced.iter().any(|v| v.abs() > 1e-6), !separated);
+        queue.write_buffer(&counts, 0, bytemuck::bytes_of(&full_counts));
+        println!(
+            "resident peer count oracle: {} -> {} live vertices, max error {reduced_error}",
+            full_counts[0], reduced[0]
+        );
         // Benchmark old production hash (same old build/query uniforms, as in
         // Play), including all clear/insert/query dispatches but not expansion.
         let fh = (fc * 2).next_power_of_two();

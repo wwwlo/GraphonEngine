@@ -382,6 +382,12 @@ impl GpuResidentCloth {
             ("sim", 0, 0, 8),
             ("sim", 12, 8, 4),
             ("sim", 8, 12, 4),
+            (
+                "sim",
+                44,
+                std::mem::offset_of!(crate::solver::uniforms::SimParams, rest_excl_r2) as u64,
+                4,
+            ),
             ("dat", 0, 0, 8),
             ("tear_params", 4, 0, 4),
             ("tear_params", 12, 4, 4),
@@ -410,7 +416,9 @@ impl GpuResidentCloth {
         // repeated face deactivation or edge-count contraction.
         self.clear_edge_tail
             .record(encoder, Some((&self.control, HIERARCHY_PARALLEL)));
-        // Uses last committed hierarchy, including the no-event/error paths.
-        self.publication.encode(encoder);
+        // Publish only after a successful transaction; quiet and error paths
+        // retain the previous native hierarchy and indirect dimensions.
+        self.publication
+            .encode_committed(encoder, &self.control, SCATTER);
     }
 }

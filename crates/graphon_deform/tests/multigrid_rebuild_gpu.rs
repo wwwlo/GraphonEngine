@@ -279,7 +279,7 @@ fn gpu_topology_transaction_preserves_state_and_rebuilds_hierarchy() {
     rebuild.encode(&mut enc);
     queue.submit([enc.finish()]);
     let words = read(&device, &queue, &state);
-    assert_eq!(&words[..12], &[6, 2, 6, 0, 0, 1, 6, 1, 0, 0, 0, 0]);
+    assert_eq!(&words[..11], &[6, 2, 6, 0, 0, 1, 6, 1, 0, 0, 0]);
     let at = layout.vertex_offset() as usize;
     let actual = bytemuck::cast_slice::<u32, VertexState>(&words[at..at + 6 * 20]);
     assert_eq!(actual[4].lineage, 1);
@@ -323,6 +323,21 @@ fn gpu_topology_transaction_preserves_state_and_rebuilds_hierarchy() {
     assert!(actual_edges
         .iter()
         .all(|e| e.damage[1] == 0.25 && e.hinge_weight == 0.));
+    let mean_rest_edge = actual_edges
+        .iter()
+        .map(|edge| {
+            let a = actual[edge.metadata[0] as usize].rest;
+            let b = actual[edge.metadata[1] as usize].rest;
+            (0..3)
+                .map(|k| (f64::from(a[k]) - f64::from(b[k])).powi(2))
+                .sum::<f64>()
+                .sqrt()
+        })
+        .sum::<f64>()
+        / actual_edges.len() as f64;
+    let expected = (2.35 * mean_rest_edge).powi(2);
+    assert!((f64::from(f32::from_bits(words[11])) - expected).abs() < 1e-5);
+
     let at = layout.index_offset() as usize;
     assert_eq!(&words[at..at + 6], &[0, 1, 2, 4, 3, 5]);
     let fine = Csr {
@@ -814,6 +829,35 @@ fn gpu_resident_cloth_runs_native_fracture_without_host_snapshot() {
             owner.publication().lookup("u_nedo").unwrap(),
         );
         assert_eq!(active[0], n as u32);
+        let state_vertices = owner.layout().vertex_offset() as usize;
+        let state_edges = owner.layout().edge_offset() as usize;
+        let live_edges = state[2] as usize;
+        let mut total = 0.0f64;
+        for i in 0..live_edges {
+            let a = state[state_edges + i * 12] as usize;
+            let b = state[state_edges + i * 12 + 1] as usize;
+            total += (0..3)
+                .map(|k| {
+                    let a = f64::from(f32::from_bits(state[state_vertices + a * 20 + 12 + k]));
+                    let b = f64::from(f32::from_bits(state[state_vertices + b * 20 + 12 + k]));
+                    (a - b).powi(2)
+                })
+                .sum::<f64>()
+                .sqrt();
+        }
+        let expected = (2.35 * total / live_edges as f64).powi(2);
+        let radius = f64::from(f32::from_bits(state[11]));
+        assert!(
+            (radius - expected).abs() < 1e-5,
+            "GPU rest radius {radius} vs CPU {expected}"
+        );
+        let sim = read(&device, &queue, buffers.get("sim"));
+        let word =
+            std::mem::offset_of!(graphon_deform::solver::uniforms::SimParams, rest_excl_r2) / 4;
+        assert_eq!(
+            sim[word], state[11],
+            "native solver must consume committed radius"
+        );
         let pos = read(&device, &queue, solver.current_positions());
         let pos = bytemuck::cast_slice::<u32, [f32; 4]>(&pos[..n * 4]);
         let velocities = read(&device, &queue, buffers.get("vel_curr"));
@@ -860,6 +904,25 @@ fn gpu_resident_cloth_runs_native_fracture_without_host_snapshot() {
             &face_dm[..original_dm.len()],
             original_dm,
             "plastic deformation was lost"
+        );
+        // A quiet transaction must not copy even the unused tail of the
+        // native graph publication. Poison only a reserved, inactive row.
+        let row = owner.publication().lookup("csr_row_ptr").unwrap();
+        let slot = owner.layout().vertices;
+        assert!(slot > n as u32);
+        let sentinel = 0x5aa5_3210u32;
+        queue.write_buffer(row, u64::from(slot) * 4, bytemuck::bytes_of(&sentinel));
+        let quiet = solver
+            .advance_frame(&mut clock, &config, f64::from(config.fixed_dt), 0, |_| {
+                (later, CapsuleSet::default())
+            })
+            .unwrap();
+        assert_eq!(quiet.steps, 1);
+        assert_eq!(read(&device, &queue, owner.transaction_control())[13], 0);
+        assert_eq!(
+            read(&device, &queue, row)[slot as usize],
+            sentinel,
+            "quiet substep copied reserved native CSR data"
         );
         println!(
             "{tier:?} native GPU fracture: vertices {}->{n}, generation={}, commits={}, ticks={}",

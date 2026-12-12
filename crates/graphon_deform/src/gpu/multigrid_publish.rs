@@ -1,4 +1,3 @@
-
 //! Publishes committed GPU topology graphs in the native tinyNeDO SoA ABI.
 //! Counts, uniforms and dispatch dimensions are derived on the device.
 use super::{
@@ -45,6 +44,7 @@ pub struct GpuMultigridPublication {
     fp16: bool,
     buffers: BTreeMap<&'static str, wgpu::Buffer>,
     copies: Vec<CopyRange>,
+    conditional_copies: [(wgpu::ComputePipeline, wgpu::BindGroup); 3],
     indirect: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
     bind: wgpu::BindGroup,
@@ -162,6 +162,61 @@ impl GpuMultigridPublication {
             layout: &pipeline.get_bind_group_layout(0),
             entries: &entries,
         });
+        let make_copy = |entry: &str, source: &wgpu::Buffer, names: &[&str]| {
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: None,
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let mut entries = vec![
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: source.as_entire_binding(),
+                },
+            ];
+            for (i, name) in names.iter().enumerate() {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: 7 + i as u32,
+                    resource: buffers[name].as_entire_binding(),
+                });
+            }
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(entry),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &entries,
+            });
+            (pipeline, bind)
+        };
+        let conditional_copies = [
+            make_copy("copy_fine", fine, &["csr_row_ptr", "csr_neighbors"]),
+            make_copy(
+                "copy_level",
+                coarse,
+                &[
+                    "coarse_row_ptr",
+                    "coarse_neighbors",
+                    "cluster_id",
+                    "cluster_inv_size",
+                ],
+            ),
+            make_copy(
+                "copy_level",
+                supers,
+                &[
+                    "super_row_ptr",
+                    "super_neighbors",
+                    "super_id",
+                    "super_inv_size",
+                ],
+            ),
+        ];
         if let Some(e) = scope.pop().await {
             return Err(e.to_string());
         }
@@ -171,6 +226,7 @@ impl GpuMultigridPublication {
             fp16,
             buffers,
             copies,
+            conditional_copies,
             indirect,
             pipeline,
             bind,
@@ -188,6 +244,25 @@ impl GpuMultigridPublication {
         pass.set_bind_group(0, &self.bind, &[]);
         pass.dispatch_workgroups(1, 1, 1);
     }
+    /// Zero workgroups on quiet or failed transactions. Unlike unconditional
+    /// buffer copies, this leaves all native streams untouched in those cases.
+    pub(crate) fn encode_committed(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        control: &wgpu::Buffer,
+        offset: u64,
+    ) {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        for (pipeline, bind) in &self.conditional_copies {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, bind, &[]);
+            pass.dispatch_workgroups_indirect(control, offset);
+        }
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind, &[]);
+        pass.dispatch_workgroups_indirect(control, offset);
+    }
+
     pub fn lookup(&self, name: &str) -> Option<&wgpu::Buffer> {
         self.buffers.get(name)
     }

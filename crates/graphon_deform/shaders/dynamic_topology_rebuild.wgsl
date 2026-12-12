@@ -257,6 +257,25 @@ fn rebuild() {
         }
     }
 
+    // Match the CPU full-rebuild policy: exclude same-rest-layer neighbors
+    // using the average length of the *committed* edge set, including split
+    // boundary copies. The reserved header word is separate from draw args.
+    var length_sum=0.0;
+    for(var e=0u;e<new_e;e++){
+        let at=edge_at(e);
+        let a=vertex_at(dst[at])+12u;
+        let b=vertex_at(dst[at+1u])+12u;
+        let delta=vec3<f32>(
+            bitcast<f32>(dst[a])-bitcast<f32>(dst[b]),
+            bitcast<f32>(dst[a+1u])-bitcast<f32>(dst[b+1u]),
+            bitcast<f32>(dst[a+2u])-bitcast<f32>(dst[b+2u]));
+        length_sum+=length(delta);
+    }
+    let radius=2.35*length_sum/f32(max(new_e,1u));
+    let radius_bits=bitcast<u32>(radius*radius);
+    if(!finite_bits(radius_bits)){return;}
+    dst[11]=radius_bits;
+
     // Count, prefix, scatter and sort the fine CSR (including self entries).
     graph[ROW] = 0u;
     for (var v = 0u; v < new_n; v++) { graph[ROW+v+1u] = 1u; }

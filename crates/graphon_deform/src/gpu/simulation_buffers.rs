@@ -188,7 +188,14 @@ pub fn plan(mesh: &PreparedMesh, cfg: BufferConfig) -> Result<Vec<BufferSpec>, &
         ("ip", 16),
         ("cap_set", 2064),
     ] {
-        add(name, bytes, UNIFORM);
+        // The resident topology patches SimParams on the device; COPY_SRC
+        // enables explicit acceptance/diagnostic snapshots of that uniform.
+        let usage = if name == "sim" {
+            UNIFORM | wgpu::BufferUsages::COPY_SRC
+        } else {
+            UNIFORM
+        };
+        add(name, bytes, usage);
     }
     for (name, count, stride) in [
         ("rest_pos", mesh.rest_pos.len(), 16),
