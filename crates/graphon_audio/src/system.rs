@@ -753,6 +753,96 @@ impl AudioSystem {
 
     /// Приведение AL-источников к эмиттерам кадра: создание/удаление/параметры
     /// + сенды в эффект-слоты и прямой фильтр окклюзии.
+    fn create_emitter_source(&mut self, api: &ffi::Api, e: &EmitterFrame) -> Result<(), String> {
+        if self.sources.contains_key(&e.name) { return Err("emitter source already exists".into()); }
+        let buf = self.buffer_for_region(&e.buffer,e.trim).ok_or("missing emitter buffer")?;
+        let mut src=0;
+        unsafe {
+            (api.alGetError)();
+            (api.alGenSources)(1,&mut src);
+            let error=(api.alGetError)();
+            if src==0 || error!=consts::AL_NO_ERROR { return Err(format!("allocate emitter: {}",ffi::al_error_name(error))); }
+            (api.alSourcei)(src,consts::AL_BUFFER,buf as ffi::ALint);
+            (api.alSourcef)(src,consts::AL_GAIN,e.gain.max(0.0));
+            (api.alSourcef)(src,consts::AL_PITCH,e.pitch.max(0.01));
+            (api.alSource3f)(src,consts::AL_POSITION,e.pos.x,e.pos.y,e.pos.z);
+            (api.alSourcei)(src,consts::AL_LOOPING,e.looping as ffi::ALint);
+            (api.alSourcef)(src,consts::AL_REFERENCE_DISTANCE,e.reference_distance.max(0.0));
+            (api.alSourcef)(src,consts::AL_MAX_DISTANCE,e.max_distance.max(0.0));
+            (api.alSourcePlay)(src);
+            let error=(api.alGetError)();
+            if error!=consts::AL_NO_ERROR {
+                (api.alDeleteSources)(1,&src);
+                return Err(format!("start emitter: {}",ffi::al_error_name(error)));
+            }
+        }
+        self.sources.insert(e.name.clone(),SourceState{
+            al:src,reverb_filter:None,echo_filter:None,direct_filter:None,
+            buffer_key:e.buffer.clone(),buffer_gen:self.library.version(),trim:e.trim,
+        });
+        Ok(())
+    }
+
+    fn remove_emitter_source(&mut self,api:&ffi::Api,name:&str)->Result<(),String>{
+        let Some(st)=self.sources.get(name) else {return Ok(())};
+        // OpenAL deletes a playing source and releases its buffer reference.
+        // Do not remove bookkeeping until the actual deletion succeeds.
+        unsafe {
+            (api.alGetError)();
+            (api.alDeleteSources)(1,&st.al);
+            let error=(api.alGetError)();
+            if error!=consts::AL_NO_ERROR {return Err(format!("delete emitter: {}",ffi::al_error_name(error)))}
+        }
+        let st=self.sources.remove(name).expect("deleted emitter source");
+        if let Some(efx)=ffi::efx(){
+            unsafe{
+                for f in [st.reverb_filter,st.echo_filter,st.direct_filter].into_iter().flatten(){
+                    (efx.alDeleteFilters)(1,&f);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Check the real OpenAL source, not just the presence of a frame record.
+    pub fn emitter_playing(&self,name:&str)->Result<bool,String>{
+        if self.device.is_none(){return Err("audio device unavailable".into())}
+        let api=ffi::api().map_err(|e|e.to_string())?;
+        let Some(source)=self.sources.get(name)else{return Ok(false)};
+        let mut state=0;
+        unsafe{
+            (api.alGetError)();
+            (api.alGetSourcei)(source.al,consts::AL_SOURCE_STATE,&mut state);
+            let error=(api.alGetError)();
+            if error!=consts::AL_NO_ERROR{return Err(format!("query emitter: {}",ffi::al_error_name(error)))}
+        }
+        Ok(state==consts::AL_PLAYING)
+    }
+
+    /// Owner-thread creation for an independent looping representation.
+    /// The normal next AudioFrame applies EFX sends and listener settings.
+    pub fn attach_loop_emitter(&mut self,e:&EmitterFrame,library:&Arc<AudioLibrary>)->Result<(),String>{
+        if self.device.is_none(){return Err("audio device unavailable".into())}
+        if !e.looping{return Err("only loop emitters can be attached".into())}
+        let api=ffi::api().map_err(|e|e.to_string())?;
+        self.library=Arc::clone(library);
+        self.create_emitter_source(&api,e)?;
+        match self.emitter_playing(&e.name){
+            Ok(true)=>Ok(()),
+            result=>{
+                self.remove_emitter_source(&api,&e.name)?;
+                Err(result.err().unwrap_or_else(||"loop source did not start".into()))
+            }
+        }
+    }
+
+    /// Synchronously retire an independent emitter; absence is idempotent.
+    pub fn detach_emitter(&mut self,name:&str)->Result<(),String>{
+        if self.device.is_none(){return Err("audio device unavailable".into())}
+        let api=ffi::api().map_err(|e|e.to_string())?;
+        self.remove_emitter_source(&api,name)
+    }
+
     fn sync_emitters(&mut self, api: &ffi::Api, frame: &AudioFrame) {
         let efx = ffi::efx();
         // Пропавшие эмиттеры — остановить и удалить источники (+ фильтры).
@@ -764,21 +854,8 @@ impl AudioSystem {
             .cloned()
             .collect();
         for name in dead {
-            if let Some(st) = self.sources.remove(&name) {
-                unsafe {
-                    (api.alSourceStop)(st.al);
-                    // Отвязать буфер (иначе delete источника отложится).
-                    (api.alSourcei)(st.al, consts::AL_BUFFER, 0);
-                    (api.alDeleteSources)(1, &st.al);
-                    if let Some(efx) = efx {
-                        for f in [st.reverb_filter, st.echo_filter, st.direct_filter]
-                            .into_iter()
-                            .flatten()
-                        {
-                            (efx.alDeleteFilters)(1, &f);
-                        }
-                    }
-                }
+            if let Err(error)=self.remove_emitter_source(api,&name){
+                log::warn!("audio emitter {name}: {error}");
             }
         }
         // Живые и новые. Буфер перепривязывается при смене ключа ИЛИ
@@ -789,27 +866,10 @@ impl AudioSystem {
         let version = self.library.version();
         for e in &frame.emitters {
             if !self.sources.contains_key(&e.name) {
-                let Some(buf) = self.buffer_for_region(&e.buffer, e.trim) else {
+                if let Err(error)=self.create_emitter_source(api,e){
+                    log::warn!("audio emitter {}: {error}",e.name);
                     continue;
-                };
-                let mut src = 0u32;
-                unsafe {
-                    (api.alGenSources)(1, &mut src);
-                    (api.alSourcei)(src, consts::AL_BUFFER, buf as ffi::ALint);
-                    (api.alSourcePlay)(src);
                 }
-                self.sources.insert(
-                    e.name.clone(),
-                    SourceState {
-                        al: src,
-                        reverb_filter: None,
-                        echo_filter: None,
-                        direct_filter: None,
-                        buffer_key: e.buffer.clone(),
-                        buffer_gen: version,
-                        trim: e.trim,
-                    },
-                );
             } else {
                 let stale = self.sources.get(&e.name).is_some_and(|st| {
                     st.buffer_key != e.buffer || st.buffer_gen != version || st.trim != e.trim
@@ -1484,6 +1544,22 @@ mod tests {
         frame.emitters.clear();
         sys.update(&frame);
         assert!(!sys.sources.contains_key("тест"), "источник удалён");
+
+        // Independent source lifecycle, including actual backend status.
+        let loop_emitter=EmitterFrame::neutral("lod-loop".into(),"procedural:ping".into(),Vec3::ONE);
+        sys.attach_loop_emitter(&loop_emitter,&frame.library).unwrap();
+        assert_eq!(sys.emitter_playing("lod-loop"),Ok(true));
+        assert!(sys.attach_loop_emitter(&loop_emitter,&frame.library).is_err());
+        sys.detach_emitter("lod-loop").unwrap();
+        assert_eq!(sys.emitter_playing("lod-loop"),Ok(false));
+        sys.detach_emitter("lod-loop").unwrap();
+        let mut missing=loop_emitter.clone();missing.buffer="missing-lod-probe".into();
+        assert!(sys.attach_loop_emitter(&missing,&frame.library).is_err());
+        assert_eq!(sys.emitter_playing("lod-loop"),Ok(false));
+        sys.attach_loop_emitter(&loop_emitter,&frame.library).unwrap();
+        assert_eq!(sys.emitter_playing("lod-loop"),Ok(true));
+        sys.detach_emitter("lod-loop").unwrap();
+        println!("AUDIO_INDEPENDENT_SOURCE PASS");
 
         // One-shot (37b): играет и сам удаляется в очередном кадре.
         sys.play_oneshot("procedural:ping", Vec3::ONE, 1.0, 1.0, (0.0, 0.0));

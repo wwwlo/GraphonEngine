@@ -723,3 +723,21 @@ The expanded scene smoke checks actual snapshot exclusion with a live
 physics body, rejected inconsistent save, dormant save/reload and
 reattachment independently of suspended Physics. Verified: 25 core tests passed, zero failures; SIMULATION_INDEPENDENT_RENDERING PASS and ALIFE_SCENE_SMOKE PASS.
 Logs: simulation_lod_stage14d_core.log and simulation_lod_stage14d_scene.log.
+
+## Stage 14e-a - checked Audio backend resource lifecycle
+
+AudioSystem now exposes checked attach_loop_emitter, detach_emitter and
+emitter_playing operations. The existing sync_emitters shares checked
+creation and deletion; allocation/start errors do not publish a source,
+and failed deletion retains the source record. A looping source has its
+gain, pitch, position, loop and distance parameters applied before play.
+The ordinary audio frame applies listener and EFX configuration.
+
+Verification: 36 audio tests passed, zero failures, one ignored by default.
+The explicitly run emitter_smoke under OpenAL Soft null driver passed,
+including creation, duplicate rejection, deletion, missing-buffer
+failure, re-creation and actual AL_PLAYING state. Logs:
+simulation_lod_stage14e_audio.log and simulation_lod_stage14e_openal.log.
+Null-driver backend verification does not establish audible output.
+Simulation World integration and playback-phase virtualization remain
+separate work.
