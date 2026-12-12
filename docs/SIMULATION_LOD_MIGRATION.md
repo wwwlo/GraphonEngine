@@ -861,3 +861,14 @@ including independent Behavior/Rendering, invalid owner rejection,
 loaded/dormant YAML roundtrip and sensor reacquisition.
 Logs: simulation_lod_stage14h_core.log,
 simulation_lod_stage14h_perception.log and simulation_lod_stage14h_scene.log.
+
+## Stage 15a - conservative authored mesh LOD selection
+
+The renderer selects existing lower-index-count geometry for Reduced and
+Abstract. It checks index validity, material section coverage/name
+compatibility, base AABB and bounding sphere containment, renderer LOD
+capacity and authored coarse pin. Skinned/morphed assets and missing or
+incompatible levels are rejected rather than synthesized. This helper is
+not an automatic LOD policy or GPU completion acknowledgement.
+Verification: 2 targeted graphon_render unit tests passed, zero failures.
+Log: simulation_lod_stage15a_core.log.
