@@ -751,6 +751,9 @@ impl World {
             if alife.suspended_physics.values().any(|state|save.runtime.physics.iter().any(|body|body.entity==state.node_uid)){
                 return Err("suspended physics conflicts with saved live body".into());
             }
+            if alife.suspended_animation.values().any(|state|save.runtime.animators.iter().any(|a|a.entity==state.node_uid)){
+                return Err("suspended animation conflicts with saved live controller".into());
+            }
             let mut world = Self::from_scene_in(&scene, &self.assets);
             world.project = self.project.clone();
             world.project_path = self.project_path.clone();

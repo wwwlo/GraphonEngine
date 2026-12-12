@@ -296,7 +296,7 @@ impl AlifeSession {
             }
         }
     }
-    pub(super) fn process_physics(&mut self, world: &mut World) {
+    pub(super) fn process_subsystems(&mut self, world: &mut World) {
         for token in self.subsystems.dispatch(self.lod_config.max_changes) {
             let generation = self
                 .living
@@ -304,16 +304,21 @@ impl AlifeSession {
                 .registry()
                 .object(token.key.entity)
                 .map_or(0, |r| r.generation());
-            let result = match self.execute_physics(world, token) {
+            let operation = match token.key.channel {
+                SimulationChannel::Physics => self.execute_physics(world, token),
+                SimulationChannel::Animation => self.execute_animation(world, token),
+                _ => Err("unsupported subsystem adapter".into()),
+            };
+            let result = match operation {
                 Ok(result) => result,
                 Err(e) => {
-                    log::warn!("Physics LOD {:?}: {e}", token.key.entity);
+                    log::warn!("Subsystem LOD {:?}: {e}", token.key);
                     SubsystemCompletion::Failed
                 }
             };
             // Same owner thread, no callbacks or concurrent registry mutation.
             if let Err(e) = self.subsystems.complete(token, generation, result) {
-                log::warn!("Physics LOD acknowledgement: {e:?}");
+                log::warn!("Subsystem LOD acknowledgement: {e:?}");
             }
         }
     }

@@ -392,6 +392,15 @@ impl World {
                 continue;
             };
             skin_bases[i] = skin_palette.len() as u32;
+            // A detached animation channel supplies a frozen palette;
+            // do not sample a controller or rebuild a rest pose for it.
+            if let Some(frozen)=self.simulation_frozen_animation(o.id).filter(|state|
+                state.mesh==self.meshes.name_of(o.instance.mesh)
+                &&state.joints==skin.skeleton.names
+                &&state.palette.len()==skin.skeleton.num_joints().min(skin.skeleton.inverse_binds.len())){
+                skin_palette.extend(frozen.palette.iter().map(Mat4::from_cols_array));
+                continue;
+            }
             match animator_by_instance[i] {
                 ai if ai != usize::MAX => {
                     let a = &self.animators[ai];

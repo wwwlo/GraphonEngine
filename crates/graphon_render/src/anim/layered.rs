@@ -257,6 +257,36 @@ impl LayeredAnimator {
         self.morph_frame.lock().unwrap().clone()
     }
 
+    /// Narrow lossless playback checkpoint for a standalone visual clip.
+    /// Reject pending transitions and gameplay/rig side effects rather than
+    /// pretending a phase-only snapshot can restore them.
+    pub fn simple_lod_clip<'a>(&'a self, clips: &[Clip]) -> Option<&'a ActiveClip> {
+        if self.layers.len() != 1 || !self.pending.is_empty()
+            || self.pose_preview.is_some() || !self.modifiers.is_empty()
+            || !self.rig_ik.is_empty() || !self.rig_multi_ik.is_empty()
+            || !self.foot_placement.is_empty() || !self.rig_limits.is_empty() {
+            return None;
+        }
+        let layer = &self.layers[0];
+        if layer.mode != LayerMode::Overwrite || layer.weight != 1.0
+            || layer.start_bone.is_some() || layer.fade_mode != FadeMode::Smoothstep
+            || layer.inertial.is_some() || !layer.controller.active_spaces().is_empty() {
+            return None;
+        }
+        let [active] = layer.controller.active_clips() else { return None };
+        let clip = clips.get(active.clip)?;
+        if active.fade.is_some() || active.next.is_some() || active.window.is_some()
+            || active.weight != 1.0 || !active.time.is_finite() || !active.speed.is_finite()
+            || !clip.duration.is_finite() || clip.duration <= 0.0
+            || active.time < 0.0 || active.time > clip.duration
+            || clip.root_motion || clip.sync_group.is_some() || !clip.events.is_empty()
+            || !clip.curves.is_empty()
+            || clip.channels.iter().any(|c| c.target == ChannelTarget::MorphWeights) {
+            return None;
+        }
+        Some(active)
+    }
+
     pub fn layers(&self) -> &[AnimLayer] {
         &self.layers
     }

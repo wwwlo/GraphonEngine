@@ -2392,3 +2392,19 @@ fn animation_key_reduction_keeps_invalid_channels_untouched() {
     assert_eq!(clip.reduce_redundant_keys(0.01), 0);
     assert_eq!(clip.channels[0].times, original);
 }
+
+#[test]
+fn simple_lod_clip_accepts_default_root_motion_toggle_but_rejects_root_motion_clip() {
+    let skeleton = two_joint_skeleton();
+    let mut clips = [tip_wave_clip()];
+    let mut controller = LayeredAnimator::new(skeleton.rest_local.clone());
+    assert!(controller.root_motion);
+    controller.play_on(0, 0, 0.0);
+    controller.layer_mut(0).unwrap().controller.set_time(0, 0.25);
+    assert_eq!(controller.simple_lod_clip(&clips).unwrap().time, 0.25);
+    clips[0].root_motion = true;
+    assert!(controller.simple_lod_clip(&clips).is_none());
+    clips[0].root_motion = false;
+    controller.layer_mut(0).unwrap().controller.fade_to(0, 0.0, 1.0);
+    assert!(controller.simple_lod_clip(&clips).is_none());
+}

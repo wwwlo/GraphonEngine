@@ -675,3 +675,28 @@ Core verification: 84 passed, 0 failed, 0 ignored (graphon_simulation and
 graphon_physics, including doc test), CORE_EXIT=0. Expanded real-scene
 smoke: SIMULATION_INDEPENDENT_PHYSICS PASS, SIMULATION_MIXED_REGISTRY PASS, SIMULATION_PORTAL_REGISTRY PASS and ALIFE_SCENE_SMOKE PASS. Logs: simulation_lod_stage14b_core.log and
 simulation_lod_stage14b_scene.log.
+
+## Stage 14c - independent standalone Animation channel
+
+Explicit requests share the same bounded subsystem dispatcher as Physics.
+For a stable single visual clip with no transitions, rig dependencies,
+events, curves, root motion, sync group, morph channels, NLA or machine,
+the adapter samples a full pose, saves its phase and skinning palette,
+and removes the active Animator from World::animators. Extract uses the
+frozen palette without evaluating a controller. Resume validates the mesh,
+joint names and clip, recreates the base controller at the saved phase,
+and acknowledges the channel only after actual creation.
+The optional suspended_animation map is saved by persistent ID and
+validated on staged restore. A temporarily recreated animator on scene
+or dormant region load is removed before normal gameplay resumes.
+Region transfers and destruction retire the channel bookkeeping.
+Scene authoring uses the frozen clip description while a session is active.
+
+Scope: explicit standalone visual clips, not production Animation LOD
+policy, NPC animation machine, event-driven behavior, full pose history,
+or arbitrary custom rig state. Sampling a full pose at detach can differ
+from a previous reduced-rate cached pose. Frozen matrices still occupy
+renderer palette storage. No GPU performance or memory claim.
+Added a real fox skin smoke scenario covering controller removal,
+unchanged render palette, region streaming, YAML round-trip and resume.
+Verification: 84 animation tests passed, 0 failed, 1 ignored. Initial smoke rejected the default root-motion toggle despite a non-root-motion clip; fixed eligibility to reject actual root-motion clips, with a regression test. Retry: SIMULATION_INDEPENDENT_ANIMATION PASS and ALIFE_SCENE_SMOKE PASS. Logs: simulation_lod_stage14c_anim_retry.log and simulation_lod_stage14c_scene_retry.log.
