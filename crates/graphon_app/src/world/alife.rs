@@ -1259,19 +1259,44 @@ impl World {
                 s.online_paths.remove(&id);
             }
         }
-        // Channel consumers read the confirmed policy. No runtime handles are
-        // persisted by the policy, and newly materialized bodies get it too.
-        s.living.confirm_presentation_channel(SimulationChannel::Animation);
-        s.living.confirm_presentation_channel(SimulationChannel::Perception);
+        // Only a successful host operation can advance the applied Physics LOD.
+        // Animation and Perception are independently owned by their adapters:
+        // do not acknowledge their unexecuted policy requests here.
         if let Some(physics)=self.play_physics.as_mut(){
-            if s.living.confirm_presentation_channel(SimulationChannel::Physics){
+            s.living.confirm_presentation_channel(SimulationChannel::Physics,|decision,binding|{
+                let Some(binding)=binding else{return !decision.desired.online()};
+                let cap=match decision.desired{AiLod::Full=>0,AiLod::Reduced=>8,AiLod::Abstract=>6,AiLod::Strategic=>4};
+                let mut changed=Vec::new();
+                let mut succeeded=true;
+                for &entity in &binding.entities{
+                    if physics.body_kind(entity)!=Some(graphon_physics::BodyKind::Dynamic){continue}
+                    let Some(old)=physics.velocity_iteration_cap(entity)else{succeeded=false;break};
+                    if old!=cap{
+                        if !physics.set_velocity_iteration_cap(entity,cap){succeeded=false;break}
+                        changed.push((entity,old));
+                    }
+                }
+                if !succeeded{
+                    for (entity,old) in changed{
+                        if !physics.set_velocity_iteration_cap(entity,old){
+                            log::error!("Simulation Physics LOD rollback failed for entity {entity}");
+                        }
+                    }
+                }
+                succeeded
+            });
+            // Newly materialized bodies also inherit the last confirmed
+            // quality; a failed promotion must not leak its desired quality.
+            if s.living.channel_lod().config().contains_key(&SimulationChannel::Physics){
                 for id in s.living.bridge.agents(){
-                    let lod=s.living.presentation_channel(id,SimulationChannel::Physics).unwrap_or(AiLod::Full);
+                    let Some(lod)=s.living.channel_lod().observed(SimulationChannel::Physics,id)else{continue};
                     let cap=match lod{AiLod::Full=>0,AiLod::Reduced=>8,AiLod::Abstract=>6,AiLod::Strategic=>4};
                     if let Some(binding)=s.living.bridge.binding(id){
                         for &entity in &binding.entities{
-                            if physics.body_kind(entity)==Some(graphon_physics::BodyKind::Dynamic){
-                                let _=physics.set_velocity_iteration_cap(entity,cap);
+                            if physics.body_kind(entity)==Some(graphon_physics::BodyKind::Dynamic)
+                                &&physics.velocity_iteration_cap(entity)!=Some(cap)
+                                &&!physics.set_velocity_iteration_cap(entity,cap){
+                                log::warn!("Simulation Physics LOD could not restore applied quality for entity {entity}");
                             }
                         }
                     }
@@ -1280,6 +1305,19 @@ impl World {
         }
         s.process_auto_rendering(self);
         s.drive_online(self,dt);
+        // Independent channel policies report observed host residency only
+        // after their actual runtime adapters have processed the frame.
+        if s.living.channel_lod().config().contains_key(&SimulationChannel::Animation)
+            ||s.living.channel_lod().config().contains_key(&SimulationChannel::Perception){
+            for input in &inputs{
+                let id=input.agent;
+                let online=s.living.bridge.binding(id).is_some();
+                let animation=if !online{AiLod::Strategic}else if s.suspended_animation.contains_key(&id){AiLod::Abstract}else{AiLod::Full};
+                let perception=if !online{AiLod::Strategic}else if s.suspended_perception.contains_key(&id){AiLod::Abstract}else{AiLod::Full};
+                s.living.rendering_lod_mut().observe(SimulationChannel::Animation,id,animation,tick.get());
+                s.living.rendering_lod_mut().observe(SimulationChannel::Perception,id,perception,tick.get());
+            }
+        }
         s.bind_portable_graphs(self,false);
         // Dispatch only the current physical lease, after this frame's LOD decisions.
         for event in s.living.cognition.behavior.drain_events(){

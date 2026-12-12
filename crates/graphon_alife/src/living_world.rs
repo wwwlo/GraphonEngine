@@ -517,13 +517,18 @@ impl LivingWorld {
             self.channel_plans.push(plan);
         }
     }
-    /// Presentation adapters commit only supported channel plans. Unconfigured
-    /// channels preserve the old engine behavior.
-    pub fn confirm_presentation_channel(&mut self,channel:SimulationChannel)->bool{
+    /// A presentation transition is confirmed only when its host adapter
+    /// accepts the work. Rejected transitions retain the last applied LOD.
+    pub fn confirm_presentation_channel(
+        &mut self,
+        channel:SimulationChannel,
+        mut apply:impl FnMut(graphon_simulation::ChannelDecision,Option<&EntityBinding>)->bool,
+    )->bool{
         if !matches!(channel,SimulationChannel::Physics|SimulationChannel::Animation|SimulationChannel::Perception){return false}
-        let Some(plan)=self.channel_plans.iter().find(|p|p.channel==channel)else{return false};
+        let Some(plan)=self.channel_plans.iter().find(|p|p.channel==channel).cloned()else{return false};
         for &decision in &plan.decisions{
-            if decision.allowed{self.channel_lod.confirm(plan,decision);}
+            let binding=self.bridge.binding(decision.entity);
+            self.channel_lod.apply_with(&plan,decision,||apply(decision,binding));
         }
         true
     }
