@@ -1634,3 +1634,190 @@ fn gpu_multigrid_prefix_scan_handles_block_boundaries_and_capacity_reuse() {
     assert!(pollster::block_on(scope.pop()).is_none());
     println!("physical hierarchical prefix scan: {}, {capacity} vertex capacity, {transactions} transactions",adapter.get_info().name);
 }
+
+#[test]
+#[ignore = "physical GPU, parallel fine CSR across large fractured topology"]
+fn gpu_fine_csr_rebuild_matches_independent_triangle_oracle_after_many_cuts() {
+    let _guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let quads = 1025u32;
+    let original = quads * 4;
+    let layout = TopologyLayout {
+        vertices: quads * 6,
+        faces: quads * 2,
+        edges: quads * 6,
+    };
+    let graph_layout = layout.graph_layout().unwrap();
+    let mut vertices = Vec::new();
+    let mut faces = Vec::new();
+    let mut edges = Vec::new();
+    for q in 0..quads {
+        let (mut vs, mut fs, mut es) = quad();
+        for v in &mut vs {
+            v.lineage += q * 4;
+        }
+        for f in &mut fs {
+            for v in &mut f.indices[..3] {
+                *v += q * 4;
+            }
+        }
+        for e in &mut es {
+            e.metadata[0] += q * 4;
+            e.metadata[1] += q * 4;
+            e.metadata[2] += q * 2;
+            if e.metadata[3] != INVALID {
+                e.metadata[3] += q * 2;
+            }
+        }
+        vertices.extend(vs);
+        faces.extend(fs);
+        edges.extend(es);
+    }
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let state = layout
+        .create_state(&device, &vertices, &faces, &edges)
+        .unwrap();
+    let rebuild =
+        pollster::block_on(GpuTopologyRebuild::new(&device, &state, layout, 3, 5)).unwrap();
+    let mut enc = device.create_command_encoder(&Default::default());
+    rebuild.encode(&mut enc);
+    queue.submit([enc.finish()]);
+    let initial = read(&device, &queue, &state);
+    assert_eq!(
+        &initial[..6],
+        &[original, quads * 2, quads * 5, quads, 0, 0]
+    );
+
+    // Device-only damage producer marks alternating interior edges.
+    // The initial transaction preserves source edge order.
+    let offset = layout.edge_offset();
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("multi-quad GPU fracture producer"),
+        source: wgpu::ShaderSource::Wgsl(
+            format!(
+                r#"
+@group(0) @binding(0) var<storage,read_write> state:array<u32>;
+@compute @workgroup_size(64)
+fn mark(@builtin(global_invocation_id) id:vec3<u32>){{
+    let q=id.x*2u;
+    if(q>={quads}u){{return;}}
+    let at={offset}u+(q*5u+2u)*12u;
+    state[at+8u]=1u;state[at+9u]=0u;
+}}
+"#
+            )
+            .into(),
+        ),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("mark"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: state.as_entire_binding(),
+        }],
+    });
+    let cuts = quads.div_ceil(2);
+    let mut enc = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.dispatch_workgroups(cuts.div_ceil(64), 1, 1);
+    }
+    rebuild.encode(&mut enc);
+    // Repeated transaction ensures cursor and scratch reset.
+    rebuild.encode(&mut enc);
+    queue.submit([enc.finish()]);
+    let words = read(&device, &queue, &state);
+    let n = original + cuts * 2;
+    assert_eq!(
+        &words[..8],
+        &[
+            n,
+            quads * 2,
+            quads * 5 + cuts,
+            quads - cuts,
+            0,
+            1,
+            quads * 6,
+            1
+        ]
+    );
+    let mut rows: Vec<_> = (0..n)
+        .map(|i| std::collections::BTreeSet::from([i]))
+        .collect();
+    let mut expected_indices = Vec::new();
+    let mut next = original;
+    for q in 0..quads {
+        let a = q * 4;
+        let second = if q % 2 == 0 {
+            let t = [next, a + 3, next + 1];
+            next += 2;
+            t
+        } else {
+            [a + 1, a + 3, a + 2]
+        };
+        for tri in [[a, a + 1, a + 2], second] {
+            expected_indices.extend(tri);
+            for u in tri {
+                for v in tri {
+                    rows[u as usize].insert(v);
+                }
+            }
+        }
+    }
+    assert_eq!(next, n);
+    let index_at = layout.index_offset() as usize;
+    assert_eq!(
+        &words[index_at..index_at + expected_indices.len()],
+        &expected_indices
+    );
+    let mut expected = Csr {
+        row_ptr: vec![0],
+        neighbors: Vec::new(),
+    };
+    for row in rows {
+        expected.neighbors.extend(row);
+        expected.row_ptr.push(expected.neighbors.len() as u32);
+    }
+    expected.validate().unwrap();
+    check_fine(
+        graph_layout,
+        &read(&device, &queue, rebuild.fine()),
+        &expected,
+    );
+    let coarse = ClusterGraph::build(&expected, 3).unwrap();
+    let supers = ClusterGraph::build(&coarse.adjacency, 5).unwrap();
+    check(
+        graph_layout,
+        &read(&device, &queue, rebuild.coarse()),
+        &coarse,
+    );
+    check(
+        graph_layout,
+        &read(&device, &queue, rebuild.supers()),
+        &supers,
+    );
+    assert!(pollster::block_on(scope.pop()).is_none());
+    println!(
+        "physical parallel fine CSR: {}, {} -> {} vertices, {} independent cuts, {} CSR entries",
+        adapter.get_info().name,
+        original,
+        n,
+        cuts,
+        expected.neighbors.len()
+    );
+}

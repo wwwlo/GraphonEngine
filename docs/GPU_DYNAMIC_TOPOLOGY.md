@@ -301,3 +301,32 @@ loops, not a fully recursive device-wide scan. Ordered BFS cluster
 assignment and physical topology reconstruction remain serial. No
 full application rebuild or real-time performance measurement was
 performed for this change.
+
+## Parallel physical fine-CSR reconstruction
+
+The topology transaction now separates candidate face/edge construction
+from parallel fine adjacency rebuilding. A per-vertex atomic cursor
+buffer is initialized with self degrees, counts both endpoints of each
+active edge, and serves as the scatter allocator. The hierarchical scan
+uses 64-lane blocks and reuses the expired fan-head scratch. Each row
+is sorted and checked for duplicate neighbors and exact cursor coverage.
+The fine graph status remains invalid until final validation succeeds;
+commit additionally checks this status. The native indirect transaction
+gate skips all fine reconstruction workgroups on quiet substeps. The
+additional cursor allocation is 4 * (vertex_capacity + 1) bytes.
+
+Acceptance: 16/16 GPU/reference tests on RTX 4070 Ti. The new large
+topology test starts with 1025 disconnected quads (4100 vertices),
+marks 513 interior edges in a device-only producer, and runs two
+transactions with no intermediate readback. The committed mesh grows
+to 5126 vertices and produces 16402 fine CSR entries. The exact index
+stream and both neural hierarchy levels match the independent CPU
+oracle constructed from the expected triangles. Existing numerical,
+animation, rollback, quiet-publication and render-cage regressions pass.
+
+Remaining limitations: physical fan discovery/vertex split and edge
+emission remain ordered on one GPU invocation. Cluster assignment
+retains exact ordered BFS; block scan and quotient/CSR construction
+are parallel. Additional dispatches and atomic scatter need measured
+performance acceptance. The application executable has not been
+rebuilt for these latest two changes.

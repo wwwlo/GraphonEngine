@@ -234,11 +234,13 @@ impl TopologyLayout {
 }
 
 /// Header words: vertices, faces, edges, hinges, status, generation, followed
-/// by DrawIndexedIndirect (5 words), then one reserved word. State data is
+/// by DrawIndexedIndirect (5 words), then the squared rest exclusion radius. State data is
 /// capacity-strided. The fine CSR and both hierarchy outputs use GraphLayout.
 pub struct GpuTopologyRebuild {
     topology: wgpu::ComputePipeline,
     topology_bind: wgpu::BindGroup,
+    fine_passes: [(wgpu::ComputePipeline, wgpu::BindGroup, bool); 8],
+    fine_groups: u32,
     commit: wgpu::ComputePipeline,
     commit_bind: wgpu::BindGroup,
     commit_groups: u32,
@@ -294,7 +296,7 @@ impl GpuTopologyRebuild {
                 include_str!("../../shaders/dynamic_topology_rebuild.wgsl").into(),
             ),
         });
-        let make_pipeline = |entry| {
+        let make_pipeline = |entry: &str| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: None,
@@ -324,6 +326,31 @@ impl GpuTopologyRebuild {
             &topology,
             &[(0, &params), (1, state), (2, &output), (3, &fine_candidate)],
         );
+        let cursor_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fine CSR atomic cursors and error"),
+            size: (u64::from(layout.vertices) + 1) * 4,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let make_fine = |entry: &str, graph: bool, wide: bool| {
+            let pipeline = make_pipeline(entry);
+            let mut bindings = vec![(0, &params), (2, &output), (10, &cursor_buffer)];
+            if graph {
+                bindings.push((3, &fine_candidate));
+            }
+            let bind = make_bind(&pipeline, &bindings);
+            (pipeline, bind, wide)
+        };
+        let fine_passes = [
+            make_fine("fine_clear", false, true),
+            make_fine("fine_count", false, true),
+            make_fine("fine_scan_local", true, true),
+            make_fine("fine_scan_totals", true, false),
+            make_fine("fine_begin_rows", true, true),
+            make_fine("fine_scatter", true, true),
+            make_fine("fine_sort", true, true),
+            make_fine("fine_finalize", true, false),
+        ];
         if let Some(error) = scope.pop().await {
             return Err(error.to_string());
         }
@@ -372,6 +399,8 @@ impl GpuTopologyRebuild {
         Ok(Self {
             topology,
             topology_bind,
+            fine_passes,
+            fine_groups: layout.vertices.div_ceil(64),
             commit,
             commit_bind,
             commit_groups,
@@ -393,6 +422,7 @@ impl GpuTopologyRebuild {
             pass.set_bind_group(0, &self.topology_bind, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
+        self.encode_fine(encoder, None);
         self.hierarchy.encode(encoder);
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -422,6 +452,10 @@ impl GpuTopologyRebuild {
             pass.set_bind_group(0, &self.topology_bind, &[]);
             pass.dispatch_workgroups_indirect(args, rebuild_offset);
         }
+        self.encode_fine(
+            encoder,
+            Some((args, rebuild_offset, hierarchy_parallel_offset)),
+        );
         self.hierarchy
             .encode_indirect(encoder, args, rebuild_offset, hierarchy_parallel_offset);
         {
@@ -429,6 +463,23 @@ impl GpuTopologyRebuild {
             pass.set_pipeline(&self.commit);
             pass.set_bind_group(0, &self.commit_bind, &[]);
             pass.dispatch_workgroups_indirect(args, commit_offset);
+        }
+    }
+
+    fn encode_fine(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        indirect: Option<(&wgpu::Buffer, u64, u64)>,
+    ) {
+        for (pipeline, bind, wide) in &self.fine_passes {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, bind, &[]);
+            if let Some((args, serial, parallel)) = indirect {
+                pass.dispatch_workgroups_indirect(args, if *wide { parallel } else { serial });
+            } else {
+                pass.dispatch_workgroups(if *wide { self.fine_groups } else { 1 }, 1, 1);
+            }
         }
     }
 

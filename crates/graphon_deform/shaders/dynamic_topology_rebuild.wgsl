@@ -276,47 +276,6 @@ fn rebuild() {
     if(!finite_bits(radius_bits)){return;}
     dst[11]=radius_bits;
 
-    // Count, prefix, scatter and sort the fine CSR (including self entries).
-    graph[ROW] = 0u;
-    for (var v = 0u; v < new_n; v++) { graph[ROW+v+1u] = 1u; }
-    for (var e = 0u; e < new_e; e++) {
-        let base = edge_at(e);
-        graph[ROW+dst[base]+1u]++;
-        graph[ROW+dst[base+1u]+1u]++;
-    }
-    for (var v = 0u; v < new_n; v++) {
-        let prefix = graph[ROW+v];
-        let count = graph[ROW+v+1u];
-        if (count > cfg.neighbors-prefix) { dst[4] = 2u; return; }
-        graph[ROW+v+1u] = prefix+count;
-        dst[heads()+v] = prefix+1u;
-        graph[graph_neighbors()+prefix] = v;
-    }
-    for (var e = 0u; e < new_e; e++) {
-        let a = dst[edge_at(e)];
-        let b = dst[edge_at(e)+1u];
-        graph[graph_neighbors()+dst[heads()+a]] = b;
-        graph[graph_neighbors()+dst[heads()+b]] = a;
-        dst[heads()+a]++;
-        dst[heads()+b]++;
-    }
-    for (var v = 0u; v < new_n; v++) {
-        let begin = graph[ROW+v];
-        let end = graph[ROW+v+1u];
-        for (var i = begin+1u; i < end; i++) {
-            let value = graph[graph_neighbors()+i];
-            var j = i;
-            while (j > begin) {
-                if (graph[graph_neighbors()+j-1u] <= value) { break; }
-                graph[graph_neighbors()+j] = graph[graph_neighbors()+j-1u];
-                j--;
-            }
-            graph[graph_neighbors()+j] = value;
-        }
-        for (var i = begin+1u; i < end; i++) {
-            if (graph[graph_neighbors()+i] == graph[graph_neighbors()+i-1u]) { return; }
-        }
-    }
     var index_count = 0u;
     for (var f = 0u; f < f_count; f++) {
         if (!face_live(f)) { continue; }
@@ -337,10 +296,182 @@ fn rebuild() {
     dst[6] = index_count;
     dst[7] = 1u;
     graph[0] = new_n;
-    graph[1] = graph[ROW+new_n];
-    graph[2] = 0u;
+    // The following parallel CSR passes validate and publish graph[2].
     dst[4] = 0u;
 }
+
+// Parallel fine CSR reconstruction. The serial topology phase publishes
+// candidate counts and edge records; only a validated compact CSR can commit.
+// Atomic cursors are per vertex, with one additional error word.
+@group(0) @binding(10) var<storage, read_write> cursors: array<atomic<u32>>;
+var<workgroup> fine_prefix: array<u32,64>;
+
+@compute @workgroup_size(64)
+fn fine_clear(@builtin(global_invocation_id) gid:vec3<u32>){
+    if(dst[4]!=0u){return;}
+    let v=gid.x;
+    if(v<cfg.vertices){atomicStore(&cursors[v],select(0u,1u,v<dst[0]));}
+    if(v==0u){atomicStore(&cursors[cfg.vertices],0u);}
+}
+
+@compute @workgroup_size(64)
+fn fine_count(@builtin(global_invocation_id) gid:vec3<u32>,
+              @builtin(num_workgroups) groups:vec3<u32>){
+    if(dst[4]!=0u){return;}
+    let stride=groups.x*64u;
+    for(var e=gid.x;e<dst[2];e+=stride){
+        let at=edge_at(e);
+        let a=dst[at];let b=dst[at+1u];
+        if(a>=dst[0] || b>=dst[0] || a==b){
+            atomicStore(&cursors[cfg.vertices],1u);
+            continue;
+        }
+        atomicAdd(&cursors[a],1u);
+        atomicAdd(&cursors[b],1u);
+    }
+}
+
+fn fine_add(a:u32,b:u32)->u32 {
+    if(a>cfg.neighbors || b>cfg.neighbors){return NONE;}
+    if(a>cfg.neighbors-b){return NONE;}
+    return a+b;
+}
+fn fine_scan_shared(lane:u32,value:u32)->u32{
+    fine_prefix[lane]=value;
+    workgroupBarrier();
+    for(var step=1u;step<64u;step*=2u){
+        var left=0u;
+        if(lane>=step){left=fine_prefix[lane-step];}
+        let current=fine_prefix[lane];
+        workgroupBarrier();
+        fine_prefix[lane]=fine_add(current,left);
+        workgroupBarrier();
+    }
+    return fine_prefix[lane];
+}
+
+@compute @workgroup_size(64)
+fn fine_scan_local(@builtin(global_invocation_id) gid:vec3<u32>,
+                   @builtin(local_invocation_index) lane:u32,
+                   @builtin(workgroup_id) group:vec3<u32>){
+    let v=gid.x;
+    let live=dst[4]==0u && v<dst[0] && v<cfg.vertices;
+    var count=0u;
+    if(live){
+        count=atomicLoad(&cursors[v]);
+        if(count==0u){count=NONE;}
+    }
+    let sum=fine_scan_shared(lane,count);
+    if(live){graph[ROW+v+1u]=sum;}
+    // Old fan lists are dead at this point; reuse their head scratch.
+    if(lane==63u){dst[heads()+group.x]=sum;}
+}
+
+@compute @workgroup_size(64)
+fn fine_scan_totals(@builtin(local_invocation_index) lane:u32){
+    let valid=dst[4]==0u;
+    let blocks=(cfg.vertices+63u)/64u;
+    let per_lane=(blocks+63u)/64u;
+    let begin=min(lane*per_lane,blocks);
+    let end=min(begin+per_lane,blocks);
+    let at=heads();
+    var sum=0u;
+    if(valid){
+        for(var b=begin;b<end;b++){sum=fine_add(sum,dst[at+b]);}
+    }
+    let inclusive=fine_scan_shared(lane,sum);
+    var offset=0u;
+    if(lane>0u){offset=fine_prefix[lane-1u];}
+    let total=fine_prefix[63u];
+    let edge_error=atomicLoad(&cursors[cfg.vertices]);
+    storageBarrier();
+    if(valid && total!=NONE && edge_error==0u){
+        for(var b=begin;b<end;b++){
+            let value=dst[at+b];
+            dst[at+b]=offset;
+            offset=fine_add(offset,value);
+        }
+    }
+    if(lane==63u && valid){
+        if(inclusive==NONE || edge_error!=0u){dst[4]=2u;return;}
+        graph[ROW]=0u;
+        graph[1]=total;
+        // Remain unpublished until cursor and duplicate validation succeeds.
+    }
+}
+
+@compute @workgroup_size(64)
+fn fine_begin_rows(@builtin(global_invocation_id) gid:vec3<u32>,
+                   @builtin(workgroup_id) group:vec3<u32>){
+    let v=gid.x;
+    if(dst[4]!=0u || v>=dst[0]){return;}
+    let end=graph[ROW+v+1u]+dst[heads()+group.x];
+    let count=atomicLoad(&cursors[v]);
+    let begin=end-count;
+    graph[ROW+v+1u]=end;
+    graph[graph_neighbors()+begin]=v;
+    atomicStore(&cursors[v],begin+1u);
+}
+
+fn fine_append(v:u32,other:u32){
+    let slot=atomicAdd(&cursors[v],1u);
+    if(slot>=graph[ROW+v+1u]){
+        atomicStore(&cursors[cfg.vertices],1u);
+        return;
+    }
+    graph[graph_neighbors()+slot]=other;
+}
+
+@compute @workgroup_size(64)
+fn fine_scatter(@builtin(global_invocation_id) gid:vec3<u32>,
+                @builtin(num_workgroups) groups:vec3<u32>){
+    if(dst[4]!=0u){return;}
+    let stride=groups.x*64u;
+    for(var e=gid.x;e<dst[2];e+=stride){
+        let a=dst[edge_at(e)];let b=dst[edge_at(e)+1u];
+        fine_append(a,b);
+        fine_append(b,a);
+    }
+}
+
+@compute @workgroup_size(64)
+fn fine_sort(@builtin(global_invocation_id) gid:vec3<u32>){
+    let v=gid.x;
+    if(dst[4]!=0u || v>=dst[0]){return;}
+    let begin=graph[ROW+v];let end=graph[ROW+v+1u];
+    if(atomicLoad(&cursors[v])!=end){
+        atomicStore(&cursors[cfg.vertices],1u);
+        return;
+    }
+    let nb=graph_neighbors();
+    for(var i=begin+1u;i<end;i++){
+        let value=graph[nb+i];
+        var j=i;
+        while(j>begin){
+            if(graph[nb+j-1u]<=value){break;}
+            graph[nb+j]=graph[nb+j-1u];
+            j--;
+        }
+        graph[nb+j]=value;
+    }
+    for(var i=begin+1u;i<end;i++){
+        if(graph[nb+i]==graph[nb+i-1u]){
+            atomicStore(&cursors[cfg.vertices],1u);
+            return;
+        }
+    }
+}
+
+@compute @workgroup_size(1)
+fn fine_finalize(){
+    if(dst[4]!=0u){return;}
+    if(atomicLoad(&cursors[cfg.vertices])!=0u){
+        dst[4]=1u;
+        return;
+    }
+    graph[2]=0u;
+}
+
 
 @group(0) @binding(4) var<storage, read_write> state: array<u32>;
 @group(0) @binding(5) var<storage, read> coarse_candidate: array<u32>;
@@ -355,7 +486,7 @@ fn rebuild() {
 @compute @workgroup_size(64)
 fn commit(@builtin(global_invocation_id) gid: vec3<u32>,
           @builtin(num_workgroups) groups: vec3<u32>) {
-    if (dst[4] != 0u || coarse_candidate[2] != 0u || super_candidate[2] != 0u) { return; }
+    if (dst[4] != 0u || graph[2] != 0u || coarse_candidate[2] != 0u || super_candidate[2] != 0u) { return; }
     let stride = groups.x * 64u;
     let fine_words = graph_neighbors()+cfg.neighbors;
     let level_words = fine_words+2u*cfg.vertices;
