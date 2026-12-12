@@ -231,6 +231,26 @@ impl<P> SimulationEntityRecord<P> {
         Ok(())
     }
 
+    /// Relocation preserves the attached representation but invalidates work
+    /// captured against its previous ownership generation.
+    pub fn relocate(
+        &mut self,
+        expected_generation: u64,
+        change: impl FnOnce(&mut P),
+    ) -> Result<(), ManagedEntityError> {
+        if self.generation != expected_generation {
+            return Err(crate::LifecycleError::StaleTransition.into());
+        }
+        if self.suspended || !self.lifecycle.existence().is_alive()
+            || self.lifecycle.representation() != RepresentationPhase::Attached {
+            return Err(EntityRegistryError::InvalidLifecycle.into());
+        }
+        let next = self.generation.checked_add(1).ok_or(EntityRegistryError::Exhausted)?;
+        change(&mut self.payload);
+        self.generation = next;
+        Ok(())
+    }
+
     pub fn set_suspended(&mut self, suspended: bool) -> Result<(), ManagedEntityError> {
         if !self.lifecycle.existence().is_alive()
             || self.lifecycle.representation() != RepresentationPhase::Absent

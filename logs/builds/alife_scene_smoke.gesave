@@ -1,4 +1,4 @@
-version: 1
+version: 2
 name: A-Life acceptance smoke
 scene: assets/scenes/locations/cordon.ges
 ges: |
@@ -18,6 +18,9 @@ ges: |
             scene: 7000101
         tags: []
       assets: []
+      simulation_entities:
+      - node_uid: 800201
+        kind: physical
     camera:
       orbit_radius: 30.0
       height: 18.0
@@ -1760,7 +1763,7 @@ ges: |
       source:
         uid: 7000201
         path: prefabs/alife_demo_guard.gesp
-  - id: 13478966230850801747
+  - id: 17622397832508641345
     name: prefabs/alife_demo_guard.gesp
     kind: instance
     transform:
@@ -1776,7 +1779,7 @@ ges: |
       source:
         uid: 7000201
         path: prefabs/alife_demo_guard.gesp
-  - id: 12590285665044248490
+  - id: 7618885366011342944
     name: prefabs/alife_demo_bandit.gesp
     kind: instance
     transform:
@@ -1792,7 +1795,7 @@ ges: |
       source:
         uid: 7000202
         path: prefabs/alife_demo_bandit.gesp
-  - id: 10695901313112270055
+  - id: 16665532681469583503
     name: prefabs/alife_demo_bandit.gesp
     kind: instance
     transform:
@@ -1809,8 +1812,8 @@ ges: |
         uid: 7000202
         path: prefabs/alife_demo_bandit.gesp
 runtime:
-  alife:
-    schema: 2
+  simulation:
+    schema: 3
     logical:
       runtime:
         version: 1
@@ -1820,11 +1823,11 @@ runtime:
           tick_micros: 100000
           max_catch_up_ticks: 16
           max_work_per_tick: 4096
-          max_active_agents: 64
+          max_active_entities: 64
           max_materializations_per_frame: 8
         registry:
-          version: 1
-          next_id: 110
+          version: 2
+          next_id: 112
           agents:
           - id: 101
             archetype: 7000201
@@ -1838,7 +1841,7 @@ runtime:
             health: 94.399994
             max_health: 100.0
             life: Unmaterialized
-            revision: 20
+            revision: 14
             generation: 2
             target: null
             task: null
@@ -1860,7 +1863,7 @@ runtime:
             health: 100.0
             max_health: 100.0
             life: Unmaterialized
-            revision: 85
+            revision: 101
             generation: 4
             target: null
             task: null
@@ -1879,7 +1882,7 @@ runtime:
             health: 94.899994
             max_health: 100.0
             life: Active
-            revision: 11
+            revision: 9
             generation: 1
             target: null
             task: null
@@ -1898,7 +1901,7 @@ runtime:
             health: 100.0
             max_health: 100.0
             life: Unmaterialized
-            revision: 48
+            revision: 55
             generation: 2
             target: null
             task: null
@@ -1917,7 +1920,7 @@ runtime:
             health: 100.0
             max_health: 100.0
             life: Unmaterialized
-            revision: 10
+            revision: 8
             generation: 2
             target: null
             task: null
@@ -1936,7 +1939,7 @@ runtime:
             health: 100.0
             max_health: 100.0
             life: Unmaterialized
-            revision: 11
+            revision: 9
             generation: 2
             target: null
             task: null
@@ -1955,7 +1958,7 @@ runtime:
             health: 94.899994
             max_health: 100.0
             life: Unmaterialized
-            revision: 17
+            revision: 11
             generation: 2
             target: null
             task: null
@@ -1977,14 +1980,14 @@ runtime:
             health: 97.2
             max_health: 100.0
             life: Active
-            revision: 10
+            revision: 8
             generation: 1
             target: null
             task: null
             claim: null
             inventory: []
             intent: null
-          - id: 109
+          - id: 110
             archetype: 7000202
             region: 3
             faction: 2
@@ -1996,21 +1999,90 @@ runtime:
             health: 100.0
             max_health: 100.0
             life: Active
-            revision: 9
+            revision: 7
             generation: 1
             target: null
             task: null
             claim: null
             inventory: []
             intent: null
+          objects:
+          - id: 109
+            kind: physical
+            profile:
+              full_micros: 100000
+              reduced_micros: 200000
+              abstract_micros: 1000000
+              strategic_micros: 10000000
+            lifecycle: Active
+            generation: 1
+            suspended: false
+            payload:
+              node_uid: 800201
+              region: 1
+              transform:
+              - 7.0
+              - 0.0
+              - 0.0
+              - 0.0
+              - 0.0
+              - 3.0
+              - 0.0
+              - 0.0
+              - 0.0
+              - 0.0
+              - 5.0
+              - 0.0
+              - -12.0
+              - 1.5
+              - -10.0
+              - 1.0
+          - id: 111
+            kind: physical
+            profile:
+              full_micros: 100000
+              reduced_micros: 200000
+              abstract_micros: 1000000
+              strategic_micros: 10000000
+            lifecycle: Active
+            generation: 1
+            suspended: false
+            payload:
+              node_uid: 800403
+              region: 3
+              transform:
+              - 5.0
+              - 0.0
+              - 0.0
+              - 0.0
+              - 0.0
+              - 1.8
+              - 0.0
+              - 0.0
+              - 0.0
+              - 0.0
+              - 2.0
+              - 0.0
+              - 89.0
+              - 0.9
+              - 9.0
+              - 1.0
           loot: []
         clock:
-          tick: 168
+          tick: 167
           tick_micros: 100000
           pending_micros: 0
-          pending_submicro_nanos: 250
+          pending_submicro_nanos: 248
           fractional_nanos: 0.0
         jobs:
+        - agent: 104
+          due: 169
+          priority: 0
+          interval: 2
+        - agent: 102
+          due: 171
+          priority: 0
+          interval: 10
         - agent: 105
           due: 171
           priority: 0
@@ -2019,20 +2091,12 @@ runtime:
           due: 171
           priority: 0
           interval: 10
-        - agent: 104
-          due: 172
-          priority: 0
-          interval: 10
         - agent: 101
           due: 173
           priority: 0
           interval: 10
         - agent: 107
           due: 173
-          priority: 0
-          interval: 10
-        - agent: 102
-          due: 176
           priority: 0
           interval: 10
         paused: false
@@ -2155,7 +2219,7 @@ runtime:
         progress_units: 0
         local_progress_units: 20000
         departing: false
-        last_tick: 165
+        last_tick: 166
         class: 0
         danger_weight: 1001
         load_permille: 0
@@ -2208,10 +2272,10 @@ runtime:
               - 0.0
             travel_ticks: 373
         cursor: 0
-        progress_units: 21000
+        progress_units: 33000
         local_progress_units: 137000
         departing: true
-        last_tick: 162
+        last_tick: 167
         class: 0
         danger_weight: 1
         load_permille: 0
@@ -2412,13 +2476,13 @@ runtime:
         changed: 52
       - agent: 102
         lod: Abstract
-        changed: 105
+        changed: 106
       - agent: 103
         lod: Full
-        changed: 159
+        changed: 158
       - agent: 104
         lod: Abstract
-        changed: 141
+        changed: 134
       - agent: 105
         lod: Abstract
         changed: 110
@@ -2430,15 +2494,243 @@ runtime:
         changed: 52
       - agent: 108
         lod: Full
-        changed: 159
-      - agent: 109
+        changed: 158
+      - agent: 110
         lod: Full
-        changed: 159
+        changed: 158
+      channel_lod:
+        config:
+          behavior:
+            distances:
+              full: 22.0
+              reduced: 40.0
+              strategic: 110.0
+              hysteresis: 4.0
+              dwell_ticks: 5
+              max_online: 64
+              max_changes: 8
+            burst: 32
+            full_burst_at: 32
+            require_resident: false
+            prefer_visible: false
+            prefer_audible: false
+          navigation:
+            distances:
+              full: 16.0
+              reduced: 48.0
+              strategic: 120.0
+              hysteresis: 4.0
+              dwell_ticks: 5
+              max_online: 64
+              max_changes: 8
+            burst: 16
+            full_burst_at: 16
+            require_resident: false
+            prefer_visible: false
+            prefer_audible: false
+          physics:
+            distances:
+              full: 16.0
+              reduced: 28.0
+              strategic: 110.0
+              hysteresis: 3.0
+              dwell_ticks: 5
+              max_online: 64
+              max_changes: 8
+            burst: 0
+            full_burst_at: 32
+            require_resident: true
+            prefer_visible: false
+            prefer_audible: false
+          animation:
+            distances:
+              full: 18.0
+              reduced: 28.0
+              strategic: 110.0
+              hysteresis: 3.0
+              dwell_ticks: 5
+              max_online: 64
+              max_changes: 8
+            burst: 0
+            full_burst_at: 32
+            require_resident: true
+            prefer_visible: false
+            prefer_audible: false
+          perception:
+            distances:
+              full: 18.0
+              reduced: 28.0
+              strategic: 110.0
+              hysteresis: 3.0
+              dwell_ticks: 5
+              max_online: 64
+              max_changes: 8
+            burst: 0
+            full_burst_at: 32
+            require_resident: true
+            prefer_visible: false
+            prefer_audible: false
+        states:
+          behavior:
+            levels:
+              101:
+              - Abstract
+              - 52
+              102:
+              - Abstract
+              - 110
+              103:
+              - Full
+              - 158
+              104:
+              - Reduced
+              - 100
+              105:
+              - Abstract
+              - 110
+              106:
+              - Abstract
+              - 110
+              107:
+              - Abstract
+              - 52
+              108:
+              - Full
+              - 158
+              110:
+              - Full
+              - 158
+            applied_tick: 158
+            applied_count: 3
+          navigation:
+            levels:
+              101:
+              - Abstract
+              - 52
+              102:
+              - Abstract
+              - 110
+              103:
+              - Full
+              - 158
+              104:
+              - Reduced
+              - 81
+              105:
+              - Reduced
+              - 158
+              106:
+              - Abstract
+              - 110
+              107:
+              - Abstract
+              - 110
+              108:
+              - Full
+              - 158
+              110:
+              - Full
+              - 158
+            applied_tick: 158
+            applied_count: 4
+          physics:
+            levels:
+              101:
+              - Abstract
+              - 52
+              102:
+              - Abstract
+              - 52
+              103:
+              - Full
+              - 158
+              104:
+              - Abstract
+              - 0
+              105:
+              - Abstract
+              - 110
+              106:
+              - Abstract
+              - 110
+              107:
+              - Abstract
+              - 52
+              108:
+              - Full
+              - 158
+              110:
+              - Full
+              - 158
+            applied_tick: 158
+            applied_count: 3
+          animation:
+            levels:
+              101:
+              - Abstract
+              - 52
+              102:
+              - Abstract
+              - 52
+              103:
+              - Full
+              - 158
+              104:
+              - Abstract
+              - 0
+              105:
+              - Abstract
+              - 110
+              106:
+              - Abstract
+              - 110
+              107:
+              - Abstract
+              - 52
+              108:
+              - Full
+              - 158
+              110:
+              - Full
+              - 158
+            applied_tick: 158
+            applied_count: 3
+          perception:
+            levels:
+              101:
+              - Abstract
+              - 52
+              102:
+              - Abstract
+              - 52
+              103:
+              - Full
+              - 158
+              104:
+              - Abstract
+              - 0
+              105:
+              - Abstract
+              - 110
+              106:
+              - Abstract
+              - 110
+              107:
+              - Abstract
+              - 52
+              108:
+              - Full
+              - 158
+              110:
+              - Full
+              - 158
+            applied_tick: 158
+            applied_count: 3
       travel_due:
       - - 102
-        - 175
+        - 176
       - - 104
-        - 172
+        - 169
       topology_revision: 10
       topology_seen: 10
       portal_capacity:
@@ -2543,7 +2835,7 @@ runtime:
               closes_at: 0
               max_threat: 1.0
           leases: []
-          next_generation: 13
+          next_generation: 10
         needs:
           profiles:
             7000201:
@@ -2593,58 +2885,58 @@ runtime:
               traits: {}
           states:
             101:
-              last_tick: 159
+              last_tick: 163
               urgency:
-                Fatigue: 0.21033505
-                Resources: 0.40477
+                Fatigue: 0.21059498
+                Resources: 0.40488994
               modifiers: []
             102:
-              last_tick: 166
+              last_tick: 161
               urgency:
-                Fatigue: 0.21079004
-                Resources: 0.40497997
+                Fatigue: 0.21046495
+                Resources: 0.4048303
               modifiers: []
             103:
-              last_tick: 159
+              last_tick: 167
               urgency:
-                Fatigue: 0.21033505
-                Resources: 0.40476993
+                Fatigue: 0.21085496
+                Resources: 0.4050099
               modifiers: []
             104:
-              last_tick: 162
+              last_tick: 167
               urgency:
-                Fatigue: 0.21053004
-                Resources: 0.40485993
+                Fatigue: 0.21085495
+                Resources: 0.40500975
               modifiers: []
             105:
               last_tick: 161
               urgency:
-                Fatigue: 0.21046504
+                Fatigue: 0.21046495
                 Resources: 0.40482992
               modifiers: []
             106:
               last_tick: 161
               urgency:
-                Fatigue: 0.21046504
+                Fatigue: 0.21046495
                 Resources: 0.40482992
               modifiers: []
             107:
-              last_tick: 159
+              last_tick: 163
               urgency:
-                Fatigue: 0.21033505
-                Resources: 0.40477
+                Fatigue: 0.21059498
+                Resources: 0.40488994
               modifiers: []
             108:
-              last_tick: 159
+              last_tick: 167
               urgency:
-                Fatigue: 0.21033505
-                Resources: 0.40476993
+                Fatigue: 0.21085496
+                Resources: 0.4050099
               modifiers: []
-            109:
-              last_tick: 159
+            110:
+              last_tick: 167
               urgency:
-                Fatigue: 0.20838504
-                Resources: 0.40386987
+                Fatigue: 0.20890495
+                Resources: 0.40410987
               modifiers: []
         utility:
           active:
@@ -2672,7 +2964,7 @@ runtime:
             108:
               id: 8501
               since: 1
-            109:
+            110:
               id: 8501
               since: 31
           cooldown_until: {}
@@ -2701,7 +2993,7 @@ runtime:
                 confidence: 0.65
                 source: WorldEvent
         behavior:
-          next_generation: 12
+          next_generation: 9
           tickets: []
         programs:
           7000201:
@@ -3043,6 +3335,158 @@ runtime:
                 Fatigue: 0.65
               8013:
                 Fatigue: 0.65
+        logical_graphs:
+          7000201:
+            version: 2
+            name: Simulation Action
+            vars: []
+            nodes:
+            - id: 1
+              pos:
+              - 0.0
+              - 0.0
+              kind: on-update
+            - id: 2
+              pos:
+              - 240.0
+              - 0.0
+              kind: alife-advance-action
+            - id: 3
+              pos:
+              - 0.0
+              - 160.0
+              kind: alife-get-intent
+            edges:
+            - from_node: 1
+              from_port: 0
+              to_node: 2
+              to_port: 0
+            - from_node: 3
+              from_port: 1
+              to_node: 2
+              to_port: 1
+          7000202:
+            version: 2
+            name: Simulation Action
+            vars: []
+            nodes:
+            - id: 1
+              pos:
+              - 0.0
+              - 0.0
+              kind: on-update
+            - id: 2
+              pos:
+              - 240.0
+              - 0.0
+              kind: alife-advance-action
+            - id: 3
+              pos:
+              - 0.0
+              - 160.0
+              kind: alife-get-intent
+            edges:
+            - from_node: 1
+              from_port: 0
+              to_node: 2
+              to_port: 0
+            - from_node: 3
+              from_port: 1
+              to_node: 2
+              to_port: 1
+          7000203:
+            version: 2
+            name: Simulation Action
+            vars: []
+            nodes:
+            - id: 1
+              pos:
+              - 0.0
+              - 0.0
+              kind: on-update
+            - id: 2
+              pos:
+              - 240.0
+              - 0.0
+              kind: alife-advance-action
+            - id: 3
+              pos:
+              - 0.0
+              - 160.0
+              kind: alife-get-intent
+            edges:
+            - from_node: 1
+              from_port: 0
+              to_node: 2
+              to_port: 0
+            - from_node: 3
+              from_port: 1
+              to_node: 2
+              to_port: 1
+        logical_contexts:
+          101:
+            archetype: 7000201
+            runtime:
+              vars: []
+              pending: []
+              started: true
+              portable_slice_tick: 6
+          102:
+            archetype: 7000201
+            runtime:
+              vars: []
+              pending: []
+              started: true
+              portable_slice_tick: 6
+          103:
+            archetype: 7000202
+            runtime:
+              vars: []
+              pending: []
+              started: true
+              portable_slice_tick: 6
+          104:
+            archetype: 7000202
+            runtime:
+              vars: []
+              pending: []
+              started: true
+              portable_slice_tick: 6
+          105:
+            archetype: 7000203
+            runtime:
+              vars: []
+              pending: []
+              started: true
+              portable_slice_tick: 6
+          106:
+            archetype: 7000201
+            runtime:
+              vars: []
+              pending: []
+              started: true
+              portable_slice_tick: 6
+          107:
+            archetype: 7000202
+            runtime:
+              vars: []
+              pending: []
+              started: true
+              portable_slice_tick: 6
+          108:
+            archetype: 7000201
+            runtime:
+              vars: []
+              pending: []
+              started: true
+              portable_slice_tick: 6
+          110:
+            archetype: 7000202
+            runtime:
+              vars: []
+              pending: []
+              started: true
+              portable_slice_tick: 36
         facts:
           101:
             9001: !Bool true
@@ -3068,7 +3512,7 @@ runtime:
           108:
             9001: !Bool true
             9002: !Bool false
-          109:
+          110:
             9001: !Bool true
             9002: !Bool false
         contexts:
@@ -3084,7 +3528,7 @@ runtime:
             factors: {}
             traits: {}
             threat: 0.0
-          109:
+          110:
             factors: {}
             traits: {}
             threat: 0.0
@@ -3097,17 +3541,17 @@ runtime:
           106: 1
           107: 1
           108: 1
-          109: 1
+          110: 1
         next_decision:
-          101: 169
-          102: 176
-          103: 169
-          104: 172
+          101: 173
+          102: 171
+          103: 168
+          104: 169
           105: 171
           106: 171
-          107: 169
-          108: 169
-          109: 169
+          107: 173
+          108: 168
+          110: 168
         offline_finish: {}
         retry_after: {}
         failure_count: {}
@@ -3214,7 +3658,7 @@ runtime:
             owner: 1
             influence: {}
             cooldown_until: 0
-            last_tick: 168
+            last_tick: 167
             supply_ratio: 0.0
           - definition:
               region: 2
@@ -3232,7 +3676,7 @@ runtime:
             owner: null
             influence: {}
             cooldown_until: 0
-            last_tick: 168
+            last_tick: 167
             supply_ratio: 0.0
           - definition:
               region: 3
@@ -3249,7 +3693,7 @@ runtime:
             owner: 2
             influence: {}
             cooldown_until: 0
-            last_tick: 168
+            last_tick: 167
             supply_ratio: 1.0
           cursor: 3
         trade:
@@ -3421,7 +3865,7 @@ runtime:
             next_spawn: 270
             counter: 1
           born_at:
-            109: 30
+            110: 30
           protected:
           - 105
         events:
@@ -3472,13 +3916,13 @@ runtime:
             repeat_ticks: 0
             critical: false
           - id: 5
-            key: 6746062367688676603
+            key: 18146777187011875084
             scheduled: 30
             expires: 150
             scope:
               region: 3
               faction: null
-              agent: 109
+              agent: 110
             kind: !Population
               region: 3
               archetype: 7000202
@@ -3625,14 +4069,14 @@ runtime:
         - 800410
     bindings:
     - - 103
-      - 16445101120653529411
-      - - 16445101120653529411
+      - 13848875642552674261
+      - - 13848875642552674261
     - - 108
-      - 54655529590307775
-      - - 54655529590307775
-    - - 109
-      - 3831712866295338375
-      - - 3831712866295338375
+      - 9172334047285648150
+      - - 9172334047285648150
+    - - 110
+      - 13964853298704417326
+      - - 13964853298704417326
     corpses: []
     animation_cache:
       101: |
@@ -3778,6 +4222,11 @@ runtime:
       - 16.0
       load_distance: 12.0
       unload_distance: 28.0
+    streaming_budget:
+      max_in_flight: 8
+      max_loads_per_frame: 2
+      max_attaches_per_frame: 2
+      max_unloads_per_frame: 1
     lod:
       full: 22.0
       reduced: 32.0
@@ -3813,7 +4262,7 @@ runtime:
     stream_primary: false
     dormant: {}
     opaque_shader_leases: {}
-  play_time_s: 16.800028
+  play_time_s: 16.700027
   play_cam:
     pos:
     - 96.0
@@ -3822,6 +4271,88 @@ runtime:
     yaw: -1.5707964
     pitch: 0.0
     roll: -3.2826694e-8
+  bg:
+  - entity: 11287615724312928973
+    graph_uid: 7000301
+    rt:
+      vars: []
+      pending: []
+      started: true
+  - entity: 42932046906372691
+    graph_uid: 7000301
+    rt:
+      vars: []
+      pending: []
+      started: true
+  - entity: 9694607823222858434
+    graph_uid: 7000301
+    rt:
+      vars: []
+      pending: []
+      started: true
+  - entity: 14077525095316224943
+    graph_uid: 7000301
+    rt:
+      vars: []
+      pending: []
+      started: true
+  - entity: 7643711541337745843
+    graph_uid: 7000301
+    rt:
+      vars: []
+      pending: []
+      started: true
+  - entity: 17688322479281878809
+    graph_uid: 7000301
+    rt:
+      vars: []
+      pending: []
+      started: true
+  - entity: 3107987780622860094
+    graph_uid: 7000301
+    rt:
+      vars: []
+      pending: []
+      started: true
+  - entity: 1832891712342616395
+    graph_uid: 7000301
+    rt:
+      vars: []
+      pending: []
+      started: true
+  - entity: 9330430138799454785
+    graph_uid: 7000301
+    rt:
+      vars: []
+      pending: []
+      started: true
+  - entity: 16835746469966332786
+    graph_uid: 7000301
+    rt:
+      vars: []
+      pending: []
+      started: true
+  - entity: 9172334047285648150
+    graph_uid: 7000301
+    rt:
+      vars: []
+      pending: []
+      started: true
+      portable_slice_tick: 6
+  - entity: 13848875642552674261
+    graph_uid: 7000301
+    rt:
+      vars: []
+      pending: []
+      started: true
+      portable_slice_tick: 6
+  - entity: 13964853298704417326
+    graph_uid: 7000301
+    rt:
+      vars: []
+      pending: []
+      started: true
+      portable_slice_tick: 36
   physics:
   - entity: 800200
     transform:
@@ -4681,7 +5212,7 @@ runtime:
     - 0.0
     - 0.0
     - 0.0
-  - entity: 54655529590307775
+  - entity: 9172334047285648150
     transform:
     - 0.65
     - 0.0
@@ -4707,7 +5238,7 @@ runtime:
     - 0.0
     - 0.0
     - 0.0
-  - entity: 16445101120653529411
+  - entity: 13848875642552674261
     transform:
     - 0.65
     - 0.0
@@ -4733,7 +5264,7 @@ runtime:
     - 0.0
     - 0.0
     - 0.0
-  - entity: 3831712866295338375
+  - entity: 13964853298704417326
     transform:
     - 0.65
     - 0.0

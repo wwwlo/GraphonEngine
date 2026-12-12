@@ -367,5 +367,45 @@ fn main() {
         assert_eq!(world.simulation_object_for_node(node),None);
     }
     println!("SIMULATION_MIXED_REGISTRY PASS");
+    // Exercise the existing player/vehicle portal path with two real nodes.
+    // Use the fixture portal geometry, not runtime hard-coded IDs.
+    let portal=graphon_alife::PortalId::new(11).unwrap();
+    world.play_cam.pos=Vec3::new(20.,7.,8.);
+    visit(&mut world,48.,2);
+    let vehicle=world.spawn_gameplay_object("portal vehicle probe","cube",
+        glam::Mat4::from_translation(Vec3::new(20.,1.,0.)),None);
+    assert_ne!(vehicle,0);
+    let vehicle_id=world.simulation_register_entity(vehicle,SimulationEntityKind::Vehicle,SimulationProfile::default()).unwrap();
+    let cargo=world.spawn_gameplay_object("portal cargo probe","cube",
+        glam::Mat4::from_translation(Vec3::new(20.,2.5,0.)),None);
+    assert_ne!(cargo,0);
+    let cargo_index=world.instances.iter().position(|o|o.id==cargo).unwrap();
+    world.set_parent(cargo_index,Some(vehicle)).unwrap();
+    let cargo_id=world.simulation_register_entity(cargo,SimulationEntityKind::Physical,SimulationProfile::default()).unwrap();
+    let cargo_generation=world.simulation_object(cargo_id).unwrap().generation();
+    let before=world.simulation_object(vehicle_id).unwrap().generation();
+    assert_eq!(world.simulation_object(vehicle_id).unwrap().payload().region,region(1));
+    world.alife_transition_player(portal,vehicle,0,1.,0.2,0.2).expect("registered vehicle portal transfer");
+    let moved=world.simulation_object(vehicle_id).unwrap();
+    assert_eq!(moved.payload().region,region(2));
+    assert_eq!(moved.generation(),before+1);
+    assert_eq!(moved.lifecycle().representation(),RepresentationPhase::Attached);
+    assert_eq!(world.simulation_object_for_node(vehicle),Some(vehicle_id));
+    let pose=world.world_transform_of(vehicle).unwrap();
+    assert!(pose.w_axis.truncate().distance(Vec3::new(28.,1.,0.))<2.);
+    assert_eq!(moved.payload().transform,pose.to_cols_array());
+    let child=world.simulation_object(cargo_id).unwrap();
+    assert_eq!(child.payload().region,region(2));
+    assert_eq!(child.generation(),cargo_generation+1);
+    assert_eq!(child.payload().transform,world.world_transform_of(cargo).unwrap().to_cols_array());
+    world.alife_validate_residency().unwrap();
+    let saved=world.capture_save("portal transfer").unwrap();
+    world.apply_save(&SaveFile::from_yaml(&saved.to_yaml().unwrap()).unwrap()).unwrap();
+    assert_eq!(world.simulation_object_for_node(vehicle),Some(vehicle_id));
+    assert_eq!(world.simulation_object(vehicle_id).unwrap().payload().region,region(2));
+    assert_eq!(world.simulation_object_for_node(cargo),Some(cargo_id));
+    assert_eq!(world.simulation_object(cargo_id).unwrap().payload().region,region(2));
+    world.alife_validate_residency().unwrap();
+    println!("SIMULATION_PORTAL_REGISTRY PASS");
     println!("ALIFE_SCENE_SMOKE PASS");
 }

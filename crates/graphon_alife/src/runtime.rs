@@ -214,6 +214,9 @@ impl SimulationRuntime {
     }
 
     pub fn registry(&self) -> &AgentRegistry { &self.registry }
+    pub fn relocate_objects(&mut self,from:RegionId,to:RegionId,updates:&[(AgentId,u64,[f32;16])])->Result<(),RegistryError>{
+        self.registry.relocate_objects(from,to,updates)
+    }
     pub fn register_resident_objects(&mut self, registrations:Vec<crate::SimulationObjectRegistration>)->Result<Vec<AgentId>,RegistryError>{
         self.registry.register_resident_objects(registrations)
     }

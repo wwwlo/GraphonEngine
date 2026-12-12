@@ -292,6 +292,36 @@ impl AgentRegistry {
         self.entities.replace(StoredEntity::Object(record))?;
         Ok(())
     }
+    /// Validate the complete batch before changing any persistent record.
+    fn prepare_object_relocations(&self,from:RegionId,to:RegionId,
+        updates:&[(AgentId,u64,[f32;16])])->Result<Vec<SimulationObjectRecord>,RegistryError>{
+        if from==to{return Err(RegistryError::InvalidReference)}
+        let mut unique=BTreeSet::new();
+        let mut prepared=Vec::with_capacity(updates.len());
+        for (id,generation,transform) in updates {
+            if !unique.insert(*id){return Err(RegistryError::DuplicateId)}
+            if transform.iter().any(|v|!v.is_finite()){return Err(RegistryError::InvalidRecord)}
+            let mut record=self.object(*id).cloned().ok_or(RegistryError::MissingAgent)?;
+            if record.payload().region!=from||self.object_nodes.get(&record.payload().node_uid)!=Some(id){
+                return Err(RegistryError::InvalidReference)
+            }
+            record.relocate(*generation,|state|{state.region=to;state.transform=*transform;})?;
+            prepared.push(record);
+        }
+        Ok(prepared)
+    }
+    pub fn validate_object_relocations(&self,from:RegionId,to:RegionId,
+        updates:&[(AgentId,u64,[f32;16])])->Result<(),RegistryError>{
+        self.prepare_object_relocations(from,to,updates).map(|_|())
+    }
+    pub fn relocate_objects(&mut self,from:RegionId,to:RegionId,
+        updates:&[(AgentId,u64,[f32;16])])->Result<(),RegistryError>{
+        let prepared=self.prepare_object_relocations(from,to,updates)?;
+        for record in prepared {
+            self.entities.replace(StoredEntity::Object(record)).expect("prevalidated object relocation");
+        }
+        Ok(())
+    }
     pub fn destroy_object(&mut self, id: AgentId) -> Result<(), RegistryError> {
         let mut record = self.object(id).cloned().ok_or(RegistryError::MissingAgent)?;
         if !record.lifecycle().existence().is_alive()||self.object_nodes.get(&record.payload().node_uid)!=Some(&id){

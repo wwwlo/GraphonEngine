@@ -972,8 +972,23 @@ impl World {
                     if hits.iter().any(|(other,depth)|!ids.contains(other)&&*depth>1e-4){return Err("assembly destination collider overlaps the world".into())}
                 }
             }
+            // Preflight logical ownership and generation before touching physics.
+            let mut relocations=Vec::new();
+            for node in &ids {
+                let registry=s.living.runtime().registry();
+                if let Some(id)=registry.object_for_node(*node){
+                    let record=registry.object(id).ok_or("missing persistent assembly record")?;
+                    let transform=self.world_transform_of(*node).ok_or("missing persistent assembly transform")?;
+                    relocations.push((id,record.generation(),(motion*transform).to_cols_array()));
+                }
+            }
+            s.living.runtime().registry().validate_object_relocations(portal.from,portal.to,&relocations)
+                .map_err(|e|e.to_string())?;
             self.alife_transform_assembly(&ids,motion,rotation)?;
-            s.living.residency.transfer_entities(portal.from,portal.to,&entities).map_err(|e|format!("{e:?}"))?;
+            s.living.residency.transfer_entities(portal.from,portal.to,&entities)
+                .expect("prevalidated synchronous residency transfer");
+            s.living.runtime_mut().relocate_objects(portal.from,portal.to,&relocations)
+                .expect("prevalidated synchronous persistent relocation");
             s.living.residency.pin(portal.to,Pin::Player).map_err(|e|format!("{e:?}"))?;
             s.living.residency.unpin(portal.from,Pin::Player);s.player_region=portal.to;Ok(())
         })();

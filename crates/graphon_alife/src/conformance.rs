@@ -225,3 +225,35 @@ fn authored_object_registration_batch_is_atomic_and_legacy_compatible(){
     author.simulation_entities.push(author.simulation_entities[0].clone());
     assert!(!author.validate(&AssetCatalog::default(),None).valid());
 }
+
+#[test]
+fn mixed_assembly_relocation_is_atomic_and_invalidates_old_generation(){
+    use graphon_simulation::{PersistentEntity,SimulationEntityKind,SimulationProfile,RepresentationPhase};
+    let mut registry=AgentRegistry::default();
+    let make=|node_uid,kind|(kind,SimulationProfile::default(),SimulationObjectState{
+        node_uid,region:region(1),transform:[1.;16]});
+    let ids=registry.register_resident_objects(vec![make(90,SimulationEntityKind::Vehicle),make(91,SimulationEntityKind::Physical)]).unwrap();
+    let before=registry.checkpoint();
+    let a=registry.object(ids[0]).unwrap().generation();
+    let b=registry.object(ids[1]).unwrap().generation();
+    let moved=[2.;16];
+    assert_eq!(registry.relocate_objects(region(1),region(2),&[(ids[0],a,moved),(ids[1],b-1,moved)]),Err(RegistryError::StaleTransition));
+    assert_eq!(registry.checkpoint(),before);
+    assert_eq!(registry.relocate_objects(region(1),region(2),&[(ids[0],a,moved),(ids[0],a,moved)]),Err(RegistryError::DuplicateId));
+    assert_eq!(registry.checkpoint(),before);
+    assert_eq!(registry.relocate_objects(region(1),region(2),&[(ids[0],a,moved),(ids[1],b,[f32::NAN;16])]),Err(RegistryError::InvalidRecord));
+    assert_eq!(registry.checkpoint(),before);
+    registry.relocate_objects(region(1),region(2),&[(ids[0],a,moved),(ids[1],b,moved)]).unwrap();
+    for (id,generation) in [(ids[0],a),(ids[1],b)] {
+        let o=registry.object(id).unwrap();
+        assert_eq!(o.generation(),generation+1);
+        assert_eq!(o.payload().region,region(2));
+        assert_eq!(o.payload().transform,moved);
+        assert_eq!(o.lifecycle().representation(),RepresentationPhase::Attached);
+    }
+    let after=registry.checkpoint();
+    assert_eq!(registry.relocate_objects(region(2),region(1),&[(ids[0],a,moved)]),Err(RegistryError::StaleTransition));
+    assert_eq!(registry.checkpoint(),after);
+    let yaml=serde_yaml_ng::to_string(&after).unwrap();
+    assert_eq!(AgentRegistry::restore(serde_yaml_ng::from_str(&yaml).unwrap()).unwrap().checkpoint(),after);
+}
