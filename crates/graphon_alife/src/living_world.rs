@@ -430,6 +430,8 @@ impl LivingWorld {
                 },
                 Err(e)=>failure=Some(WorldSimulationError::Strategic(e)),
             }
+            // Strategic work may move or retire owners after cognition ran.
+            cognition.reconcile_terrain_leases(registry,tick);
             // Only changed records update the spatial index.
             for id in dirty.into_iter().chain(registry.take_dirty()){
                 if let Some(record)=registry.get(id).filter(|r|r.is_alive()){spatial.update(id,record.region,record.position)}

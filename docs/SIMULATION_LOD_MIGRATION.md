@@ -903,3 +903,18 @@ a high-detail slot. Existing confirm() delegates to this contract.
 Verification: 26 simulation unit tests and 1 compile-fail doc test passed,
 including failed retirement blocking a promotion and stale host calls.
 Log: simulation_lod_stage15c_core.log.
+
+## Smart Terrain - lease ownership reconciliation
+
+Fixed Cognition(Terrain(Unavailable)) after an agent crosses a region
+while retaining a job lease from its previous region. Structural
+eligibility (alive owner, region, faction, archetype) is shared by
+claim, live validation and restore. Invalid leases are reaped even
+with zero decision budget and the matching active action fails with
+ClaimLost. Reconciliation also runs after strategic mutations.
+The restore validator remains strict; old inconsistent checkpoints are
+not silently accepted. Regression verifies region movement, invalid
+checkpoint rejection, task/intent retirement and YAML roundtrip.
+Verification: 47 graphon_alife tests passed, zero failed, one ignored;
+full alife_scene_smoke --audio-lod exited 0.
+Logs: smart_terrain_lease_fix_core.log and smart_terrain_lease_fix_scene.log.

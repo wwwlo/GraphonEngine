@@ -257,3 +257,37 @@ fn mixed_assembly_relocation_is_atomic_and_invalidates_old_generation(){
     let yaml=serde_yaml_ng::to_string(&after).unwrap();
     assert_eq!(AgentRegistry::restore(serde_yaml_ng::from_str(&yaml).unwrap()).unwrap().checkpoint(),after);
 }
+
+#[test]
+fn smart_terrain_retires_cross_region_claim_even_without_decision_budget() {
+    let mut registry=AgentRegistry::default();
+    let owner=id(1);
+    let agent=AgentRecord::new(owner,asset(1),region(1),100.0);
+    registry.register(agent).unwrap();
+    let mut cognition=CognitionRuntime::new(100);
+    let terrain=TerrainId::new(1).unwrap();
+    let job=TaskId::new(1).unwrap();
+    let action=asset(2);
+    cognition.terrains.define(SmartTerrain{id:terrain,region:region(1),
+        entrance:[0.;3],exit:[0.;3],jobs:vec![TerrainJob{id:job,action,capacity:1,priority:0,
+            archetypes:Default::default(),factions:Default::default(),opens_at:0,closes_at:0,max_threat:1.}]}).unwrap();
+    let now=SimulationTick::new(1);
+    let record=registry.get(owner).unwrap();
+    let lease=cognition.terrains.claim(record,terrain,job,now,100,0.).unwrap();
+    let token=cognition.behavior.request(owner,action,None,Some(job),None,ActionExecution::Offline,now,100).unwrap();
+    cognition.behavior.start(token,now).unwrap();
+    registry.begin_intent(owner,registry.get(owner).unwrap().revision,AgentIntent{action,cursor:0},Some(job)).unwrap();
+    let saved=cognition.terrains.checkpoint();
+    assert!(TerrainSystem::restore(saved.clone(),|id|registry.get(id).cloned(),now).is_ok());
+    registry.set_location(owner,registry.get(owner).unwrap().revision,region(2),[1.,0.,0.]).unwrap();
+    assert!(!cognition.terrains.lease_valid(lease,registry.get(owner).unwrap(),now));
+    assert!(matches!(TerrainSystem::restore(saved,|id|registry.get(id).cloned(),now),Err(TerrainError::Unavailable)));
+    cognition.tick(SimulationTick::new(2),100_000,&mut registry,0);
+    assert!(cognition.terrains.lease(owner).is_none());
+    assert!(cognition.active_action(owner).is_none());
+    assert!(registry.get(owner).unwrap().intent.is_none());
+    assert!(registry.get(owner).unwrap().task.is_none());
+    let yaml=serde_yaml_ng::to_string(&cognition.terrains.checkpoint()).unwrap();
+    let checkpoint:TerrainCheckpoint=serde_yaml_ng::from_str(&yaml).unwrap();
+    assert!(TerrainSystem::restore(checkpoint,|id|registry.get(id).cloned(),SimulationTick::new(2)).is_ok());
+}

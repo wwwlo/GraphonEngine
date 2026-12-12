@@ -228,7 +228,7 @@ impl CognitionRuntime {
     fn claim_valid(&self,agent:&AgentRecord,ticket:&ActionTicket,now:SimulationTick)->bool{
         if let Some(task)=ticket.task{
             if agent.task!=Some(task)||!self.terrains.lease(agent.id).is_some_and(|l|
-                l.job==task&&l.expires>now&&self.terrains.get(l.terrain).is_some_and(|t|t.region==agent.region)){
+                l.job==task&&self.terrains.lease_valid(l,agent,now)){
                 return false
             }
         }
@@ -383,6 +383,24 @@ impl CognitionRuntime {
             self.next_decision.insert(id,wake.min(ticket.due));
         }else{self.next_decision.insert(id,ticket.due);}
     }
+    /// Lease ownership is a consistency invariant, not budgeted AI work.
+    /// Retire the action with ClaimLost even when it is sleeping or locked.
+    pub(crate) fn reconcile_terrain_leases(&mut self,registry:&mut AgentRegistry,now:SimulationTick){
+        for lease in self.terrains.reap_invalid(now,registry){
+            let id=lease.agent;
+            if !registry.get(id).is_some_and(|r|r.is_alive()){
+                self.clear(id);
+                continue;
+            }
+            if let Some(ticket)=self.active_action(id).cloned().filter(|t|t.task==Some(lease.job)){
+                if self.fail_with_registry(registry,ticket.token,ticket.execution,ActionFailure::ClaimLost,now).is_err(){
+                    self.cancel_with_registry(registry,id,now);
+                }
+            }else{
+                self.wake(id,now);
+            }
+        }
+    }
     pub fn tick(&mut self,now:SimulationTick,tick_micros:u64,registry:&mut AgentRegistry,
         max_work:usize) {
         self.tick_filtered(now,tick_micros,registry,max_work,|_|false,|_,_,_|true)
@@ -404,8 +422,8 @@ impl CognitionRuntime {
         max_work:usize,mut locked:impl FnMut(AgentId)->bool,
         mut claim_allowed:impl FnMut(AgentId,TerrainId,TaskId)->bool,
         mut lod_for:impl FnMut(AgentId)->Option<AiLod>,mut pose_allowed:impl FnMut(AgentId)->bool) {
+        self.reconcile_terrain_leases(registry,now);
         if max_work==0{return}
-        self.terrains.reap(now,|id|registry.get(id).is_some_and(|r|r.is_alive()));
         // Bounded logical work: advance needs analytically since the last
         // evaluated tick, so distant NPCs do not depend on frame rate.
         // Keep only the earliest max_work deadlines. A 100k-agent world

@@ -116,7 +116,7 @@ impl TerrainSystem {
         if self.leases.get(&agent.id).is_some_and(|lease| lease.expires > now
             && (lease.terrain != terrain || lease.job != job)) { return Err(TerrainError::Unavailable); }
         let (def, job_def) = self.job(terrain, job).ok_or(TerrainError::Missing)?;
-        if def.region != agent.region || !agent.is_alive() || !threat.is_finite()
+        if !Self::eligible_owner(def,job_def,agent) || !threat.is_finite() || !(0.0..=1.0).contains(&threat)
             || !job_def.available(agent, now, self.day_ticks, threat) { return Err(TerrainError::Unavailable); }
         let taken = self.leases.values().filter(|lease|
             lease.terrain == terrain && lease.job == job && lease.expires > now && lease.agent != agent.id).count();
@@ -146,6 +146,25 @@ impl TerrainSystem {
         for lease in &expired { self.leases.remove(&lease.agent); }
         expired
     }
+    /// Structural eligibility is shared by live validation and restore.
+    /// Schedule and threat constrain admission, not an already granted lease.
+    fn eligible_owner(def: &SmartTerrain, job: &TerrainJob, agent: &AgentRecord) -> bool {
+        agent.is_alive() && agent.region == def.region
+            && (job.archetypes.is_empty() || job.archetypes.contains(&agent.archetype))
+            && (job.factions.is_empty() || agent.faction.is_some_and(|id| job.factions.contains(&id)))
+    }
+    pub fn lease_valid(&self, lease: JobLease, agent: &AgentRecord, now: SimulationTick) -> bool {
+        lease.agent == agent.id && self.leases.get(&agent.id) == Some(&lease)
+            && lease.expires > now
+            && self.job(lease.terrain, lease.job).is_some_and(|(def,job)| Self::eligible_owner(def,job,agent))
+    }
+    /// Reconcile actual owner eligibility, regardless of decision cadence.
+    pub fn reap_invalid(&mut self, now: SimulationTick, registry: &crate::AgentRegistry) -> Vec<JobLease> {
+        let invalid: Vec<_> = self.leases.values().copied().filter(|lease|
+            registry.get(lease.agent).is_none_or(|agent| !self.lease_valid(*lease,agent,now))).collect();
+        for lease in &invalid { self.leases.remove(&lease.agent); }
+        invalid
+    }
     pub fn checkpoint(&self) -> TerrainCheckpoint {
         TerrainCheckpoint { day_ticks: self.day_ticks, definitions: self.definitions.values().cloned().collect(),
             leases: self.leases.values().copied().collect(), next_generation: self.next_generation }
@@ -159,9 +178,7 @@ impl TerrainSystem {
             let agent = agents(lease.agent).ok_or(TerrainError::Unavailable)?;
             let (def, job) = system.job(lease.terrain, lease.job).ok_or(TerrainError::Missing)?;
             if lease.generation == 0 || lease.generation >= saved.next_generation || lease.expires <= now
-                || !agent.is_alive() || agent.region != def.region
-                || !job.archetypes.is_empty() && !job.archetypes.contains(&agent.archetype)
-                || !job.factions.is_empty() && !agent.faction.is_some_and(|id|job.factions.contains(&id))
+                || !Self::eligible_owner(def,job,&agent)
             { return Err(TerrainError::Unavailable); }
             let count = occupied.entry((lease.terrain, lease.job)).or_default();
             *count += 1;
