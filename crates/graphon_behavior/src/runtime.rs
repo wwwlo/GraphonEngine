@@ -1053,8 +1053,7 @@ fn tick_resumable(
                     cx.rt.steps += 1;
                     cx.node = node;
                     if frame.trace { cx.rt.trace.exec(frame.play_time, node); }
-                    if !begin_portable_call(&mut cx, node) {
-                        cx.rt.continuation_invalid = true;
+                    if !begin_portable_call(&mut cx, node) && !portable_call_failure(&mut cx,node) {
                         break;
                     }
                     continue;
@@ -1224,12 +1223,25 @@ fn begin_portable_call(cx: &mut ExecCx, id: u64) -> bool {
     true
 }
 
+/// Failed calls never expose stale outputs. An explicitly authored failure
+/// branch can handle the error; otherwise fail the enclosing activation.
+fn portable_call_failure(cx:&mut ExecCx,node:u64)->bool {
+    cx.rt.continuation.call_outputs.remove(&node);
+    if cx.plan.exec_outs.contains_key(&(node,1)){
+        walk(cx,node,1);
+        true
+    }else{
+        cx.rt.continuation_invalid=true;
+        false
+    }
+}
+
 /// Resume with the remaining budget of the caller; a child never receives
 /// an additional independent slice. Nested waits therefore suspend the root.
 fn resume_portable_call(cx: &mut ExecCx, budget: u32) -> bool {
     let Some(mut call) = cx.rt.continuation.call.take() else { return false; };
     let Some(plan) = cx.host.alife_portable_subgraph(cx.self_id,&call.path) else {
-        cx.rt.continuation_invalid=true; return false;
+        return portable_call_failure(cx,call.node);
     };
     let mut child = BgRuntime::from_graph(&plan.graph);
     child.vars=std::mem::take(&mut call.runtime.vars);
@@ -1243,7 +1255,7 @@ fn resume_portable_call(cx: &mut ExecCx, budget: u32) -> bool {
     tick_resumable(cx.host,cx.self_id,&plan,&mut child,&frame,budget-cx.rt.steps);
     cx.rt.steps+=child.steps;
     if child.continuation_invalid || child.vars.iter().any(|v|!crate::portable_action::portable_value(v)) {
-        cx.rt.continuation_invalid=true; return false;
+        return portable_call_failure(cx,call.node);
     }
     if child.has_continuation() {
         call.runtime.vars=child.vars;
@@ -1253,7 +1265,7 @@ fn resume_portable_call(cx: &mut ExecCx, budget: u32) -> bool {
         return false;
     }
     let Some(outputs)=crate::portable_action::call_outputs(cx.plan,call.node,&plan,&child.vars) else {
-        cx.rt.continuation_invalid=true; return false;
+        return portable_call_failure(cx,call.node);
     };
     cx.rt.continuation.call_outputs.insert(call.node,outputs);
     walk(cx,call.node,0);

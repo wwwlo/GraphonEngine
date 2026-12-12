@@ -111,7 +111,7 @@ impl PortableActionPlan {
         }
         for node in graph.nodes.iter().filter(|n|n.kind=="run-graph") {
             if node.param_str_or("restart","fresh")!="fresh" || !node.param_str_or("entity_var","").is_empty()
-                || plan.exec_outs.contains_key(&(node.id,1)) {
+                {
                 return Err(PortableActionError::Unsupported);
             }
             let child=dependencies.get(node.param_str_or("path","")).ok_or(PortableActionError::InvalidGraph)?;
@@ -353,6 +353,13 @@ fn command_count(plan:&BgPlan,id:u64,memo:&mut BTreeMap<u64,(u8,u8)>)->Result<(u
         "while"|"for"=>{
             if port(plan,id,0,memo)?!=(0,0){return Err(PortableActionError::InvalidGraph)}
             port(plan,id,1,memo)?
+        },
+        "run-graph"=>{
+            let success=port(plan,id,0,memo)?;
+            if plan.exec_outs.contains_key(&(id,1)){
+                let failure=port(plan,id,1,memo)?;
+                (success.0.min(failure.0),success.1.max(failure.1))
+            }else{success}
         },
         "branch"=>{
             let a=port(plan,id,0,memo)?;
@@ -1002,6 +1009,26 @@ edges:
         assert_eq!(host.commands,1);
         assert_eq!(plan.capture_context(&physical).unwrap(),complete);
         assert_eq!(physical.portable_slice_tick,Some(11));
+    }
+
+    #[test]
+    fn run_graph_failure_branch_handles_invalid_child_without_stale_outputs(){
+        let (mut root,mut deps)=call_bundle();
+        let leaf=deps.get_mut("leaf.geb").unwrap();
+        // Force invalid zero For step using the default result variable.
+        leaf.edges.push(crate::BgEdge{from_node:7,from_port:0,to_node:2,to_port:3});
+        let unhandled=PortableActionPlan::compile_bundle(root.clone(),deps.clone()).unwrap();
+        let mut rt=unhandled.new_runtime();
+        assert!(unhandled.advance_at(&mut rt,1,"2","3","4","5","0","Abstract",10,50_000).is_err());
+        assert_eq!(rt.vars,vec![BgValue::F32(5.),BgValue::F32(0.)]);
+        // Catch a nested failure at the root and route directly to its
+        // explicitly authored terminal action (no output is produced).
+        root.edges.push(crate::BgEdge{from_node:4,from_port:1,to_node:2,to_port:0});
+        let plan=PortableActionPlan::compile_bundle(root,deps).unwrap();
+        let mut rt=plan.new_runtime();
+        assert_eq!(plan.advance_at(&mut rt,1,"2","3","4","5","0","Abstract",10,50_000).unwrap(),PortableActionOutcome::Advanced);
+        assert_eq!(rt.vars,vec![BgValue::F32(5.),BgValue::F32(0.)]);
+        assert!(rt.continuation.is_empty());
     }
 
     fn long_counter_graph()->BehaviorGraph{

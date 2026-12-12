@@ -438,3 +438,13 @@ execution retains the previous per-call budget.
 Verification: 20 portable_action tests passed, including repeated calls
 before/after handoff and a completed activation at the same tick.
 This is a per-agent exec-step cap, not a global CPU-time or data-eval budget.
+
+## Portable RunGraph — failure branches
+
+An explicitly connected failure output of RunGraph handles a failed child,
+including a nested failure. The success path is not executed and cached
+outputs for the failed call are removed. A failure without a handler
+invalidates the enclosing activation. Static terminal command analysis
+covers both connected paths; children still cannot commit the action.
+Verification: 21 portable_action tests passed. Autonomous persistent
+RunGraph and subgraph debugger support remain separate.
