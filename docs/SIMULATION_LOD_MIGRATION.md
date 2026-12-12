@@ -596,3 +596,24 @@ promised to be identical across independent new games with different
 region visit order. This does not yet implement per-kind runtime policies,
 vehicle assembly portal handoff, generic scheduling, or authoring UI.
 Verification: 68 passed, 0 failed, 1 ignored in core tests. Expanded scene smoke: SIMULATION_AUTHORED_REGISTRY PASS, SIMULATION_MIXED_REGISTRY PASS, ALIFE_SCENE_SMOKE PASS. Logs: simulation_lod_stage13c_core.log and simulation_lod_stage13c_scene.log.
+
+## Stage 13d - portal relocation of mixed assemblies
+
+The existing player portal transition closes over descendants, physics
+joints and prefab members. It now also prepares persistent relocations for
+registered objects in that same assembly. Registry preflight checks unique
+IDs, source region, node ownership, finite transforms, attached lifecycle
+and expected generations for every record before physical relocation.
+On successful host relocation, the synchronous owner thread commits the
+residency transfer and the prevalidated batch. The records retain their
+persistent IDs and attached state; the generation increments to reject
+work from the old region. NPC portal ownership is still managed by the
+agent bridge. No new portal mechanism or name/tag-based classification.
+
+Core coverage includes stale generation, duplicate IDs, invalid transforms,
+atomic failure, successful multi-record transfer and YAML roundtrip.
+Scene smoke uses the existing portal and an explicitly registered vehicle
+probe with a registered child cargo node, then checks the world pose,
+ownership and save/load. These are scene mesh probes, not a fully simulated
+vehicle controller or jointed vehicle production acceptance.
+Verification: 69 passed, 0 failed, 1 ignored. SIMULATION_PORTAL_REGISTRY PASS and ALIFE_SCENE_SMOKE PASS. Implementation was included in existing master commit 249648c3. Logs: simulation_lod_stage13d_core.log and simulation_lod_stage13d_scene.log.
