@@ -951,7 +951,10 @@ impl World {
                 let models = scatter_models.get(&(i, GRASS_MODEL_LAYER));
                 let visibility = models
                     .as_ref()
-                    .filter(|_| scatter_camera_culling && std::env::var("GRAPHON_FOLIAGE_GPU_CULL").as_deref() == Ok("0"))
+                    .filter(|_| {
+                        scatter_camera_culling
+                            && std::env::var("GRAPHON_FOLIAGE_GPU_CULL").as_deref() == Ok("0")
+                    })
                     .map(|set| scatter_camera_visibility(set, scatter_view_proj));
                 let species = [(
                     graphon_render::mesh::MeshId::BLADE,
@@ -1068,7 +1071,10 @@ impl World {
                     let models = scatter_models.get(&(i, li));
                     let visibility = models
                         .as_ref()
-                        .filter(|_| scatter_camera_culling && std::env::var("GRAPHON_FOLIAGE_GPU_CULL").as_deref() == Ok("0"))
+                        .filter(|_| {
+                            scatter_camera_culling
+                                && std::env::var("GRAPHON_FOLIAGE_GPU_CULL").as_deref() == Ok("0")
+                        })
                         .map(|set| scatter_camera_visibility(set, scatter_view_proj));
                     let reuse = instance_snaps.reuse_batch(
                         (o.id, li),
@@ -2016,10 +2022,11 @@ fn build_foliage_tables(
         owner: [u32; 4],
         start: usize,
         end: usize,
+        instance_radius: f32,
     ) -> FoliageCluster {
         FoliageCluster {
             sphere: b.center.extend(b.radius).to_array(),
-            aabb_min: b.min.extend(0.0).to_array(),
+            aabb_min: b.min.extend(instance_radius).to_array(),
             aabb_max: b.max.extend(0.0).to_array(),
             cell_page: [cell.0, cell.1, cell.2, page as i32],
             owner_layer: owner,
@@ -2084,6 +2091,24 @@ fn build_foliage_tables(
                             stable_id: words(instances[slot].object_id),
                         });
                     }
+                    // Mean bound radius approximates the leaf's geometric
+                    // screen-space error independently of its spatial extent.
+                    // Per-instance projected bounds remain authoritative near
+                    // the camera and for unusually large members.
+                    let mean_radius = leaf
+                        .indices
+                        .iter()
+                        .map(|&serial| {
+                            let radius =
+                                batch.models.point_bounds[batch.models.identity.index(serial)][3];
+                            if radius.is_finite() && radius > 0.0 {
+                                radius
+                            } else {
+                                0.0
+                            }
+                        })
+                        .sum::<f32>()
+                        / leaf.indices.len().max(1) as f32;
                     tables.leaves.push(cluster(
                         &leaf.bounds,
                         leaf.cell,
@@ -2091,6 +2116,7 @@ fn build_foliage_tables(
                         owner,
                         instance_start,
                         tables.instances.len(),
+                        mean_radius,
                     ));
                 }
                 tables.parents.push(cluster(
@@ -2100,6 +2126,7 @@ fn build_foliage_tables(
                     owner,
                     leaf_start,
                     tables.leaves.len(),
+                    0.0,
                 ));
             }
             tables.regions.push(FoliageRegion(cluster(
@@ -2109,6 +2136,7 @@ fn build_foliage_tables(
                 owner,
                 parent_start,
                 tables.parents.len(),
+                0.0,
             )));
         }
     }

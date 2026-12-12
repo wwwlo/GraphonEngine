@@ -344,7 +344,15 @@ impl Renderer {
         }
         self.frame_lods = select_frame_lods(snapshot, &mut self.lod_state);
         let scene_assets_start = Instant::now();
-        self.upload_scene_assets(device, queue, uploads, snapshot, aspect, view_proj);
+        self.upload_scene_assets(
+            device,
+            queue,
+            uploads,
+            snapshot,
+            aspect,
+            view_proj,
+            internal_size.1,
+        );
         self.last_prep_breakdown.scene_assets_ms =
             scene_assets_start.elapsed().as_secs_f32() * 1000.0;
         let cull_data_start = Instant::now();
@@ -1204,6 +1212,7 @@ impl Renderer {
         snapshot: &RenderSnapshot,
         aspect: f32,
         view_proj: Mat4,
+        screen_height: u32,
     ) {
         let cam = &snapshot.camera;
         let foliage_tables = if std::env::var("GRAPHON_FOLIAGE_GPU_STORAGE").as_deref() == Ok("0") {
@@ -1563,6 +1572,7 @@ impl Renderer {
                 &instance_data,
                 stride,
                 &gpu_eligibility,
+                crate::foliage::FoliageDensitySettings::from_env(screen_height),
                 |buffer, offset, data| uploads.write_buffer(buffer, offset, data),
             );
             self.last_prep_breakdown.foliage.uploaded_bytes += bytes;

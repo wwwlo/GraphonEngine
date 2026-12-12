@@ -3,7 +3,48 @@
 //! Region -> parent -> leaf -> instance ranges are contiguous and independent
 //! of the camera. The GPU traversal consumes these tables directly.
 
-use std::{mem::size_of, sync::Arc};
+use std::{
+    mem::size_of,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+
+/// GPU leaf-density LOD: conservative pixel radius, deterministic stochastic
+/// retention, and a per-leaf temporal hysteresis/slew. Mesh LOD selection is
+/// already implemented in the shared GPU culling pass, so this only controls
+/// the density of tiny distant instances in the *main camera*.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FoliageDensitySettings {
+    pub screen_height: f32,
+    pub start_radius_px: f32,
+    pub min_density: f32,
+    pub slew_per_frame: f32,
+}
+
+impl FoliageDensitySettings {
+    pub(crate) fn from_env(screen_height: u32) -> Self {
+        fn bounded_env(name: &str, fallback: f32, min: f32, max: f32) -> f32 {
+            std::env::var(name)
+                .ok()
+                .and_then(|value| value.parse::<f32>().ok())
+                .filter(|value| value.is_finite())
+                .map_or(fallback, |value| value.clamp(min, max))
+        }
+        let enabled = std::env::var("GRAPHON_FOLIAGE_DENSITY_LOD").as_deref() != Ok("0");
+        Self {
+            screen_height: screen_height.max(1) as f32,
+            start_radius_px: bounded_env("GRAPHON_FOLIAGE_DENSITY_START_PX", 4.0, 0.5, 64.0),
+            min_density: if enabled {
+                bounded_env("GRAPHON_FOLIAGE_DENSITY_MIN", 0.25, 0.125, 1.0)
+            } else {
+                1.0
+            },
+            slew_per_frame: bounded_env("GRAPHON_FOLIAGE_DENSITY_SLEW", 0.08, 0.005, 0.5),
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -223,6 +264,7 @@ struct FoliageCullCompute {
     restore_capacity: u64,
     uniforms: wgpu::Buffer,
     enabled: bool,
+    reset_density: AtomicBool,
 }
 
 impl FoliageCullCompute {
@@ -254,7 +296,7 @@ impl FoliageCullCompute {
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
-                min_binding_size: wgpu::BufferSize::new(96),
+                min_binding_size: wgpu::BufferSize::new(112),
             },
             count: None,
         });
@@ -304,7 +346,9 @@ impl FoliageCullCompute {
             status: buffer(
                 "foliage inherited status",
                 4,
-                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
             ),
             status_capacity: 1,
             restore: buffer(
@@ -315,10 +359,11 @@ impl FoliageCullCompute {
             restore_capacity: 1,
             uniforms: buffer(
                 "foliage view projection and counts",
-                96,
+                112,
                 wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             ),
             enabled: false,
+            reset_density: AtomicBool::new(true),
         })
     }
 
@@ -337,6 +382,7 @@ impl FoliageCullCompute {
         packed_records: &[f32],
         stride: usize,
         eligible: &[bool],
+        density: FoliageDensitySettings,
         upload: &mut impl FnMut(&wgpu::Buffer, u64, &[u8]),
     ) -> u64 {
         self.enabled = false;
@@ -349,8 +395,9 @@ impl FoliageCullCompute {
         {
             return 0;
         }
-        let states_needed =
+        let inherited =
             u64::from(counts.parents) + u64::from(counts.leaves) + u64::from(counts.instances);
+        let states_needed = inherited + u64::from(counts.leaves);
         let restore_needed = object_count as u64;
         let max = u64::from(device.limits().max_storage_buffer_binding_size)
             .min(device.limits().max_buffer_size);
@@ -365,9 +412,12 @@ impl FoliageCullCompute {
             self.status = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("foliage inherited status"),
                 size: self.status_capacity * 4,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
+            self.reset_density.store(true, Ordering::Release);
         }
         if restore_needed > self.restore_capacity {
             self.restore_capacity = restore_needed.next_power_of_two().min(max / 8);
@@ -384,7 +434,7 @@ impl FoliageCullCompute {
             words.push(packed_records[i * stride + 76].to_bits());
         }
         upload(&self.restore, 0, bytes(&words));
-        let mut uniform = [0u32; 24];
+        let mut uniform = [0u32; 28];
         for (i, v) in vp.to_cols_array().into_iter().enumerate() {
             uniform[i] = v.to_bits();
         }
@@ -394,7 +444,18 @@ impl FoliageCullCompute {
             counts.leaves,
             counts.instances,
         ]);
-        uniform[20..24].copy_from_slice(&[0, counts.parents, counts.parents + counts.leaves, 0]);
+        uniform[20..24].copy_from_slice(&[
+            0,
+            counts.parents,
+            counts.parents + counts.leaves,
+            u32::try_from(inherited).expect("foliage state offset exceeds u32"),
+        ]);
+        uniform[24..28].copy_from_slice(&[
+            density.screen_height.to_bits(),
+            density.start_radius_px.to_bits(),
+            density.min_density.to_bits(),
+            density.slew_per_frame.to_bits(),
+        ]);
         upload(&self.uniforms, 0, bytes(&uniform));
         let (regions, parents, leaves, foliage) = tables;
         let buffers = [
@@ -428,6 +489,13 @@ impl FoliageCullCompute {
         let Some(binding) = self.binding.as_ref().filter(|_| self.enabled) else {
             return;
         };
+        if self.reset_density.swap(false, Ordering::AcqRel) && counts.leaves > 0 {
+            let at = (u64::from(counts.parents)
+                + u64::from(counts.leaves)
+                + u64::from(counts.instances))
+                * 4;
+            encoder.clear_buffer(&self.status, at, Some(u64::from(counts.leaves) * 4));
+        }
         for (pipeline, count) in self.pipelines.iter().zip([
             counts.regions,
             counts.parents,
@@ -496,6 +564,7 @@ impl FoliageGpuStorage {
         packed: &[f32],
         stride: usize,
         eligible: &[bool],
+        density: FoliageDensitySettings,
         mut upload: impl FnMut(&wgpu::Buffer, u64, &[u8]),
     ) -> u64 {
         if let Some(cull) = &mut self.cull {
@@ -508,6 +577,7 @@ impl FoliageGpuStorage {
                 packed,
                 stride,
                 eligible,
+                density,
                 &mut upload,
             )
         } else {
@@ -519,6 +589,7 @@ impl FoliageGpuStorage {
         if let Some(cull) = &mut self.cull {
             cull.enabled = false;
             cull.binding = None;
+            cull.reset_density.store(true, Ordering::Release);
         }
     }
 
@@ -556,7 +627,7 @@ impl FoliageGpuStorage {
             + self
                 .cull
                 .as_ref()
-                .map_or(0, |c| c.status_capacity * 4 + c.restore_capacity * 8 + 96)
+                .map_or(0, |c| c.status_capacity * 4 + c.restore_capacity * 8 + 112)
     }
 
     pub(crate) fn sync(
@@ -571,6 +642,9 @@ impl FoliageGpuStorage {
             ..Default::default()
         };
         let Some(tables) = tables.filter(|tables| !tables.is_empty()) else {
+            if let Some(cull) = &self.cull {
+                cull.reset_density.store(true, Ordering::Release);
+            }
             self.previous = None;
             self.counts = Default::default();
             return stats;
@@ -593,6 +667,11 @@ impl FoliageGpuStorage {
         {
             stats.counts = self.counts;
             return stats;
+        }
+        // A structural/topology mutation can reorder leaf indices. Do not
+        // apply the previous leaf's density to an unrelated spatial cell.
+        if let Some(cull) = &self.cull {
+            cull.reset_density.store(true, Ordering::Release);
         }
         let old = self.previous.as_deref();
         self.instances.sync(
@@ -673,7 +752,6 @@ mod tests {
             }
         }
         fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
-            use std::future::Future;
             let waker = std::task::Waker::from(Arc::new(ThreadWake(std::thread::current())));
             let mut context = std::task::Context::from_waker(&waker);
             let mut future = std::pin::pin!(future);
@@ -778,6 +856,12 @@ mod tests {
                 &records,
                 STRIDE,
                 &eligible,
+                FoliageDensitySettings {
+                    screen_height: 720.0,
+                    start_radius_px: 4.0,
+                    min_density: 0.25,
+                    slew_per_frame: 0.08,
+                },
                 |buffer, offset, data| {
                     queue.write_buffer(buffer, offset, data);
                 },
@@ -802,6 +886,193 @@ mod tests {
             drop(mapped);
             staging.unmap();
         }
+        // Stage 6: physical GPU test of density LOD over 128 stable IDs.
+        // The camera is moved closer without changing the resident tables.
+        // The retained subset must be deterministic and expand gradually,
+        // never switching every blade simultaneously.
+        const DENSITY_N: usize = 128;
+        let mut dense_leaf = cluster(0.0, 0);
+        dense_leaf.sphere = [0.0, 0.0, -70.0, 3.0];
+        dense_leaf.aabb_min = [-3.0, -3.0, -73.0, 0.05]; // mean member radius
+        dense_leaf.aabb_max = [3.0, 3.0, -67.0, 0.0];
+        dense_leaf.children = [0, DENSITY_N as u32, 0, 0];
+        let mut dense_parent = dense_leaf;
+        dense_parent.children = [0, 1, 0, 0];
+        let dense_tables = Arc::new(FoliageTables {
+            instances: (0..DENSITY_N as u32)
+                .map(|i| FoliageInstance {
+                    object_slot: i,
+                    species: 0,
+                    stable_id: [i + 11, 0x5482_72cf],
+                })
+                .collect(),
+            species: vec![FoliageSpecies::default()],
+            leaves: vec![dense_leaf],
+            parents: vec![dense_parent],
+            regions: vec![FoliageRegion(dense_parent)],
+        });
+        let changed = gpu.sync(&device, Some(&dense_tables), |buffer, offset, data| {
+            queue.write_buffer(buffer, offset, data);
+        });
+        assert_eq!(changed.counts.instances, DENSITY_N as u32);
+        let unchanged = gpu.sync(&device, Some(&dense_tables), |buffer, offset, data| {
+            queue.write_buffer(buffer, offset, data);
+        });
+        assert_eq!(
+            unchanged.uploaded_bytes, 0,
+            "camera-only update must reuse topology"
+        );
+        let mut dense_records = vec![0.0f32; DENSITY_N * STRIDE];
+        for i in 0..DENSITY_N {
+            let at = i * STRIDE;
+            dense_records[at + 60..at + 64].copy_from_slice(&[0.0, 0.0, -70.0, 0.05]);
+        }
+        let dense_scene = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("foliage density test objects"),
+            size: (dense_records.len() * 4) as u64,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // Stage 6 reads real Object.bounds; without this upload the zeroed
+        // buffer correctly fails open and never enables density culling.
+        queue.write_buffer(&dense_scene, 0, &floats_to_bytes(&dense_records));
+        let dense_stage = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("foliage density test readback"),
+            size: (dense_records.len() * 4) as u64,
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let density_status_stage = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("foliage density inherited-status readback"),
+            size: ((DENSITY_N + 3) * 4) as u64,
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let density_settings = FoliageDensitySettings {
+            screen_height: 720.0,
+            start_radius_px: 4.0,
+            min_density: 0.25,
+            slew_per_frame: 0.08,
+        };
+        let eligibility = vec![true; DENSITY_N];
+        let mut density_frame = |camera_z: f32, settings: FoliageDensitySettings| -> Vec<bool> {
+            let view = glam::Mat4::look_at_rh(
+                glam::Vec3::new(0.0, 0.0, camera_z),
+                glam::Vec3::new(0.0, 0.0, camera_z - 1.0),
+                glam::Vec3::Y,
+            );
+            let proj =
+                glam::camera::rh::proj::directx::perspective(70.0f32.to_radians(), 1.0, 0.1, 100.0);
+            let prepared_bytes = gpu.prepare_gpu_cull(
+                &device,
+                &dense_scene,
+                proj * view,
+                &dense_records,
+                STRIDE,
+                &eligibility,
+                settings,
+                |buffer, offset, data| {
+                    queue.write_buffer(buffer, offset, data);
+                },
+            );
+            assert!(prepared_bytes > 0, "GPU hierarchy culling must be prepared");
+            // Original records are the CPU-authoritative source of motion
+            // flags, restored in the GPU pass before the early cull.
+            let mut encoder = device.create_command_encoder(&Default::default());
+            gpu.encode(&mut encoder);
+            encoder.copy_buffer_to_buffer(
+                &gpu.cull.as_ref().unwrap().status,
+                0,
+                &density_status_stage,
+                0,
+                ((DENSITY_N + 3) * 4) as u64,
+            );
+            encoder.copy_buffer_to_buffer(
+                &dense_scene,
+                0,
+                &dense_stage,
+                0,
+                (dense_records.len() * 4) as u64,
+            );
+            queue.submit([encoder.finish()]);
+            let slice = dense_stage.slice(..);
+            let (tx, rx) = std::sync::mpsc::channel();
+            slice.map_async(MapMode::Read, move |r| tx.send(r).unwrap());
+            device.poll(PollType::wait_indefinitely()).unwrap();
+            rx.recv().unwrap().unwrap();
+            let mapped = slice.get_mapped_range().unwrap();
+            let visible = (0..DENSITY_N)
+                .map(|i| {
+                    let at = (i * STRIDE + 76) * 4;
+                    let marker =
+                        f32::from_bits(u32::from_ne_bytes(mapped[at..at + 4].try_into().unwrap()));
+                    assert!(marker == 0.0 || marker == -1.0);
+                    marker == 0.0
+                })
+                .collect::<Vec<_>>();
+            drop(mapped);
+            dense_stage.unmap();
+            let status_slice = density_status_stage.slice(..);
+            let (stx, srx) = std::sync::mpsc::channel();
+            status_slice.map_async(MapMode::Read, move |r| stx.send(r).unwrap());
+            device.poll(PollType::wait_indefinitely()).unwrap();
+            srx.recv().unwrap().unwrap();
+            let statuses = status_slice.get_mapped_range().unwrap();
+            let word =
+                |i: usize| u32::from_ne_bytes(statuses[i * 4..i * 4 + 4].try_into().unwrap());
+            assert_eq!(word(0) & 3u32, 2u32, "region is fully in frustum");
+            assert_eq!(word(1) & 3u32, 2u32, "parent is fully in frustum");
+            assert_eq!(word(2) & 3u32, 2u32, "leaf is fully in frustum");
+            assert_ne!(word(DENSITY_N + 2), 0, "density state initialized");
+            assert_eq!(
+                word(2) >> 2,
+                word(DENSITY_N + 2),
+                "leaf density inheritance"
+            );
+            drop(statuses);
+            density_status_stage.unmap();
+            visible
+        };
+        let far = density_frame(0.0, density_settings);
+        let far_count = far.iter().filter(|&&v| v).count();
+        assert!(
+            (10..=55).contains(&far_count),
+            "far density: {far_count}/128"
+        );
+        assert_eq!(
+            far,
+            density_frame(0.0, density_settings),
+            "static density must be stable"
+        );
+        let mut near_count = far_count;
+        for _ in 0..18 {
+            let near = density_frame(-60.0, density_settings);
+            let next = near.iter().filter(|&&v| v).count();
+            assert!(
+                next >= near_count,
+                "approach must retain a nested stable subset"
+            );
+            assert!(
+                next - near_count <= 25,
+                "density transition must not pop a whole cluster"
+            );
+            near_count = next;
+        }
+        assert!(
+            near_count > far_count,
+            "approach must retain more instances: far={far_count} near={near_count}"
+        );
+        // Opt-out must preserve *all* instances, not one random subset.
+        let no_density = FoliageDensitySettings {
+            min_density: 1.0,
+            ..density_settings
+        };
+        let all = density_frame(0.0, no_density);
+        assert!(
+            all.iter().all(|&visible| visible),
+            "density LOD off must retain every blade"
+        );
+
         assert!(block_on(scope.pop()).is_none(), "GPU culling validation");
     }
 }

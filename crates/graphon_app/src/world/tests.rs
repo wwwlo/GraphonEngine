@@ -315,6 +315,10 @@ fn thirty_thousand_grass_instances_survive_camera_cluster_culling() {
                 for leaf in &tables.leaves[p[0] as usize..(p[0] + p[1]) as usize] {
                     let l = leaf.children;
                     assert!(l[1] > 0 && l[1] <= 256);
+                    assert!(
+                        leaf.aabb_min[3].is_finite() && leaf.aabb_min[3] > 0.0,
+                        "leaf must carry a valid mean instance radius for density LOD"
+                    );
                     for entry in &tables.instances[l[0] as usize..(l[0] + l[1]) as usize] {
                         let slot = entry.object_slot as usize;
                         assert!(!visited[slot], "duplicate foliage slot");

@@ -36,7 +36,8 @@ struct FoliageInstance {
 struct Params {
     view_proj: mat4x4f,
     counts: vec4u,     // regions, parents, leaves, foliage instances
-    offsets: vec4u,    // parent statuses=0, leaf=parents, instance=parents+leaves
+    offsets: vec4u,    // parent=0, leaf=parents, instance=parents+leaves, density=...+instances
+    density: vec4f,    // viewport height, start radius in px, minimum density, max change per frame
 };
 
 @group(0) @binding(0) var<storage, read_write> objects: array<Object>;
@@ -79,6 +80,53 @@ fn classify_sphere(sphere: vec4f, inherited: u32) -> u32 {
     return select(1u, 2u, inside);
 }
 
+// The leaf's mean-instance radius is stored in aabb_min.w by the extractor.
+// Use projected geometry size, not the leaf's 4m spatial cell extent;
+// otherwise a distant patch would stay at full density indefinitely.
+fn projected_radius_pixels(sphere: vec4f) -> f32 {
+    let radius = sphere.w;
+    if (!(radius > 0.0 && radius < 3.0e37) ||
+        any(!(abs(sphere.xyz) < vec3f(3.0e37)))) {
+        return 1.0e20; // Fail open for invalid bounds.
+    }
+    let clip = params.view_proj * vec4f(sphere.xyz, 1.0);
+    let vp = params.view_proj;
+    let r1 = vec3f(vp[0].y, vp[1].y, vp[2].y);
+    let r3 = vec3f(vp[0].w, vp[1].w, vp[2].w);
+    if (!(clip.w > radius * length(r3) + 1e-4)) {
+        return 1.0e20; // Crosses near plane or camera: retain geometry.
+    }
+    let projected = radius * length(r1) / clip.w * (params.density.x * 0.5);
+    if (!(projected >= 0.0 && projected < 3.0e37)) {
+        return 1.0e20;
+    }
+    return projected;
+}
+
+fn desired_leaf_density(c: Cluster) -> f32 {
+    let min_density = params.density.z;
+    if (min_density >= 0.999) { return 1.0; }
+    let mean_radius = c.aabb_min.w;
+    if (!(mean_radius > 0.0 && mean_radius < 3.0e37)) {
+        return 1.0;
+    }
+    let pixel_radius = projected_radius_pixels(vec4f(c.sphere.xyz, mean_radius));
+    let full_px = max(params.density.y, 0.5);
+    let t = clamp((pixel_radius / full_px - 0.25) / 0.75, 0.0, 1.0);
+    let curve = t * t * (3.0 - 2.0 * t);
+    return min_density + (1.0 - min_density) * curve;
+}
+
+// Fixed hash of the stable 64-bit object identity, independent of order,
+// world-cell page or frame number. Nested selection is stable under density
+// changes, with no camera-induced reshuffling of the accepted subset.
+fn stable_random(id: vec2u) -> f32 {
+    var x = id.x ^ (id.y * 0x9e3779b9u);
+    x = (x ^ (x >> 16u)) * 0x7feb352du;
+    x = (x ^ (x >> 15u)) * 0x846ca68bu;
+    x = x ^ (x >> 16u);
+    return f32(x & 0x00ffffffu) * (1.0 / 16777216.0);
+}
 @compute @workgroup_size(64)
 fn cull_regions(@builtin(global_invocation_id) gid: vec3u) {
     let i = gid.x;
@@ -109,9 +157,28 @@ fn cull_leaves(@builtin(global_invocation_id) gid: vec3u) {
     if (i >= params.counts.z) { return; }
     let c = leaves[i];
     let state = classify_sphere(c.sphere, statuses[params.offsets.y + i]);
+    let wanted = desired_leaf_density(c);
+    // Persist quantized density per leaf in a trailing status table.
+    // 0 is an initialization sentinel after topology changes. A small
+    // dead zone prevents oscillation at a static-camera threshold;
+    // bounded transitions spread detail changes over several frames.
+    let old = statuses[params.offsets.w + i];
+    var density = wanted;
+    if (old != 0u) {
+        let previous = f32(old) * (1.0 / 65535.0);
+        if (abs(wanted - previous) < (1.0 / 256.0)) {
+            density = previous;
+        } else {
+            density = previous + clamp(wanted - previous,
+                -params.density.w, params.density.w);
+        }
+    }
+    let encoded = max(1u, u32(round(clamp(density, 0.0, 1.0) * 65535.0)));
+    statuses[params.offsets.w + i] = encoded;
+    let inherited_and_density = state | (encoded << 2u);
     let end = c.children.x + c.children.y;
     for (var j = c.children.x; j < end; j++) {
-        statuses[params.offsets.z + j] = state;
+        statuses[params.offsets.z + j] = inherited_and_density;
     }
 }
 
@@ -126,8 +193,25 @@ fn cull_instances(@builtin(global_invocation_id) gid: vec3u) {
     let source = bitcast<f32>(restore[2u * slot + 1u]);
     var value = source;
     if (restore[2u * slot] != 0u) {
-        let state = classify_sphere(objects[slot].bounds, statuses[params.offsets.z + i]);
-        if (state == 0u) { value = -1.0; }
+        let inherited_and_density = statuses[params.offsets.z + i];
+        let state = classify_sphere(objects[slot].bounds, inherited_and_density & 3u);
+        if (state == 0u) {
+            value = -1.0;
+        } else if (params.density.z < 0.999) {
+            let leaf_density = f32(inherited_and_density >> 2u) * (1.0 / 65535.0);
+            let individual_px = projected_radius_pixels(objects[slot].bounds);
+            let full_px = max(params.density.y, 0.5);
+            // Preserve any member with readable on-screen geometry even
+            // if most of its leaf consists of tiny distant vegetation.
+            // Fully preserve large geometry, but do not bypass the leaf's
+            // temporal slew for tiny members close to the density threshold.
+            let large_t = clamp((individual_px / full_px - 0.75) * 4.0, 0.0, 1.0);
+            let detail_preserve = large_t * large_t * (3.0 - 2.0 * large_t);
+            let retain = max(leaf_density, detail_preserve);
+            if (stable_random(foliage[i].stable_id) >= retain) {
+                value = -1.0;
+            }
+        }
     }
     // Always restore original movement flag, including after camera moves
     // and when a material becomes dynamically deformed/ineligible.

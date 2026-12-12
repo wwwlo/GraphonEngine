@@ -108,3 +108,112 @@ pass criterion for the cluster migration until the preexisting temporal
 rendering jitter/noise is addressed. The assertion has not been weakened.
 Diagnostic images for both culling modes are preserved under
 artifacts/foliage_gpu_ab/.
+## Stage 6 — GPU cluster/density LOD
+
+Mesh LOD is already chosen by the renderer's GPU select_gpu_lod code,
+with screen-space thresholds and the existing per-mesh LOD hysteresis.
+The foliage extension adds **density LOD** for small, distant instances.
+
+- The extractor writes each leaf's average instance sphere radius into
+  FoliageCluster.aabb_min.w. The original XYZ AABB is unchanged.
+- The leaf compute pass projects the radius into current-view pixel units
+  (using the internal viewport height). A smooth transition from full
+  density to a configurable minimum starts when geometry is smaller than
+  the pixel threshold. Invalid bounds, near-plane crossings and large
+  individual models retain full geometry.
+- A per-leaf 16-bit density state persists in the storage buffer across
+  frames. A small deadband and bounded slew (default 0.08 density per
+  frame) prevent whole-cluster transitions on camera movement.
+- An independent stable 64-bit object identity is hashed to a fixed
+  uniform random value. Each frame only the retained probability changes;
+  membership is nested and does **not** depend on instance order, leaf
+  page, camera jitter or frame number. This is stable stochastic density
+  thinning, not a random frame-to-frame dissolve.
+- Camera-only density rejection reuses the established main-camera
+  params5.x negative marker. Shadows, reflection, GI and RT still have
+  the complete instance table. Nonstatic/deformed Shader Graph geometry
+  never enters this density culling path.
+- Reallocation or topology changes reset the persisted leaf density,
+  preventing stale state from being applied to a different cell/page.
+
+Configuration (environment variables):
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| GRAPHON_FOLIAGE_DENSITY_LOD | 1 | Set to 0 for full foliage density |
+| GRAPHON_FOLIAGE_DENSITY_START_PX | 4.0 | Pixel radius at which density reaches 1.0; range 0.5–64 |
+| GRAPHON_FOLIAGE_DENSITY_MIN | 0.25 | Far minimum retained proportion, 0.125–1.0 |
+| GRAPHON_FOLIAGE_DENSITY_SLEW | 0.08 | Maximum fraction change per frame, 0.005–0.5 |
+
+The count of visible instances is an expected fraction of eligible tiny
+foliage; no per-cluster CPU count/readback is performed. GPU density
+thinning does not replace mesh LOD, and because it only applies to the
+main camera it does not yet reduce shadow-pass work.
+
+## Stage 7 — GPU compaction and indirect draw integration
+
+The existing cs_cull_early / cs_cull_late pipeline owns per-mesh/LOD
+visibility compaction and indirect args. The foliage compute pipeline is
+recorded before cs_cull_early; the negative marker is consumed there and
+the accepted instances continue to the existing append_visible path.
+Compatible mesh/material/LOD buckets, not individual plants, determine
+CPU draw submissions. The existing GPU graph-bucket compaction is
+retained for Shader Graph and forward rendering. No separate foliage
+draw-call stream is required, avoiding a second source of truth for
+instance membership.
+
+The physical-GPU regression foliage_gpu_hierarchy_device includes a
+128-instance density test with stable IDs, static camera determinism,
+smooth approach transition and full-density opt-out.
+## Stage 6–7 regression evidence (Windows/Vulkan, 2026-12-12)
+
+- cargo check --locked -p graphon_app -p graphon_render --lib: PASS.
+- cargo check --locked -p graphon_app --bin graphon_app: PASS.
+- cargo test --locked -p graphon_render --lib foliage: 7 passed,
+  1 opt-in physical-GPU test skipped by the default filter.
+- cargo test --locked -p graphon_render --lib foliage_gpu_hierarchy_device
+  -- --ignored --nocapture: 1 physical-GPU test passed. This exercises
+  region/parent/leaf inheritance, correct rejection, stable hash membership,
+  128 distant instances (minimum 25% density), monotonic density recovery
+  on camera approach, gradual transitions and density-LOD opt-out.
+- cargo test --locked -p graphon_app --lib world::extract::tests:
+  6 passed, including 30,000 points and incremental hierarchy reuse.
+- The updated compiled graphon_app test executable passed
+  thirty_thousand_grass_instances_survive_camera_cluster_culling with both
+  GRAPHON_FOLIAGE_GPU_CULL=1 and =0, and passed
+  scatter_instances_have_derived_object_ids with the GPU mode enabled.
+  The large-scene test checks mean-radius leaf metadata, GPU object slots,
+  all 30,000 unique stable IDs and hierarchy range coverage.
+- Naga validation of shaders/foliage_cull.wgsl: PASS.
+- rustfmt --check and git diff --check for changed sources: PASS.
+
+Vulkan scatter_perf_smoke ran successfully in two independent control
+configurations, each with 20 scenario/camera combinations; both returned
+exit 0. For the full variant there were 11,634 objects, including 11,606
+foliage instances. Raw CSV/JSON:
+
+- artifacts/scatter_perf/scatter_perf_density_stage6_on.{csv,json}
+- artifacts/scatter_perf/scatter_perf_density_stage6_off.{csv,json}
+
+Representative CPU *encode* p50 (ms) for full variant; source count stays
+unchanged because density selection happens entirely in GPU compute:
+
+| Camera | Density on | Density off |
+| --- | ---: | ---: |
+| bookmark1 | 14.70 | 15.37 |
+| bookmark2 | 11.52 | 15.57 |
+| bookmark3 | 10.04 | 12.26 |
+| orbit | 10.22 | 11.17 |
+
+These are **smoke measurements with only two sampled frames per camera**,
+not statistically reliable performance comparisons; no GPU timing was
+captured. They prove code paths and workload integration, not an FPS win.
+The existing static-flicker issue in scatter_camera_smoke was established
+in stage 5 as also present without cluster culling; its threshold has not
+been modified.
+
+Stage 7 reuses the already GPU-populated per-mesh/LOD indirect draw slots
+(resources/getters.rs; passes/gbuffer.rs; passes/forward_lit.rs and their
+forward/shadow alternatives). As designed, the density stage does not
+allocate per-plant draw calls, add CPU-visible membership readback, or
+change shadow/probe/RT source geometry.
