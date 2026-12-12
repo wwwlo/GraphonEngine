@@ -297,7 +297,9 @@ impl AlifeSession {
         }
     }
     pub(super) fn process_subsystems(&mut self, world: &mut World) {
-        for token in self.subsystems.dispatch(self.lod_config.max_changes) {
+        let work = self.subsystems.dispatch_where(self.lod_config.max_changes, |k| k.channel != SimulationChannel::Audio);
+        self.audio_dispatch_budget = self.lod_config.max_changes.saturating_sub(work.len());
+        for token in work {
             let generation = self
                 .living
                 .runtime()

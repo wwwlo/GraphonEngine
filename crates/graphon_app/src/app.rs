@@ -1057,6 +1057,7 @@ impl App {
         // One-shot поведений (37b): очередь мира дренируется здесь же —
         // play_oneshot до update ставит источники в позицию текущего кадра.
         // Громкость × шина микшера (mute/неизвестная — через gain_of).
+        self.world.simulation_process_audio(&mut self.audio);
         let audio_frame = self.world.audio_frame();
         for req in self.world.play_sound_requests.drain(..) {
             let gain = req.gain * self.world.project.audio.gain_of(&req.bus);

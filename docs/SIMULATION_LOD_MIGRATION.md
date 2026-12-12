@@ -734,10 +734,38 @@ gain, pitch, position, loop and distance parameters applied before play.
 The ordinary audio frame applies listener and EFX configuration.
 
 Verification: 36 audio tests passed, zero failures, one ignored by default.
-The explicitly run emitter_smoke under OpenAL Soft null driver passed,
+The explicitly run emitter_smoke passed (ALSOFT_DRIVERS=null was requested but the actual backend reported Generic Software / STUDIO M PRO),
 including creation, duplicate rejection, deletion, missing-buffer
 failure, re-creation and actual AL_PLAYING state. Logs:
 simulation_lod_stage14e_audio.log and simulation_lod_stage14e_openal.log.
-Null-driver backend verification does not establish audible output.
+Backend verification does not establish audible output or null-driver use.
 Simulation World integration and playback-phase virtualization remain
 separate work.
+
+## Stage 14e-b - independent Audio representation
+
+Explicit Audio requests use the same bounded subsystem lifecycle. Host
+dispatch filters by channel: the World phase consumes non-audio requests,
+then the App audio boundary consumes only the unused frame budget. Each
+Audio transition completes synchronously against AudioSystem. A successful
+source retirement suppresses the scene emitter from AudioFrame; a
+successful source allocation/play acknowledges attachment. Failures leave
+the prior logical state; unavailable audio is not reported as success.
+The optional suspended_audio map associates persistent owners with stable
+emitter node IDs and is validated during save, restore and region streaming.
+Destruction and portal transfer retire ownership bookkeeping.
+
+Initial scope: one uniquely named, directly parented, authored looping
+emitter, no Behavior-owned loops, arbitrary descendants, one-shots or
+phase-preserving voice virtualization. Reattachment restarts the loop.
+Backend buffer assets remain shared. Host phases share budget but CPU
+phase has priority over Audio; no fairness guarantee yet. No audible
+output, source-budget performance or full Audio LOD claim.
+
+Verification: 26 simulation core tests passed, zero failures.
+alife_scene_smoke --audio-lod passed, including SIMULATION_INDEPENDENT_AUDIO,
+SIMULATION_INDEPENDENT_RENDERING, SIMULATION_INDEPENDENT_ANIMATION,
+SIMULATION_INDEPENDENT_PHYSICS and ALIFE_SCENE_SMOKE. The silent audio
+probe verifies actual AL_PLAYING, source retirement, queued host phase,
+retention across YAML and region reload, rejected invalid save and resume.
+Logs: simulation_lod_stage14e_dispatch.log and simulation_lod_stage14e_scene.log.

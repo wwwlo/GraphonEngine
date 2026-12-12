@@ -312,6 +312,37 @@ fn main() {
         assert_eq!(record.lifecycle().representation(),RepresentationPhase::Attached);
         assert!(world.alife_session.as_ref().unwrap().living.runtime().registry().get(id).is_none());
     }
+    // Optional real-backend audio integration; the normal smoke is headless.
+    let mut audio_probe=if std::env::args().any(|a|a=="--audio-lod"){
+        let mut backend=graphon_audio::AudioSystem::new_with_device(None);
+        assert!(backend.is_available(),"audio backend unavailable");
+        let emitter=900000002;
+        let name="simulation-lod-loop-probe";
+        assert!(world.emitters.iter().all(|e|e.id!=emitter&&e.name!=name));
+        world.emitters.push(graphon_app::world::AudioEmitter{
+            id:emitter,name:name.into(),tags:vec![],buffer:"procedural:ping".into(),bus:String::new(),
+            parent:Some(dynamic),local:glam::Mat4::IDENTITY,transform:glam::Mat4::IDENTITY,
+            gain:0.,pitch:1.,looping:true,reference_distance:1.,max_distance:100.,
+            send_reverb:0.,send_echo:0.,occlusion:0.,
+        });
+        world.alife_session.as_mut().unwrap().living.residency.adopt_entities(region(3),&[emitter]).unwrap();
+        world.recompute_hierarchy();
+        backend.update(&world.audio_frame());
+        assert_eq!(backend.emitter_playing(name),Ok(true));
+        world.simulation_request_audio(a,false,10).unwrap();
+        assert!(world.simulation_audio_pending(a));
+        world.update(0.);
+        // World must leave audio queued until the backend boundary.
+        assert!(world.simulation_audio_pending(a));
+        assert!(world.capture_save("pending audio").is_err());
+        world.simulation_process_audio(&mut backend);
+        assert!(!world.simulation_audio_pending(a));
+        assert!(world.simulation_audio_suspended(a));
+        assert_eq!(backend.emitter_playing(name),Ok(false));
+        assert!(!world.audio_frame().emitters.iter().any(|e|e.name==name));
+        assert!(world.extract(1.6,60.,0.1,1000.).instances.iter().any(|e|e.object_id==dynamic));
+        Some((backend,emitter,name))
+    }else{None};
     let mixed=world.capture_save("mixed loaded").unwrap();
     world.apply_save(&SaveFile::from_yaml(&mixed.to_yaml().unwrap()).unwrap()).unwrap();
     let after = world.alife_debug_snapshot(None, 100).unwrap();
@@ -491,6 +522,27 @@ fn main() {
     assert_eq!(resumed_body.ang,before_body.ang);
     assert!(world.instances.iter().find(|o|o.id==physical).unwrap().physics.is_some());
     println!("SIMULATION_INDEPENDENT_PHYSICS PASS");
+    if let Some((backend,emitter,name))=audio_probe.as_mut(){
+        assert_eq!(world.simulation_object_for_node(dynamic),Some(a));
+        assert!(world.simulation_audio_suspended(a));
+        assert!(world.emitters.iter().any(|e|e.id==*emitter&&e.parent==Some(dynamic)));
+        assert!(!world.audio_frame().emitters.iter().any(|e|e.name==*name));
+        let mut invalid=world.capture_save("invalid audio probe").unwrap();
+        invalid.runtime.alife.as_mut().unwrap().suspended_audio.insert(a,0);
+        assert!(world.apply_save(&invalid).is_err());
+        assert!(world.simulation_audio_suspended(a));
+        world.simulation_request_audio(a,true,10).unwrap();
+        world.update(0.);
+        world.simulation_process_audio(backend);
+        assert!(!world.simulation_audio_suspended(a));
+        assert!(!world.simulation_audio_pending(a));
+        assert_eq!(backend.emitter_playing(name),Ok(true));
+        assert!(world.audio_frame().emitters.iter().any(|e|e.name==*name));
+        backend.update(&world.audio_frame());
+        assert_eq!(backend.emitter_playing(name),Ok(true));
+        backend.detach_emitter(name).unwrap();
+        println!("SIMULATION_INDEPENDENT_AUDIO PASS");
+    }
     for (node,id) in [(dynamic,a),(physical,b)]{
         assert_eq!(world.simulation_object_for_node(node),Some(id));
         assert_eq!(world.simulation_object(id).unwrap().lifecycle().representation(),RepresentationPhase::Attached);

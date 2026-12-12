@@ -152,6 +152,16 @@ impl<R: Copy> SubsystemRepresentations<R> {
     /// Retirements precede allocations, then priority, then stable key order.
     /// No more than the supplied budget or the remaining in-flight capacity.
     pub fn dispatch(&mut self, budget: usize) -> Vec<SubsystemToken> {
+        self.dispatch_where(budget, |_| true)
+    }
+
+    /// Dispatch only operations supported by the current host phase.
+    /// Other queued operations remain cancellable and consume no flight slots.
+    pub fn dispatch_where(
+        &mut self,
+        budget: usize,
+        accepts: impl Fn(SubsystemKey) -> bool,
+    ) -> Vec<SubsystemToken> {
         let limit = budget.min(self.max_in_flight.saturating_sub(self.in_flight_count()));
         if limit == 0 {
             return Vec::new();
@@ -159,7 +169,7 @@ impl<R: Copy> SubsystemRepresentations<R> {
         let mut queued: Vec<_> = self
             .pending
             .values()
-            .filter(|r| !r.dispatched)
+            .filter(|r| !r.dispatched && accepts(r.token.key))
             .copied()
             .collect();
         queued.sort_unstable_by_key(|r| {
@@ -331,5 +341,43 @@ mod tests {
             .unwrap();
         m.cancel_queued(queued).unwrap();
         assert!(m.dispatch(1).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod host_phase_tests {
+    use super::*;
+    #[test]
+    fn dispatch_where_preserves_other_host_requests_and_shared_capacity() {
+        let mut m = SubsystemRepresentations::<u32>::new(4, 1);
+        let id = PersistentEntityId::new(1).unwrap();
+        let audio = SubsystemKey {
+            entity: id,
+            channel: SimulationChannel::Audio,
+        };
+        let physics = SubsystemKey {
+            entity: id,
+            channel: SimulationChannel::Physics,
+        };
+        let a = m
+            .request(audio, SubsystemOperation::Attach, 1, 100)
+            .unwrap();
+        let p = m
+            .request(physics, SubsystemOperation::Attach, 1, 0)
+            .unwrap();
+        assert_eq!(
+            m.dispatch_where(2, |k| k.channel != SimulationChannel::Audio),
+            vec![p]
+        );
+        assert!(m
+            .dispatch_where(2, |k| k.channel == SimulationChannel::Audio)
+            .is_empty());
+        m.complete(p, 1, SubsystemCompletion::Failed).unwrap();
+        assert_eq!(
+            m.dispatch_where(2, |k| k.channel == SimulationChannel::Audio),
+            vec![a]
+        );
+        m.complete(a, 1, SubsystemCompletion::Failed).unwrap();
+        assert_eq!(m.pending_count(), 0);
     }
 }

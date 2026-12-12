@@ -118,25 +118,8 @@ impl World {
         frame.emitters = self
             .emitters
             .iter()
-            .filter(|e| self.visible_in_editor(e.id))
-            .map(|e| {
-                let pos = e.position();
-                graphon_audio::EmitterFrame {
-                    name: e.name.clone(),
-                    buffer: e.buffer.clone(),
-                    pos,
-                    gain: e.gain * self.project.audio.gain_of(&e.bus),
-                    pitch: e.pitch,
-                    looping: e.looping,
-                    reference_distance: e.reference_distance,
-                    max_distance: e.max_distance,
-                    send_reverb: e.send_reverb,
-                    send_echo: e.send_echo,
-                    occlusion: e.occlusion,
-                    // Трим у сценных эмиттеров не настраивается — целиком.
-                    trim: (0.0, 0.0),
-                }
-            })
+            .filter(|e| self.simulation_audio_emitter_enabled(e.id) && self.visible_in_editor(e.id))
+            .map(|e| self.scene_emitter_frame(e))
             .collect();
         // Лупы поведений (37b): позиция живого хозяина каждый кадр; у
         // умершего хозяина emitter-кадра нет — sync_emitters погасит
