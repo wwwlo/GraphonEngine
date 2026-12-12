@@ -769,3 +769,21 @@ SIMULATION_INDEPENDENT_PHYSICS and ALIFE_SCENE_SMOKE. The silent audio
 probe verifies actual AL_PLAYING, source retirement, queued host phase,
 retention across YAML and region reload, rejected invalid save and resume.
 Logs: simulation_lod_stage14e_dispatch.log and simulation_lod_stage14e_scene.log.
+
+## Stage 14f-a - strict Behavior suspension checkpoint
+
+BgSuspensionCheckpoint captures a root runtime at a drained owner-thread
+boundary. Explicitly tagged root variables preserve full-width entity
+IDs without changing the legacy authored BgValue representation. A real
+YAML roundtrip rejects lossy nested continuation values. Capture rejects
+async work, debugger stops, synchronous loop/call execution, invalid
+continuations and missing local save hooks; runtime_for_graph checks
+variable layout, finite values and local/pending node ownership.
+This is strict capture/preflight only, not a World Behavior adapter or
+a proof of successful restore_local hooks. Nested entity-valued
+continuations that lose types in legacy YAML are rejected, not silently
+dropped. Existing ordinary save format unchanged.
+
+Verification: graphon_behavior full test suite exited 0; new typed
+entity roundtrip and rejection tests passed. Log:
+simulation_lod_stage14f_checkpoint.log.

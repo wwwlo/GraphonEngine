@@ -73,7 +73,7 @@ pub use runtime::{
     BgSuspend, BgTrace, BgTraceEvent, BgTraceEventKind, BgWatchEntry, BG_STEP_LIMIT,
     BG_TRACE_EVENTS,
 };
-pub use save::{apply_runtime_save, save_runtime, BgLocalSave, BgRuntimeSave};
+pub use save::{apply_runtime_save, save_runtime, BgLocalSave, BgRuntimeSave, BgSuspensionCheckpoint, BgSuspensionError, SuspendedBgValue};
 pub use vehicle::{
     Aerodynamics, Brakes, ChassisMass, DifferentialMode, DriveLayout, Drivetrain, GearSelector,
     HandbrakeAxle, Steering, Suspension, TireModel, TransmissionGear, VehicleAssist,
