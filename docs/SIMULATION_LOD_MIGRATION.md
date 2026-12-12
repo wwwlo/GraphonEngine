@@ -977,3 +977,14 @@ Earlier failures were stale internal crate artifacts and a missing
 required settings block in the test GES fixture. Internal crates
 were rebuilt in the existing target, without deleting caches.
 Log: simulation_lod_stage15d_gpu_retry4.log.
+
+## Stage 15e-a - camera-facing billboard basis
+
+Added a renderer helper for a unit XZ plane with +Y normal and
+unmirrored texture UVs. It rejects invalid/nonfinite inputs, handles
+vertical viewing directions and computes the orthographic projection
+of transformed source AABB corners, including affine shear and
+nonuniform/mirrored scale. This is a geometric billboard, not a
+multi-view or depth-baked impostor.
+Verification: 3 targeted renderer unit tests passed, zero failures.
+Log: simulation_lod_stage15e_billboard_core.log.

@@ -20,6 +20,7 @@ pub mod gpu_timer;
 pub mod hash;
 pub mod mesh;
 pub mod simulation_mesh_lod;
+pub mod simulation_billboard;
 pub mod nla;
 pub mod paint;
 pub mod pose_mod;
