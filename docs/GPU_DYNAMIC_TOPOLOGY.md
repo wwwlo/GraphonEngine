@@ -1,0 +1,68 @@
+# GPU dynamic cloth topology and multigrid reference transaction
+
+This branch introduces a GPU-only topology transaction and a deterministic
+two-level hierarchy builder. It is an independently tested reference path,
+not the active GraphonEngine Play/solver path.
+
+## Device-resident transaction
+
+- `gpu::dynamic_topology::TopologyLayout` defines capacity-strided topology
+  storage. For fixed material faces that only split/deactivate, `for_cloth`
+  reserves at most three edges per face and initial vertices plus three
+  vertices per face. Allocation is checked against the adapter limits.
+- `VertexState`, `FaceState`, `EdgeState` preserve current/previous positions,
+  velocities, rest data, pins, material lineage, face inverse rest matrices,
+  fibers, face area, damage and hinge weight.
+- `GpuTopologyRebuild::encode` records four passes: connected corner-fan
+  reconstruction and fine CSR, coarse graph, super graph, conditional commit.
+  A split preserves material-vertex mass by incident face area. Unsplit
+  interior crack tips retain the fracture flag; separated boundary edges
+  preserve accumulated damage. The old state is immutable during reconstruction.
+- New render indices and DrawIndexedIndirect arguments are produced on the GPU.
+  The authoritative state buffer has INDEX and INDIRECT usage.
+- The fine CSR contains sorted, unique symmetric adjacency and self entries.
+  Both hierarchy levels implement the deterministic full bounded BFS algorithm
+  of `ClusterGraph::build`, with reciprocal sizes and quotient CSR.
+- Commit copies topology and all three graph outputs only if all candidate
+  statuses are successful. Failed candidates do not replace the previous
+  committed state or hierarchy. Header status 1 means invalid input, 2 means
+  exhausted capacity. Zero graph counts mean no successful publication yet.
+
+No CPU readback, CPU allocation, or host decision is required between these
+four dispatches. Initial state upload is CPU-authored; the integration test
+then produces a fracture flag with a GPU compute pass and runs repeated
+transactions without intermediate host mapping.
+
+## Acceptance
+
+```powershell
+cargo test --offline --locked -p graphon_deform --test multigrid_rebuild_gpu -- --include-ignored --test-threads=1 --nocapture
+```
+
+Tests validate both WGSL modules, compare the two hierarchy levels against
+the CPU full-build oracle on multiple successive input graphs, verify a
+two-triangle fracture on a physical GPU, check mass/lineage/velocity/pins,
+plastic face data, edges, indices and graph contents, and exercise a
+capacity failure after a successful transaction.
+
+## Production integration boundary
+
+The topology transaction and hierarchy construction currently use one
+invocation per reference build. This is intentionally deterministic for
+numerical verification; its worst-case runtime and large-mesh GPU watchdog
+behavior are not established. The commit is parallel. The reference hierarchy
+is a complete rebuild, not the existing CPU local reclustering policy.
+
+The active solver still uses `SimulationBuffers` structure-of-arrays storage,
+host `TopologyCounts` and direct workgroup dimensions. The active runtime
+still collects the asynchronous damage snapshot and performs CPU topology
+reconstruction. The new packed GPU state is not yet a replacement for those
+buffers. There is no claim of a GPU-resident Play path, rendering/BLAS
+integration, high-poly cage fracture, real-time performance, or original
+local-rebuild trajectory parity.
+
+The production adoption requires a GPU SoA publication bridge (including
+optimizer/pin/collision state), GPU count/uniform and indirect-dispatch
+generation, scheduling after structural damage, GPU render/cage publication
+and capacity-safe contact/BLAS updates. These must be tested with physical
+fracture events in the real solver before removing the CPU path.

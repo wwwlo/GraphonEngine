@@ -1,0 +1,355 @@
+// GPU-resident reference cloth topology transaction.
+// Input remains immutable; a failed transaction never overwrites it.
+// The two hierarchy passes consume the generated CSR without host readback.
+struct Config { vertices: u32, faces: u32, edges: u32, neighbors: u32 }
+@group(0) @binding(0) var<uniform> cfg: Config;
+@group(0) @binding(1) var<storage, read> src: array<u32>;
+@group(0) @binding(2) var<storage, read_write> dst: array<u32>;
+@group(0) @binding(3) var<storage, read_write> graph: array<u32>;
+
+const NONE: u32 = 0xffffffffu;
+const HEADER: u32 = 12u;
+const VERTEX_WORDS: u32 = 20u;
+const FACE_WORDS: u32 = 16u;
+const EDGE_WORDS: u32 = 12u;
+const HINGE_WORDS: u32 = 8u;
+const ROW: u32 = 4u;
+
+fn vertex_at(v: u32) -> u32 { return HEADER + v * VERTEX_WORDS; }
+fn face_at(f: u32) -> u32 { return vertex_at(cfg.vertices) + f * FACE_WORDS; }
+fn edge_at(e: u32) -> u32 { return face_at(cfg.faces) + e * EDGE_WORDS; }
+fn hinge_at(h: u32) -> u32 { return edge_at(cfg.edges) + h * HINGE_WORDS; }
+fn index_at(i: u32) -> u32 { return hinge_at(cfg.edges) + i; }
+fn heads() -> u32 { return index_at(cfg.faces * 3u); }
+fn links() -> u32 { return heads() + cfg.vertices; }
+fn parents() -> u32 { return links() + cfg.faces * 3u; }
+fn targets() -> u32 { return parents() + cfg.faces * 3u; }
+fn areas() -> u32 { return targets() + cfg.faces * 3u; }
+fn coverage() -> u32 { return areas() + cfg.faces * 3u; }
+fn graph_neighbors() -> u32 { return ROW + cfg.vertices + 1u; }
+
+fn finite_bits(value: u32) -> bool { return (value & 0x7f800000u) != 0x7f800000u; }
+fn face_live(f: u32) -> bool {
+    if (f == NONE) { return false; }
+    return src[face_at(f)+3u] == 0u && bitcast<f32>(src[face_at(f)+4u]) > 0.0;
+}
+fn corner(f: u32, v: u32) -> u32 {
+    for (var k = 0u; k < 3u; k++) {
+        if (src[face_at(f)+k] == v) { return f*3u+k; }
+    }
+    return NONE;
+}
+fn edge_slot(f: u32, a: u32, b: u32) -> u32 {
+    for (var k = 0u; k < 3u; k++) {
+        let u = src[face_at(f)+k];
+        let v = src[face_at(f)+(k+1u)%3u];
+        if ((u == a && v == b) || (u == b && v == a)) { return f*3u+k; }
+    }
+    return NONE;
+}
+fn root(c: u32) -> u32 {
+    var r = c;
+    while (dst[parents()+r] != r) {
+        r = dst[parents()+r];
+    }
+    return r;
+}
+fn join(a: u32, b: u32) {
+    let x = root(a);
+    let y = root(b);
+    dst[parents()+max(x,y)] = min(x,y);
+}
+fn copy_vertex(source_word: u32, destination_word: u32) {
+    for (var k = 0u; k < VERTEX_WORDS; k++) {
+        dst[vertex_at(destination_word)+k] = src[vertex_at(source_word)+k];
+    }
+}
+fn mapped(f: u32, v: u32) -> u32 {
+    return dst[face_at(f)+corner(f,v)%3u];
+}
+fn opposite(f: u32, a: u32, b: u32) -> u32 {
+    for (var k = 0u; k < 3u; k++) {
+        let v = dst[face_at(f)+k];
+        if (v != a && v != b) { return v; }
+    }
+    return NONE;
+}
+fn emit_edge(source: u32, e: u32, h: u32, a: u32, b: u32, f0: u32, f1: u32) {
+    let source_word = edge_at(source);
+    let destination_word = edge_at(e);
+    dst[destination_word] = min(a,b);
+    dst[destination_word+1u] = max(a,b);
+    dst[destination_word+2u] = f0;
+    dst[destination_word+3u] = f1;
+    for (var k = 4u; k < 8u; k++) { dst[destination_word+k] = src[source_word+k]; }
+    dst[destination_word+8u] = 0u;
+    dst[destination_word+9u] = 0u;
+    dst[destination_word+10u] = NONE;
+    dst[destination_word+11u] = 0u;
+    if (f1 == NONE) {
+        dst[destination_word+7u] = 0u;
+        return;
+    }
+    let cut = src[source_word+8u];
+    let weight = select(src[source_word+9u], 0u, cut != 0u);
+    dst[destination_word+8u] = cut;
+    dst[destination_word+9u] = weight;
+    dst[destination_word+10u] = h;
+    let base = hinge_at(h);
+    dst[base] = opposite(f0,a,b);
+    dst[base+1u] = opposite(f1,a,b);
+    dst[base+2u] = min(a,b);
+    dst[base+3u] = max(a,b);
+    dst[base+4u] = weight;
+    dst[base+5u] = 0u;
+    dst[base+6u] = 0u;
+    dst[base+7u] = 0u;
+}
+
+// Reference implementation: one invocation owns the topology transaction.
+// Uses linear storage; union-find of face corners preserves connected fans.
+// No host mapping, no buffer reallocation, no readback-dependent branches.
+@compute @workgroup_size(1)
+fn rebuild() {
+    for (var k = 0u; k < HEADER; k++) { dst[k] = 0u; }
+    dst[4] = 1u;
+    graph[0] = 0u; graph[1] = 0u; graph[2] = 1u; graph[3] = 0u;
+    let n = src[0];
+    let f_count = src[1];
+    let e_count = src[2];
+    if (src[4] != 0u || n == 0u || n > cfg.vertices ||
+        f_count == 0u || f_count > cfg.faces || e_count > cfg.edges) { return; }
+    for (var v = 0u; v < cfg.vertices; v++) { dst[heads()+v] = NONE; }
+    for (var v = 0u; v < n; v++) {
+        let mass = src[vertex_at(v)+3u];
+        if (!finite_bits(mass) || bitcast<f32>(mass) < 0.0) { return; }
+        copy_vertex(v,v);
+    }
+    // Visit faces in reverse so each incident list is in ascending face order.
+    for (var remaining = f_count; remaining > 0u; remaining--) {
+        let f = remaining-1u;
+        let base = face_at(f);
+        for (var k = 0u; k < FACE_WORDS; k++) { dst[base+k] = src[base+k]; }
+        let a = src[base]; let b = src[base+1u]; let c = src[base+2u];
+        if (a >= n || b >= n || c >= n || !finite_bits(src[base+4u])) { return; }
+        if (!face_live(f)) { continue; }
+        if (a == b || b == c || c == a) { return; }
+        for (var k = 0u; k < 3u; k++) {
+            let at = f*3u+k;
+            let v = src[base+k];
+            dst[parents()+at] = at;
+            dst[targets()+at] = NONE;
+            dst[areas()+at] = 0u;
+            dst[coverage()+at] = 0u;
+            dst[links()+at] = dst[heads()+v];
+            dst[heads()+v] = at;
+        }
+    }
+
+    var has_cut = false;
+    for (var e = 0u; e < e_count; e++) {
+        let base = edge_at(e);
+        let a = src[base]; let b = src[base+1u];
+        let f0 = src[base+2u]; let f1 = src[base+3u];
+        if (a >= n || b >= n || a == b || f0 >= f_count ||
+            (f1 != NONE && (f1 >= f_count || f0 == f1)) ||
+            src[base+8u] > 1u) { return; }
+        for (var k = 4u; k < 8u; k++) {
+            if (!finite_bits(src[base+k])) { return; }
+        }
+        if (!finite_bits(src[base+9u])) { return; }
+        let live0 = face_live(f0);
+        let live1 = face_live(f1);
+        for (var side = 0u; side < 2u; side++) {
+            let f = select(f0,f1,side == 1u);
+            if (!face_live(f)) { continue; }
+            let slot = edge_slot(f,a,b);
+            if (slot == NONE) { return; }
+            if (dst[coverage()+slot] != 0u) { return; }
+            dst[coverage()+slot] = 1u;
+        }
+        if (live0 && live1) {
+            if (src[base+8u] == 0u) {
+                join(corner(f0,a),corner(f1,a));
+                join(corner(f0,b),corner(f1,b));
+            } else {
+                has_cut = true;
+            }
+        }
+    }
+    for (var f = 0u; f < f_count; f++) {
+        if (!face_live(f)) { continue; }
+        for (var k = 0u; k < 3u; k++) {
+            if (dst[coverage()+f*3u+k] != 1u) { return; }
+        }
+    }
+
+    var new_n = n;
+    if (has_cut) {
+        for (var v = 0u; v < n; v++) {
+            var total = 0.0;
+            var at = dst[heads()+v];
+            while (at != NONE) {
+                let r = root(at);
+                let area = bitcast<f32>(src[face_at(at/3u)+4u]);
+                dst[areas()+r] = bitcast<u32>(bitcast<f32>(dst[areas()+r])+area);
+                total += area;
+                at = dst[links()+at];
+            }
+            if (!finite_bits(bitcast<u32>(total))) { return; }
+            var first = true;
+            at = dst[heads()+v];
+            while (at != NONE) {
+                let r = root(at);
+                if (dst[targets()+r] == NONE) {
+                    var id = v;
+                    if (!first) {
+                        if (new_n >= cfg.vertices) { dst[4] = 2u; return; }
+                        id = new_n;
+                        new_n++;
+                        copy_vertex(v,id);
+                    }
+                    first = false;
+                    dst[targets()+r] = id;
+                    // Current and previous position w carry nodal mass.
+                    let mass = bitcast<f32>(src[vertex_at(v)+3u]) *
+                        (bitcast<f32>(dst[areas()+r])/total);
+                    dst[vertex_at(id)+3u] = bitcast<u32>(mass);
+                    dst[vertex_at(id)+7u] = bitcast<u32>(mass);
+                }
+                dst[face_at(at/3u)+at%3u] = dst[targets()+r];
+                at = dst[links()+at];
+            }
+        }
+    }
+
+    // Splitting cannot introduce a material edge that did not exist in src.
+    // Each old edge becomes zero, one, or two edges; preserve damage and hinge
+    // state, and keep an unsplit crack tip disabled until a later transaction.
+    var new_e = 0u;
+    var new_h = 0u;
+    for (var e = 0u; e < e_count; e++) {
+        let base = edge_at(e);
+        let a = src[base]; let b = src[base+1u];
+        let f0 = src[base+2u]; let f1 = src[base+3u];
+        let live0 = face_live(f0);
+        let live1 = face_live(f1);
+        if (!live0 && !live1) { continue; }
+        if (live0 && live1) {
+            let a0 = mapped(f0,a); let b0 = mapped(f0,b);
+            let a1 = mapped(f1,a); let b1 = mapped(f1,b);
+            if (a0 == a1 && b0 == b1) {
+                if (new_e >= cfg.edges || new_h >= cfg.edges) { dst[4] = 2u; return; }
+                emit_edge(e,new_e,new_h,a0,b0,f0,f1);
+                new_e++; new_h++;
+            } else {
+                if (cfg.edges-new_e < 2u) { dst[4] = 2u; return; }
+                emit_edge(e,new_e,0u,a0,b0,f0,NONE);
+                new_e++;
+                emit_edge(e,new_e,0u,a1,b1,f1,NONE);
+                new_e++;
+            }
+        } else {
+            let f = select(f1,f0,live0);
+            if (new_e >= cfg.edges) { dst[4] = 2u; return; }
+            emit_edge(e,new_e,0u,mapped(f,a),mapped(f,b),f,NONE);
+            new_e++;
+        }
+    }
+
+    // Count, prefix, scatter and sort the fine CSR (including self entries).
+    graph[ROW] = 0u;
+    for (var v = 0u; v < new_n; v++) { graph[ROW+v+1u] = 1u; }
+    for (var e = 0u; e < new_e; e++) {
+        let base = edge_at(e);
+        graph[ROW+dst[base]+1u]++;
+        graph[ROW+dst[base+1u]+1u]++;
+    }
+    for (var v = 0u; v < new_n; v++) {
+        let prefix = graph[ROW+v];
+        let count = graph[ROW+v+1u];
+        if (count > cfg.neighbors-prefix) { dst[4] = 2u; return; }
+        graph[ROW+v+1u] = prefix+count;
+        dst[heads()+v] = prefix+1u;
+        graph[graph_neighbors()+prefix] = v;
+    }
+    for (var e = 0u; e < new_e; e++) {
+        let a = dst[edge_at(e)];
+        let b = dst[edge_at(e)+1u];
+        graph[graph_neighbors()+dst[heads()+a]] = b;
+        graph[graph_neighbors()+dst[heads()+b]] = a;
+        dst[heads()+a]++;
+        dst[heads()+b]++;
+    }
+    for (var v = 0u; v < new_n; v++) {
+        let begin = graph[ROW+v];
+        let end = graph[ROW+v+1u];
+        for (var i = begin+1u; i < end; i++) {
+            let value = graph[graph_neighbors()+i];
+            var j = i;
+            while (j > begin) {
+                if (graph[graph_neighbors()+j-1u] <= value) { break; }
+                graph[graph_neighbors()+j] = graph[graph_neighbors()+j-1u];
+                j--;
+            }
+            graph[graph_neighbors()+j] = value;
+        }
+        for (var i = begin+1u; i < end; i++) {
+            if (graph[graph_neighbors()+i] == graph[graph_neighbors()+i-1u]) { return; }
+        }
+    }
+    var index_count = 0u;
+    for (var f = 0u; f < f_count; f++) {
+        if (!face_live(f)) { continue; }
+        for (var k = 0u; k < 3u; k++) {
+            dst[index_at(index_count)] = dst[face_at(f)+k];
+            index_count++;
+        }
+    }
+    dst[0] = new_n;
+    dst[1] = f_count;
+    dst[2] = new_e;
+    dst[3] = new_h;
+    dst[5] = src[5];
+    if ((new_n != n || new_e != e_count || index_count != src[6]) && src[5] != NONE) {
+        dst[5]++;
+    }
+    // DrawIndexedIndirect: index_count, instance_count, first_index, base_vertex, first_instance.
+    dst[6] = index_count;
+    dst[7] = 1u;
+    graph[0] = new_n;
+    graph[1] = graph[ROW+new_n];
+    graph[2] = 0u;
+    dst[4] = 0u;
+}
+
+@group(0) @binding(4) var<storage, read_write> state: array<u32>;
+@group(0) @binding(5) var<storage, read> coarse_candidate: array<u32>;
+@group(0) @binding(6) var<storage, read> super_candidate: array<u32>;
+@group(0) @binding(7) var<storage, read_write> fine_published: array<u32>;
+@group(0) @binding(8) var<storage, read_write> coarse_published: array<u32>;
+@group(0) @binding(9) var<storage, read_write> super_published: array<u32>;
+
+// Transaction commit is GPU-conditional: a failed topology or hierarchy
+// rebuild never replaces the authoritative state OR the last valid hierarchy.
+// Scratch is not published.
+@compute @workgroup_size(64)
+fn commit(@builtin(global_invocation_id) gid: vec3<u32>,
+          @builtin(num_workgroups) groups: vec3<u32>) {
+    if (dst[4] != 0u || coarse_candidate[2] != 0u || super_candidate[2] != 0u) { return; }
+    let stride = groups.x * 64u;
+    let fine_words = graph_neighbors()+cfg.neighbors;
+    let level_words = fine_words+2u*cfg.vertices;
+    let end = max(heads(),level_words);
+    var i = gid.x;
+    while (i < end) {
+        if (i < heads()) { state[i] = dst[i]; }
+        if (i < fine_words) { fine_published[i] = graph[i]; }
+        if (i < level_words) {
+            coarse_published[i] = coarse_candidate[i];
+            super_published[i] = super_candidate[i];
+        }
+        if (stride >= end-i) { break; }
+        i += stride;
+    }
+}

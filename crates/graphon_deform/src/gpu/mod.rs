@@ -43,3 +43,7 @@ impl<'a> DeformableGpuState<'a> {
 }
 pub mod simulation_buffers;
 pub mod storage;
+
+pub mod multigrid_rebuild;
+
+pub mod dynamic_topology;
