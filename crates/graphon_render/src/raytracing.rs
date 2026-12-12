@@ -797,9 +797,9 @@ pub(crate) struct RaySceneCache {
 }
 
 fn chosen_lod(asset: &crate::mesh::MeshAsset, inst: &crate::snapshot::InstanceSnapshot) -> usize {
-    inst.lod_override
-        .map_or(0, usize::from)
-        .min(asset.lod_count() - 1)
+    inst.lod_override.map_or(0, |pin| {
+        usize::from(crate::simulation_mesh_lod::explicit_mesh_lod(asset, pin))
+    })
 }
 
 pub(crate) fn world_bounds(model: glam::Mat4, lo: Vec3, hi: Vec3) -> Option<(Vec3, Vec3)> {

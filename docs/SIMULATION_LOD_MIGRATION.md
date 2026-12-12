@@ -943,3 +943,20 @@ levels, per-instance isolation, Strategic YAML restore, reactivation,
 missing geometry rejection and manual override. Logs:
 simulation_lod_stage15c_integration_core_retry.log,
 smart_terrain_lease_fix_core.log and smart_terrain_lease_fix_scene.log.
+
+## Stage 15d-a - explicit baked mesh LOD raster / triangle RT parity
+
+Ordinary static explicit LOD pins now share a renderer-side level
+resolver, bounded by the baked asset levels and GPU culling slot count.
+Skinned/morphed geometry keeps LOD0 because vertex attributes are indexed
+by the base mesh. Unpinned RT still uses LOD0; automatic screen-size
+raster LOD, tessellated/deformed geometry and hardware traversal parity
+are outside this verification.
+The regression drives actual simulation quality selection, CPU raster
+frame LOD selection and RaySceneCache geometry allocation. It checks
+BLAS triangle counts, shared base BLAS, separate coarse BLAS, clamped
+pins, restoration and removal from TLAS without removing the neighbor.
+Verification: 27 pt_scene_tests and 2 simulation_mesh_lod tests passed,
+zero failures. This verifies CPU preparation and geometry cache, not
+GPU draws or hardware ray intersections.
+Logs: simulation_lod_stage15d_rt.log and simulation_lod_stage15d_mesh.log.

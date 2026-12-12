@@ -6,6 +6,17 @@ use crate::mesh::{CpuMesh,MeshAsset,MeshSurface};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum SimulationMeshQuality { Reduced, Abstract }
 
+/// Effective baked level for an explicit pin in the ordinary raster/RT
+/// geometry paths. GPU culling cannot address levels beyond its slot limit.
+/// Skin and morph streams are indexed by base vertices.
+pub(crate) fn explicit_mesh_lod(asset: &MeshAsset, pin: u8) -> u8 {
+    if asset.skin.is_some() || asset.morphs.is_some() {
+        return 0;
+    }
+    let count = asset.lod_count().min(crate::resources::CULL_LOD_MAX as usize);
+    usize::from(pin).min(count.saturating_sub(1)) as u8
+}
+
 fn valid_sections(cpu:&CpuMesh,surfaces:&[MeshSurface])->bool{
     if cpu.indices.is_empty()||cpu.indices.len()%3!=0
         ||cpu.indices.iter().any(|i|*i as usize>=cpu.vertices.len()){
