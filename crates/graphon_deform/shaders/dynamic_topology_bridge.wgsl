@@ -180,9 +180,8 @@ fn clear_committed_events(@builtin(global_invocation_id) gid:vec3<u32>) {
  // Peer BVH expansion uses a stable reserved edge range. Invalidating
  // inactive slots prevents stale or zero-filled edges from entering it.
  @compute @workgroup_size(64)
- fn clear_inactive_edges(@builtin(global_invocation_id) gid:vec3<u32>){
-     let i=gid.x;
-     if(i>=state[2] && i<arrayLength(&live_edges)){
-         live_edges[i]=vec2<u32>(NONE);
+ fn clear_inactive_edges(@builtin(global_invocation_id) gid:vec3<u32>,@builtin(num_workgroups) groups:vec3<u32>){
+     for(var i=gid.x;i<arrayLength(&live_edges);i+=groups.x*64u){
+         if(i>=state[2]){live_edges[i]=vec2<u32>(NONE);}
      }
  }

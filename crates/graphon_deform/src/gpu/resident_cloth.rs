@@ -10,7 +10,7 @@ use super::{
     simulation_buffers::{BufferConfig, SimulationBuffers},
 };
 use crate::{
-    damage::{DynamicTopologyCapacity, PreparedDamage, TearingComponent, TearingMode},
+    damage::{DynamicTopologyCapacity, PreparedDamage, TearingComponent},
     preprocess::PreparedMesh,
     solver::schedule::TopologyCounts,
 };
@@ -68,13 +68,10 @@ impl GpuResidentCloth {
         mut tearing: TearingComponent,
         initial_velocities: Option<&[[f32; 4]]>,
     ) -> Result<(SimulationBuffers, Self), String> {
-        if tearing.mode != TearingMode::DynamicVertexSplit
-            || mesh.faces.iter().any(|f| f[3] != 0)
+        if mesh.faces.iter().any(|f| f[3] != 0)
             || mesh.face_area.iter().any(|&a| !a.is_finite() || a <= 0.0)
         {
-            return Err(
-                "GPU resident topology requires initially active dynamic-split cloth".into(),
-            );
+            return Err("GPU resident topology requires initially active cloth".into());
         }
         let layout = TopologyLayout::for_cloth(
             u32::try_from(mesh.positions.len()).map_err(|_| "vertex count overflow")?,
@@ -179,7 +176,15 @@ impl GpuResidentCloth {
         let state = layout.create_state(device, &vertices, &faces, &edges)?;
         let cluster =
             u32::try_from(damage.component.cluster_size).map_err(|_| "cluster size overflow")?;
-        let rebuild = GpuTopologyRebuild::new(device, &state, layout, cluster, cluster).await?;
+        let rebuild = GpuTopologyRebuild::new_with_mode(
+            device,
+            &state,
+            layout,
+            cluster,
+            cluster,
+            damage.component.mode,
+        )
+        .await?;
         let publication =
             GpuMultigridPublication::new(device, &rebuild, layout.graph_layout()?, pipelines)
                 .await?;

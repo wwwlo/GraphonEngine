@@ -49,52 +49,207 @@ fn validate_rows(@builtin(global_invocation_id) gid:vec3<u32>){
     if(self_found){dst[mark+i]=0u;}
 }
 
-// Exact first-unassigned-seed, bounded BFS membership policy of the CPU
-// oracle. The queue is also the contiguous per-cluster membership list.
-// This inherently order-dependent phase remains serial. The expensive row
-// validation and quotient adjacency work are separate parallel passes.
-@compute @workgroup_size(1)
-fn assign_clusters(){
-    dst[0]=0u;dst[1]=0u;dst[2]=1u;dst[3]=0u;
-    if(!valid_header()){return;}
-    let n=src[0];
-    let nb=neighbor_offset();let ids=ids_offset();let inv=inv_offset();
-    let q=queue_offset();let mark=mark_offset();let members=members_offset();
-    for(var i=0u;i<n;i++){
-        if(dst[mark+i]!=0u){return;}
-        dst[ids+i]=INVALID;
+// Connected components have independent exact greedy BFS histories.
+// The atomic forest always hooks a larger root to a smaller root.
+// Each component then runs its own ordered bounded BFS concurrently;
+// global cluster IDs are compacted by seed order to match the CPU.
+@group(0) @binding(3) var<storage,read_write> work:array<atomic<u32>>;
+fn cp(v:u32)->u32{return v;}
+fn ch(v:u32)->u32{return cfg.vertices+v;}
+fn cl(v:u32)->u32{return 2u*cfg.vertices+v;}
+fn cq(v:u32)->u32{return 3u*cfg.vertices+v;}
+fn cc(v:u32)->u32{return 4u*cfg.vertices+v;}
+fn cd(v:u32)->u32{return 5u*cfg.vertices+v;}
+fn cluster_error()->u32{return 6u*cfg.vertices;}
+fn cluster_blocks()->u32{return (cfg.vertices+63u)/64u;}
+fn block_at(b:u32)->u32{return cluster_error()+1u+b*3u;}
+fn component_root(v:u32)->u32{
+    var r=v;
+    loop{let p=atomicLoad(&work[cp(r)]);if(p==r){return r;}let g=atomicLoad(&work[cp(p)]);atomicMin(&work[cp(r)],g);r=g;}
+    return r;
+}
+fn component_join(a:u32,b:u32){
+    loop{
+        let x=component_root(a);let y=component_root(b);
+        if(x==y){return;}
+        let hi=max(x,y);let lo=min(x,y);
+        let result=atomicCompareExchangeWeak(&work[cp(hi)],hi,lo);
+        if(result.exchanged){return;}
     }
-    var clusters=0u;var tail=0u;var budget=0u;
-    for(var seed=0u;seed<n;seed++){
-        if(dst[ids+seed]!=INVALID){continue;}
-        let begin=tail;
-        dst[members+clusters]=begin;
-        dst[q+tail]=seed;tail++;
-        dst[ids+seed]=clusters;
-        var head=begin;
-        while(head<tail && tail-begin<cfg.cluster_size){
-            let u=dst[q+head];head++;
-            for(var j=src[ROW+u];j<src[ROW+u+1u];j++){
-                if(tail-begin>=cfg.cluster_size){break;}
+}
+@compute @workgroup_size(1)
+fn cluster_begin(){
+    dst[0]=0u;dst[1]=0u;dst[2]=1u;dst[3]=0u;
+    atomicStore(&work[cluster_error()],0u);
+    if(valid_header()){dst[2]=0u;}
+}
+@compute @workgroup_size(64)
+fn component_init(@builtin(global_invocation_id) id:vec3<u32>){
+    let v=id.x;
+    if(v>=cfg.vertices){return;}
+    atomicStore(&work[cp(v)],v);
+    atomicStore(&work[ch(v)],INVALID);
+    atomicStore(&work[cl(v)],INVALID);
+    atomicStore(&work[cq(v)],INVALID);
+    atomicStore(&work[cc(v)],0u);
+    atomicStore(&work[cd(v)],0u);
+    dst[ids_offset()+v]=INVALID;
+    if(dst[2]==0u && v<src[0] && dst[mark_offset()+v]!=0u){
+        atomicStore(&work[cluster_error()],1u);
+    }
+}
+fn component_valid()->bool{return dst[2]==0u && atomicLoad(&work[cluster_error()])==0u;}
+@compute @workgroup_size(64)
+fn component_union(@builtin(global_invocation_id) id:vec3<u32>){
+    let v=id.x;
+    if(!component_valid() || v>=src[0]){return;}
+    for(var k=src[ROW+v];k<src[ROW+v+1u];k++){
+        let u=src[neighbor_offset()+k];
+        if(u<v){component_join(v,u);}
+    }
+}
+@compute @workgroup_size(64)
+fn component_collect(@builtin(global_invocation_id) id:vec3<u32>){
+    let v=id.x;
+    if(!component_valid() || v>=src[0]){return;}
+    let r=component_root(v);
+    atomicStore(&work[cl(v)],atomicExchange(&work[ch(r)],v));
+}
+fn next_member(v:u32)->u32{return atomicLoad(&work[cl(v)]);}
+fn set_member(v:u32,next:u32){atomicStore(&work[cl(v)],next);}
+// Bottom-up linked-list merge sort, O(component_size log component_size).
+// A component invocation owns its list exclusively.
+fn sorted_component(first:u32)->u32{
+    var list=first;var width=1u;
+    loop{
+        var p=list;var head=INVALID;var tail=INVALID;var merges=0u;
+        while(p!=INVALID){
+            merges++;
+            var q=p;var left=0u;
+            for(var k=0u;k<width && q!=INVALID;k++){left++;q=next_member(q);}
+            var right=width;
+            while(left>0u || (right>0u && q!=INVALID)){
+                var e=INVALID;
+                if(left==0u){e=q;q=next_member(q);right--;}
+                else if(right==0u || q==INVALID){e=p;p=next_member(p);left--;}
+                else if(p<=q){e=p;p=next_member(p);left--;}
+                else{e=q;q=next_member(q);right--;}
+                if(tail==INVALID){head=e;}else{set_member(tail,e);}
+                tail=e;
+            }
+            p=q;
+        }
+        if(tail!=INVALID){set_member(tail,INVALID);}
+        list=head;
+        if(merges<=1u){return list;}
+        width*=2u;
+    }
+    return list;
+}
+@compute @workgroup_size(64)
+fn assign_components(@builtin(global_invocation_id) id:vec3<u32>){
+    let root=id.x;
+    if(!component_valid() || root>=src[0]){return;}
+    let first=atomicLoad(&work[ch(root)]);
+    if(first==INVALID){return;}
+    let ids=ids_offset();let nb=neighbor_offset();
+    var seed=sorted_component(first);
+    while(seed!=INVALID){
+        if(dst[ids+seed]!=INVALID){seed=next_member(seed);continue;}
+        dst[ids+seed]=seed;
+        var count=1u;var budget=src[ROW+seed+1u]-src[ROW+seed];
+        var head=seed;var tail=seed;
+        while(head!=INVALID && count<cfg.cluster_size){
+            for(var j=src[ROW+head];j<src[ROW+head+1u];j++){
+                if(count>=cfg.cluster_size){break;}
                 let v=src[nb+j];
                 if(dst[ids+v]==INVALID){
-                    dst[ids+v]=clusters;dst[q+tail]=v;tail++;
+                    dst[ids+v]=seed;
+                    atomicStore(&work[cq(tail)],v);tail=v;count++;
+                    budget+=src[ROW+v+1u]-src[ROW+v];
                 }
             }
+            head=atomicLoad(&work[cq(head)]);
         }
-        dst[inv+clusters]=bitcast<u32>(1.0/f32(tail-begin));
-        // Reserve disjoint scratch intervals using the exact sum of member
-        // degrees. Their total is nnz, so no dense CxC allocation is needed.
-        dst[mark+clusters]=budget;
-        for(var k=begin;k<tail;k++){
-            let u=dst[q+k];
-            budget+=src[ROW+u+1u]-src[ROW+u];
-        }
-        clusters++;
+        atomicStore(&work[cc(seed)],count);
+        atomicStore(&work[cd(seed)],budget);
+        seed=next_member(seed);
     }
-    if(tail!=n || budget!=src[1]){return;}
-    dst[members+clusters]=tail;
-    dst[0]=clusters;dst[3]=n;dst[2]=0u;
+}
+var<workgroup> seed_prefix:array<vec3<u32>,64>;
+fn seed_scan(lane:u32,value:vec3<u32>)->vec3<u32>{
+    seed_prefix[lane]=value;workgroupBarrier();
+    for(var step=1u;step<64u;step*=2u){
+        var left=vec3<u32>(0u);
+        if(lane>=step){left=seed_prefix[lane-step];}
+        let current=seed_prefix[lane];
+        workgroupBarrier();seed_prefix[lane]=current+left;workgroupBarrier();
+    }
+    return seed_prefix[lane];
+}
+fn get_block(b:u32)->vec3<u32>{
+    let at=block_at(b);
+    return vec3<u32>(atomicLoad(&work[at]),atomicLoad(&work[at+1u]),atomicLoad(&work[at+2u]));
+}
+fn put_block(b:u32,value:vec3<u32>){
+    let at=block_at(b);
+    atomicStore(&work[at],value.x);atomicStore(&work[at+1u],value.y);atomicStore(&work[at+2u],value.z);
+}
+@compute @workgroup_size(64)
+fn cluster_scan_local(@builtin(global_invocation_id) id:vec3<u32>,@builtin(local_invocation_index) lane:u32,@builtin(workgroup_id) g:vec3<u32>){
+    let v=id.x;var value=vec3<u32>(0u);
+    if(component_valid() && v<src[0]){
+        let count=atomicLoad(&work[cc(v)]);
+        value=vec3<u32>(select(0u,1u,count!=0u),count,atomicLoad(&work[cd(v)]));
+    }
+    let sum=seed_scan(lane,value);
+    var offset=vec3<u32>(0u);
+    if(lane>0u){offset=seed_prefix[lane-1u];}
+    if(v<cfg.vertices){
+        atomicStore(&work[cp(v)],offset.x);atomicStore(&work[ch(v)],offset.y);atomicStore(&work[cl(v)],offset.z);
+    }
+    if(lane==63u){put_block(g.x,sum);}
+}
+@compute @workgroup_size(64)
+fn cluster_scan_totals(@builtin(local_invocation_index) lane:u32){
+    let valid=component_valid();
+    let blocks=cluster_blocks();let chunk=(blocks+63u)/64u;
+    let begin=min(lane*chunk,blocks);let end=min(begin+chunk,blocks);
+    var sum=vec3<u32>(0u);
+    for(var b=begin;b<end;b++){sum+=get_block(b);}
+    let inclusive=seed_scan(lane,sum);
+    var offset=vec3<u32>(0u);
+    if(lane>0u){offset=seed_prefix[lane-1u];}
+    storageBarrier();
+    for(var b=begin;b<end;b++){
+        let value=get_block(b);put_block(b,offset);offset+=value;
+    }
+    if(lane==63u){
+        if(!valid || inclusive.x==0u || inclusive.y!=src[0] || inclusive.z!=src[1]){
+            dst[2]=1u;return;
+        }
+        dst[0]=inclusive.x;dst[3]=inclusive.y;
+        dst[members_offset()+inclusive.x]=inclusive.y;
+    }
+}
+@compute @workgroup_size(64)
+fn cluster_scatter(@builtin(global_invocation_id) id:vec3<u32>){
+    let seed=id.x;
+    if(dst[2]!=0u || seed>=src[0]){return;}
+    let count=atomicLoad(&work[cc(seed)]);
+    if(count==0u){return;}
+    let offset=get_block(seed/64u)+vec3<u32>(
+        atomicLoad(&work[cp(seed)]),atomicLoad(&work[ch(seed)]),atomicLoad(&work[cl(seed)]));
+    let c=offset.x;
+    dst[members_offset()+c]=offset.y;
+    dst[mark_offset()+c]=offset.z;
+    dst[inv_offset()+c]=bitcast<u32>(1.0/f32(count));
+    var v=seed;
+    for(var i=0u;i<count;i++){
+        dst[queue_offset()+offset.y+i]=v;
+        dst[ids_offset()+v]=c;
+        v=atomicLoad(&work[cq(v)]);
+    }
 }
 
 // One invocation owns one cluster's scratch interval. Sorted insertion

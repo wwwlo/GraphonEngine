@@ -237,7 +237,7 @@ impl TopologyLayout {
 /// by DrawIndexedIndirect (5 words), then the squared rest exclusion radius. State data is
 /// capacity-strided. The fine CSR and both hierarchy outputs use GraphLayout.
 pub struct GpuTopologyRebuild {
-    topology_passes: [(wgpu::ComputePipeline, wgpu::BindGroup, bool); 8],
+    topology_passes: [(wgpu::ComputePipeline, wgpu::BindGroup, bool); 18],
     fine_passes: [(wgpu::ComputePipeline, wgpu::BindGroup, bool); 8],
     fine_groups: u32,
     commit: wgpu::ComputePipeline,
@@ -258,6 +258,25 @@ impl GpuTopologyRebuild {
         layout: TopologyLayout,
         coarse_size: u32,
         super_size: u32,
+    ) -> Result<Self, String> {
+        Self::new_with_mode(
+            device,
+            state,
+            layout,
+            coarse_size,
+            super_size,
+            crate::damage::TearingMode::DynamicVertexSplit,
+        )
+        .await
+    }
+
+    pub async fn new_with_mode(
+        device: &wgpu::Device,
+        state: &wgpu::Buffer,
+        layout: TopologyLayout,
+        coarse_size: u32,
+        super_size: u32,
+        mode: crate::damage::TearingMode,
     ) -> Result<Self, String> {
         layout.validate(device)?;
         if state.size() != layout.state_bytes()
@@ -286,6 +305,10 @@ impl GpuTopologyRebuild {
                 layout.faces,
                 layout.edges,
                 graph_layout.neighbors,
+                mode as u32,
+                0,
+                0,
+                0,
             ]),
             usage: wgpu::BufferUsages::UNIFORM,
         });
@@ -330,13 +353,34 @@ impl GpuTopologyRebuild {
         });
         let edge_ranges = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("deterministic edge/hinge allocation ranges"),
-            size: u64::from(layout.edges) * 8,
+            size: {
+                let n = layout.vertices.max(layout.faces).max(layout.edges);
+                8 * (u64::from(n) + u64::from(n.div_ceil(64)))
+            },
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        let make_topology = |entry: &str, graph: bool, cursors: bool, edges: bool, wide: bool| {
+        let incidence = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("atomic face incidence owners and vertex heads"),
+            size: (u64::from(layout.vertices) + 3 * u64::from(layout.faces) + 2) * 4,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let make_topology = |entry: &str,
+                             source: bool,
+                             graph: bool,
+                             cursors: bool,
+                             edges: bool,
+                             owners: bool,
+                             wide: bool| {
             let pipeline = make_pipeline(entry);
-            let mut bindings = vec![(0, &params), (1, state), (2, &output)];
+            let mut bindings = vec![(0, &params), (2, &output)];
+            if source {
+                bindings.push((1, state));
+            }
+            if owners {
+                bindings.push((12, &incidence));
+            }
             if graph {
                 bindings.push((3, &fine_candidate));
             }
@@ -350,14 +394,24 @@ impl GpuTopologyRebuild {
             (pipeline, bind, wide)
         };
         let topology_passes = [
-            make_topology("rebuild", true, true, false, false),
-            make_topology("split_count", false, true, false, true),
-            make_topology("split_allocate", false, true, false, false),
-            make_topology("split_emit", false, true, false, true),
-            make_topology("edge_classify", false, false, true, true),
-            make_topology("edge_allocate", false, false, true, false),
-            make_topology("edge_emit", false, false, true, true),
-            make_topology("topology_finalize", true, false, false, false),
+            make_topology("rebuild", true, true, true, false, true, false),
+            make_topology("incidence_clear", false, false, false, false, true, true),
+            make_topology("incidence_faces", true, false, false, false, true, true),
+            make_topology("incidence_edges", true, false, false, false, true, true),
+            make_topology("incidence_resolve", true, false, false, false, true, true),
+            make_topology("incidence_finish", false, false, false, false, true, false),
+            make_topology("split_count", true, false, true, false, false, true),
+            make_topology("split_alloc_local", true, false, true, true, false, true),
+            make_topology("split_alloc_totals", true, false, true, true, false, false),
+            make_topology("split_emit", true, false, false, true, false, true),
+            make_topology("edge_classify", true, false, false, true, false, true),
+            make_topology("edge_alloc_local", true, false, true, true, false, true),
+            make_topology("edge_alloc_totals", true, false, true, true, false, false),
+            make_topology("edge_emit", true, false, false, true, false, true),
+            make_topology("draw_alloc_local", true, false, true, true, false, true),
+            make_topology("draw_alloc_totals", true, false, true, true, false, false),
+            make_topology("draw_emit", true, false, false, true, false, true),
+            make_topology("topology_finalize", true, true, false, false, false, false),
         ];
         let make_fine = |entry: &str, graph: bool, wide: bool| {
             let pipeline = make_pipeline(entry);

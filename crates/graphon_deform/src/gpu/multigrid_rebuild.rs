@@ -47,7 +47,7 @@ impl GraphLayout {
 }
 
 pub struct GpuMultigridRebuild {
-    passes: [wgpu::ComputePipeline; 7],
+    passes: [wgpu::ComputePipeline; 14],
     parallel_groups: u32,
     coarse: wgpu::Buffer,
     supers: wgpu::Buffer,
@@ -99,6 +99,7 @@ impl GpuMultigridRebuild {
                 entry(0, wgpu::BufferBindingType::Uniform),
                 entry(1, wgpu::BufferBindingType::Storage { read_only: true }),
                 entry(2, wgpu::BufferBindingType::Storage { read_only: false }),
+                entry(3, wgpu::BufferBindingType::Storage { read_only: false }),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -108,7 +109,14 @@ impl GpuMultigridRebuild {
         });
         let passes = [
             "validate_rows",
-            "assign_clusters",
+            "cluster_begin",
+            "component_init",
+            "component_union",
+            "component_collect",
+            "assign_components",
+            "cluster_scan_local",
+            "cluster_scan_totals",
+            "cluster_scatter",
             "quotient_rows",
             "scan_rows_local",
             "scan_block_totals",
@@ -133,6 +141,19 @@ impl GpuMultigridRebuild {
                 mapped_at_creation: false,
             })
         };
+        let scratch_bytes =
+            (6 * u64::from(layout.vertices) + 1 + 3 * u64::from(layout.vertices.div_ceil(64))) * 4;
+        if scratch_bytes > device.limits().max_buffer_size
+            || scratch_bytes > u64::from(device.limits().max_storage_buffer_binding_size)
+        {
+            return Err("GPU component scratch exceeds device limits".into());
+        }
+        let work = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("GPU component union, BFS and compact seed scan"),
+            size: scratch_bytes,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         let coarse = allocate("GPU coarse graph");
         let supers = allocate("GPU super graph");
         let bind = |input: &wgpu::Buffer, output: &wgpu::Buffer, size| {
@@ -156,6 +177,10 @@ impl GpuMultigridRebuild {
                     wgpu::BindGroupEntry {
                         binding: 2,
                         resource: output.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: work.as_entire_binding(),
                     },
                 ],
             })
@@ -196,7 +221,7 @@ impl GpuMultigridRebuild {
     ) {
         for bind in [&self.coarse_bind, &self.super_bind] {
             for (i, pipeline) in self.passes.iter().enumerate() {
-                let parallel = matches!(i, 0 | 2 | 3 | 5 | 6);
+                let parallel = !matches!(i, 1 | 7 | 11);
                 let mut pass = encoder.begin_compute_pass(&Default::default());
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, bind, &[]);

@@ -364,3 +364,49 @@ the rest-radius and draw-index finalization, and bounded BFS cluster
 assignment. The additional dispatches have not been benchmarked for
 real-time performance. No fresh full graphon_app build was performed
 for this change.
+
+## Parallel incidence, deterministic allocations, component clustering and deactivation
+
+Atomic face-slot ownership detects duplicate and missing edge incidences
+in parallel. The vertex incident lists are assembled with atomic exchange
+and sorted locally before fan processing. Face and vertex records are
+copied concurrently; each corner resolves its two material neighbors
+from the validated edge ownership. The authoritative state and all three
+graphs remain unchanged if a malformed incidence is rejected.
+
+A shared 64-lane exclusive scan allocates duplicate vertices, edge/hinge
+pairs and compact triangle indices, preserving the previous deterministic
+vertex, edge and face ordering. Block totals use a cooperative scan; a
+strided logical-block dispatch covers unequal vertex/face/edge capacities.
+No host-side prefix scan or CPU count is needed. DrawIndexedIndirect
+counts reflect only the surviving physical triangles.
+
+The multigrid builder discovers connected components by monotonic atomic
+union-find and path compression. Independent components run their exact
+bounded BFS concurrently. Per-component linked-list merge sort maintains
+ascending seed order; a three-channel parallel prefix scan compacts seed
+IDs, member offsets and quotient scratch offsets. Exact global cluster
+ordering is preserved even if component vertices are interleaved. The
+ordered BFS within a single connected component remains sequential;
+the parallel component/compaction method is not a new approximate
+clustering policy. The two levels share temporary component scratch.
+
+ElementDeactivation now uses the resident topology transaction with a
+mode flag that disables vertex splitting. The original native tear kernels
+disable material faces. The GPU rebuild removes dead-face incidences,
+updates live edge and hinge counts and rebuilds the hierarchy and compact
+physical draw indices. The stable render cage collapses disabled visual
+patches to zero-area triangles, preserving material ranges and fixed
+visual capacity. The Play runtime selects the resident mode for either
+enabled tearing mode. No structural damage probe is needed.
+
+Core acceptance: 19/19 tests passed on RTX 4070 Ti. The expanded
+stress test retains exact indices/edges/hinges and mass for 513 cuts
+(4100 -> 5126 vertices); the 8257-capacity hierarchy test retains exact
+CPU membership and CSR across 36 transactions. Malformed incidence
+claims and both vertex/edge allocation overflows roll back successfully.
+Native ElementDeactivation progresses 2 -> 1 -> 0 live triangles,
+keeps all 6 vertices, collapses visual triangles, clears inactive
+edge slots and retains a valid singleton neural graph without
+intermediate topology mapping. All three native numerical tiers pass.
+The full-scene application acceptance is separate from this core result.

@@ -1991,3 +1991,254 @@ fn gpu_parallel_edge_allocation_rolls_back_without_losing_last_hierarchy() {
         adapter.get_info().name
     );
 }
+
+#[test]
+#[ignore = "physical GPU, native element deactivation without readback"]
+fn gpu_resident_element_deactivation_compacts_indices_and_removes_visual_faces() {
+    use graphon_deform::{
+        gpu::{
+            compute::{ComputePipelines, ShaderTier},
+            resident_cloth::GpuResidentCloth,
+            resident_render_cage::GpuResidentRenderCage,
+            simulation_buffers::BufferConfig,
+        },
+        preprocess::{build_cloth, MeshOptions},
+        render_mesh::{fracture::FractureAwareCage, RenderMeshAsset, SimulationCageComponent},
+        solver::{
+            gpu_schedule::GpuResidentClothScheduler, schedule::FrameClock,
+            step_params::StepOptions, uniforms::CapsuleSet, weights::WeightPrecision,
+        },
+        DeformableBackend, DeformableGpuState, DeformableSolverConfig, TearingComponent,
+        TearingMode,
+    };
+    let _guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .unwrap();
+    let positions = [
+        [0., 2., 0.],
+        [0.28, 2., 0.],
+        [0., 2., 0.28],
+        [10., 2., 0.],
+        [10.28, 2., 0.],
+        [10., 2., 0.28],
+    ];
+    let triangles = [[0, 1, 2], [3, 4, 5]];
+    let mesh = build_cloth(
+        &positions,
+        &triangles,
+        &[true, false, false, true, false, false],
+        MeshOptions {
+            cluster_size: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let visual = RenderMeshAsset {
+        positions: positions.to_vec(),
+        triangles: triangles.to_vec(),
+        uvs: vec![[0., 0.], [1., 0.], [0., 1.], [0., 0.], [1., 0.], [0., 1.]],
+    };
+    let plan = FractureAwareCage::new(
+        &mesh,
+        visual,
+        vec![0, 0],
+        1,
+        SimulationCageComponent::default(),
+    )
+    .unwrap()
+    .prepare_gpu(&mesh)
+    .unwrap();
+    let config = DeformableSolverConfig {
+        backend: DeformableBackend::Gpu,
+        substeps: 2,
+        iterations: 1,
+        ..Default::default()
+    };
+    let tearing = TearingComponent {
+        mode: TearingMode::ElementDeactivation,
+        enable_plasticity: false,
+        yield_threshold: 1.01,
+        tear_threshold: 1.08,
+        weakening_start: 1.01,
+        weakening_rate: 200.,
+        min_strength: 1.02,
+        event_capacity: 64,
+        cluster_size: 2,
+        ..Default::default()
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut gpu = DeformableGpuState::new(&device, &queue);
+    let weights = gpu
+        .shared_weights_for(&root, WeightPrecision::Fp32)
+        .unwrap();
+    let pipelines =
+        pollster::block_on(ComputePipelines::create(&device, ShaderTier::Fp32)).unwrap();
+    let (buffers, owner) = pollster::block_on(GpuResidentCloth::allocate(
+        &device,
+        &queue,
+        &mut gpu.pool,
+        &mesh,
+        BufferConfig::for_mesh(&mesh).unwrap(),
+        &pipelines,
+        tearing,
+        None,
+    ))
+    .unwrap();
+    let solver = pollster::block_on(GpuResidentClothScheduler::new(
+        &device, &queue, &pipelines, &buffers, weights, &owner,
+    ))
+    .unwrap();
+    let cage =
+        pollster::block_on(GpuResidentRenderCage::new(&device, &owner, &buffers, &plan)).unwrap();
+    let mut displaced = mesh.positions.clone();
+    for p in &mut displaced[1..3] {
+        p[0] *= 3.;
+        p[2] *= 3.;
+    }
+    queue.write_buffer(buffers.get("pos_curr"), 0, bytemuck::cast_slice(&displaced));
+    let options = StepOptions {
+        gravity: 0.,
+        floor_y: -100.,
+        mu: 0.,
+        ka: 0.,
+        damping: 0.,
+        enable_vt: true,
+        enable_ee: true,
+        rest_excl_r2: mesh.rest_excl_r2,
+        ..Default::default()
+    };
+    let mut clock = FrameClock::new(&config, 8).unwrap();
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let dt = f64::from(config.fixed_dt);
+    solver
+        .advance_frame(&mut clock, &config, dt, 0, |_| {
+            (options, CapsuleSet::default())
+        })
+        .unwrap();
+    let mut enc = device.create_command_encoder(&Default::default());
+    cage.encode(&mut enc, true);
+    queue.submit([enc.finish()]);
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let err = pollster::block_on(scope.pop());
+    assert!(err.is_none(), "{err:?}");
+    let state = read(&device, &queue, owner.state());
+    assert_eq!(&state[..8], &[6, 2, 3, 0, 0, 1, 3, 1]);
+    let f = owner.layout().face_offset() as usize;
+    assert_eq!(state[f + 3], 1);
+    assert_eq!(state[f + 4], 0);
+    assert_eq!(state[f + 16 + 3], 0);
+    let at = owner.layout().index_offset() as usize;
+    assert_eq!(&state[at..at + 3], &mesh.faces[1][..3]);
+    let positions = read(&device, &queue, cage.current());
+    let positions = bytemuck::cast_slice::<u32, [f32; 4]>(&positions);
+    assert_eq!(positions[0], positions[1]);
+    assert_eq!(positions[1], positions[2]);
+    assert_ne!(positions[3], positions[4]);
+    assert_eq!(
+        &read(&device, &queue, buffers.get("damage_events"))[..2],
+        &[0, 0]
+    );
+    let edge_tail = read(&device, &queue, buffers.get("edges"));
+    assert!(edge_tail[6..].iter().all(|&x| x == INVALID));
+    let before = state;
+    // Stretch the remaining intact triangle using its original material
+    // vertex IDs. Even an entirely deactivated mesh must retain a valid
+    // singleton neural graph and execute subsequent ticks without a map.
+    for p in &mut displaced[4..6] {
+        p[0] = 10. + (p[0] - 10.) * 3.;
+        p[2] *= 3.;
+    }
+    queue.write_buffer(
+        buffers.get("pos_curr"),
+        3 * 16,
+        bytemuck::cast_slice(&displaced[3..]),
+    );
+    solver
+        .advance_frame(&mut clock, &config, dt * 2., 0, |_| {
+            (options, CapsuleSet::default())
+        })
+        .unwrap();
+    let mut enc = device.create_command_encoder(&Default::default());
+    cage.encode(&mut enc, false);
+    queue.submit([enc.finish()]);
+    let state = read(&device, &queue, owner.state());
+    assert_eq!(&state[..8], &[6, 2, 0, 0, 0, 2, 0, 1]);
+    assert_eq!(state[11], 0);
+    assert!(state[5] > before[5]);
+    assert_eq!(
+        &read(&device, &queue, buffers.get("damage_events"))[..2],
+        &[0, 0]
+    );
+    let graph = read(
+        &device,
+        &queue,
+        owner.publication().lookup("csr_row_ptr").unwrap(),
+    );
+    assert_eq!(&graph[..7], &[0, 1, 2, 3, 4, 5, 6]);
+    println!(
+        "physical element deactivation: {}, 6 fixed vertices, 2 -> 1 -> 0 active triangles",
+        adapter.get_info().name
+    );
+}
+
+#[test]
+#[ignore = "physical GPU, reject duplicate and missing face incidence claims"]
+fn gpu_parallel_incidence_rejects_bad_claims_without_overwriting_committed_graphs() {
+    let _guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let (vertices, faces, edges) = quad();
+    let layout = TopologyLayout {
+        vertices: 8,
+        faces: 2,
+        edges: 6,
+    };
+    let state = layout
+        .create_state(&device, &vertices, &faces, &edges)
+        .unwrap();
+    let rebuild =
+        pollster::block_on(GpuTopologyRebuild::new(&device, &state, layout, 2, 2)).unwrap();
+    let run = || {
+        let mut enc = device.create_command_encoder(&Default::default());
+        rebuild.encode(&mut enc);
+        queue.submit([enc.finish()]);
+    };
+    run();
+    let original = read(&device, &queue, &state);
+    let graph = read(&device, &queue, rebuild.fine());
+    let coarse = read(&device, &queue, rebuild.coarse());
+    let supers = read(&device, &queue, rebuild.supers());
+    let at = layout.edge_offset() as usize;
+    // Replace one boundary incidence by a duplicate of another.
+    queue.write_buffer(
+        &state,
+        (at + 12) as u64 * 4,
+        bytemuck::cast_slice(&original[at..at + 12]),
+    );
+    let mut invalid_state = original.clone();
+    invalid_state[at + 12..at + 24].copy_from_slice(&original[at..at + 12]);
+    run();
+    assert_eq!(read(&device, &queue, rebuild.transaction())[4], 1);
+    assert_eq!(read(&device, &queue, &state), invalid_state);
+    assert_eq!(read(&device, &queue, rebuild.fine()), graph);
+    assert_eq!(read(&device, &queue, rebuild.coarse()), coarse);
+    assert_eq!(read(&device, &queue, rebuild.supers()), supers);
+    queue.write_buffer(
+        &state,
+        (at + 12) as u64 * 4,
+        bytemuck::cast_slice(&original[at + 12..at + 24]),
+    );
+    run();
+    assert_eq!(read(&device, &queue, &state), original);
+    println!("physical incidence rollback: {}", adapter.get_info().name);
+}

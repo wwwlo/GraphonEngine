@@ -1,7 +1,7 @@
 // GPU-resident reference cloth topology transaction.
 // Input remains immutable; a failed transaction never overwrites it.
 // The two hierarchy passes consume the generated CSR without host readback.
-struct Config { vertices: u32, faces: u32, edges: u32, neighbors: u32 }
+struct Config { vertices: u32, faces: u32, edges: u32, neighbors: u32, mode: u32, pad0: u32, pad1: u32, pad2: u32 }
 @group(0) @binding(0) var<uniform> cfg: Config;
 @group(0) @binding(1) var<storage, read> src: array<u32>;
 @group(0) @binding(2) var<storage, read_write> dst: array<u32>;
@@ -59,19 +59,6 @@ fn join(a: u32, b: u32) {
     let y = root(b);
     dst[parents()+max(x,y)] = min(x,y);
 }
-// A triangle corner has at most two incident material edges. Reserve the
-// area and target words as temporary neighbor slots until fan discovery.
-// The preceding incidence validation ensures at most two links per corner.
-fn add_fan_neighbor(a:u32,b:u32)->bool{
-    if(dst[areas()+a]==NONE){dst[areas()+a]=b;return true;}
-    if(dst[targets()+a]==NONE){dst[targets()+a]=b;return true;}
-    return false;
-}
-fn link_fan(a:u32,b:u32)->bool{
-    if(a==NONE || b==NONE){return false;}
-    if(!add_fan_neighbor(a,b)){return false;}
-    return add_fan_neighbor(b,a);
-}
 fn copy_vertex(source_word: u32, destination_word: u32) {
     for (var k = 0u; k < VERTEX_WORDS; k++) {
         dst[vertex_at(destination_word)+k] = src[vertex_at(source_word)+k];
@@ -101,6 +88,9 @@ fn emit_edge(source: u32, e: u32, h: u32, a: u32, b: u32, f0: u32, f1: u32) {
     dst[destination_word+11u] = 0u;
     if (f1 == NONE) {
         dst[destination_word+7u] = 0u;
+        // Deactivation does not open a crack by copying material vertices.
+        // Retain a fractured surviving boundary segment's EE exclusion.
+        if(cfg.mode==0u){dst[destination_word+8u]=src[source_word+8u];}
         return;
     }
     let cut = src[source_word+8u];
@@ -119,90 +109,123 @@ fn emit_edge(source: u32, e: u32, h: u32, a: u32, b: u32, f0: u32, f1: u32) {
     dst[base+7u] = 0u;
 }
 
-// Ordered incidence validation and fan adjacency. Union-find discovery and splitting run per vertex in parallel.
-// Uses linear storage; union-find of face corners preserves connected fans.
-// No host mapping, no buffer reallocation, no readback-dependent branches.
+// Atomic incidence ownership is independent of workgroup order. Each
+// face slot has exactly one owner; duplicate claims fail the transaction.
+@group(0) @binding(12) var<storage,read_write> incidence:array<atomic<u32>>;
+fn head_slot(v:u32)->u32{return v;}
+fn owner_slot(c:u32)->u32{return cfg.vertices+c;}
+fn error_slot()->u32{return cfg.vertices+cfg.faces*3u;}
+fn cut_slot()->u32{return error_slot()+1u;}
+fn invalid(){atomicStore(&incidence[error_slot()],1u);}
+
 @compute @workgroup_size(1)
-fn rebuild() {
-    for (var k = 0u; k < HEADER; k++) { dst[k] = 0u; }
-    dst[4] = 1u;
-    graph[0] = 0u; graph[1] = 0u; graph[2] = 1u; graph[3] = 0u;
-    let n = src[0];
-    let f_count = src[1];
-    let e_count = src[2];
-    if (src[4] != 0u || n == 0u || n > cfg.vertices ||
-        f_count == 0u || f_count > cfg.faces || e_count > cfg.edges) { return; }
-    for (var v = 0u; v < cfg.vertices; v++) { dst[heads()+v] = NONE; }
-    for (var v = 0u; v < n; v++) {
-        let mass = src[vertex_at(v)+3u];
-        if (!finite_bits(mass) || bitcast<f32>(mass) < 0.0) { return; }
-        copy_vertex(v,v);
-    }
-    // Visit faces in reverse so each incident list is in ascending face order.
-    for (var remaining = f_count; remaining > 0u; remaining--) {
-        let f = remaining-1u;
-        let base = face_at(f);
-        for (var k = 0u; k < FACE_WORDS; k++) { dst[base+k] = src[base+k]; }
-        let a = src[base]; let b = src[base+1u]; let c = src[base+2u];
-        if (a >= n || b >= n || c >= n || !finite_bits(src[base+4u])) { return; }
-        if (!face_live(f)) { continue; }
-        if (a == b || b == c || c == a) { return; }
-        for (var k = 0u; k < 3u; k++) {
-            let at = f*3u+k;
-            let v = src[base+k];
-            dst[parents()+at] = at;
-            dst[targets()+at] = NONE;
-            dst[areas()+at] = NONE;
-            dst[coverage()+at] = 0u;
-            dst[links()+at] = dst[heads()+v];
-            dst[heads()+v] = at;
-        }
-    }
-
-    var has_cut = false;
-    for (var e = 0u; e < e_count; e++) {
-        let base = edge_at(e);
-        let a = src[base]; let b = src[base+1u];
-        let f0 = src[base+2u]; let f1 = src[base+3u];
-        if (a >= n || b >= n || a == b || f0 >= f_count ||
-            (f1 != NONE && (f1 >= f_count || f0 == f1)) ||
-            src[base+8u] > 1u) { return; }
-        for (var k = 4u; k < 8u; k++) {
-            if (!finite_bits(src[base+k])) { return; }
-        }
-        if (!finite_bits(src[base+9u])) { return; }
-        let live0 = face_live(f0);
-        let live1 = face_live(f1);
-        for (var side = 0u; side < 2u; side++) {
-            let f = select(f0,f1,side == 1u);
-            if (!face_live(f)) { continue; }
-            let slot = edge_slot(f,a,b);
-            if (slot == NONE) { return; }
-            if (dst[coverage()+slot] != 0u) { return; }
-            dst[coverage()+slot] = 1u;
-        }
-        if (live0 && live1) {
-            if (src[base+8u] == 0u) {
-                if(!link_fan(corner(f0,a),corner(f1,a))){return;}
-                if(!link_fan(corner(f0,b),corner(f1,b))){return;}
-            } else {
-                has_cut = true;
-            }
-        }
-    }
-    for (var f = 0u; f < f_count; f++) {
-        if (!face_live(f)) { continue; }
-        for (var k = 0u; k < 3u; k++) {
-            if (dst[coverage()+f*3u+k] != 1u) { return; }
-        }
-    }
-
-    // Candidate counts and the temporary has-cut flag. No graph publication
-    // occurs until the remaining topology and CSR passes succeed.
-    dst[0]=n;dst[1]=f_count;dst[2]=e_count;
-    dst[7]=select(0u,1u,has_cut);
+fn rebuild(){
+    for(var k=0u;k<HEADER;k++){dst[k]=0u;}
+    dst[4]=1u;
+    graph[0]=0u;graph[1]=0u;graph[2]=1u;graph[3]=0u;
+    if(src[4]!=0u || src[0]==0u || src[0]>cfg.vertices ||
+       src[1]==0u || src[1]>cfg.faces || src[2]>cfg.edges){return;}
+    atomicStore(&incidence[error_slot()],0u);
+    atomicStore(&incidence[cut_slot()],0u);
     atomicStore(&cursors[cfg.vertices],0u);
-    dst[4]=0u;
+    dst[0]=src[0];dst[1]=src[1];dst[2]=src[2];dst[4]=0u;
+}
+@compute @workgroup_size(64)
+fn incidence_clear(@builtin(global_invocation_id) id:vec3<u32>,@builtin(num_workgroups) groups:vec3<u32>){
+    if(dst[4]!=0u){return;}
+    for(var i=id.x;i<error_slot();i+=groups.x*64u){atomicStore(&incidence[i],NONE);}
+}
+@compute @workgroup_size(64)
+fn incidence_faces(@builtin(global_invocation_id) id:vec3<u32>,@builtin(num_workgroups) groups:vec3<u32>){
+    if(dst[4]!=0u){return;}
+    let n=src[0];
+    if(id.x<n){
+        let mass=src[vertex_at(id.x)+3u];
+        if(!finite_bits(mass) || bitcast<f32>(mass)<0.0){invalid();}
+        copy_vertex(id.x,id.x);
+    }
+    for(var f=id.x;f<src[1];f+=groups.x*64u){
+        let base=face_at(f);
+        for(var k=0u;k<FACE_WORDS;k++){dst[base+k]=src[base+k];}
+        let a=src[base];let b=src[base+1u];let c=src[base+2u];
+        if(a>=n || b>=n || c>=n || !finite_bits(src[base+4u])){invalid();continue;}
+        if(!face_live(f)){continue;}
+        if(a==b || b==c || c==a){invalid();continue;}
+        for(var k=0u;k<3u;k++){
+            let at=f*3u+k;
+            dst[parents()+at]=at;
+            dst[links()+at]=atomicExchange(&incidence[head_slot(src[base+k])],at);
+        }
+    }
+}
+@compute @workgroup_size(64)
+fn incidence_edges(@builtin(global_invocation_id) id:vec3<u32>,@builtin(num_workgroups) groups:vec3<u32>){
+    if(dst[4]!=0u){return;}
+    for(var e=id.x;e<src[2];e+=groups.x*64u){
+        let base=edge_at(e);
+        let a=src[base];let b=src[base+1u];let f0=src[base+2u];let f1=src[base+3u];
+        if(a>=src[0] || b>=src[0] || a==b || f0>=src[1] ||
+           (f1!=NONE && (f1>=src[1] || f0==f1)) || src[base+8u]>1u){invalid();continue;}
+        for(var k=4u;k<8u;k++){if(!finite_bits(src[base+k])){invalid();}}
+        if(!finite_bits(src[base+9u])){invalid();}
+        for(var side=0u;side<2u;side++){
+            let f=select(f0,f1,side==1u);
+            if(!face_live(f)){continue;}
+            let slot=edge_slot(f,a,b);
+            if(slot==NONE){invalid();continue;}
+            if(atomicExchange(&incidence[owner_slot(slot)],e)!=NONE){invalid();}
+        }
+        if(face_live(f0) && face_live(f1) && src[base+8u]!=0u){
+            atomicStore(&incidence[cut_slot()],1u);
+        }
+    }
+}
+fn fan_neighbor(f:u32,v:u32,slot:u32)->u32{
+    let e=atomicLoad(&incidence[owner_slot(slot)]);
+    if(e==NONE){invalid();return NONE;}
+    let base=edge_at(e);
+    let other=select(src[base+2u],src[base+3u],src[base+2u]==f);
+    if(src[base+8u]!=0u || !face_live(other)){return NONE;}
+    let c=corner(other,v);
+    if(c==NONE){invalid();}
+    return c;
+}
+@compute @workgroup_size(64)
+fn incidence_resolve(@builtin(global_invocation_id) id:vec3<u32>,@builtin(num_workgroups) groups:vec3<u32>){
+    if(dst[4]!=0u){return;}
+    // Sort only within one vertex fan; no global ordering races.
+    if(id.x<src[0]){
+        let v=id.x;
+        var list=atomicLoad(&incidence[head_slot(v)]);
+        var sorted=NONE;
+        while(list!=NONE){
+            let next=dst[links()+list];
+            if(sorted==NONE || list<sorted){
+                dst[links()+list]=sorted;sorted=list;
+            }else{
+                var prev=sorted;
+                var after=dst[links()+prev];
+                while(after!=NONE && after<list){prev=after;after=dst[links()+prev];}
+                dst[links()+list]=after;dst[links()+prev]=list;
+            }
+            list=next;
+        }
+        dst[heads()+v]=sorted;
+    }
+    for(var f=id.x;f<src[1];f+=groups.x*64u){
+        if(!face_live(f)){continue;}
+        for(var k=0u;k<3u;k++){
+            let at=f*3u+k;let v=src[face_at(f)+k];
+            dst[areas()+at]=fan_neighbor(f,v,at);
+            dst[targets()+at]=fan_neighbor(f,v,f*3u+(k+2u)%3u);
+        }
+    }
+}
+@compute @workgroup_size(1)
+fn incidence_finish(){
+    if(dst[4]!=0u){return;}
+    if(atomicLoad(&incidence[error_slot()])!=0u){dst[4]=1u;return;}
+    dst[7]=select(0u,atomicLoad(&incidence[cut_slot()]),cfg.mode==1u);
 }
 
 // Each invocation discovers connected fans and exclusively owns all corners
@@ -252,20 +275,6 @@ fn split_count(@builtin(global_invocation_id) gid:vec3<u32>){
     atomicStore(&cursors[v],fans-min(fans,1u));
 }
 
-@compute @workgroup_size(1)
-fn split_allocate(){
-    if(dst[4]!=0u){return;}
-    if(atomicLoad(&cursors[cfg.vertices])!=0u){dst[4]=1u;return;}
-    var next=src[0];
-    for(var v=0u;v<src[0];v++){
-        let count=atomicLoad(&cursors[v]);
-        if(count>cfg.vertices-next){dst[4]=2u;return;}
-        atomicStore(&cursors[v],next);
-        next+=count;
-    }
-    dst[0]=next;
-}
-
 @compute @workgroup_size(64)
 fn split_emit(@builtin(global_invocation_id) gid:vec3<u32>){
     let v=gid.x;
@@ -276,7 +285,7 @@ fn split_emit(@builtin(global_invocation_id) gid:vec3<u32>){
         total+=bitcast<f32>(src[face_at(at/3u)+4u]);
         at=dst[links()+at];
     }
-    let base=atomicLoad(&cursors[v]);
+    let base=src[0]+allocation_at(v).x;
     at=dst[heads()+v];
     while(at!=NONE){
         let r=root(at);
@@ -320,19 +329,6 @@ fn edge_classify(@builtin(global_invocation_id) gid:vec3<u32>,
     }
 }
 
-@compute @workgroup_size(1)
-fn edge_allocate(){
-    if(dst[4]!=0u){return;}
-    var edges=0u;var hinges=0u;
-    for(var e=0u;e<src[2];e++){
-        let count=edge_ranges[e];
-        if(count.x>cfg.edges-edges || count.y>cfg.edges-hinges){dst[4]=2u;return;}
-        edge_ranges[e]=vec2<u32>(edges,hinges);
-        edges+=count.x;hinges+=count.y;
-    }
-    dst[2]=edges;dst[3]=hinges;
-}
-
 @compute @workgroup_size(64)
 fn edge_emit(@builtin(global_invocation_id) gid:vec3<u32>,
              @builtin(num_workgroups) groups:vec3<u32>){
@@ -342,7 +338,7 @@ fn edge_emit(@builtin(global_invocation_id) gid:vec3<u32>,
         let a=src[base];let b=src[base+1u];
         let f0=src[base+2u];let f1=src[base+3u];
         let live0=face_live(f0);let live1=face_live(f1);
-        let allocation=edge_ranges[e];
+        let allocation=allocation_at(e);
         if(!live0 && !live1){continue;}
         if(live0 && live1){
             let a0=mapped(f0,a);let b0=mapped(f0,b);
@@ -360,6 +356,98 @@ fn edge_emit(@builtin(global_invocation_id) gid:vec3<u32>,
     }
 }
 
+// Shared deterministic exclusive allocation scan. The dispatch may be
+// narrower than the largest stream: groups cover logical blocks cyclically.
+fn alloc_capacity()->u32{return max(cfg.vertices,max(cfg.faces,cfg.edges));}
+fn alloc_blocks()->u32{return (alloc_capacity()+63u)/64u;}
+var<workgroup> alloc_prefix:array<vec2<u32>,64>;
+fn alloc_add(a:vec2<u32>,b:vec2<u32>)->vec2<u32>{
+    return select(a+b,vec2<u32>(NONE),a>vec2<u32>(NONE)-b);
+}
+fn alloc_scan(lane:u32,value:vec2<u32>)->vec2<u32>{
+    alloc_prefix[lane]=value;workgroupBarrier();
+    for(var step=1u;step<64u;step*=2u){
+        var left=vec2<u32>(0u);
+        if(lane>=step){left=alloc_prefix[lane-step];}
+        let current=alloc_prefix[lane];
+        workgroupBarrier();alloc_prefix[lane]=alloc_add(current,left);workgroupBarrier();
+    }
+    return alloc_prefix[lane];
+}
+fn allocation_at(i:u32)->vec2<u32>{
+    return edge_ranges[i]+edge_ranges[alloc_capacity()+i/64u];
+}
+fn allocate_local(mode:u32,lane:u32,group:u32,groups:u32){
+    let cap=alloc_capacity();
+    for(var block=group;block<alloc_blocks();block+=groups){
+        let i=block*64u+lane;
+        var count=vec2<u32>(0u);
+        if(dst[4]==0u){
+            if(mode==0u && i<src[0]){count.x=atomicLoad(&cursors[i]);}
+            if(mode==1u && i<src[2]){count=edge_ranges[i];}
+            if(mode==2u && i<src[1]){count.x=select(0u,3u,face_live(i));}
+        }
+        let sum=alloc_scan(lane,count);
+        var exclusive=vec2<u32>(0u);
+        if(lane>0u){exclusive=alloc_prefix[lane-1u];}
+        workgroupBarrier();
+        if(i<cap){edge_ranges[i]=exclusive;}
+        if(lane==63u){edge_ranges[cap+block]=sum;}
+        storageBarrier();workgroupBarrier();
+    }
+}
+fn allocate_totals(mode:u32,lane:u32){
+    let cap=alloc_capacity();let blocks=alloc_blocks();
+    let chunk=(blocks+63u)/64u;
+    let start=min(lane*chunk,blocks);let end=min(start+chunk,blocks);
+    let valid=dst[4]==0u;
+    var sum=vec2<u32>(0u);
+    for(var b=start;b<end;b++){sum=alloc_add(sum,edge_ranges[cap+b]);}
+    let inclusive=alloc_scan(lane,sum);
+    var offset=vec2<u32>(0u);
+    if(lane>0u){offset=alloc_prefix[lane-1u];}
+    let total=alloc_prefix[63u];
+    let old_n=src[0];
+    let error=atomicLoad(&cursors[cfg.vertices]);
+    storageBarrier();
+    for(var b=start;b<end;b++){
+        let value=edge_ranges[cap+b];edge_ranges[cap+b]=offset;offset=alloc_add(offset,value);
+    }
+    if(lane==63u && valid){
+        if(mode==0u){
+            if(error!=0u){dst[4]=1u;}
+            else if(total.x>cfg.vertices-old_n){dst[4]=2u;}
+            else{dst[0]=old_n+total.x;}
+        }else if(mode==1u){
+            if(total.x>cfg.edges || total.y>cfg.edges){dst[4]=2u;}
+            else{dst[2]=total.x;dst[3]=total.y;}
+        }else{
+            if(total.x>cfg.faces*3u){dst[4]=2u;}
+            else{dst[6]=total.x;}
+        }
+    }
+}
+@compute @workgroup_size(64)
+fn split_alloc_local(@builtin(local_invocation_index) lane:u32,@builtin(workgroup_id) g:vec3<u32>,@builtin(num_workgroups) groups:vec3<u32>){allocate_local(0u,lane,g.x,groups.x);}
+@compute @workgroup_size(64)
+fn split_alloc_totals(@builtin(local_invocation_index) lane:u32){allocate_totals(0u,lane);}
+@compute @workgroup_size(64)
+fn edge_alloc_local(@builtin(local_invocation_index) lane:u32,@builtin(workgroup_id) g:vec3<u32>,@builtin(num_workgroups) groups:vec3<u32>){allocate_local(1u,lane,g.x,groups.x);}
+@compute @workgroup_size(64)
+fn edge_alloc_totals(@builtin(local_invocation_index) lane:u32){allocate_totals(1u,lane);}
+@compute @workgroup_size(64)
+fn draw_alloc_local(@builtin(local_invocation_index) lane:u32,@builtin(workgroup_id) g:vec3<u32>,@builtin(num_workgroups) groups:vec3<u32>){allocate_local(2u,lane,g.x,groups.x);}
+@compute @workgroup_size(64)
+fn draw_alloc_totals(@builtin(local_invocation_index) lane:u32){allocate_totals(2u,lane);}
+@compute @workgroup_size(64)
+fn draw_emit(@builtin(global_invocation_id) id:vec3<u32>,@builtin(num_workgroups) groups:vec3<u32>){
+    if(dst[4]!=0u){return;}
+    for(var f=id.x;f<src[1];f+=groups.x*64u){
+        if(!face_live(f)){continue;}
+        let first=allocation_at(f).x;
+        for(var k=0u;k<3u;k++){dst[index_at(first+k)]=dst[face_at(f)+k];}
+    }
+}
 @compute @workgroup_size(1)
 fn topology_finalize(){
     if(dst[4]!=0u){return;}
@@ -386,14 +474,7 @@ fn topology_finalize(){
     if(!finite_bits(radius_bits)){return;}
     dst[11]=radius_bits;
 
-    var index_count = 0u;
-    for (var f = 0u; f < f_count; f++) {
-        if (!face_live(f)) { continue; }
-        for (var k = 0u; k < 3u; k++) {
-            dst[index_at(index_count)] = dst[face_at(f)+k];
-            index_count++;
-        }
-    }
+    let index_count=dst[6];
     dst[0] = new_n;
     dst[1] = f_count;
     dst[2] = new_e;
