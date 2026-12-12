@@ -410,3 +410,9 @@ keeps all 6 vertices, collapses visual triangles, clears inactive
 edge slots and retains a valid singleton neural graph without
 intermediate topology mapping. All three native numerical tiers pass.
 The full-scene application acceptance is separate from this core result.
+
+### Follow-up: cooperative clustering and Play acceptance
+
+The follow-up implementation assigns a 64-lane workgroup to each large connected component, with cooperative neighbor eligibility, ranking, queue linking and assignment. Greedy seed ordering is retained; small components remain independent. Cluster size one bypasses component discovery. The regression fixture now includes interleaved components and cluster targets 129/97, plus a native deactivation edge-only fracture case. Play now selects resident topology for both enabled tearing modes, and full-scene acceptance requires visible damage in both modes and zero structural readbacks.
+
+Verification boundary: the 19/19 RTX 4070 Ti result above applies to commit 5cb73c51. The subsequent cooperative shader passed Naga validation. Final hardware and Play acceptance are not recorded as passed: the shared Cargo artifact directory was locked by other builds, the initial app build hit E0061 in the A-Life presentation API (the workspace source and cached artifact have different signatures), and Desktop Commander returned a device-response timeout. A per-workspace compiler wrapper in the existing target was prepared to isolate workspace crate hashes without changing other workspaces. The initial failure log is retained in logs/builds/gpu_dynamic_topology_shared_cache_failure.log. No FPS acceptance result is claimed.
