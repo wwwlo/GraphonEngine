@@ -640,3 +640,38 @@ This is the lifecycle core only. World and actual subsystem adapters do
 not yet consume the new queue; physical resource removal/creation, state
 preservation across streaming and save/restore, cross-channel dependencies,
 and full acceptance remain open. No performance claim.
+
+## Stage 14b - independent rigid-body channel adapter
+
+World::simulation_request_physics queues explicit requests for registered
+Physical/Dynamic mesh records. Owner-thread alife_frame dispatches within
+the configured max_changes budget. Existing bodies are adopted into the
+Physics handle namespace before detachment. Detach actually removes the
+ReplayWorld body; the mesh node, enabled flag and persistent lifecycle
+remain intact. Resume uses the existing body construction path and
+restores runtime mass, COM, inertia scale, surface, velocity iteration
+cap, and linear/angular velocities. Failed recreation removes the new
+body and keeps the suspended record. Pending forces are rejected.
+Subsystem bookkeeping is invalidated on region unload, portal transfer
+or actual destruction. Queued work blocks save and region transfer.
+
+The optional suspended_physics save field stores the authored physics
+configuration and the captured runtime values. While detached, the scene
+node has no physics payload; save/load and dormant region snapshots
+therefore do not implicitly recreate its body. Restore preflights record
+ownership and absence of conflicting live body data. Old saves omit the
+new field. Suspended assemblies must resume before portal relocation.
+
+Scope: explicit requests for isolated dynamic box colliders only. No
+ragdolls, prefab membership, authored joints, parent/child hierarchy,
+vehicle controller, sensors or arbitrary collider shapes. Reattachment
+wakes the reconstructed body; contact warm starts and accumulated solver
+state are not preserved. No automatic Physics LOD policy consumer yet,
+and no claim of independent animation/render/audio/behavior/nav/perception
+resource integration. Core queue capacity defaults to 1024 pending and
+64 in-flight, with configured frame dispatch budget. No performance claim.
+
+Core verification: 84 passed, 0 failed, 0 ignored (graphon_simulation and
+graphon_physics, including doc test), CORE_EXIT=0. Expanded real-scene
+smoke: SIMULATION_INDEPENDENT_PHYSICS PASS, SIMULATION_MIXED_REGISTRY PASS, SIMULATION_PORTAL_REGISTRY PASS and ALIFE_SCENE_SMOKE PASS. Logs: simulation_lod_stage14b_core.log and
+simulation_lod_stage14b_scene.log.

@@ -696,6 +696,18 @@ impl PhysicsWorldJolt {
     }
 
     /// The physical centre of mass in world space (not the shape origin).
+    /// Runtime COM/inertia overrides needed when recreating an LOD body.
+    pub fn body_mass_distribution(&self, id: u64) -> Option<(Vec3, Vec3)> {
+        let body = self.sys.body(*self.ids.get(&id)?)?;
+        Some((body.center_of_mass_offset, body.inertia_scale))
+    }
+
+    /// The frame-boundary adapter must not discard accumulated forces.
+    pub fn body_has_pending_forces(&self, id: u64) -> bool {
+        self.ids.get(&id).and_then(|body| self.sys.body(*body))
+            .is_some_and(|b| b.force != Vec3::ZERO || b.torque != Vec3::ZERO)
+    }
+
     pub fn body_center_of_mass_world(&self, id: u64) -> Option<Vec3> {
         let body = self.sys.body(*self.ids.get(&id)?)?;
         Some(body.center_of_mass_world())

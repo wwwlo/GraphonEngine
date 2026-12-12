@@ -316,6 +316,33 @@ fn main() {
         after.total_agents
     );
     check_nameplates(&world);
+    // Real physics resource removal, with node and persistent ID intact.
+    let physical_pose=world.world_transform_of(physical).unwrap();
+    let body_before=world.capture_save("before suspension").unwrap();
+    let before_body=body_before.runtime.physics.iter().find(|p|p.entity==physical).unwrap();
+    let body_count=world.physics_body_count();
+    assert!(world.simulation_physics_body(b));
+    world.simulation_request_physics(b,false,10).unwrap();
+    assert!(world.simulation_physics_pending(b));
+    assert!(world.simulation_request_physics(b,false,10).is_err());
+    assert!(world.capture_save("pending physics").is_err());
+    world.update(0.0);
+    assert!(!world.simulation_physics_pending(b));
+    assert!(world.simulation_physics_suspended(b));
+    assert!(!world.simulation_physics_body(b));
+    assert_eq!(world.physics_body_count()+1,body_count);
+    assert_eq!(world.world_transform_of(physical),Some(physical_pose));
+    assert!(world.instances.iter().find(|o|o.id==physical).unwrap().enabled);
+    assert_eq!(world.simulation_object(b).unwrap().lifecycle().representation(),RepresentationPhase::Attached);
+    let detached=world.capture_save("detached physics").unwrap();
+    assert!(!detached.runtime.physics.iter().any(|p|p.entity==physical));
+    let detached_yaml=detached.to_yaml().unwrap();
+    let mut invalid=SaveFile::from_yaml(&detached_yaml).unwrap();
+    invalid.runtime.alife.as_mut().unwrap().suspended_physics.get_mut(&b).unwrap().mass=-1.;
+    assert!(world.apply_save(&invalid).is_err());
+    assert!(world.simulation_physics_suspended(b)&&!world.simulation_physics_body(b));
+    world.apply_save(&SaveFile::from_yaml(&detached_yaml).unwrap()).unwrap();
+    assert!(world.simulation_physics_suspended(b)&&!world.simulation_physics_body(b));
     visit(&mut world, 0., 1);
     world.play_cam.pos = Vec3::new(-20., 7., 8.);
     world.play_cam.yaw = std::f32::consts::PI;
@@ -358,6 +385,18 @@ fn main() {
     assert_eq!(world.simulation_object_for_node(800403),Some(authored_streamed));
     assert_eq!(world.simulation_object(authored_streamed).unwrap().lifecycle().representation(),RepresentationPhase::Attached);
     println!("SIMULATION_AUTHORED_REGISTRY PASS");
+    assert!(world.simulation_physics_suspended(b)&&!world.simulation_physics_body(b));
+    assert_eq!(world.simulation_object_for_node(physical),Some(b));
+    world.simulation_request_physics(b,true,10).unwrap();
+    world.update(0.0);
+    assert!(!world.simulation_physics_pending(b));
+    assert!(!world.simulation_physics_suspended(b)&&world.simulation_physics_body(b));
+    let resumed=world.capture_save("resumed physics").unwrap();
+    let resumed_body=resumed.runtime.physics.iter().find(|p|p.entity==physical).unwrap();
+    assert_eq!(resumed_body.lin,before_body.lin);
+    assert_eq!(resumed_body.ang,before_body.ang);
+    assert!(world.instances.iter().find(|o|o.id==physical).unwrap().physics.is_some());
+    println!("SIMULATION_INDEPENDENT_PHYSICS PASS");
     for (node,id) in [(dynamic,a),(physical,b)]{
         assert_eq!(world.simulation_object_for_node(node),Some(id));
         assert_eq!(world.simulation_object(id).unwrap().lifecycle().representation(),RepresentationPhase::Attached);

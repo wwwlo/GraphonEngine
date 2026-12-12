@@ -68,6 +68,47 @@ impl<R: Copy> SubsystemRepresentations<R> {
     pub fn owner(&self, channel: SimulationChannel, handle: u64) -> Option<PersistentEntityId> {
         self.channels.get(&channel)?.owner(handle)
     }
+    /// Adopt an already existing host resource, without scheduling creation.
+    /// Used when a subsystem is first brought under LOD management.
+    pub fn adopt(
+        &mut self,
+        key: SubsystemKey,
+        binding: EntityBinding,
+        region: R,
+    ) -> Result<(), SubsystemError> {
+        if self.pending.contains_key(&key) {
+            return Err(SubsystemError::Busy);
+        }
+        let sequence = self.next_sequence;
+        let next = sequence.checked_add(1).ok_or(SubsystemError::Exhausted)?;
+        self.channels
+            .entry(key.channel)
+            .or_default()
+            .attach(key.entity, binding, region, sequence)
+            .map_err(SubsystemError::Binding)?;
+        self.next_sequence = next;
+        Ok(())
+    }
+    /// Drop runtime bookkeeping after the owner has externally retired or
+    /// invalidated a binding (scene teardown/region transfer). This is not a
+    /// resource destruction operation. Never discard an in-flight request.
+    pub fn forget_binding(&mut self, key: SubsystemKey) -> Result<(), SubsystemError> {
+        if self.pending.get(&key).is_some_and(|r| r.dispatched) {
+            return Err(SubsystemError::Busy);
+        }
+        self.pending.remove(&key);
+        if let Some(generation) = self.active(key).map(|a| a.generation) {
+            self.channels
+                .get_mut(&key.channel)
+                .expect("known channel")
+                .detach(key.entity, generation)
+                .map_err(SubsystemError::Binding)?;
+        }
+        Ok(())
+    }
+    pub fn pending(&self, key: SubsystemKey) -> Option<SubsystemToken> {
+        self.pending.get(&key).map(|r| r.token)
+    }
     pub fn pending_count(&self) -> usize {
         self.pending.len()
     }

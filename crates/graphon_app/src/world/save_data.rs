@@ -748,6 +748,9 @@ impl World {
         // Preflight logical and physical entity ownership on a staged World.
         // A bad A-Life binding cannot destroy the running session.
         let staged = if let Some(alife) = &save.runtime.alife {
+            if alife.suspended_physics.values().any(|state|save.runtime.physics.iter().any(|body|body.entity==state.node_uid)){
+                return Err("suspended physics conflicts with saved live body".into());
+            }
             let mut world = Self::from_scene_in(&scene, &self.assets);
             world.project = self.project.clone();
             world.project_path = self.project_path.clone();
