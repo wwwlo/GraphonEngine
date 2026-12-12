@@ -85,3 +85,5 @@ pub mod watcher;
 pub mod waveform;
 pub mod window_mode;
 pub mod world;
+
+pub mod simulation_config_files;

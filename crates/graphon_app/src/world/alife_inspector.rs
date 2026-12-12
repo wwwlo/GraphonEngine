@@ -12,10 +12,7 @@ pub struct AlifeDisplayNames {
 }
 impl AlifeDisplayNames {
     pub(super) fn load(project: &std::path::Path) -> Self {
-        let path = project
-            .parent()
-            .unwrap_or(std::path::Path::new("."))
-            .join("alife_names.yaml");
+        let path = crate::simulation_config_files::SimulationConfigFile::Names.path(project.parent().unwrap_or(std::path::Path::new(".")));
         match std::fs::read_to_string(&path) {
             Ok(text) => serde_yaml_ng::from_str(&text).unwrap_or_else(|e| {
                 log::warn!("A-Life names {}: {e}", path.display());
@@ -298,11 +295,7 @@ impl World {
     /// Edit preview uses the project definition, never starts a simulation or
     /// mutates the scene. The caller caches it until explicit refresh.
     pub fn alife_graph_preview(&self) -> Result<AlifeGraphSnapshot, String> {
-        let path = self
-            .project_path
-            .parent()
-            .unwrap_or(std::path::Path::new("."))
-            .join("alife_world.yaml");
+        let path = crate::simulation_config_files::SimulationConfigFile::World.path(self.project_path.parent().unwrap_or(std::path::Path::new(".")));
         let mut def: AlifeWorldDefinition = match std::fs::read_to_string(&path) {
             Ok(text) => serde_yaml_ng::from_str(&text).map_err(|e| e.to_string())?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -315,7 +308,7 @@ impl World {
                             _ => None,
                         })
                     })
-                    .ok_or("Нет alife_world.yaml или авторского главного региона")?;
+                    .ok_or("Нет simulation_world.yaml или alife_world.yaml или авторского главного региона")?;
                 AlifeWorldDefinition {
                     primary,
                     regions: Vec::new(),

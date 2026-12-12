@@ -313,7 +313,7 @@ impl AlifeSession {
         Ok(())
     }
     fn save(&self)->AlifeSave{
-        AlifeSave{schema:2,logical:self.living.checkpoint(),primary:self.primary,player_region:Some(self.player_region),loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone(),streaming_budget:self.streaming_budget,lod:self.lod_config,lod_overrides:self.lod_overrides.clone(),region_ui:self.region_ui.clone(),region_probes:self.region_probes.clone(),loot_prefab:self.loot_prefab,loot_visuals:self.loot_visuals.clone(),asset_keep:self.asset_keep.clone(),portal_yaw:self.portal_yaw.clone(),stream_primary:self.stream_primary,dormant:self.dormant.clone(),opaque_shader_leases:self.opaque_shader_leases.clone()}
+        AlifeSave{schema:3,logical:self.living.checkpoint(),primary:self.primary,player_region:Some(self.player_region),loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone(),streaming_budget:self.streaming_budget,lod:self.lod_config,lod_overrides:self.lod_overrides.clone(),region_ui:self.region_ui.clone(),region_probes:self.region_probes.clone(),loot_prefab:self.loot_prefab,loot_visuals:self.loot_visuals.clone(),asset_keep:self.asset_keep.clone(),portal_yaw:self.portal_yaw.clone(),stream_primary:self.stream_primary,dormant:self.dormant.clone(),opaque_shader_leases:self.opaque_shader_leases.clone()}
     }
     fn request_load(&mut self,world:&World,region:RegionId)->Result<(),String>{
         if self.pending.len()>=self.streaming_budget.max_in_flight{return Err("simulation streaming budget exhausted".into())}
@@ -698,7 +698,8 @@ impl World {
     }
     pub fn alife_start(&mut self){
         if !self.project.alife.is_enabled()||self.alife_session.is_some(){return}
-        let path=self.project_path.parent().unwrap_or(std::path::Path::new(".")).join("alife_world.yaml");
+        let config_root=self.project_path.parent().unwrap_or(std::path::Path::new("."));
+        let path=crate::simulation_config_files::SimulationConfigFile::World.path(config_root);
         let mut def:AlifeWorldDefinition=match std::fs::read_to_string(&path) {
             Ok(text)=>match serde_yaml_ng::from_str(&text) {
                 Ok(v)=>v,Err(e)=>{log::warn!("A-Life definitions: {e}");return}
@@ -728,7 +729,7 @@ impl World {
             def.primary=region.id;
         }
         if let Err(e)=self.alife_start_definition(def){log::warn!("A-Life start: {e}");}else{
-            let policy_path=path.with_file_name("alife_cognition.yaml");
+            let policy_path=crate::simulation_config_files::SimulationConfigFile::Cognition.path(path.parent().unwrap_or(std::path::Path::new(".")));
             match std::fs::read_to_string(&policy_path) {
                 Ok(content)=>match serde_yaml_ng::from_str::<AlifeCognitionDefinition>(&content){
                     Ok(policy)=>if let Err(e)=self.alife_configure_cognition(policy){log::warn!("A-Life cognition: {e}")},
@@ -740,7 +741,7 @@ impl World {
             if let Err(e)=self.alife_apply_authored_terrains(){
                 log::warn!("A-Life .ges SmartTerrain: {e}");
             }
-            let strategy_path=path.with_file_name("alife_strategic.yaml");
+            let strategy_path=crate::simulation_config_files::SimulationConfigFile::Strategy.path(path.parent().unwrap_or(std::path::Path::new(".")));
             match std::fs::read_to_string(&strategy_path){
                 Ok(content)=>match serde_yaml_ng::from_str::<StrategicDefinition>(&content){
                     Ok(def)=>if let Err(e)=self.alife_configure_strategy(def){
@@ -752,7 +753,7 @@ impl World {
                 Err(e)=>log::warn!("A-Life strategy {}: {e}",strategy_path.display()),
             }
             if let Err(e)=self.alife_apply_scene_authoring(){log::warn!("A-Life .ges authoring: {e}");}
-            let quests_path=path.with_file_name("alife_quests.yaml");
+            let quests_path=crate::simulation_config_files::SimulationConfigFile::Quests.path(path.parent().unwrap_or(std::path::Path::new(".")));
             match std::fs::read_to_string(&quests_path){
                 Ok(content)=>match serde_yaml_ng::from_str::<AlifeQuestDefinition>(&content){
                     Ok(policy)=>if let Err(e)=self.alife_configure_quests(policy){
@@ -1695,7 +1696,7 @@ impl World {
     }
     pub(super) fn alife_capture(&self)->Option<AlifeSave>{self.alife_session.as_ref().map(AlifeSession::save)}
     pub(super) fn prepare_alife_restore(&self,save:AlifeSave)->Result<AlifeSession,String>{
-        if save.schema>2{return Err(format!("unsupported A-Life save schema {}",save.schema))}
+        if save.schema>3{return Err(format!("unsupported Simulation LOD save schema {}",save.schema))}
         if save.logical.schema>2{return Err("unsupported A-Life checkpoint schema".into())}
         let living=LivingWorld::restore(save.logical).map_err(|e|format!("{e:?}"))?;
         let mut s=AlifeSession::new(living,save.primary);

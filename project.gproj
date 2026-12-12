@@ -11,13 +11,13 @@ scenes:
   path: scenes/locations/garbage.ges
 - uid: 7000103
   path: scenes/locations/dark_valley.ges
-alife:
+simulation:
   enabled: true
   seed: 42
   tick_micros: 100000
   max_catch_up_ticks: 16
   max_work_per_tick: 4096
-  max_active_agents: 64
+  max_active_entities: 64
   max_materializations_per_frame: 8
 tags:
 - ground

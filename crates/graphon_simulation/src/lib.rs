@@ -477,3 +477,6 @@ pub use streaming::*;
 
 mod debugger;
 pub use debugger::*;
+
+mod config;
+pub use config::*;

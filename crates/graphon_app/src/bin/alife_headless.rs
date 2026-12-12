@@ -3,6 +3,7 @@
 //! cargo run -p graphon_app --bin alife_headless -- --fixture . --seed 42 --ticks 300
 //! cargo run -p graphon_app --bin alife_headless -- --agents 1000 --ticks 300 --csv artifacts/alife/1000.csv
 use graphon_alife::*;
+use graphon_app::simulation_config_files::SimulationConfigFile;
 use graphon_app::world::alife::{AlifeCognitionDefinition,AlifeQuestDefinition,AlifeWorldDefinition};
 use std::time::{Duration,Instant};
 use std::path::PathBuf;
@@ -46,6 +47,11 @@ fn read_yaml<T:serde::de::DeserializeOwned>(root:&std::path::Path,name:&str)->Re
     let text=std::fs::read_to_string(&path).map_err(|e|format!("{}: {e}",path.display()))?;
     serde_yaml_ng::from_str(&text).map_err(|e|format!("{}: {e}",path.display()))
 }
+fn read_simulation<T:serde::de::DeserializeOwned>(root:&std::path::Path,file:SimulationConfigFile)->Result<T,String>{
+    let path=file.path(root);
+    let text=std::fs::read_to_string(&path).map_err(|e|format!("{}: {e}",path.display()))?;
+    serde_yaml_ng::from_str(&text).map_err(|e|format!("{}: {e}",path.display()))
+}
 fn build(opt:&Options)->Result<LivingWorld,String>{
     let settings=SimulationSettings{enabled:true,seed:opt.seed,max_work_per_tick:opt.max_work,
         max_catch_up_ticks:16,..Default::default()};
@@ -53,10 +59,11 @@ fn build(opt:&Options)->Result<LivingWorld,String>{
     let mut registry=AgentRegistry::default();
     let mut world_def=None;
     if let Some(dir)=&opt.fixture {
-        let def:AlifeWorldDefinition=read_yaml(dir,"alife_world.yaml")?;
+        let def:AlifeWorldDefinition=read_simulation(dir,SimulationConfigFile::World)?;
         for agent in &def.agents{
             let mut r=AgentRecord::new(agent.id,agent.prefab,agent.region,agent.max_health);
             r.position=agent.position;r.inventory=agent.inventory.clone();r.intent=agent.intent;
+            r.simulation_profile=agent.simulation_profile;r.channel_preferences=agent.channel_preferences.clone();
             registry.register(r).map_err(|e|format!("register demo agent: {e:?}"))?;
         }
         world_def=Some(def);
@@ -76,8 +83,12 @@ fn build(opt:&Options)->Result<LivingWorld,String>{
             world.residency.register(region.id,region.scene)
                 .map_err(|e|format!("residency: {e:?}"))?;
         }
+        world.configure_channel_lod(def.channel_lod).map_err(|e|format!("channels: {e:?}"))?;
+        for bake in def.local_bakes{world.navigation.set_bake(bake).map_err(|e|format!("bake: {e:?}"))?;}
+        for (portal,capacity) in def.portal_capacity{world.set_portal_capacity(portal,capacity).map_err(|e|format!("capacity: {e:?}"))?;}
+        for agent in def.agents{if let Some(destination)=agent.destination{world.set_destination(agent.id,destination,agent.class,1,0).map_err(|e|format!("route: {e:?}"))?;}}
         let root=opt.fixture.as_ref().unwrap();
-        let cognition:AlifeCognitionDefinition=read_yaml(root,"alife_cognition.yaml")?;
+        let cognition:AlifeCognitionDefinition=read_simulation(root,SimulationConfigFile::Cognition)?;
         for terrain in cognition.terrains{
             world.cognition.terrains.define(terrain).map_err(|e|format!("terrain: {e:?}"))?;
         }
@@ -105,9 +116,9 @@ fn build(opt:&Options)->Result<LivingWorld,String>{
                 return Err("invalid headless knowledge seed".into())
             }
         }
-        let strategic:StrategicDefinition=read_yaml(root,"alife_strategic.yaml")?;
+        let strategic:StrategicDefinition=read_simulation(root,SimulationConfigFile::Strategy)?;
         world.configure_strategy(strategic).map_err(|e|format!("strategy: {e:?}"))?;
-        let quests:AlifeQuestDefinition=read_yaml(root,"alife_quests.yaml")?;
+        let quests:AlifeQuestDefinition=read_simulation(root,SimulationConfigFile::Quests)?;
         world.configure_quests(&quests.leases).map_err(|e|format!("quests: {e:?}"))?;
         for player in quests.authorized_players{world.quests.authorize_player(player,true);}
     }else{

@@ -11,7 +11,7 @@
 use super::*;
 
 /// Версия формата `.gesave`. Старые сейвы с версией выше — отказ чтением.
-pub const GESAVE_VERSION: u32 = 1;
+pub const GESAVE_VERSION: u32 = 2;
 
 /// Файл сохранения (`.gesave`, YAML).
 #[derive(serde::Serialize, serde::Deserialize, Debug)]
@@ -43,7 +43,7 @@ pub struct SaveSlotInfo {
 /// Рантайм-состояние, не покрываемое .ges.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Default)]
 pub struct RuntimeSave {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "simulation", alias = "alife", skip_serializing_if = "Option::is_none")]
     pub alife: Option<super::alife::AlifeSave>,
     #[serde(default)]
     pub play_time_s: f32,
@@ -390,15 +390,15 @@ impl SaveFile {
 
     /// Разбор YAML с проверкой версии.
     pub fn from_yaml(src: &str) -> Result<Self, String> {
-        let f: Self = serde_yaml_ng::from_str(src).map_err(|e| format!("разбор сейва: {e}"))?;
+        let mut f: Self = serde_yaml_ng::from_str(src).map_err(|e| format!("разбор сейва: {e}"))?;
         if f.version > GESAVE_VERSION {
             return Err(format!(
                 "сейв версии {} — редактор понимает до {GESAVE_VERSION}",
                 f.version
             ));
         }
-        if f.runtime.alife.as_ref().is_some_and(|a|a.schema>2||a.logical.schema>2){
-            return Err("unsupported A-Life save schema".into());
+        if f.runtime.alife.as_ref().is_some_and(|a|a.schema>3||a.logical.schema>2){
+            return Err("unsupported Simulation LOD save schema".into());
         }
         let active = crate::mods::stamps();
         if f.mods != active {
@@ -408,6 +408,7 @@ impl SaveFile {
                 stamp_list(&active)
             );
         }
+        f.version = GESAVE_VERSION;
         Ok(f)
     }
 
@@ -1227,6 +1228,15 @@ mod tests {
     }
 
     /// Сейв будущей версии читается отказом, а не тихим искажением.
+    #[test]
+    fn legacy_save_is_upgraded_on_rewrite() {
+        let yaml = "version: 1\nname: legacy\nscene: \"\"\nges: \"{}\"\nruntime:\n  alife: null\n";
+        let save = SaveFile::from_yaml(yaml).unwrap();
+        assert_eq!(save.version, GESAVE_VERSION);
+        assert!(save.to_yaml().unwrap().starts_with("version: 2\n"));
+        assert!(SaveFile::from_yaml("version: 1\nname: x\nscene: \"\"\nges: \"{}\"\nruntime: { alife: null, simulation: null }\n").is_err());
+    }
+
     #[test]
     fn future_version_rejected() {
         let yaml = "version: 999\nname: x\nscene: \"\"\nges: \"{}\"\nruntime: {}\n";

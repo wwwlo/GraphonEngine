@@ -397,3 +397,19 @@ DebuggerCheckpoint. A-Life добавляет только доменные сн
 Проверки: cargo check --locked -p graphon_app --all-targets успешно;
 119 core/navigation/domain tests passed, 1 ignored, 0 failed. UI-тесты
 приложения скомпилированы, но не исполнялись; визуальная проверка не проведена.
+
+## Этап 9 — миграция форматов (первая часть)
+
+SimulationConfig и SimulationSettings перенесены в graphon_simulation.
+project.gproj записывает simulation и max_active_entities, принимает старые
+alife и max_active_agents через serde alias. Одновременное задание обоих
+ключей отвергается. Конфигурационные файлы simulation_*.yaml имеют приоритет;
+при отсутствии читается соответствующий alife_*.yaml. Сцены, UID и порталы
+сохранены. .gesave version=2, состояние simulation schema=3; старые версии
+и ключ alife читаются, будущие версии отвергаются. При повторной записи
+прочитанный старый файл получает новый номер формата.
+Headless fixture читает новые и старые имена, профиль и предпочтения,
+конфигурацию каналов, явные локальные bake, capacity и маршруты.
+cargo check --locked -p graphon_app --all-targets прошёл. Тесты миграции
+скомпилированы, но не выполнены; функциональный паритет Play и headless
+roundtrip ещё требует проверки. Этап 10 не начат.
