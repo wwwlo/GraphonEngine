@@ -383,8 +383,30 @@ fn stamp_list(stamps: &[crate::mods::ModStamp]) -> String {
 }
 
 impl SaveFile {
+    /// Validate basic runtime invariants before any destructive world swap.
+    /// The caller may construct SaveFile directly, bypassing YAML parsing.
+    fn validate_runtime_header(&self) -> Result<(), String> {
+        let runtime = &self.runtime;
+        let invalid_camera = runtime.play_cam.as_ref().is_some_and(|camera| {
+            !camera.pos.iter().all(|v| v.is_finite())
+                || !camera.yaw.is_finite()
+                || !camera.pitch.is_finite()
+                || !camera.roll.is_finite()
+        });
+        if !runtime.play_time_s.is_finite()
+            || runtime.play_time_s < 0.
+            || !runtime.machine_fade_scale.is_finite()
+            || runtime.machine_fade_scale < 0.
+            || invalid_camera
+        {
+            return Err("некорректное время, скорость перехода или камера сейва".into());
+        }
+        Ok(())
+    }
+
     /// Сериализация в YAML.
     pub fn to_yaml(&self) -> Result<String, String> {
+        self.validate_runtime_header()?;
         serde_yaml_ng::to_string(self).map_err(|e| format!("сериализация сейва: {e}"))
     }
 
@@ -400,6 +422,7 @@ impl SaveFile {
         if f.runtime.alife.as_ref().is_some_and(|a|a.schema>3||a.logical.schema>2){
             return Err("unsupported Simulation LOD save schema".into());
         }
+        f.validate_runtime_header()?;
         let active = crate::mods::stamps();
         if f.mods != active {
             log::warn!(
@@ -736,6 +759,7 @@ impl World {
     /// Путь/имя текущей сцены сохраняются: контент сейва самодостаточен, а
     /// в редакторе Stop всё равно откатывает редакторский снимок.
     pub fn apply_save(&mut self, save: &SaveFile) -> Result<(), String> {
+        save.validate_runtime_header()?;
         if save.version > GESAVE_VERSION {
             return Err(format!(
                 "сейв версии {} — редактор понимает до {GESAVE_VERSION}",
@@ -1248,6 +1272,43 @@ mod tests {
         assert_eq!(save.version, GESAVE_VERSION);
         assert!(save.to_yaml().unwrap().starts_with("version: 2\n"));
         assert!(SaveFile::from_yaml("version: 1\nname: x\nscene: \"\"\nges: \"{}\"\nruntime: { alife: null, simulation: null }\n").is_err());
+    }
+
+    #[test]
+    fn invalid_runtime_header_rejected_before_world_replacement() {
+        let scene = crate::scene::SceneData::demo();
+        let mut world = World::from_scene(&scene);
+        let before = world.capture_save("before").unwrap().ges;
+        let initial_cam = world.play_cam;
+        let initial_time = world.play_time_s;
+        for variant in 0..5 {
+            let mut save = world.capture_save("bad").unwrap();
+            match variant {
+                0 => save.runtime.play_time_s = f32::NAN,
+                1 => save.runtime.play_time_s = -1.,
+                2 => save.runtime.machine_fade_scale = f32::INFINITY,
+                3 => save.runtime.play_cam = Some(PlayCameraSave {
+                    pos: [f32::NAN, 0., 0.],
+                    yaw: 0.,
+                    pitch: 0.,
+                    roll: 0.,
+                }),
+                _ => save.runtime.play_cam = Some(PlayCameraSave {
+                    pos: [0.; 3],
+                    yaw: f32::INFINITY,
+                    pitch: 0.,
+                    roll: 0.,
+                }),
+            }
+            assert!(save.to_yaml().is_err(), "variant {variant}");
+            assert!(world.apply_save(&save).is_err(), "variant {variant}");
+            assert_eq!(world.capture_save("after").unwrap().ges, before);
+            assert_eq!(world.play_time_s, initial_time);
+            assert_eq!(world.play_cam, initial_cam);
+            if let Ok(source) = serde_yaml_ng::to_string(&save) {
+                assert!(SaveFile::from_yaml(&source).is_err(), "variant {variant}");
+            }
+        }
     }
 
     #[test]
