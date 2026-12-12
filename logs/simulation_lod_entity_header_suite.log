@@ -1,0 +1,160 @@
+   Compiling graphon_simulation v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_simulation)
+warning: unreachable pattern
+   --> crates\graphon_behavior\src\vehicle.rs:918:13
+    |
+918 |             _ => false,
+    |             ^ no value can reach this
+    |
+note: multiple earlier patterns match some of the same values
+   --> crates\graphon_behavior\src\vehicle.rs:918:13
+    |
+911 |               TransmissionGear::Reverse => forward_speed > stop_speed,
+    |               ------------------------- matches some of the same values
+912 | /             TransmissionGear::Forward1
+913 | |             | TransmissionGear::Forward2
+914 | |             | TransmissionGear::Forward3
+915 | |             | TransmissionGear::Forward4
+916 | |             | TransmissionGear::Forward5 => forward_speed < -stop_speed,
+    | |________________________________________- matches some of the same values
+917 |               TransmissionGear::Neutral => false,
+    |               ------------------------- matches some of the same values
+918 |               _ => false,
+    |               ^ collectively making this unreachable
+    = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `forces` is never used
+   --> crates\graphon_behavior\src\vehicle.rs:345:8
+    |
+301 | impl TireModel {
+    | -------------- method in this implementation
+...
+345 |     fn forces(self, slip_ratio: f32, slip_angle: f32, load_limit: f32) -> (f32, f32) {
+    |        ^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `clamp_length` is never used
+    --> crates\graphon_behavior\src\vehicle.rs:2184:4
+     |
+2184 | fn clamp_length(v: Vec3, max_length: f32) -> Vec3 {
+     |    ^^^^^^^^^^^^
+
+warning: `graphon_behavior` (lib) generated 3 warnings
+   Compiling graphon_navigation v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_navigation)
+   Compiling graphon_alife v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_alife)
+warning: unused import: `BTreeSet`
+ --> crates\graphon_alife\src\living_world.rs:3:33
+  |
+3 | use std::collections::{BTreeMap,BTreeSet};
+  |                                 ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `BTreeSet`
+ --> crates\graphon_alife\src\combat.rs:6:34
+  |
+6 | use std::collections::{BTreeMap, BTreeSet};
+  |                                  ^^^^^^^^
+
+warning: variable does not need to be mutable
+   --> crates\graphon_alife\src\cognition.rs:416:24
+    |
+416 |         max_work:usize,mut locked:impl FnMut(AgentId)->bool,
+    |                        ----^^^^^^
+    |                        |
+    |                        help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates\graphon_alife\src\cognition.rs:417:9
+    |
+417 |         mut claim_allowed:impl FnMut(AgentId,TerrainId,TaskId)->bool,
+    |         ----^^^^^^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: unused variable: `now`
+   --> crates\graphon_alife\src\combat.rs:189:43
+    |
+189 |     pub fn restore(saved:CombatCheckpoint,now:SimulationTick,registry:&AgentRegistry)->Result<Self,CombatError>{
+    |                                           ^^^ help: if this is intentional, prefix it with an underscore: `_now`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `graphon_alife` (lib) generated 5 warnings (run `cargo fix --lib -p graphon_alife` to apply 5 suggestions)
+warning: `graphon_alife` (lib test) generated 5 warnings (5 duplicates)
+    Finished `test` profile [optimized + debuginfo] target(s) in 2m 28s
+     Running unittests src\lib.rs (target/simulation-lod-core\debug\deps\graphon_alife-99a9ba65899c9a90.exe)
+
+running 23 tests
+test clock::tests::exact_boundary_and_debt ... ok
+test clock::tests::fractional_time_is_not_discarded ... ok
+test clock::tests::tick_overflow_does_not_consume_debt ... ok
+test clock::tests::invalid_inputs_are_transactional ... ok
+test conformance::long_world_simulation ... ignored, opt-in 1/7/30-day stress; no automated short-job trigger
+test clock::tests::exact_elapsed_is_partition_independent ... ok
+test conformance::quest_lease_priority_and_release ... ok
+test conformance::invalid_portal_and_stale_command_fail_closed ... ok
+test conformance::protected_story_agent_cannot_die_or_cross_quest_region ... ok
+test id::tests::ticks_allow_zero_and_reject_wraparound ... ok
+test conformance::inventory_owner_unique_after_roundtrip ... ok
+test lod::four_level_tests::four_levels_and_legacy_event_migration ... ok
+test conformance::authored_object_registration_batch_is_atomic_and_legacy_compatible ... ok
+test id::tests::ids_are_nonzero_and_round_trip_without_float_conversion ... ok
+test conformance::invalid_schema_fails_without_modifying_running_world ... ok
+test conformance::mixed_assembly_relocation_is_atomic_and_invalidates_old_generation ... ok
+test conformance::smart_terrain_retires_cross_region_claim_even_without_decision_budget ... ok
+test conformance::same_seed_same_canonical_state_and_different_seeds_distinct_streams ... ok
+test conformance::mixed_registry_shares_ids_and_restores_legacy_and_generic_records ... ok
+test model::header_tests::canonical_header_drives_agent_fields_and_preserves_legacy_yaml ... ok
+test conformance::reverse_executor_commit_matches_serial ... ok
+test conformance::frame_cadence_equivalence ... ok
+test conformance::checkpoint_vs_uninterrupted_replay ... ok
+
+test result: ok. 22 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\foundation.rs (target/simulation-lod-core\debug\deps\foundation-e0b8a844d183ed34.exe)
+
+running 7 tests
+test transition_rollback_generation_and_revision_guards ... ok
+test load_rejects_bad_ids_links_claims_and_health ... ok
+test worker_failure_retains_tick_and_cursors ... ok
+test claims_death_and_snapshot_conflicts_are_stable ... ok
+test pause_scale_debt_and_save_resume ... ok
+test fps_30_60_144_same_log_and_hash_under_budget ... ok
+test registry_round_trip_10000_and_tombstones ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+
+     Running tests\living_world.rs (target/simulation-lod-core\debug\deps\living_world-f7e0b40be8e2f1da.exe)
+
+running 19 tests
+test hierarchical_routes_respect_disconnected_local_islands ... ok
+test completed_portal_is_not_restarted_if_closed_in_flight ... ok
+test lod_hysteresis_dwell_and_unloaded_critical ... ok
+test route_closure_and_disconnected ... ok
+test inventory_is_not_duplicated_or_lost_on_death ... ok
+test region_cycles_pins_stale_tokens_and_rollback ... ok
+test transfer_region_ownership_repeatedly_without_duplicates ... ok
+test offline_travel_fps_independent ... ok
+test hundred_online_offline_cycles_preserve_authority ... ok
+test simulation_profile_drives_scheduler_and_survives_checkpoint ... ok
+test independent_channels_drive_offline_cadence_and_roundtrip ... ok
+test portal_capacity_queues_and_pins_survive_checkpoint ... ok
+test staged_transform_does_not_overwrite_intervening_physical_motion ... ok
+test staged_transform_commits_once_after_checkpoint_and_lod_handoffs ... ok
+test nested_run_graph_survives_checkpoint_and_lod_handoffs ... ok
+test delay_survives_checkpoint_and_lod_handoffs_without_early_completion ... ok
+test for_loop_survives_lod_handoffs_and_checkpoint ... ok
+test local_motion_save_resume_and_exact_arrival ... ok
+test shared_behavior_action_survives_mode_switch_and_checkpoint ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests graphon_alife
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

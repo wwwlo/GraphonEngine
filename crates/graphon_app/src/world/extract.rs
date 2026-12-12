@@ -324,7 +324,9 @@ impl World {
                         return None;
                     }
                     let object = self.instances.get(a.instance)?;
-                    if !self.simulation_rendering_enabled(object.id) { return None; }
+                    if !self.simulation_rendering_enabled(object.id) {
+                        return None;
+                    }
                     let skin = self.meshes.skin_of(object.instance.mesh)?;
                     let skel = super::anim::pick_skeleton(
                         a.skeleton_asset
@@ -373,17 +375,24 @@ impl World {
         }
         let mut rest_pose = Vec::new();
         for (i, o) in self.instances.iter().enumerate() {
-            if !self.simulation_rendering_enabled(o.id) { continue; }
+            if !self.simulation_rendering_enabled(o.id) {
+                continue;
+            }
             let Some(skin) = self.meshes.skin_of(o.instance.mesh) else {
                 continue;
             };
             skin_bases[i] = skin_palette.len() as u32;
             // A detached animation channel supplies a frozen palette;
             // do not sample a controller or rebuild a rest pose for it.
-            if let Some(frozen)=self.simulation_frozen_animation(o.id).filter(|state|
-                state.mesh==self.meshes.name_of(o.instance.mesh)
-                &&state.joints==skin.skeleton.names
-                &&state.palette.len()==skin.skeleton.num_joints().min(skin.skeleton.inverse_binds.len())){
+            if let Some(frozen) = self.simulation_frozen_animation(o.id).filter(|state| {
+                state.mesh == self.meshes.name_of(o.instance.mesh)
+                    && state.joints == skin.skeleton.names
+                    && state.palette.len()
+                        == skin
+                            .skeleton
+                            .num_joints()
+                            .min(skin.skeleton.inverse_binds.len())
+            }) {
                 skin_palette.extend(frozen.palette.iter().map(Mat4::from_cols_array));
                 continue;
             }
@@ -746,12 +755,9 @@ impl World {
         let mut surface_values: Vec<u32> = Vec::new();
         let mut material_values: Vec<u32> = Vec::new();
         let billboard_up = view.inverse().y_axis.truncate();
-        for (i, o) in self
-            .instances
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| self.simulation_rendering_enabled(o.id) && self.visible_in_editor(o.id) && !o.nav_source)
-        {
+        for (i, o) in self.instances.iter().enumerate().filter(|(_, o)| {
+            self.simulation_rendering_enabled(o.id) && self.visible_in_editor(o.id) && !o.nav_source
+        }) {
             // Материал-ассет (43): задан — поверхность объекта полностью
             // определяется ассетом (PBR/текстура/шейдер/параметры); оверрайды
             // объекта (SG9/42d) мержатся поверх. Нет — inline-материал.
@@ -819,8 +825,14 @@ impl World {
                     // a source-mesh transform to the quad's velocity path.
                     (mesh, proxy_model, proxy_model, Some(0), 0, &[][..])
                 } else {
-                    (o.instance.mesh, model, prev_model, self.simulation_render_quality_override(o),
-                     skin_bases[i], o.instance.morph_weights.as_slice())
+                    (
+                        o.instance.mesh,
+                        model,
+                        prev_model,
+                        self.simulation_render_quality_override(o),
+                        skin_bases[i],
+                        o.instance.morph_weights.as_slice(),
+                    )
                 };
             let mut push = |material,
                             transparent,
@@ -1503,12 +1515,11 @@ impl World {
         let mut pending = Vec::new();
         let mut used = std::collections::HashSet::new();
         let mut cache = self.scatter_model_cache.borrow_mut();
-        for (object_index, object) in self
-            .instances
-            .iter()
-            .enumerate()
-            .filter(|(_, object)| self.simulation_rendering_enabled(object.id) && self.visible_in_editor(object.id) && !object.nav_source)
-        {
+        for (object_index, object) in self.instances.iter().enumerate().filter(|(_, object)| {
+            self.simulation_rendering_enabled(object.id)
+                && self.visible_in_editor(object.id)
+                && !object.nav_source
+        }) {
             if let Some(field) = &object.grass {
                 used.insert((object.id, GRASS_MODEL_LAYER));
                 let input_key = scatter_input_key(
@@ -1992,11 +2003,15 @@ fn animation_lod_for(
     {
         return AnimationLod::Full;
     }
-    if let Some(lod)=world.simulation_channel_for_entity(object.id,graphon_alife::SimulationChannel::Animation){
-        return match lod{
-            graphon_alife::AiLod::Full=>AnimationLod::Full,
-            graphon_alife::AiLod::Reduced=>AnimationLod::Half,
-            graphon_alife::AiLod::Abstract|graphon_alife::AiLod::Strategic=>AnimationLod::Quarter,
+    if let Some(lod) =
+        world.simulation_channel_for_entity(object.id, graphon_alife::SimulationChannel::Animation)
+    {
+        return match lod {
+            graphon_alife::AiLod::Full => AnimationLod::Full,
+            graphon_alife::AiLod::Reduced => AnimationLod::Half,
+            graphon_alife::AiLod::Abstract | graphon_alife::AiLod::Strategic => {
+                AnimationLod::Quarter
+            }
         };
     }
     let delta = object.instance.transform.w_axis.truncate() - camera;

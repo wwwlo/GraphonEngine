@@ -76,12 +76,24 @@ impl World {
         }
         // Animation resources are addressed by stable asset UID, not by
         // the additive world's local mesh indices.
-        for (uid, v) in additive.nla_assets { self.nla_assets.entry(uid).or_insert(v); }
-        for (uid, v) in additive.nla_paths { self.nla_paths.entry(uid).or_insert(v); }
-        for (uid, v) in additive.machines { self.machines.entry(uid).or_insert(v); }
-        for (uid, v) in additive.machine_paths { self.machine_paths.entry(uid).or_insert(v); }
-        for (uid, v) in additive.skeleton_assets { self.skeleton_assets.entry(uid).or_insert(v); }
-        for (uid, v) in additive.skeleton_paths { self.skeleton_paths.entry(uid).or_insert(v); }
+        for (uid, v) in additive.nla_assets {
+            self.nla_assets.entry(uid).or_insert(v);
+        }
+        for (uid, v) in additive.nla_paths {
+            self.nla_paths.entry(uid).or_insert(v);
+        }
+        for (uid, v) in additive.machines {
+            self.machines.entry(uid).or_insert(v);
+        }
+        for (uid, v) in additive.machine_paths {
+            self.machine_paths.entry(uid).or_insert(v);
+        }
+        for (uid, v) in additive.skeleton_assets {
+            self.skeleton_assets.entry(uid).or_insert(v);
+        }
+        for (uid, v) in additive.skeleton_paths {
+            self.skeleton_paths.entry(uid).or_insert(v);
+        }
         // Кэши резолва материалов/параметров описывают прежний состав мира.
         self.material_asset_cache.borrow_mut().clear();
         self.sg_param_cache.borrow_mut().clear();
@@ -169,9 +181,12 @@ impl World {
             ids.extend(additive.fog_volume_nodes.iter().map(|v| v.id));
             ids.extend(additive.reflection_probe_nodes.iter().map(|v| v.id));
             self.fog_volume_nodes.append(&mut additive.fog_volume_nodes);
-            self.reflection_probe_nodes.append(&mut additive.reflection_probe_nodes);
+            self.reflection_probe_nodes
+                .append(&mut additive.reflection_probe_nodes);
             self.probe_volumes.append(&mut additive.probe_volumes);
-            for (rel, doc) in additive.ui_src { self.ui_src.entry(rel).or_insert(doc); }
+            for (rel, doc) in additive.ui_src {
+                self.ui_src.entry(rel).or_insert(doc);
+            }
         }
 
         // Явный порядок детей (v2): аддитивные корни и дети дописываются
@@ -267,7 +282,16 @@ fn remap_instance(
     for sm in o.instance.surface_mats.values_mut() {
         remap_material(&mut sm.material, tex_remap, data_remap);
     }
-    if let Some(scatter)=&mut o.scatter{for ty in &mut scatter.types{for variant in &mut ty.variants{variant.mesh=mesh_remap[variant.mesh.0 as usize];if let Some(mat)=&mut variant.material{remap_material(mat,tex_remap,data_remap);}}}}
+    if let Some(scatter) = &mut o.scatter {
+        for ty in &mut scatter.types {
+            for variant in &mut ty.variants {
+                variant.mesh = mesh_remap[variant.mesh.0 as usize];
+                if let Some(mat) = &mut variant.material {
+                    remap_material(mat, tex_remap, data_remap);
+                }
+            }
+        }
+    }
 }
 
 fn remap_material(

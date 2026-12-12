@@ -38,6 +38,28 @@ pub struct AudioDevice {
 unsafe impl Send for AudioDevice {}
 
 impl AudioDevice {
+    /// ALC_EXT_disconnect reports unplugged outputs. Older implementations
+    /// without the extension continue to use per-operation AL error checks.
+    pub fn is_connected(&self) -> Result<bool, String> {
+        let api = ffi::api().map_err(str::to_owned)?;
+        unsafe {
+            if (api.alcIsExtensionPresent)(self.device, c"ALC_EXT_disconnect".as_ptr()) == 0 {
+                return Ok(true);
+            }
+            (api.alcGetError)(self.device);
+            let mut connected = 0;
+            (api.alcGetIntegerv)(self.device, consts::ALC_CONNECTED, 1, &mut connected);
+            let error = (api.alcGetError)(self.device);
+            if error != consts::ALC_NO_ERROR {
+                return Err(format!(
+                    "query device connection: {}",
+                    ffi::alc_error_name(error)
+                ));
+            }
+            Ok(connected != 0)
+        }
+    }
+
     /// Открытие устройства по умолчанию + контекст с запросом HRTF.
     /// Ошибка — нормальный исход (нет аудиовыхода/занято): вызывающий
     /// переходит в режим «движок без звука».

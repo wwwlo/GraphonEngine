@@ -17,10 +17,14 @@ pub mod effects;
 pub mod ffi;
 pub mod system;
 pub mod tone;
+pub mod voice;
 
 pub use buffer::{AudioAsset, AudioLibrary};
 pub use device::AudioDevice;
 pub use effects::{EchoParams, ReverbParams, ReverbPreset};
 pub use system::{
     AudioFrame, AudioSettings, AudioSystem, EmitterFrame, OneShotGroup, OneShotOptions,
+};
+pub use voice::{
+    OneShotCheckpoint, PhysicalVoiceState, VoiceCheckpoint, VoiceEvent, VoicePolicy, VoiceStatus,
 };

@@ -47,6 +47,7 @@ pub mod consts {
     pub const AL_REFERENCE_DISTANCE: i32 = 0x1020;
     pub const AL_ROLLOFF_FACTOR: i32 = 0x1021;
     pub const AL_MAX_DISTANCE: i32 = 0x1023;
+    pub const AL_SAMPLE_OFFSET: i32 = 0x1025;
     pub const AL_FORMAT_MONO8: i32 = 0x1100;
     pub const AL_FORMAT_MONO16: i32 = 0x1101;
     pub const AL_FORMAT_STEREO8: i32 = 0x1102;
@@ -70,6 +71,7 @@ pub mod consts {
 
     // ---- alc.h ----
     pub const ALC_FALSE: i32 = 0;
+    pub const ALC_CONNECTED: i32 = 0x313;
     pub const ALC_TRUE: i32 = 1;
     pub const ALC_MAJOR_VERSION: i32 = 0x1000;
     pub const ALC_MINOR_VERSION: i32 = 0x1001;
@@ -402,6 +404,8 @@ mod tests {
         assert_eq!(consts::AL_STOPPED, 0x1014);
         assert_eq!(consts::AL_REFERENCE_DISTANCE, 0x1020);
         assert_eq!(consts::AL_MAX_DISTANCE, 0x1023);
+        assert_eq!(consts::AL_SAMPLE_OFFSET, 0x1025);
+        assert_eq!(consts::ALC_CONNECTED, 0x313);
         assert_eq!(consts::AL_FORMAT_MONO_FLOAT32, 0x10010);
         assert_eq!(consts::AL_FORMAT_STEREO_FLOAT32, 0x10011);
         assert_eq!(consts::AL_DOPPLER_FACTOR, 0xC000);

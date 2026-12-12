@@ -43,7 +43,12 @@ pub struct SaveSlotInfo {
 /// Рантайм-состояние, не покрываемое .ges.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Default)]
 pub struct RuntimeSave {
-    #[serde(default, rename = "simulation", alias = "alife", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "simulation",
+        alias = "alife",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub alife: Option<super::alife::AlifeSave>,
     #[serde(default)]
     pub play_time_s: f32,
@@ -401,6 +406,65 @@ impl SaveFile {
         {
             return Err("некорректное время, скорость перехода или камера сейва".into());
         }
+        // Callers can construct SaveFile directly. Reject malformed late-applied
+        // runtime sections before any destructive replacement of the live world.
+        let valid_id = |id: u64| id != 0 && id != u64::MAX;
+        if let Some(ui) = runtime.ui.as_deref() {
+            serde_yaml_ng::from_str::<graphon_ui::UiDocument>(ui)
+                .map_err(|e| format!("некорректный UI-документ сейва: {e}"))?;
+        }
+        if runtime.physics.iter().any(|body| {
+            !valid_id(body.entity)
+                || !body
+                    .transform
+                    .iter()
+                    .chain(&body.lin)
+                    .chain(&body.ang)
+                    .all(|v| v.is_finite())
+        }) {
+            return Err("некорректное физическое тело сейва".into());
+        }
+        if runtime.ragdolls.iter().any(|ragdoll| {
+            !valid_id(ragdoll.entity)
+                || !ragdoll.blend.is_finite()
+                || !(0.0..=1.0).contains(&ragdoll.blend)
+                || ragdoll.pose.iter().any(|pose| {
+                    !pose
+                        .t
+                        .iter()
+                        .chain(&pose.r)
+                        .chain(&pose.s)
+                        .all(|v| v.is_finite())
+                })
+        }) {
+            return Err("некорректная кукла сейва".into());
+        }
+        if runtime.animators.iter().any(|animator| {
+            !valid_id(animator.entity)
+                || animator.layers.iter().flatten().any(|clip| {
+                    !clip.time.is_finite() || !clip.speed.is_finite() || !clip.weight.is_finite()
+                })
+        }) {
+            return Err("некорректный аниматор сейва".into());
+        }
+        if runtime.particles.iter().any(|particle| {
+            !valid_id(particle.node)
+                || !particle.time.is_finite()
+                || particle.time < 0.0
+                || !particle.spawn_acc.is_finite()
+                || particle.spawn_acc < 0.0
+        }) {
+            return Err("некорректное состояние частиц сейва".into());
+        }
+        if runtime.bg_slots.iter().any(|slot| {
+            !valid_id(slot.target)
+                || slot
+                    .claims
+                    .iter()
+                    .any(|claim| !valid_id(claim.claimant) || !claim.expires.is_finite())
+        }) {
+            return Err("некорректная заявка слота Behavior сейва".into());
+        }
         Ok(())
     }
 
@@ -419,7 +483,11 @@ impl SaveFile {
                 f.version
             ));
         }
-        if f.runtime.alife.as_ref().is_some_and(|a|a.schema>3||a.logical.schema>2){
+        if f.runtime
+            .alife
+            .as_ref()
+            .is_some_and(|a| a.schema > 3 || a.logical.schema > 2)
+        {
             return Err("unsupported Simulation LOD save schema".into());
         }
         f.validate_runtime_header()?;
@@ -447,19 +515,24 @@ impl SaveFile {
             }
         }
         use std::io::Write;
-        static NEXT_TEMP:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
-        let suffix=NEXT_TEMP.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
-        let temp=path.with_extension(format!("gesave.tmp-{}-{suffix}",std::process::id()));
-        let mut file=std::fs::OpenOptions::new().write(true).create_new(true)
-            .open(&temp).map_err(|e|format!("save temp {temp:?}: {e}"))?;
-        let write=file.write_all(body.as_bytes()).and_then(|_|file.sync_all());
+        static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let suffix = NEXT_TEMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp = path.with_extension(format!("gesave.tmp-{}-{suffix}", std::process::id()));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|e| format!("save temp {temp:?}: {e}"))?;
+        let write = file
+            .write_all(body.as_bytes())
+            .and_then(|_| file.sync_all());
         drop(file);
-        if let Err(e)=write {
-            let _=std::fs::remove_file(&temp);
+        if let Err(e) = write {
+            let _ = std::fs::remove_file(&temp);
             return Err(format!("save sync {temp:?}: {e}"));
         }
-        if let Err(e)=std::fs::rename(&temp,path){
-            let _=std::fs::remove_file(&temp);
+        if let Err(e) = std::fs::rename(&temp, path) {
+            let _ = std::fs::remove_file(&temp);
             return Err(format!("atomic save replace {path:?}: {e}"));
         }
         Ok(())
@@ -478,47 +551,108 @@ impl World {
     /// рантаймы скриптов — только в Play (вне его play_bg пуст).
     /// Persist only the regional runtimes, without the global A-Life
     /// checkpoint or unrelated loaded entities.
-    pub(super) fn capture_alife_region_runtime(&self,ids:&std::collections::BTreeSet<u64>)->Result<String,String>{
-        let reg=crate::behavior_graph::bg_registry();
-        let state=RuntimeSave{
-            play_time_s:self.play_time_s,
-            bg:self.play_bg.iter().filter(|p|ids.contains(&p.entity)).map(|p|BgInstanceSave{
-                entity:p.entity,graph_uid:p.graph_uid,
-                rt:crate::behavior_graph::save_runtime(&p.rt,&p.plan.graph,&reg,"A-Life dormant region"),
-            }).collect(),
-            animators:self.capture_animators().into_iter().filter(|a|ids.contains(&a.entity)).collect(),
-            particles:self.particle_sim.save_states().into_iter().filter(|p|ids.contains(&p.node)).collect(),
+    pub(super) fn capture_alife_region_runtime(
+        &self,
+        ids: &std::collections::BTreeSet<u64>,
+    ) -> Result<String, String> {
+        let reg = crate::behavior_graph::bg_registry();
+        let state = RuntimeSave {
+            play_time_s: self.play_time_s,
+            bg: self
+                .play_bg
+                .iter()
+                .filter(|p| ids.contains(&p.entity))
+                .map(|p| BgInstanceSave {
+                    entity: p.entity,
+                    graph_uid: p.graph_uid,
+                    rt: crate::behavior_graph::save_runtime(
+                        &p.rt,
+                        &p.plan.graph,
+                        &reg,
+                        "A-Life dormant region",
+                    ),
+                })
+                .collect(),
+            animators: self
+                .capture_animators()
+                .into_iter()
+                .filter(|a| ids.contains(&a.entity))
+                .collect(),
+            particles: self
+                .particle_sim
+                .save_states()
+                .into_iter()
+                .filter(|p| ids.contains(&p.node))
+                .collect(),
             ..Default::default()
         };
-        serde_yaml_ng::to_string(&state).map_err(|e|format!("region runtime: {e}"))
+        serde_yaml_ng::to_string(&state).map_err(|e| format!("region runtime: {e}"))
     }
 
-    pub(super) fn parse_alife_region_runtime(text:&str,ids:&std::collections::BTreeSet<u64>)->Result<RuntimeSave,String>{
-        if text.is_empty(){return Ok(RuntimeSave::default())}
-        let state:RuntimeSave=serde_yaml_ng::from_str(text).map_err(|e|format!("region runtime: {e}"))?;
-        let mut graphs=std::collections::BTreeSet::new();
-        let mut animators=std::collections::BTreeSet::new();
-        let mut particles=std::collections::BTreeSet::new();
-        if !state.play_time_s.is_finite()||state.play_time_s<0.||state.alife.is_some()||!state.physics.is_empty()||!state.ragdolls.is_empty()
-            ||state.bg.iter().any(|g|!ids.contains(&g.entity)||!graphs.insert((g.entity,g.graph_uid))||g.rt.pending.iter().any(|(due,_)|!due.is_finite()))
-            ||state.animators.iter().any(|a|!ids.contains(&a.entity)||!animators.insert(a.entity))
-            ||state.particles.iter().any(|p|!ids.contains(&p.node)||!particles.insert(p.node)||!p.time.is_finite()||!p.spawn_acc.is_finite()){
-            return Err("invalid regional runtime ownership".into())
+    pub(super) fn parse_alife_region_runtime(
+        text: &str,
+        ids: &std::collections::BTreeSet<u64>,
+    ) -> Result<RuntimeSave, String> {
+        if text.is_empty() {
+            return Ok(RuntimeSave::default());
+        }
+        let state: RuntimeSave =
+            serde_yaml_ng::from_str(text).map_err(|e| format!("region runtime: {e}"))?;
+        let mut graphs = std::collections::BTreeSet::new();
+        let mut animators = std::collections::BTreeSet::new();
+        let mut particles = std::collections::BTreeSet::new();
+        if !state.play_time_s.is_finite()
+            || state.play_time_s < 0.
+            || state.alife.is_some()
+            || !state.physics.is_empty()
+            || !state.ragdolls.is_empty()
+            || state.bg.iter().any(|g| {
+                !ids.contains(&g.entity)
+                    || !graphs.insert((g.entity, g.graph_uid))
+                    || g.rt.pending.iter().any(|(due, _)| !due.is_finite())
+            })
+            || state
+                .animators
+                .iter()
+                .any(|a| !ids.contains(&a.entity) || !animators.insert(a.entity))
+            || state.particles.iter().any(|p| {
+                !ids.contains(&p.node)
+                    || !particles.insert(p.node)
+                    || !p.time.is_finite()
+                    || !p.spawn_acc.is_finite()
+            })
+        {
+            return Err("invalid regional runtime ownership".into());
         }
         Ok(state)
     }
 
-    pub(super) fn restore_alife_region_runtime(&mut self,mut state:RuntimeSave){
-        for g in &mut state.bg{for (due,_) in &mut g.rt.pending{*due=self.play_time_s+(*due-state.play_time_s).max(0.);}}
-        let save=SaveFile{version:GESAVE_VERSION,name:"A-Life dormant region".into(),scene:String::new(),mods:Vec::new(),ges:String::new(),runtime:state};
+    pub(super) fn restore_alife_region_runtime(&mut self, mut state: RuntimeSave) {
+        for g in &mut state.bg {
+            for (due, _) in &mut g.rt.pending {
+                *due = self.play_time_s + (*due - state.play_time_s).max(0.);
+            }
+        }
+        let save = SaveFile {
+            version: GESAVE_VERSION,
+            name: "A-Life dormant region".into(),
+            scene: String::new(),
+            mods: Vec::new(),
+            ges: String::new(),
+            runtime: state,
+        };
         self.apply_save_bg(&save);
         self.apply_save_anim(&save);
         self.apply_save_particles(&save);
     }
 
     pub fn capture_save(&self, name: &str) -> Result<SaveFile, String> {
-        if self.alife_session.is_some()&&self.play_bg.iter().any(|p|p.rt.async_pending_count()!=0){
-            return Err("A-Life save requires a safe point: Behavior async tasks are still running".into())
+        if self.alife_session.is_some()
+            && self.play_bg.iter().any(|p| p.rt.async_pending_count() != 0)
+        {
+            return Err(
+                "A-Life save requires a safe point: Behavior async tasks are still running".into(),
+            );
         }
         let scene = SceneData::from_world(self);
         let ges = scene.to_ges_string(Some(&self.assets))?;
@@ -772,13 +906,27 @@ impl World {
         // Preflight logical and physical entity ownership on a staged World.
         // A bad A-Life binding cannot destroy the running session.
         let staged = if let Some(alife) = &save.runtime.alife {
-            if alife.suspended_physics.values().any(|state|save.runtime.physics.iter().any(|body|body.entity==state.node_uid)){
+            if alife.suspended_physics.values().any(|state| {
+                save.runtime
+                    .physics
+                    .iter()
+                    .any(|body| body.entity == state.node_uid)
+            }) {
                 return Err("suspended physics conflicts with saved live body".into());
             }
-            if alife.suspended_animation.values().any(|state|save.runtime.animators.iter().any(|a|a.entity==state.node_uid)){
+            if alife.suspended_animation.values().any(|state| {
+                save.runtime
+                    .animators
+                    .iter()
+                    .any(|a| a.entity == state.node_uid)
+            }) {
                 return Err("suspended animation conflicts with saved live controller".into());
             }
-            if alife.suspended_behavior.values().any(|state|save.runtime.bg.iter().any(|b|b.entity==state.node_uid)){
+            if alife
+                .suspended_behavior
+                .values()
+                .any(|state| save.runtime.bg.iter().any(|b| b.entity == state.node_uid))
+            {
                 return Err("suspended Behavior conflicts with saved live runtime".into());
             }
             let mut world = Self::from_scene_in(&scene, &self.assets);
@@ -787,13 +935,19 @@ impl World {
             world.simulation_preload_billboard_assets(&alife.billboard_materials)?;
             let session = world.prepare_alife_restore(alife.clone())?;
             Some((world, session))
-        } else { None };
+        } else {
+            None
+        };
         let paused = self.paused;
         let scene_path = std::mem::take(&mut self.scene_path);
         let scene_name = std::mem::take(&mut self.scene_name);
         let prepared_alife = if let Some((world, session)) = staged {
-            self.replace_with_prepared_scene(world); Some(session)
-        } else { self.replace_with_scene(&scene); None };
+            self.replace_with_prepared_scene(world);
+            Some(session)
+        } else {
+            self.replace_with_scene(&scene);
+            None
+        };
         self.scene_path = scene_path;
         self.scene_name = scene_name;
         self.paused = paused;
@@ -809,7 +963,9 @@ impl World {
             self.apply_save_physics(save);
             self.apply_save_particles(save);
             self.apply_save_anim(save);
-            if let Some(session) = prepared_alife { self.install_alife_restore(session); }
+            if let Some(session) = prepared_alife {
+                self.install_alife_restore(session);
+            }
         }
         // Мутации UI-документа: и в Play (правки ui-set-*), и в редакторе
         // (док пересобран из тех же ui_src — замена эквивалентна).
@@ -855,7 +1011,9 @@ impl World {
     /// Ctrl+S после Stop не должен писать в файл ноды.
     pub fn load_play_scene(&mut self, rel: &str) {
         if self.alife_session.is_some() {
-            log::warn!("A-Life: use region streaming instead of destructive scene replacement: {rel}");
+            log::warn!(
+                "A-Life: use region streaming instead of destructive scene replacement: {rel}"
+            );
             return;
         }
         let path = crate::gltf::resolve_asset_path(rel);
@@ -1071,10 +1229,10 @@ impl World {
     /// цельным плейбеком (bone_speeds/prev_pose — производные, пересчитаются
     /// первым тиком). Сущность без аниматора (контент разошёлся) — warn.
     pub(crate) fn apply_save_anim(&mut self, save: &SaveFile) {
-        self.restore_animators(&save.runtime.animators,&save.name);
+        self.restore_animators(&save.runtime.animators, &save.name);
     }
 
-    pub(super) fn restore_animators(&mut self, states:&[AnimatorSave], name:&str) {
+    pub(super) fn restore_animators(&mut self, states: &[AnimatorSave], name: &str) {
         for a in states {
             let Some(idx) = self.instances.iter().position(|o| o.id == a.entity) else {
                 continue;
@@ -1275,6 +1433,64 @@ mod tests {
     }
 
     #[test]
+    fn late_restore_errors_preserve_live_play_session() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        world.start_play();
+        world.paused = true;
+        world.play_time_s = 17.;
+        let serial = world.scene_serial;
+        let before = world.capture_save("before").unwrap();
+        for stage in 0..6 {
+            let mut save = world.capture_save("bad").unwrap();
+            save.runtime.play_time_s = 42.;
+            match stage {
+                0 => save.runtime.ui = Some("[".into()),
+                1 => save.runtime.physics.push(PhysicsBodySave {
+                    entity: u64::MAX,
+                    transform: Mat4::IDENTITY.to_cols_array(),
+                    lin: [0.; 3],
+                    ang: [0.; 3],
+                }),
+                2 => save.runtime.ragdolls.push(RagdollSave {
+                    entity: u64::MAX,
+                    active: true,
+                    blend: 0.5,
+                    pose: vec![],
+                }),
+                3 => save.runtime.animators.push(AnimatorSave {
+                    entity: u64::MAX,
+                    layers: vec![],
+                    nla: None,
+                    machine: None,
+                }),
+                4 => save.runtime.bg_slots.push(BgSlotSave {
+                    target: 1,
+                    claims: vec![graphon_behavior::BgSlotClaim {
+                        claimant: 2,
+                        index: 0,
+                        expires: f32::NAN,
+                    }],
+                }),
+                _ => save
+                    .runtime
+                    .particles
+                    .push(crate::particles::ParticleSystemSave {
+                        node: u64::MAX,
+                        time: 0.,
+                        spawn_acc: 0.,
+                        burst_pending: false,
+                        rng: 42,
+                    }),
+            }
+            assert!(world.apply_save(&save).is_err(), "stage {stage}");
+            assert_eq!(world.scene_serial, serial);
+            assert!(world.playing && world.paused);
+            assert_eq!(world.play_time_s, 17.);
+            assert_eq!(world.capture_save("before").unwrap().ges, before.ges);
+        }
+    }
+
+    #[test]
     fn invalid_runtime_header_rejected_before_world_replacement() {
         let scene = crate::scene::SceneData::demo();
         let mut world = World::from_scene(&scene);
@@ -1287,18 +1503,22 @@ mod tests {
                 0 => save.runtime.play_time_s = f32::NAN,
                 1 => save.runtime.play_time_s = -1.,
                 2 => save.runtime.machine_fade_scale = f32::INFINITY,
-                3 => save.runtime.play_cam = Some(PlayCameraSave {
-                    pos: [f32::NAN, 0., 0.],
-                    yaw: 0.,
-                    pitch: 0.,
-                    roll: 0.,
-                }),
-                _ => save.runtime.play_cam = Some(PlayCameraSave {
-                    pos: [0.; 3],
-                    yaw: f32::INFINITY,
-                    pitch: 0.,
-                    roll: 0.,
-                }),
+                3 => {
+                    save.runtime.play_cam = Some(PlayCameraSave {
+                        pos: [f32::NAN, 0., 0.],
+                        yaw: 0.,
+                        pitch: 0.,
+                        roll: 0.,
+                    })
+                }
+                _ => {
+                    save.runtime.play_cam = Some(PlayCameraSave {
+                        pos: [0.; 3],
+                        yaw: f32::INFINITY,
+                        pitch: 0.,
+                        roll: 0.,
+                    })
+                }
             }
             assert!(save.to_yaml().is_err(), "variant {variant}");
             assert!(world.apply_save(&save).is_err(), "variant {variant}");

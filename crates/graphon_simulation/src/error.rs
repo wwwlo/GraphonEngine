@@ -24,7 +24,10 @@ impl fmt::Display for SimulationError {
                 min,
                 max,
                 actual,
-            } => write!(f, "simulation.{field}: expected {min}..={max}, got {actual}"),
+            } => write!(
+                f,
+                "simulation.{field}: expected {min}..={max}, got {actual}"
+            ),
             Self::InvalidDelta => f.write_str("simulation delta must be finite and nonnegative"),
             Self::TimeOverflow => f.write_str("simulation clock capacity exceeded"),
         }

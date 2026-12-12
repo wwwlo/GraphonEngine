@@ -850,7 +850,9 @@ impl BgNodeDef for While {
             cx.walk_from(node_id, 0);
             cx.rt.sync_loop_depth -= 1;
             let control = cx.rt.loop_control.take();
-            if cx.rt.suspend.is_some() { return; }
+            if cx.rt.suspend.is_some() {
+                return;
+            }
             if control == Some(LoopControl::Break) {
                 cx.walk_from(node_id, 1);
                 return;
@@ -866,29 +868,47 @@ pub(crate) fn for_range(cx: &mut ExecCx, node: u64, stack_index: usize) -> Optio
     let (start, end, step) = (cx.eval_in_f32(1), cx.eval_in_f32(2), cx.eval_in_f32(3));
     let range = BgForFrame::new(node, stack_index, start, end, step);
     if range.is_none() {
-        cx.rt.warn_once("for-range", "For: требуется целочисленный диапазон F32 и ненулевой шаг");
+        cx.rt.warn_once(
+            "for-range",
+            "For: требуется целочисленный диапазон F32 и ненулевой шаг",
+        );
     }
     range
 }
 
 impl BgNodeDef for For {
-    fn access(&self) -> BgNodeAccess { BgNodeAccess::LOCAL }
-    fn kind_id(&self) -> &'static str { "for" }
-    fn title(&self) -> &'static str { "Цикл For" }
-    fn category(&self) -> BgNodeCategory { BgNodeCategory::Flow }
-    fn inputs(&self) -> &'static [BgPort] { FOR_IN }
-    fn outputs(&self) -> &'static [BgPort] { FOR_OUT }
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
+    fn kind_id(&self) -> &'static str {
+        "for"
+    }
+    fn title(&self) -> &'static str {
+        "Цикл For"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Flow
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        FOR_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        FOR_OUT
+    }
     fn eval_out(&self, node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         (port == 2).then(|| BgValue::F32(cx.rt.continuation.for_index(node.id)))
     }
     // Ordinary graphs retain the synchronous execution model. The same range
     // and index semantics are used by the cooperative portable executor.
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
-        let Some(mut range) = for_range(cx, node.id, usize::MAX) else { return };
+        let Some(mut range) = for_range(cx, node.id, usize::MAX) else {
+            return;
+        };
         let mut iterations = 0;
         while range.in_range() {
             if iterations >= BG_STEP_LIMIT || cx.rt.steps >= BG_STEP_LIMIT {
-                cx.rt.warn_once("for-limit", "For: лимит шагов синхронного графа");
+                cx.rt
+                    .warn_once("for-limit", "For: лимит шагов синхронного графа");
                 return;
             }
             iterations += 1;
@@ -898,8 +918,12 @@ impl BgNodeDef for For {
             cx.rt.sync_loop_depth -= 1;
             cx.rt.continuation.for_frames.pop();
             let control = cx.rt.loop_control.take();
-            if cx.rt.suspend.is_some() { return; }
-            if control == Some(LoopControl::Break) { break; }
+            if cx.rt.suspend.is_some() {
+                return;
+            }
+            if control == Some(LoopControl::Break) {
+                break;
+            }
             range.current += range.step;
         }
         cx.walk_from(node.id, 1);
@@ -907,22 +931,39 @@ impl BgNodeDef for For {
 }
 
 /// Structured control transfers target the nearest enclosing loop.
-pub struct LoopTransfer { control: LoopControl }
+pub struct LoopTransfer {
+    control: LoopControl,
+}
 
 impl BgNodeDef for LoopTransfer {
-    fn access(&self) -> BgNodeAccess { BgNodeAccess::LOCAL }
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
-        match self.control { LoopControl::Break => "break", LoopControl::Continue => "continue" }
+        match self.control {
+            LoopControl::Break => "break",
+            LoopControl::Continue => "continue",
+        }
     }
     fn title(&self) -> &'static str {
-        match self.control { LoopControl::Break => "Прервать цикл", LoopControl::Continue => "Следующая итерация" }
+        match self.control {
+            LoopControl::Break => "Прервать цикл",
+            LoopControl::Continue => "Следующая итерация",
+        }
     }
-    fn category(&self) -> BgNodeCategory { BgNodeCategory::Flow }
-    fn inputs(&self) -> &'static [BgPort] { ONE_IN }
-    fn outputs(&self) -> &'static [BgPort] { NONE_IN }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Flow
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        ONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
     fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
         if cx.rt.sync_loop_depth == 0 {
-            cx.rt.warn_once("loop-transfer", "Break/Continue вне активного цикла");
+            cx.rt
+                .warn_once("loop-transfer", "Break/Continue вне активного цикла");
         } else {
             cx.rt.loop_control = Some(self.control);
         }
@@ -975,16 +1016,28 @@ impl BgNodeDef for Delay {
 /// Duration supplied by a graph data input instead of a fixed parameter.
 pub struct Wait;
 impl BgNodeDef for Wait {
-    fn access(&self) -> BgNodeAccess { BgNodeAccess::LOCAL }
-    fn kind_id(&self) -> &'static str { "wait" }
-    fn title(&self) -> &'static str { "Ожидать (сек.)" }
-    fn category(&self) -> BgNodeCategory { BgNodeCategory::Flow }
-    fn is_latent(&self) -> bool { true }
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
+    fn kind_id(&self) -> &'static str {
+        "wait"
+    }
+    fn title(&self) -> &'static str {
+        "Ожидать (сек.)"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Flow
+    }
+    fn is_latent(&self) -> bool {
+        true
+    }
     fn inputs(&self) -> &'static [BgPort] {
         const IN: &[BgPort] = &[EXEC_IN_PORT, data_in("секунды", BgValue::F32(1.0))];
         IN
     }
-    fn outputs(&self) -> &'static [BgPort] { DELAY_OUT }
+    fn outputs(&self) -> &'static [BgPort] {
+        DELAY_OUT
+    }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let seconds = cx.eval_in_f32(1);
         let deadline = cx.frame.play_time + seconds.max(0.0);
@@ -994,7 +1047,11 @@ impl BgNodeDef for Wait {
         }
         cx.rt.pending.push((deadline, node.id));
         if cx.frame.trace {
-            cx.rt.trace.push(cx.frame.play_time, node.id, BgTraceEventKind::DelaySchedule(seconds.max(0.0)));
+            cx.rt.trace.push(
+                cx.frame.play_time,
+                node.id,
+                BgTraceEventKind::DelaySchedule(seconds.max(0.0)),
+            );
         }
     }
 }
@@ -2687,8 +2744,12 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         Arc::new(Sequence),
         Arc::new(While),
         Arc::new(For),
-        Arc::new(LoopTransfer { control: LoopControl::Break }),
-        Arc::new(LoopTransfer { control: LoopControl::Continue }),
+        Arc::new(LoopTransfer {
+            control: LoopControl::Break,
+        }),
+        Arc::new(LoopTransfer {
+            control: LoopControl::Continue,
+        }),
         Arc::new(Delay),
         Arc::new(Wait),
         Arc::new(crate::async_task::AsyncHash),

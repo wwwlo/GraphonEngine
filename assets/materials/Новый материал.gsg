@@ -1,4 +1,4 @@
-version: 2
+version: 3
 kind: surface
 name: Новый материал
 nodes:
@@ -11,10 +11,10 @@ nodes:
     custom_lighting: '0.0'
 - id: 3
   pos:
-  - -27.022535
-  - 337.93982
+  - -45.58599
+  - 177.61932
   kind: triplanar-texture
-  path: assets/textures/grid.png
+  path: procedural:soft
   clamp: false
 edges:
 - from_node: 3

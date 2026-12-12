@@ -36,11 +36,8 @@ use crate::world::{
 };
 
 pub mod ai_debug_overlay;
-pub mod behavior_debug_overlay;
-pub(crate) mod simulation_lod_panel;
-mod simulation_lod_ui;
 mod alife_nameplates;
-pub(crate) mod simulation_global_graph;
+pub mod behavior_debug_overlay;
 mod brush;
 mod collider_gizmo;
 mod deformable_gizmo;
@@ -62,6 +59,9 @@ mod scenes;
 mod selection;
 mod session;
 mod settings_window;
+pub(crate) mod simulation_global_graph;
+pub(crate) mod simulation_lod_panel;
+mod simulation_lod_ui;
 pub(crate) mod spawn;
 mod spline_overlay;
 pub(crate) mod undo;

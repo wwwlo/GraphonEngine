@@ -117,7 +117,9 @@ fn validate_source(world: &World, o: &WorldObject) -> Result<(), String> {
                 || slot.transparent != o.instance.transparent
         })
     {
-        return Err("billboard requires a static ordinary mesh with more than two triangles".into());
+        return Err(
+            "billboard requires a static ordinary mesh with more than two triangles".into(),
+        );
     }
     let material = if o.instance.material_asset == 0 {
         o.instance.material

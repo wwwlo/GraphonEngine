@@ -32,7 +32,14 @@ macro_rules! persistent_ids {
     };
 }
 
-persistent_ids!(RegionId, PortalId, AssetUid, SmartObjectId, TaskId, ItemInstanceId);
+persistent_ids!(
+    RegionId,
+    PortalId,
+    AssetUid,
+    SmartObjectId,
+    TaskId,
+    ItemInstanceId
+);
 
 /// Monotonic logical time. Unlike persistent object IDs, tick zero is valid.
 ///

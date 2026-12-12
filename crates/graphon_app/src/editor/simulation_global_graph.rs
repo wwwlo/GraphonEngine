@@ -30,8 +30,8 @@ struct GraphState {
     was_live: bool,
     filter: String,
     spatial_sample: Option<crate::simulation_gpu::SpatialBandSample>,
-    overview:Option<Arc<crate::world::alife::SimulationLodOverview>>,
-    selected_channels:Vec<crate::world::alife::SimulationEntityChannel>,
+    overview: Option<Arc<crate::world::alife::SimulationLodOverview>>,
+    selected_channels: Vec<crate::world::alife::SimulationEntityChannel>,
 }
 fn id() -> egui::Id {
     egui::Id::new("alife_global_graph_v1")
@@ -600,11 +600,13 @@ pub(super) fn show(ctx: &egui::Context, world: &World) {
                 state.error = Some(e);
             }
         }
-        state.overview=world.simulation_lod_overview().map(Arc::new);
+        state.overview = world.simulation_lod_overview().map(Arc::new);
         state.last_refresh = now;
     }
-    state.spatial_sample=world.simulation_spatial_sample();
-    state.selected_channels=state.agent.map_or_else(Vec::new,|id|world.simulation_entity_channels(id));
+    state.spatial_sample = world.simulation_spatial_sample();
+    state.selected_channels = state
+        .agent
+        .map_or_else(Vec::new, |id| world.simulation_entity_channels(id));
     show_window(ctx, &mut state);
     ctx.data_mut(|d| d.insert_temp(id(), state));
 }
@@ -630,10 +632,16 @@ fn show_window(ctx: &egui::Context, state: &mut GraphState) -> Option<Rect> {
                 ui.checkbox(&mut state.show_closed, "Закрытые порталы");
                 ui.label(format!("Масштаб {:.0}%", state.zoom * 100.));
             });
-            if let Some(sample)=state.spatial_sample{
-                ui.label(format!("Дистанционные зоны ({}, такт {}): {} / {} / {} / {}",
-                    if sample.gpu{"GPU"}else{"CPU"},sample.tick.get(),
-                    sample.counts[0],sample.counts[1],sample.counts[2],sample.counts[3]));
+            if let Some(sample) = state.spatial_sample {
+                ui.label(format!(
+                    "Дистанционные зоны ({}, такт {}): {} / {} / {} / {}",
+                    if sample.gpu { "GPU" } else { "CPU" },
+                    sample.tick.get(),
+                    sample.counts[0],
+                    sample.counts[1],
+                    sample.counts[2],
+                    sample.counts[3]
+                ));
             }
             if let Some(s) = state.snapshot.clone() {
                 ui.label(format!(
@@ -658,8 +666,12 @@ fn show_window(ctx: &egui::Context, state: &mut GraphState) -> Option<Rect> {
                 });
                 canvas(ui, &s, state);
                 details(ui, &s, state);
-                super::simulation_lod_ui::entity_channels(ui,&state.selected_channels);
-                if let Some(overview)=&state.overview{ui.collapsing("Состояние Simulation LOD",|ui|super::simulation_lod_ui::overview(ui,overview));}
+                super::simulation_lod_ui::entity_channels(ui, &state.selected_channels);
+                if let Some(overview) = &state.overview {
+                    ui.collapsing("Состояние Simulation LOD", |ui| {
+                        super::simulation_lod_ui::overview(ui, overview)
+                    });
+                }
             } else if let Some(e) = &state.error {
                 ui.colored_label(Color32::LIGHT_RED, e);
             }

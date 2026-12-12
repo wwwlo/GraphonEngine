@@ -155,7 +155,8 @@ impl World {
             || !template.objects.iter().any(|o| o.parent.is_none())
         {
             return Err(
-                "нужен корневой меш; камеры, пост-вольюмы и вложенные префабы не поддерживаются".into(),
+                "нужен корневой меш; камеры, пост-вольюмы и вложенные префабы не поддерживаются"
+                    .into(),
             );
         }
         let first = self.instances.len();
@@ -181,11 +182,20 @@ impl World {
         for index in first..self.instances.len() {
             let object = &self.instances[index];
             if let Some(physics) = self.play_physics.as_mut() {
-                if object.enabled && !object.nav_source && object.physics.is_some() && !Self::add_play_object_body(&self.meshes, physics, object) { valid = false; }
+                if object.enabled
+                    && !object.nav_source
+                    && object.physics.is_some()
+                    && !Self::add_play_object_body(&self.meshes, physics, object)
+                {
+                    valid = false;
+                }
             }
             self.ensure_animator(index);
         }
-        if !valid { self.alife_remove_entities(&ids); return Err("не удалось создать физические тела префаба".into()); }
+        if !valid {
+            self.alife_remove_entities(&ids);
+            return Err("не удалось создать физические тела префаба".into());
+        }
         self.apply_prefab_animation(instance_id, template);
         for index in first..self.instances.len() {
             if !self.build_play_ragdoll(index) {
@@ -193,7 +203,10 @@ impl World {
                 return Err("не удалось создать ragdoll игрового префаба".into());
             }
         }
-        if let Err(e)=self.alife_register_spawn(&ids,position){self.alife_remove_entities(&ids);return Err(e)}
+        if let Err(e) = self.alife_register_spawn(&ids, position) {
+            self.alife_remove_entities(&ids);
+            return Err(e);
+        }
         for id in ids {
             let assignment = self
                 .instances

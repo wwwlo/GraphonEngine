@@ -3,6 +3,9 @@
 use graphon_simulation::SimulationTick;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
+mod candidates;
+pub use candidates::*;
+
 pub const MIN_GPU_BATCH: usize = 1024;
 pub const MAX_GPU_BATCH: usize = 1_000_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -553,7 +553,13 @@ impl MeshLibrary {
             cols: Vec::new(),
             generation: crate::next_asset_generation(),
         };
-        if let Some(index)=self.vacant.pop_first(){self.assets[index]=asset;MeshId(index as u32)}else{self.assets.push(asset);MeshId(self.assets.len() as u32-1)}
+        if let Some(index) = self.vacant.pop_first() {
+            self.assets[index] = asset;
+            MeshId(index as u32)
+        } else {
+            self.assets.push(asset);
+            MeshId(self.assets.len() as u32 - 1)
+        }
     }
 
     /// Замена контента на месте (этап 15c, реимпорт ассета): MeshId и имя
@@ -741,7 +747,9 @@ impl MeshLibrary {
     /// Тихий вариант `asset`: None вместо паники (рейкасты мира ходят по
     /// всем инстансам — битый/удалённый хэндл не должен ронять кадр).
     pub fn try_asset(&self, id: MeshId) -> Option<&MeshAsset> {
-        if self.vacant.contains(&(id.0 as usize)){return None}
+        if self.vacant.contains(&(id.0 as usize)) {
+            return None;
+        }
         self.assets.get(id.0 as usize)
     }
 
@@ -754,8 +762,9 @@ impl MeshLibrary {
     pub fn id_of(&self, name: &str) -> Option<MeshId> {
         self.assets
             .iter()
-            .enumerate().find(|(i,a)|!self.vacant.contains(i)&&a.name==name)
-            .map(|(i,_)| MeshId(i as u32))
+            .enumerate()
+            .find(|(i, a)| !self.vacant.contains(i) && a.name == name)
+            .map(|(i, _)| MeshId(i as u32))
             .or_else(|| self.aliases.get(name).copied())
     }
 
@@ -768,19 +777,34 @@ impl MeshLibrary {
     /// Retire only slots proved unreachable by the owning World. Stable
     /// IDs of all retained meshes are preserved. Interior holes use a tiny
     /// procedural placeholder until the next push reuses the slot.
-    pub fn retire_unused(&mut self,live:&std::collections::BTreeSet<u32>,protected:&std::collections::BTreeSet<String>)->usize{
-        let Some(fallback)=self.assets.get(MeshId::CUBE.0 as usize).cloned()else{return 0};
-        let mut count=0;
-        for i in 7..self.assets.len(){
-            if self.vacant.contains(&i)||live.contains(&(i as u32))||protected.contains(&self.assets[i].name){continue}
-            let mut placeholder=fallback.clone();
-            placeholder.name=format!("@retired/{i}");
-            placeholder.generation=crate::next_asset_generation();
-            self.assets[i]=placeholder;
-            self.vacant.insert(i);count+=1;
+    pub fn retire_unused(
+        &mut self,
+        live: &std::collections::BTreeSet<u32>,
+        protected: &std::collections::BTreeSet<String>,
+    ) -> usize {
+        let Some(fallback) = self.assets.get(MeshId::CUBE.0 as usize).cloned() else {
+            return 0;
+        };
+        let mut count = 0;
+        for i in 7..self.assets.len() {
+            if self.vacant.contains(&i)
+                || live.contains(&(i as u32))
+                || protected.contains(&self.assets[i].name)
+            {
+                continue;
+            }
+            let mut placeholder = fallback.clone();
+            placeholder.name = format!("@retired/{i}");
+            placeholder.generation = crate::next_asset_generation();
+            self.assets[i] = placeholder;
+            self.vacant.insert(i);
+            count += 1;
         }
-        self.aliases.retain(|_,id|!self.vacant.contains(&(id.0 as usize)));
-        while self.assets.len()>7&&self.vacant.remove(&(self.assets.len()-1)){self.assets.pop();}
+        self.aliases
+            .retain(|_, id| !self.vacant.contains(&(id.0 as usize)));
+        while self.assets.len() > 7 && self.vacant.remove(&(self.assets.len() - 1)) {
+            self.assets.pop();
+        }
         count
     }
 
@@ -791,7 +815,9 @@ impl MeshLibrary {
     pub fn merge_from(&mut self, other: &MeshLibrary) -> Vec<MeshId> {
         let mut remap = vec![MeshId(0); other.assets.len()];
         for (i, asset) in other.assets.iter().enumerate() {
-            if other.vacant.contains(&i){continue}
+            if other.vacant.contains(&i) {
+                continue;
+            }
             remap[i] = self.id_of(&asset.name).unwrap_or_else(|| {
                 self.push_full(
                     asset.name.clone(),
@@ -2510,15 +2536,20 @@ mod tests {
 mod alife_residency_tests {
     use super::*;
     #[test]
-    fn retired_slots_are_reused_without_renumbering_survivors(){
-        let mut lib=MeshLibrary::procedural();
-        let a=lib.push("stream/a".into(),cube());
-        let b=lib.push("stream/b".into(),cube());
-        let c=lib.push("stream/c".into(),cube());
-        lib.add_alias("stream/alias".into(),a);
-        let live=std::collections::BTreeSet::from([b.0]);
-        assert_eq!(lib.retire_unused(&live,&Default::default()),2);
-        assert!(lib.id_of("stream/a").is_none());assert!(lib.id_of("stream/alias").is_none());assert_eq!(lib.id_of("stream/b"),Some(b));assert!(lib.try_asset(c).is_none());
-        let next=lib.push("stream/d".into(),cube());assert_eq!(next,a);assert_eq!(lib.id_of("stream/b"),Some(b));
+    fn retired_slots_are_reused_without_renumbering_survivors() {
+        let mut lib = MeshLibrary::procedural();
+        let a = lib.push("stream/a".into(), cube());
+        let b = lib.push("stream/b".into(), cube());
+        let c = lib.push("stream/c".into(), cube());
+        lib.add_alias("stream/alias".into(), a);
+        let live = std::collections::BTreeSet::from([b.0]);
+        assert_eq!(lib.retire_unused(&live, &Default::default()), 2);
+        assert!(lib.id_of("stream/a").is_none());
+        assert!(lib.id_of("stream/alias").is_none());
+        assert_eq!(lib.id_of("stream/b"), Some(b));
+        assert!(lib.try_asset(c).is_none());
+        let next = lib.push("stream/d".into(), cube());
+        assert_eq!(next, a);
+        assert_eq!(lib.id_of("stream/b"), Some(b));
     }
 }

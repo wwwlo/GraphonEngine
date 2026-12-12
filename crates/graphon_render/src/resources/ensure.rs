@@ -5496,8 +5496,11 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         let max_layers = device.limits().max_texture_array_layers;
         // Цветной массив (sRGB): альбедо/emissive — декод на сэмпле.
         let mut grown_color = false;
-        let desired_color=(((library.len() as u32).max(crate::textures::INITIAL_TEXTURE_LAYERS as u32)+7)&!7).min(max_layers);
-        if desired_color > self.material_tex_layers || desired_color <= self.material_tex_layers / 2 {
+        let desired_color =
+            (((library.len() as u32).max(crate::textures::INITIAL_TEXTURE_LAYERS as u32) + 7) & !7)
+                .min(max_layers);
+        if desired_color > self.material_tex_layers || desired_color <= self.material_tex_layers / 2
+        {
             // Округление до 8 слоёв — пересоздание не на каждую текстуру.
             let capacity = desired_color;
             if library.len() as u32 > max_layers {
@@ -5541,8 +5544,13 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             grown_color = true;
         }
         // Data-массив (44b): normal/MR — ЛИНЕЙНЫЙ (rgba8unorm, без декода).
-        let desired_data=(((data_library.len() as u32).max(crate::textures::INITIAL_TEXTURE_LAYERS as u32)+7)&!7).min(max_layers);
-        if desired_data > self.material_data_tex_layers || desired_data <= self.material_data_tex_layers / 2 {
+        let desired_data =
+            (((data_library.len() as u32).max(crate::textures::INITIAL_TEXTURE_LAYERS as u32) + 7)
+                & !7)
+                .min(max_layers);
+        if desired_data > self.material_data_tex_layers
+            || desired_data <= self.material_data_tex_layers / 2
+        {
             let capacity = desired_data;
             if data_library.len() as u32 > max_layers {
                 log::warn!(

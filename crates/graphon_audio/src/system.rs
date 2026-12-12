@@ -4,11 +4,12 @@
 //!
 //! OpenAL Soft сам держит внутренний поток микшера — API-вызовы из главного
 //! потока раз в кадр дёшевы, собственный поток подсистеме не нужен.
-//! Нет устройства (нет аудиовыхода, `GRAPHON_AUDIO=off`) — update() работает
-//! вхолостую: движок полностью функционален, просто беззвучен.
+//! Нет устройства (нет аудиовыхода, `GRAPHON_AUDIO=off`) — логические часы
+//! продолжаются без AL-источников и без подтверждения физического playback.
 //!
 //! Синхронизация эмиттеров — по имени: пришёл новый эмиттер — создаётся
-//! AL-источник и запускается; пропал — источник удаляется; у живых
+//! логический голос; ограниченный пул AL-источников выдаётся по приоритету.
+//! Пропал — голос удаляется; у живых
 //! обновляются позиция/gain/pitch/дистанции. Буферы кэшируются по ключу
 //! ассета с инвалидацией по `AudioLibrary::version` (пере-импорт файла под
 //! тем же именем подменяет звук).
@@ -20,8 +21,9 @@
 //! только при изменении (диф по `PartialEq`), сенды/фильтры источников —
 //! каждый кадр (живые параметры).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::time::Instant;
 
 use glam::Vec3;
 
@@ -29,6 +31,10 @@ use crate::buffer::AudioLibrary;
 use crate::device::AudioDevice;
 use crate::effects::{EchoParams, ReverbParams, ReverbPreset};
 use crate::ffi::{self, consts};
+use crate::voice::{
+    select_voices, LogicalVoice, OneShotCheckpoint, PhysicalVoiceState, VoiceCheckpoint,
+    VoiceEvent, VoicePolicy, VoiceStatus,
+};
 
 /// Глобальные настройки звука: панель «Звук» и сцена.
 #[derive(Clone, Debug, PartialEq)]
@@ -171,6 +177,20 @@ struct SourceState {
     trim: (f32, f32),
 }
 
+impl SourceState {
+    fn new(al: ffi::ALuint, emitter: &EmitterFrame, revision: u64) -> Self {
+        Self {
+            al,
+            reverb_filter: None,
+            echo_filter: None,
+            direct_filter: None,
+            buffer_key: emitter.buffer.clone(),
+            buffer_gen: revision,
+            trim: emitter.trim,
+        }
+    }
+}
+
 /// Аудиосистема: устройство + исполнитель кадра.
 pub struct AudioSystem {
     device: Option<AudioDevice>,
@@ -193,12 +213,22 @@ pub struct AudioSystem {
     applied: Option<AudioSettings>,
     /// Превью Content Browser: (ключ, источник); новый запрос гасит прежний.
     preview: Option<(String, ffi::ALuint)>,
-    /// Живые one-shot источники; сами удаляются по AL_STOPPED в очередном
-    /// кадре.
+    /// Transient logical one-shots share clocks and source allocation with emitters.
     oneshots: Vec<ActiveOneShot>,
     /// Порядковый номер следующего one-shot (возраст для oldest-eviction:
     /// swap_remove при вытеснении перемешивает Vec, seq не зависит от порядка).
     next_oneshot_seq: u64,
+    voices: HashMap<String, LogicalVoice>,
+    voice_policies: HashMap<String, VoicePolicy>,
+    retained_voices: HashSet<String>,
+    voice_events: VecDeque<VoiceEvent>,
+    dropped_voice_events: u64,
+    max_physical_sources: usize,
+    buffer_budget_bytes: usize,
+    /// Physical PCM allocations, including retired buffers until deletion succeeds.
+    buffer_residency: HashMap<ffi::ALuint, (usize, u64)>,
+    update_sequence: u64,
+    last_update: Instant,
 }
 
 /// Одновременных one-shot не больше: при переполнении гасятся самые старые
@@ -248,7 +278,7 @@ struct ActiveOneShot {
     /// сопоставления с эмиттером (сейчас в рантайме не читается).
     #[allow(dead_code)]
     key: String,
-    src: ffi::ALuint,
+    emitter: EmitterFrame,
     group: OneShotGroup,
     audibility: f32,
     /// Возраст: меньший seq — раньше запущен.
@@ -385,7 +415,249 @@ impl AudioSystem {
             preview: None,
             oneshots: Vec::new(),
             next_oneshot_seq: 0,
+            voices: HashMap::new(),
+            voice_policies: HashMap::new(),
+            retained_voices: HashSet::new(),
+            voice_events: VecDeque::new(),
+            dropped_voice_events: 0,
+            max_physical_sources: 64,
+            buffer_budget_bytes: 64 * 1024 * 1024,
+            buffer_residency: HashMap::new(),
+            update_sequence: 0,
+            last_update: Instant::now(),
         }
+    }
+
+    pub fn set_voice_policy(&mut self, name: &str, policy: VoicePolicy) {
+        self.voice_policies.insert(name.to_owned(), policy);
+    }
+
+    pub fn clear_voice_policy(&mut self, name: &str) {
+        self.voice_policies.remove(name);
+    }
+
+    /// Keep a region's last emitter snapshot and clock after it leaves AudioFrame.
+    /// The caller must forget the voice when the entity is permanently removed.
+    pub fn retain_virtual_voice(&mut self, name: &str) -> Result<(), String> {
+        if !self.voices.contains_key(name) {
+            return Err("logical voice unavailable".into());
+        }
+        self.retained_voices.insert(name.into());
+        self.voice_policies
+            .entry(name.into())
+            .or_default()
+            .allow_physical = false;
+        if self.sources.contains_key(name) {
+            let api = ffi::api().map_err(str::to_owned)?;
+            if let Err(error) = self.remove_emitter_source(api, name) {
+                self.fail_voice(name, error.clone());
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// Stop retaining a snapshot; an absent emitter is forgotten next update.
+    pub fn release_retained_voice(&mut self, name: &str) {
+        self.retained_voices.remove(name);
+    }
+
+    /// Explicit final deletion, including region leases and transient bookkeeping.
+    /// A failed backend removal preserves bookkeeping and reports the failure.
+    pub fn forget_voice(&mut self, name: &str) -> Result<(), String> {
+        if self.sources.contains_key(name) {
+            let api = ffi::api().map_err(str::to_owned)?;
+            if let Err(error) = self.remove_emitter_source(api, name) {
+                self.fail_voice(name, error.clone());
+                return Err(error);
+            }
+        }
+        self.retained_voices.remove(name);
+        self.voices.remove(name);
+        self.voice_policies.remove(name);
+        self.oneshots.retain(|shot| shot.emitter.name != name);
+        Ok(())
+    }
+
+    pub fn export_voice_checkpoints(&self) -> Vec<VoiceCheckpoint> {
+        let mut checkpoints: Vec<_> = self
+            .voices
+            .iter()
+            .map(|(name, voice)| VoiceCheckpoint {
+                emitter: voice.emitter.clone(),
+                policy: self.voice_policies.get(name).copied().unwrap_or_default(),
+                sample_cursor: voice.cursor,
+                sample_rate: voice.frequency,
+                region_start_frame: voice.region_start as u64,
+                region_length_frames: voice.length as u64,
+                finished: voice.finished,
+                waiting_seconds: voice.waiting_seconds,
+                retained: self.retained_voices.contains(name),
+                one_shot: self
+                    .oneshots
+                    .iter()
+                    .find(|shot| &shot.emitter.name == name)
+                    .map(|shot| OneShotCheckpoint {
+                        group: shot.group,
+                        audibility: shot.audibility,
+                        sequence: shot.seq,
+                    }),
+            })
+            .collect();
+        checkpoints.sort_by(|a, b| a.emitter.name.cmp(&b.emitter.name));
+        checkpoints
+    }
+
+    /// Merge portable voices, validating the entire batch before changing state.
+    /// Existing colliding physical sources are retired before any logical import.
+    /// Backend failure leaves the old logical records intact; removals already
+    /// acknowledged remain removed. Imported voices never assert physical playback.
+    pub fn import_voice_checkpoints(
+        &mut self,
+        checkpoints: &[VoiceCheckpoint],
+        library: &Arc<AudioLibrary>,
+    ) -> Result<(), String> {
+        let mut names = HashSet::new();
+        let mut staged = Vec::with_capacity(checkpoints.len());
+        for saved in checkpoints {
+            if !names.insert(saved.emitter.name.as_str()) {
+                return Err("duplicate checkpoint logical voice ID".into());
+            }
+            staged.push(LogicalVoice::from_checkpoint(saved, library)?);
+        }
+        let incoming_shots = checkpoints
+            .iter()
+            .filter(|saved| saved.one_shot.is_some())
+            .count();
+        let existing_shots = self
+            .oneshots
+            .iter()
+            .filter(|shot| !names.contains(shot.emitter.name.as_str()))
+            .count();
+        if incoming_shots + existing_shots > MAX_ONESHOTS {
+            return Err("checkpoint exceeds logical one-shot budget".into());
+        }
+        for saved in checkpoints {
+            let name = &saved.emitter.name;
+            if self.sources.contains_key(name) {
+                let api = ffi::api().map_err(str::to_owned)?;
+                if let Err(error) = self.remove_emitter_source(api, name) {
+                    self.fail_voice(name, error.clone());
+                    return Err(error);
+                }
+            }
+        }
+        self.library = Arc::clone(library);
+        for (saved, voice) in checkpoints.iter().zip(staged) {
+            let name = &saved.emitter.name;
+            self.oneshots.retain(|shot| &shot.emitter.name != name);
+            self.retained_voices.remove(name);
+            if saved.retained {
+                self.retained_voices.insert(name.clone());
+            }
+            if let Some(shot) = saved.one_shot {
+                self.oneshots.push(ActiveOneShot {
+                    key: saved.emitter.buffer.clone(),
+                    emitter: saved.emitter.clone(),
+                    group: shot.group,
+                    audibility: shot.audibility,
+                    seq: shot.sequence,
+                });
+                self.next_oneshot_seq = self.next_oneshot_seq.max(shot.sequence.saturating_add(1));
+            }
+            self.voice_policies.insert(name.clone(), saved.policy);
+            self.voices.insert(name.clone(), voice);
+        }
+        Ok(())
+    }
+
+    /// Limits are independent: virtual voices do not reserve sources or PCM buffers.
+    /// Lowering a budget retires unleased buffers on the next update; active leases
+    /// remain valid and new allocations wait until the budget permits them.
+    pub fn set_voice_limits(&mut self, max_physical_sources: usize, buffer_budget_bytes: usize) {
+        self.max_physical_sources = max_physical_sources;
+        self.buffer_budget_bytes = buffer_budget_bytes;
+    }
+
+    pub fn voice_status(&self, name: &str) -> Option<VoiceStatus> {
+        let voice = self.voices.get(name)?;
+        Some(VoiceStatus {
+            asset_key: voice.emitter.buffer.clone(),
+            asset_revision: voice.revision,
+            sample_cursor: voice.sample_cursor(),
+            finished: voice.finished,
+            source_allocated: self.sources.contains_key(name),
+            physical: voice.physical.clone(),
+        })
+    }
+
+    pub fn drain_voice_events(&mut self) -> impl Iterator<Item = VoiceEvent> + '_ {
+        self.voice_events.drain(..)
+    }
+
+    /// Overflow is observable; current voice_status remains authoritative.
+    pub fn dropped_voice_events(&self) -> u64 {
+        self.dropped_voice_events
+    }
+
+    pub fn resident_buffer_bytes(&self) -> usize {
+        self.buffer_residency
+            .values()
+            .map(|(bytes, _)| *bytes)
+            .sum()
+    }
+
+    /// Release the entire backend while keeping logical playback clocks.
+    /// Context destruction releases all physical leases, even after device loss.
+    pub fn suspend_device(&mut self) {
+        let names: Vec<_> = self.sources.keys().cloned().collect();
+        self.device = None;
+        self.sources.clear();
+        self.buffers.clear();
+        self.retired_buffers.clear();
+        self.buffer_residency.clear();
+        self.preview = None;
+        self.fx = None;
+        self.applied = None;
+        for name in names {
+            if let Some(voice) = self.voices.get_mut(&name) {
+                voice.physical = PhysicalVoiceState::Virtual;
+            }
+            self.push_voice_event(VoiceEvent::SourceRemoved(name));
+        }
+    }
+
+    /// Explicit owner-thread recovery; the next frame resumes selected voices
+    /// from their logical cursor. No implicit retries open outputs every frame.
+    pub fn reopen_device(&mut self, name: Option<&str>) -> Result<(), String> {
+        self.suspend_device();
+        let device = AudioDevice::open_named(name)?;
+        self.fx = if device.supports_efx {
+            FxSlots::create()
+        } else {
+            None
+        };
+        self.device = Some(device);
+        Ok(())
+    }
+
+    fn push_voice_event(&mut self, event: VoiceEvent) {
+        const MAX_VOICE_EVENTS: usize = 1024;
+        if self.voice_events.len() == MAX_VOICE_EVENTS {
+            self.voice_events.pop_front();
+            self.dropped_voice_events = self.dropped_voice_events.saturating_add(1);
+        }
+        self.voice_events.push_back(event);
+    }
+
+    fn fail_voice(&mut self, name: &str, error: String) {
+        if let Some(voice) = self.voices.get_mut(name) {
+            voice.physical = PhysicalVoiceState::Failed(error.clone());
+        }
+        self.push_voice_event(VoiceEvent::BackendFailed {
+            name: name.into(),
+            error,
+        });
     }
 
     /// Есть ли живое устройство (панель и смоук-тесты).
@@ -401,14 +673,72 @@ impl AudioSystem {
     /// Кадр: слушатель + общие параметры + эмиттеры. Главный поток, раз в
     /// кадр, после обновления камеры/мира.
     pub fn update(&mut self, frame: &AudioFrame) {
-        if self.device.is_none() {
-            return;
-        }
+        let now = Instant::now();
+        let delta = now.duration_since(self.last_update).as_secs_f64();
+        self.last_update = now;
+        self.update_with_delta(frame, delta);
+    }
+
+    /// Deterministic owner-thread clock, including headless/virtual playback.
+    pub fn update_with_delta(&mut self, frame: &AudioFrame, delta_seconds: f64) {
+        self.last_update = Instant::now();
+        self.update_sequence = self.update_sequence.wrapping_add(1);
         // Библиотека мира поменялась (загрузка сцены, импорт) — подменяем;
         // буферы пересоздаются по поколению (buffer_for), а играющие
         // источники перепривязываются в sync_emitters (buffer_gen).
         if !Arc::ptr_eq(&frame.library, &self.library) {
             self.library = Arc::clone(&frame.library);
+        }
+        // Transient event voices use the same clocks, leases and allocation
+        // ranking as scene emitters. No second source pool can exceed the cap.
+        let retained: Vec<_> = self
+            .retained_voices
+            .iter()
+            .filter(|name| {
+                !frame.emitters.iter().any(|emitter| &emitter.name == *name)
+                    && !self.oneshots.iter().any(|shot| &shot.emitter.name == *name)
+            })
+            .filter_map(|name| self.voices.get(name).map(|voice| voice.emitter.clone()))
+            .collect();
+        for emitter in &retained {
+            self.voice_policies
+                .entry(emitter.name.clone())
+                .or_default()
+                .allow_physical = false;
+        }
+        let combined_frame;
+        let frame = if self.oneshots.is_empty() && retained.is_empty() {
+            frame
+        } else {
+            combined_frame = AudioFrame {
+                emitters: frame
+                    .emitters
+                    .iter()
+                    .cloned()
+                    .chain(self.oneshots.iter().map(|shot| shot.emitter.clone()))
+                    .chain(retained)
+                    .collect(),
+                ..frame.clone()
+            };
+            &combined_frame
+        };
+        self.sync_logical_voices(frame, delta_seconds);
+        if let Some(device) = &self.device {
+            let connection = device.is_connected();
+            if !matches!(connection, Ok(true)) {
+                let error = connection
+                    .err()
+                    .unwrap_or_else(|| "audio device disconnected".into());
+                self.suspend_device();
+                let names: Vec<_> = self.voices.keys().cloned().collect();
+                for name in names {
+                    self.fail_voice(&name, error.clone());
+                }
+            }
+        }
+        if self.device.is_none() {
+            self.retire_oneshots();
+            return;
         }
         let api = match ffi::api() {
             Ok(api) => api,
@@ -437,26 +767,156 @@ impl AudioSystem {
         // правок не трогают эффекты вовсе).
         let settings = frame.settings.clone().clamped();
         if self.applied.as_ref() != Some(&settings) {
-            self.apply_fx(&api, &settings);
+            self.apply_fx(api, &settings);
             self.applied = Some(settings);
         }
-        self.sync_emitters(&api, frame);
-        self.retire_preview(&api);
-        self.retire_oneshots(&api);
-        self.collect_retired_buffers(&api);
+        self.retire_preview(api);
+        self.sync_emitters(api, frame);
+        self.retire_oneshots();
+        self.collect_retired_buffers(api);
+        self.make_buffer_room(api, 0);
     }
 
-    fn collect_retired_buffers(&mut self,api:&ffi::Api){
-        if self.retired_buffers.is_empty(){return}
-        let mut attached=HashSet::new();
-        for source in self.sources.values().map(|s|s.al).chain(self.oneshots.iter().map(|s|s.src)).chain(self.preview.iter().map(|(_,src)|*src)){
-            let mut buffer=0;unsafe{(api.alGetSourcei)(source,consts::AL_BUFFER,&mut buffer);}
-            if buffer!=0{attached.insert(buffer as ffi::ALuint);}
+    fn sync_logical_voices(&mut self, frame: &AudioFrame, delta: f64) {
+        let live: HashSet<_> = frame
+            .emitters
+            .iter()
+            .map(|emitter| emitter.name.as_str())
+            .collect();
+        self.voices
+            .retain(|name, _| live.contains(name.as_str()) || self.sources.contains_key(name));
+        let delta = if delta.is_finite() {
+            delta.max(0.0)
+        } else {
+            0.0
+        };
+        for emitter in &frame.emitters {
+            let policy = self
+                .voice_policies
+                .get(&emitter.name)
+                .copied()
+                .unwrap_or_default();
+            if let Some(voice) = self.voices.get_mut(&emitter.name) {
+                voice.advance(delta, emitter, policy);
+                if voice.emitter.buffer != emitter.buffer
+                    || voice.revision != self.library.version()
+                    || voice.emitter.trim != emitter.trim
+                {
+                    let mut replacement = LogicalVoice::new(emitter, &self.library);
+                    if voice.emitter.buffer == emitter.buffer && voice.frequency > 0 {
+                        // Preserve the absolute asset time across trim/reload, then
+                        // express it relative to the new region at its new sample rate.
+                        let time =
+                            (voice.region_start as f64 + voice.cursor) / f64::from(voice.frequency);
+                        replacement.cursor = (time * f64::from(replacement.frequency)
+                            - replacement.region_start as f64)
+                            .max(0.0);
+                        replacement.advance(0.0, emitter, VoicePolicy::default());
+                    }
+                    *voice = replacement;
+                } else {
+                    voice.emitter.clone_from(emitter);
+                }
+                if self.sources.contains_key(&emitter.name) {
+                    voice.waiting_seconds = 0.0;
+                } else if policy.allow_physical
+                    && policy.playing
+                    && !policy.paused
+                    && !voice.finished
+                {
+                    voice.waiting_seconds += delta;
+                }
+            } else {
+                self.voices.insert(
+                    emitter.name.clone(),
+                    LogicalVoice::new(emitter, &self.library),
+                );
+            }
         }
-        self.retired_buffers.retain(|buffer|{
-            if attached.contains(buffer){return true}
-            unsafe{(api.alGetError)();(api.alDeleteBuffers)(1,buffer);(api.alGetError)()!=consts::AL_NO_ERROR}
+    }
+
+    fn attached_buffers(&self, api: &ffi::Api) -> Result<HashSet<ffi::ALuint>, String> {
+        let mut attached = HashSet::new();
+        for source in self
+            .sources
+            .values()
+            .map(|s| s.al)
+            .chain(self.preview.iter().map(|(_, src)| *src))
+        {
+            let mut buffer = 0;
+            unsafe {
+                (api.alGetError)();
+                (api.alGetSourcei)(source, consts::AL_BUFFER, &mut buffer);
+                let error = (api.alGetError)();
+                if error != consts::AL_NO_ERROR {
+                    return Err(format!("query buffer lease: {}", ffi::al_error_name(error)));
+                }
+            }
+            if buffer != 0 {
+                attached.insert(buffer as ffi::ALuint);
+            }
+        }
+        Ok(attached)
+    }
+
+    fn collect_retired_buffers(&mut self, api: &ffi::Api) {
+        if self.retired_buffers.is_empty() {
+            return;
+        }
+        let Ok(attached) = self.attached_buffers(api) else {
+            return;
+        };
+        self.retired_buffers.retain(|buffer| {
+            if attached.contains(buffer) {
+                return true;
+            }
+            let deleted = unsafe {
+                (api.alGetError)();
+                (api.alDeleteBuffers)(1, buffer);
+                (api.alGetError)() == consts::AL_NO_ERROR
+            };
+            if deleted {
+                self.buffer_residency.remove(buffer);
+            }
+            !deleted
         });
+    }
+
+    /// Only actual source bindings lease an AL buffer. Virtual logical clocks
+    /// survive cache eviction; their decoded assets remain in the CPU library.
+    fn make_buffer_room(&mut self, api: &ffi::Api, requested_bytes: usize) -> bool {
+        if self.resident_buffer_bytes().saturating_add(requested_bytes) <= self.buffer_budget_bytes
+        {
+            return true;
+        }
+        let Ok(attached) = self.attached_buffers(api) else {
+            return false;
+        };
+        let mut candidates: Vec<_> = self
+            .buffer_residency
+            .iter()
+            .filter(|(buffer, _)| !attached.contains(buffer))
+            .map(|(buffer, (_, used))| (*used, *buffer))
+            .collect();
+        candidates.sort_unstable();
+        for (_, buffer) in candidates {
+            unsafe {
+                (api.alGetError)();
+                (api.alDeleteBuffers)(1, &buffer);
+                if (api.alGetError)() != consts::AL_NO_ERROR {
+                    continue;
+                }
+            }
+            self.buffer_residency.remove(&buffer);
+            self.buffers.retain(|_, (_, cached)| *cached != buffer);
+            self.retired_buffers.retain(|retired| *retired != buffer);
+            if self.resident_buffer_bytes().saturating_add(requested_bytes)
+                <= self.buffer_budget_bytes
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// Превью Content Browser (11d): клик по тайлу — играть; повторный клик
@@ -488,6 +948,9 @@ impl AudioSystem {
                 return; // тот же тайл — это просто «стоп»
             }
         }
+        if self.sources.len() >= self.max_physical_sources {
+            return;
+        }
         let Some(buf) = self.buffer_for_region(key, trim) else {
             return;
         };
@@ -506,13 +969,21 @@ impl AudioSystem {
             return;
         };
         let mut state: ffi::ALint = 0;
-        unsafe { (api.alGetSourcei)(*src, consts::AL_SOURCE_STATE, &mut state) };
-        if state == consts::AL_STOPPED {
-            if let Some((_, src)) = self.preview.take() {
-                unsafe {
-                    (api.alSourcei)(src, consts::AL_BUFFER, 0);
-                    (api.alDeleteSources)(1, &src);
-                }
+        let error = unsafe {
+            (api.alGetError)();
+            (api.alGetSourcei)(*src, consts::AL_SOURCE_STATE, &mut state);
+            (api.alGetError)()
+        };
+        if error != consts::AL_NO_ERROR {
+            return;
+        }
+        if state == consts::AL_STOPPED || self.max_physical_sources == 0 {
+            let error = unsafe {
+                (api.alDeleteSources)(1, src);
+                (api.alGetError)()
+            };
+            if error == consts::AL_NO_ERROR {
+                self.preview = None;
             }
         }
     }
@@ -522,10 +993,9 @@ impl AudioSystem {
         self.oneshots.iter().filter(|s| s.group == group).count()
     }
 
-    /// One-shot звук поведений (37b): transient-источник в точке сущности,
-    /// играет буфер (целиком или трим-регион) и удаляется сам (sync_emitters
-    /// его не трогает — ключи не пересекаются с эмиттерами). Без устройства —
-    /// no-op. Трим — `(start, end)` секунды, `(0,0)` — целиком.
+    /// Event voice in the shared logical/source pool. Starts on the next
+    /// update, or advances virtually when no source/device is available.
+    /// Трим — `(start, end)` секунды, `(0,0)` — целиком.
     /// Сигнатура и прежнее поведение сохранены; расширенные параметры —
     /// [`Self::play_oneshot_ex`].
     pub fn play_oneshot(
@@ -560,40 +1030,41 @@ impl AudioSystem {
         trim: (f32, f32),
         options: OneShotOptions,
     ) {
-        if self.device.is_none() {
-            return;
-        }
-        let Ok(api) = ffi::api() else { return };
         let victim = match plan_oneshot_admission(&self.oneshots, &options) {
             OneShotAdmission::Admit(victim) => victim,
             OneShotAdmission::Rejected => return,
         };
         if let Some(idx) = victim {
-            self.evict_oneshot(&api, idx);
-        }
-        let Some(buf) = self.buffer_for_region(buffer_key, trim) else {
-            return;
-        };
-        let mut src = 0u32;
-        unsafe {
-            (api.alGenSources)(1, &mut src);
-            (api.alSourcei)(src, consts::AL_BUFFER, buf as ffi::ALint);
-            (api.alSourcef)(src, consts::AL_GAIN, gain.max(0.0));
-            (api.alSourcef)(src, consts::AL_PITCH, pitch.max(0.01));
-            (api.alSource3f)(src, consts::AL_POSITION, pos.x, pos.y, pos.z);
-            if let Some(d) = options.reference_distance {
-                (api.alSourcef)(src, consts::AL_REFERENCE_DISTANCE, d.max(0.0));
+            if !self.evict_oneshot(idx) {
+                return;
             }
-            if let Some(d) = options.max_distance {
-                (api.alSourcef)(src, consts::AL_MAX_DISTANCE, d.max(0.0));
-            }
-            (api.alSourcePlay)(src);
         }
         let seq = self.next_oneshot_seq;
         self.next_oneshot_seq = self.next_oneshot_seq.wrapping_add(1);
+        let name = format!("\0graphon_oneshot/{seq}");
+        let mut emitter = EmitterFrame::neutral(name.clone(), buffer_key.into(), pos);
+        emitter.gain = gain;
+        emitter.pitch = pitch;
+        emitter.trim = trim;
+        emitter.looping = false;
+        emitter.send_reverb = 0.0;
+        emitter.reference_distance = options.reference_distance.unwrap_or(1.0);
+        emitter.max_distance = options.max_distance.unwrap_or(f32::MAX);
+        let voice = LogicalVoice::new(&emitter, &self.library);
+        if voice.finished {
+            return;
+        }
+        self.voices.insert(name.clone(), voice);
+        self.set_voice_policy(
+            &name,
+            VoicePolicy {
+                priority: options.audibility,
+                ..Default::default()
+            },
+        );
         self.oneshots.push(ActiveOneShot {
             key: buffer_key.to_string(),
-            src,
+            emitter,
             group: options.group,
             audibility: options.audibility,
             seq,
@@ -602,35 +1073,35 @@ impl AudioSystem {
 
     /// Вытеснение одной записи из `oneshots`: Footstep — swap_remove (порядок
     /// не важен, возраст хранится в seq), Behavior — remove, как раньше.
-    fn evict_oneshot(&mut self, api: &ffi::Api, index: usize) {
+    fn evict_oneshot(&mut self, index: usize) -> bool {
+        let name = self.oneshots[index].emitter.name.clone();
+        if self.sources.contains_key(&name) {
+            let Ok(api) = ffi::api() else {
+                return false;
+            };
+            if let Err(error) = self.remove_emitter_source(api, &name) {
+                self.fail_voice(&name, error);
+                return false;
+            }
+        }
         let entry = if self.oneshots[index].group == OneShotGroup::Footstep {
             self.oneshots.swap_remove(index)
         } else {
             self.oneshots.remove(index)
         };
-        unsafe {
-            (api.alSourceStop)(entry.src);
-            (api.alSourcei)(entry.src, consts::AL_BUFFER, 0);
-            (api.alDeleteSources)(1, &entry.src);
-        }
+        self.voices.remove(&entry.emitter.name);
+        self.voice_policies.remove(&entry.emitter.name);
+        true
     }
 
-    /// Отработавшие one-shot удаляются в очередном кадре (AL_STOPPED).
-    /// `retain` сохраняет capacity — Vec не пересоздаётся каждый кадр.
-    fn retire_oneshots(&mut self, api: &ffi::Api) {
-        self.oneshots.retain(|entry| {
-            let mut state: ffi::ALint = 0;
-            unsafe { (api.alGetSourcei)(entry.src, consts::AL_SOURCE_STATE, &mut state) };
-            if state == consts::AL_STOPPED {
-                unsafe {
-                    (api.alSourcei)(entry.src, consts::AL_BUFFER, 0);
-                    (api.alDeleteSources)(1, &entry.src);
-                }
-                false
-            } else {
-                true
+    /// Completed logical one-shots retire even when they never had a source.
+    fn retire_oneshots(&mut self) {
+        for index in (0..self.oneshots.len()).rev() {
+            let name = &self.oneshots[index].emitter.name;
+            if self.voices.get(name).is_some_and(|voice| voice.finished) {
+                self.evict_oneshot(index);
             }
-        });
+        }
     }
 
     /// Применение настроек к эффект-слотам (реверб-пресет + wet, эхо).
@@ -754,50 +1225,135 @@ impl AudioSystem {
     /// Приведение AL-источников к эмиттерам кадра: создание/удаление/параметры
     /// + сенды в эффект-слоты и прямой фильтр окклюзии.
     fn create_emitter_source(&mut self, api: &ffi::Api, e: &EmitterFrame) -> Result<(), String> {
-        if self.sources.contains_key(&e.name) { return Err("emitter source already exists".into()); }
-        let buf = self.buffer_for_region(&e.buffer,e.trim).ok_or("missing emitter buffer")?;
-        let mut src=0;
+        if self.sources.contains_key(&e.name) {
+            return Err("emitter source already exists".into());
+        }
+        if self.sources.len() + usize::from(self.preview.is_some()) >= self.max_physical_sources {
+            return Err("physical source budget exhausted".into());
+        }
+        let buf = self
+            .buffer_for_region(&e.buffer, e.trim)
+            .ok_or("missing emitter buffer")?;
+        let cursor = self
+            .voices
+            .get(&e.name)
+            .map_or(0, |voice| voice.sample_cursor());
+        let mut src = 0;
         unsafe {
             (api.alGetError)();
-            (api.alGenSources)(1,&mut src);
-            let error=(api.alGetError)();
-            if src==0 || error!=consts::AL_NO_ERROR { return Err(format!("allocate emitter: {}",ffi::al_error_name(error))); }
-            (api.alSourcei)(src,consts::AL_BUFFER,buf as ffi::ALint);
-            (api.alSourcef)(src,consts::AL_GAIN,e.gain.max(0.0));
-            (api.alSourcef)(src,consts::AL_PITCH,e.pitch.max(0.01));
-            (api.alSource3f)(src,consts::AL_POSITION,e.pos.x,e.pos.y,e.pos.z);
-            (api.alSourcei)(src,consts::AL_LOOPING,e.looping as ffi::ALint);
-            (api.alSourcef)(src,consts::AL_REFERENCE_DISTANCE,e.reference_distance.max(0.0));
-            (api.alSourcef)(src,consts::AL_MAX_DISTANCE,e.max_distance.max(0.0));
+            (api.alGenSources)(1, &mut src);
+            let error = (api.alGetError)();
+            if src == 0 || error != consts::AL_NO_ERROR {
+                self.discard_failed_source(api, e, src);
+                return Err(format!("allocate emitter: {}", ffi::al_error_name(error)));
+            }
+            (api.alSourcei)(src, consts::AL_BUFFER, buf as ffi::ALint);
+            (api.alSourcef)(src, consts::AL_GAIN, e.gain.max(0.0));
+            (api.alSourcef)(src, consts::AL_PITCH, e.pitch.max(0.01));
+            (api.alSource3f)(src, consts::AL_POSITION, e.pos.x, e.pos.y, e.pos.z);
+            (api.alSourcei)(src, consts::AL_LOOPING, e.looping as ffi::ALint);
+            (api.alSourcef)(
+                src,
+                consts::AL_REFERENCE_DISTANCE,
+                e.reference_distance.max(0.0),
+            );
+            (api.alSourcef)(src, consts::AL_MAX_DISTANCE, e.max_distance.max(0.0));
+            (api.alSourcei)(
+                src,
+                consts::AL_SAMPLE_OFFSET,
+                cursor.min(i32::MAX as u64) as i32,
+            );
             (api.alSourcePlay)(src);
-            let error=(api.alGetError)();
-            if error!=consts::AL_NO_ERROR {
-                (api.alDeleteSources)(1,&src);
-                return Err(format!("start emitter: {}",ffi::al_error_name(error)));
+            let mut state = 0;
+            (api.alGetSourcei)(src, consts::AL_SOURCE_STATE, &mut state);
+            let error = (api.alGetError)();
+            if error != consts::AL_NO_ERROR || state != consts::AL_PLAYING {
+                self.discard_failed_source(api, e, src);
+                return Err(format!("start emitter: {}", ffi::al_error_name(error)));
             }
         }
-        self.sources.insert(e.name.clone(),SourceState{
-            al:src,reverb_filter:None,echo_filter:None,direct_filter:None,
-            buffer_key:e.buffer.clone(),buffer_gen:self.library.version(),trim:e.trim,
-        });
+        self.sources.insert(
+            e.name.clone(),
+            SourceState::new(src, e, self.library.version()),
+        );
+        if let Some(voice) = self.voices.get_mut(&e.name) {
+            voice.physical = PhysicalVoiceState::Playing;
+            voice.waiting_seconds = 0.0;
+            voice.spatial_elapsed = f64::INFINITY;
+            voice.occlusion_elapsed = f64::INFINITY;
+        }
+        self.push_voice_event(VoiceEvent::SourceAllocated(e.name.clone()));
         Ok(())
     }
 
-    fn remove_emitter_source(&mut self,api:&ffi::Api,name:&str)->Result<(),String>{
-        let Some(st)=self.sources.get(name) else {return Ok(())};
+    fn discard_failed_source(
+        &mut self,
+        api: &ffi::Api,
+        emitter: &EmitterFrame,
+        source: ffi::ALuint,
+    ) {
+        if source == 0 {
+            return;
+        }
+        unsafe {
+            (api.alGetError)();
+            (api.alDeleteSources)(1, &source);
+            if (api.alGetError)() != consts::AL_NO_ERROR {
+                // Failed rollback still consumes a source and pins its buffer.
+                self.sources.insert(
+                    emitter.name.clone(),
+                    SourceState::new(source, emitter, self.library.version()),
+                );
+            }
+        }
+    }
+
+    fn remove_emitter_source(&mut self, api: &ffi::Api, name: &str) -> Result<(), String> {
+        let Some(st) = self.sources.get(name) else {
+            return Ok(());
+        };
         // OpenAL deletes a playing source and releases its buffer reference.
         // Do not remove bookkeeping until the actual deletion succeeds.
         unsafe {
             (api.alGetError)();
-            (api.alDeleteSources)(1,&st.al);
-            let error=(api.alGetError)();
-            if error!=consts::AL_NO_ERROR {return Err(format!("delete emitter: {}",ffi::al_error_name(error)))}
+            let mut cursor = 0;
+            let mut state = 0;
+            (api.alGetSourcei)(st.al, consts::AL_SAMPLE_OFFSET, &mut cursor);
+            (api.alGetSourcei)(st.al, consts::AL_SOURCE_STATE, &mut state);
+            let error = (api.alGetError)();
+            if error != consts::AL_NO_ERROR {
+                return Err(format!(
+                    "capture emitter cursor: {}",
+                    ffi::al_error_name(error)
+                ));
+            }
+            if let Some(voice) = self.voices.get_mut(name).filter(|voice| {
+                voice.emitter.buffer == st.buffer_key
+                    && voice.revision == st.buffer_gen
+                    && voice.emitter.trim == st.trim
+            }) {
+                if state == consts::AL_PLAYING && !voice.finished {
+                    voice.cursor = f64::from(cursor.max(0));
+                }
+            }
+            (api.alDeleteSources)(1, &st.al);
+            let error = (api.alGetError)();
+            if error != consts::AL_NO_ERROR {
+                return Err(format!("delete emitter: {}", ffi::al_error_name(error)));
+            }
         }
-        let st=self.sources.remove(name).expect("deleted emitter source");
-        if let Some(efx)=ffi::efx(){
-            unsafe{
-                for f in [st.reverb_filter,st.echo_filter,st.direct_filter].into_iter().flatten(){
-                    (efx.alDeleteFilters)(1,&f);
+        let st = self.sources.remove(name).expect("deleted emitter source");
+        if let Some(voice) = self.voices.get_mut(name) {
+            voice.physical = PhysicalVoiceState::Virtual;
+        }
+        self.push_voice_event(VoiceEvent::SourceRemoved(name.into()));
+        if let Some(efx) = ffi::efx() {
+            unsafe {
+                for f in [st.reverb_filter, st.echo_filter, st.direct_filter]
+                    .into_iter()
+                    .flatten()
+                {
+                    (efx.alDeleteFilters)(1, &f);
                 }
             }
         }
@@ -805,48 +1361,79 @@ impl AudioSystem {
     }
 
     /// Check the real OpenAL source, not just the presence of a frame record.
-    pub fn emitter_playing(&self,name:&str)->Result<bool,String>{
-        if self.device.is_none(){return Err("audio device unavailable".into())}
-        let api=ffi::api().map_err(|e|e.to_string())?;
-        let Some(source)=self.sources.get(name)else{return Ok(false)};
-        let mut state=0;
-        unsafe{
-            (api.alGetError)();
-            (api.alGetSourcei)(source.al,consts::AL_SOURCE_STATE,&mut state);
-            let error=(api.alGetError)();
-            if error!=consts::AL_NO_ERROR{return Err(format!("query emitter: {}",ffi::al_error_name(error)))}
+    pub fn emitter_playing(&self, name: &str) -> Result<bool, String> {
+        if self.device.is_none() {
+            return Err("audio device unavailable".into());
         }
-        Ok(state==consts::AL_PLAYING)
+        let api = ffi::api().map_err(|e| e.to_string())?;
+        let Some(source) = self.sources.get(name) else {
+            return Ok(false);
+        };
+        let mut state = 0;
+        unsafe {
+            (api.alGetError)();
+            (api.alGetSourcei)(source.al, consts::AL_SOURCE_STATE, &mut state);
+            let error = (api.alGetError)();
+            if error != consts::AL_NO_ERROR {
+                return Err(format!("query emitter: {}", ffi::al_error_name(error)));
+            }
+        }
+        Ok(state == consts::AL_PLAYING)
     }
 
     /// Owner-thread creation for an independent looping representation.
     /// The normal next AudioFrame applies EFX sends and listener settings.
-    pub fn attach_loop_emitter(&mut self,e:&EmitterFrame,library:&Arc<AudioLibrary>)->Result<(),String>{
-        if self.device.is_none(){return Err("audio device unavailable".into())}
-        if !e.looping{return Err("only loop emitters can be attached".into())}
-        let api=ffi::api().map_err(|e|e.to_string())?;
-        self.library=Arc::clone(library);
-        self.create_emitter_source(&api,e)?;
-        match self.emitter_playing(&e.name){
-            Ok(true)=>Ok(()),
-            result=>{
-                self.remove_emitter_source(&api,&e.name)?;
-                Err(result.err().unwrap_or_else(||"loop source did not start".into()))
+    pub fn attach_loop_emitter(
+        &mut self,
+        e: &EmitterFrame,
+        library: &Arc<AudioLibrary>,
+    ) -> Result<(), String> {
+        if self.device.is_none() {
+            return Err("audio device unavailable".into());
+        }
+        if !e.looping {
+            return Err("only loop emitters can be attached".into());
+        }
+        let api = ffi::api().map_err(|e| e.to_string())?;
+        self.library = Arc::clone(library);
+        self.voices
+            .entry(e.name.clone())
+            .or_insert_with(|| LogicalVoice::new(e, library));
+        self.create_emitter_source(api, e)?;
+        match self.emitter_playing(&e.name) {
+            Ok(true) => Ok(()),
+            result => {
+                self.remove_emitter_source(api, &e.name)?;
+                Err(result
+                    .err()
+                    .unwrap_or_else(|| "loop source did not start".into()))
             }
         }
     }
 
     /// Synchronously retire an independent emitter; absence is idempotent.
-    pub fn detach_emitter(&mut self,name:&str)->Result<(),String>{
-        if self.device.is_none(){return Err("audio device unavailable".into())}
-        let api=ffi::api().map_err(|e|e.to_string())?;
-        self.remove_emitter_source(&api,name)
+    pub fn detach_emitter(&mut self, name: &str) -> Result<(), String> {
+        if self.device.is_none() {
+            return Err("audio device unavailable".into());
+        }
+        let api = ffi::api().map_err(|e| e.to_string())?;
+        self.remove_emitter_source(api, name)
     }
 
     fn sync_emitters(&mut self, api: &ffi::Api, frame: &AudioFrame) {
         let efx = ffi::efx();
         // Пропавшие эмиттеры — остановить и удалить источники (+ фильтры).
-        let live: HashSet<&str> = frame.emitters.iter().map(|e| e.name.as_str()).collect();
+        let capacity = self
+            .max_physical_sources
+            .saturating_sub(usize::from(self.preview.is_some()));
+        let selected = select_voices(
+            &frame.emitters,
+            &self.voices,
+            &self.voice_policies,
+            frame.listener_pos,
+            capacity,
+        );
+        let live: HashSet<&str> = selected.iter().map(String::as_str).collect();
         let dead: Vec<String> = self
             .sources
             .keys()
@@ -854,8 +1441,8 @@ impl AudioSystem {
             .cloned()
             .collect();
         for name in dead {
-            if let Err(error)=self.remove_emitter_source(api,&name){
-                log::warn!("audio emitter {name}: {error}");
+            if let Err(error) = self.remove_emitter_source(api, &name) {
+                self.fail_voice(&name, error);
             }
         }
         // Живые и новые. Буфер перепривязывается при смене ключа ИЛИ
@@ -865,43 +1452,83 @@ impl AudioSystem {
         // и старая сцена звучала вечно (аудит смены сцен №5).
         let version = self.library.version();
         for e in &frame.emitters {
-            if !self.sources.contains_key(&e.name) {
-                if let Err(error)=self.create_emitter_source(api,e){
-                    log::warn!("audio emitter {}: {error}",e.name);
+            if !live.contains(e.name.as_str()) {
+                continue;
+            }
+            let stale = self.sources.get(&e.name).is_some_and(|st| {
+                st.buffer_key != e.buffer || st.buffer_gen != version || st.trim != e.trim
+            });
+            if stale {
+                if let Err(error) = self.remove_emitter_source(api, &e.name) {
+                    self.fail_voice(&e.name, error);
                     continue;
                 }
-            } else {
-                let stale = self.sources.get(&e.name).is_some_and(|st| {
-                    st.buffer_key != e.buffer || st.buffer_gen != version || st.trim != e.trim
-                });
-                if stale {
-                    if let Some(buf) = self.buffer_for_region(&e.buffer, e.trim) {
-                        // На играющий источник буфер не заменить — стоп,
-                        // перепривязка, перезапуск (для луперов это штатный
-                        // «звук новой сцены начался»).
-                        let st = self
-                            .sources
-                            .get_mut(&e.name)
-                            .expect("ключ только что проверен");
-                        unsafe {
-                            (api.alSourceStop)(st.al);
-                            (api.alSourcei)(st.al, consts::AL_BUFFER, buf as ffi::ALint);
-                            (api.alSourcePlay)(st.al);
-                        }
-                        st.buffer_key.clone_from(&e.buffer);
-                        st.buffer_gen = version;
-                        st.trim = e.trim;
-                    }
+            }
+            if !self.sources.contains_key(&e.name) {
+                if let Err(error) = self.create_emitter_source(api, e) {
+                    self.fail_voice(&e.name, error);
+                    continue;
                 }
+            }
+            match self.emitter_playing(&e.name) {
+                Ok(true) => {
+                    self.voices
+                        .get_mut(&e.name)
+                        .expect("logical voice")
+                        .physical = PhysicalVoiceState::Playing
+                }
+                Ok(false) if !e.looping => {
+                    let voice = self.voices.get_mut(&e.name).expect("logical voice");
+                    voice.finished = true;
+                    voice.cursor = voice.length as f64;
+                    if let Err(error) = self.remove_emitter_source(api, &e.name) {
+                        self.fail_voice(&e.name, error);
+                    }
+                    continue;
+                }
+                result => {
+                    self.fail_voice(
+                        &e.name,
+                        result
+                            .err()
+                            .unwrap_or_else(|| "physical source is not playing".into()),
+                    );
+                    if let Err(error) = self.remove_emitter_source(api, &e.name) {
+                        self.fail_voice(&e.name, error);
+                    }
+                    continue;
+                }
+            }
+            let policy = self
+                .voice_policies
+                .get(&e.name)
+                .copied()
+                .unwrap_or_default();
+            let voice = self.voices.get_mut(&e.name).expect("logical voice");
+            let spatial_due = voice.spatial_due(e, policy, frame.listener_pos);
+            let occlusion_interval = if policy.occlusion_interval_seconds > 0.0 {
+                policy.occlusion_interval_seconds
+            } else {
+                0.1
+            };
+            let occlusion_due = voice.occlusion_elapsed >= occlusion_interval;
+            if spatial_due {
+                voice.spatial_elapsed = 0.0;
+            }
+            if occlusion_due {
+                voice.occlusion_elapsed = 0.0;
             }
             let st = self
                 .sources
                 .get_mut(&e.name)
                 .expect("источник только что создан");
             unsafe {
+                (api.alGetError)();
                 (api.alSourcef)(st.al, consts::AL_GAIN, e.gain.max(0.0));
                 (api.alSourcef)(st.al, consts::AL_PITCH, e.pitch.max(0.01));
-                (api.alSource3f)(st.al, consts::AL_POSITION, e.pos.x, e.pos.y, e.pos.z);
+                if spatial_due {
+                    (api.alSource3f)(st.al, consts::AL_POSITION, e.pos.x, e.pos.y, e.pos.z);
+                }
                 (api.alSourcei)(st.al, consts::AL_LOOPING, e.looping as ffi::ALint);
                 (api.alSourcef)(
                     st.al,
@@ -909,12 +1536,25 @@ impl AudioSystem {
                     e.reference_distance.max(0.0),
                 );
                 (api.alSourcef)(st.al, consts::AL_MAX_DISTANCE, e.max_distance.max(0.0));
+                let error = (api.alGetError)();
+                if error != consts::AL_NO_ERROR {
+                    self.fail_voice(
+                        &e.name,
+                        format!("update emitter: {}", ffi::al_error_name(error)),
+                    );
+                    continue;
+                }
             }
+            if !occlusion_due {
+                continue;
+            }
+            let st = self.sources.get_mut(&e.name).expect("physical voice");
             // Сенды и окклюзия — только там, где есть EFX (иначе заглушки).
             let (Some(fx), Some(efx)) = (self.fx.as_ref(), efx) else {
                 continue;
             };
             unsafe {
+                (api.alGetError)();
                 // Реверб-сенд: слот #0, громкость = LOWPASS_GAIN фильтра.
                 if e.send_reverb > 0.001 && frame.settings.reverb_wet > 0.001 {
                     let f = ensure_filter(&mut st.reverb_filter, efx);
@@ -963,8 +1603,22 @@ impl AudioSystem {
                 } else {
                     (api.alSourcei)(st.al, consts::AL_DIRECT_FILTER, consts::AL_FILTER_NULL);
                 }
+                let error = (api.alGetError)();
+                if error != consts::AL_NO_ERROR {
+                    self.fail_voice(
+                        &e.name,
+                        format!("update emitter effects: {}", ffi::al_error_name(error)),
+                    );
+                }
             }
         }
+        let live: HashSet<_> = frame
+            .emitters
+            .iter()
+            .map(|emitter| emitter.name.as_str())
+            .collect();
+        self.voices
+            .retain(|name, _| live.contains(name.as_str()) || self.sources.contains_key(name));
         // Смена поколения библиотеки — записи прежней больше не нужны:
         // играющим источникам буфер отвязал ребайнд, запись с тем же ключом
         // пересоздаст buffer_for. Вычищаем сразу (раньше висели до Drop).
@@ -988,16 +1642,6 @@ impl AudioSystem {
     fn buffer_for_region(&mut self, key: &str, trim: (f32, f32)) -> Option<ffi::ALuint> {
         let api = ffi::api().ok()?;
         let version = self.library.version();
-        let cache_key = if trim == (0.0, 0.0) {
-            key.to_string()
-        } else {
-            format!("{key}#{:.3}~{:.3}", trim.0, trim.1)
-        };
-        if let Some(&(gen, buf)) = self.buffers.get(&cache_key) {
-            if gen == version {
-                return Some(buf);
-            }
-        }
         let Some(index) = self.library.id_of(key) else {
             if self.missing_warned.insert(key.to_string()) {
                 log::warn!("аудио: буфер «{key}» не найден в библиотеке");
@@ -1005,6 +1649,20 @@ impl AudioSystem {
             return None;
         };
         let asset = self.library.asset(index);
+        let (start, end) = crate::buffer::region_frames(asset, trim.0, trim.1);
+        let cache_key = if trim == (0.0, 0.0) {
+            key.to_string()
+        } else {
+            format!("{key}#{start}~{end}")
+        };
+        if let Some(&(gen, buf)) = self.buffers.get(&cache_key) {
+            if gen == version {
+                if let Some((_, used)) = self.buffer_residency.get_mut(&buf) {
+                    *used = self.update_sequence;
+                }
+                return Some(buf);
+            }
+        }
         if asset.channels > 2 {
             log::warn!(
                 "аудио: «{key}» — {} каналов не поддерживается",
@@ -1016,30 +1674,46 @@ impl AudioSystem {
             log::warn!("аудио: «{key}» стерео — без 3D-позиционирования (OpenAL: только mono)");
         }
         let float32 = self.device.as_ref().is_some_and(|d| d.supports_float32);
-        let (start, end) = crate::buffer::region_frames(asset, trim.0, trim.1);
+        if start >= end || asset.freq == 0 {
+            return None;
+        }
         let ch = asset.channels.max(1) as usize;
         let (format, bytes) = encode_pcm(
             &asset.samples[start * ch..end * ch],
             asset.channels,
             float32,
         );
+        let frequency = asset.freq;
+        if !self.make_buffer_room(api, bytes.len()) {
+            return None;
+        }
         let mut buf = 0u32;
         unsafe {
+            (api.alGetError)();
             (api.alGenBuffers)(1, &mut buf);
             (api.alBufferData)(
                 buf,
                 format,
                 bytes.as_ptr().cast(),
                 bytes.len() as ffi::ALsizei,
-                asset.freq as ffi::ALsizei,
+                frequency as ffi::ALsizei,
             );
             let err = (api.alGetError)();
             if err != consts::AL_NO_ERROR {
                 log::warn!("аудио: alBufferData «{key}»: {}", ffi::al_error_name(err));
-                (api.alDeleteBuffers)(1, &buf);
+                if buf != 0 {
+                    (api.alDeleteBuffers)(1, &buf);
+                    if (api.alGetError)() != consts::AL_NO_ERROR {
+                        self.buffer_residency
+                            .insert(buf, (bytes.len(), self.update_sequence));
+                        self.retired_buffers.push(buf);
+                    }
+                }
                 return None;
             }
         }
+        self.buffer_residency
+            .insert(buf, (bytes.len(), self.update_sequence));
         // Старый буфер того же имени (пере-импорт): буфер, играющий живым
         // источником, AL не удалит (вернёт ошибку) — штатная задержка.
         if let Some((_, old)) = self.buffers.insert(cache_key, (version, buf)) {
@@ -1118,14 +1792,7 @@ impl Drop for AudioSystem {
             }
         }
         self.sources.clear();
-        for entry in self.oneshots.drain(..) {
-            let src = entry.src;
-            unsafe {
-                (api.alSourceStop)(src);
-                (api.alSourcei)(src, consts::AL_BUFFER, 0);
-                (api.alDeleteSources)(1, &src);
-            }
-        }
+        self.oneshots.clear();
         if let Some((_, src)) = self.preview.take() {
             unsafe {
                 (api.alSourceStop)(src);
@@ -1133,8 +1800,16 @@ impl Drop for AudioSystem {
                 (api.alDeleteSources)(1, &src);
             }
         }
-        for (_,(_,buf)) in self.buffers.drain(){unsafe{(api.alDeleteBuffers)(1,&buf);}}
-        for buf in self.retired_buffers.drain(..){unsafe{(api.alDeleteBuffers)(1,&buf);}}
+        for (_, (_, buf)) in self.buffers.drain() {
+            unsafe {
+                (api.alDeleteBuffers)(1, &buf);
+            }
+        }
+        for buf in self.retired_buffers.drain(..) {
+            unsafe {
+                (api.alDeleteBuffers)(1, &buf);
+            }
+        }
         if let (Some(fx), Some(efx)) = (self.fx.as_ref(), efx) {
             unsafe {
                 (efx.alAuxiliaryEffectSloti)(
@@ -1310,6 +1985,225 @@ mod tests {
     /// `cargo test -p graphon_audio --lib -- --ignored --nocapture`
     /// One-shot (37b): без устройства — no-op без паники (headless-ветка).
     #[test]
+    fn logical_update_without_device_tracks_library() {
+        let mut sys = AudioSystem::from_device(None);
+        let frame = AudioFrame::default();
+        sys.update(&frame);
+        assert!(std::sync::Arc::ptr_eq(&sys.library, &frame.library));
+    }
+
+    #[test]
+    fn virtualized_emitter_advances_without_claiming_physical_playback() {
+        let mut sys = AudioSystem::from_device(None);
+        let mut frame = AudioFrame {
+            library: std::sync::Arc::new(crate::tone::procedural_library()),
+            ..Default::default()
+        };
+        frame.emitters.push(EmitterFrame::neutral(
+            "loop".into(),
+            "procedural:ping".into(),
+            glam::Vec3::ZERO,
+        ));
+        sys.update_with_delta(&frame, 0.0);
+        sys.update_with_delta(&frame, 0.1);
+        let status = sys.voice_status("loop").unwrap();
+        assert_eq!(status.sample_cursor, 4410);
+        assert!(!status.source_allocated);
+        assert_eq!(status.physical, crate::voice::PhysicalVoiceState::Virtual);
+        sys.set_voice_policy(
+            "loop",
+            crate::voice::VoicePolicy {
+                paused: true,
+                ..Default::default()
+            },
+        );
+        sys.update_with_delta(&frame, 0.2);
+        assert_eq!(sys.voice_status("loop").unwrap().sample_cursor, 4410);
+    }
+
+    #[test]
+    fn virtual_oneshot_finishes_and_does_not_restart_on_promotion() {
+        let mut sys = AudioSystem::from_device(None);
+        let mut frame = AudioFrame {
+            library: std::sync::Arc::new(crate::tone::procedural_library()),
+            ..Default::default()
+        };
+        let mut emitter =
+            EmitterFrame::neutral("shot".into(), "procedural:ping".into(), glam::Vec3::ZERO);
+        emitter.looping = false;
+        frame.emitters.push(emitter);
+        sys.set_voice_policy(
+            "shot",
+            crate::voice::VoicePolicy {
+                allow_physical: false,
+                ..Default::default()
+            },
+        );
+        sys.update_with_delta(&frame, 0.0);
+        sys.update_with_delta(&frame, 1.0);
+        assert!(sys.voice_status("shot").unwrap().finished);
+        sys.set_voice_policy("shot", crate::voice::VoicePolicy::default());
+        sys.update_with_delta(&frame, 1.0);
+        assert!(sys.voice_status("shot").unwrap().finished);
+        frame.emitters.clear();
+        sys.update_with_delta(&frame, 0.0);
+        assert!(sys.voice_status("shot").is_none());
+    }
+
+    #[test]
+    fn transient_oneshot_uses_logical_clock_without_a_source() {
+        let mut sys = AudioSystem::from_device(None);
+        let frame = AudioFrame {
+            library: std::sync::Arc::new(crate::tone::procedural_library()),
+            ..Default::default()
+        };
+        sys.update_with_delta(&frame, 0.0);
+        sys.set_voice_limits(0, 0);
+        sys.play_oneshot("procedural:ping", glam::Vec3::ZERO, 1.0, 1.0, (0.0, 0.0));
+        assert_eq!(sys.active_oneshots(OneShotGroup::Behavior), 1);
+        sys.update_with_delta(&frame, 0.2);
+        assert_eq!(sys.voices.values().next().unwrap().sample_cursor(), 8820);
+        assert!(sys.sources.is_empty());
+        sys.update_with_delta(&frame, 0.5);
+        assert_eq!(sys.active_oneshots(OneShotGroup::Behavior), 0);
+        assert!(sys.voices.is_empty());
+    }
+
+    #[test]
+    fn trim_and_revision_changes_preserve_absolute_asset_time() {
+        let mut sys = AudioSystem::from_device(None);
+        let mut library = crate::AudioLibrary::default();
+        library.push("clip".into(), vec![0.0; 100], 100, 1);
+        let mut frame = AudioFrame {
+            library: std::sync::Arc::new(library),
+            ..Default::default()
+        };
+        frame.emitters.push(EmitterFrame::neutral(
+            "loop".into(),
+            "clip".into(),
+            glam::Vec3::ZERO,
+        ));
+        sys.update_with_delta(&frame, 0.0);
+        sys.update_with_delta(&frame, 0.3);
+        frame.emitters[0].trim = (0.2, 0.8);
+        sys.update_with_delta(&frame, 0.0);
+        assert_eq!(sys.voice_status("loop").unwrap().sample_cursor, 10);
+        let previous_revision = sys.voice_status("loop").unwrap().asset_revision;
+        std::sync::Arc::make_mut(&mut frame.library).replace("clip", vec![0.0; 200], 200, 1);
+        sys.update_with_delta(&frame, 0.0);
+        let status = sys.voice_status("loop").unwrap();
+        assert_eq!(status.sample_cursor, 20);
+        assert_ne!(status.asset_revision, previous_revision);
+        sys.suspend_device();
+        sys.update_with_delta(&frame, 0.1);
+        assert_eq!(sys.voice_status("loop").unwrap().sample_cursor, 40);
+    }
+
+    #[test]
+    fn retained_region_voice_survives_absent_frame_until_explicit_forget() {
+        let mut sys = AudioSystem::from_device(None);
+        let mut frame = AudioFrame {
+            library: std::sync::Arc::new(crate::tone::procedural_library()),
+            ..Default::default()
+        };
+        frame.emitters.push(EmitterFrame::neutral(
+            "region-loop".into(),
+            "procedural:ping".into(),
+            glam::Vec3::ZERO,
+        ));
+        sys.update_with_delta(&frame, 0.0);
+        sys.retain_virtual_voice("region-loop").unwrap();
+        frame.emitters.clear();
+        sys.update_with_delta(&frame, 0.1);
+        assert_eq!(sys.voice_status("region-loop").unwrap().sample_cursor, 4410);
+        sys.forget_voice("region-loop").unwrap();
+        sys.update_with_delta(&frame, 0.1);
+        assert!(sys.voice_status("region-loop").is_none());
+    }
+
+    #[test]
+    fn voice_checkpoint_roundtrip_keeps_fractional_loop_and_oneshot_clocks() {
+        let mut sys = AudioSystem::from_device(None);
+        let mut library = crate::AudioLibrary::default();
+        library.push("clip".into(), vec![0.0; 100], 100, 1);
+        let mut frame = AudioFrame {
+            library: std::sync::Arc::new(library),
+            ..Default::default()
+        };
+        let mut emitter =
+            EmitterFrame::neutral("saved-loop".into(), "clip".into(), glam::Vec3::ZERO);
+        emitter.pitch = 1.5;
+        emitter.trim = (0.1, 0.8);
+        frame.emitters.push(emitter);
+        sys.update_with_delta(&frame, 0.0);
+        sys.retain_virtual_voice("saved-loop").unwrap();
+        sys.play_oneshot("clip", glam::Vec3::ZERO, 0.4, 1.0, (0.1, 0.5));
+        sys.update_with_delta(&frame, 0.005);
+        let checkpoints = sys.export_voice_checkpoints();
+        let saved_loop = checkpoints
+            .iter()
+            .find(|saved| saved.emitter.name == "saved-loop")
+            .unwrap();
+        assert_eq!(saved_loop.sample_cursor, 0.75);
+        assert!(saved_loop.retained);
+        let mut restored = AudioSystem::from_device(None);
+        restored
+            .import_voice_checkpoints(&checkpoints, &frame.library)
+            .unwrap();
+        frame.emitters.clear();
+        restored.update_with_delta(&frame, 0.005);
+        let after = restored.export_voice_checkpoints();
+        assert_eq!(
+            after
+                .iter()
+                .find(|saved| saved.emitter.name == "saved-loop")
+                .unwrap()
+                .sample_cursor,
+            1.5
+        );
+        assert_eq!(restored.active_oneshots(OneShotGroup::Behavior), 1);
+        restored.update_with_delta(&frame, 0.5);
+        assert_eq!(restored.active_oneshots(OneShotGroup::Behavior), 0);
+        assert!(
+            !restored
+                .voice_status("saved-loop")
+                .unwrap()
+                .source_allocated
+        );
+    }
+
+    #[test]
+    fn invalid_checkpoint_batch_does_not_partially_import() {
+        let mut sys = AudioSystem::from_device(None);
+        let mut frame = AudioFrame {
+            library: std::sync::Arc::new(crate::tone::procedural_library()),
+            ..Default::default()
+        };
+        frame.emitters.push(EmitterFrame::neutral(
+            "valid".into(),
+            "procedural:ping".into(),
+            glam::Vec3::ZERO,
+        ));
+        sys.update_with_delta(&frame, 0.0);
+        let mut checkpoints = sys.export_voice_checkpoints();
+        let mut invalid = checkpoints[0].clone();
+        invalid.emitter.name = "invalid".into();
+        invalid.sample_cursor = f64::NAN;
+        checkpoints.push(invalid);
+        let mut restored = AudioSystem::from_device(None);
+        assert!(restored
+            .import_voice_checkpoints(&checkpoints, &frame.library)
+            .is_err());
+        assert!(restored.voices.is_empty());
+        checkpoints.pop();
+        checkpoints[0].emitter.buffer = "missing".into();
+        assert!(restored
+            .import_voice_checkpoints(&checkpoints, &frame.library)
+            .is_err());
+        assert!(restored.voices.is_empty());
+    }
+
+    #[test]
     fn oneshot_without_device_is_noop() {
         let mut sys = AudioSystem::from_device(None);
         sys.play_oneshot("procedural:ping", glam::Vec3::ZERO, 1.0, 1.0, (0.0, 0.0));
@@ -1332,7 +2226,11 @@ mod tests {
     fn entry(src: u32, group: OneShotGroup, audibility: f32, seq: u64) -> ActiveOneShot {
         ActiveOneShot {
             key: "procedural:ping".into(),
-            src,
+            emitter: EmitterFrame::neutral(
+                src.to_string(),
+                "procedural:ping".into(),
+                glam::Vec3::ZERO,
+            ),
             group,
             audibility,
             seq,
@@ -1520,6 +2418,7 @@ mod tests {
             Vec3::ONE,
         ));
         sys.update(&frame);
+        let src = sys.sources["тест"].al;
         let mut buf_b: i32 = 0;
         unsafe { (api.alGetSourcei)(src, consts::AL_BUFFER, &mut buf_b) };
         assert_ne!(
@@ -1546,18 +2445,24 @@ mod tests {
         assert!(!sys.sources.contains_key("тест"), "источник удалён");
 
         // Independent source lifecycle, including actual backend status.
-        let loop_emitter=EmitterFrame::neutral("lod-loop".into(),"procedural:ping".into(),Vec3::ONE);
-        sys.attach_loop_emitter(&loop_emitter,&frame.library).unwrap();
-        assert_eq!(sys.emitter_playing("lod-loop"),Ok(true));
-        assert!(sys.attach_loop_emitter(&loop_emitter,&frame.library).is_err());
+        let loop_emitter =
+            EmitterFrame::neutral("lod-loop".into(), "procedural:ping".into(), Vec3::ONE);
+        sys.attach_loop_emitter(&loop_emitter, &frame.library)
+            .unwrap();
+        assert_eq!(sys.emitter_playing("lod-loop"), Ok(true));
+        assert!(sys
+            .attach_loop_emitter(&loop_emitter, &frame.library)
+            .is_err());
         sys.detach_emitter("lod-loop").unwrap();
-        assert_eq!(sys.emitter_playing("lod-loop"),Ok(false));
+        assert_eq!(sys.emitter_playing("lod-loop"), Ok(false));
         sys.detach_emitter("lod-loop").unwrap();
-        let mut missing=loop_emitter.clone();missing.buffer="missing-lod-probe".into();
-        assert!(sys.attach_loop_emitter(&missing,&frame.library).is_err());
-        assert_eq!(sys.emitter_playing("lod-loop"),Ok(false));
-        sys.attach_loop_emitter(&loop_emitter,&frame.library).unwrap();
-        assert_eq!(sys.emitter_playing("lod-loop"),Ok(true));
+        let mut missing = loop_emitter.clone();
+        missing.buffer = "missing-lod-probe".into();
+        assert!(sys.attach_loop_emitter(&missing, &frame.library).is_err());
+        assert_eq!(sys.emitter_playing("lod-loop"), Ok(false));
+        sys.attach_loop_emitter(&loop_emitter, &frame.library)
+            .unwrap();
+        assert_eq!(sys.emitter_playing("lod-loop"), Ok(true));
         sys.detach_emitter("lod-loop").unwrap();
         println!("AUDIO_INDEPENDENT_SOURCE PASS");
 
@@ -1566,7 +2471,13 @@ mod tests {
         assert_eq!(sys.oneshots.len(), 1, "one-shot заведён");
         sys.update(&frame);
         let mut state: i32 = 0;
-        unsafe { (api.alGetSourcei)(sys.oneshots[0].src, consts::AL_SOURCE_STATE, &mut state) };
+        unsafe {
+            (api.alGetSourcei)(
+                sys.sources[&sys.oneshots[0].emitter.name].al,
+                consts::AL_SOURCE_STATE,
+                &mut state,
+            )
+        };
         assert_eq!(state, consts::AL_PLAYING, "one-shot играет");
         // Дождаться конца буфера (пинг короткий) и retire в очередном кадре.
         for _ in 0..120 {
@@ -1577,5 +2488,83 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert!(sys.oneshots.is_empty(), "отработавший one-shot удалён");
+
+        // One physical slot, two stable clocks; promotion seeks into PCM.
+        sys.set_voice_limits(1, 1024 * 1024);
+        frame.emitters = vec![
+            EmitterFrame::neutral("lod-a".into(), "procedural:ping".into(), Vec3::ONE),
+            EmitterFrame::neutral("lod-b".into(), "procedural:ping".into(), Vec3::splat(30.0)),
+        ];
+        sys.update_with_delta(&frame, 0.0);
+        assert_eq!(sys.sources.len(), 1);
+        assert!(sys.emitter_playing("lod-a").unwrap());
+        assert!(!sys.voice_status("lod-b").unwrap().source_allocated);
+        let resident_before_virtualization = sys.resident_buffer_bytes();
+        sys.set_voice_policy(
+            "lod-a",
+            crate::VoicePolicy {
+                allow_physical: false,
+                ..Default::default()
+            },
+        );
+        sys.update_with_delta(&frame, 0.25);
+        assert!(!sys.sources.contains_key("lod-a"));
+        assert!(sys.emitter_playing("lod-b").unwrap());
+        let mut offset = 0;
+        unsafe {
+            (api.alGetSourcei)(
+                sys.sources["lod-b"].al,
+                consts::AL_SAMPLE_OFFSET,
+                &mut offset,
+            );
+        }
+        assert!(
+            offset >= 11025,
+            "promoted voice resumed from virtual sample cursor: {offset}"
+        );
+        assert_eq!(
+            sys.resident_buffer_bytes(),
+            resident_before_virtualization,
+            "source retirement does not evict the shared buffer"
+        );
+
+        // Pause releases its source, preserves samples, then resumes.
+        sys.set_voice_policy(
+            "lod-b",
+            crate::VoicePolicy {
+                paused: true,
+                ..Default::default()
+            },
+        );
+        sys.update_with_delta(&frame, 0.0);
+        let paused_cursor = sys.voice_status("lod-b").unwrap().sample_cursor;
+        sys.update_with_delta(&frame, 0.1);
+        assert_eq!(
+            sys.voice_status("lod-b").unwrap().sample_cursor,
+            paused_cursor
+        );
+        assert!(!sys.voice_status("lod-b").unwrap().source_allocated);
+        sys.set_voice_policy("lod-b", crate::VoicePolicy::default());
+        sys.update_with_delta(&frame, 0.0);
+        assert!(sys.emitter_playing("lod-b").unwrap());
+
+        // Context teardown is a real loss/recovery path, not a headless mock.
+        sys.suspend_device();
+        assert!(!sys.is_available());
+        assert!(!sys.voice_status("lod-b").unwrap().source_allocated);
+        sys.update_with_delta(&frame, 0.1);
+        sys.reopen_device(requested.as_deref()).unwrap();
+        sys.update_with_delta(&frame, 0.0);
+        assert!(sys.emitter_playing("lod-b").unwrap());
+
+        frame.emitters.clear();
+        sys.set_voice_limits(0, 0);
+        sys.update_with_delta(&frame, 0.0);
+        assert!(sys.sources.is_empty());
+        assert_eq!(sys.resident_buffer_bytes(), 0);
+        assert!(sys
+            .drain_voice_events()
+            .any(|event| matches!(event, crate::VoiceEvent::SourceRemoved(_))));
+        println!("AUDIO_VIRTUALIZATION PASS");
     }
 }

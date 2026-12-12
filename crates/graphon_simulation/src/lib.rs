@@ -1,5 +1,7 @@
 //! Engine-independent simulation LOD. Representation changes are confirmed by callers.
 #![forbid(unsafe_code)]
+mod job_graph;
+pub use job_graph::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
@@ -71,8 +73,13 @@ pub enum SimulationLod {
     #[serde(alias = "Event")]
     Strategic,
 }
-pub const fn lod_index(lod:SimulationLod)->usize{
-    match lod{SimulationLod::Full=>0,SimulationLod::Reduced=>1,SimulationLod::Abstract=>2,SimulationLod::Strategic=>3}
+pub const fn lod_index(lod: SimulationLod) -> usize {
+    match lod {
+        SimulationLod::Full => 0,
+        SimulationLod::Reduced => 1,
+        SimulationLod::Abstract => 2,
+        SimulationLod::Strategic => 3,
+    }
 }
 impl SimulationLod {
     pub fn online(self) -> bool {
@@ -449,6 +456,8 @@ pub use lifecycle::*;
 
 mod entity_registry;
 pub use entity_registry::*;
+mod entity_header;
+pub use entity_header::*;
 
 mod representation;
 pub use representation::*;

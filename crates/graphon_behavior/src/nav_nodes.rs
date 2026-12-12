@@ -245,7 +245,13 @@ impl BgNodeDef for RunGraph {
     }
     fn eval_out(&self, node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         if cx.rt.resumable {
-            if let Some(value) = cx.rt.continuation.call_outputs.get(&node.id).and_then(|ports|ports.get(&port)) {
+            if let Some(value) = cx
+                .rt
+                .continuation
+                .call_outputs
+                .get(&node.id)
+                .and_then(|ports| ports.get(&port))
+            {
                 return Some(value.clone());
             }
         }

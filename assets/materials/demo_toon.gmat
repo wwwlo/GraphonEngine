@@ -1,4 +1,4 @@
-version: 1
+version: 2
 name: Toon
 shader:
   path: shader_graphs/demo_toon.gsg

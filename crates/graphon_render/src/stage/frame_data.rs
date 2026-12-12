@@ -1425,11 +1425,16 @@ pub(crate) fn select_frame_lods(
         .iter()
         .map(|instance| {
             let asset = snapshot.meshes.asset(instance.mesh);
-            let count = asset.lod_count().min(crate::resources::CULL_LOD_MAX as usize);
+            let count = asset
+                .lod_count()
+                .min(crate::resources::CULL_LOD_MAX as usize);
             if asset.skin.is_some() || asset.morphs.is_some() {
                 (0, false)
             } else if let Some(k) = instance.lod_override {
-                (crate::simulation_mesh_lod::explicit_mesh_lod(asset, k), true)
+                (
+                    crate::simulation_mesh_lod::explicit_mesh_lod(asset, k),
+                    true,
+                )
             } else if !snapshot.lod_enabled
                 || count <= 1
                 || asset.skin.is_some()

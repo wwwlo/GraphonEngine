@@ -10,11 +10,9 @@ use graphon_app::{
     world::{SaveFile, World},
 };
 use std::{path::Path, thread, time::Duration};
-const SCENES: [(&str, f32); 3] = [
-    ("cordon", 0.0),
-    ("garbage", 48.0),
-    ("dark_valley", 96.0),
-];
+#[path = "alife_scene_smoke/billboard_fixture.rs"]
+mod billboard_fixture;
+const SCENES: [(&str, f32); 3] = [("cordon", 0.0), ("garbage", 48.0), ("dark_valley", 96.0)];
 fn region(n: u64) -> RegionId {
     RegionId::new(n).unwrap()
 }
@@ -49,7 +47,11 @@ fn bake() {
             .is_some(),
             "{name}: blocked transit lane"
         );
-        let nav_name = match name { "cordon" => "alife_demo", "garbage" => "alife_demo_market", _ => "alife_demo_factory" };
+        let nav_name = match name {
+            "cordon" => "alife_demo",
+            "garbage" => "alife_demo_market",
+            _ => "alife_demo_factory",
+        };
         let path = format!("assets/nav/{nav_name}.genav");
         std::fs::write(
             &path,
@@ -214,7 +216,8 @@ fn main() {
     if std::env::args().any(|a| a == "--bake") {
         bake();
     }
-    let assets = AssetRegistry::scan(Path::new("assets"));
+    let mut assets = AssetRegistry::scan(Path::new("assets"));
+    let billboard_fixture = billboard_fixture::BillboardFixture::new(&mut assets);
     let project_path = Path::new("project.gproj");
     let (project, err) = ProjectSettings::load(project_path);
     assert!(err.is_none(), "test project: {err:?}");
@@ -222,14 +225,19 @@ fn main() {
     let path = "assets/scenes/locations/cordon.ges";
     let mut scene = SceneData::load(path, &assets).expect("load camp");
     // In-memory asset preload only: do not modify any authored scene.
-    let showcase=SceneData::load("assets/scenes/test_showcase.ges",&assets).expect("showcase asset");
-    let mut fox=showcase.objects.into_iter().find(|o|o.mesh.contains("fox.glb")).expect("fox mesh");
-    fox.id=900000001;
-    fox.name="animation preload".into();
-    fox.pos=[-15.,1.,-5.];
-    fox.physics=None;
-    fox.parent=None;
-    let fox_uid=fox.id;
+    let showcase =
+        SceneData::load("assets/scenes/test_showcase.ges", &assets).expect("showcase asset");
+    let mut fox = showcase
+        .objects
+        .into_iter()
+        .find(|o| o.mesh.contains("fox.glb"))
+        .expect("fox mesh");
+    fox.id = 900000001;
+    fox.name = "animation preload".into();
+    fox.pos = [-15., 1., -5.];
+    fox.physics = None;
+    fox.parent = None;
+    let fox_uid = fox.id;
     scene.objects.push(fox);
     let mut world = World::from_scene_in(&scene, &assets);
     world.project = project;
@@ -244,8 +252,17 @@ fn main() {
     assert!(preview.regions.iter().all(|r| r.state.is_none()));
     println!("ALIFE_GRAPH_PREVIEW PASS");
     world.start_play();
-    let authored_primary=world.simulation_object_for_node(800201).expect("primary authored object");
-    assert_eq!(world.simulation_object(authored_primary).unwrap().payload().region,region(1));
+    let authored_primary = world
+        .simulation_object_for_node(800201)
+        .expect("primary authored object");
+    assert_eq!(
+        world
+            .simulation_object(authored_primary)
+            .unwrap()
+            .payload()
+            .region,
+        region(1)
+    );
     let initial = world
         .alife_debug_snapshot(None, 100)
         .expect("A-Life failed to initialize");
@@ -259,23 +276,33 @@ fn main() {
     visit(&mut world, 0., 1);
     visit(&mut world, 48., 2);
     visit(&mut world, 96., 3);
-    let authored_streamed=world.simulation_object_for_node(800403).expect("streamed authored object");
-    assert_ne!(authored_primary,authored_streamed);
-    assert_eq!(world.simulation_object(authored_streamed).unwrap().payload().region,region(3));
-    let save_path = Path::new("logs/builds/alife_scene_smoke.gesave");
-    std::fs::create_dir_all(save_path.parent().unwrap()).expect("log directory");
+    let authored_streamed = world
+        .simulation_object_for_node(800403)
+        .expect("streamed authored object");
+    assert_ne!(authored_primary, authored_streamed);
+    assert_eq!(
+        world
+            .simulation_object(authored_streamed)
+            .unwrap()
+            .payload()
+            .region,
+        region(3)
+    );
+    let save_path = billboard_fixture.directory.join("roundtrip.gesave");
     let save = world
         .capture_save("A-Life acceptance smoke")
         .expect("capture save");
-    save.save_to_file(save_path).expect("write save");
+    save.save_to_file(&save_path).expect("write save");
     let before = world.alife_debug_snapshot(None, 100).unwrap();
-    let saved = SaveFile::load(save_path).expect("read save");
+    let saved = SaveFile::load(&save_path).expect("read save");
     let yaml = saved.to_yaml().expect("serialize canonical save");
     assert!(yaml.starts_with("version: 2\n"));
     assert!(yaml.contains("\n  simulation:\n    schema: 3\n"));
-    let legacy_yaml = yaml
-        .replacen("version: 2\n", "version: 1\n", 1)
-        .replacen("\n  simulation:\n    schema: 3\n", "\n  alife:\n    schema: 2\n", 1);
+    let legacy_yaml = yaml.replacen("version: 2\n", "version: 1\n", 1).replacen(
+        "\n  simulation:\n    schema: 3\n",
+        "\n  alife:\n    schema: 2\n",
+        1,
+    );
     let migrated = SaveFile::from_yaml(&legacy_yaml).expect("migrate populated legacy save");
     assert_eq!(migrated.version, 2);
     assert_eq!(migrated.runtime.alife.as_ref().unwrap().schema, 3);
@@ -283,53 +310,142 @@ fn main() {
     println!("SIMULATION_LEGACY_SAVE PASS");
     // Reject malformed ownership before touching the live world.
     let mut invalid = SaveFile::from_yaml(&yaml).expect("decode saved state");
-    invalid.runtime.alife.as_mut().unwrap().bindings[0].2.push(0);
-    let state_before = world.capture_save("transaction probe").unwrap().to_yaml().unwrap();
-    assert!(world.apply_save(&invalid).is_err(), "invalid binding accepted");
-    let state_after = world.capture_save("transaction probe").unwrap().to_yaml().unwrap();
-    assert_eq!(state_before, state_after, "failed restore changed the live world");
-    world.alife_validate_residency().expect("ownership after rejected load");
+    invalid.runtime.alife.as_mut().unwrap().bindings[0]
+        .2
+        .push(0);
+    let state_before = world
+        .capture_save("transaction probe")
+        .unwrap()
+        .to_yaml()
+        .unwrap();
+    assert!(
+        world.apply_save(&invalid).is_err(),
+        "invalid binding accepted"
+    );
+    let state_after = world
+        .capture_save("transaction probe")
+        .unwrap()
+        .to_yaml()
+        .unwrap();
+    assert_eq!(
+        state_before, state_after,
+        "failed restore changed the live world"
+    );
+    world
+        .alife_validate_residency()
+        .expect("ownership after rejected load");
     println!("SIMULATION_REJECTED_SAVE_ATOMIC PASS");
     world.apply_save(&migrated).expect("restore migrated save");
     // Real mixed scene: persistent NPCs plus authored/explicitly registered
     // scene objects. The actual engine owns the physical representation.
-    use graphon_simulation::{PersistentEntity, SimulationEntityKind, SimulationProfile, RepresentationPhase, PersistentLife};
-    let dynamic = world.spawn_gameplay_object("registry dynamic probe","cube",
-        glam::Mat4::from_translation(Vec3::new(96., 8., 4.)),None);
-    let physical = world.spawn_gameplay_object("registry physical probe","cube",
+    use graphon_simulation::{
+        PersistentEntity, PersistentLife, RepresentationPhase, SimulationEntityKind,
+        SimulationProfile,
+    };
+    let dynamic = world.spawn_gameplay_object(
+        "registry dynamic probe",
+        "cube",
+        glam::Mat4::from_translation(Vec3::new(96., 8., 4.)),
+        None,
+    );
+    let physical = world.spawn_gameplay_object(
+        "registry physical probe",
+        "cube",
         glam::Mat4::from_translation(Vec3::new(98., 8., 4.)),
-        Some(graphon_physics::BodyParams{kind:graphon_physics::BodyKind::Dynamic,..Default::default()}));
-    assert_ne!(dynamic,0); assert_ne!(physical,0);
-    let a=world.simulation_register_entity(dynamic,SimulationEntityKind::Dynamic,SimulationProfile::default()).unwrap();
-    let b=world.simulation_register_entity(physical,SimulationEntityKind::Physical,SimulationProfile::default()).unwrap();
-    assert_ne!(a,b);
-    assert!(world.simulation_register_entity(dynamic,SimulationEntityKind::Dynamic,SimulationProfile::default()).is_err());
-    let npc=world.alife_nameplates(world.play_cam.pos,1000.,256)[0].root;
-    assert!(world.simulation_register_entity(npc,SimulationEntityKind::Physical,SimulationProfile::default()).is_err());
-    for id in [a,b]{
-        let record=world.simulation_object(id).unwrap();
-        assert_eq!(record.payload().region,region(3));
-        assert_eq!(record.lifecycle().representation(),RepresentationPhase::Attached);
-        assert!(world.alife_session.as_ref().unwrap().living.runtime().registry().get(id).is_none());
+        Some(graphon_physics::BodyParams {
+            kind: graphon_physics::BodyKind::Dynamic,
+            ..Default::default()
+        }),
+    );
+    assert_ne!(dynamic, 0);
+    assert_ne!(physical, 0);
+    let a = world
+        .simulation_register_entity(
+            dynamic,
+            SimulationEntityKind::Dynamic,
+            SimulationProfile::default(),
+        )
+        .unwrap();
+    let b = world
+        .simulation_register_entity(
+            physical,
+            SimulationEntityKind::Physical,
+            SimulationProfile::default(),
+        )
+        .unwrap();
+    assert_ne!(a, b);
+    assert!(world
+        .simulation_register_entity(
+            dynamic,
+            SimulationEntityKind::Dynamic,
+            SimulationProfile::default()
+        )
+        .is_err());
+    let npc = world.alife_nameplates(world.play_cam.pos, 1000., 256)[0].root;
+    assert!(world
+        .simulation_register_entity(
+            npc,
+            SimulationEntityKind::Physical,
+            SimulationProfile::default()
+        )
+        .is_err());
+    for id in [a, b] {
+        let record = world.simulation_object(id).unwrap();
+        assert_eq!(record.payload().region, region(3));
+        assert_eq!(
+            record.lifecycle().representation(),
+            RepresentationPhase::Attached
+        );
+        assert!(world
+            .alife_session
+            .as_ref()
+            .unwrap()
+            .living
+            .runtime()
+            .registry()
+            .get(id)
+            .is_none());
     }
     // Optional real-backend audio integration; the normal smoke is headless.
-    let mut audio_probe=if std::env::args().any(|a|a=="--audio-lod"){
-        let mut backend=graphon_audio::AudioSystem::new_with_device(None);
-        assert!(backend.is_available(),"audio backend unavailable");
-        let emitter=900000002;
-        let name="simulation-lod-loop-probe";
-        assert!(world.emitters.iter().all(|e|e.id!=emitter&&e.name!=name));
-        world.emitters.push(graphon_app::world::AudioEmitter{
-            id:emitter,name:name.into(),tags:vec![],buffer:"procedural:ping".into(),bus:String::new(),
-            parent:Some(dynamic),local:glam::Mat4::IDENTITY,transform:glam::Mat4::IDENTITY,
-            gain:0.,pitch:1.,looping:true,reference_distance:1.,max_distance:100.,
-            send_reverb:0.,send_echo:0.,occlusion:0.,
+    let mut audio_probe = if std::env::args().any(|a| a == "--audio-lod") {
+        let mut backend = graphon_audio::AudioSystem::new_with_device(None);
+        assert!(backend.is_available(), "audio backend unavailable");
+        let emitter = 900000002;
+        let name = "simulation-lod-loop-probe";
+        assert!(world
+            .emitters
+            .iter()
+            .all(|e| e.id != emitter && e.name != name));
+        world.emitters.push(graphon_app::world::AudioEmitter {
+            id: emitter,
+            name: name.into(),
+            tags: vec![],
+            buffer: "procedural:ping".into(),
+            bus: String::new(),
+            parent: Some(dynamic),
+            local: glam::Mat4::IDENTITY,
+            transform: glam::Mat4::IDENTITY,
+            gain: 0.,
+            pitch: 1.,
+            looping: true,
+            reference_distance: 1.,
+            max_distance: 100.,
+            send_reverb: 0.,
+            send_echo: 0.,
+            occlusion: 0.,
         });
-        world.alife_session.as_mut().unwrap().living.residency.adopt_entities(region(3),&[emitter]).unwrap();
+        world
+            .alife_session
+            .as_mut()
+            .unwrap()
+            .living
+            .residency
+            .adopt_entities(region(3), &[emitter])
+            .unwrap();
         world.recompute_hierarchy();
         backend.update(&world.audio_frame());
-        assert_eq!(backend.emitter_playing(name),Ok(true));
-        world.simulation_request_audio(a,false,10).unwrap();
+        assert_eq!(backend.emitter_playing(name), Ok(true));
+        world.simulation_request_audio(a, false, 10).unwrap();
         assert!(world.simulation_audio_pending(a));
         world.update(0.);
         // World must leave audio queued until the backend boundary.
@@ -338,13 +454,21 @@ fn main() {
         world.simulation_process_audio(&mut backend);
         assert!(!world.simulation_audio_pending(a));
         assert!(world.simulation_audio_suspended(a));
-        assert_eq!(backend.emitter_playing(name),Ok(false));
-        assert!(!world.audio_frame().emitters.iter().any(|e|e.name==name));
-        assert!(world.extract(1.6,60.,0.1,1000.).instances.iter().any(|e|e.object_id==dynamic));
-        Some((backend,emitter,name))
-    }else{None};
-    let mixed=world.capture_save("mixed loaded").unwrap();
-    world.apply_save(&SaveFile::from_yaml(&mixed.to_yaml().unwrap()).unwrap()).unwrap();
+        assert_eq!(backend.emitter_playing(name), Ok(false));
+        assert!(!world.audio_frame().emitters.iter().any(|e| e.name == name));
+        assert!(world
+            .extract(1.6, 60., 0.1, 1000.)
+            .instances
+            .iter()
+            .any(|e| e.object_id == dynamic));
+        Some((backend, emitter, name))
+    } else {
+        None
+    };
+    let mixed = world.capture_save("mixed loaded").unwrap();
+    world
+        .apply_save(&SaveFile::from_yaml(&mixed.to_yaml().unwrap()).unwrap())
+        .unwrap();
     let after = world.alife_debug_snapshot(None, 100).unwrap();
     assert_eq!(before.tick, after.tick);
     assert_eq!(before.total_agents, after.total_agents);
@@ -359,183 +483,392 @@ fn main() {
     check_nameplates(&world);
     // Real scheduler detachment: a variable-driven graph and an OnStart/Delay loop.
     use graphon_app::behavior_graph::BgValue;
-    world.attach_behavior(dynamic,"behaviors/rotate.geb").unwrap();
-    let speed=BgValue::Vec3([0.,37.,0.]);
-    assert!(world.bg_set_var(dynamic,"speed",speed.clone()));
-    let delay_node=world.spawn_gameplay_object("Behavior delay probe","cube",
-        glam::Mat4::from_translation(Vec3::new(92.,8.,4.)),None);
-    assert_ne!(delay_node,0);
-    let delay_id=world.simulation_register_entity(delay_node,SimulationEntityKind::Dynamic,SimulationProfile::default()).unwrap();
-    world.attach_behavior(delay_node,"behaviors/demo.geb").unwrap();
+    world
+        .attach_behavior(dynamic, "behaviors/rotate.geb")
+        .unwrap();
+    let speed = BgValue::Vec3([0., 37., 0.]);
+    assert!(world.bg_set_var(dynamic, "speed", speed.clone()));
+    let delay_node = world.spawn_gameplay_object(
+        "Behavior delay probe",
+        "cube",
+        glam::Mat4::from_translation(Vec3::new(92., 8., 4.)),
+        None,
+    );
+    assert_ne!(delay_node, 0);
+    let delay_id = world
+        .simulation_register_entity(
+            delay_node,
+            SimulationEntityKind::Dynamic,
+            SimulationProfile::default(),
+        )
+        .unwrap();
+    world
+        .attach_behavior(delay_node, "behaviors/demo.geb")
+        .unwrap();
     world.update(0.);
-    let before_behavior=world.capture_save("before Behavior detach").unwrap();
-    let delay_before=before_behavior.runtime.bg.iter().find(|p|p.entity==delay_node).unwrap();
+    let before_behavior = world.capture_save("before Behavior detach").unwrap();
+    let delay_before = before_behavior
+        .runtime
+        .bg
+        .iter()
+        .find(|p| p.entity == delay_node)
+        .unwrap();
     assert!(delay_before.rt.started);
-    assert_eq!(delay_before.rt.pending.len(),1);
-    let remaining=delay_before.rt.pending[0].0-before_behavior.runtime.play_time_s;
-    assert!(remaining>0.);
-    let delay_pose=world.world_transform_of(delay_node).unwrap();
-    let dynamic_pose=world.world_transform_of(dynamic).unwrap();
-    world.simulation_request_behavior(a,false,10).unwrap();
-    world.simulation_request_behavior(delay_id,false,10).unwrap();
+    assert_eq!(delay_before.rt.pending.len(), 1);
+    let remaining = delay_before.rt.pending[0].0 - before_behavior.runtime.play_time_s;
+    assert!(remaining > 0.);
+    let delay_pose = world.world_transform_of(delay_node).unwrap();
+    let dynamic_pose = world.world_transform_of(dynamic).unwrap();
+    world.simulation_request_behavior(a, false, 10).unwrap();
+    world
+        .simulation_request_behavior(delay_id, false, 10)
+        .unwrap();
     assert!(world.simulation_behavior_pending(a));
-    assert!(world.attach_behavior(dynamic,"behaviors/demo.geb").is_err());
+    assert!(world
+        .attach_behavior(dynamic, "behaviors/demo.geb")
+        .is_err());
     assert!(world.capture_save("pending Behavior").is_err());
     world.update(0.);
-    for (node,id) in [(dynamic,a),(delay_node,delay_id)]{
+    for (node, id) in [(dynamic, a), (delay_node, delay_id)] {
         assert!(world.simulation_behavior_suspended(id));
         assert!(!world.simulation_behavior_pending(id));
         assert!(!world.has_behavior(node));
     }
-    assert!(world.extract(1.6,60.,0.1,1000.).instances.iter().any(|o|o.object_id==dynamic));
+    assert!(world
+        .extract(1.6, 60., 0.1, 1000.)
+        .instances
+        .iter()
+        .any(|o| o.object_id == dynamic));
     world.update(0.02);
-    assert_eq!(world.world_transform_of(delay_node),Some(delay_pose));
-    assert_eq!(world.world_transform_of(dynamic),Some(dynamic_pose));
-    let detached_behavior=world.capture_save("detached Behavior").unwrap();
-    assert!(detached_behavior.runtime.bg.iter().all(|p|p.entity!=dynamic&&p.entity!=delay_node));
-    let mut invalid=SaveFile::from_yaml(&detached_behavior.to_yaml().unwrap()).unwrap();
-    invalid.runtime.alife.as_mut().unwrap().suspended_behavior.get_mut(&a).unwrap().graph_uid=0;
+    assert_eq!(world.world_transform_of(delay_node), Some(delay_pose));
+    assert_eq!(world.world_transform_of(dynamic), Some(dynamic_pose));
+    let detached_behavior = world.capture_save("detached Behavior").unwrap();
+    assert!(detached_behavior
+        .runtime
+        .bg
+        .iter()
+        .all(|p| p.entity != dynamic && p.entity != delay_node));
+    let mut invalid = SaveFile::from_yaml(&detached_behavior.to_yaml().unwrap()).unwrap();
+    invalid
+        .runtime
+        .alife
+        .as_mut()
+        .unwrap()
+        .suspended_behavior
+        .get_mut(&a)
+        .unwrap()
+        .graph_uid = 0;
     assert!(world.apply_save(&invalid).is_err());
     assert!(world.simulation_behavior_suspended(a));
-    world.apply_save(&SaveFile::from_yaml(&detached_behavior.to_yaml().unwrap()).unwrap()).unwrap();
-    assert!(world.simulation_behavior_suspended(a)&&!world.has_behavior(dynamic));
+    world
+        .apply_save(&SaveFile::from_yaml(&detached_behavior.to_yaml().unwrap()).unwrap())
+        .unwrap();
+    assert!(world.simulation_behavior_suspended(a) && !world.has_behavior(dynamic));
     // Real local A* request lifecycle, separate from Behavior and global transit.
-    use graphon_app::behavior_graph::{BgHost,BgNavPathResult,BgDetailedNavPathResult};
-    let async_navigation=world.behavior_async_navigation;
-    world.behavior_async_navigation=false;
-    let nav_from=Vec3::new(96.,0.,0.);
-    let nav_to=Vec3::new(100.,0.,0.);
-    assert!(matches!(BgHost::nav_path_request(&mut world,physical,901,1,nav_from,nav_to),BgNavPathResult::Pending));
+    use graphon_app::behavior_graph::{BgDetailedNavPathResult, BgHost, BgNavPathResult};
+    let async_navigation = world.behavior_async_navigation;
+    world.behavior_async_navigation = false;
+    let nav_from = Vec3::new(96., 0., 0.);
+    let nav_to = Vec3::new(100., 0., 0.);
+    assert!(matches!(
+        BgHost::nav_path_request(&mut world, physical, 901, 1, nav_from, nav_to),
+        BgNavPathResult::Pending
+    ));
     world.update(0.);
-    assert!(matches!(BgHost::nav_path_request(&mut world,physical,901,1,nav_from,nav_to),BgNavPathResult::Ready(Some((points,_))) if !points.is_empty()));
-    assert!(matches!(BgHost::nav_path_request(&mut world,physical,901,2,nav_from,nav_to),BgNavPathResult::Pending));
+    assert!(
+        matches!(BgHost::nav_path_request(&mut world,physical,901,1,nav_from,nav_to),BgNavPathResult::Ready(Some((points,_))) if !points.is_empty())
+    );
+    assert!(matches!(
+        BgHost::nav_path_request(&mut world, physical, 901, 2, nav_from, nav_to),
+        BgNavPathResult::Pending
+    ));
     world.update(0.);
-    assert!(matches!(BgHost::nav_path_request_detailed(&mut world,physical,901,3,nav_from,nav_to),BgDetailedNavPathResult::Pending));
-    assert_eq!(world.simulation_local_navigation_work(b),Some((1,0,1)));
-    world.simulation_request_navigation(b,false,10).unwrap();
+    assert!(matches!(
+        BgHost::nav_path_request_detailed(&mut world, physical, 901, 3, nav_from, nav_to),
+        BgDetailedNavPathResult::Pending
+    ));
+    assert_eq!(world.simulation_local_navigation_work(b), Some((1, 0, 1)));
+    world.simulation_request_navigation(b, false, 10).unwrap();
     assert!(world.simulation_navigation_pending(b));
     world.update(0.);
     assert!(world.simulation_navigation_suspended(b));
     assert!(!world.simulation_navigation_pending(b));
-    assert_eq!(world.simulation_local_navigation_work(b),Some((0,0,0)));
-    for _ in 0..3{
-        assert!(matches!(BgHost::nav_path_request(&mut world,physical,901,2,nav_from,nav_to),BgNavPathResult::Pending));
-        assert!(matches!(BgHost::nav_path_request_detailed(&mut world,physical,901,3,nav_from,nav_to),BgDetailedNavPathResult::Pending));
+    assert_eq!(world.simulation_local_navigation_work(b), Some((0, 0, 0)));
+    for _ in 0..3 {
+        assert!(matches!(
+            BgHost::nav_path_request(&mut world, physical, 901, 2, nav_from, nav_to),
+            BgNavPathResult::Pending
+        ));
+        assert!(matches!(
+            BgHost::nav_path_request_detailed(&mut world, physical, 901, 3, nav_from, nav_to),
+            BgDetailedNavPathResult::Pending
+        ));
         world.update(0.);
-        assert_eq!(world.simulation_local_navigation_work(b),Some((0,0,0)));
+        assert_eq!(world.simulation_local_navigation_work(b), Some((0, 0, 0)));
     }
     assert!(world.simulation_physics_body(b));
-    world.behavior_async_navigation=async_navigation;
+    world.behavior_async_navigation = async_navigation;
     // Exercise a real fixed-update FindTarget sensor without removing Behavior.
-    let sensor_node=world.spawn_gameplay_object("perception probe","cube",
-        glam::Mat4::from_translation(Vec3::new(102.,8.,8.)),None);
-    assert_ne!(sensor_node,0);
-    let sensor_id=world.simulation_register_entity(sensor_node,SimulationEntityKind::Dynamic,SimulationProfile::default()).unwrap();
-    world.attach_behavior(sensor_node,"behaviors/ai_demo/guard.geb").unwrap();
+    let sensor_node = world.spawn_gameplay_object(
+        "perception probe",
+        "cube",
+        glam::Mat4::from_translation(Vec3::new(102., 8., 8.)),
+        None,
+    );
+    assert_ne!(sensor_node, 0);
+    let sensor_id = world
+        .simulation_register_entity(
+            sensor_node,
+            SimulationEntityKind::Dynamic,
+            SimulationProfile::default(),
+        )
+        .unwrap();
+    world
+        .attach_behavior(sensor_node, "behaviors/ai_demo/guard.geb")
+        .unwrap();
     world.update(0.05);
-    let sensor_before=world.capture_save("active sensor").unwrap();
-    let sensor_runtime=sensor_before.runtime.bg.iter().find(|p|p.entity==sensor_node).unwrap();
-    assert!(sensor_runtime.rt.locals.iter().any(|l|l.node==2));
-    assert!(BgHost::perception_enabled(&world,sensor_node));
-    world.simulation_request_perception(sensor_id,false,10).unwrap();
+    let sensor_before = world.capture_save("active sensor").unwrap();
+    let sensor_runtime = sensor_before
+        .runtime
+        .bg
+        .iter()
+        .find(|p| p.entity == sensor_node)
+        .unwrap();
+    assert!(sensor_runtime.rt.locals.iter().any(|l| l.node == 2));
+    assert!(BgHost::perception_enabled(&world, sensor_node));
+    world
+        .simulation_request_perception(sensor_id, false, 10)
+        .unwrap();
     assert!(world.simulation_perception_pending(sensor_id));
     world.update(0.05);
     assert!(world.simulation_perception_suspended(sensor_id));
     assert!(!world.simulation_perception_pending(sensor_id));
-    assert!(!BgHost::perception_enabled(&world,sensor_node));
+    assert!(!BgHost::perception_enabled(&world, sensor_node));
     assert!(world.has_behavior(sensor_node));
-    assert!(world.extract(1.6,60.,0.1,1000.).instances.iter().any(|o|o.object_id==sensor_node));
-    let sensor_detached=world.capture_save("detached sensor").unwrap();
-    let sensor_runtime=sensor_detached.runtime.bg.iter().find(|p|p.entity==sensor_node).unwrap();
-    assert!(!sensor_runtime.rt.locals.iter().any(|l|l.node==2));
-    let mut invalid=SaveFile::from_yaml(&sensor_detached.to_yaml().unwrap()).unwrap();
-    invalid.runtime.alife.as_mut().unwrap().suspended_perception.insert(sensor_id,physical);
+    assert!(world
+        .extract(1.6, 60., 0.1, 1000.)
+        .instances
+        .iter()
+        .any(|o| o.object_id == sensor_node));
+    let sensor_detached = world.capture_save("detached sensor").unwrap();
+    let sensor_runtime = sensor_detached
+        .runtime
+        .bg
+        .iter()
+        .find(|p| p.entity == sensor_node)
+        .unwrap();
+    assert!(!sensor_runtime.rt.locals.iter().any(|l| l.node == 2));
+    let mut invalid = SaveFile::from_yaml(&sensor_detached.to_yaml().unwrap()).unwrap();
+    invalid
+        .runtime
+        .alife
+        .as_mut()
+        .unwrap()
+        .suspended_perception
+        .insert(sensor_id, physical);
     assert!(world.apply_save(&invalid).is_err());
     assert!(world.simulation_perception_suspended(sensor_id));
-    world.apply_save(&SaveFile::from_yaml(&sensor_detached.to_yaml().unwrap()).unwrap()).unwrap();
-    assert!(!BgHost::perception_enabled(&world,sensor_node));
+    world
+        .apply_save(&SaveFile::from_yaml(&sensor_detached.to_yaml().unwrap()).unwrap())
+        .unwrap();
+    assert!(!BgHost::perception_enabled(&world, sensor_node));
     // Real physics resource removal, with node and persistent ID intact.
     // Render detachment does not disable gameplay or remove the physics body.
-    let render_before=world.extract(1.6,60.,0.1,1000.);
-    let draw=render_before.instances.iter().find(|o|o.object_id==physical).unwrap();
-    let saved_lod=draw.lod_override;
-    let saved_shadows=draw.cast_shadows;
-    let saved_transparency=draw.transparent;
+    let render_before = world.extract(1.6, 60., 0.1, 1000.);
+    let draw = render_before
+        .instances
+        .iter()
+        .find(|o| o.object_id == physical)
+        .unwrap();
+    let saved_lod = draw.lod_override;
+    let saved_shadows = draw.cast_shadows;
+    let saved_transparency = draw.transparent;
     assert!(world.simulation_physics_body(b));
-    world.simulation_request_rendering(b,false,10).unwrap();
+    world.simulation_request_rendering(b, false, 10).unwrap();
     assert!(world.simulation_rendering_pending(b));
-    assert!(world.simulation_request_rendering(b,true,10).is_err());
+    assert!(world.simulation_request_rendering(b, true, 10).is_err());
     assert!(world.capture_save("pending render").is_err());
     world.update(0.);
     assert!(world.simulation_rendering_suspended(b));
     assert!(!world.simulation_rendering_pending(b));
     assert!(world.simulation_physics_body(b));
-    assert!(world.instances.iter().find(|o|o.id==physical).unwrap().enabled);
-    assert!(!world.extract(1.6,60.,0.1,1000.).instances.iter().any(|o|o.object_id==physical));
-    let physical_pose=world.world_transform_of(physical).unwrap();
-    let body_before=world.capture_save("before suspension").unwrap();
-    let before_body=body_before.runtime.physics.iter().find(|p|p.entity==physical).unwrap();
-    let body_count=world.physics_body_count();
+    assert!(
+        world
+            .instances
+            .iter()
+            .find(|o| o.id == physical)
+            .unwrap()
+            .enabled
+    );
+    assert!(!world
+        .extract(1.6, 60., 0.1, 1000.)
+        .instances
+        .iter()
+        .any(|o| o.object_id == physical));
+    let physical_pose = world.world_transform_of(physical).unwrap();
+    let body_before = world.capture_save("before suspension").unwrap();
+    let before_body = body_before
+        .runtime
+        .physics
+        .iter()
+        .find(|p| p.entity == physical)
+        .unwrap();
+    let body_count = world.physics_body_count();
     assert!(world.simulation_physics_body(b));
-    world.simulation_request_physics(b,false,10).unwrap();
+    world.simulation_request_physics(b, false, 10).unwrap();
     assert!(world.simulation_physics_pending(b));
-    assert!(world.simulation_request_physics(b,false,10).is_err());
+    assert!(world.simulation_request_physics(b, false, 10).is_err());
     assert!(world.capture_save("pending physics").is_err());
     world.update(0.0);
     assert!(!world.simulation_physics_pending(b));
     assert!(world.simulation_physics_suspended(b));
     assert!(!world.simulation_physics_body(b));
-    assert_eq!(world.physics_body_count()+1,body_count);
-    assert_eq!(world.world_transform_of(physical),Some(physical_pose));
-    assert!(world.instances.iter().find(|o|o.id==physical).unwrap().enabled);
-    assert_eq!(world.simulation_object(b).unwrap().lifecycle().representation(),RepresentationPhase::Attached);
+    assert_eq!(world.physics_body_count() + 1, body_count);
+    assert_eq!(world.world_transform_of(physical), Some(physical_pose));
+    assert!(
+        world
+            .instances
+            .iter()
+            .find(|o| o.id == physical)
+            .unwrap()
+            .enabled
+    );
+    assert_eq!(
+        world
+            .simulation_object(b)
+            .unwrap()
+            .lifecycle()
+            .representation(),
+        RepresentationPhase::Attached
+    );
     // Register a second actual skin in region 3, using the preloaded mesh.
-    let source=world.instances.iter().find(|o|o.id==fox_uid).unwrap().instance.mesh;
-    let mesh=world.meshes.name_of(source).to_string();
-    let fox_node=world.spawn_gameplay_object("animation probe",&mesh,
-        glam::Mat4::from_scale_rotation_translation(Vec3::splat(0.01),glam::Quat::IDENTITY,Vec3::new(95.,1.,8.)),None);
-    assert_ne!(fox_node,0);
-    let fox_id=world.simulation_register_entity(fox_node,SimulationEntityKind::Dynamic,SimulationProfile::default()).unwrap();
-    let fox_index=world.instances.iter().position(|o|o.id==fox_node).unwrap();
-    let clip=world.meshes.skin_of(source).unwrap().clips.iter().position(|c|c.name=="Run").unwrap();
-    let controller=&mut world.animators.iter_mut().find(|a|a.instance==fox_index).unwrap().controller;
+    let source = world
+        .instances
+        .iter()
+        .find(|o| o.id == fox_uid)
+        .unwrap()
+        .instance
+        .mesh;
+    let mesh = world.meshes.name_of(source).to_string();
+    let fox_node = world.spawn_gameplay_object(
+        "animation probe",
+        &mesh,
+        glam::Mat4::from_scale_rotation_translation(
+            Vec3::splat(0.01),
+            glam::Quat::IDENTITY,
+            Vec3::new(95., 1., 8.),
+        ),
+        None,
+    );
+    assert_ne!(fox_node, 0);
+    let fox_id = world
+        .simulation_register_entity(
+            fox_node,
+            SimulationEntityKind::Dynamic,
+            SimulationProfile::default(),
+        )
+        .unwrap();
+    let fox_index = world
+        .instances
+        .iter()
+        .position(|o| o.id == fox_node)
+        .unwrap();
+    let clip = world
+        .meshes
+        .skin_of(source)
+        .unwrap()
+        .clips
+        .iter()
+        .position(|c| c.name == "Run")
+        .unwrap();
+    let controller = &mut world
+        .animators
+        .iter_mut()
+        .find(|a| a.instance == fox_index)
+        .unwrap()
+        .controller;
     controller.stop_all(0.);
-    controller.play_on(0,clip,0.);
-    controller.layer_mut(0).unwrap().controller.set_time(clip,0.2);
+    controller.play_on(0, clip, 0.);
+    controller
+        .layer_mut(0)
+        .unwrap()
+        .controller
+        .set_time(clip, 0.2);
     world.update(0.);
-    let fox_transform=world.world_transform_of(fox_node).unwrap();
-    let snapshot=world.extract(1.6,60.,0.1,1000.);
-    let draw=snapshot.instances.iter().find(|o|o.object_id==fox_node).expect("animated draw");
-    let count=world.meshes.skin_of(source).unwrap().skeleton.num_joints();
-    let base=draw.skin_base as usize;
-    let animated_palette=snapshot.skin_palette[base..base+count].to_vec();
-    world.simulation_request_animation(fox_id,false,10).unwrap();
+    let fox_transform = world.world_transform_of(fox_node).unwrap();
+    let snapshot = world.extract(1.6, 60., 0.1, 1000.);
+    let draw = snapshot
+        .instances
+        .iter()
+        .find(|o| o.object_id == fox_node)
+        .expect("animated draw");
+    let count = world.meshes.skin_of(source).unwrap().skeleton.num_joints();
+    let base = draw.skin_base as usize;
+    let animated_palette = snapshot.skin_palette[base..base + count].to_vec();
+    world
+        .simulation_request_animation(fox_id, false, 10)
+        .unwrap();
     assert!(world.simulation_animation_pending(fox_id));
     world.update(0.);
     assert!(world.simulation_animation_suspended(fox_id));
     assert!(!world.simulation_animation_pending(fox_id));
-    assert!(world.animators.iter().all(|a|a.instance!=fox_index));
-    let detached=world.capture_save("detached physics").unwrap();
-    let frozen=detached.runtime.alife.as_ref().unwrap().suspended_animation.get(&fox_id).unwrap().clone();
-    assert_eq!(frozen.palette.len(),count);
-    assert_eq!(frozen.time,0.2);
-    assert_eq!(world.world_transform_of(fox_node),Some(fox_transform));
-    let frozen_snapshot=world.extract(1.6,60.,0.1,1000.);
-    let draw=frozen_snapshot.instances.iter().find(|o|o.object_id==fox_node).expect("frozen draw");
-    let base=draw.skin_base as usize;
-    assert_eq!(frozen_snapshot.skin_palette[base..base+count],animated_palette);
-    assert!(!detached.runtime.physics.iter().any(|p|p.entity==physical));
-    let detached_yaml=detached.to_yaml().unwrap();
-    let mut invalid=SaveFile::from_yaml(&detached_yaml).unwrap();
-    invalid.runtime.alife.as_mut().unwrap().suspended_rendering.insert(b,dynamic);
+    assert!(world.animators.iter().all(|a| a.instance != fox_index));
+    let detached = world.capture_save("detached physics").unwrap();
+    let frozen = detached
+        .runtime
+        .alife
+        .as_ref()
+        .unwrap()
+        .suspended_animation
+        .get(&fox_id)
+        .unwrap()
+        .clone();
+    assert_eq!(frozen.palette.len(), count);
+    assert_eq!(frozen.time, 0.2);
+    assert_eq!(world.world_transform_of(fox_node), Some(fox_transform));
+    let frozen_snapshot = world.extract(1.6, 60., 0.1, 1000.);
+    let draw = frozen_snapshot
+        .instances
+        .iter()
+        .find(|o| o.object_id == fox_node)
+        .expect("frozen draw");
+    let base = draw.skin_base as usize;
+    assert_eq!(
+        frozen_snapshot.skin_palette[base..base + count],
+        animated_palette
+    );
+    assert!(!detached
+        .runtime
+        .physics
+        .iter()
+        .any(|p| p.entity == physical));
+    let detached_yaml = detached.to_yaml().unwrap();
+    let mut invalid = SaveFile::from_yaml(&detached_yaml).unwrap();
+    invalid
+        .runtime
+        .alife
+        .as_mut()
+        .unwrap()
+        .suspended_rendering
+        .insert(b, dynamic);
     assert!(world.apply_save(&invalid).is_err());
     assert!(world.simulation_rendering_suspended(b));
-    let mut invalid=SaveFile::from_yaml(&detached_yaml).unwrap();
-    invalid.runtime.alife.as_mut().unwrap().suspended_physics.get_mut(&b).unwrap().mass=-1.;
+    let mut invalid = SaveFile::from_yaml(&detached_yaml).unwrap();
+    invalid
+        .runtime
+        .alife
+        .as_mut()
+        .unwrap()
+        .suspended_physics
+        .get_mut(&b)
+        .unwrap()
+        .mass = -1.;
     assert!(world.apply_save(&invalid).is_err());
-    assert!(world.simulation_physics_suspended(b)&&!world.simulation_physics_body(b));
-    world.apply_save(&SaveFile::from_yaml(&detached_yaml).unwrap()).unwrap();
-    assert!(world.simulation_physics_suspended(b)&&!world.simulation_physics_body(b));
+    assert!(world.simulation_physics_suspended(b) && !world.simulation_physics_body(b));
+    world
+        .apply_save(&SaveFile::from_yaml(&detached_yaml).unwrap())
+        .unwrap();
+    assert!(world.simulation_physics_suspended(b) && !world.simulation_physics_body(b));
     visit(&mut world, 0., 1);
     world.play_cam.pos = Vec3::new(-20., 7., 8.);
     world.play_cam.yaw = std::f32::consts::PI;
@@ -563,332 +896,805 @@ fn main() {
         .alife_nameplates(world.play_cam.pos, 1000., 256)
         .iter()
         .all(|p| p.region == region(1)));
-    for id in [a,b]{
-        assert_eq!(world.simulation_object(id).unwrap().lifecycle().representation(),RepresentationPhase::Absent);
+    for id in [a, b] {
+        assert_eq!(
+            world
+                .simulation_object(id)
+                .unwrap()
+                .lifecycle()
+                .representation(),
+            RepresentationPhase::Absent
+        );
     }
     assert!(world.world_transform_of(dynamic).is_none());
     assert!(world.world_transform_of(physical).is_none());
     assert!(!world.remove_gameplay_object(physical));
-    assert_eq!(world.simulation_object_for_node(physical),Some(b));
+    assert_eq!(world.simulation_object_for_node(physical), Some(b));
     // Round-trip the dormant mixed region, then use the real streaming loader.
-    let dormant=world.capture_save("mixed dormant").unwrap();
-    world.apply_save(&SaveFile::from_yaml(&dormant.to_yaml().unwrap()).unwrap()).unwrap();
-    visit(&mut world,96.,3);
-    assert_eq!(world.simulation_object_for_node(800201),Some(authored_primary));
-    assert_eq!(world.simulation_object_for_node(800403),Some(authored_streamed));
-    assert_eq!(world.simulation_object(authored_streamed).unwrap().lifecycle().representation(),RepresentationPhase::Attached);
+    let dormant = world.capture_save("mixed dormant").unwrap();
+    world
+        .apply_save(&SaveFile::from_yaml(&dormant.to_yaml().unwrap()).unwrap())
+        .unwrap();
+    visit(&mut world, 96., 3);
+    assert_eq!(
+        world.simulation_object_for_node(800201),
+        Some(authored_primary)
+    );
+    assert_eq!(
+        world.simulation_object_for_node(800403),
+        Some(authored_streamed)
+    );
+    assert_eq!(
+        world
+            .simulation_object(authored_streamed)
+            .unwrap()
+            .lifecycle()
+            .representation(),
+        RepresentationPhase::Attached
+    );
     println!("SIMULATION_AUTHORED_REGISTRY PASS");
-    assert_eq!(world.simulation_object_for_node(fox_node),Some(fox_id));
+    assert_eq!(world.simulation_object_for_node(fox_node), Some(fox_id));
     assert!(world.simulation_animation_suspended(fox_id));
-    let index=world.instances.iter().position(|o|o.id==fox_node).unwrap();
-    assert!(world.animators.iter().all(|a|a.instance!=index));
-    let snapshot=world.extract(1.6,60.,0.1,1000.);
-    let draw=snapshot.instances.iter().find(|o|o.object_id==fox_node).unwrap();
-    let base=draw.skin_base as usize;
-    assert_eq!(snapshot.skin_palette[base..base+count],animated_palette);
-    world.simulation_request_animation(fox_id,true,10).unwrap();
+    let index = world
+        .instances
+        .iter()
+        .position(|o| o.id == fox_node)
+        .unwrap();
+    assert!(world.animators.iter().all(|a| a.instance != index));
+    let snapshot = world.extract(1.6, 60., 0.1, 1000.);
+    let draw = snapshot
+        .instances
+        .iter()
+        .find(|o| o.object_id == fox_node)
+        .unwrap();
+    let base = draw.skin_base as usize;
+    assert_eq!(snapshot.skin_palette[base..base + count], animated_palette);
+    world
+        .simulation_request_animation(fox_id, true, 10)
+        .unwrap();
     world.update(0.);
     assert!(!world.simulation_animation_suspended(fox_id));
-    let animator=world.animators.iter().find(|a|a.instance==index).unwrap();
-    assert_eq!(animator.controller.layers()[0].controller.active_clips()[0].time,frozen.time);
+    let animator = world
+        .animators
+        .iter()
+        .find(|a| a.instance == index)
+        .unwrap();
+    assert_eq!(
+        animator.controller.layers()[0].controller.active_clips()[0].time,
+        frozen.time
+    );
     assert!(world.remove_gameplay_object(fox_node));
     println!("SIMULATION_INDEPENDENT_ANIMATION PASS");
     assert!(world.simulation_rendering_suspended(b));
-    assert!(!world.extract(1.6,60.,0.1,1000.).instances.iter().any(|o|o.object_id==physical));
-    assert!(world.instances.iter().find(|o|o.id==physical).unwrap().enabled);
-    world.simulation_request_rendering(b,true,10).unwrap();
+    assert!(!world
+        .extract(1.6, 60., 0.1, 1000.)
+        .instances
+        .iter()
+        .any(|o| o.object_id == physical));
+    assert!(
+        world
+            .instances
+            .iter()
+            .find(|o| o.id == physical)
+            .unwrap()
+            .enabled
+    );
+    world.simulation_request_rendering(b, true, 10).unwrap();
     world.update(0.);
     assert!(!world.simulation_rendering_suspended(b));
     assert!(!world.simulation_rendering_pending(b));
-    assert!(world.simulation_physics_suspended(b)&&!world.simulation_physics_body(b));
-    let render_after=world.extract(1.6,60.,0.1,1000.);
-    let draw=render_after.instances.iter().find(|o|o.object_id==physical).expect("reattached draw");
-    assert_eq!(draw.lod_override,saved_lod);
-    assert_eq!(draw.cast_shadows,saved_shadows);
-    assert_eq!(draw.transparent,saved_transparency);
+    assert!(world.simulation_physics_suspended(b) && !world.simulation_physics_body(b));
+    let render_after = world.extract(1.6, 60., 0.1, 1000.);
+    let draw = render_after
+        .instances
+        .iter()
+        .find(|o| o.object_id == physical)
+        .expect("reattached draw");
+    assert_eq!(draw.lod_override, saved_lod);
+    assert_eq!(draw.cast_shadows, saved_shadows);
+    assert_eq!(draw.transparent, saved_transparency);
     println!("SIMULATION_INDEPENDENT_RENDERING PASS");
-    assert!(world.simulation_physics_suspended(b)&&!world.simulation_physics_body(b));
-    assert_eq!(world.simulation_object_for_node(physical),Some(b));
-    world.simulation_request_physics(b,true,10).unwrap();
+    assert!(world.simulation_physics_suspended(b) && !world.simulation_physics_body(b));
+    assert_eq!(world.simulation_object_for_node(physical), Some(b));
+    world.simulation_request_physics(b, true, 10).unwrap();
     world.update(0.0);
     assert!(!world.simulation_physics_pending(b));
-    assert!(!world.simulation_physics_suspended(b)&&world.simulation_physics_body(b));
-    let resumed=world.capture_save("resumed physics").unwrap();
-    let resumed_body=resumed.runtime.physics.iter().find(|p|p.entity==physical).unwrap();
-    assert_eq!(resumed_body.lin,before_body.lin);
-    assert_eq!(resumed_body.ang,before_body.ang);
-    assert!(world.instances.iter().find(|o|o.id==physical).unwrap().physics.is_some());
+    assert!(!world.simulation_physics_suspended(b) && world.simulation_physics_body(b));
+    let resumed = world.capture_save("resumed physics").unwrap();
+    let resumed_body = resumed
+        .runtime
+        .physics
+        .iter()
+        .find(|p| p.entity == physical)
+        .unwrap();
+    assert_eq!(resumed_body.lin, before_body.lin);
+    assert_eq!(resumed_body.ang, before_body.ang);
+    assert!(world
+        .instances
+        .iter()
+        .find(|o| o.id == physical)
+        .unwrap()
+        .physics
+        .is_some());
     println!("SIMULATION_INDEPENDENT_PHYSICS PASS");
     // Neither graph ticks while its region is dormant or immediately reloaded.
-    assert!(world.simulation_behavior_suspended(a)&&!world.has_behavior(dynamic));
-    assert!(world.simulation_behavior_suspended(delay_id)&&!world.has_behavior(delay_node));
-    assert_eq!(world.world_transform_of(delay_node),Some(delay_pose));
-    assert_eq!(world.world_transform_of(dynamic),Some(dynamic_pose));
-    world.simulation_request_behavior(a,true,10).unwrap();
-    world.simulation_request_behavior(delay_id,true,10).unwrap();
+    assert!(world.simulation_behavior_suspended(a) && !world.has_behavior(dynamic));
+    assert!(world.simulation_behavior_suspended(delay_id) && !world.has_behavior(delay_node));
+    assert_eq!(world.world_transform_of(delay_node), Some(delay_pose));
+    assert_eq!(world.world_transform_of(dynamic), Some(dynamic_pose));
+    world.simulation_request_behavior(a, true, 10).unwrap();
+    world
+        .simulation_request_behavior(delay_id, true, 10)
+        .unwrap();
     world.update(0.);
-    assert!(world.has_behavior(dynamic)&&!world.simulation_behavior_suspended(a));
-    assert!(world.has_behavior(delay_node)&&!world.simulation_behavior_suspended(delay_id));
-    assert_eq!(world.bg_var(dynamic,"speed"),Some(speed));
-    let resumed_behavior=world.capture_save("resumed Behavior").unwrap();
-    let delay_after=resumed_behavior.runtime.bg.iter().find(|p|p.entity==delay_node).unwrap();
+    assert!(world.has_behavior(dynamic) && !world.simulation_behavior_suspended(a));
+    assert!(world.has_behavior(delay_node) && !world.simulation_behavior_suspended(delay_id));
+    assert_eq!(world.bg_var(dynamic, "speed"), Some(speed));
+    let resumed_behavior = world.capture_save("resumed Behavior").unwrap();
+    let delay_after = resumed_behavior
+        .runtime
+        .bg
+        .iter()
+        .find(|p| p.entity == delay_node)
+        .unwrap();
     assert!(delay_after.rt.started);
-    assert_eq!(delay_after.rt.pending.len(),1);
-    assert!((delay_after.rt.pending[0].0-resumed_behavior.runtime.play_time_s-remaining).abs()<0.0001);
-    assert_eq!(world.world_transform_of(delay_node),Some(delay_pose));
+    assert_eq!(delay_after.rt.pending.len(), 1);
+    assert!(
+        (delay_after.rt.pending[0].0 - resumed_behavior.runtime.play_time_s - remaining).abs()
+            < 0.0001
+    );
+    assert_eq!(world.world_transform_of(delay_node), Some(delay_pose));
     world.update(0.02);
-    assert_ne!(world.world_transform_of(delay_node),Some(delay_pose));
-    assert_ne!(world.world_transform_of(dynamic),Some(dynamic_pose));
+    assert_ne!(world.world_transform_of(delay_node), Some(delay_pose));
+    assert_ne!(world.world_transform_of(dynamic), Some(dynamic_pose));
     assert!(world.remove_gameplay_object(delay_node));
     println!("SIMULATION_INDEPENDENT_BEHAVIOR PASS");
     assert!(world.simulation_navigation_suspended(b));
-    assert_eq!(world.simulation_local_navigation_work(b),Some((0,0,0)));
-    let mut invalid=world.capture_save("invalid navigation").unwrap();
-    invalid.runtime.alife.as_mut().unwrap().suspended_navigation.insert(b,dynamic);
+    assert_eq!(world.simulation_local_navigation_work(b), Some((0, 0, 0)));
+    let mut invalid = world.capture_save("invalid navigation").unwrap();
+    invalid
+        .runtime
+        .alife
+        .as_mut()
+        .unwrap()
+        .suspended_navigation
+        .insert(b, dynamic);
     assert!(world.apply_save(&invalid).is_err());
     assert!(world.simulation_navigation_suspended(b));
-    world.behavior_async_navigation=false;
-    assert!(matches!(BgHost::nav_path_request(&mut world,physical,901,2,nav_from,nav_to),BgNavPathResult::Pending));
-    assert_eq!(world.simulation_local_navigation_work(b),Some((0,0,0)));
-    world.simulation_request_navigation(b,true,10).unwrap();
+    world.behavior_async_navigation = false;
+    assert!(matches!(
+        BgHost::nav_path_request(&mut world, physical, 901, 2, nav_from, nav_to),
+        BgNavPathResult::Pending
+    ));
+    assert_eq!(world.simulation_local_navigation_work(b), Some((0, 0, 0)));
+    world.simulation_request_navigation(b, true, 10).unwrap();
     world.update(0.);
     assert!(!world.simulation_navigation_suspended(b));
     assert!(!world.simulation_navigation_pending(b));
-    assert!(matches!(BgHost::nav_path_request_detailed(&mut world,physical,901,3,nav_from,nav_to),BgDetailedNavPathResult::Pending));
-    assert_eq!(world.simulation_local_navigation_work(b),Some((1,0,0)));
+    assert!(matches!(
+        BgHost::nav_path_request_detailed(&mut world, physical, 901, 3, nav_from, nav_to),
+        BgDetailedNavPathResult::Pending
+    ));
+    assert_eq!(world.simulation_local_navigation_work(b), Some((1, 0, 0)));
     world.update(0.);
-    assert!(matches!(BgHost::nav_path_request_detailed(&mut world,physical,901,3,nav_from,nav_to),BgDetailedNavPathResult::Ready(Some(path)) if !path.points.is_empty()));
-    world.behavior_async_navigation=async_navigation;
+    assert!(
+        matches!(BgHost::nav_path_request_detailed(&mut world,physical,901,3,nav_from,nav_to),BgDetailedNavPathResult::Ready(Some(path)) if !path.points.is_empty())
+    );
+    world.behavior_async_navigation = async_navigation;
     println!("SIMULATION_INDEPENDENT_NAVIGATION PASS");
-    assert_eq!(world.simulation_object_for_node(sensor_node),Some(sensor_id));
+    assert_eq!(
+        world.simulation_object_for_node(sensor_node),
+        Some(sensor_id)
+    );
     assert!(world.simulation_perception_suspended(sensor_id));
-    assert!(!BgHost::perception_enabled(&world,sensor_node));
+    assert!(!BgHost::perception_enabled(&world, sensor_node));
     assert!(world.has_behavior(sensor_node));
-    let sensor_dormant=world.capture_save("reloaded sensor").unwrap();
-    assert!(!sensor_dormant.runtime.bg.iter().find(|p|p.entity==sensor_node).unwrap().rt.locals.iter().any(|l|l.node==2));
-    world.simulation_request_perception(sensor_id,true,10).unwrap();
+    let sensor_dormant = world.capture_save("reloaded sensor").unwrap();
+    assert!(!sensor_dormant
+        .runtime
+        .bg
+        .iter()
+        .find(|p| p.entity == sensor_node)
+        .unwrap()
+        .rt
+        .locals
+        .iter()
+        .any(|l| l.node == 2));
+    world
+        .simulation_request_perception(sensor_id, true, 10)
+        .unwrap();
     world.update(0.05);
     assert!(!world.simulation_perception_suspended(sensor_id));
     assert!(!world.simulation_perception_pending(sensor_id));
-    assert!(BgHost::perception_enabled(&world,sensor_node));
-    let sensor_resumed=world.capture_save("resumed sensor").unwrap();
-    assert!(sensor_resumed.runtime.bg.iter().find(|p|p.entity==sensor_node).unwrap().rt.locals.iter().any(|l|l.node==2));
+    assert!(BgHost::perception_enabled(&world, sensor_node));
+    let sensor_resumed = world.capture_save("resumed sensor").unwrap();
+    assert!(sensor_resumed
+        .runtime
+        .bg
+        .iter()
+        .find(|p| p.entity == sensor_node)
+        .unwrap()
+        .rt
+        .locals
+        .iter()
+        .any(|l| l.node == 2));
     assert!(world.remove_gameplay_object(sensor_node));
     println!("SIMULATION_INDEPENDENT_PERCEPTION PASS");
-    if let Some((backend,emitter,name))=audio_probe.as_mut(){
-        assert_eq!(world.simulation_object_for_node(dynamic),Some(a));
+    if let Some((backend, emitter, name)) = audio_probe.as_mut() {
+        assert_eq!(world.simulation_object_for_node(dynamic), Some(a));
         assert!(world.simulation_audio_suspended(a));
-        assert!(world.emitters.iter().any(|e|e.id==*emitter&&e.parent==Some(dynamic)));
-        assert!(!world.audio_frame().emitters.iter().any(|e|e.name==*name));
-        let mut invalid=world.capture_save("invalid audio probe").unwrap();
-        invalid.runtime.alife.as_mut().unwrap().suspended_audio.insert(a,0);
+        assert!(world
+            .emitters
+            .iter()
+            .any(|e| e.id == *emitter && e.parent == Some(dynamic)));
+        assert!(!world.audio_frame().emitters.iter().any(|e| e.name == *name));
+        let mut invalid = world.capture_save("invalid audio probe").unwrap();
+        invalid
+            .runtime
+            .alife
+            .as_mut()
+            .unwrap()
+            .suspended_audio
+            .insert(a, 0);
         assert!(world.apply_save(&invalid).is_err());
         assert!(world.simulation_audio_suspended(a));
-        world.simulation_request_audio(a,true,10).unwrap();
+        world.simulation_request_audio(a, true, 10).unwrap();
         world.update(0.);
         world.simulation_process_audio(backend);
         assert!(!world.simulation_audio_suspended(a));
         assert!(!world.simulation_audio_pending(a));
-        assert_eq!(backend.emitter_playing(name),Ok(true));
-        assert!(world.audio_frame().emitters.iter().any(|e|e.name==*name));
+        assert_eq!(backend.emitter_playing(name), Ok(true));
+        assert!(world.audio_frame().emitters.iter().any(|e| e.name == *name));
         backend.update(&world.audio_frame());
-        assert_eq!(backend.emitter_playing(name),Ok(true));
+        assert_eq!(backend.emitter_playing(name), Ok(true));
         backend.detach_emitter(name).unwrap();
         println!("SIMULATION_INDEPENDENT_AUDIO PASS");
     }
-    for (node,id) in [(dynamic,a),(physical,b)]{
-        assert_eq!(world.simulation_object_for_node(node),Some(id));
-        assert_eq!(world.simulation_object(id).unwrap().lifecycle().representation(),RepresentationPhase::Attached);
+    for (node, id) in [(dynamic, a), (physical, b)] {
+        assert_eq!(world.simulation_object_for_node(node), Some(id));
+        assert_eq!(
+            world
+                .simulation_object(id)
+                .unwrap()
+                .lifecycle()
+                .representation(),
+            RepresentationPhase::Attached
+        );
         assert!(world.world_transform_of(node).is_some());
         assert!(world.remove_gameplay_object(node));
-        assert_eq!(world.simulation_object(id).unwrap().lifecycle().existence(),PersistentLife::Removed);
-        assert_eq!(world.simulation_object_for_node(node),None);
+        assert_eq!(
+            world.simulation_object(id).unwrap().lifecycle().existence(),
+            PersistentLife::Removed
+        );
+        assert_eq!(world.simulation_object_for_node(node), None);
     }
     println!("SIMULATION_MIXED_REGISTRY PASS");
     // Exercise the existing player/vehicle portal path with two real nodes.
     // Use the fixture portal geometry, not runtime hard-coded IDs.
-    let portal=graphon_alife::PortalId::new(11).unwrap();
-    world.play_cam.pos=Vec3::new(20.,7.,8.);
-    visit(&mut world,48.,2);
-    let vehicle=world.spawn_gameplay_object("portal vehicle probe","cube",
-        glam::Mat4::from_translation(Vec3::new(20.,1.,0.)),None);
-    assert_ne!(vehicle,0);
-    let vehicle_id=world.simulation_register_entity(vehicle,SimulationEntityKind::Vehicle,SimulationProfile::default()).unwrap();
-    let cargo=world.spawn_gameplay_object("portal cargo probe","cube",
-        glam::Mat4::from_translation(Vec3::new(20.,2.5,0.)),None);
-    assert_ne!(cargo,0);
-    let cargo_index=world.instances.iter().position(|o|o.id==cargo).unwrap();
-    world.set_parent(cargo_index,Some(vehicle)).unwrap();
-    let cargo_id=world.simulation_register_entity(cargo,SimulationEntityKind::Physical,SimulationProfile::default()).unwrap();
-    let cargo_generation=world.simulation_object(cargo_id).unwrap().generation();
-    let before=world.simulation_object(vehicle_id).unwrap().generation();
-    assert_eq!(world.simulation_object(vehicle_id).unwrap().payload().region,region(1));
-    world.alife_transition_player(portal,vehicle,0,1.,0.2,0.2).expect("registered vehicle portal transfer");
-    let moved=world.simulation_object(vehicle_id).unwrap();
-    assert_eq!(moved.payload().region,region(2));
-    assert_eq!(moved.generation(),before+1);
-    assert_eq!(moved.lifecycle().representation(),RepresentationPhase::Attached);
-    assert_eq!(world.simulation_object_for_node(vehicle),Some(vehicle_id));
-    let pose=world.world_transform_of(vehicle).unwrap();
-    assert!(pose.w_axis.truncate().distance(Vec3::new(28.,1.,0.))<2.);
-    assert_eq!(moved.payload().transform,pose.to_cols_array());
-    let child=world.simulation_object(cargo_id).unwrap();
-    assert_eq!(child.payload().region,region(2));
-    assert_eq!(child.generation(),cargo_generation+1);
-    assert_eq!(child.payload().transform,world.world_transform_of(cargo).unwrap().to_cols_array());
+    let portal = graphon_alife::PortalId::new(11).unwrap();
+    world.play_cam.pos = Vec3::new(20., 7., 8.);
+    visit(&mut world, 48., 2);
+    let vehicle = world.spawn_gameplay_object(
+        "portal vehicle probe",
+        "cube",
+        glam::Mat4::from_translation(Vec3::new(20., 1., 0.)),
+        None,
+    );
+    assert_ne!(vehicle, 0);
+    let vehicle_id = world
+        .simulation_register_entity(
+            vehicle,
+            SimulationEntityKind::Vehicle,
+            SimulationProfile::default(),
+        )
+        .unwrap();
+    let cargo = world.spawn_gameplay_object(
+        "portal cargo probe",
+        "cube",
+        glam::Mat4::from_translation(Vec3::new(20., 2.5, 0.)),
+        None,
+    );
+    assert_ne!(cargo, 0);
+    let cargo_index = world.instances.iter().position(|o| o.id == cargo).unwrap();
+    world.set_parent(cargo_index, Some(vehicle)).unwrap();
+    let cargo_id = world
+        .simulation_register_entity(
+            cargo,
+            SimulationEntityKind::Physical,
+            SimulationProfile::default(),
+        )
+        .unwrap();
+    let cargo_generation = world.simulation_object(cargo_id).unwrap().generation();
+    let before = world.simulation_object(vehicle_id).unwrap().generation();
+    assert_eq!(
+        world
+            .simulation_object(vehicle_id)
+            .unwrap()
+            .payload()
+            .region,
+        region(1)
+    );
+    world
+        .alife_transition_player(portal, vehicle, 0, 1., 0.2, 0.2)
+        .expect("registered vehicle portal transfer");
+    let moved = world.simulation_object(vehicle_id).unwrap();
+    assert_eq!(moved.payload().region, region(2));
+    assert_eq!(moved.generation(), before + 1);
+    assert_eq!(
+        moved.lifecycle().representation(),
+        RepresentationPhase::Attached
+    );
+    assert_eq!(world.simulation_object_for_node(vehicle), Some(vehicle_id));
+    let pose = world.world_transform_of(vehicle).unwrap();
+    assert!(pose.w_axis.truncate().distance(Vec3::new(28., 1., 0.)) < 2.);
+    assert_eq!(moved.payload().transform, pose.to_cols_array());
+    let child = world.simulation_object(cargo_id).unwrap();
+    assert_eq!(child.payload().region, region(2));
+    assert_eq!(child.generation(), cargo_generation + 1);
+    assert_eq!(
+        child.payload().transform,
+        world.world_transform_of(cargo).unwrap().to_cols_array()
+    );
     world.alife_validate_residency().unwrap();
-    let saved=world.capture_save("portal transfer").unwrap();
-    world.apply_save(&SaveFile::from_yaml(&saved.to_yaml().unwrap()).unwrap()).unwrap();
-    assert_eq!(world.simulation_object_for_node(vehicle),Some(vehicle_id));
-    assert_eq!(world.simulation_object(vehicle_id).unwrap().payload().region,region(2));
-    assert_eq!(world.simulation_object_for_node(cargo),Some(cargo_id));
-    assert_eq!(world.simulation_object(cargo_id).unwrap().payload().region,region(2));
+    let saved = world.capture_save("portal transfer").unwrap();
+    world
+        .apply_save(&SaveFile::from_yaml(&saved.to_yaml().unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(world.simulation_object_for_node(vehicle), Some(vehicle_id));
+    assert_eq!(
+        world
+            .simulation_object(vehicle_id)
+            .unwrap()
+            .payload()
+            .region,
+        region(2)
+    );
+    assert_eq!(world.simulation_object_for_node(cargo), Some(cargo_id));
+    assert_eq!(
+        world.simulation_object(cargo_id).unwrap().payload().region,
+        region(2)
+    );
     world.alife_validate_residency().unwrap();
     println!("SIMULATION_PORTAL_REGISTRY PASS");
     // Synthetic authored levels on the fixture mesh, in memory only.
     // Run after the serialized portal test: do not persist synthetic geometry.
     use graphon_render::mesh::MeshLod;
-    let mesh_index=world.instances.iter().position(|o|o.id==vehicle).unwrap();
-    let mesh=world.instances[mesh_index].instance.mesh;
-    let base=world.meshes.asset(mesh).cpu.clone();
-    assert!(base.indices.len()>=12);
-    assert!(world.simulation_set_mesh_quality(vehicle_id,graphon_simulation::SimulationLod::Reduced).is_err());
-    let mut reduced=base.clone();
+    let mesh_index = world
+        .instances
+        .iter()
+        .position(|o| o.id == vehicle)
+        .unwrap();
+    let mesh = world.instances[mesh_index].instance.mesh;
+    let base = world.meshes.asset(mesh).cpu.clone();
+    assert!(base.indices.len() >= 12);
+    assert!(world
+        .simulation_set_mesh_quality(vehicle_id, graphon_simulation::SimulationLod::Reduced)
+        .is_err());
+    let mut reduced = base.clone();
     reduced.indices.truncate(6);
-    let mut abstract_mesh=base.clone();
+    let mut abstract_mesh = base.clone();
     abstract_mesh.indices.truncate(3);
     assert!(std::sync::Arc::make_mut(&mut world.meshes).replace_full(
-        mesh,base.clone(),None,None,None,Vec::new(),
-        vec![MeshLod{name:"probe_lod1".into(),cpu:reduced,surfaces:Vec::new()},
-             MeshLod{name:"probe_lod2".into(),cpu:abstract_mesh,surfaces:Vec::new()}],
-        Vec::new()));
-    world.instances[mesh_index].instance.lod_override=Some(0);
-    world.simulation_set_mesh_quality(vehicle_id,graphon_simulation::SimulationLod::Reduced).unwrap();
-    assert_eq!(world.extract(1.6,60.,0.1,1000.).instances.iter().find(|o|o.object_id==vehicle).unwrap().lod_override,Some(1));
-    world.simulation_set_mesh_quality(vehicle_id,graphon_simulation::SimulationLod::Abstract).unwrap();
-    assert_eq!(world.extract(1.6,60.,0.1,1000.).instances.iter().find(|o|o.object_id==vehicle).unwrap().lod_override,Some(2));
-    assert_eq!(world.instances[mesh_index].instance.lod_override,Some(0));
-    assert_eq!(world.extract(1.6,60.,0.1,1000.).instances.iter().find(|o|o.object_id==cargo).unwrap().lod_override,None);
-    world.simulation_set_mesh_quality(vehicle_id,graphon_simulation::SimulationLod::Full).unwrap();
-    assert_eq!(world.extract(1.6,60.,0.1,1000.).instances.iter().find(|o|o.object_id==vehicle).unwrap().lod_override,Some(0));
-    world.simulation_set_mesh_quality(vehicle_id,graphon_simulation::SimulationLod::Reduced).unwrap();
+        mesh,
+        base.clone(),
+        None,
+        None,
+        None,
+        Vec::new(),
+        vec![
+            MeshLod {
+                name: "probe_lod1".into(),
+                cpu: reduced,
+                surfaces: Vec::new()
+            },
+            MeshLod {
+                name: "probe_lod2".into(),
+                cpu: abstract_mesh,
+                surfaces: Vec::new()
+            }
+        ],
+        Vec::new()
+    ));
+    world.instances[mesh_index].instance.lod_override = Some(0);
+    world
+        .simulation_set_mesh_quality(vehicle_id, graphon_simulation::SimulationLod::Reduced)
+        .unwrap();
+    assert_eq!(
+        world
+            .extract(1.6, 60., 0.1, 1000.)
+            .instances
+            .iter()
+            .find(|o| o.object_id == vehicle)
+            .unwrap()
+            .lod_override,
+        Some(1)
+    );
+    world
+        .simulation_set_mesh_quality(vehicle_id, graphon_simulation::SimulationLod::Abstract)
+        .unwrap();
+    assert_eq!(
+        world
+            .extract(1.6, 60., 0.1, 1000.)
+            .instances
+            .iter()
+            .find(|o| o.object_id == vehicle)
+            .unwrap()
+            .lod_override,
+        Some(2)
+    );
+    assert_eq!(world.instances[mesh_index].instance.lod_override, Some(0));
+    assert_eq!(
+        world
+            .extract(1.6, 60., 0.1, 1000.)
+            .instances
+            .iter()
+            .find(|o| o.object_id == cargo)
+            .unwrap()
+            .lod_override,
+        None
+    );
+    world
+        .simulation_set_mesh_quality(vehicle_id, graphon_simulation::SimulationLod::Full)
+        .unwrap();
+    assert_eq!(
+        world
+            .extract(1.6, 60., 0.1, 1000.)
+            .instances
+            .iter()
+            .find(|o| o.object_id == vehicle)
+            .unwrap()
+            .lod_override,
+        Some(0)
+    );
+    world
+        .simulation_set_mesh_quality(vehicle_id, graphon_simulation::SimulationLod::Reduced)
+        .unwrap();
     assert!(std::sync::Arc::make_mut(&mut world.meshes).replace_full(
-        mesh,base,None,None,None,Vec::new(),Vec::new(),Vec::new()));
-    assert_eq!(world.extract(1.6,60.,0.1,1000.).instances.iter().find(|o|o.object_id==vehicle).unwrap().lod_override,Some(0));
-    world.simulation_set_mesh_quality(vehicle_id,graphon_simulation::SimulationLod::Full).unwrap();
+        mesh,
+        base,
+        None,
+        None,
+        None,
+        Vec::new(),
+        Vec::new(),
+        Vec::new()
+    ));
+    assert_eq!(
+        world
+            .extract(1.6, 60., 0.1, 1000.)
+            .instances
+            .iter()
+            .find(|o| o.object_id == vehicle)
+            .unwrap()
+            .lod_override,
+        Some(0)
+    );
+    world
+        .simulation_set_mesh_quality(vehicle_id, graphon_simulation::SimulationLod::Full)
+        .unwrap();
     println!("SIMULATION_MESH_QUALITY PASS");
     // Opt-in camera policy uses the same geometry and independent submission gate.
     use graphon_simulation::SimulationLod as RenderLod;
-    let base=world.meshes.asset(mesh).cpu.clone();
-    let mut reduced=base.clone(); reduced.indices.truncate(6);
-    let mut coarse=base.clone(); coarse.indices.truncate(3);
+    let base = world.meshes.asset(mesh).cpu.clone();
+    let mut reduced = base.clone();
+    reduced.indices.truncate(6);
+    let mut coarse = base.clone();
+    coarse.indices.truncate(3);
     assert!(std::sync::Arc::make_mut(&mut world.meshes).replace_full(
-        mesh,base,None,None,None,Vec::new(),
-        vec![MeshLod{name:"auto_lod1".into(),cpu:reduced,surfaces:Vec::new()},
-             MeshLod{name:"auto_lod2".into(),cpu:coarse,surfaces:Vec::new()}],Vec::new()));
-    world.simulation_set_auto_rendering(vehicle_id,true).unwrap();
-    let origin=world.world_transform_of(vehicle).unwrap().w_axis.truncate();
-    world.play_cam_manual=true;
-    for (distance,level,pin) in [(0.5,RenderLod::Full,Some(0)),(3.5,RenderLod::Reduced,Some(1)),(7.,RenderLod::Abstract,Some(2)),(12.,RenderLod::Strategic,None)]{
-        for _ in 0..5{
-            world.play_cam.pos=origin+Vec3::X*distance;
+        mesh,
+        base,
+        None,
+        None,
+        None,
+        Vec::new(),
+        vec![
+            MeshLod {
+                name: "auto_lod1".into(),
+                cpu: reduced,
+                surfaces: Vec::new()
+            },
+            MeshLod {
+                name: "auto_lod2".into(),
+                cpu: coarse,
+                surfaces: Vec::new()
+            }
+        ],
+        Vec::new()
+    ));
+    world
+        .simulation_set_auto_rendering(vehicle_id, true)
+        .unwrap();
+    let origin = world.world_transform_of(vehicle).unwrap().w_axis.truncate();
+    world.play_cam_manual = true;
+    for (distance, level, pin) in [
+        (0.5, RenderLod::Full, Some(0)),
+        (3.5, RenderLod::Reduced, Some(1)),
+        (7., RenderLod::Abstract, Some(2)),
+        (12., RenderLod::Strategic, None),
+    ] {
+        for _ in 0..5 {
+            world.play_cam.pos = origin + Vec3::X * distance;
             world.update(0.1);
         }
-        assert_eq!(world.simulation_auto_rendering_level(vehicle_id),Some(level),"auto distance {distance}");
-        let snapshot=world.extract(1.6,60.,0.1,1000.);
-        let draw=snapshot.instances.iter().find(|o|o.object_id==vehicle);
-        if level==RenderLod::Strategic{
+        assert_eq!(
+            world.simulation_auto_rendering_level(vehicle_id),
+            Some(level),
+            "auto distance {distance}"
+        );
+        let snapshot = world.extract(1.6, 60., 0.1, 1000.);
+        let draw = snapshot.instances.iter().find(|o| o.object_id == vehicle);
+        if level == RenderLod::Strategic {
             assert!(draw.is_none());
             assert!(world.simulation_rendering_suspended(vehicle_id));
-        }else{
-            assert_eq!(draw.unwrap().lod_override,pin);
+        } else {
+            assert_eq!(draw.unwrap().lod_override, pin);
         }
-        assert!(snapshot.instances.iter().any(|o|o.object_id==cargo));
-        assert_eq!(world.simulation_auto_rendering_level(cargo_id),None);
+        assert!(snapshot.instances.iter().any(|o| o.object_id == cargo));
+        assert_eq!(world.simulation_auto_rendering_level(cargo_id), None);
     }
     // Persist the real submission state, not the synthetic geometry.
-    let saved=world.capture_save("auto strategic").unwrap();
-    let yaml=saved.to_yaml().unwrap();
-    let mut invalid=SaveFile::from_yaml(&yaml).unwrap();
-    invalid.runtime.alife.as_mut().unwrap().auto_rendering.insert(graphon_alife::AgentId::new(101).unwrap());
+    let saved = world.capture_save("auto strategic").unwrap();
+    let yaml = saved.to_yaml().unwrap();
+    let mut invalid = SaveFile::from_yaml(&yaml).unwrap();
+    invalid
+        .runtime
+        .alife
+        .as_mut()
+        .unwrap()
+        .auto_rendering
+        .insert(graphon_alife::AgentId::new(101).unwrap());
     assert!(world.apply_save(&invalid).is_err());
     assert!(world.simulation_rendering_suspended(vehicle_id));
-    world.apply_save(&SaveFile::from_yaml(&yaml).unwrap()).unwrap();
-    assert_eq!(world.simulation_auto_rendering_level(vehicle_id),Some(RenderLod::Strategic));
+    world
+        .apply_save(&SaveFile::from_yaml(&yaml).unwrap())
+        .unwrap();
+    assert_eq!(
+        world.simulation_auto_rendering_level(vehicle_id),
+        Some(RenderLod::Strategic)
+    );
     assert!(world.simulation_rendering_suspended(vehicle_id));
-    for _ in 0..5{
-        world.play_cam.pos=origin+Vec3::X*0.5;
+    for _ in 0..5 {
+        world.play_cam.pos = origin + Vec3::X * 0.5;
         world.update(0.1);
     }
-    assert_eq!(world.simulation_auto_rendering_level(vehicle_id),Some(RenderLod::Full));
+    assert_eq!(
+        world.simulation_auto_rendering_level(vehicle_id),
+        Some(RenderLod::Full)
+    );
     assert!(!world.simulation_rendering_suspended(vehicle_id));
-    assert!(world.extract(1.6,60.,0.1,1000.).instances.iter().any(|o|o.object_id==vehicle));
+    assert!(world
+        .extract(1.6, 60., 0.1, 1000.)
+        .instances
+        .iter()
+        .any(|o| o.object_id == vehicle));
     // Reloaded cube has no authored lower levels. Never confirm a fake reduction.
-    for _ in 0..5{
-        world.play_cam.pos=origin+Vec3::X*3.5;
+    for _ in 0..5 {
+        world.play_cam.pos = origin + Vec3::X * 3.5;
         world.update(0.1);
     }
-    assert_eq!(world.simulation_auto_rendering_level(vehicle_id),Some(RenderLod::Full));
-    world.simulation_set_mesh_quality(vehicle_id,RenderLod::Full).unwrap();
-    assert_eq!(world.simulation_auto_rendering_level(vehicle_id),None);
-    for _ in 0..5{
-        world.play_cam.pos=origin+Vec3::X*12.;
+    assert_eq!(
+        world.simulation_auto_rendering_level(vehicle_id),
+        Some(RenderLod::Full)
+    );
+    world
+        .simulation_set_mesh_quality(vehicle_id, RenderLod::Full)
+        .unwrap();
+    assert_eq!(world.simulation_auto_rendering_level(vehicle_id), None);
+    for _ in 0..5 {
+        world.play_cam.pos = origin + Vec3::X * 12.;
         world.update(0.1);
     }
     assert!(!world.simulation_rendering_suspended(vehicle_id));
     println!("SIMULATION_AUTO_RENDERING PASS");
     // Authored single-view alpha-tested material, not a generated impostor.
-    let proxy_uid=world.assets.uid_of("meshes/Smoke_Mat.gmat").expect("fixture material UID");
-    let source_mesh=world.instances.iter().find(|o|o.id==vehicle).unwrap().instance.mesh;
-    let original_mat=world.instances.iter().find(|o|o.id==vehicle).unwrap().instance.material_asset;
-    assert!(world.simulation_set_billboard_material(vehicle_id,Some(0)).is_err());
-    world.simulation_set_billboard_material(vehicle_id,Some(proxy_uid)).unwrap();
-    world.simulation_set_mesh_quality(vehicle_id,RenderLod::Abstract).unwrap();
-    let origin=world.world_transform_of(vehicle).unwrap().w_axis.truncate();
-    world.play_cam_manual=true;
-    for offset in [Vec3::X*7.,Vec3::Z*7.,Vec3::Y*7.] {
-        world.play_cam.pos=origin+offset;
-        let snapshot=world.extract(1.6,60.,0.1,1000.);
-        let draw=snapshot.instances.iter().find(|o|o.object_id==vehicle).unwrap();
-        assert_ne!(draw.mesh,source_mesh);
-        assert_eq!(snapshot.meshes.asset(draw.mesh).cpu.indices.len(),6);
-        assert_eq!(draw.material.material_asset,proxy_uid);
-        assert!(draw.material.texture>1&&draw.material.alpha_cutoff>0.);
+    let proxy_uid = billboard_fixture.material_uid;
+    let source_mesh = world
+        .instances
+        .iter()
+        .find(|o| o.id == vehicle)
+        .unwrap()
+        .instance
+        .mesh;
+    let original_mat = world
+        .instances
+        .iter()
+        .find(|o| o.id == vehicle)
+        .unwrap()
+        .instance
+        .material_asset;
+    assert!(world
+        .simulation_set_billboard_material(vehicle_id, Some(0))
+        .is_err());
+    world
+        .simulation_set_billboard_material(vehicle_id, Some(proxy_uid))
+        .unwrap();
+    world
+        .simulation_set_mesh_quality(vehicle_id, RenderLod::Abstract)
+        .unwrap();
+    let origin = world.world_transform_of(vehicle).unwrap().w_axis.truncate();
+    world.play_cam_manual = true;
+    for offset in [Vec3::X * 7., Vec3::Z * 7., Vec3::Y * 7.] {
+        world.play_cam.pos = origin + offset;
+        let snapshot = world.extract(1.6, 60., 0.1, 1000.);
+        let draw = snapshot
+            .instances
+            .iter()
+            .find(|o| o.object_id == vehicle)
+            .unwrap();
+        assert_ne!(draw.mesh, source_mesh);
+        assert_eq!(snapshot.meshes.asset(draw.mesh).cpu.indices.len(), 6);
+        assert_eq!(draw.material.material_asset, proxy_uid);
+        assert!(draw.material.texture > 1 && draw.material.alpha_cutoff > 0.);
         assert!(!draw.cast_shadows);
-        let direction=(world.play_cam.pos-draw.model.w_axis.truncate()).normalize();
-        assert!(draw.model.y_axis.truncate().normalize().dot(direction)>0.999);
-        assert_eq!(world.instances.iter().find(|o|o.id==vehicle).unwrap().instance.mesh,source_mesh);
-        assert_eq!(world.instances.iter().find(|o|o.id==vehicle).unwrap().instance.material_asset,original_mat);
-        assert_eq!(snapshot.instances.iter().find(|o|o.object_id==cargo).unwrap().mesh,source_mesh);
+        let direction = (world.play_cam.pos - draw.model.w_axis.truncate()).normalize();
+        assert!(draw.model.y_axis.truncate().normalize().dot(direction) > 0.999);
+        assert_eq!(
+            world
+                .instances
+                .iter()
+                .find(|o| o.id == vehicle)
+                .unwrap()
+                .instance
+                .mesh,
+            source_mesh
+        );
+        assert_eq!(
+            world
+                .instances
+                .iter()
+                .find(|o| o.id == vehicle)
+                .unwrap()
+                .instance
+                .material_asset,
+            original_mat
+        );
+        assert_eq!(
+            snapshot
+                .instances
+                .iter()
+                .find(|o| o.object_id == cargo)
+                .unwrap()
+                .mesh,
+            source_mesh
+        );
     }
-    let saved=world.capture_save("abstract billboard").unwrap();
-    let yaml=saved.to_yaml().unwrap();
-    let mut invalid=SaveFile::from_yaml(&yaml).unwrap();
-    invalid.runtime.alife.as_mut().unwrap().billboard_materials.insert(vehicle_id,0);
+    let saved = world.capture_save("abstract billboard").unwrap();
+    let yaml = saved.to_yaml().unwrap();
+    let mut invalid = SaveFile::from_yaml(&yaml).unwrap();
+    invalid
+        .runtime
+        .alife
+        .as_mut()
+        .unwrap()
+        .billboard_materials
+        .insert(vehicle_id, 0);
     assert!(world.apply_save(&invalid).is_err());
-    assert_eq!(world.simulation_billboard_material(vehicle_id),Some(proxy_uid));
-    world.apply_save(&SaveFile::from_yaml(&yaml).unwrap()).unwrap();
-    assert_eq!(world.simulation_billboard_material(vehicle_id),Some(proxy_uid));
-    assert_eq!(world.simulation_mesh_quality(vehicle_id),Some(RenderLod::Abstract));
-    let snapshot=world.extract(1.6,60.,0.1,1000.);
-    let draw=snapshot.instances.iter().find(|o|o.object_id==vehicle).unwrap();
-    assert_eq!(snapshot.meshes.asset(draw.mesh).cpu.indices.len(),6);
-    assert_eq!(draw.material.material_asset,proxy_uid);
-    world.simulation_set_mesh_quality(vehicle_id,RenderLod::Full).unwrap();
-    let source_mesh=world.instances.iter().find(|o|o.id==vehicle).unwrap().instance.mesh;
-    assert_eq!(world.extract(1.6,60.,0.1,1000.).instances.iter().find(|o|o.object_id==vehicle).unwrap().mesh,source_mesh);
-    world.simulation_set_auto_rendering(vehicle_id,true).unwrap();
-    for _ in 0..5{
-        world.play_cam_manual=true;
-        world.play_cam.pos=origin+Vec3::X*7.;
+    assert_eq!(
+        world.simulation_billboard_material(vehicle_id),
+        Some(proxy_uid)
+    );
+    world
+        .apply_save(&SaveFile::from_yaml(&yaml).unwrap())
+        .unwrap();
+    assert_eq!(
+        world.simulation_billboard_material(vehicle_id),
+        Some(proxy_uid)
+    );
+    assert_eq!(
+        world.simulation_mesh_quality(vehicle_id),
+        Some(RenderLod::Abstract)
+    );
+    let snapshot = world.extract(1.6, 60., 0.1, 1000.);
+    let draw = snapshot
+        .instances
+        .iter()
+        .find(|o| o.object_id == vehicle)
+        .unwrap();
+    assert_eq!(snapshot.meshes.asset(draw.mesh).cpu.indices.len(), 6);
+    assert_eq!(draw.material.material_asset, proxy_uid);
+    world
+        .simulation_set_mesh_quality(vehicle_id, RenderLod::Full)
+        .unwrap();
+    let source_mesh = world
+        .instances
+        .iter()
+        .find(|o| o.id == vehicle)
+        .unwrap()
+        .instance
+        .mesh;
+    assert_eq!(
+        world
+            .extract(1.6, 60., 0.1, 1000.)
+            .instances
+            .iter()
+            .find(|o| o.object_id == vehicle)
+            .unwrap()
+            .mesh,
+        source_mesh
+    );
+    world
+        .simulation_set_auto_rendering(vehicle_id, true)
+        .unwrap();
+    for _ in 0..5 {
+        world.play_cam_manual = true;
+        world.play_cam.pos = origin + Vec3::X * 7.;
         world.update(0.1);
     }
-    assert_eq!(world.simulation_auto_rendering_level(vehicle_id),Some(RenderLod::Abstract));
-    let snapshot=world.extract(1.6,60.,0.1,1000.);
-    assert_eq!(snapshot.meshes.asset(snapshot.instances.iter().find(|o|o.object_id==vehicle).unwrap().mesh).cpu.indices.len(),6);
-    world.simulation_set_billboard_material(vehicle_id,None).unwrap();
-    assert_eq!(world.simulation_billboard_material(vehicle_id),None);
-    assert_eq!(world.extract(1.6,60.,0.1,1000.).instances.iter().find(|o|o.object_id==vehicle).unwrap().mesh,source_mesh);
+    assert_eq!(
+        world.simulation_auto_rendering_level(vehicle_id),
+        Some(RenderLod::Abstract)
+    );
+    let snapshot = world.extract(1.6, 60., 0.1, 1000.);
+    assert_eq!(
+        snapshot
+            .meshes
+            .asset(
+                snapshot
+                    .instances
+                    .iter()
+                    .find(|o| o.object_id == vehicle)
+                    .unwrap()
+                    .mesh
+            )
+            .cpu
+            .indices
+            .len(),
+        6
+    );
+    world
+        .simulation_set_billboard_material(vehicle_id, None)
+        .unwrap();
+    assert_eq!(world.simulation_billboard_material(vehicle_id), None);
+    assert_eq!(
+        world
+            .extract(1.6, 60., 0.1, 1000.)
+            .instances
+            .iter()
+            .find(|o| o.object_id == vehicle)
+            .unwrap()
+            .mesh,
+        source_mesh
+    );
     println!("SIMULATION_BILLBOARD PASS");
+    let audio_budget = graphon_simulation::SubsystemBudget {
+        max_pending: 8,
+        max_in_flight: 2,
+        max_attaches_per_frame: 1,
+        max_detaches_per_frame: 2,
+    };
+    world
+        .simulation_set_representation_budget(
+            graphon_simulation::SimulationChannel::Audio,
+            audio_budget,
+        )
+        .unwrap();
+    let budget_save = world.capture_save("subsystem budgets").unwrap();
+    let budget_yaml = budget_save.to_yaml().unwrap();
+    let mut invalid_budget_save = SaveFile::from_yaml(&budget_yaml).unwrap();
+    invalid_budget_save
+        .runtime
+        .alife
+        .as_mut()
+        .unwrap()
+        .subsystem_budgets
+        .get_mut(&graphon_simulation::SimulationChannel::Audio)
+        .unwrap()
+        .max_in_flight = 0;
+    let epoch = world.simulation_representation_epoch().unwrap();
+    assert!(world.apply_save(&invalid_budget_save).is_err());
+    assert_eq!(world.simulation_representation_epoch(), Some(epoch));
+    assert_eq!(
+        world.simulation_representation_budget(graphon_simulation::SimulationChannel::Audio),
+        Some(audio_budget)
+    );
+    world
+        .apply_save(&SaveFile::from_yaml(&budget_yaml).unwrap())
+        .unwrap();
+    assert_eq!(
+        world.simulation_representation_budget(graphon_simulation::SimulationChannel::Audio),
+        Some(audio_budget)
+    );
+    assert_ne!(world.simulation_representation_epoch(), Some(epoch));
+    println!("SIMULATION_REPRESENTATION_BUDGET_SAVE PASS");
     println!("ALIFE_SCENE_SMOKE PASS");
 }

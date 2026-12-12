@@ -129,9 +129,13 @@ impl RenderThread {
         }
     }
 
-    pub fn try_simulation_batch(&self,job:crate::simulation_gpu::SpatialBatch)->Result<(),crate::simulation_gpu::SpatialBatch>{
-        self.simulation_tx.try_send(job).map_err(|e|match e{
-            std::sync::mpsc::TrySendError::Full(job)|std::sync::mpsc::TrySendError::Disconnected(job)=>job,
+    pub fn try_simulation_batch(
+        &self,
+        job: crate::simulation_gpu::SpatialBatch,
+    ) -> Result<(), crate::simulation_gpu::SpatialBatch> {
+        self.simulation_tx.try_send(job).map_err(|e| match e {
+            std::sync::mpsc::TrySendError::Full(job)
+            | std::sync::mpsc::TrySendError::Disconnected(job) => job,
         })
     }
 
@@ -835,16 +839,21 @@ fn run(
     // рендер-поток (vsync), а главный поток не успевает за очередью.
     window.request_redraw();
     // Separate bounded work channel; frame coalescing cannot discard a batch.
-    let mut simulation_gpu:Option<crate::simulation_gpu::SpatialGpuExecutor>=None;
+    let mut simulation_gpu: Option<crate::simulation_gpu::SpatialGpuExecutor> = None;
     loop {
-        if let Some(executor)=simulation_gpu.as_mut(){
-            if executor.busy(){let _=gfx.device.poll(wgpu::PollType::Poll);}
+        if let Some(executor) = simulation_gpu.as_mut() {
+            if executor.busy() {
+                let _ = gfx.device.poll(wgpu::PollType::Poll);
+            }
             executor.poll();
         }
-        if simulation_gpu.as_ref().is_none_or(|e|!e.busy()){
-            if let Ok(job)=simulation_rx.try_recv(){
-                simulation_gpu.get_or_insert_with(||crate::simulation_gpu::SpatialGpuExecutor::new(&gfx.device))
-                    .submit(&gfx.device,&gfx.queue,job);
+        if simulation_gpu.as_ref().is_none_or(|e| !e.busy()) {
+            if let Ok(job) = simulation_rx.try_recv() {
+                simulation_gpu
+                    .get_or_insert_with(|| {
+                        crate::simulation_gpu::SpatialGpuExecutor::new(&gfx.device)
+                    })
+                    .submit(&gfx.device, &gfx.queue, job);
             }
         }
         // Ждём с таймаутом, а не вечно: request_redraw может быть молча

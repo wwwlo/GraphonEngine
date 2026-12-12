@@ -1,0 +1,1399 @@
+warning: variable does not need to be mutable
+    --> crates\graphon_ui\src\runtime.rs:2577:13
+     |
+2577 |         let mut measure_once = |slf: &mut Self| -> LayoutResult {
+     |             ----^^^^^^^^^^^^
+     |             |
+     |             help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `white`
+    --> crates\graphon_ui\src\runtime.rs:3767:5
+     |
+3767 |     white: [f32; 4],
+     |     ^^^^^ help: if this is intentional, prefix it with an underscore: `_white`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `laid`
+    --> crates\graphon_ui\src\runtime.rs:3961:14
+     |
+3961 |     let Some(laid) = rt.laid.as_ref() else {
+     |              ^^^^ help: if this is intentional, prefix it with an underscore: `_laid`
+
+warning: unreachable pattern
+   --> crates\graphon_ui\src\text.rs:387:13
+    |
+387 |             other => {
+    |             ^^^^^ no value can reach this
+    |
+note: multiple earlier patterns match some of the same values
+   --> crates\graphon_ui\src\text.rs:387:13
+    |
+369 |             cosmic_text::SwashContent::Mask => {
+    |             ------------------------------- matches some of the same values
+...
+377 |             cosmic_text::SwashContent::Color => image.data,
+    |             -------------------------------- matches some of the same values
+378 |             cosmic_text::SwashContent::SubpixelMask => {
+    |             --------------------------------------- matches some of the same values
+...
+387 |             other => {
+    |             ^^^^^ collectively making this unreachable
+    = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: type alias `MsdfFonts` is never used
+  --> crates\graphon_ui\src\msdf.rs:67:17
+   |
+67 | pub(crate) type MsdfFonts = Vec<Rc<MsdfFont>>;
+   |                 ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `graphon_ui` (lib) generated 5 warnings (run `cargo fix --lib -p graphon_ui` to apply 3 suggestions)
+warning: unreachable pattern
+   --> crates\graphon_behavior\src\vehicle.rs:918:13
+    |
+918 |             _ => false,
+    |             ^ no value can reach this
+    |
+note: multiple earlier patterns match some of the same values
+   --> crates\graphon_behavior\src\vehicle.rs:918:13
+    |
+911 |               TransmissionGear::Reverse => forward_speed > stop_speed,
+    |               ------------------------- matches some of the same values
+912 | /             TransmissionGear::Forward1
+913 | |             | TransmissionGear::Forward2
+914 | |             | TransmissionGear::Forward3
+915 | |             | TransmissionGear::Forward4
+916 | |             | TransmissionGear::Forward5 => forward_speed < -stop_speed,
+    | |________________________________________- matches some of the same values
+917 |               TransmissionGear::Neutral => false,
+    |               ------------------------- matches some of the same values
+918 |               _ => false,
+    |               ^ collectively making this unreachable
+    = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `forces` is never used
+   --> crates\graphon_behavior\src\vehicle.rs:345:8
+    |
+301 | impl TireModel {
+    | -------------- method in this implementation
+...
+345 |     fn forces(self, slip_ratio: f32, slip_angle: f32, load_limit: f32) -> (f32, f32) {
+    |        ^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `clamp_length` is never used
+    --> crates\graphon_behavior\src\vehicle.rs:2184:4
+     |
+2184 | fn clamp_length(v: Vec3, max_length: f32) -> Vec3 {
+     |    ^^^^^^^^^^^^
+
+warning: `graphon_behavior` (lib) generated 3 warnings
+warning: glob import doesn't reexport anything with visibility `pub` because no imported item is public enough
+  --> crates\graphon_render\src\anim.rs:86:9
+   |
+86 | pub use root_motion::*;
+   |         ^^^^^^^^^^^^^^
+   |
+note: the most public imported item is `pub(crate)`
+  --> crates\graphon_render\src\anim.rs:86:9
+   |
+86 | pub use root_motion::*;
+   |         ^^^^^^^^^^^^^^
+   = help: reduce the glob import's visibility or increase visibility of imported items
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `root_motion::*`
+  --> crates\graphon_render\src\anim.rs:90:16
+   |
+90 | pub(crate) use root_motion::*;
+   |                ^^^^^^^^^^^^^^
+
+warning: unused import: `sample::*`
+  --> crates\graphon_render\src\anim.rs:91:16
+   |
+91 | pub(crate) use sample::*;
+   |                ^^^^^^^^^
+
+warning: unused import: `InstanceSnapshot`
+  --> crates\graphon_render\src\resources.rs:31:20
+   |
+31 |     FrameFnSource, InstanceSnapshot, SgFnGraph, SgFrameGraph, INITIAL_INSTANCE_CAPACITY,
+   |                    ^^^^^^^^^^^^^^^^
+
+warning: unused import: `super::gbuffer_spec`
+ --> crates\graphon_render\src\resources\bgl_specs.rs:7:5
+  |
+7 | use super::gbuffer_spec;
+  |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `SG_PLANAR_DECLS`
+  --> crates\graphon_render\src\shader_graph_import.rs:31:27
+   |
+31 |     SG_END, SG_ENV_DECLS, SG_PLANAR_DECLS, SG_SHADOW_DECLS, SG_VERSION, SURFACE_EPILOGUE,
+   |                           ^^^^^^^^^^^^^^^
+
+warning: unused import: `binop::*`
+  --> crates\graphon_render\src\shader_graph_import\matchers\mod.rs:20:16
+   |
+20 | pub(crate) use binop::*;
+   |                ^^^^^^^^
+
+warning: unused import: `ctor::*`
+  --> crates\graphon_render\src\shader_graph_import\matchers\mod.rs:22:16
+   |
+22 | pub(crate) use ctor::*;
+   |                ^^^^^^^
+
+warning: unused import: `depth::*`
+  --> crates\graphon_render\src\shader_graph_import\matchers\mod.rs:23:16
+   |
+23 | pub(crate) use depth::*;
+   |                ^^^^^^^^
+
+warning: unused import: `literal::*`
+  --> crates\graphon_render\src\shader_graph_import\matchers\mod.rs:24:16
+   |
+24 | pub(crate) use literal::*;
+   |                ^^^^^^^^^^
+
+warning: unused import: `raw::*`
+  --> crates\graphon_render\src\shader_graph_import\matchers\mod.rs:25:16
+   |
+25 | pub(crate) use raw::*;
+   |                ^^^^^^
+
+warning: unused import: `frame_data::*`
+  --> crates\graphon_render\src\stage.rs:41:16
+   |
+41 | pub(crate) use frame_data::*;
+   |                ^^^^^^^^^^^^^
+
+warning: unused imports: `PREVIEW_AMBIENT_GROUND`, `PREVIEW_SUN_INTENSITY`, and `PREVIEW_SUN_SIZE`
+  --> crates\graphon_render\src\stage.rs:44:5
+   |
+44 |     PREVIEW_AMBIENT_GROUND, PREVIEW_SUN_INTENSITY, PREVIEW_SUN_SIZE,
+   |     ^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^
+
+warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
+    --> crates\graphon_render\src\stage\frame_data.rs:2355:22
+     |
+2355 |     let view = Mat4::look_at_rh(position, position + dir, up);
+     |                      ^^^^^^^^^^
+     |
+     = note: `#[warn(deprecated)]` on by default
+
+warning: unused variable: `bgl_ui`
+  --> crates\graphon_render\src\resources\frame_init\pipelines_post.rs:44:13
+   |
+44 |             bgl_ui,
+   |             ^^^^^^ help: try ignoring the field: `bgl_ui: _`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> crates\graphon_render\src\resources\render_targets.rs:1147:13
+     |
+1147 |         let mut this = Self {
+     |             ----^^^^
+     |             |
+     |             help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable pattern
+    --> crates\graphon_render\src\shader_graph\catalog.rs:3133:19
+     |
+3115 |                 | SgNodeKind::BlueNoiseScreen
+     |                   --------------------------- matches all the relevant values
+...
+3133 |                 | SgNodeKind::BlueNoiseScreen
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^ no value can reach this
+     |
+     = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable pattern
+    --> crates\graphon_render\src\shader_graph\catalog.rs:3134:19
+     |
+3116 |                 | SgNodeKind::BlueNoisePosition
+     |                   ----------------------------- matches all the relevant values
+...
+3134 |                 | SgNodeKind::BlueNoisePosition
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no value can reach this
+
+warning: unused variable: `im`
+ --> crates\graphon_render\src\shader_graph_import\matchers\literal.rs:8:5
+  |
+8 |     im: &mut BlockParse,
+  |     ^^ help: if this is intentional, prefix it with an underscore: `_im`
+
+warning: unused variable: `aspect`
+    --> crates\graphon_render\src\stage\renderer_prepare.rs:1205:9
+     |
+1205 |         aspect: f32,
+     |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_aspect`
+
+warning: unused variable: `cam`
+    --> crates\graphon_render\src\stage\renderer_prepare.rs:1208:13
+     |
+1208 |         let cam = &snapshot.camera;
+     |             ^^^ help: if this is intentional, prefix it with an underscore: `_cam`
+
+warning: type `TessGpuState` is more private than the item `ensure::<impl frame_types::FrameResources>::tess_state`
+    --> crates\graphon_render\src\resources\ensure.rs:5069:5
+     |
+5069 |     pub fn tess_state(&self, id: MeshId) -> Option<&super::frame_types::TessGpuState> {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method `ensure::<impl frame_types::FrameResources>::tess_state` is reachable at visibility `pub`
+     |
+note: but type `TessGpuState` is only usable at visibility `pub(crate)`
+    --> crates\graphon_render\src\resources\frame_types.rs:400:1
+     |
+ 400 | pub(crate) struct TessGpuState {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     = note: `#[warn(private_interfaces)]` on by default
+
+warning: type `TessGpuState` is more private than the item `ensure::<impl frame_types::FrameResources>::tess_state_mut`
+    --> crates\graphon_render\src\resources\ensure.rs:5077:5
+     |
+5077 |     pub fn tess_state_mut(&mut self, id: MeshId) -> Option<&mut super::frame_types::TessGpuState> {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method `ensure::<impl frame_types::FrameResources>::tess_state_mut` is reachable at visibility `pub`
+     |
+note: but type `TessGpuState` is only usable at visibility `pub(crate)`
+    --> crates\graphon_render\src\resources\frame_types.rs:400:1
+     |
+ 400 | pub(crate) struct TessGpuState {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `prevalidate`, `pipeline_with_bindings`, and `pipeline` are never used
+   --> crates\graphon_render\src\deformable_modifier.rs:271:19
+    |
+ 51 | impl PostModifierRuntime {
+    | ------------------------ methods in this implementation
+...
+271 |     pub(crate) fn prevalidate(&self, user: &str) -> Result<(), String> {
+    |                   ^^^^^^^^^^^
+...
+286 |     pub(crate) fn pipeline_with_bindings<'a>(
+    |                   ^^^^^^^^^^^^^^^^^^^^^^
+...
+357 |     pub(crate) fn pipeline<'a>(
+    |                   ^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `section_bounds` is never read
+   --> crates\graphon_render\src\raytracing.rs:791:5
+    |
+762 | pub(crate) struct RaySceneCache {
+    |                   ------------- field in this struct
+...
+791 |     section_bounds: HashMap<(u32, u32), (Vec3, Vec3)>,
+    |     ^^^^^^^^^^^^^^
+
+warning: function `fnv1a` is never used
+   --> crates\graphon_render\src\resources.rs:576:4
+    |
+576 | fn fnv1a(data: &str) -> u64 {
+    |    ^^^^^
+
+warning: field `depth` is never read
+   --> crates\graphon_render\src\resources\frame_types.rs:249:9
+    |
+240 | pub(crate) struct MaterialPassDraw {
+    |                   ---------------- field in this struct
+...
+249 |     pub depth: f32,
+    |         ^^^^^
+    |
+    = note: `MaterialPassDraw` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: multiple fields are never read
+    --> crates\graphon_render\src\resources\frame_types.rs:931:16
+     |
+ 440 | pub struct FrameResources {
+     |            -------------- fields in this struct
+...
+ 931 |     pub(crate) env_spec_tex: Texture,
+     |                ^^^^^^^^^^^^
+...
+ 935 |     pub(crate) brdf_lut_tex: Texture,
+     |                ^^^^^^^^^^^^
+...
+1009 |     pub(crate) planar_white_tex: Texture,
+     |                ^^^^^^^^^^^^^^^^
+...
+1030 |     pub(crate) probe_zero_cube_tex: Texture,
+     |                ^^^^^^^^^^^^^^^^^^^
+...
+1039 |     pub(crate) probe_tmp_tex: Texture,
+     |                ^^^^^^^^^^^^^
+...
+1048 |     pub(crate) probe_prefilter_src: Vec<TextureView>,
+     |                ^^^^^^^^^^^^^^^^^^^
+...
+1051 |     pub(crate) probe_prefilter_dst: Vec<TextureView>,
+     |                ^^^^^^^^^^^^^^^^^^^
+
+warning: field `size` is never read
+  --> crates\graphon_render\src\resources\signal_spatial.rs:53:16
+   |
+45 | pub(crate) struct SignalSpatial {
+   |                   ------------- field in this struct
+...
+53 |     pub(crate) size: (u32, u32),
+   |                ^^^^
+
+warning: field `error` is never read
+  --> crates\graphon_render\src\resources\volume.rs:14:16
+   |
+ 9 | pub(crate) struct VolumeVariant {
+   |                   ------------- field in this struct
+...
+14 |     pub(crate) error: Option<String>,
+   |                ^^^^^
+
+warning: function `surface_block` is never used
+    --> crates\graphon_render\src\shader_graph\codegen.rs:1663:4
+     |
+1663 | fn surface_block(graph: &ShaderGraph, inline_consts: bool, env: &CgEnv) -> Result<String, SgError> {
+     |    ^^^^^^^^^^^^^
+
+warning: associated function `new` is never used
+    --> crates\graphon_render\src\shader_graph\codegen.rs:2545:8
+     |
+2544 | impl<'g> Codegen<'g> {
+     | -------------------- associated function in this implementation
+2545 |     fn new(
+     |        ^^^
+
+warning: field `pending_probes` is never read
+  --> crates\graphon_render\src\shader_graph_import\parse.rs:76:16
+   |
+32 | pub(crate) struct BlockParse {
+   |                   ---------- field in this struct
+...
+76 |     pub(crate) pending_probes: BTreeMap<u64, (crate::shader_graph::SgProbeMode, Rhs)>,
+   |                ^^^^^^^^^^^^^^
+
+warning: constant `FOG_STATIC_EPS` is never used
+   --> crates\graphon_render\src\stage\frame_data.rs:722:18
+    |
+722 | pub(crate) const FOG_STATIC_EPS: f32 = 0.001;
+    |                  ^^^^^^^^^^^^^^
+
+warning: `graphon_render` (lib) generated 34 warnings (run `cargo fix --lib -p graphon_render` to apply 17 suggestions)
+warning: unused import: `BTreeSet`
+ --> crates\graphon_alife\src\living_world.rs:3:33
+  |
+3 | use std::collections::{BTreeMap,BTreeSet};
+  |                                 ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `BTreeSet`
+ --> crates\graphon_alife\src\combat.rs:6:34
+  |
+6 | use std::collections::{BTreeMap, BTreeSet};
+  |                                  ^^^^^^^^
+
+warning: variable does not need to be mutable
+   --> crates\graphon_alife\src\cognition.rs:416:24
+    |
+416 |         max_work:usize,mut locked:impl FnMut(AgentId)->bool,
+    |                        ----^^^^^^
+    |                        |
+    |                        help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates\graphon_alife\src\cognition.rs:417:9
+    |
+417 |         mut claim_allowed:impl FnMut(AgentId,TerrainId,TaskId)->bool,
+    |         ----^^^^^^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: unused variable: `now`
+   --> crates\graphon_alife\src\combat.rs:189:43
+    |
+189 |     pub fn restore(saved:CombatCheckpoint,now:SimulationTick,registry:&AgentRegistry)->Result<Self,CombatError>{
+    |                                           ^^^ help: if this is intentional, prefix it with an underscore: `_now`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `graphon_alife` (lib) generated 5 warnings (run `cargo fix --lib -p graphon_alife` to apply 5 suggestions)
+warning: unused import: `Quat`
+  --> crates\graphon_deform\src\animation.rs:10:18
+   |
+10 | use glam::{Mat4, Quat, Vec3};
+   |                  ^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `encode_capsule_angular` is never used
+   --> crates\graphon_deform\src\animation.rs:543:4
+    |
+543 | fn encode_capsule_angular(omega: Vec3) -> (f32, f32) {
+    |    ^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `graphon_deform` (lib) generated 2 warnings (run `cargo fix --lib -p graphon_deform` to apply 1 suggestion)
+warning: unused import: `KeyCode`
+  --> crates\graphon_app\src\app.rs:38:16
+   |
+38 |     keyboard::{KeyCode, ModifiersState, PhysicalKey},
+   |                ^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `Deserialize` and `Serialize`
+  --> crates\graphon_app\src\behavior_graph.rs:18:13
+   |
+18 | use serde::{Deserialize, Serialize};
+   |             ^^^^^^^^^^^  ^^^^^^^^^
+
+warning: unused import: `graphon_behavior::testutil::compile_core`
+  --> crates\graphon_app\src\behavior_graph\combat_tests.rs:10:5
+   |
+10 | use graphon_behavior::testutil::compile_core;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `plan_of`
+  --> crates\graphon_app\src\behavior_graph\combat_tests.rs:11:48
+   |
+11 | use graphon_behavior::testutil::{e, n, out_of, plan_of, tick_fake, FakeHost, FakeInput, IDLE};
+   |                                                ^^^^^^^
+
+warning: unused import: `std::sync::Arc`
+  --> crates\graphon_app\src\behavior_graph\combat_tests.rs:13:5
+   |
+13 | use std::sync::Arc;
+   |     ^^^^^^^^^^^^^^
+
+warning: unused import: `crate::input::GameAction`
+  --> crates\graphon_app\src\behavior_graph\tests.rs:39:5
+   |
+39 | use crate::input::GameAction;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `super::*`
+ --> crates\graphon_app\src\content_browser\tests.rs:4:5
+  |
+4 | use super::*;
+  |     ^^^^^^^^
+
+warning: unused import: `asset_ops::*`
+   --> crates\graphon_app\src\content_browser.rs:658:16
+    |
+658 | pub(crate) use asset_ops::*;
+    |                ^^^^^^^^^^^^
+
+warning: unused import: `fs_ops::*`
+   --> crates\graphon_app\src\content_browser.rs:660:16
+    |
+660 | pub(crate) use fs_ops::*;
+    |                ^^^^^^^^^
+
+warning: glob import doesn't reexport anything with visibility `pub` because no imported item is public enough
+   --> crates\graphon_app\src\content_browser.rs:661:9
+    |
+661 | pub use icons::*;
+    |         ^^^^^^^^
+    |
+note: the most public imported item is `pub(crate)`
+   --> crates\graphon_app\src\content_browser.rs:661:9
+    |
+661 | pub use icons::*;
+    |         ^^^^^^^^
+    = help: reduce the glob import's visibility or increase visibility of imported items
+
+warning: unused import: `icons::*`
+   --> crates\graphon_app\src\content_browser.rs:662:16
+    |
+662 | pub(crate) use icons::*;
+    |                ^^^^^^^^
+
+warning: glob import doesn't reexport anything with visibility `pub` because no imported item is public enough
+   --> crates\graphon_app\src\content_browser.rs:663:9
+    |
+663 | pub use import_params::*;
+    |         ^^^^^^^^^^^^^^^^
+    |
+note: the most public imported item is `pub(crate)`
+   --> crates\graphon_app\src\content_browser.rs:663:9
+    |
+663 | pub use import_params::*;
+    |         ^^^^^^^^^^^^^^^^
+    = help: reduce the glob import's visibility or increase visibility of imported items
+
+warning: unused import: `import_params::*`
+   --> crates\graphon_app\src\content_browser.rs:664:16
+    |
+664 | pub(crate) use import_params::*;
+    |                ^^^^^^^^^^^^^^^^
+
+warning: glob import doesn't reexport anything with visibility `pub` because no imported item is public enough
+   --> crates\graphon_app\src\content_browser.rs:665:9
+    |
+665 | pub use tiles::*;
+    |         ^^^^^^^^
+    |
+note: the most public imported item is `pub(crate)`
+   --> crates\graphon_app\src\content_browser.rs:665:9
+    |
+665 | pub use tiles::*;
+    |         ^^^^^^^^
+    = help: reduce the glob import's visibility or increase visibility of imported items
+
+warning: unused import: `tiles::*`
+   --> crates\graphon_app\src\content_browser.rs:666:16
+    |
+666 | pub(crate) use tiles::*;
+    |                ^^^^^^^^
+
+warning: unused import: `std::path::Path`
+  --> crates\graphon_app\src\cursor.rs:13:5
+   |
+13 | use std::path::Path;
+   |     ^^^^^^^^^^^^^^^
+
+warning: unnecessary parentheses around pattern
+   --> crates\graphon_app\src\details.rs:413:39
+    |
+413 |                     texts.iter().any(|(t)| t.contains(needle)),
+    |                                       ^ ^
+    |
+    = note: `#[warn(unused_parens)]` (part of `#[warn(unused)]`) on by default
+help: remove these parentheses
+    |
+413 -                     texts.iter().any(|(t)| t.contains(needle)),
+413 +                     texts.iter().any(|t| t.contains(needle)),
+    |
+
+warning: unused import: `BTreeMap`
+ --> crates\graphon_app\src\editor\simulation_lod_panel.rs:9:24
+  |
+9 | use std::collections::{BTreeMap, BTreeSet};
+  |                        ^^^^^^^^
+
+warning: unused import: `super::*`
+ --> crates\graphon_app\src\editor\inspector\spline.rs:3:5
+  |
+3 | use super::*;
+  |     ^^^^^^^^
+
+warning: unused import: `BgNode`
+    --> crates\graphon_app\src\editor.rs:1890:72
+     |
+1890 |             use crate::behavior_graph::{node_from_kind, BehaviorGraph, BgNode, BgNodeKind};
+     |                                                                        ^^^^^^
+
+warning: unused import: `SgNode`
+ --> crates\graphon_app\src\sg_palette.rs:6:59
+  |
+6 | use graphon_render::shader_graph::{self, SgFnPin, SgKind, SgNode, SgNodeKind};
+  |                                                           ^^^^^^
+
+warning: unused import: `super::*`
+ --> crates\graphon_app\src\shader_graph_panel\tests.rs:4:5
+  |
+4 | use super::*;
+  |     ^^^^^^^^
+
+warning: unused imports: `SgEdge`, `SgFnPin`, and `SgNode`
+    --> crates\graphon_app\src\shader_graph_panel\tests.rs:4351:40
+     |
+4351 |     use graphon_render::shader_graph::{SgEdge, SgFnPin, SgNode, SgNodeKind};
+     |                                        ^^^^^^  ^^^^^^^  ^^^^^^
+
+warning: unused import: `super::*`
+ --> crates\graphon_app\src\ui_panel\collection_authoring.rs:3:5
+  |
+3 | use super::*;
+  |     ^^^^^^^^
+
+warning: unused import: `FogVolumeSnapshot`
+  --> crates\graphon_app\src\world.rs:16:57
+   |
+16 |     CameraSnapshot, DecalSnapshot, DirectionalSnapshot, FogVolumeSnapshot, InstanceSnapshot,
+   |                                                         ^^^^^^^^^^^^^^^^^
+
+warning: unused import: `BgRuntime`
+    --> crates\graphon_app\src\world\save_data.rs:1346:45
+     |
+1346 |             BgNode, BgParamValue, BgRayHit, BgRuntime, BgValue, BgVar, WeaponState,
+     |                                             ^^^^^^^^^
+
+warning: unused import: `skin_clip_resolved`
+   --> crates\graphon_app\src\world.rs:183:23
+    |
+183 | pub(crate) use play::{skin_clip_resolved, skin_source_resolved, AnimSource};
+    |                       ^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `GameAction`
+  --> crates\graphon_app\src\world\tests.rs:12:20
+   |
+12 | use crate::input::{GameAction, InputState};
+   |                    ^^^^^^^^^^
+
+warning: unused import: `BgNode`
+    --> crates\graphon_app\src\world\tests.rs:1116:72
+     |
+1116 |     use crate::behavior_graph::{node_from_kind, BehaviorGraph, BgEdge, BgNode, BgNodeKind};
+     |                                                                        ^^^^^^
+
+warning: unused import: `BgNode`
+    --> crates\graphon_app\src\world\tests.rs:1483:72
+     |
+1483 |     use crate::behavior_graph::{node_from_kind, BehaviorGraph, BgEdge, BgNode, BgNodeKind};
+     |                                                                        ^^^^^^
+
+warning: unused import: `BgNode`
+    --> crates\graphon_app\src\world\tests.rs:3003:48
+     |
+3003 |         node_from_kind, BehaviorGraph, BgEdge, BgNode, BgNodeKind, BgValue, BgVar,
+     |                                                ^^^^^^
+
+warning: unused import: `BgNode`
+    --> crates\graphon_app\src\world\tests.rs:3122:48
+     |
+3122 |         node_from_kind, BehaviorGraph, BgEdge, BgNode, BgNodeKind, BgValue, BgVar,
+     |                                                ^^^^^^
+
+warning: unused import: `BgNode`
+    --> crates\graphon_app\src\world\tests.rs:3609:48
+     |
+3609 |         node_from_kind, BehaviorGraph, BgEdge, BgNode, BgNodeKind, BgValue, BgVar,
+     |                                                ^^^^^^
+
+warning: unused import: `BgNode`
+    --> crates\graphon_app\src\world\tests.rs:3902:48
+     |
+3902 |         node_from_kind, BehaviorGraph, BgEdge, BgNode, BgNodeKind, BgValue, BgVar,
+     |                                                ^^^^^^
+
+warning: unused import: `node_from_kind`
+    --> crates\graphon_app\src\world\tests.rs:3957:33
+     |
+3957 |     use crate::behavior_graph::{node_from_kind, BehaviorGraph, BgValue, BgVar};
+     |                                 ^^^^^^^^^^^^^^
+
+warning: unused import: `crate::behavior_graph::BehaviorGraph`
+    --> crates\graphon_app\src\world\tests.rs:4586:9
+     |
+4586 |     use crate::behavior_graph::BehaviorGraph;
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::behavior_graph::BehaviorGraph`
+    --> crates\graphon_app\src\world\tests.rs:5415:9
+     |
+5415 |     use crate::behavior_graph::BehaviorGraph;
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `BgNode`
+    --> crates\graphon_app\src\world\tests.rs:5468:72
+     |
+5468 |     use crate::behavior_graph::{node_from_kind, BehaviorGraph, BgEdge, BgNode, BgNodeKind};
+     |                                                                        ^^^^^^
+
+warning: unused import: `BgNode`
+    --> crates\graphon_app\src\world\tests.rs:5517:72
+     |
+5517 |     use crate::behavior_graph::{node_from_kind, BehaviorGraph, BgEdge, BgNode, BgNodeKind};
+     |                                                                        ^^^^^^
+
+warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
+    --> crates\graphon_app\src\world\extract.rs:2306:30
+     |
+2306 |             let view = Mat4::look_at_rh(eye, Vec3::new(0.0, 0.0, -15.0), Vec3::Y);
+     |                              ^^^^^^^^^^
+     |
+     = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
+    --> crates\graphon_app\src\world\extract.rs:2380:26
+     |
+2380 |         let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y);
+     |                          ^^^^^^^^^^
+
+warning: value assigned to `full` is never read
+    --> crates\graphon_app\src\anim_editor.rs:2790:13
+     |
+2790 |             full = run(
+     |             ^^^^
+     |
+     = help: maybe it is overwritten before being read?
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `f`
+   --> crates\graphon_app\src\audio_mixer.rs:208:17
+    |
+208 |             let f = run(&ctx, &mut world, &mut session, docked);
+    |                 ^ help: if this is intentional, prefix it with an underscore: `_f`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> crates\graphon_app\src\behavior_graph\perception.rs:1096:13
+     |
+1096 |         let mut rt = run(&mut host, &plan);
+     |             ----^^
+     |             |
+     |             help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> crates\graphon_app\src\behavior_graph\tests.rs:2342:10
+     |
+2342 |     let (mut world, id) = world_with_object();
+     |          ----^^^^^
+     |          |
+     |          help: remove this `mut`
+
+warning: unused variable: `frame`
+    --> crates\graphon_app\src\behavior_panel.rs:2612:17
+     |
+2612 |             for frame in 0..4 {
+     |                 ^^^^^ help: if this is intentional, prefix it with an underscore: `_frame`
+
+warning: unused variable: `frame`
+    --> crates\graphon_app\src\behavior_panel.rs:2711:17
+     |
+2711 |             for frame in 0..4 {
+     |                 ^^^^^ help: if this is intentional, prefix it with an underscore: `_frame`
+
+warning: variable does not need to be mutable
+   --> crates\graphon_app\src\caption.rs:246:9
+    |
+246 |         mut f: impl FnMut(&mut egui::Ui),
+    |         ----^
+    |         |
+    |         help: remove this `mut`
+
+warning: unreachable pattern
+   --> crates\graphon_app\src\content_browser\asset_ops.rs:272:11
+    |
+249 |         AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider => {
+    |                                      ----------------------------- matches all the relevant values
+...
+272 |         | AssetKind::DeformableMaterial
+    |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no value can reach this
+    |
+    = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable pattern
+   --> crates\graphon_app\src\content_browser\asset_ops.rs:273:11
+    |
+249 |         AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider => {
+    |                                                                      ---------------------- matches all the relevant values
+...
+273 |         | AssetKind::SdfCollider
+    |           ^^^^^^^^^^^^^^^^^^^^^^ no value can reach this
+
+warning: variable does not need to be mutable
+   --> crates\graphon_app\src\content_browser\tests.rs:605:9
+    |
+605 |     let mut run = |world: &mut crate::world::World,
+    |         ----^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: unused variable: `f`
+   --> crates\graphon_app\src\curve_editor.rs:907:17
+    |
+907 |             let f = run(&ctx, &mut world, &mut session, docked);
+    |                 ^ help: if this is intentional, prefix it with an underscore: `_f`
+
+warning: unused variable: `f`
+   --> crates\graphon_app\src\curve_editor.rs:991:13
+    |
+991 |         let f = run(&ctx, &mut world, &mut session, true);
+    |             ^ help: if this is intentional, prefix it with an underscore: `_f`
+
+warning: variable does not need to be mutable
+   --> crates\graphon_app\src\details.rs:476:13
+    |
+476 |         let mut run = |world: &mut crate::world::World,
+    |             ----^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> crates\graphon_app\src\details.rs:768:13
+    |
+768 |         let mut run = |world: &mut crate::world::World,
+    |             ----^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: unused variable: `ctx`
+    --> crates\graphon_app\src\editor\frame.rs:1316:45
+     |
+1316 |             let mut full = ctx.run_ui(raw, |ctx| {});
+     |                                             ^^^ help: if this is intentional, prefix it with an underscore: `_ctx`
+
+warning: value assigned to `dirty_tags` is never read
+  --> crates\graphon_app\src\editor\inspector.rs:27:26
+   |
+27 |     let mut dirty_tags = false;
+   |                          ^^^^^
+   |
+   = help: maybe it is overwritten before being read?
+
+warning: variable does not need to be mutable
+    --> crates\graphon_app\src\editor\inspector\object.rs:2565:13
+     |
+2565 |         let mut frame = |world: &mut crate::world::World,
+     |             ----^^^^^
+     |             |
+     |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> crates\graphon_app\src\editor\inspector\object.rs:2747:13
+     |
+2747 |         let mut frame = |world: &mut crate::world::World,
+     |             ----^^^^^
+     |             |
+     |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> crates\graphon_app\src\editor\inspector\object.rs:2895:13
+     |
+2895 |         let mut frame = |world: &mut crate::world::World,
+     |             ----^^^^^
+     |             |
+     |             help: remove this `mut`
+
+warning: unused variable: `pos`
+    --> crates\graphon_app\src\editor\inspector\object.rs:2938:21
+     |
+2938 |         let (texts, pos) = frame(&mut world, &mut session, dock, vec![]);
+     |                     ^^^ help: if this is intentional, prefix it with an underscore: `_pos`
+
+warning: variable does not need to be mutable
+    --> crates\graphon_app\src\editor\inspector\object.rs:3093:13
+     |
+3093 |         let mut frame = |world: &mut crate::world::World,
+     |             ----^^^^^
+     |             |
+     |             help: remove this `mut`
+
+warning: unused variable: `shader`
+    --> crates\graphon_app\src\editor\inspector\object_material.rs:1534:5
+     |
+1534 |     shader: u64,
+     |     ^^^^^^ help: if this is intentional, prefix it with an underscore: `_shader`
+
+warning: variable does not need to be mutable
+   --> crates\graphon_app\src\editor\inspector\tests.rs:201:13
+    |
+201 |         let mut run = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
+    |             ----^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> crates\graphon_app\src\editor\inspector\tests.rs:285:13
+    |
+285 |         let mut run = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
+    |             ----^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: unused variable: `ctx`
+    --> crates\graphon_app\src\editor\project_window.rs:1939:13
+     |
+1939 |         let ctx = egui::Context::default();
+     |             ^^^ help: if this is intentional, prefix it with an underscore: `_ctx`
+
+warning: variable does not need to be mutable
+   --> crates\graphon_app\src\icons.rs:923:17
+    |
+923 |             let mut corner = |sx: f32, sy: f32, sz: f32| {
+    |                 ----^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: unused variable: `texts`
+   --> crates\graphon_app\src\input_window.rs:770:17
+    |
+770 |             let texts = run_container(&ctx, &mut world, &mut session, &mut input, docked);
+    |                 ^^^^^ help: if this is intentional, prefix it with an underscore: `_texts`
+
+warning: value assigned to `full` is never read
+    --> crates\graphon_app\src\machine_editor.rs:1900:13
+     |
+1900 |             full = run(
+     |             ^^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: unused variable: `roots`
+    --> crates\graphon_app\src\outliner.rs:2707:14
+     |
+2707 |         let (roots, children) = build_tree(&nodes, &Default::default());
+     |              ^^^^^ help: if this is intentional, prefix it with an underscore: `_roots`
+
+warning: variable does not need to be mutable
+   --> crates\graphon_app\src\probe_panel.rs:655:13
+    |
+655 |         let mut run_float = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
+    |             ----^^^^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: unreachable pattern
+    --> crates\graphon_app\src\render_graph_panel.rs:1147:9
+     |
+1041 |         "depth_prepass" => flag(ui, &mut world.z_prepass_enabled, "Z-prepass"),
+     |         --------------- matches all the relevant values
+...
+1147 |         "depth_prepass" => {
+     |         ^^^^^^^^^^^^^^^ no value can reach this
+
+warning: variable does not need to be mutable
+   --> crates\graphon_app\src\scene\convert.rs:118:9
+    |
+118 |     let mut stamp = |reference: &mut GesRef| {
+    |         ----^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: unused variable: `sel`
+    --> crates\graphon_app\src\shader_graph_panel\tests.rs:4407:29
+     |
+4407 |                 if let Some(sel) = select {
+     |                             ^^^ help: if this is intentional, prefix it with an underscore: `_sel`
+
+warning: variable does not need to be mutable
+    --> crates\graphon_app\src\shader_graph_panel\tests.rs:5271:9
+     |
+5271 |     let mut run = |session: &mut crate::editor::EditorSession,
+     |         ----^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> crates\graphon_app\src\tag_ops.rs:100:9
+    |
+100 |     let mut scan = |tags: &[String]| tags.iter().any(|t| t == tag);
+    |         ----^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> crates\graphon_app\src\tex_codec.rs:260:13
+    |
+260 |         let mut f = |o: usize| f32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+    |             ----^
+    |             |
+    |             help: remove this `mut`
+
+warning: value assigned to `texts` is never read
+  --> crates\graphon_app\src\ui_panel\expansion_tests.rs:70:21
+   |
+70 |     let mut texts = run_panel_texts(&mut session, &mut world, false, &ctx);
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: maybe it is overwritten before being read?
+
+warning: unused variable: `h`
+   --> crates\graphon_app\src\ui_panel.rs:303:9
+    |
+303 |     let h = HANDLE_PX * 0.5;
+    |         ^ help: if this is intentional, prefix it with an underscore: `_h`
+
+warning: variable does not need to be mutable
+    --> crates\graphon_app\src\ui_panel.rs:6190:39
+     |
+6190 |     let serde_yaml_ng::Value::Mapping(mut root) =
+     |                                       ----^^^^
+     |                                       |
+     |                                       help: remove this `mut`
+
+warning: unused variable: `instance`
+    --> crates\graphon_app\src\world\anim.rs:1910:25
+     |
+1910 |         let (mut world, instance) = mannequin_world();
+     |                         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_instance`
+
+warning: variable does not need to be mutable
+   --> crates\graphon_app\src\world\load.rs:288:13
+    |
+288 |         let mut push_loaded =
+    |             ----^^^^^^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: unused variable: `id`
+   --> crates\graphon_app\src\world\nla.rs:524:13
+    |
+524 |         let id = world.instances[0].id;
+    |             ^^ help: if this is intentional, prefix it with an underscore: `_id`
+
+warning: variable does not need to be mutable
+    --> crates\graphon_app\src\world\play.rs:5585:17
+     |
+5585 |             let mut phys = world.play_physics.as_mut().unwrap();
+     |                 ----^^^^
+     |                 |
+     |                 help: remove this `mut`
+
+warning: unused variable: `plan`
+    --> crates\graphon_app\src\world\save_data.rs:1393:13
+     |
+1393 |         let plan = std::sync::Arc::new(g.compile(&crate::behavior_graph::bg_registry()).unwrap());
+     |             ^^^^ help: if this is intentional, prefix it with an underscore: `_plan`
+
+warning: variable does not need to be mutable
+    --> crates\graphon_app\src\world\save_data.rs:1720:13
+     |
+1720 |         let mut mk = || crate::world::Animator {
+     |             ----^^
+     |             |
+     |             help: remove this `mut`
+
+warning: type `ProbeCubeBake` is more private than the item `editor::session::EditorSession::probe_cube_bake`
+   --> crates\graphon_app\src\editor\session.rs:619:5
+    |
+619 |     pub probe_cube_bake: Option<ProbeCubeBake>,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ field `editor::session::EditorSession::probe_cube_bake` is reachable at visibility `pub`
+    |
+note: but type `ProbeCubeBake` is only usable at visibility `pub(crate)`
+   --> crates\graphon_app\src\editor\session.rs:662:1
+    |
+662 | pub(crate) struct ProbeCubeBake {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: `#[warn(private_interfaces)]` on by default
+
+warning: type `RawMaterial` is more private than the item `speedtree::parse_raw_xml`
+   --> crates\graphon_app\src\speedtree.rs:183:1
+    |
+183 | pub fn parse_raw_xml(data: &[u8]) -> Result<(Vec<RawMaterial>, Vec<RawLod>), String> {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ function `speedtree::parse_raw_xml` is reachable at visibility `pub`
+    |
+note: but type `RawMaterial` is only usable at visibility `pub(self)`
+   --> crates\graphon_app\src\speedtree.rs:53:1
+    |
+ 53 | struct RawMaterial {
+    | ^^^^^^^^^^^^^^^^^^
+
+warning: type `RawLod` is more private than the item `speedtree::parse_raw_xml`
+   --> crates\graphon_app\src\speedtree.rs:183:1
+    |
+183 | pub fn parse_raw_xml(data: &[u8]) -> Result<(Vec<RawMaterial>, Vec<RawLod>), String> {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ function `speedtree::parse_raw_xml` is reachable at visibility `pub`
+    |
+note: but type `RawLod` is only usable at visibility `pub(self)`
+   --> crates\graphon_app\src\speedtree.rs:81:1
+    |
+ 81 | struct RawLod {
+    | ^^^^^^^^^^^^^
+
+warning: type `BgEntityMeta` is more private than the item `world::World::behavior_meta_cache`
+    --> crates\graphon_app\src\world.rs:1605:5
+     |
+1605 |     pub(crate) behavior_meta_cache: std::collections::HashMap<u64, play::BgEntityMeta>,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ field `world::World::behavior_meta_cache` is reachable at visibility `pub(crate)`
+     |
+note: but type `BgEntityMeta` is only usable at visibility `pub(in crate::world)`
+    --> crates\graphon_app\src\world\play.rs:116:1
+     |
+ 116 | pub(super) struct BgEntityMeta {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: type `BgLocalBatch` is more private than the item `world::World::behavior_batch_cache`
+    --> crates\graphon_app\src\world.rs:1606:5
+     |
+1606 |     pub(crate) behavior_batch_cache: play::BgLocalBatch,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ field `world::World::behavior_batch_cache` is reachable at visibility `pub(crate)`
+     |
+note: but type `BgLocalBatch` is only usable at visibility `pub(in crate::world)`
+    --> crates\graphon_app\src\world\play.rs:37:1
+     |
+  37 | pub(super) struct BgLocalBatch {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: type `BgLocalJobResult` is more private than the item `world::World::behavior_results_cache`
+    --> crates\graphon_app\src\world.rs:1607:5
+     |
+1607 | /     pub(crate) behavior_results_cache:
+1608 | |         Vec<Result<play::BgLocalJobResult, crate::background::BatchError>>,
+     | |__________________________________________________________________________^ field `world::World::behavior_results_cache` is reachable at visibility `pub(crate)`
+     |
+note: but type `BgLocalJobResult` is only usable at visibility `pub(in crate::world)`
+    --> crates\graphon_app\src\world\play.rs:52:1
+     |
+  52 | pub(super) struct BgLocalJobResult {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `mf` is never used
+   --> crates\graphon_app\src\build\delta.rs:251:8
+    |
+251 |     fn mf(dst: &str, size: u64, hash: u64) -> ManifestFile {
+    |        ^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `manifest` is never used
+   --> crates\graphon_app\src\build\delta.rs:259:8
+    |
+259 |     fn manifest(files: Vec<ManifestFile>) -> Manifest {
+    |        ^^^^^^^^
+
+warning: field `diagonals` is never read
+   --> crates\graphon_app\src\console.rs:853:9
+    |
+851 |     struct Frame {
+    |            ----- field in this struct
+852 |         places: Vec<(String, egui::Rect)>,
+853 |         diagonals: Vec<egui::Rect>,
+    |         ^^^^^^^^^
+
+warning: function `move_asset` is never used
+   --> crates\graphon_app\src\content_browser\fs_ops.rs:824:15
+    |
+824 | pub(crate) fn move_asset(
+    |               ^^^^^^^^^^
+
+warning: fields `draft_goal`, `draft_region`, and `draft_agent` are never read
+  --> crates\graphon_app\src\editor\simulation_lod_panel.rs:18:5
+   |
+12 | struct PanelState {
+   |        ---------- fields in this struct
+...
+18 |     draft_goal: String,
+   |     ^^^^^^^^^^
+19 |     draft_region: String,
+   |     ^^^^^^^^^^^^
+20 |     draft_agent: String,
+   |     ^^^^^^^^^^^
+   |
+   = note: `PanelState` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: constant `WARN_SOFT` is never used
+  --> crates\graphon_app\src\sg_blackboard.rs:88:18
+   |
+88 | pub(crate) const WARN_SOFT: egui::Color32 = crate::theme::STATUS_WARN_SOFT;
+   |                  ^^^^^^^^^
+
+warning: field `start_t` is never read
+  --> crates\graphon_app\src\ui_panel.rs:58:9
+   |
+55 |     Key {
+   |     --- field in this variant
+...
+58 |         start_t: f32,
+   |         ^^^^^^^
+
+warning: field `start_t` is never read
+  --> crates\graphon_app\src\ui_panel.rs:61:25
+   |
+61 |     Event { idx: usize, start_t: f32 },
+   |     -----               ^^^^^^^
+   |     |
+   |     field in this variant
+
+warning: field `show` is never read
+  --> crates\graphon_app\src\ui_panel\style_editor.rs:48:9
+   |
+28 | pub(super) struct StyleEditorState {
+   |                   ---------------- field in this struct
+...
+48 |     pub show: bool,
+   |         ^^^^
+
+warning: function `load_ui_doc` is never used
+   --> crates\graphon_app\src\world\ui.rs:685:8
+    |
+685 | pub fn load_ui_doc(world: &mut World, rel: &str) -> Result<(), String> {
+    |        ^^^^^^^^^^^
+
+warning: function `apply_ui_styles` is never used
+   --> crates\graphon_app\src\world\ui.rs:750:15
+    |
+750 | pub(crate) fn apply_ui_styles(doc: &mut graphon_ui::UiDocument) {
+    |               ^^^^^^^^^^^^^^^
+
+warning: unused return value of `egui::Ui::button` that must be used
+    --> crates\graphon_app\src\editor\frame.rs:1149:25
+     |
+1149 |                         ui.button("x");
+     |                         ^^^^^^^^^^^^^^
+     |
+     = note: You should check if the user clicked this with `if ui.button(…).clicked() { … } 
+     = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+help: use `let _ = ...` to ignore the resulting value
+     |
+1149 |                         let _ = ui.button("x");
+     |                         +++++++
+
+warning: unused return value of `egui::Ui::button` that must be used
+    --> crates\graphon_app\src\editor\frame.rs:1202:25
+     |
+1202 |                         ui.button("x");
+     |                         ^^^^^^^^^^^^^^
+     |
+     = note: You should check if the user clicked this with `if ui.button(…).clicked() { … } 
+help: use `let _ = ...` to ignore the resulting value
+     |
+1202 |                         let _ = ui.button("x");
+     |                         +++++++
+
+warning: unused return value of `egui::Ui::button` that must be used
+    --> crates\graphon_app\src\editor\frame.rs:1268:25
+     |
+1268 |                         ui.button("x");
+     |                         ^^^^^^^^^^^^^^
+     |
+     = note: You should check if the user clicked this with `if ui.button(…).clicked() { … } 
+help: use `let _ = ...` to ignore the resulting value
+     |
+1268 |                         let _ = ui.button("x");
+     |                         +++++++
+
+warning: unused return value of `egui::Ui::button` that must be used
+    --> crates\graphon_app\src\editor\frame.rs:1310:25
+     |
+1310 |                         ui.button("x");
+     |                         ^^^^^^^^^^^^^^
+     |
+     = note: You should check if the user clicked this with `if ui.button(…).clicked() { … } 
+help: use `let _ = ...` to ignore the resulting value
+     |
+1310 |                         let _ = ui.button("x");
+     |                         +++++++
+
+warning: unused `std::result::Result` that must be used
+    --> crates\graphon_app\src\outliner.rs:2153:9
+     |
+2153 |         world.set_parent(1, Some(ids[0]));
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+     |
+2153 |         let _ = world.set_parent(1, Some(ids[0]));
+     |         +++++++
+
+warning: unused `std::result::Result` that must be used
+    --> crates\graphon_app\src\outliner.rs:2154:9
+     |
+2154 |         world.set_parent(2, Some(ids[1]));
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+     |
+2154 |         let _ = world.set_parent(2, Some(ids[1]));
+     |         +++++++
+
+warning: unused `std::result::Result` that must be used
+    --> crates\graphon_app\src\outliner.rs:2387:9
+     |
+2387 |         world.set_parent(1, Some(ids[0]));
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+     |
+2387 |         let _ = world.set_parent(1, Some(ids[0]));
+     |         +++++++
+
+warning: unused `std::result::Result` that must be used
+    --> crates\graphon_app\src\outliner.rs:2388:9
+     |
+2388 |         world.set_parent(2, Some(ids[1]));
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+     |
+2388 |         let _ = world.set_parent(2, Some(ids[1]));
+     |         +++++++
+
+warning: for loop over a `&Option`. This is more readably written as an `if let` statement
+   --> crates\graphon_app\src\refs_index.rs:347:25
+    |
+347 |             for path in &scene.ui_doc {
+    |                         ^^^^^^^^^^^^^
+    |
+    = note: `#[warn(for_loops_over_fallibles)]` on by default
+help: to check pattern in a loop use `while let`
+    |
+347 -             for path in &scene.ui_doc {
+347 +             while let Some(path) = &scene.ui_doc {
+    |
+help: consider using `if let` to clear intent
+    |
+347 -             for path in &scene.ui_doc {
+347 +             if let Some(path) = &scene.ui_doc {
+    |
+
+warning: unused return value of `winit::window::Window::request_inner_size` that must be used
+   --> crates\graphon_app\src\window_mode.rs:192:17
+    |
+192 |                 window.request_inner_size(s);
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: use `let _ = ...` to ignore the resulting value
+    |
+192 |                 let _ = window.request_inner_size(s);
+    |                 +++++++
+
+warning: unused return value of `winit::window::Window::request_inner_size` that must be used
+   --> crates\graphon_app\src\window_mode.rs:199:17
+    |
+199 |                 window.request_inner_size(s);
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: use `let _ = ...` to ignore the resulting value
+    |
+199 |                 let _ = window.request_inner_size(s);
+    |                 +++++++
+
+warning: calls to `std::mem::drop` with a reference instead of an owned value does nothing
+    --> crates\graphon_app\src\world\anim.rs:1782:9
+     |
+1782 |         drop(meshes);
+     |         ^^^^^------^
+     |              |
+     |              argument has type `&mut graphon_render::mesh::MeshLibrary`
+     |
+     = note: `#[warn(dropping_references)]` on by default
+help: use `let _ = ...` to ignore the expression or result
+     |
+1782 -         drop(meshes);
+1782 +         let _ = meshes;
+     |
+
+warning: calls to `std::mem::drop` with a reference instead of an owned value does nothing
+    --> crates\graphon_app\src\world\play.rs:5587:13
+     |
+5587 |             drop(phys);
+     |             ^^^^^----^
+     |                  |
+     |                  argument has type `&mut graphon_physics::ReplayWorld`
+     |
+help: use `let _ = ...` to ignore the expression or result
+     |
+5587 -             drop(phys);
+5587 +             let _ = phys;
+     |
+
+warning: `graphon_app` (lib test) generated 116 warnings (run `cargo fix --lib -p graphon_app --tests` to apply 74 suggestions)
+    Finished `test` profile [optimized + debuginfo] target(s) in 0.67s
+     Running unittests src\lib.rs (target\debug\deps\graphon_app-4b0439e0683324c0.exe)
+
+running 1 test
+test world::alife::billboard_lod::tests::materialized_uniform_slots_allow_billboard_but_custom_surface_does_not ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1817 filtered out; finished in 0.02s
+

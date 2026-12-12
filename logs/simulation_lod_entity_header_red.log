@@ -1,0 +1,132 @@
+   Compiling graphon_simulation v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_simulation)
+warning: unreachable pattern
+   --> crates\graphon_behavior\src\vehicle.rs:918:13
+    |
+918 |             _ => false,
+    |             ^ no value can reach this
+    |
+note: multiple earlier patterns match some of the same values
+   --> crates\graphon_behavior\src\vehicle.rs:918:13
+    |
+911 |               TransmissionGear::Reverse => forward_speed > stop_speed,
+    |               ------------------------- matches some of the same values
+912 | /             TransmissionGear::Forward1
+913 | |             | TransmissionGear::Forward2
+914 | |             | TransmissionGear::Forward3
+915 | |             | TransmissionGear::Forward4
+916 | |             | TransmissionGear::Forward5 => forward_speed < -stop_speed,
+    | |________________________________________- matches some of the same values
+917 |               TransmissionGear::Neutral => false,
+    |               ------------------------- matches some of the same values
+918 |               _ => false,
+    |               ^ collectively making this unreachable
+    = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `forces` is never used
+   --> crates\graphon_behavior\src\vehicle.rs:345:8
+    |
+301 | impl TireModel {
+    | -------------- method in this implementation
+...
+345 |     fn forces(self, slip_ratio: f32, slip_angle: f32, load_limit: f32) -> (f32, f32) {
+    |        ^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `clamp_length` is never used
+    --> crates\graphon_behavior\src\vehicle.rs:2184:4
+     |
+2184 | fn clamp_length(v: Vec3, max_length: f32) -> Vec3 {
+     |    ^^^^^^^^^^^^
+
+warning: `graphon_behavior` (lib) generated 3 warnings
+   Compiling graphon_navigation v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_navigation)
+   Compiling graphon_alife v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_alife)
+warning: unused import: `BTreeSet`
+ --> crates\graphon_alife\src\living_world.rs:3:33
+  |
+3 | use std::collections::{BTreeMap,BTreeSet};
+  |                                 ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `BTreeSet`
+ --> crates\graphon_alife\src\combat.rs:6:34
+  |
+6 | use std::collections::{BTreeMap, BTreeSet};
+  |                                  ^^^^^^^^
+
+error[E0599]: no method named `header_mut` found for struct `model::AgentRecord` in the current scope
+   --> crates\graphon_alife\src\model.rs:112:16
+    |
+ 38 | pub struct AgentRecord {
+    | ---------------------- method `header_mut` not found for this struct
+...
+112 |         record.header_mut().region = RegionId::new(4).unwrap();
+    |                ^^^^^^^^^^ method not found in `model::AgentRecord`
+
+error[E0599]: no method named `header_mut` found for struct `model::AgentRecord` in the current scope
+   --> crates\graphon_alife\src\model.rs:113:16
+    |
+ 38 | pub struct AgentRecord {
+    | ---------------------- method `header_mut` not found for this struct
+...
+113 |         record.header_mut().position = [1., 2., 3.];
+    |                ^^^^^^^^^^ method not found in `model::AgentRecord`
+
+error[E0599]: no method named `header_mut` found for struct `model::AgentRecord` in the current scope
+   --> crates\graphon_alife\src\model.rs:114:16
+    |
+ 38 | pub struct AgentRecord {
+    | ---------------------- method `header_mut` not found for this struct
+...
+114 |         record.header_mut().begin_transition(RepresentationPhase::Attaching).unwrap();
+    |                ^^^^^^^^^^ method not found in `model::AgentRecord`
+
+error[E0599]: no method named `header` found for struct `model::AgentRecord` in the current scope
+   --> crates\graphon_alife\src\model.rs:124:29
+    |
+ 38 | pub struct AgentRecord {
+    | ---------------------- method `header` not found for this struct
+...
+124 |         assert_eq!(restored.header(), record.header());
+    |                             ^^^^^^ method not found in `model::AgentRecord`
+
+error[E0599]: no method named `header` found for struct `model::AgentRecord` in the current scope
+   --> crates\graphon_alife\src\model.rs:124:46
+    |
+ 38 | pub struct AgentRecord {
+    | ---------------------- method `header` not found for this struct
+...
+124 |         assert_eq!(restored.header(), record.header());
+    |                                              ^^^^^^ method not found in `model::AgentRecord`
+
+warning: variable does not need to be mutable
+   --> crates\graphon_alife\src\cognition.rs:416:24
+    |
+416 |         max_work:usize,mut locked:impl FnMut(AgentId)->bool,
+    |                        ----^^^^^^
+    |                        |
+    |                        help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates\graphon_alife\src\cognition.rs:417:9
+    |
+417 |         mut claim_allowed:impl FnMut(AgentId,TerrainId,TaskId)->bool,
+    |         ----^^^^^^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: unused variable: `now`
+   --> crates\graphon_alife\src\combat.rs:189:43
+    |
+189 |     pub fn restore(saved:CombatCheckpoint,now:SimulationTick,registry:&AgentRegistry)->Result<Self,CombatError>{
+    |                                           ^^^ help: if this is intentional, prefix it with an underscore: `_now`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+For more information about this error, try `rustc --explain E0599`.
+warning: `graphon_alife` (lib test) generated 5 warnings
+error: could not compile `graphon_alife` (lib test) due to 5 previous errors; 5 warnings emitted

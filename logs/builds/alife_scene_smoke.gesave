@@ -1809,7 +1809,7 @@ ges: |
       source:
         uid: 7000201
         path: prefabs/alife_demo_guard.gesp
-  - id: 4257435302419835422
+  - id: 7299053187062110450
     name: prefabs/alife_demo_guard.gesp
     kind: instance
     transform:
@@ -1825,7 +1825,7 @@ ges: |
       source:
         uid: 7000201
         path: prefabs/alife_demo_guard.gesp
-  - id: 12992291896167510224
+  - id: 8790320739731192978
     name: prefabs/alife_demo_bandit.gesp
     kind: instance
     transform:
@@ -1841,7 +1841,7 @@ ges: |
       source:
         uid: 7000202
         path: prefabs/alife_demo_bandit.gesp
-  - id: 7287018151565424639
+  - id: 16214972583617498760
     name: prefabs/alife_demo_bandit.gesp
     kind: instance
     transform:
@@ -1909,7 +1909,7 @@ runtime:
             health: 100.0
             max_health: 100.0
             life: Unmaterialized
-            revision: 100
+            revision: 101
             generation: 4
             target: null
             task: null
@@ -1947,7 +1947,7 @@ runtime:
             health: 100.0
             max_health: 100.0
             life: Unmaterialized
-            revision: 54
+            revision: 55
             generation: 2
             target: null
             task: null
@@ -2115,26 +2115,26 @@ runtime:
               - 1.0
           loot: []
         clock:
-          tick: 169
+          tick: 167
           tick_micros: 100000
           pending_micros: 0
-          pending_submicro_nanos: 251
+          pending_submicro_nanos: 248
           fractional_nanos: 0.0
         jobs:
         - agent: 104
-          due: 171
+          due: 169
           priority: 0
           interval: 2
         - agent: 102
-          due: 172
+          due: 171
           priority: 0
           interval: 10
         - agent: 105
-          due: 172
+          due: 171
           priority: 0
           interval: 10
         - agent: 106
-          due: 172
+          due: 171
           priority: 0
           interval: 10
         - agent: 101
@@ -2265,7 +2265,7 @@ runtime:
         progress_units: 0
         local_progress_units: 20000
         departing: false
-        last_tick: 165
+        last_tick: 166
         class: 0
         danger_weight: 1001
         load_permille: 0
@@ -2318,10 +2318,10 @@ runtime:
               - 0.0
             travel_ticks: 373
         cursor: 0
-        progress_units: 35000
+        progress_units: 33000
         local_progress_units: 137000
         departing: true
-        last_tick: 169
+        last_tick: 167
         class: 0
         danger_weight: 1
         load_permille: 0
@@ -2522,28 +2522,28 @@ runtime:
         changed: 52
       - agent: 102
         lod: Abstract
-        changed: 105
+        changed: 106
       - agent: 103
         lod: Full
-        changed: 160
+        changed: 158
       - agent: 104
         lod: Abstract
         changed: 134
       - agent: 105
         lod: Abstract
-        changed: 111
+        changed: 110
       - agent: 106
         lod: Abstract
-        changed: 111
+        changed: 110
       - agent: 107
         lod: Abstract
         changed: 52
       - agent: 108
         lod: Full
-        changed: 160
+        changed: 158
       - agent: 110
         lod: Full
-        changed: 160
+        changed: 158
       channel_lod:
         config:
           behavior:
@@ -2638,29 +2638,29 @@ runtime:
               - 52
               102:
               - Abstract
-              - 111
+              - 110
               103:
               - Full
-              - 160
+              - 158
               104:
               - Reduced
-              - 101
+              - 100
               105:
               - Abstract
-              - 111
+              - 110
               106:
               - Abstract
-              - 111
+              - 110
               107:
               - Abstract
               - 52
               108:
               - Full
-              - 160
+              - 158
               110:
               - Full
-              - 160
-            applied_tick: 160
+              - 158
+            applied_tick: 158
             applied_count: 3
           navigation:
             levels:
@@ -2669,29 +2669,29 @@ runtime:
               - 52
               102:
               - Abstract
-              - 111
+              - 110
               103:
               - Full
-              - 160
+              - 158
               104:
               - Reduced
               - 81
               105:
               - Reduced
-              - 160
+              - 158
               106:
               - Abstract
-              - 111
+              - 110
               107:
               - Abstract
-              - 111
+              - 110
               108:
               - Full
-              - 160
+              - 158
               110:
               - Full
-              - 160
-            applied_tick: 160
+              - 158
+            applied_tick: 158
             applied_count: 4
           physics:
             levels:
@@ -2703,58 +2703,58 @@ runtime:
               - 52
               103:
               - Full
-              - 160
+              - 158
               104:
               - Abstract
               - 0
               105:
               - Abstract
-              - 111
+              - 110
               106:
               - Abstract
-              - 111
+              - 110
               107:
               - Abstract
               - 52
               108:
               - Full
-              - 160
+              - 158
               110:
               - Full
-              - 160
-            applied_tick: 160
+              - 158
+            applied_tick: 158
             applied_count: 3
           animation:
             levels:
               101:
-              - Abstract
+              - Strategic
               - 52
               102:
-              - Abstract
-              - 52
+              - Strategic
+              - 106
               103:
               - Full
-              - 160
+              - 117
               104:
-              - Abstract
-              - 0
+              - Strategic
+              - 134
               105:
-              - Abstract
-              - 111
+              - Strategic
+              - 110
               106:
-              - Abstract
-              - 111
+              - Strategic
+              - 110
               107:
-              - Abstract
+              - Strategic
               - 52
               108:
               - Full
-              - 160
+              - 117
               110:
               - Full
-              - 160
-            applied_tick: 160
-            applied_count: 3
+              - 117
+            applied_tick: null
+            applied_count: 0
           rendering:
             levels: {}
             applied_tick: null
@@ -2762,39 +2762,39 @@ runtime:
           perception:
             levels:
               101:
-              - Abstract
+              - Strategic
               - 52
               102:
-              - Abstract
-              - 52
+              - Strategic
+              - 106
               103:
               - Full
-              - 160
+              - 117
               104:
-              - Abstract
-              - 0
+              - Strategic
+              - 134
               105:
-              - Abstract
-              - 111
+              - Strategic
+              - 110
               106:
-              - Abstract
-              - 111
+              - Strategic
+              - 110
               107:
-              - Abstract
+              - Strategic
               - 52
               108:
               - Full
-              - 160
+              - 117
               110:
               - Full
-              - 160
-            applied_tick: 160
-            applied_count: 3
+              - 117
+            applied_tick: null
+            applied_count: 0
       travel_due:
       - - 102
-        - 175
+        - 176
       - - 104
-        - 171
+        - 169
       topology_revision: 10
       topology_seen: 10
       portal_capacity:
@@ -2955,34 +2955,34 @@ runtime:
                 Resources: 0.40488994
               modifiers: []
             102:
-              last_tick: 162
+              last_tick: 161
               urgency:
-                Fatigue: 0.21052995
-                Resources: 0.4048603
+                Fatigue: 0.21046495
+                Resources: 0.4048303
               modifiers: []
             103:
-              last_tick: 169
+              last_tick: 167
               urgency:
-                Fatigue: 0.21098496
-                Resources: 0.4050699
+                Fatigue: 0.21085496
+                Resources: 0.4050099
               modifiers: []
             104:
-              last_tick: 169
+              last_tick: 167
               urgency:
-                Fatigue: 0.21098495
-                Resources: 0.40506974
+                Fatigue: 0.21085495
+                Resources: 0.40500975
               modifiers: []
             105:
-              last_tick: 162
+              last_tick: 161
               urgency:
-                Fatigue: 0.21052995
-                Resources: 0.4048599
+                Fatigue: 0.21046495
+                Resources: 0.40482992
               modifiers: []
             106:
-              last_tick: 162
+              last_tick: 161
               urgency:
-                Fatigue: 0.21052995
-                Resources: 0.4048599
+                Fatigue: 0.21046495
+                Resources: 0.40482992
               modifiers: []
             107:
               last_tick: 163
@@ -2991,16 +2991,16 @@ runtime:
                 Resources: 0.40488994
               modifiers: []
             108:
-              last_tick: 169
+              last_tick: 167
               urgency:
-                Fatigue: 0.21098496
-                Resources: 0.4050699
+                Fatigue: 0.21085496
+                Resources: 0.4050099
               modifiers: []
             110:
-              last_tick: 169
+              last_tick: 167
               urgency:
-                Fatigue: 0.20903495
-                Resources: 0.40416983
+                Fatigue: 0.20890495
+                Resources: 0.40410987
               modifiers: []
         utility:
           active:
@@ -3608,14 +3608,14 @@ runtime:
           110: 1
         next_decision:
           101: 173
-          102: 172
-          103: 170
-          104: 171
-          105: 172
-          106: 172
+          102: 171
+          103: 168
+          104: 169
+          105: 171
+          106: 171
           107: 173
-          108: 170
-          110: 170
+          108: 168
+          110: 168
         offline_finish: {}
         retry_after: {}
         failure_count: {}
@@ -3722,7 +3722,7 @@ runtime:
             owner: 1
             influence: {}
             cooldown_until: 0
-            last_tick: 169
+            last_tick: 167
             supply_ratio: 0.0
           - definition:
               region: 2
@@ -3740,7 +3740,7 @@ runtime:
             owner: null
             influence: {}
             cooldown_until: 0
-            last_tick: 169
+            last_tick: 167
             supply_ratio: 0.0
           - definition:
               region: 3
@@ -3757,7 +3757,7 @@ runtime:
             owner: 2
             influence: {}
             cooldown_until: 0
-            last_tick: 169
+            last_tick: 167
             supply_ratio: 1.0
           cursor: 3
         trade:
@@ -4134,14 +4134,14 @@ runtime:
         - 800410
     bindings:
     - - 103
-      - 16255332617767507718
-      - - 16255332617767507718
+      - 16316939696700431324
+      - - 16316939696700431324
     - - 108
-      - 5413895513541524561
-      - - 5413895513541524561
+      - 16420365602684605653
+      - - 16420365602684605653
     - - 110
-      - 2105121628414498665
-      - - 2105121628414498665
+      - 14333776553654742335
+      - - 14333776553654742335
     corpses: []
     animation_cache:
       101: |
@@ -4328,7 +4328,7 @@ runtime:
     stream_primary: false
     dormant: {}
     opaque_shader_leases: {}
-  play_time_s: 16.900028
+  play_time_s: 16.700027
   play_cam:
     pos:
     - 96.0
@@ -4398,21 +4398,21 @@ runtime:
       vars: []
       pending: []
       started: true
-  - entity: 5413895513541524561
+  - entity: 16420365602684605653
     graph_uid: 7000301
     rt:
       vars: []
       pending: []
       started: true
       portable_slice_tick: 6
-  - entity: 16255332617767507718
+  - entity: 16316939696700431324
     graph_uid: 7000301
     rt:
       vars: []
       pending: []
       started: true
       portable_slice_tick: 6
-  - entity: 2105121628414498665
+  - entity: 14333776553654742335
     graph_uid: 7000301
     rt:
       vars: []
@@ -5278,7 +5278,7 @@ runtime:
     - 0.0
     - 0.0
     - 0.0
-  - entity: 5413895513541524561
+  - entity: 16420365602684605653
     transform:
     - 0.65
     - 0.0
@@ -5304,7 +5304,7 @@ runtime:
     - 0.0
     - 0.0
     - 0.0
-  - entity: 16255332617767507718
+  - entity: 16316939696700431324
     transform:
     - 0.65
     - 0.0
@@ -5330,7 +5330,7 @@ runtime:
     - 0.0
     - 0.0
     - 0.0
-  - entity: 2105121628414498665
+  - entity: 14333776553654742335
     transform:
     - 0.65
     - 0.0
@@ -5360,7 +5360,7 @@ runtime:
   - entity: 900000001
     layers:
     - - clip: 2
-        time: 0.683336
+        time: 0.48333597
         speed: 1.0
         looping: true
         weight: 1.0

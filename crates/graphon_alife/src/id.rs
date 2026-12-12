@@ -34,16 +34,11 @@ macro_rules! persistent_ids {
 
 // Agent identity shares the persistent simulation domain.
 pub use graphon_simulation::PersistentEntityId as AgentId;
-persistent_ids!(
-    TerrainId,
-    SquadId,
-    FactionId,
-    EventId,
-    ItemId,
-    SpawnerId,
-);
+persistent_ids!(TerrainId, SquadId, FactionId, EventId, ItemId, SpawnerId,);
 
-pub use graphon_simulation::{RegionId, PortalId, AssetUid, SimulationTick, SmartObjectId, TaskId, ItemInstanceId};
+pub use graphon_simulation::{
+    AssetUid, ItemInstanceId, PortalId, RegionId, SimulationTick, SmartObjectId, TaskId,
+};
 
 #[cfg(test)]
 mod tests {

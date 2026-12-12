@@ -1,0 +1,88 @@
+   Compiling graphon_simulation v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_simulation)
+error[E0422]: cannot find struct, variant or union type `SubsystemBudget` in this scope
+   --> crates\graphon_simulation\src\subsystem.rs:421:48
+    |
+  9 | pub struct SubsystemKey {
+    | ----------------------- similarly named struct `SubsystemKey` defined here
+...
+421 |         m.set_budget(SimulationChannel::Audio, SubsystemBudget {
+    |                                                ^^^^^^^^^^^^^^^
+    |
+help: a struct with a similar name exists
+    |
+421 -         m.set_budget(SimulationChannel::Audio, SubsystemBudget {
+421 +         m.set_budget(SimulationChannel::Audio, SubsystemKey {
+    |
+
+error[E0422]: cannot find struct, variant or union type `SubsystemBudget` in this scope
+   --> crates\graphon_simulation\src\subsystem.rs:442:48
+    |
+  9 | pub struct SubsystemKey {
+    | ----------------------- similarly named struct `SubsystemKey` defined here
+...
+442 |         m.set_budget(SimulationChannel::Audio, SubsystemBudget {
+    |                                                ^^^^^^^^^^^^^^^
+    |
+help: a struct with a similar name exists
+    |
+442 -         m.set_budget(SimulationChannel::Audio, SubsystemBudget {
+442 +         m.set_budget(SimulationChannel::Audio, SubsystemKey {
+    |
+
+error[E0599]: no method named `set_budget` found for struct `subsystem::SubsystemRepresentations<R>` in the current scope
+   --> crates\graphon_simulation\src\subsystem.rs:421:11
+    |
+ 49 | pub struct SubsystemRepresentations<R> {
+    | -------------------------------------- method `set_budget` not found for this struct
+...
+421 |         m.set_budget(SimulationChannel::Audio, SubsystemBudget {
+    |         --^^^^^^^^^^ method not found in `subsystem::SubsystemRepresentations<u32>`
+
+error[E0599]: no method named `set_budget` found for struct `subsystem::SubsystemRepresentations<R>` in the current scope
+   --> crates\graphon_simulation\src\subsystem.rs:442:11
+    |
+ 49 | pub struct SubsystemRepresentations<R> {
+    | -------------------------------------- method `set_budget` not found for this struct
+...
+442 |         m.set_budget(SimulationChannel::Audio, SubsystemBudget {
+    |         --^^^^^^^^^^ method not found in `subsystem::SubsystemRepresentations<u32>`
+
+error[E0599]: no method named `begin_frame` found for struct `subsystem::SubsystemRepresentations<R>` in the current scope
+   --> crates\graphon_simulation\src\subsystem.rs:446:19
+    |
+ 49 | pub struct SubsystemRepresentations<R> {
+    | -------------------------------------- method `begin_frame` not found for this struct
+...
+446 |         assert!(m.begin_frame(10));
+    |                   ^^^^^^^^^^^ method not found in `subsystem::SubsystemRepresentations<u32>`
+
+error[E0599]: no method named `begin_frame` found for struct `subsystem::SubsystemRepresentations<R>` in the current scope
+   --> crates\graphon_simulation\src\subsystem.rs:454:19
+    |
+ 49 | pub struct SubsystemRepresentations<R> {
+    | -------------------------------------- method `begin_frame` not found for this struct
+...
+454 |         assert!(m.begin_frame(10));
+    |                   ^^^^^^^^^^^ method not found in `subsystem::SubsystemRepresentations<u32>`
+
+error[E0599]: no method named `begin_frame` found for struct `subsystem::SubsystemRepresentations<R>` in the current scope
+   --> crates\graphon_simulation\src\subsystem.rs:456:20
+    |
+ 49 | pub struct SubsystemRepresentations<R> {
+    | -------------------------------------- method `begin_frame` not found for this struct
+...
+456 |         assert!(!m.begin_frame(9));
+    |                    ^^^^^^^^^^^ method not found in `subsystem::SubsystemRepresentations<u32>`
+
+error[E0599]: no method named `begin_frame` found for struct `subsystem::SubsystemRepresentations<R>` in the current scope
+   --> crates\graphon_simulation\src\subsystem.rs:458:19
+    |
+ 49 | pub struct SubsystemRepresentations<R> {
+    | -------------------------------------- method `begin_frame` not found for this struct
+...
+458 |         assert!(m.begin_frame(11));
+    |                   ^^^^^^^^^^^ method not found in `subsystem::SubsystemRepresentations<u32>`
+
+Some errors have detailed explanations: E0422, E0599.
+For more information about an error, try `rustc --explain E0422`.
+error: could not compile `graphon_simulation` (lib test) due to 8 previous errors

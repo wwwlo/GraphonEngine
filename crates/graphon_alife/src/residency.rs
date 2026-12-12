@@ -1,2 +1,5 @@
 //! Compatibility facade for region representation residency.
-pub use graphon_simulation::{ResidencyRegistry, ResidencyError, Pin, ResidencyState, RegionToken, RegionResidencyDiagnostic, ResidencyDiagnostics, RegionBackend};
+pub use graphon_simulation::{
+    Pin, RegionBackend, RegionResidencyDiagnostic, RegionToken, ResidencyDiagnostics,
+    ResidencyError, ResidencyRegistry, ResidencyState,
+};

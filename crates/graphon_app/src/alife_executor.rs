@@ -2,12 +2,99 @@
 //! World reference or render-thread wait is introduced by this module.
 use crate::background::{BatchError, BatchExecutor};
 use graphon_alife::{Action, EvaluationError, EvaluationJob, JobExecutor, SerialExecutor};
+use graphon_simulation::{
+    CpuAccessMode, CpuAccessScope, CpuJobAccess, CpuJobGraph, CpuJobGraphError, CpuJobKey,
+    CpuJobLimits,
+};
+use std::time::Instant;
+
+#[path = "simulation_jobs.rs"]
+pub mod simulation_jobs;
+use simulation_jobs::CpuBatchScratch;
+
+const MAX_EVALUATION_ITEMS: usize = 1_048_576;
+const MAX_EVALUATION_CHUNKS: usize = 128;
+const PARALLEL_MIN_NANOS: u128 = 120_000;
+
+/// Kept by the simulation owner between ticks, including when its adapter is rebuilt.
+pub struct AlifeExecutorScratch {
+    graph: CpuJobGraph,
+    chunks: Vec<graphon_simulation::CpuJobId>,
+    chunk_size: usize,
+    tagged: Vec<(graphon_simulation::CpuJobId, EvaluationJob)>,
+    dispatch: CpuBatchScratch<EvaluationJob, Action>,
+    results: Vec<Result<Action, BatchError>>,
+    average_job_nanos: Option<u128>,
+}
+impl Default for AlifeExecutorScratch {
+    fn default() -> Self {
+        Self {
+            graph: CpuJobGraph::new(CpuJobLimits::default()),
+            chunks: Vec::new(),
+            chunk_size: 1,
+            tagged: Vec::new(),
+            dispatch: CpuBatchScratch::new(MAX_EVALUATION_ITEMS),
+            results: Vec::new(),
+            average_job_nanos: None,
+        }
+    }
+}
+impl AlifeExecutorScratch {
+    pub fn planned_chunks(&self) -> usize {
+        self.graph.commit_order().len()
+    }
+    fn plan(&mut self, jobs: &[EvaluationJob], workers: usize) -> Result<(), CpuJobGraphError> {
+        self.graph.clear();
+        self.chunks.clear();
+        let chunks = workers.saturating_mul(4).clamp(1, MAX_EVALUATION_CHUNKS);
+        let chunk_size = jobs.len().div_ceil(chunks).max(1);
+        self.chunk_size = chunk_size;
+        for (index, chunk) in jobs.chunks(chunk_size).enumerate() {
+            let first = index * chunk_size;
+            let id = self.graph.add_job(
+                CpuJobKey {
+                    tick: chunk[0].commit_tick.get(),
+                    stage: 0,
+                    id: chunk[0].scheduled.agent.get(),
+                    sequence: index as u32,
+                },
+                &[
+                    CpuJobAccess {
+                        mode: CpuAccessMode::Read,
+                        scope: CpuAccessScope::Resource(0),
+                    },
+                    // This namespace describes private action-output slots, never
+                    // live actor state. Claims/combat remain owner-thread commits.
+                    CpuJobAccess {
+                        mode: CpuAccessMode::Write,
+                        scope: CpuAccessScope::Entities {
+                            component: 0,
+                            first: first as u64,
+                            last: (first + chunk.len() - 1) as u64,
+                        },
+                    },
+                ],
+            )?;
+            self.chunks.push(id);
+        }
+        self.graph.compile()
+    }
+    fn record_cost(&mut self, started: Instant, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let nanos = started.elapsed().as_nanos() / count as u128;
+        self.average_job_nanos = Some(self.average_job_nanos.map_or(nanos, |previous| {
+            previous.saturating_mul(7).saturating_add(nanos) / 8
+        }));
+    }
+}
 
 pub struct AlifeBatchExecutor<'a> {
     pool: &'a BatchExecutor,
     force_workers: bool,
     serial_threshold: usize,
-    scratch: Vec<Result<Action, BatchError>>,
+    scratch: AlifeExecutorScratch,
 }
 
 impl<'a> AlifeBatchExecutor<'a> {
@@ -16,14 +103,37 @@ impl<'a> AlifeBatchExecutor<'a> {
             pool,
             force_workers: false,
             serial_threshold,
-            scratch: Vec::new(),
+            scratch: AlifeExecutorScratch::default(),
         }
     }
 
-    pub fn with_scratch(pool:&'a BatchExecutor,serial_threshold:usize,scratch:Vec<Result<Action,BatchError>>)->Self{
-        Self{pool,force_workers:false,serial_threshold,scratch}
+    pub fn with_scratch(
+        pool: &'a BatchExecutor,
+        serial_threshold: usize,
+        scratch: Vec<Result<Action, BatchError>>,
+    ) -> Self {
+        let mut executor = Self::new(pool, serial_threshold);
+        executor.scratch.results = scratch;
+        executor
     }
-    pub fn into_scratch(self)->Vec<Result<Action,BatchError>>{self.scratch}
+    pub fn into_scratch(self) -> Vec<Result<Action, BatchError>> {
+        self.scratch.results
+    }
+    pub fn with_reusable_scratch(
+        pool: &'a BatchExecutor,
+        serial_threshold: usize,
+        scratch: AlifeExecutorScratch,
+    ) -> Self {
+        Self {
+            pool,
+            force_workers: false,
+            serial_threshold,
+            scratch,
+        }
+    }
+    pub fn into_reusable_scratch(self) -> AlifeExecutorScratch {
+        self.scratch
+    }
     /// Diagnostic A/B mode; not the default gameplay policy.
     pub fn force_workers(&mut self, force: bool) {
         self.force_workers = force;
@@ -36,22 +146,62 @@ impl JobExecutor for AlifeBatchExecutor<'_> {
         jobs: &mut Vec<EvaluationJob>,
         output: &mut Vec<Result<Action, EvaluationError>>,
         evaluate: F,
-    ) where F: Fn(&EvaluationJob) -> Action + Send + Sync + 'static {
+    ) where
+        F: Fn(&EvaluationJob) -> Action + Send + Sync + 'static,
+    {
+        let count = jobs.len();
+        let estimated_nanos = self
+            .scratch
+            .average_job_nanos
+            .unwrap_or(25_000)
+            .saturating_mul(count as u128);
         if self.pool.worker_count() <= 1
-            || (!self.force_workers && jobs.len() <= self.serial_threshold)
+            || (!self.force_workers
+                && (count <= self.serial_threshold || estimated_nanos < PARALLEL_MIN_NANOS))
         {
+            self.scratch.graph.clear();
+            let started = Instant::now();
             SerialExecutor.execute(jobs, output, evaluate);
+            self.scratch.record_cost(started, count);
             return;
         }
-        // BatchExecutor chunks owned jobs and guarantees submission-order
-        // results. Do not call it from its own worker or the render thread.
-        self.pool.run_jobs_into_mode(
-            jobs, move |job| evaluate(&job), &mut self.scratch, self.force_workers,
+        if count > MAX_EVALUATION_ITEMS
+            || self.scratch.plan(jobs, self.pool.worker_count()).is_err()
+        {
+            output.clear();
+            output.extend(jobs.drain(..).map(|_| Err(EvaluationError::WorkerFailed)));
+            return;
+        }
+        self.scratch.tagged.clear();
+        // Handles are insertion indices, even when canonical ready order differs.
+        for (index, job) in jobs.drain(..).enumerate() {
+            let group = self.scratch.chunks[index / self.scratch.chunk_size];
+            self.scratch.tagged.push((group, job));
+        }
+        let started = Instant::now();
+        let result = self.scratch.dispatch.execute(
+            self.pool,
+            &self.scratch.graph,
+            &mut self.scratch.tagged,
+            &mut self.scratch.results,
+            move |job| evaluate(&job),
+            self.force_workers,
         );
+        if result.is_err() && self.scratch.results.len() != count {
+            self.scratch.results.clear();
+            self.scratch
+                .results
+                .resize_with(count, || Err(BatchError::Shutdown));
+        }
+        self.scratch.tagged.clear();
+        self.scratch.record_cost(started, count);
         output.clear();
-        output.extend(self.scratch.drain(..).map(|result| {
-            result.map_err(|_| EvaluationError::WorkerFailed)
-        }));
+        output.extend(
+            self.scratch
+                .results
+                .drain(..)
+                .map(|result| result.map_err(|_| EvaluationError::WorkerFailed)),
+        );
     }
 }
 
@@ -66,13 +216,21 @@ mod tests {
             enabled: true,
             seed: 912,
             ..Default::default()
-        }).unwrap();
+        })
+        .unwrap();
         let mut runtime = SimulationRuntime::new(config, AgentRegistry::default());
         for _ in 0..1024 {
-            let agent = runtime.spawn(AssetUid::new(1).unwrap(), RegionId::new(1).unwrap(), 100.0).unwrap();
-            runtime.schedule(ScheduledJob {
-                agent, due: SimulationTick::new(1), priority: 0, interval: 1,
-            }).unwrap();
+            let agent = runtime
+                .spawn(AssetUid::new(1).unwrap(), RegionId::new(1).unwrap(), 100.0)
+                .unwrap();
+            runtime
+                .schedule(ScheduledJob {
+                    agent,
+                    due: SimulationTick::new(1),
+                    priority: 0,
+                    interval: 1,
+                })
+                .unwrap();
         }
         runtime
     }
@@ -82,13 +240,38 @@ mod tests {
         if id % 4 == 0 {
             let target = AgentId::new(id - 1).unwrap();
             if let Some(record) = job.snapshot.get(target).filter(|r| r.is_alive()) {
-                return Action::Kill { target, expected_revision: record.revision };
+                return Action::Kill {
+                    target,
+                    expected_revision: record.revision,
+                };
             }
         }
         Action::SetClaim(Some(ClaimKey {
             object: SmartObjectId::new(1).unwrap(),
             slot: (job.random(1, 0) % 32) as u32,
         }))
+    }
+
+    #[test]
+    fn alife_graph_plan_and_scratch_survive_adapter_recreation() {
+        let mut runtime = fixture();
+        let pool = BatchExecutor::new(4);
+        let mut scratch = AlifeExecutorScratch::default();
+        let mut reports = Vec::new();
+        for _ in 0..3 {
+            let mut executor = AlifeBatchExecutor::with_reusable_scratch(&pool, 0, scratch);
+            executor.force_workers(true);
+            runtime
+                .advance_into(
+                    Duration::from_millis(100),
+                    &mut executor,
+                    evaluate,
+                    &mut reports,
+                )
+                .unwrap();
+            scratch = executor.into_reusable_scratch();
+            assert!(scratch.planned_chunks() > 1);
+        }
     }
 
     #[test]
@@ -101,8 +284,17 @@ mod tests {
         let mut a = Vec::new();
         let mut b = Vec::new();
         for _ in 0..10 {
-            serial.advance_into(Duration::from_millis(100), &mut SerialExecutor, evaluate, &mut a).unwrap();
-            parallel.advance_into(Duration::from_millis(100), &mut executor, evaluate, &mut b).unwrap();
+            serial
+                .advance_into(
+                    Duration::from_millis(100),
+                    &mut SerialExecutor,
+                    evaluate,
+                    &mut a,
+                )
+                .unwrap();
+            parallel
+                .advance_into(Duration::from_millis(100), &mut executor, evaluate, &mut b)
+                .unwrap();
             assert_eq!(a, b);
             assert_eq!(serial.checkpoint(), parallel.checkpoint());
         }
@@ -114,9 +306,13 @@ mod tests {
         fn heavy(job: &EvaluationJob) -> Action {
             let mut value = job.random(7, 0);
             for _ in 0..4096 {
-                value = std::hint::black_box(value.rotate_left(17).wrapping_mul(0x9e3779b97f4a7c15));
+                value =
+                    std::hint::black_box(value.rotate_left(17).wrapping_mul(0x9e3779b97f4a7c15));
             }
-            Action::SetLocation { region: job.actor().region, position: [(value & 65535) as f32, 0.0, 0.0] }
+            Action::SetLocation {
+                region: job.actor().region,
+                position: [(value & 65535) as f32, 0.0, 0.0],
+            }
         }
         let mut serial = fixture();
         let mut parallel = SimulationRuntime::restore(serial.checkpoint()).unwrap();
@@ -128,8 +324,17 @@ mod tests {
         let mut serial_ns = 0;
         let mut parallel_ns = 0;
         for i in 0..21 {
-            serial.advance_into(Duration::from_millis(100), &mut SerialExecutor, heavy, &mut a).unwrap();
-            parallel.advance_into(Duration::from_millis(100), &mut executor, heavy, &mut b).unwrap();
+            serial
+                .advance_into(
+                    Duration::from_millis(100),
+                    &mut SerialExecutor,
+                    heavy,
+                    &mut a,
+                )
+                .unwrap();
+            parallel
+                .advance_into(Duration::from_millis(100), &mut executor, heavy, &mut b)
+                .unwrap();
             assert_eq!(a, b);
             assert_eq!(serial.checkpoint(), parallel.checkpoint());
             if i != 0 {

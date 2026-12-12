@@ -918,7 +918,7 @@ impl SceneData {
         let (orbit_radius, height, target) = world.orbit_camera();
         Self {
             name: world.scene_name.clone(),
-            alife_authoring:world.alife_authoring.clone(),
+            alife_authoring: world.alife_authoring.clone(),
             custom_params: ges_custom_params_of(&world.custom_params),
             // Явный порядок детей (v2): из живого мира (реордер дерева).
             child_order: world.child_order.clone(),
@@ -1242,7 +1242,7 @@ pub(crate) fn content_scene(
 ) -> SceneData {
     SceneData {
         name,
-        alife_authoring:None,
+        alife_authoring: None,
         ui_lang: crate::scene::default_ui_lang(),
         camera: SceneCamera {
             orbit_radius: 9.5,

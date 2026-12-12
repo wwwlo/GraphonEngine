@@ -15,7 +15,7 @@ use std::sync::Arc;
 #[test]
 fn registry_core_plus_domain_count() {
     let core = graphon_behavior::core_registry();
-    assert_eq!(core.all().count(), 145, "состав реестра ядра");
+    assert_eq!(core.all().count(), 149, "состав реестра ядра");
 
     let domain_count = [
         super::combat_defs(),

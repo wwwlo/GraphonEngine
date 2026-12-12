@@ -33,4 +33,4 @@ pub use steering::*;
 mod transit;
 pub use transit::*;
 
-pub use graphon_simulation::{RegionId, PortalId, AssetUid, SimulationTick};
+pub use graphon_simulation::{AssetUid, PortalId, RegionId, SimulationTick};

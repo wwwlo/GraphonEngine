@@ -337,7 +337,11 @@ fn cloth_frame_benchmark(uncapped: bool) {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("cloth steady-state 60fps GPU benchmark"),
         required_features: adapter.features()
-            & (wgpu::Features::SHADER_F16 | wgpu::Features::SUBGROUP),
+            & (wgpu::Features::SHADER_F16
+                | wgpu::Features::SUBGROUP
+                | wgpu::Features::EXPERIMENTAL_RAY_QUERY),
+        // RequestDevice rejects experimental ray queries unless the opt-in is explicit.
+        experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
         required_limits: graphon_gfx::desktop_limits(&adapter),
         ..Default::default()
     }))

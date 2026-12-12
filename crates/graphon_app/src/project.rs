@@ -75,7 +75,12 @@ pub struct ProjectSettings {
     #[serde(default, skip_serializing_if = "BuildSettings::is_default")]
     pub build: BuildSettings,
     /// Simulation LOD opt-in; legacy alife key is accepted.
-    #[serde(default, rename = "simulation", alias = "alife", skip_serializing_if = "graphon_simulation::SimulationConfig::is_default")]
+    #[serde(
+        default,
+        rename = "simulation",
+        alias = "alife",
+        skip_serializing_if = "graphon_simulation::SimulationConfig::is_default"
+    )]
     pub alife: graphon_simulation::SimulationConfig,
     /// Аудио-микшер: шины/группы источников (множитель громкости поверх
     /// master_gain). Пустой список — дефолт, в файл не пишется.
@@ -793,17 +798,22 @@ mod tests {
         assert!(!old.alife.is_enabled());
         assert!(!old.to_gproj_string().unwrap().contains("simulation:"));
         assert!(!old.to_gproj_string().unwrap().contains("alife:"));
-        let enabled = ProjectSettings::from_gproj_str(
-            "name: New\nalife:\n  enabled: true\n  seed: 123\n",
-        )
-        .unwrap();
+        let enabled =
+            ProjectSettings::from_gproj_str("name: New\nalife:\n  enabled: true\n  seed: 123\n")
+                .unwrap();
         assert!(enabled.alife.is_enabled());
         assert_eq!(enabled.alife.seed(), 123);
-        let canonical=enabled.to_gproj_string().unwrap();
+        let canonical = enabled.to_gproj_string().unwrap();
         assert!(canonical.contains("simulation:"));
         assert!(!canonical.contains("alife:"));
-        assert_eq!(ProjectSettings::from_gproj_str(&canonical).unwrap().alife,enabled.alife);
-        assert!(ProjectSettings::from_gproj_str("alife: { enabled: true }\nsimulation: { enabled: false }").is_err());
+        assert_eq!(
+            ProjectSettings::from_gproj_str(&canonical).unwrap().alife,
+            enabled.alife
+        );
+        assert!(ProjectSettings::from_gproj_str(
+            "alife: { enabled: true }\nsimulation: { enabled: false }"
+        )
+        .is_err());
         let serialized = enabled.to_gproj_string().unwrap();
         assert_eq!(
             ProjectSettings::from_gproj_str(&serialized).unwrap(),
@@ -813,10 +823,8 @@ mod tests {
 
     #[test]
     fn gproj_alife_invalid_values_report_error() {
-        let err = ProjectSettings::from_gproj_str(
-            "alife:\n  enabled: true\n  tick_micros: 0\n",
-        )
-        .unwrap_err();
+        let err = ProjectSettings::from_gproj_str("alife:\n  enabled: true\n  tick_micros: 0\n")
+            .unwrap_err();
         assert!(err.to_string().contains("simulation.tick_micros"));
         assert!(ProjectSettings::from_gproj_str("alife:\n  tick_micros: .nan").is_err());
     }

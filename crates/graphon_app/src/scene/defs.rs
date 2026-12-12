@@ -895,7 +895,7 @@ pub struct GesHeader {
 /// Глобальные настройки (всё, что не нода): камера, солнце, окружение, звук.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct GesSettings {
-    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alife_authoring: Option<graphon_alife::SceneAlifeAuthoring>,
     pub camera: SceneCamera,
     pub sun: SceneSun,

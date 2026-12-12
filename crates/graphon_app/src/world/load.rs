@@ -503,7 +503,7 @@ impl World {
             bg_air_carrier_velocity: std::collections::HashMap::new(),
             play_time_s: 0.0,
             alife_session: None,
-            alife_authoring:scene.alife_authoring.clone(),
+            alife_authoring: scene.alife_authoring.clone(),
             behavior_graphs: bg_loaded
                 .iter()
                 .map(|(_, uid, _, g)| (*uid, g.clone()))

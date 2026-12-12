@@ -137,6 +137,7 @@ pub(crate) struct PlayRenderCache {
     current: HashMap<u64, Mat4>,
 }
 
+pub mod alife;
 mod anim;
 mod assets;
 mod camera;
@@ -152,7 +153,6 @@ mod load;
 mod machine;
 mod material_pass;
 mod multiscene;
-pub mod alife;
 pub mod navmesh;
 mod nla;
 mod play;
@@ -2470,8 +2470,12 @@ fn bg_spline_sample(sample: crate::spline::SplineSample) -> graphon_behavior::Bg
 }
 
 impl crate::behavior_graph::BgHost for World {
-    fn perception_scan_interval(&self,entity:u64)->f32{self.simulation_perception_interval(entity)}
-    fn perception_enabled(&self,entity:u64)->bool{self.simulation_local_perception_enabled(entity)}
+    fn perception_scan_interval(&self, entity: u64) -> f32 {
+        self.simulation_perception_interval(entity)
+    }
+    fn perception_enabled(&self, entity: u64) -> bool {
+        self.simulation_local_perception_enabled(entity)
+    }
     fn deformable_vertex_count(&self, id: u64) -> Option<u32> {
         let active = self.deformable_play.as_ref()?.entities.get(&id)?;
         u32::try_from(active.asset.as_ref()?.mesh().rest_positions.len()).ok()
@@ -2543,143 +2547,295 @@ impl crate::behavior_graph::BgHost for World {
         self.reset_deformable_animation(id);
         true
     }
-    fn alife_agent_id(&self, entity:u64)->String {
-        self.alife_agent_for_entity(entity).map_or_else(String::new,|id|id.get().to_string())
+    fn alife_agent_id(&self, entity: u64) -> String {
+        self.alife_agent_for_entity(entity)
+            .map_or_else(String::new, |id| id.get().to_string())
     }
-    fn alife_need(&self,entity:u64,name:&str)->Option<f32>{
+    fn alife_need(&self, entity: u64, name: &str) -> Option<f32> {
         use graphon_alife::NeedKind;
-        let need=match name.to_ascii_lowercase().as_str(){
-            "hunger"=>NeedKind::Hunger,"thirst"=>NeedKind::Thirst,
-            "fatigue"|"sleep"=>NeedKind::Fatigue,"safety"=>NeedKind::Safety,
-            "health"=>NeedKind::Health,"social"=>NeedKind::Social,
-            "resources"=>NeedKind::Resources,_=>return None,
+        let need = match name.to_ascii_lowercase().as_str() {
+            "hunger" => NeedKind::Hunger,
+            "thirst" => NeedKind::Thirst,
+            "fatigue" | "sleep" => NeedKind::Fatigue,
+            "safety" => NeedKind::Safety,
+            "health" => NeedKind::Health,
+            "social" => NeedKind::Social,
+            "resources" => NeedKind::Resources,
+            _ => return None,
         };
-        self.alife_get_need(entity,need)
+        self.alife_get_need(entity, need)
     }
-    fn alife_intent(&self,entity:u64)->(String,String){
+    fn alife_intent(&self, entity: u64) -> (String, String) {
         self.alife_get_action(entity).map_or_else(
-            ||(String::new(),String::new()),
-            |t|(t.action.get().to_string(),t.token.generation.to_string()))
+            || (String::new(), String::new()),
+            |t| (t.action.get().to_string(), t.token.generation.to_string()),
+        )
     }
-    fn alife_execution_state(&self,entity:u64)->(String,String,String,String){
-        World::alife_execution_state(self,entity)
+    fn alife_execution_state(&self, entity: u64) -> (String, String, String, String) {
+        World::alife_execution_state(self, entity)
     }
-    fn alife_simulation_clock(&self,entity:u64)->Option<(u64,u64)>{
-        World::alife_simulation_clock(self,entity)
+    fn alife_simulation_clock(&self, entity: u64) -> Option<(u64, u64)> {
+        World::alife_simulation_clock(self, entity)
     }
-    fn alife_portable_subgraph(&self,entity:u64,path:&str)->Option<std::sync::Arc<crate::behavior_graph::BgPlan>>{
-        World::alife_portable_subgraph(self,entity,path)
+    fn alife_portable_subgraph(
+        &self,
+        entity: u64,
+        path: &str,
+    ) -> Option<std::sync::Arc<crate::behavior_graph::BgPlan>> {
+        World::alife_portable_subgraph(self, entity, path)
     }
-    fn alife_set_action_progress(&mut self,entity:u64,generation:&str,cursor:&str)->bool{
-        let (Ok(g),Ok(c))=(generation.parse::<u64>(),cursor.parse::<u32>())else{return false};
-        World::alife_set_action_progress(self,entity,g,c)
-    }
-    fn alife_advance_action(&mut self,entity:u64,generation:&str)->bool{
-        generation.parse::<u64>().ok().is_some_and(|g|World::alife_advance_action(self,entity,g))
-    }
-    fn alife_portable_position(&self,entity:u64)->Option<[f32;3]>{
-        World::alife_portable_position(self,entity)
-    }
-    fn alife_portable_advance_action(&mut self,entity:u64,generation:&str,pose:Option<&graphon_behavior::runtime::BgPoseChange>)->bool{
-        generation.parse::<u64>().ok().is_some_and(|g|World::alife_commit_portable_action(self,entity,g,pose.copied()))
-    }
-    fn alife_goal(&self,entity:u64)->String{
-        self.alife_get_goal(entity).map_or_else(String::new,|g|g.get().to_string())
-    }
-    fn alife_request_goal(&mut self,entity:u64,goal:&str)->bool{
-        goal.parse::<u64>().ok().and_then(|id|graphon_alife::AssetUid::new(id).ok())
-            .is_some_and(|id|World::alife_request_goal(self,entity,id))
-    }
-    fn alife_claim_job(&mut self,entity:u64,terrain:&str,job:&str,ttl:u64)->bool{
-        let Some(terrain)=terrain.parse::<u64>().ok().and_then(|v|graphon_alife::TerrainId::new(v).ok())else{return false};
-        let Some(job)=job.parse::<u64>().ok().and_then(|v|graphon_alife::TaskId::new(v).ok())else{return false};
-        World::alife_claim_job(self,entity,terrain,job,ttl)
-    }
-    fn alife_resolve_target(&self,entity:u64,target:&str)->u64{
-        target.parse::<u64>().ok().and_then(|id|graphon_alife::AgentId::new(id).ok())
-            .and_then(|id|World::alife_resolve_target(self,entity,id)).unwrap_or_default()
-    }
-    fn alife_last_known_position(&self,entity:u64,target:&str)->Option<[f32;3]>{
-        let target=graphon_alife::AgentId::new(target.parse().ok()?).ok()?;
-        World::alife_last_known_position(self,entity,target)
-    }
-    fn alife_complete_action(&mut self,entity:u64,generation:&str)->bool{
-        generation.parse::<u64>().ok().is_some_and(|g|World::alife_complete_action(self,entity,g))
-    }
-    fn alife_fail_action(&mut self,entity:u64,generation:&str,reason:&str)->bool{
-        use graphon_alife::ActionFailure;
-        let reason=match reason.to_ascii_lowercase().as_str(){
-            "timeout"=>ActionFailure::Timeout,"preconditions"=>ActionFailure::Preconditions,
-            "claim-lost"=>ActionFailure::ClaimLost,"path-blocked"=>ActionFailure::PathBlocked,
-            "interrupted"=>ActionFailure::Interrupted,_=>ActionFailure::Backend,
+    fn alife_set_action_progress(&mut self, entity: u64, generation: &str, cursor: &str) -> bool {
+        let (Ok(g), Ok(c)) = (generation.parse::<u64>(), cursor.parse::<u32>()) else {
+            return false;
         };
-        generation.parse::<u64>().ok().is_some_and(|g|World::alife_fail_action(self,entity,g,reason))
+        World::alife_set_action_progress(self, entity, g, c)
+    }
+    fn alife_advance_action(&mut self, entity: u64, generation: &str) -> bool {
+        generation
+            .parse::<u64>()
+            .ok()
+            .is_some_and(|g| World::alife_advance_action(self, entity, g))
+    }
+    fn alife_portable_position(&self, entity: u64) -> Option<[f32; 3]> {
+        World::alife_portable_position(self, entity)
+    }
+    fn alife_portable_advance_action(
+        &mut self,
+        entity: u64,
+        generation: &str,
+        pose: Option<&graphon_behavior::runtime::BgPoseChange>,
+    ) -> bool {
+        generation
+            .parse::<u64>()
+            .ok()
+            .is_some_and(|g| World::alife_commit_portable_action(self, entity, g, pose.copied()))
+    }
+    fn alife_goal(&self, entity: u64) -> String {
+        self.alife_get_goal(entity)
+            .map_or_else(String::new, |g| g.get().to_string())
+    }
+    fn alife_request_goal(&mut self, entity: u64, goal: &str) -> bool {
+        goal.parse::<u64>()
+            .ok()
+            .and_then(|id| graphon_alife::AssetUid::new(id).ok())
+            .is_some_and(|id| World::alife_request_goal(self, entity, id))
+    }
+    fn alife_claim_job(&mut self, entity: u64, terrain: &str, job: &str, ttl: u64) -> bool {
+        let Some(terrain) = terrain
+            .parse::<u64>()
+            .ok()
+            .and_then(|v| graphon_alife::TerrainId::new(v).ok())
+        else {
+            return false;
+        };
+        let Some(job) = job
+            .parse::<u64>()
+            .ok()
+            .and_then(|v| graphon_alife::TaskId::new(v).ok())
+        else {
+            return false;
+        };
+        World::alife_claim_job(self, entity, terrain, job, ttl)
+    }
+    fn alife_resolve_target(&self, entity: u64, target: &str) -> u64 {
+        target
+            .parse::<u64>()
+            .ok()
+            .and_then(|id| graphon_alife::AgentId::new(id).ok())
+            .and_then(|id| World::alife_resolve_target(self, entity, id))
+            .unwrap_or_default()
+    }
+    fn alife_last_known_position(&self, entity: u64, target: &str) -> Option<[f32; 3]> {
+        let target = graphon_alife::AgentId::new(target.parse().ok()?).ok()?;
+        World::alife_last_known_position(self, entity, target)
+    }
+    fn alife_complete_action(&mut self, entity: u64, generation: &str) -> bool {
+        generation
+            .parse::<u64>()
+            .ok()
+            .is_some_and(|g| World::alife_complete_action(self, entity, g))
+    }
+    fn alife_fail_action(&mut self, entity: u64, generation: &str, reason: &str) -> bool {
+        use graphon_alife::ActionFailure;
+        let reason = match reason.to_ascii_lowercase().as_str() {
+            "timeout" => ActionFailure::Timeout,
+            "preconditions" => ActionFailure::Preconditions,
+            "claim-lost" => ActionFailure::ClaimLost,
+            "path-blocked" => ActionFailure::PathBlocked,
+            "interrupted" => ActionFailure::Interrupted,
+            _ => ActionFailure::Backend,
+        };
+        generation
+            .parse::<u64>()
+            .ok()
+            .is_some_and(|g| World::alife_fail_action(self, entity, g, reason))
     }
 
-    fn alife_observe_entity(&mut self,observer:u64,target:u64,source:&str,confidence:f32)->bool{
-        let source=match source.to_ascii_lowercase().as_str(){
-            "sight"=>graphon_alife::EvidenceSource::Sight,
-            "hearing"=>graphon_alife::EvidenceSource::Hearing,
-            _=>return false
+    fn alife_observe_entity(
+        &mut self,
+        observer: u64,
+        target: u64,
+        source: &str,
+        confidence: f32,
+    ) -> bool {
+        let source = match source.to_ascii_lowercase().as_str() {
+            "sight" => graphon_alife::EvidenceSource::Sight,
+            "hearing" => graphon_alife::EvidenceSource::Hearing,
+            _ => return false,
         };
-        World::alife_observe_entity(self,observer,target,source,confidence)
+        World::alife_observe_entity(self, observer, target, source, confidence)
     }
-    fn alife_share_knowledge(&mut self,sender:u64,recipient:u64,target:&str,confidence:f32)->bool{
-        let Some(target)=target.parse::<u64>().ok().and_then(|v|graphon_alife::AgentId::new(v).ok())else{return false};
-        World::alife_share_knowledge(self,sender,recipient,target,confidence)
+    fn alife_share_knowledge(
+        &mut self,
+        sender: u64,
+        recipient: u64,
+        target: &str,
+        confidence: f32,
+    ) -> bool {
+        let Some(target) = target
+            .parse::<u64>()
+            .ok()
+            .and_then(|v| graphon_alife::AgentId::new(v).ok())
+        else {
+            return false;
+        };
+        World::alife_share_knowledge(self, sender, recipient, target, confidence)
     }
-    fn alife_squad_data(&self,entity:u64)->(String,String,String){
-        let Some(s)=self.alife_session.as_ref()else{return Default::default()};
-        let Some(agent)=s.living.bridge.agent_for(entity)else{return Default::default()};
-        let Some(id)=s.living.strategic.squads.of(agent)else{return Default::default()};
-        let Some(squad)=s.living.strategic.squads.squad(id)else{return Default::default()};
-        (id.get().to_string(),squad.leader.get().to_string(),
-            s.living.strategic.squads.order_for(agent).map_or_else(String::new,
-                |o|o.destination.get().to_string()))
+    fn alife_squad_data(&self, entity: u64) -> (String, String, String) {
+        let Some(s) = self.alife_session.as_ref() else {
+            return Default::default();
+        };
+        let Some(agent) = s.living.bridge.agent_for(entity) else {
+            return Default::default();
+        };
+        let Some(id) = s.living.strategic.squads.of(agent) else {
+            return Default::default();
+        };
+        let Some(squad) = s.living.strategic.squads.squad(id) else {
+            return Default::default();
+        };
+        (
+            id.get().to_string(),
+            squad.leader.get().to_string(),
+            s.living
+                .strategic
+                .squads
+                .order_for(agent)
+                .map_or_else(String::new, |o| o.destination.get().to_string()),
+        )
     }
-    fn alife_faction_id(&self,entity:u64)->String{
-        let Some(s)=self.alife_session.as_ref()else{return String::new()};
-        let Some(id)=s.living.bridge.agent_for(entity)else{return String::new()};
-        s.living.runtime().registry().get(id).and_then(|r|r.faction)
-            .map_or_else(String::new,|f|f.get().to_string())
+    fn alife_faction_id(&self, entity: u64) -> String {
+        let Some(s) = self.alife_session.as_ref() else {
+            return String::new();
+        };
+        let Some(id) = s.living.bridge.agent_for(entity) else {
+            return String::new();
+        };
+        s.living
+            .runtime()
+            .registry()
+            .get(id)
+            .and_then(|r| r.faction)
+            .map_or_else(String::new, |f| f.get().to_string())
     }
-    fn alife_wallet_balance(&self,entity:u64)->String{
-        let Some(id)=self.alife_agent_for_entity(entity)else{return String::new()};
-        self.alife_wallet(id).map_or_else(String::new,|n|n.to_string())
+    fn alife_wallet_balance(&self, entity: u64) -> String {
+        let Some(id) = self.alife_agent_for_entity(entity) else {
+            return String::new();
+        };
+        self.alife_wallet(id)
+            .map_or_else(String::new, |n| n.to_string())
     }
-    fn alife_complete_quest_task(&mut self,entity:u64,task:&str)->bool{
-        task.parse::<u64>().ok().and_then(|n|graphon_alife::TaskId::new(n).ok())
-            .is_some_and(|id|World::alife_complete_quest_task(self,entity,id))
+    fn alife_complete_quest_task(&mut self, entity: u64, task: &str) -> bool {
+        task.parse::<u64>()
+            .ok()
+            .and_then(|n| graphon_alife::TaskId::new(n).ok())
+            .is_some_and(|id| World::alife_complete_quest_task(self, entity, id))
     }
-    fn alife_trade_items(&mut self,seller:u64,buyer:u64,item_instance:&str,
-        quantity:u32,price:&str)->bool {
-        let Some(from)=self.alife_agent_for_entity(seller)else{return false};
-        let Some(to)=self.alife_agent_for_entity(buyer)else{return false};
-        let Some(instance)=item_instance.parse::<u64>().ok()
-            .and_then(|n|graphon_alife::ItemInstanceId::new(n).ok())else{return false};
-        let Some(amount)=price.parse::<u64>().ok()else{return false};
-        if quantity==0{return false}
-        self.alife_trade(graphon_alife::TradeTerms{
-            from,to,from_items:vec![graphon_alife::TradeLine{instance,quantity}],
-            to_items:Vec::new(),from_currency:0,to_currency:amount,
-            reservation_token:None,
-        }).is_ok()
+    fn alife_trade_items(
+        &mut self,
+        seller: u64,
+        buyer: u64,
+        item_instance: &str,
+        quantity: u32,
+        price: &str,
+    ) -> bool {
+        let Some(from) = self.alife_agent_for_entity(seller) else {
+            return false;
+        };
+        let Some(to) = self.alife_agent_for_entity(buyer) else {
+            return false;
+        };
+        let Some(instance) = item_instance
+            .parse::<u64>()
+            .ok()
+            .and_then(|n| graphon_alife::ItemInstanceId::new(n).ok())
+        else {
+            return false;
+        };
+        let Some(amount) = price.parse::<u64>().ok() else {
+            return false;
+        };
+        if quantity == 0 {
+            return false;
+        }
+        self.alife_trade(graphon_alife::TradeTerms {
+            from,
+            to,
+            from_items: vec![graphon_alife::TradeLine { instance, quantity }],
+            to_items: Vec::new(),
+            from_currency: 0,
+            to_currency: amount,
+            reservation_token: None,
+        })
+        .is_ok()
     }
-    fn alife_emit_event(&mut self,entity:u64,name:&str)->bool {
-        if name.trim().is_empty() || name.len()>96{return false}
-        let Some(s)=self.alife_session.as_mut()else{return false};
-        let Some(agent)=s.living.bridge.agent_for(entity)else{return false};
-        let Some(record)=s.living.runtime().registry().get(agent).cloned()else{return false};
-        let uid=name.bytes().fold(0xcbf29ce484222325u64,
-            |hash,b|hash.wrapping_mul(0x100000001b3) ^ u64::from(b)).max(1);
-        let Some(key)=graphon_alife::AssetUid::new(uid).ok()else{return false};
-        let now=s.living.runtime().clock().tick();
-        if s.living.strategic.events.emit(uid ^ agent.get().rotate_left(19),now,64,
-            graphon_alife::EventScope{region:Some(record.region),
-                faction:record.faction,agent:Some(agent)},
-            graphon_alife::WorldEventKind::Quest{key,active:true},0,false).is_err(){return false}
-        <Self as crate::behavior_graph::BgHost>::post_event(self,crate::behavior_graph::BgEvent::new(
-            &format!("alife:{}",name),entity,0,[]));
+    fn alife_emit_event(&mut self, entity: u64, name: &str) -> bool {
+        if name.trim().is_empty() || name.len() > 96 {
+            return false;
+        }
+        let Some(s) = self.alife_session.as_mut() else {
+            return false;
+        };
+        let Some(agent) = s.living.bridge.agent_for(entity) else {
+            return false;
+        };
+        let Some(record) = s.living.runtime().registry().get(agent).cloned() else {
+            return false;
+        };
+        let uid = name
+            .bytes()
+            .fold(0xcbf29ce484222325u64, |hash, b| {
+                hash.wrapping_mul(0x100000001b3) ^ u64::from(b)
+            })
+            .max(1);
+        let Some(key) = graphon_alife::AssetUid::new(uid).ok() else {
+            return false;
+        };
+        let now = s.living.runtime().clock().tick();
+        if s.living
+            .strategic
+            .events
+            .emit(
+                uid ^ agent.get().rotate_left(19),
+                now,
+                64,
+                graphon_alife::EventScope {
+                    region: Some(record.region),
+                    faction: record.faction,
+                    agent: Some(agent),
+                },
+                graphon_alife::WorldEventKind::Quest { key, active: true },
+                0,
+                false,
+            )
+            .is_err()
+        {
+            return false;
+        }
+        <Self as crate::behavior_graph::BgHost>::post_event(
+            self,
+            crate::behavior_graph::BgEvent::new(&format!("alife:{}", name), entity, 0, []),
+        );
         true
     }
     fn vehicle_report(&mut self, report: graphon_behavior::vehicle_debug::VehicleTelemetry) {
@@ -3585,16 +3741,21 @@ impl crate::behavior_graph::BgHost for World {
     }
 
     fn entity_var_f32(&self, id: u64, name: &str) -> Option<f32> {
-        self.alife_health(id,name).or_else(||self.bg_var_f32(id, name))
+        self.alife_health(id, name)
+            .or_else(|| self.bg_var_f32(id, name))
     }
 
     fn set_entity_var_f32(&mut self, id: u64, name: &str, value: f32) -> bool {
-        if let Some(result)=self.alife_set_health(id,name,value){return result}
+        if let Some(result) = self.alife_set_health(id, name, value) {
+            return result;
+        }
         self.bg_set_var_f32(id, name, value)
     }
 
     fn entity_var(&self, id: u64, name: &str) -> Option<crate::behavior_graph::BgValue> {
-        self.alife_health(id,name).map(crate::behavior_graph::BgValue::F32).or_else(||self.bg_var(id, name))
+        self.alife_health(id, name)
+            .map(crate::behavior_graph::BgValue::F32)
+            .or_else(|| self.bg_var(id, name))
     }
 
     fn set_entity_var(
@@ -3603,7 +3764,11 @@ impl crate::behavior_graph::BgHost for World {
         name: &str,
         value: crate::behavior_graph::BgValue,
     ) -> bool {
-        if let crate::behavior_graph::BgValue::F32(v)=&value{if let Some(result)=self.alife_set_health(id,name,*v){return result}}
+        if let crate::behavior_graph::BgValue::F32(v) = &value {
+            if let Some(result) = self.alife_set_health(id, name, *v) {
+                return result;
+            }
+        }
         self.bg_set_var(id, name, value)
     }
 

@@ -1,0 +1,107 @@
+    Blocking waiting for file lock on artifact directory
+   Compiling graphon_simulation v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_simulation)
+warning: variable does not need to be mutable
+    --> crates\graphon_ui\src\runtime.rs:2577:13
+     |
+2577 |         let mut measure_once = |slf: &mut Self| -> LayoutResult {
+     |             ----^^^^^^^^^^^^
+     |             |
+     |             help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `white`
+    --> crates\graphon_ui\src\runtime.rs:3767:5
+     |
+3767 |     white: [f32; 4],
+     |     ^^^^^ help: if this is intentional, prefix it with an underscore: `_white`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `laid`
+    --> crates\graphon_ui\src\runtime.rs:3961:14
+     |
+3961 |     let Some(laid) = rt.laid.as_ref() else {
+     |              ^^^^ help: if this is intentional, prefix it with an underscore: `_laid`
+
+warning: unreachable pattern
+   --> crates\graphon_ui\src\text.rs:387:13
+    |
+387 |             other => {
+    |             ^^^^^ no value can reach this
+    |
+note: multiple earlier patterns match some of the same values
+   --> crates\graphon_ui\src\text.rs:387:13
+    |
+369 |             cosmic_text::SwashContent::Mask => {
+    |             ------------------------------- matches some of the same values
+...
+377 |             cosmic_text::SwashContent::Color => image.data,
+    |             -------------------------------- matches some of the same values
+378 |             cosmic_text::SwashContent::SubpixelMask => {
+    |             --------------------------------------- matches some of the same values
+...
+387 |             other => {
+    |             ^^^^^ collectively making this unreachable
+    = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: type alias `MsdfFonts` is never used
+  --> crates\graphon_ui\src\msdf.rs:67:17
+   |
+67 | pub(crate) type MsdfFonts = Vec<Rc<MsdfFont>>;
+   |                 ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `graphon_ui` (lib) generated 5 warnings (run `cargo fix --lib -p graphon_ui` to apply 3 suggestions)
+warning: unreachable pattern
+   --> crates\graphon_behavior\src\vehicle.rs:918:13
+    |
+918 |             _ => false,
+    |             ^ no value can reach this
+    |
+note: multiple earlier patterns match some of the same values
+   --> crates\graphon_behavior\src\vehicle.rs:918:13
+    |
+911 |               TransmissionGear::Reverse => forward_speed > stop_speed,
+    |               ------------------------- matches some of the same values
+912 | /             TransmissionGear::Forward1
+913 | |             | TransmissionGear::Forward2
+914 | |             | TransmissionGear::Forward3
+915 | |             | TransmissionGear::Forward4
+916 | |             | TransmissionGear::Forward5 => forward_speed < -stop_speed,
+    | |________________________________________- matches some of the same values
+917 |               TransmissionGear::Neutral => false,
+    |               ------------------------- matches some of the same values
+918 |               _ => false,
+    |               ^ collectively making this unreachable
+    = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `forces` is never used
+   --> crates\graphon_behavior\src\vehicle.rs:345:8
+    |
+301 | impl TireModel {
+    | -------------- method in this implementation
+...
+345 |     fn forces(self, slip_ratio: f32, slip_angle: f32, load_limit: f32) -> (f32, f32) {
+    |        ^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `clamp_length` is never used
+    --> crates\graphon_behavior\src\vehicle.rs:2184:4
+     |
+2184 | fn clamp_length(v: Vec3, max_length: f32) -> Vec3 {
+     |    ^^^^^^^^^^^^
+
+warning: `graphon_behavior` (lib) generated 3 warnings
+   Compiling graphon_audio v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_audio)
+error[E0599]: no method named `make_buffer_room` found for mutable reference `&mut AudioSystem` in the current scope
+   --> crates\graphon_audio\src\system.rs:534:14
+    |
+534 |         self.make_buffer_room(&api, 0);
+    |              ^^^^^^^^^^^^^^^^ method not found in `&mut AudioSystem`
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `graphon_audio` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...

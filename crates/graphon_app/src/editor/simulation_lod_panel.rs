@@ -22,8 +22,8 @@ struct PanelState {
     project: std::path::PathBuf,
     scene: String,
     feedback: Option<String>,
-    overview:Option<std::sync::Arc<crate::world::alife::SimulationLodOverview>>,
-    overview_at:f64,
+    overview: Option<std::sync::Arc<crate::world::alife::SimulationLodOverview>>,
+    overview_at: f64,
 }
 impl PanelState {
     fn push_undo(&mut self, old: SceneAlifeAuthoring) {
@@ -412,8 +412,13 @@ pub(crate) fn show(ctx: &egui::Context, world: &mut World, _session: &mut Editor
         ctx.data_mut(|data| data.insert_temp(id, state));
         return;
     }
-    let now=ctx.input(|i|i.time);
-    if !world.playing{state.overview=None;}else if state.overview.is_none()||now-state.overview_at>=0.25{state.overview=world.simulation_lod_overview().map(std::sync::Arc::new);state.overview_at=now;}
+    let now = ctx.input(|i| i.time);
+    if !world.playing {
+        state.overview = None;
+    } else if state.overview.is_none() || now - state.overview_at >= 0.25 {
+        state.overview = world.simulation_lod_overview().map(std::sync::Arc::new);
+        state.overview_at = now;
+    }
     let mut open = state.open;
     let mut debug_pause = None;
     let mut debug_step = false;
@@ -549,7 +554,9 @@ pub(crate) fn show(ctx: &egui::Context, world: &mut World, _session: &mut Editor
                     let snapshot = session.living.debugger.snapshot(&session.living, None, 128);
                     ui.separator();
                     ui.strong("Отладчик симуляции");
-                    if let Some(overview)=&state.overview{super::simulation_lod_ui::overview(ui,overview);}
+                    if let Some(overview) = &state.overview {
+                        super::simulation_lod_ui::overview(ui, overview);
+                    }
                     let mut capture = session.living.debugger.enabled();
                     if ui
                         .checkbox(&mut capture, "Запись журнала")
@@ -644,10 +651,14 @@ pub(crate) fn show(ctx: &egui::Context, world: &mut World, _session: &mut Editor
                         }
                     });
                     let selected = session.living.debugger.selected();
-                    let selected_snapshot=selected.and_then(|id|session.living.debugger.agent_snapshot(&session.living,id));
-                    let rows=if selected.is_some(){selected_snapshot.as_slice()}else{snapshot.agents.as_slice()};
-                    for agent in rows.iter().take(15)
-                    {
+                    let selected_snapshot = selected
+                        .and_then(|id| session.living.debugger.agent_snapshot(&session.living, id));
+                    let rows = if selected.is_some() {
+                        selected_snapshot.as_slice()
+                    } else {
+                        snapshot.agents.as_slice()
+                    };
+                    for agent in rows.iter().take(15) {
                         ui.label(format!(
                             "{} · {:?} · region {} · health {:.1} · goal {:?}",
                             agent.id.get(),
@@ -657,7 +668,10 @@ pub(crate) fn show(ctx: &egui::Context, world: &mut World, _session: &mut Editor
                             agent.goal
                         ));
                         if selected == Some(agent.id) {
-                            super::simulation_lod_ui::entity_channels(ui,&world.simulation_entity_channels(agent.id));
+                            super::simulation_lod_ui::entity_channels(
+                                ui,
+                                &world.simulation_entity_channels(agent.id),
+                            );
                             ui.label(format!(
                                 "Action {:?}, task {:?}, claim {:?}, threat {:.2}",
                                 agent.action, agent.task, agent.claim, agent.threat
@@ -727,7 +741,9 @@ pub(crate) fn show(ctx: &egui::Context, world: &mut World, _session: &mut Editor
             if let Some(message) = &state.feedback {
                 ui.colored_label(egui::Color32::YELLOW, message);
             }
-            ui.small("Авторинг мира хранится в .ges, постоянное состояние симуляции — в .gesave.");
+            ui.small(
+                "Авторинг A-Life хранится в .ges, постоянное состояние симуляции — в .gesave.",
+            );
         });
     if let Some(enabled) = debug_capture {
         state.feedback = world.alife_debug_enable(enabled).err();

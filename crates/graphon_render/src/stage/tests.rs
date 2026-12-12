@@ -46,12 +46,32 @@ mod pt_scene_tests {
         reduced.indices.truncate(6);
         let mut coarse = base.clone();
         coarse.indices.truncate(3);
-        assert!(meshes.replace_full(MeshId::CUBE, base, None, None, None, vec![],
-            vec![MeshLod { name: "reduced".into(), cpu: reduced, surfaces: vec![] },
-                 MeshLod { name: "abstract".into(), cpu: coarse, surfaces: vec![] }], vec![]));
+        assert!(meshes.replace_full(
+            MeshId::CUBE,
+            base,
+            None,
+            None,
+            None,
+            vec![],
+            vec![
+                MeshLod {
+                    name: "reduced".into(),
+                    cpu: reduced,
+                    surfaces: vec![]
+                },
+                MeshLod {
+                    name: "abstract".into(),
+                    cpu: coarse,
+                    surfaces: vec![]
+                }
+            ],
+            vec![]
+        ));
         let asset = meshes.asset(MeshId::CUBE);
-        let reduced = select_simulation_mesh_lod(asset, None, SimulationMeshQuality::Reduced).unwrap();
-        let coarse = select_simulation_mesh_lod(asset, None, SimulationMeshQuality::Abstract).unwrap();
+        let reduced =
+            select_simulation_mesh_lod(asset, None, SimulationMeshQuality::Reduced).unwrap();
+        let coarse =
+            select_simulation_mesh_lod(asset, None, SimulationMeshQuality::Abstract).unwrap();
         let mut snapshot = snap_with(std::sync::Arc::new(meshes), MeshId::CUBE, Mat4::IDENTITY);
         let mut second = snapshot.instances[0].clone();
         second.object_id = 42;
@@ -61,16 +81,39 @@ mod pt_scene_tests {
         let mut cache = crate::raytracing::RaySceneCache::default();
         let mut history = std::collections::HashMap::new();
         const LIMIT: u64 = 16 * 1024 * 1024;
-        for (pin, effective, triangles) in [(0, 0, base_triangles), (reduced, 1, 2), (coarse, 2, 1), (255, 2, 1), (0, 0, base_triangles)] {
+        for (pin, effective, triangles) in [
+            (0, 0, base_triangles),
+            (reduced, 1, 2),
+            (coarse, 2, 1),
+            (255, 2, 1),
+            (0, 0, base_triangles),
+        ] {
             snapshot.instances[0].lod_override = Some(pin);
             let lods = super::super::frame_data::select_frame_lods(&snapshot, &mut history);
             assert_eq!(lods, vec![(effective, true), (0, true)]);
-            assert_eq!(snapshot.meshes.asset(MeshId::CUBE).lod_cpu(effective as usize).unwrap().indices.len() as u64 / 3, triangles);
+            assert_eq!(
+                snapshot
+                    .meshes
+                    .asset(MeshId::CUBE)
+                    .lod_cpu(effective as usize)
+                    .unwrap()
+                    .indices
+                    .len() as u64
+                    / 3,
+                triangles
+            );
             assert!(cache.prepare(&snapshot, true, LIMIT, 16, false));
             let stats = cache.stats();
             assert_eq!(stats.instances, 2);
             assert_eq!(stats.blas_count, if effective == 0 { 1 } else { 2 });
-            assert_eq!(stats.triangles, if effective == 0 { base_triangles } else { base_triangles + triangles });
+            assert_eq!(
+                stats.triangles,
+                if effective == 0 {
+                    base_triangles
+                } else {
+                    base_triangles + triangles
+                }
+            );
         }
         // Strategic: the removed instance disappears from TLAS, but its
         // neighbor sharing the base mesh remains valid.

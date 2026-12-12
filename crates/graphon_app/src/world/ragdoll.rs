@@ -142,62 +142,166 @@ pub(crate) struct Ragdoll {
 }
 
 /// Full physical state of an authored ragdoll while its region is dormant.
-#[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct RegionalRagdollState {
-    pub entity:u64,
-    names:Vec<String>,
-    active:bool,blend:f32,weights:Vec<f32>,
-    recovering:bool,recovery_weights:Vec<f32>,recovery_elapsed:f32,recovery_start_blend:f32,
-    pose:Vec<RegionalBonePose>,
-    bodies:Vec<RegionalBoneBody>,
+    pub entity: u64,
+    names: Vec<String>,
+    active: bool,
+    blend: f32,
+    weights: Vec<f32>,
+    recovering: bool,
+    recovery_weights: Vec<f32>,
+    recovery_elapsed: f32,
+    recovery_start_blend: f32,
+    pose: Vec<RegionalBonePose>,
+    bodies: Vec<RegionalBoneBody>,
 }
-#[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
-struct RegionalBonePose {t:[f32;3],r:[f32;4],s:[f32;3]}
-#[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
-struct RegionalBoneBody {joint:usize,pose:[f32;16],linear:[f32;3],angular:[f32;3]}
-impl RegionalRagdollState{
-    pub(crate) fn valid(&self)->bool{
-        let n=self.names.len();let mut joints=std::collections::BTreeSet::new();
-        self.entity!=0&&self.pose.len()==n&&self.weights.len()==n&&self.recovery_weights.len()==n
-        &&[self.blend,self.recovery_start_blend].iter().chain(&self.weights).chain(&self.recovery_weights).all(|x|x.is_finite()&&(0. ..=1.).contains(x))
-        &&self.recovery_elapsed.is_finite()&&self.recovery_elapsed>=0.
-        &&self.pose.iter().all(|p|p.t.iter().chain(&p.r).chain(&p.s).all(|x|x.is_finite())&&(Quat::from_array(p.r).length_squared()-1.).abs()<1e-3)
-        &&self.bodies.iter().all(|b|b.joint<n&&joints.insert(b.joint)&&b.pose.iter().chain(&b.linear).chain(&b.angular).all(|x|x.is_finite()))
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct RegionalBonePose {
+    t: [f32; 3],
+    r: [f32; 4],
+    s: [f32; 3],
+}
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct RegionalBoneBody {
+    joint: usize,
+    pose: [f32; 16],
+    linear: [f32; 3],
+    angular: [f32; 3],
+}
+impl RegionalRagdollState {
+    pub(crate) fn valid(&self) -> bool {
+        let n = self.names.len();
+        let mut joints = std::collections::BTreeSet::new();
+        self.entity != 0
+            && self.pose.len() == n
+            && self.weights.len() == n
+            && self.recovery_weights.len() == n
+            && [self.blend, self.recovery_start_blend]
+                .iter()
+                .chain(&self.weights)
+                .chain(&self.recovery_weights)
+                .all(|x| x.is_finite() && (0. ..=1.).contains(x))
+            && self.recovery_elapsed.is_finite()
+            && self.recovery_elapsed >= 0.
+            && self.pose.iter().all(|p| {
+                p.t.iter().chain(&p.r).chain(&p.s).all(|x| x.is_finite())
+                    && (Quat::from_array(p.r).length_squared() - 1.).abs() < 1e-3
+            })
+            && self.bodies.iter().all(|b| {
+                b.joint < n
+                    && joints.insert(b.joint)
+                    && b.pose
+                        .iter()
+                        .chain(&b.linear)
+                        .chain(&b.angular)
+                        .all(|x| x.is_finite())
+            })
     }
 }
 impl Ragdoll {
-    pub(crate) fn capture_regional(&self,phys:&ReplayWorld,visible_pose:&[LocalTransform])->Option<RegionalRagdollState>{
-        let mut bodies=Vec::new();
-        for (joint,id) in self.body_of.iter().enumerate(){
-            let Some(id)=id else{continue};
-            let pose=phys.body_transform(*id)?;let (linear,angular)=phys.body_velocities(*id)?;
-            bodies.push(RegionalBoneBody{joint,pose:pose.to_cols_array(),linear:linear.to_array(),angular:angular.to_array()});
+    pub(crate) fn capture_regional(
+        &self,
+        phys: &ReplayWorld,
+        visible_pose: &[LocalTransform],
+    ) -> Option<RegionalRagdollState> {
+        let mut bodies = Vec::new();
+        for (joint, id) in self.body_of.iter().enumerate() {
+            let Some(id) = id else { continue };
+            let pose = phys.body_transform(*id)?;
+            let (linear, angular) = phys.body_velocities(*id)?;
+            bodies.push(RegionalBoneBody {
+                joint,
+                pose: pose.to_cols_array(),
+                linear: linear.to_array(),
+                angular: angular.to_array(),
+            });
         }
-        let state=RegionalRagdollState{entity:self.node_id,names:self.names.clone(),active:self.active,blend:self.blend,weights:self.weights.clone(),recovering:self.recovering,recovery_weights:self.recovery_weights.clone(),recovery_elapsed:self.recovery_elapsed,recovery_start_blend:self.recovery_start_blend,
-            pose:visible_pose.iter().map(|p|RegionalBonePose{t:p.t.to_array(),r:p.r.to_array(),s:p.s.to_array()}).collect(),bodies};
+        let state = RegionalRagdollState {
+            entity: self.node_id,
+            names: self.names.clone(),
+            active: self.active,
+            blend: self.blend,
+            weights: self.weights.clone(),
+            recovering: self.recovering,
+            recovery_weights: self.recovery_weights.clone(),
+            recovery_elapsed: self.recovery_elapsed,
+            recovery_start_blend: self.recovery_start_blend,
+            pose: visible_pose
+                .iter()
+                .map(|p| RegionalBonePose {
+                    t: p.t.to_array(),
+                    r: p.r.to_array(),
+                    s: p.s.to_array(),
+                })
+                .collect(),
+            bodies,
+        };
         state.valid().then_some(state)
     }
-    pub(crate) fn restore_regional(&mut self,phys:&mut ReplayWorld,state:&RegionalRagdollState)->bool{
-        if !state.valid()||state.entity!=self.node_id||state.names!=self.names||state.bodies.len()!=self.num_bodies(){return false}
-        if state.bodies.iter().any(|b|self.body_of[b.joint].is_none_or(|id|phys.body_kind(id).is_none())){return false}
-        for b in &state.bodies{
-            let id=self.body_of[b.joint].unwrap();
-            let dynamic=state.active&&state.weights[b.joint]>1e-4;
-            let kind=if dynamic{BodyKind::Dynamic}else{BodyKind::Kinematic};
-            if !phys.set_body_kind(id,kind,if dynamic{self.body_mass[b.joint]}else{0.})
-                ||!phys.teleport_body(id,Mat4::from_cols_array(&b.pose))
-                ||!phys.set_body_velocities(id,Vec3::from_array(b.linear),Vec3::from_array(b.angular)){return false}
+    pub(crate) fn restore_regional(
+        &mut self,
+        phys: &mut ReplayWorld,
+        state: &RegionalRagdollState,
+    ) -> bool {
+        if !state.valid()
+            || state.entity != self.node_id
+            || state.names != self.names
+            || state.bodies.len() != self.num_bodies()
+        {
+            return false;
         }
-        self.active=state.active;self.blend=state.blend;self.weights.clone_from(&state.weights);
-        self.recovering=state.recovering;self.recovery_weights.clone_from(&state.recovery_weights);
-        self.recovery_elapsed=state.recovery_elapsed;self.recovery_start_blend=state.recovery_start_blend;
-        self.pose=state.pose.iter().map(|p|LocalTransform{t:Vec3::from_array(p.t),r:Quat::from_array(p.r),s:Vec3::from_array(p.s)}).collect();
-        self.prev_bone_worlds=None;true
+        if state
+            .bodies
+            .iter()
+            .any(|b| self.body_of[b.joint].is_none_or(|id| phys.body_kind(id).is_none()))
+        {
+            return false;
+        }
+        for b in &state.bodies {
+            let id = self.body_of[b.joint].unwrap();
+            let dynamic = state.active && state.weights[b.joint] > 1e-4;
+            let kind = if dynamic {
+                BodyKind::Dynamic
+            } else {
+                BodyKind::Kinematic
+            };
+            if !phys.set_body_kind(id, kind, if dynamic { self.body_mass[b.joint] } else { 0. })
+                || !phys.teleport_body(id, Mat4::from_cols_array(&b.pose))
+                || !phys.set_body_velocities(
+                    id,
+                    Vec3::from_array(b.linear),
+                    Vec3::from_array(b.angular),
+                )
+            {
+                return false;
+            }
+        }
+        self.active = state.active;
+        self.blend = state.blend;
+        self.weights.clone_from(&state.weights);
+        self.recovering = state.recovering;
+        self.recovery_weights.clone_from(&state.recovery_weights);
+        self.recovery_elapsed = state.recovery_elapsed;
+        self.recovery_start_blend = state.recovery_start_blend;
+        self.pose = state
+            .pose
+            .iter()
+            .map(|p| LocalTransform {
+                t: Vec3::from_array(p.t),
+                r: Quat::from_array(p.r),
+                s: Vec3::from_array(p.s),
+            })
+            .collect();
+        self.prev_bone_worlds = None;
+        true
     }
 
     /// Drop every physical bone, including its joints, before the owning entity disappears.
-    pub(crate) fn remove_bodies(&self, physics:&mut ReplayWorld) {
-        for id in self.body_of.iter().flatten(){ physics.remove_body(*id); }
+    pub(crate) fn remove_bodies(&self, physics: &mut ReplayWorld) {
+        for id in self.body_of.iter().flatten() {
+            physics.remove_body(*id);
+        }
     }
 
     /// Число физических тел куклы.
@@ -671,24 +775,33 @@ mod tests {
     }
 
     #[test]
-    fn alife_ragdoll_residency_round_trip_keeps_partial_motion(){
-        let skel=test_skeleton();let mut phys=ReplayWorld::new(Vec3::new(0.,-9.81,0.));
-        let mut rd=build(7,Mat4::IDENTITY,&skel,&mut phys);
-        assert!(set_joint_weight(&mut rd,&mut phys,1,0.7,None));
-        rd.blend=0.4;
-        let id=bone_body_id(7,1);
-        assert!(phys.set_body_velocities(id,Vec3::X,Vec3::Z));
-        let before=phys.body_transform(id).unwrap();
-        let saved=rd.capture_regional(&phys,&rd.pose).unwrap();
-        let yaml=serde_yaml_ng::to_string(&saved).unwrap();
-        let saved:RegionalRagdollState=serde_yaml_ng::from_str(&yaml).unwrap();
-        rd.remove_bodies(&mut phys);assert_eq!(phys.len(),0);
-        let mut restored=build(7,Mat4::IDENTITY,&skel,&mut phys);
-        assert!(restored.restore_regional(&mut phys,&saved));
-        assert_eq!(restored.weights,vec![0.,0.7,0.]);assert!(restored.active);assert_eq!(restored.blend,0.4);
-        assert_eq!(phys.body_kind(id),Some(BodyKind::Dynamic));assert_eq!(phys.body_kind(bone_body_id(7,0)),Some(BodyKind::Kinematic));
-        assert_eq!(phys.body_velocities(id).unwrap(),(Vec3::X,Vec3::Z));assert!((phys.body_transform(id).unwrap().w_axis-before.w_axis).length()<1e-5);
-        assert_eq!(phys.joint_count(),2);
+    fn alife_ragdoll_residency_round_trip_keeps_partial_motion() {
+        let skel = test_skeleton();
+        let mut phys = ReplayWorld::new(Vec3::new(0., -9.81, 0.));
+        let mut rd = build(7, Mat4::IDENTITY, &skel, &mut phys);
+        assert!(set_joint_weight(&mut rd, &mut phys, 1, 0.7, None));
+        rd.blend = 0.4;
+        let id = bone_body_id(7, 1);
+        assert!(phys.set_body_velocities(id, Vec3::X, Vec3::Z));
+        let before = phys.body_transform(id).unwrap();
+        let saved = rd.capture_regional(&phys, &rd.pose).unwrap();
+        let yaml = serde_yaml_ng::to_string(&saved).unwrap();
+        let saved: RegionalRagdollState = serde_yaml_ng::from_str(&yaml).unwrap();
+        rd.remove_bodies(&mut phys);
+        assert_eq!(phys.len(), 0);
+        let mut restored = build(7, Mat4::IDENTITY, &skel, &mut phys);
+        assert!(restored.restore_regional(&mut phys, &saved));
+        assert_eq!(restored.weights, vec![0., 0.7, 0.]);
+        assert!(restored.active);
+        assert_eq!(restored.blend, 0.4);
+        assert_eq!(phys.body_kind(id), Some(BodyKind::Dynamic));
+        assert_eq!(
+            phys.body_kind(bone_body_id(7, 0)),
+            Some(BodyKind::Kinematic)
+        );
+        assert_eq!(phys.body_velocities(id).unwrap(), (Vec3::X, Vec3::Z));
+        assert!((phys.body_transform(id).unwrap().w_axis - before.w_axis).length() < 1e-5);
+        assert_eq!(phys.joint_count(), 2);
     }
 
     #[test]

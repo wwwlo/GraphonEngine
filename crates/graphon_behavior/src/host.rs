@@ -398,9 +398,13 @@ pub struct BgSplineSample {
 
 pub trait BgHost {
     /// Minimum interval between broad perception scans. Default is unrestricted.
-    fn perception_scan_interval(&self,_entity:u64)->f32{0.0}
+    fn perception_scan_interval(&self, _entity: u64) -> f32 {
+        0.0
+    }
     /// Live sensor admission; disabled sensors must not publish cached visibility.
-    fn perception_enabled(&self,_entity:u64)->bool{true}
+    fn perception_enabled(&self, _entity: u64) -> bool {
+        true
+    }
     /// Schedule owned work; workers must never borrow the world.
     fn submit_async(
         &mut self,
@@ -415,41 +419,121 @@ pub trait BgHost {
 
     // A-Life is opt-in. Non-A-Life hosts and old graphs retain their behavior.
     // Persistent identifiers travel as decimal strings, never f32.
-    fn alife_agent_id(&self, _entity: u64) -> String { String::new() }
-    fn alife_need(&self, _entity:u64, _name:&str)->Option<f32>{None}
-    fn alife_intent(&self, _entity:u64)->(String,String){(String::new(),String::new())}
-    fn alife_goal(&self, _entity:u64)->String{String::new()}
-    fn alife_execution_state(&self,_entity:u64)->(String,String,String,String){Default::default()}
+    fn alife_agent_id(&self, _entity: u64) -> String {
+        String::new()
+    }
+    fn alife_need(&self, _entity: u64, _name: &str) -> Option<f32> {
+        None
+    }
+    fn alife_intent(&self, _entity: u64) -> (String, String) {
+        (String::new(), String::new())
+    }
+    fn alife_goal(&self, _entity: u64) -> String {
+        String::new()
+    }
+    fn alife_execution_state(&self, _entity: u64) -> (String, String, String, String) {
+        Default::default()
+    }
     /// Shared simulation tick and its fixed duration in microseconds.
     /// Hosts without a simulation clock cannot execute portable waits.
-    fn alife_simulation_clock(&self,_entity:u64)->Option<(u64,u64)>{None}
+    fn alife_simulation_clock(&self, _entity: u64) -> Option<(u64, u64)> {
+        None
+    }
     /// Only plans from the validated, checkpointed portable dependency bundle.
-    fn alife_portable_subgraph(&self,_entity:u64,_path:&str)->Option<std::sync::Arc<crate::BgPlan>>{None}
-    fn alife_set_action_progress(&mut self,_entity:u64,_generation:&str,_cursor:&str)->bool{false}
-    fn alife_advance_action(&mut self,_entity:u64,_generation:&str)->bool{false}
+    fn alife_portable_subgraph(
+        &self,
+        _entity: u64,
+        _path: &str,
+    ) -> Option<std::sync::Arc<crate::BgPlan>> {
+        None
+    }
+    fn alife_set_action_progress(
+        &mut self,
+        _entity: u64,
+        _generation: &str,
+        _cursor: &str,
+    ) -> bool {
+        false
+    }
+    fn alife_advance_action(&mut self, _entity: u64, _generation: &str) -> bool {
+        false
+    }
     /// Canonical position, not a physical handle or collider query.
-    fn alife_portable_position(&self,_entity:u64)->Option<[f32;3]>{None}
+    fn alife_portable_position(&self, _entity: u64) -> Option<[f32; 3]> {
+        None
+    }
     /// Commit staged direct transforms with the terminal action. Other hosts
     /// must explicitly opt in; a missing adapter cannot fake success.
-    fn alife_portable_advance_action(&mut self,entity:u64,generation:&str,pose:Option<&crate::runtime::BgPoseChange>)->bool{
-        pose.is_none() && self.alife_advance_action(entity,generation)
+    fn alife_portable_advance_action(
+        &mut self,
+        entity: u64,
+        generation: &str,
+        pose: Option<&crate::runtime::BgPoseChange>,
+    ) -> bool {
+        pose.is_none() && self.alife_advance_action(entity, generation)
     }
-    fn alife_request_goal(&mut self, _entity:u64, _goal:&str)->bool{false}
-    fn alife_claim_job(&mut self, _entity:u64, _terrain:&str, _job:&str, _ttl:u64)->bool{false}
-    fn alife_resolve_target(&self, _entity:u64, _target:&str)->u64{0}
-    fn alife_last_known_position(&self, _entity:u64, _target:&str)->Option<[f32;3]>{None}
-    fn alife_complete_action(&mut self, _entity:u64, _generation:&str)->bool{false}
-    fn alife_fail_action(&mut self, _entity:u64, _generation:&str, _reason:&str)->bool{false}
-    fn alife_emit_event(&mut self, _entity:u64, _event:&str)->bool{false}
-    fn alife_observe_entity(&mut self, _observer:u64, _target:u64, _source:&str, _confidence:f32)->bool{false}
-    fn alife_share_knowledge(&mut self, _sender:u64, _recipient:u64, _target:&str, _confidence:f32)->bool{false}
+    fn alife_request_goal(&mut self, _entity: u64, _goal: &str) -> bool {
+        false
+    }
+    fn alife_claim_job(&mut self, _entity: u64, _terrain: &str, _job: &str, _ttl: u64) -> bool {
+        false
+    }
+    fn alife_resolve_target(&self, _entity: u64, _target: &str) -> u64 {
+        0
+    }
+    fn alife_last_known_position(&self, _entity: u64, _target: &str) -> Option<[f32; 3]> {
+        None
+    }
+    fn alife_complete_action(&mut self, _entity: u64, _generation: &str) -> bool {
+        false
+    }
+    fn alife_fail_action(&mut self, _entity: u64, _generation: &str, _reason: &str) -> bool {
+        false
+    }
+    fn alife_emit_event(&mut self, _entity: u64, _event: &str) -> bool {
+        false
+    }
+    fn alife_observe_entity(
+        &mut self,
+        _observer: u64,
+        _target: u64,
+        _source: &str,
+        _confidence: f32,
+    ) -> bool {
+        false
+    }
+    fn alife_share_knowledge(
+        &mut self,
+        _sender: u64,
+        _recipient: u64,
+        _target: &str,
+        _confidence: f32,
+    ) -> bool {
+        false
+    }
     /// Persistent squad ID, leader AgentId and order destination RegionId.
-    fn alife_squad_data(&self, _entity:u64)->(String,String,String){(String::new(),String::new(),String::new())}
-    fn alife_faction_id(&self, _entity:u64)->String{String::new()}
-    fn alife_wallet_balance(&self, _entity:u64)->String{String::new()}
-    fn alife_trade_items(&mut self, _seller:u64, _buyer:u64,
-        _item_instance:&str, _quantity:u32, _price:&str)->bool{false}
-    fn alife_complete_quest_task(&mut self,_entity:u64,_task:&str)->bool{false}
+    fn alife_squad_data(&self, _entity: u64) -> (String, String, String) {
+        (String::new(), String::new(), String::new())
+    }
+    fn alife_faction_id(&self, _entity: u64) -> String {
+        String::new()
+    }
+    fn alife_wallet_balance(&self, _entity: u64) -> String {
+        String::new()
+    }
+    fn alife_trade_items(
+        &mut self,
+        _seller: u64,
+        _buyer: u64,
+        _item_instance: &str,
+        _quantity: u32,
+        _price: &str,
+    ) -> bool {
+        false
+    }
+    fn alife_complete_quest_task(&mut self, _entity: u64, _task: &str) -> bool {
+        false
+    }
 
     // ─── Мир-операции для яровых дефов (трансформы, спавн, удаление) ──
 

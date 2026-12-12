@@ -441,7 +441,11 @@ impl World {
     /// каждом слое с играющими клипами — верхний по весу. Нет аниматора
     /// или ничего не играет — None (при загрузке сработает автоплей).
     pub fn animation_snapshot(&self, instance: usize) -> Option<crate::scene::GesAnim> {
-        if let Some(anim)=self.instances.get(instance).and_then(|o|self.simulation_frozen_animation_authoring(o.id)){
+        if let Some(anim) = self
+            .instances
+            .get(instance)
+            .and_then(|o| self.simulation_frozen_animation_authoring(o.id))
+        {
             return Some(anim);
         }
         let animator = self.animators.iter().find(|a| a.instance == instance)?;

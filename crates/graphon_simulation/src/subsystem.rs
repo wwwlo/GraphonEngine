@@ -622,4 +622,54 @@ mod host_phase_tests {
         assert!(m.begin_frame(11));
         assert_eq!(m.dispatch(4).len(), 1);
     }
+
+    #[test]
+    fn attach_and_detach_have_separate_channel_frame_budgets() {
+        let mut m = SubsystemRepresentations::<u32>::new(8, 4);
+        m.set_budget(
+            SimulationChannel::Audio,
+            SubsystemBudget {
+                max_pending: 8,
+                max_in_flight: 4,
+                max_attaches_per_frame: 1,
+                max_detaches_per_frame: 1,
+            },
+        )
+        .unwrap();
+        let key = |id| SubsystemKey {
+            entity: PersistentEntityId::new(id).unwrap(),
+            channel: SimulationChannel::Audio,
+        };
+        for id in 1..=2 {
+            m.adopt(
+                key(id),
+                EntityBinding {
+                    root: id,
+                    entities: vec![id],
+                },
+                1,
+            )
+            .unwrap();
+            m.request(key(id), SubsystemOperation::Detach, 1, -100)
+                .unwrap();
+        }
+        for id in 3..=4 {
+            m.request(key(id), SubsystemOperation::Attach, 1, 100)
+                .unwrap();
+        }
+        assert!(m.begin_frame(1));
+        let work = m.dispatch(8);
+        assert_eq!(work.len(), 2);
+        assert_eq!(work[0].operation, SubsystemOperation::Detach);
+        assert_eq!(work[1].operation, SubsystemOperation::Attach);
+        for token in work {
+            m.complete(token, 1, SubsystemCompletion::Failed).unwrap();
+        }
+        assert!(m.dispatch(8).is_empty());
+        assert!(m.begin_frame(2));
+        let work = m.dispatch(8);
+        assert_eq!(work.len(), 2);
+        assert_eq!(work[0].key.entity.get(), 2);
+        assert_eq!(work[1].key.entity.get(), 4);
+    }
 }

@@ -75,8 +75,8 @@ OpenAL (`ALC_ENUMERATE_ALL_EXT`, резерв — `ALC_ENUMERATION_EXT`).
 `AudioDevice` нужен лишь чтобы жить полем `App` (`:36-38`; см.
 [docs/THREADING.md](THREADING.md)). **Без звука — штатный режим:**
 `GRAPHON_AUDIO=off` отключает до открытия, ошибка открытия → `warn` и `None`,
-`update`/`play_oneshot`/`toggle_preview*` делают ранний `return`, отсутствие
-EFX — работа без эффектов (`crates/graphon_audio/src/system.rs:207-238`,
+`update` сохраняет логические часы без физических источников, preview
+не открывает устройство; отсутствие EFX — работа без эффектов (`crates/graphon_audio/src/system.rs:207-238`,
 `:265-268`, `:325-327`, `:380-382`).
 
 ## Библиотека ассетов и форматы
@@ -121,19 +121,66 @@ AL-буферы: кэш по ключу (для трима — с суффикс
 `occlusion`, `trim` (`:107-128`); `neutral` — gain 1.0, looping, реверб-сенд 0.7,
 эхо/окклюзия 0 (`:132-147`).
 
-**Голоса.** Эмиттеры — один AL-источник на имя в `HashMap<String, SourceState>`
-(`:181-182`); лимита числа эмиттеров нет: источник живёт, пока приходит
-эмиттер, и удаляется с фильтрами тем же кадром, когда эмиттер исчез (`:551-604`).
-One-shot — отдельный `Vec` с общим потолком `MAX_ONESHOTS = 24`;
-`OneShotGroup::Footstep` имеет собственный лимит и вытесняет только шаги,
-`Behavior` — старейший one-shot (подробно — «Шаги (footsteps)» ниже),
-отработавшие удаляются по `AL_STOPPED` (`crates/graphon_audio/src/system.rs:204`,
-`:269-318`, `:586-604`).
-Превью — ровно один слот, новый запрос гасит прежний (`:312-366`).
-Синхронизация каждый кадр: удаление мёртвых, создание новых (только при резолве
-буфера), перепривязка при смене ключа/поколения/трима (стоп → `AL_BUFFER` →
-play), затем `AL_GAIN`, `AL_PITCH`, `AL_POSITION`, `AL_LOOPING`, дистанции
-(`:548-644`); не-луп после `AL_STOPPED` не перезапускается до ребайнда (`:581-627`).
+**Голоса и Audio LOD.** `AudioSystem` хранит логические голоса по стабильному
+`EmitterFrame.name`; ключ ассета — `buffer`, revision — `AudioLibrary::version()`.
+UID ассетов разрешает вызывающий слой мира; аудиокрейт сохраняет совместимость
+существующих `AudioFrame`/`EmitterFrame` без новых обязательных полей.
+`update(frame)` использует монотонное время, `update_with_delta(frame, seconds)` —
+явный логический шаг. Голос без AL source продолжает sample clock с pitch;
+пауза останавливает часы, loop оборачивает курсор по границам PCM-региона.
+Завершённый one-shot не запускается повторно при повышении LOD. При возврате
+источника выставляется `AL_SAMPLE_OFFSET`; при его удалении считывается
+фактический PCM cursor. Смена региона сохраняет абсолютное время ассета,
+reload того же ключа переводит это время в новую частоту, новый ключ начинает
+с нуля. Отсутствие эмиттера в кадре завершает его логическую жизнь.
+
+`set_voice_policy(name, VoicePolicy)` задаёт `allow_physical`, `playing`,
+`paused`, `critical`, `priority` и раздельные интервалы position/occlusion.
+Для виртуализации нужно сохранять эмиттер в кадре и выставить
+`allow_physical=false`; удаление записи означает уничтожение голоса.
+Политику можно сбросить через `clear_voice_policy`.
+Внутри criticality-класса ранжирование складывает priority, слышимость
+(gain с обратным затуханием) и время ожидания; равенство решает стабильное имя.
+Aging позволяет ожидающим голосам получить source, не вытесняя critical
+обычными. Дефолтный position interval: каждый кадр ближе четырёх reference
+distances, 50 мс для слышимости >0.1, иначе 200 мс. Occlusion/EFX — 100 мс;
+положительные интервалы политики переопределяют cadence. Playback clock
+и gain/pitch обновляются независимо от position/occlusion cadence.
+
+`set_voice_limits(source_cap, buffer_budget_bytes)` задаёт общий потолок
+источников (по умолчанию 64, включая transient one-shots и один preview)
+и отдельный бюджет **AL PCM** (64 MiB). Декодированная CPU-библиотека остаётся
+во владении мира и в этот счётчик не входит. Виртуальный голос не закрепляет
+AL buffer: фактические source bindings, включая preview, служат leases.
+После удаления source buffer остаётся в LRU-кэше до давления бюджета;
+leased buffers не удаляются, retired buffers учитываются до подтверждённого
+удаления. Новый неделимый буфер сверх бюджета не выделяется; уменьшение
+бюджета ниже действующих leases запрещает новые PCM allocations и ожидает
+освобождения leases. Cache key региона использует точные PCM frame boundaries.
+
+`voice_status(name)` возвращает cursor, asset revision, finished,
+`source_allocated` и `PhysicalVoiceState::{Virtual, Playing, Failed}`.
+`Playing` требует успешной проверки `AL_SOURCE_STATE`; ошибки создания,
+настройки или удаления не подтверждают applied playback/removal.
+`drain_voice_events()` отдаёт owner-thread acknowledgements
+`SourceAllocated`/`SourceRemoved`/`BackendFailed`. Очередь ограничена 1024
+событиями; переполнение видно в `dropped_voice_events()`, текущий status
+остаётся источником истины. `resident_buffer_bytes()` показывает учтённый
+размер AL PCM, включая retired allocations.
+
+Transient `play_oneshot*` получают внутренние стабильные имена с зарезервированным
+префиксом `\0graphon_oneshot/` и начинают playback в ближайшем `update`.
+Логические one-shots ограничены `MAX_ONESHOTS=24`; групповые правила
+Footstep/Behavior сохраняются. Они используют тот же bounded pool, могут
+завершиться полностью виртуально и удаляются без последующего воспроизведения.
+Preview остаётся одним отдельным голосом, учитываемым в общем source cap.
+
+`AudioDevice::is_connected()` использует `ALC_EXT_disconnect`, когда оно
+доступно. После потери выхода контекст уничтожается, физические leases
+освобождаются, логические часы сохраняются и статус не обещает воспроизведение.
+`suspend_device()` позволяет явно выполнить этот переход;
+`reopen_device(name)` открывает новый контекст, следующий кадр возобновляет
+выбранные голоса с cursor. Автоматического открытия устройства каждый кадр нет.
 
 **Громкость и 3D.** Мастер → `AL_GAIN` слушателя, доплер → `alDopplerFactor`,
 позиция/ориентация — `alListener3f`/`alListenerfv` (`:279-297`); клампы: master
@@ -153,7 +200,7 @@ behavior-путь с `OneShotOptions::default()`; `play_oneshot_ex(..., options)
 дополнительно задаёт группу, групповой лимит, `AL_REFERENCE_DISTANCE` /
 `AL_MAX_DISTANCE` и `audibility` для вытеснения
 (`crates/graphon_audio/src/system.rs:218-241`, `:497-567`). Оба создают
-transient-источник в точке, ставят gain/pitch/позицию и играют; сенды,
+transient logical voice в точке; AL source выдаётся общим пулом; сенды,
 окклюзия и looping не задаются — дефолты OpenAL. `toggle_preview` /
 `toggle_preview_region(key, start, end)`: повтор того же ключа/региона — стоп,
 другой — перезапуск; метка `"{key}#{start:.3}~{end:.3}"` (`:312-349`). Позиция,
@@ -325,7 +372,7 @@ cargo test -p graphon_audio --lib footstep_group
 Доступны при `ALC_EXT_EFX` и найденных символах (`crates/graphon_audio/src/device.rs:85-94`);
 создаются два слота — реверб и эхо (`crates/graphon_audio/src/system.rs:150-156`,
 `:800-824`). Настройки слотов пере-применяются только при смене `AudioSettings`
-(диф после клампа), сенды/фильтры источников — каждый кадр (`:298-304`, `:645-698`).
+(диф после клампа), сенды/фильтры источников — по независимому occlusion cadence (`:298-304`, `:645-698`).
 
 **Реверб (`AL_EFFECT_REVERB`)** — пресет сцены + мокрость слота; `Off` или
 `reverb_wet == 0` отвязывают эффект (`:434-513`).
@@ -431,13 +478,12 @@ cargo test -p graphon_audio --lib footstep_group
 
 ## Тесты
 
-26 тестов в `--lib`, один `#[ignore]` (смоук на устройстве):
-- `buffer` (8): ключи/поколение, версии библиотек, `replace`, WAV int16/float32, ogg/mp3/flac, мусор, `region_frames`, ошибки WAV — `crates/graphon_audio/src/buffer.rs:291-484`.
-- `device` (1): имена всех HRTF-статусов — `crates/graphon_audio/src/device.rs:154-173`.
-- `effects` (3): диапазоны пресетов, round-trip ключей, кламп эха — `crates/graphon_audio/src/effects.rs:184-254`.
-- `ffi` (2): контрольные константы, загрузка без паники — `crates/graphon_audio/src/ffi.rs:388-435`.
-- `system` (7, 1 ignore): `encode_pcm`, кадр, эмиттер, кламп настроек, identity `Arc`, no-op без устройства, `emitter_smoke` — `crates/graphon_audio/src/system.rs:928-1150`.
-- `tone` (5): длины, затухание пинга, стык гула, шум, ключи — `crates/graphon_audio/src/tone.rs:63-113`.
+Unit-тесты не открывают устройство: buffer/version и форматы, настройки и
+EFX-параметры, логические PCM clocks, pitch/loop/pause, завершение виртуального
+one-shot, стабильный порядок/aging/criticality, независимый spatial cadence,
+trim/reload и headless статус. `buffer::library_keys_and_version` проверяет
+строгое увеличение глобального поколения, не предполагая отсутствие других
+параллельных библиотек.
 
 ```bash
 cargo test -p graphon_audio --lib
@@ -449,7 +495,9 @@ cargo test -p graphon_app --lib mixer_visible_headless_both_variants
 
 `emitter_smoke` проверяет открытие устройства, игру после первого кадра,
 перепривязку к буферу новой библиотеки с тем же именем, вычистку кэша прежнего
-поколения, удаление источника при исчезновении эмиттера и цикл one-shot
+поколения, удаление источника при исчезновении эмиттера и цикл one-shot,
+а также source cap=1, virtualization/promotion с PCM seek, pause/resume,
+сохранение buffer residency, suspend/reopen контекста и освобождение бюджета
 (`crates/graphon_audio/src/system.rs:1050-1149`). Тест один сознательно: два
 конкурентных контекста на WASAPI дают `ALC_INVALID_CONTEXT` (`:1031-1036`).
 
@@ -458,8 +506,8 @@ cargo test -p graphon_app --lib mixer_visible_headless_both_variants
 - **Имя эмиттера — ключ источника:** тёзки сливаются в один AL-источник,
   последний кадр выигрывает; у лупов ключ включает id сущности и ноду
   (`crates/graphon_audio/src/system.rs:104-108`, `:181-182`).
-- **Нет стриминга и вытеснения эмиттеров:** каждый буфер целиком в RAM и в AL,
-  лимит 24 — только для one-shot; стерео играет без 3D-панорамы (warn в лог,
+- **Нет PCM-стриминга:** декодированный ассет целиком в RAM; AL buffers
+  имеют отдельный bounded cache. Стерео играет без 3D-панорамы (warn в лог,
   `crates/graphon_audio/src/buffer.rs:5-7`).
 - **Доплер мёртв:** `AL_VELOCITY` не пишется (`crates/graphon_audio/src/ffi.rs:39`;
   `crates/graphon_audio/src/system.rs:37-39`).

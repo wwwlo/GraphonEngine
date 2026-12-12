@@ -1,0 +1,84 @@
+   Compiling graphon_simulation v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_simulation)
+   Compiling graphon_behavior v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_behavior)
+   Compiling graphon_navigation v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_navigation)
+warning: unreachable pattern
+   --> crates\graphon_behavior\src\vehicle.rs:918:13
+    |
+918 |             _ => false,
+    |             ^ no value can reach this
+    |
+note: multiple earlier patterns match some of the same values
+   --> crates\graphon_behavior\src\vehicle.rs:918:13
+    |
+911 |               TransmissionGear::Reverse => forward_speed > stop_speed,
+    |               ------------------------- matches some of the same values
+912 | /             TransmissionGear::Forward1
+913 | |             | TransmissionGear::Forward2
+914 | |             | TransmissionGear::Forward3
+915 | |             | TransmissionGear::Forward4
+916 | |             | TransmissionGear::Forward5 => forward_speed < -stop_speed,
+    | |________________________________________- matches some of the same values
+917 |               TransmissionGear::Neutral => false,
+    |               ------------------------- matches some of the same values
+918 |               _ => false,
+    |               ^ collectively making this unreachable
+    = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `forces` is never used
+   --> crates\graphon_behavior\src\vehicle.rs:345:8
+    |
+301 | impl TireModel {
+    | -------------- method in this implementation
+...
+345 |     fn forces(self, slip_ratio: f32, slip_angle: f32, load_limit: f32) -> (f32, f32) {
+    |        ^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `clamp_length` is never used
+    --> crates\graphon_behavior\src\vehicle.rs:2184:4
+     |
+2184 | fn clamp_length(v: Vec3, max_length: f32) -> Vec3 {
+     |    ^^^^^^^^^^^^
+
+   Compiling graphon_alife v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_alife)
+warning: unused import: `BTreeSet`
+ --> crates\graphon_alife\src\living_world.rs:3:33
+  |
+3 | use std::collections::{BTreeMap,BTreeSet};
+  |                                 ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `BTreeSet`
+ --> crates\graphon_alife\src\combat.rs:6:34
+  |
+6 | use std::collections::{BTreeMap, BTreeSet};
+  |                                  ^^^^^^^^
+
+warning: variable does not need to be mutable
+   --> crates\graphon_alife\src\cognition.rs:416:24
+    |
+416 |         max_work:usize,mut locked:impl FnMut(AgentId)->bool,
+    |                        ----^^^^^^
+    |                        |
+    |                        help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates\graphon_alife\src\cognition.rs:417:9
+    |
+417 |         mut claim_allowed:impl FnMut(AgentId,TerrainId,TaskId)->bool,
+    |         ----^^^^^^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: unused variable: `now`
+   --> crates\graphon_alife\src\combat.rs:189:43
+    |
+189 |     pub fn restore(saved:CombatCheckpoint,now:SimulationTick,registry:&AgentRegistry)->Result<Self,CombatError>{
+    |                                           ^^^ help: if this is intentional, prefix it with an underscore: `_now`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+

@@ -1,5 +1,8 @@
-pub use graphon_simulation::{SimulationChannel, ChannelPreference, ChannelInput, ChannelLodConfig, ChannelLodPolicy, ChannelLodManager, ChannelLodCheckpoint, ChannelPlan, ChannelDecision};
 use crate::{AgentId, RegionId, SimulationTick};
+pub use graphon_simulation::{
+    ChannelDecision, ChannelInput, ChannelLodCheckpoint, ChannelLodConfig, ChannelLodManager,
+    ChannelLodPolicy, ChannelPlan, ChannelPreference, SimulationChannel,
+};
 pub use graphon_simulation::{
     LodReason, PersistentEntityId, SimulationLod as AiLod, SimulationLodConfig as LodConfig,
     SimulationProfile,

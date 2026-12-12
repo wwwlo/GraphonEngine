@@ -59,7 +59,7 @@ impl SceneData {
     /// пола — сетка редактора и небо. Настройки — дефолты.
     pub fn empty() -> Self {
         Self {
-            alife_authoring:None,
+            alife_authoring: None,
             child_order: Default::default(),
             name: "Новая сцена".into(),
             ui_lang: default_ui_lang(),

@@ -184,9 +184,9 @@ nodes:
       - 8.0
       velocity:
       - -0.1
+      - 0.8
       - 0.0
-      - 2.1
-      turbulence: 0.2
+      turbulence: 1.08
 - id: 101
   name: Cloth A - left pin
   kind: group
@@ -634,15 +634,18 @@ nodes:
       name: surface_0
       material:
         albedo:
-        - 0.12
-        - 0.36
-        - 0.65
-        roughness: 0.8
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
         metalness: 0.0
         emissive: 0.0
         checker: false
-        transmission: 0.55
+        transmission: 0.0
         ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
   deformable:
     asset:
       uid: 7650955077921381006
@@ -744,7 +747,7 @@ nodes:
     - -4.0
     - 0.95
     - -3.8
-    rot_z: 0.32000002
+    rot_z: 0.32000005
     scale:
     - 1.55
     - 0.28

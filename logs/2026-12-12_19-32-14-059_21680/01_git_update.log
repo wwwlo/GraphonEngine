@@ -1,0 +1,28 @@
+Repository: "D:\Destop\Проект А12\GraphonEngine"
+Branch: master
+M	crates/graphon_alife/src/model.rs
+M	crates/graphon_alife/src/population.rs
+M	crates/graphon_alife/src/registry.rs
+M	crates/graphon_app/src/alife_executor.rs
+M	crates/graphon_app/src/bin/alife_scene_smoke.rs
+M	crates/graphon_app/src/world/alife.rs
+M	crates/graphon_app/src/world/save_data.rs
+M	crates/graphon_audio/src/buffer.rs
+M	crates/graphon_audio/src/device.rs
+M	crates/graphon_audio/src/ffi.rs
+M	crates/graphon_audio/src/lib.rs
+M	crates/graphon_audio/src/system.rs
+M	crates/graphon_simulation/src/lib.rs
+M	crates/graphon_simulation/src/subsystem.rs
+M	crates/graphon_simulation_gpu/src/lib.rs
+M	docs/AUDIO.md
+M	logs/builds/alife_scene_smoke.gesave
+Your branch is ahead of 'origin/master' by 2 commits.
+  (use "git push" to publish your local commits)
+Already on 'master'
+From https://github.com/wwwlo/GraphonEngine
+ * branch              master     -> FETCH_HEAD
+Already up to date.
+
+Current commit:
+8e745baa Isolate subsystem callbacks by session and enforce channel budgets

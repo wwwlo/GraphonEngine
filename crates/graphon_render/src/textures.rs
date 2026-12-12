@@ -159,7 +159,9 @@ impl TextureLibrary {
         h: u32,
         mips: &[(u32, u32, Vec<u8>)],
     ) -> bool {
-        if self.vacant.contains(&index){return false}
+        if self.vacant.contains(&index) {
+            return false;
+        }
         let Some(asset) = self.assets.get_mut(index) else {
             return false;
         };
@@ -174,9 +176,21 @@ impl TextureLibrary {
     }
 
     fn push_base(&mut self, name: String, base: Vec<u8>, mips: Vec<Vec<u8>>) -> u32 {
-        let asset=TextureAsset{name,rgba:base,mips};
-        let generation=crate::next_asset_generation();
-        if let Some(index)=self.vacant.pop_first(){self.assets[index]=asset;self.generations[index]=generation;index as u32}else{self.assets.push(asset);self.generations.push(generation);self.assets.len() as u32-1}
+        let asset = TextureAsset {
+            name,
+            rgba: base,
+            mips,
+        };
+        let generation = crate::next_asset_generation();
+        if let Some(index) = self.vacant.pop_first() {
+            self.assets[index] = asset;
+            self.generations[index] = generation;
+            index as u32
+        } else {
+            self.assets.push(asset);
+            self.generations.push(generation);
+            self.assets.len() as u32 - 1
+        }
     }
 
     /// Слияние чужой библиотеки (мультисцена, аддитивная загрузка): слои,
@@ -186,7 +200,9 @@ impl TextureLibrary {
     pub fn merge_from(&mut self, other: &TextureLibrary) -> Vec<u32> {
         let mut remap = vec![0u32; other.assets.len()];
         for (i, asset) in other.assets.iter().enumerate() {
-            if other.vacant.contains(&i){continue}
+            if other.vacant.contains(&i) {
+                continue;
+            }
             remap[i] = self.id_of(&asset.name).unwrap_or_else(|| {
                 self.push_base(asset.name.clone(), asset.rgba.clone(), asset.mips.clone())
             });
@@ -197,16 +213,35 @@ impl TextureLibrary {
     /// Retire only unreferenced layers. The CPU pixel/mip allocations are
     /// freed immediately; the GPU layer is reused or the array shrinks when
     /// trailing holes disappear. Layer numbers of surviving assets stay stable.
-    pub fn retire_unused(&mut self,live:&std::collections::BTreeSet<u32>,protected:&std::collections::BTreeSet<String>)->usize{
-        if self.assets.len()<2{return 0}
-        let mut count=0;
-        for i in 2..self.assets.len(){
-            if self.vacant.contains(&i)||live.contains(&(i as u32))||protected.contains(&self.assets[i].name){continue}
-            self.assets[i]=TextureAsset{name:format!("@retired/{i}"),rgba:Vec::new(),mips:Vec::new()};
-            self.generations[i]=crate::next_asset_generation();
-            self.vacant.insert(i);count+=1;
+    pub fn retire_unused(
+        &mut self,
+        live: &std::collections::BTreeSet<u32>,
+        protected: &std::collections::BTreeSet<String>,
+    ) -> usize {
+        if self.assets.len() < 2 {
+            return 0;
         }
-        while self.assets.len()>2&&self.vacant.remove(&(self.assets.len()-1)){self.assets.pop();self.generations.pop();}
+        let mut count = 0;
+        for i in 2..self.assets.len() {
+            if self.vacant.contains(&i)
+                || live.contains(&(i as u32))
+                || protected.contains(&self.assets[i].name)
+            {
+                continue;
+            }
+            self.assets[i] = TextureAsset {
+                name: format!("@retired/{i}"),
+                rgba: Vec::new(),
+                mips: Vec::new(),
+            };
+            self.generations[i] = crate::next_asset_generation();
+            self.vacant.insert(i);
+            count += 1;
+        }
+        while self.assets.len() > 2 && self.vacant.remove(&(self.assets.len() - 1)) {
+            self.assets.pop();
+            self.generations.pop();
+        }
         count
     }
 
@@ -230,7 +265,11 @@ impl TextureLibrary {
 
     /// Пиксели слоя-записи (индексация как в библиотеке, слой = индекс).
     pub fn asset(&self, index: usize) -> &TextureAsset {
-        if self.vacant.contains(&index){&self.assets[0]}else{&self.assets[index]}
+        if self.vacant.contains(&index) {
+            &self.assets[0]
+        } else {
+            &self.assets[index]
+        }
     }
 
     /// Поколение слоя (растёт при replace_layer; 0 — залит push'ем).
@@ -250,8 +289,9 @@ impl TextureLibrary {
     pub fn id_of(&self, name: &str) -> Option<u32> {
         self.assets
             .iter()
-            .enumerate().find(|(i,a)|!self.vacant.contains(i)&&a.name==name)
-            .map(|(i,_)| i as u32)
+            .enumerate()
+            .find(|(i, a)| !self.vacant.contains(i) && a.name == name)
+            .map(|(i, _)| i as u32)
     }
 }
 
@@ -381,16 +421,17 @@ mod tests {
 mod alife_residency_tests {
     use super::*;
     #[test]
-    fn released_texture_layers_are_reused_and_tail_shrinks(){
-        let mut lib=TextureLibrary::with_white_layer();
-        let a=lib.push("a".into(),&[255;4],1,1);
-        let b=lib.push("b".into(),&[255;4],1,1);
-        let c=lib.push("c".into(),&[255;4],1,1);
-        let live=std::collections::BTreeSet::from([b]);
-        assert_eq!(lib.retire_unused(&live,&Default::default()),2);
-        assert_eq!(lib.len(),c as usize);
-        assert_eq!(lib.id_of("a"),None);assert_eq!(lib.id_of("b"),Some(b));
-        assert_eq!(lib.push("d".into(),&[127;4],1,1),a);
-        assert_eq!(lib.id_of("b"),Some(b));
+    fn released_texture_layers_are_reused_and_tail_shrinks() {
+        let mut lib = TextureLibrary::with_white_layer();
+        let a = lib.push("a".into(), &[255; 4], 1, 1);
+        let b = lib.push("b".into(), &[255; 4], 1, 1);
+        let c = lib.push("c".into(), &[255; 4], 1, 1);
+        let live = std::collections::BTreeSet::from([b]);
+        assert_eq!(lib.retire_unused(&live, &Default::default()), 2);
+        assert_eq!(lib.len(), c as usize);
+        assert_eq!(lib.id_of("a"), None);
+        assert_eq!(lib.id_of("b"), Some(b));
+        assert_eq!(lib.push("d".into(), &[127; 4], 1, 1), a);
+        assert_eq!(lib.id_of("b"), Some(b));
     }
 }

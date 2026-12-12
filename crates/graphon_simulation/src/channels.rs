@@ -184,10 +184,19 @@ impl ChannelLodManager {
     /// Reconcile an independently observed host state without spending a
     /// transition budget. This is not a request or a planned transition.
     /// Existing over-budget resources remain counted until actually retired.
-    pub fn observe(&mut self, channel: SimulationChannel, id: PersistentEntityId, lod: Lod, tick: u64) -> bool {
-        let Some(state) = self.data.states.get_mut(&channel) else { return false };
+    pub fn observe(
+        &mut self,
+        channel: SimulationChannel,
+        id: PersistentEntityId,
+        lod: Lod,
+        tick: u64,
+    ) -> bool {
+        let Some(state) = self.data.states.get_mut(&channel) else {
+            return false;
+        };
         if state.applied_tick.is_some_and(|t| t > tick)
-            || state.levels.get(&id).is_some_and(|s| s.1 > tick) {
+            || state.levels.get(&id).is_some_and(|s| s.1 > tick)
+        {
             return false;
         }
         if state.levels.get(&id).is_none_or(|s| s.0 != lod) {
@@ -383,7 +392,12 @@ impl ChannelLodManager {
     }
     /// Reserve admission before touching a synchronous host adapter. A failed
     /// adapter changes neither the confirmed state nor the transition budget.
-    pub fn apply_with(&mut self, plan: &ChannelPlan, decision: ChannelDecision, apply: impl FnOnce() -> bool) -> bool {
+    pub fn apply_with(
+        &mut self,
+        plan: &ChannelPlan,
+        decision: ChannelDecision,
+        apply: impl FnOnce() -> bool,
+    ) -> bool {
         let Some(p) = self.data.config.get(&plan.channel) else {
             return false;
         };
@@ -399,7 +413,11 @@ impl ChannelLodManager {
         {
             return false;
         }
-        let applied = if state.applied_tick == Some(plan.tick) { state.applied_count } else { 0 };
+        let applied = if state.applied_tick == Some(plan.tick) {
+            state.applied_count
+        } else {
+            0
+        };
         if applied >= p.distances.max_changes {
             return false;
         }
@@ -415,7 +433,9 @@ impl ChannelLodManager {
         }
         state.applied_tick = Some(plan.tick);
         state.applied_count = applied + 1;
-        state.levels.insert(decision.entity, (decision.desired, plan.tick));
+        state
+            .levels
+            .insert(decision.entity, (decision.desired, plan.tick));
         true
     }
 }
@@ -461,9 +481,17 @@ mod tests {
         assert_eq!(m.observed(Rendering, a.entity), None);
         assert!(m.observe(Rendering, a.entity, Lod::Full, 1));
         assert_eq!(m.observed(Rendering, a.entity), Some(Lod::Full));
-        let plan = m.plan(Rendering, 2, 0, &[a,b]).unwrap();
-        let retire = *plan.decisions.iter().find(|d| d.entity == a.entity).unwrap();
-        let promote = *plan.decisions.iter().find(|d| d.entity == b.entity).unwrap();
+        let plan = m.plan(Rendering, 2, 0, &[a, b]).unwrap();
+        let retire = *plan
+            .decisions
+            .iter()
+            .find(|d| d.entity == a.entity)
+            .unwrap();
+        let promote = *plan
+            .decisions
+            .iter()
+            .find(|d| d.entity == b.entity)
+            .unwrap();
         assert!(retire.allowed && promote.allowed);
         assert!(!m.apply_with(&plan, retire, || false));
         assert!(!m.apply_with(&plan, promote, || panic!("over-budget host call")));

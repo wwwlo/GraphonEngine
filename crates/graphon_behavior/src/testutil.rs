@@ -249,11 +249,15 @@ impl FakeHost {
 }
 
 impl BgHost for FakeHost {
-    fn perception_scan_interval(&self,_entity:u64)->f32{self.perception_interval}
-    fn perception_enabled(&self,_entity:u64)->bool{!self.perception_disabled}
-    fn find_by_tag_cached(&mut self,tag:&str,include_children:bool)->Vec<u64>{
-        self.perception_tag_queries+=1;
-        self.find_by_tag(tag,include_children)
+    fn perception_scan_interval(&self, _entity: u64) -> f32 {
+        self.perception_interval
+    }
+    fn perception_enabled(&self, _entity: u64) -> bool {
+        !self.perception_disabled
+    }
+    fn find_by_tag_cached(&mut self, tag: &str, include_children: bool) -> Vec<u64> {
+        self.perception_tag_queries += 1;
+        self.find_by_tag(tag, include_children)
     }
     fn load_scene_request(&mut self, scene: &str, _fade_s: f32) {
         self.scene_requests.push(scene.to_string());

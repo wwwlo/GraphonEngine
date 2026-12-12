@@ -649,7 +649,9 @@ impl World {
             self.particle_frame.draws.clear();
         }
         // Визуальные скрипты Play (этап 23b): события кадра → exec-проход.
-        if self.playing { self.alife_frame(dt); }
+        if self.playing {
+            self.alife_frame(dt);
+        }
         self.play_bg_before_physics(dt);
         // Ragdoll: снимок аним-поз костей кадра для переноса импульса при
         // будущей активации (скорость кости = (now − prev)/dt; снимок
@@ -1609,7 +1611,11 @@ impl World {
         self.materialize_surface_materials();
         self.recompute_hierarchy();
         self.touch();
-        if let Err(e)=self.alife_register_spawn(&[id],transform.w_axis.truncate()){log::warn!("{e}");self.remove_gameplay_object(id);return 0;}
+        if let Err(e) = self.alife_register_spawn(&[id], transform.w_axis.truncate()) {
+            log::warn!("{e}");
+            self.remove_gameplay_object(id);
+            return 0;
+        }
         id
     }
 
@@ -1637,7 +1643,11 @@ impl World {
         });
         self.recompute_hierarchy();
         self.touch();
-        if let Err(e)=self.alife_register_spawn(&[id],pos){log::warn!("{e}");self.remove_gameplay_object(id);return 0;}
+        if let Err(e) = self.alife_register_spawn(&[id], pos) {
+            log::warn!("{e}");
+            self.remove_gameplay_object(id);
+            return 0;
+        }
         id
     }
 
@@ -2013,7 +2023,9 @@ impl World {
     /// Назначить .geb заспавненной сущности (этап 47): загрузка + компиляция
     /// + запись в play_bg немедленно — актёр тикается со следующего кадра.
     pub fn attach_behavior(&mut self, id: u64, path: &str) -> Result<(), String> {
-        if self.simulation_behavior_assignment_locked(id){return Err("Behavior representation is suspended or transitioning".into())}
+        if self.simulation_behavior_assignment_locked(id) {
+            return Err("Behavior representation is suspended or transitioning".into());
+        }
         let uid = self.load_behavior_graph(path)?;
         let Some(g) = self.behavior_graphs.get(&uid) else {
             return Err(format!("{path}: граф не загрузился"));
@@ -2289,7 +2301,9 @@ impl World {
     /// Поза Play: из активной камеры-сущности, без неё — из текущей позы
     /// редактора (Play можно жать сразу, не спавня камеру). Снимок мира
     /// для отката берёт редактор ([`World::snapshot`]) ДО вызова.
-    pub fn start_play(&mut self) { self.start_play_with_alife(true); }
+    pub fn start_play(&mut self) {
+        self.start_play_with_alife(true);
+    }
 
     pub(super) fn start_play_with_alife(&mut self, initialize_alife: bool) {
         if self.playing {
@@ -2636,7 +2650,9 @@ impl World {
         // инициализации play_cam — трек активной камеры перекрывает её.
         self.start_sequence_play();
         self.update_deformable_animation(0.0);
-        if initialize_alife { self.alife_start(); }
+        if initialize_alife {
+            self.alife_start();
+        }
         log::info!(
             "play: камера в {:?}, yaw {:.2}, pitch {:.2}{}",
             [
@@ -3258,7 +3274,12 @@ impl World {
             // A portable action graph has exactly one execution owner.
             // A retained physical representation must not tick its stale
             // runtime while cognition owns the logical graph.
-            if self.alife_portable_graph_suspended(entity, entry.graph_uid, &entry.plan.graph, &entry.rt) {
+            if self.alife_portable_graph_suspended(
+                entity,
+                entry.graph_uid,
+                &entry.plan.graph,
+                &entry.rt,
+            ) {
                 entry.tick_accum = 0.0;
                 entry.pending_events.clear();
                 entry.skipped_frame = false;
@@ -3277,7 +3298,10 @@ impl World {
             let tick_interval = if entry.rt.is_resumable() {
                 0.0 // admitted by the shared simulation-clock rule above
             } else if schedule == crate::behavior_graph::BgSchedule::Frame {
-                entry.plan.tick_interval_at(camera_distance).max(self.alife_behavior_interval(entity))
+                entry
+                    .plan
+                    .tick_interval_at(camera_distance)
+                    .max(self.alife_behavior_interval(entity))
             } else {
                 0.0
             };
@@ -3510,8 +3534,12 @@ impl World {
                 self.nav_inflight.remove(&key);
             }
             match completion.downcast::<crate::world::NavTaskResult>() {
-                Ok(done) if current && generation == self.nav_epoch && request_key == Some(done.key)
-                    && self.simulation_local_navigation_enabled(done.key.0) => {
+                Ok(done)
+                    if current
+                        && generation == self.nav_epoch
+                        && request_key == Some(done.key)
+                        && self.simulation_local_navigation_enabled(done.key.0) =>
+                {
                     self.nav_ready.insert(
                         done.key,
                         crate::world::NavReady {
@@ -4139,14 +4167,33 @@ impl World {
     /// Единый путь регистрации тела: старт Play, спавн и enable.
     /// Build a ragdoll for a newly streamed or spawned skinned instance.
     pub(super) fn build_play_ragdoll(&mut self, index: usize) -> bool {
-        let Some(object) = self.instances.get(index) else { return false };
-        if !object.ragdoll || !object.enabled { return true }
-        if self.ragdolls.contains_key(&index) { return true }
-        let Some(skin) = self.meshes.skin_of(object.instance.mesh) else { return false };
-        let skel = crate::world::anim::pick_skeleton(self.animators.iter().find(|a| a.instance == index).and_then(|a| a.skeleton_asset).and_then(|u| self.skeleton_assets.get(&u)).map(|s| &**s), &skin.skeleton);
-        let Some(physics) = self.play_physics.as_mut() else { return false };
+        let Some(object) = self.instances.get(index) else {
+            return false;
+        };
+        if !object.ragdoll || !object.enabled {
+            return true;
+        }
+        if self.ragdolls.contains_key(&index) {
+            return true;
+        }
+        let Some(skin) = self.meshes.skin_of(object.instance.mesh) else {
+            return false;
+        };
+        let skel = crate::world::anim::pick_skeleton(
+            self.animators
+                .iter()
+                .find(|a| a.instance == index)
+                .and_then(|a| a.skeleton_asset)
+                .and_then(|u| self.skeleton_assets.get(&u))
+                .map(|s| &**s),
+            &skin.skeleton,
+        );
+        let Some(physics) = self.play_physics.as_mut() else {
+            return false;
+        };
         let rd = crate::world::ragdoll::build(object.id, object.instance.transform, skel, physics);
-        self.ragdolls.insert(index, rd); true
+        self.ragdolls.insert(index, rd);
+        true
     }
 
     pub(super) fn add_play_object_body(
@@ -4330,66 +4377,116 @@ impl World {
     /// Translate a closed assembly without recreating bodies or joints.
     /// All physics poses are preflighted; world transforms publish only after
     /// the complete physics operation succeeds. No fixed step runs in between.
-    pub(super) fn alife_translate_assembly(&mut self,ids:&std::collections::BTreeSet<u64>,delta:Vec3)->Result<(),String>{
-        self.alife_transform_assembly(ids,Mat4::from_translation(delta),glam::Quat::IDENTITY)
+    pub(super) fn alife_translate_assembly(
+        &mut self,
+        ids: &std::collections::BTreeSet<u64>,
+        delta: Vec3,
+    ) -> Result<(), String> {
+        self.alife_transform_assembly(ids, Mat4::from_translation(delta), glam::Quat::IDENTITY)
     }
 
-    pub(super) fn alife_transform_assembly(&mut self,ids:&std::collections::BTreeSet<u64>,motion:Mat4,rotation:glam::Quat)->Result<(),String>{
-        if !self.playing||!motion.is_finite()||!rotation.is_finite()||(rotation.length_squared()-1.).abs()>1e-4||ids.is_empty(){return Err("invalid assembly transform".into())}
-        let mut roots=Vec::new();
+    pub(super) fn alife_transform_assembly(
+        &mut self,
+        ids: &std::collections::BTreeSet<u64>,
+        motion: Mat4,
+        rotation: glam::Quat,
+    ) -> Result<(), String> {
+        if !self.playing
+            || !motion.is_finite()
+            || !rotation.is_finite()
+            || (rotation.length_squared() - 1.).abs() > 1e-4
+            || ids.is_empty()
+        {
+            return Err("invalid assembly transform".into());
+        }
+        let mut roots = Vec::new();
         for id in ids {
-            let (local,parent)=self.entity_local_parent_of(*id).ok_or("missing assembly node")?;
-            if parent.is_some_and(|p|!ids.contains(&p)){return Err("assembly has an external parent".into())}
-            if parent.is_none(){
-                let next=motion*local;
-                if !next.is_finite(){return Err("invalid translated local transform".into())}
-                if !self.instances.iter().any(|o|o.id==*id)&&!self.groups.iter().any(|o|o.id==*id){return Err("assembly root must be an object or group".into())}
-                roots.push((*id,next));
+            let (local, parent) = self
+                .entity_local_parent_of(*id)
+                .ok_or("missing assembly node")?;
+            if parent.is_some_and(|p| !ids.contains(&p)) {
+                return Err("assembly has an external parent".into());
+            }
+            if parent.is_none() {
+                let next = motion * local;
+                if !next.is_finite() {
+                    return Err("invalid translated local transform".into());
+                }
+                if !self.instances.iter().any(|o| o.id == *id)
+                    && !self.groups.iter().any(|o| o.id == *id)
+                {
+                    return Err("assembly root must be an object or group".into());
+                }
+                roots.push((*id, next));
             }
         }
-        let phys=self.play_physics.as_mut().ok_or("physics world is missing")?;
-        let mut poses=Vec::new();
+        let phys = self
+            .play_physics
+            .as_mut()
+            .ok_or("physics world is missing")?;
+        let mut poses = Vec::new();
         for id in ids {
-            if let Some(old)=phys.body_transform(*id){
-                let next=motion*old;
-                if !next.is_finite(){return Err("invalid translated body pose".into())}
-                let (lin,ang)=phys.body_velocities(*id).ok_or("missing body velocities")?;
-                poses.push((*id,old,next,lin,ang));
+            if let Some(old) = phys.body_transform(*id) {
+                let next = motion * old;
+                if !next.is_finite() {
+                    return Err("invalid translated body pose".into());
+                }
+                let (lin, ang) = phys.body_velocities(*id).ok_or("missing body velocities")?;
+                poses.push((*id, old, next, lin, ang));
             }
         }
-        let mut applied=0;
-        let mut success=true;
-        for (id,_,next,lin,ang) in &poses{
-            if !phys.teleport_body(*id,*next){success=false;break}
-            applied+=1;
+        let mut applied = 0;
+        let mut success = true;
+        for (id, _, next, lin, ang) in &poses {
+            if !phys.teleport_body(*id, *next) {
+                success = false;
+                break;
+            }
+            applied += 1;
             // Keep the relative motion of the assembly and all joint anchors.
-            if !phys.set_body_velocities(*id,rotation* *lin,rotation* *ang){success=false;break}
+            if !phys.set_body_velocities(*id, rotation * *lin, rotation * *ang) {
+                success = false;
+                break;
+            }
         }
-        if !success||applied!=poses.len(){
-            for (id,old,_,lin,ang) in &poses[..applied]{phys.teleport_body(*id,*old);phys.set_body_velocities(*id,*lin,*ang);}
-            return Err("assembly physics teleport failed".into())
+        if !success || applied != poses.len() {
+            for (id, old, _, lin, ang) in &poses[..applied] {
+                phys.teleport_body(*id, *old);
+                phys.set_body_velocities(*id, *lin, *ang);
+            }
+            return Err("assembly physics teleport failed".into());
         }
-        for (id,local) in roots{
-            if let Some(o)=self.instances.iter_mut().find(|o|o.id==id){o.local=local;}
-            else if let Some(g)=self.groups.iter_mut().find(|g|g.id==id){g.local=local;}
+        for (id, local) in roots {
+            if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
+                o.local = local;
+            } else if let Some(g) = self.groups.iter_mut().find(|g| g.id == id) {
+                g.local = local;
+            }
         }
         self.recompute_hierarchy();
         for o in &mut self.instances {
-            if ids.contains(&o.id){
-                o.instance.prev_transform=o.instance.transform;
-                self.play_fixed_previous.insert(o.id,o.local);
-                self.bg_grounded.remove(&o.id);self.bg_ground_entity.remove(&o.id);
-                self.bg_air_carrier_velocity.remove(&o.id);self.footsteps.reset_entity(o.id);
+            if ids.contains(&o.id) {
+                o.instance.prev_transform = o.instance.transform;
+                self.play_fixed_previous.insert(o.id, o.local);
+                self.bg_grounded.remove(&o.id);
+                self.bg_ground_entity.remove(&o.id);
+                self.bg_air_carrier_velocity.remove(&o.id);
+                self.footsteps.reset_entity(o.id);
             }
         }
         // Contacts against the old region must not carry the assembly back.
-        self.bg_ground_entity.retain(|_,ground|!ids.contains(ground));
-        if self.play_source_camera_id().is_some_and(|id|ids.contains(&id)){
-            self.play_cam.pos=motion.transform_point3(self.play_cam.pos);
-            let f=rotation*super::camera::camera_dir(self.play_cam.yaw,self.play_cam.pitch);
-            self.play_cam.yaw=f.z.atan2(f.x);self.play_cam.pitch=f.y.clamp(-1.,1.).asin();
+        self.bg_ground_entity
+            .retain(|_, ground| !ids.contains(ground));
+        if self
+            .play_source_camera_id()
+            .is_some_and(|id| ids.contains(&id))
+        {
+            self.play_cam.pos = motion.transform_point3(self.play_cam.pos);
+            let f = rotation * super::camera::camera_dir(self.play_cam.yaw, self.play_cam.pitch);
+            self.play_cam.yaw = f.z.atan2(f.x);
+            self.play_cam.pitch = f.y.clamp(-1., 1.).asin();
         }
-        *self.play_render_cache.get_mut()=PlayRenderCache::default();
+        *self.play_render_cache.get_mut() = PlayRenderCache::default();
         self.refresh_camera_render_models();
         Ok(())
     }
@@ -4666,8 +4763,13 @@ impl World {
         pitch: f32,
         trim: (f32, f32),
     ) {
-        let normalized=if self.alife_session.is_some(){self.ensure_audio_buffer(buffer);super::load::normalize_audio_buffer_key(buffer)}else{None};
-        let buffer=normalized.as_deref().unwrap_or(buffer);
+        let normalized = if self.alife_session.is_some() {
+            self.ensure_audio_buffer(buffer);
+            super::load::normalize_audio_buffer_key(buffer)
+        } else {
+            None
+        };
+        let buffer = normalized.as_deref().unwrap_or(buffer);
         let pos = self.bg_self_pos(id).unwrap_or(Vec3::ZERO);
         self.play_sound_requests.push(PlaySoundRequest {
             buffer: buffer.to_string(),
@@ -4694,8 +4796,13 @@ impl World {
         pitch: f32,
         trim: (f32, f32),
     ) {
-        let normalized=if self.alife_session.is_some(){self.ensure_audio_buffer(buffer);super::load::normalize_audio_buffer_key(buffer)}else{None};
-        let buffer=normalized.as_deref().unwrap_or(buffer);
+        let normalized = if self.alife_session.is_some() {
+            self.ensure_audio_buffer(buffer);
+            super::load::normalize_audio_buffer_key(buffer)
+        } else {
+            None
+        };
+        let buffer = normalized.as_deref().unwrap_or(buffer);
         if let Some(s) = self.bg_sounds.iter_mut().find(|s| s.name == key) {
             if s.buffer != buffer {
                 s.buffer = buffer.to_string();
@@ -5016,7 +5123,12 @@ impl World {
         self.nav_queue.retain(|(requester, _, _)| *requester != id);
         let executor = &self.nav_executor;
         self.nav_inflight.retain(|(requester, _, _), key| {
-            if *requester == id { executor.cancel(key); false } else { true }
+            if *requester == id {
+                executor.cancel(key);
+                false
+            } else {
+                true
+            }
         });
         self.bg_spatial_stamp = f32::NEG_INFINITY;
         for claims in self.bg_slots.values_mut() {
@@ -5028,14 +5140,16 @@ impl World {
     /// [`World::spawn_gameplay_object`]): вне undo — снимок Play откатит.
     /// Дети (объекты и пустышки) переезжают в корень, тело физики сносится.
     pub fn remove_gameplay_object(&mut self, id: u64) -> bool {
-        let previous = self.simulation_object_for_node(id).and_then(|_|self.world_transform_of(id));
+        let previous = self
+            .simulation_object_for_node(id)
+            .and_then(|_| self.world_transform_of(id));
         let removed = self.remove_gameplay_object_inner(id);
         // Отряды: ссылку забываем только когда сущности больше нет
         // (удалена или не существовала). Живой неподдерживаемый пул
         // (камера/эмиттер/декаль) остаётся целью — inner вернул false.
         if removed || !self.entity_exists(id) {
             self.bg_forget_entity(id);
-            self.alife_on_destroy(id,previous);
+            self.alife_on_destroy(id, previous);
             self.vehicle_telemetry.remove(&id);
             self.vehicle_resources.remove(&id);
             self.vehicle_drivetrain_commands.remove(&id);

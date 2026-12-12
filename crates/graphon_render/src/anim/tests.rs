@@ -2400,11 +2400,19 @@ fn simple_lod_clip_accepts_default_root_motion_toggle_but_rejects_root_motion_cl
     let mut controller = LayeredAnimator::new(skeleton.rest_local.clone());
     assert!(controller.root_motion);
     controller.play_on(0, 0, 0.0);
-    controller.layer_mut(0).unwrap().controller.set_time(0, 0.25);
+    controller
+        .layer_mut(0)
+        .unwrap()
+        .controller
+        .set_time(0, 0.25);
     assert_eq!(controller.simple_lod_clip(&clips).unwrap().time, 0.25);
     clips[0].root_motion = true;
     assert!(controller.simple_lod_clip(&clips).is_none());
     clips[0].root_motion = false;
-    controller.layer_mut(0).unwrap().controller.fade_to(0, 0.0, 1.0);
+    controller
+        .layer_mut(0)
+        .unwrap()
+        .controller
+        .fade_to(0, 0.0, 1.0);
     assert!(controller.simple_lod_clip(&clips).is_none());
 }
