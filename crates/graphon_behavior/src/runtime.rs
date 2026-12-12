@@ -948,6 +948,16 @@ fn tick_resumable(
     host: &mut dyn BgHost, self_id: u64, plan: &BgPlan,
     rt: &mut BgRuntime, frame: &BgFrame, budget: u32,
 ) {
+    // All portable data reads use the integer simulation clock, never the
+    // render-frame delta. A slice (including nested calls) observes one tick.
+    let simulation_frame = host.alife_simulation_clock(self_id).filter(|(_, quantum)| *quantum != 0)
+        .map(|(now, quantum)| BgFrame {
+            dt: (quantum as f64 / 1_000_000.0) as f32,
+            play_time: (now as f64 * quantum as f64 / 1_000_000.0) as f32,
+            root_plan_uid: frame.root_plan_uid, input: frame.input, events: frame.events,
+            trace: frame.trace, debug: frame.debug,
+        });
+    let frame = simulation_frame.as_ref().unwrap_or(frame);
     let work = host.alife_execution_state(self_id).2;
     if rt.continuation.is_active() && rt.continuation.work != work {
         // A cancelled/replaced invocation must not execute stale commands.

@@ -45,10 +45,12 @@ impl PortableActionPlan {
         let compiled = Self{graph,plan,dependencies,subplans};
         if !has_latent {
             let mut runtime=compiled.new_runtime();
+            let mut now=0;
             for _ in 0..2 {
                 let mut completed=false;
                 for _ in 0..128 {
-                    if compiled.advance(&mut runtime,1,"2","3","4","5","0","Abstract")?==PortableActionOutcome::Advanced{
+                    now+=1;
+                    if compiled.advance_at(&mut runtime,1,"2","3","4","5","0","Abstract",now,50_000)?==PortableActionOutcome::Advanced{
                         completed=true;
                         break;
                     }
@@ -70,7 +72,7 @@ impl PortableActionPlan {
         let allowed=["on-update","on-start","alife-get-intent","alife-advance-action",
                      "alife-agent-id","alife-get-goal","alife-execution-state",
                      "get-var","set-var","get-var-vec3","set-var-vec3","constant-scalar","constant-bool",
-                     "add","subtract","multiply","divide","compare","not","and","branch","sequence","while","for","break","continue","delay","wait","run-graph"];
+                     "add","subtract","multiply","divide","compare","not","and","branch","sequence","while","for","break","continue","delay","wait","run-graph","time","delta-time"];
         if graph.nodes.iter().any(|n|!allowed.contains(&n.kind.as_str())){
             return Err(PortableActionError::Unsupported);
         }
@@ -258,6 +260,10 @@ impl PortableActionPlan {
 
     fn advance_with_clock(&self,rt:&mut BgRuntime,id:u64,action:&str,token:&str,goal:&str,work:&str,cursor:&str,lod:&str,clock:Option<(u64,u64)>)->Result<PortableActionOutcome,PortableActionError>{
         if id==0||token.is_empty(){return Err(PortableActionError::NoCommand)}
+        if clock.is_none() && std::iter::once(&self.graph).chain(self.dependencies.values())
+            .any(|g|g.nodes.iter().any(|n|matches!(n.kind.as_str(),"time"|"delta-time"))){
+            return Err(PortableActionError::InvalidContext);
+        }
         let before=self.capture_context(rt)?;
         rt.enable_resumable();
         let mut host=LogicalHost{id,action,token,goal,work,cursor,lod,clock,subplans:Some(&self.subplans),commands:0,invalid:false};
@@ -919,6 +925,43 @@ edges:
         let mut persistent=root.clone();
         persistent.nodes.iter_mut().find(|n|n.kind=="run-graph").unwrap().params.insert("restart".into(),crate::BgParamValue::Str("persistent".into()));
         assert!(matches!(PortableActionPlan::compile_bundle(persistent,deps),Err(PortableActionError::Unsupported)));
+    }
+
+    #[test]
+    fn portable_time_and_delta_use_simulation_clock_on_both_hosts(){
+        let mut graph:BehaviorGraph=serde_yaml_ng::from_str(include_str!("../../../assets/behaviors/simulation_action.geb")).unwrap();
+        let fragment:BehaviorGraph=serde_yaml_ng::from_str(r#"
+version: 2
+vars:
+  - { name: t, value: 0.0 }
+  - { name: dt, value: 0.0 }
+nodes:
+  - { id: 8, pos: [0.0, 0.0], kind: time }
+  - { id: 9, pos: [0.0, 0.0], kind: delta-time }
+  - { id: 10, pos: [0.0, 0.0], kind: set-var, params: { var: t } }
+  - { id: 11, pos: [0.0, 0.0], kind: set-var, params: { var: dt } }
+edges:
+  - { from_node: 1, from_port: 0, to_node: 10, to_port: 0 }
+  - { from_node: 10, from_port: 0, to_node: 11, to_port: 0 }
+  - { from_node: 11, from_port: 0, to_node: 2, to_port: 0 }
+  - { from_node: 8, from_port: 0, to_node: 10, to_port: 1 }
+  - { from_node: 9, from_port: 0, to_node: 11, to_port: 1 }
+"#).unwrap();
+        graph.edges.retain(|e|!(e.from_node==1&&e.to_node==2));
+        graph.nodes.extend(fragment.nodes);graph.edges.extend(fragment.edges);graph.vars.extend(fragment.vars);
+        let plan=PortableActionPlan::compile(graph).unwrap();
+        let mut rt=plan.new_runtime();
+        assert!(plan.advance(&mut rt,1,"2","3","4","5","0","Abstract").is_err());
+        assert_eq!(plan.advance_at(&mut rt,1,"2","3","4","5","0","Abstract",100,50_000).unwrap(),PortableActionOutcome::Advanced);
+        assert_eq!(rt.vars,vec![BgValue::F32(5.),BgValue::F32(0.05)]);
+        let saved=plan.capture_context(&rt).unwrap();
+        let mut physical=BgRuntime::from_graph(plan.graph());
+        plan.restore_context(&mut physical,&saved).unwrap();
+        let mut host=LogicalHost{id:91,action:"2",token:"4",goal:"4",work:"5",cursor:"0",lod:"Full",clock:Some((101,50_000)),subplans:Some(&plan.subplans),commands:0,invalid:false};
+        let frame=BgFrame{dt:9.,play_time:999.,root_plan_uid:plan.plan.plan_uid,input:&NoInput,events:&[],trace:false,debug:None};
+        crate::runtime::tick(&mut host,91,&plan.plan,&mut physical,&frame);
+        assert_eq!(host.commands,1);
+        assert_eq!(physical.vars,vec![BgValue::F32(5.05),BgValue::F32(0.05)]);
     }
 
     fn long_counter_graph()->BehaviorGraph{

@@ -413,3 +413,15 @@ Headless fixture читает новые и старые имена, профи�
 cargo check --locked -p graphon_app --all-targets прошёл. Тесты миграции
 скомпилированы, но не выполнены; функциональный паритет Play и headless
 roundtrip ещё требует проверки. Этап 10 не начат.
+
+## Portable Simulation Clock — Time / DeltaTime
+
+Portable execution slices (including nested fresh RunGraph calls) use
+WorldClock.tick * tick_micros for Time and the fixed tick quantum for
+DeltaTime. Ordinary nonportable graphs keep render-frame time. The logical
+API without a clock rejects graphs reading Time/DeltaTime; compile smoke
+tests use a synthetic fixed clock. Time is simulation time, not the
+elapsed duration of a budget slice or of a suspended wait.
+Verification: 19 portable_action tests passed, including a handoff to a
+host with intentionally inconsistent render time and dt.
+Activation cadence and budget admission are separate from clock reads.
