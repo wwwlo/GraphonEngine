@@ -56,7 +56,9 @@ fn frame_cadence_equivalence() {
 fn checkpoint_vs_uninterrupted_replay() {
     let baseline=replay(fixture(40,13),&vec![100_000;120]);
     let half=replay(fixture(40,13),&vec![100_000;60]);
-    let restored=LivingWorld::restore(half.checkpoint()).unwrap();
+    let yaml=serde_yaml_ng::to_string(&half.checkpoint()).unwrap();
+    let checkpoint:LivingWorldCheckpoint=serde_yaml_ng::from_str(&yaml).unwrap();
+    let restored=LivingWorld::restore(checkpoint).unwrap();
     let resumed=replay(restored,&vec![100_000;60]);
     assert_eq!(digest(&baseline),digest(&resumed));
 }

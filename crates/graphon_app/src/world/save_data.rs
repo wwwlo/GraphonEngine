@@ -409,6 +409,9 @@ impl SaveFile {
             );
         }
         f.version = GESAVE_VERSION;
+        if let Some(simulation) = &mut f.runtime.alife {
+            simulation.schema = 3;
+        }
         Ok(f)
     }
 

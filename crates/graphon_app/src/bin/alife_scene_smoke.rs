@@ -254,9 +254,28 @@ fn main() {
         .expect("capture save");
     save.save_to_file(save_path).expect("write save");
     let before = world.alife_debug_snapshot(None, 100).unwrap();
-    world
-        .apply_save(&SaveFile::load(save_path).expect("read save"))
-        .expect("restore save");
+    let saved = SaveFile::load(save_path).expect("read save");
+    let yaml = saved.to_yaml().expect("serialize canonical save");
+    assert!(yaml.starts_with("version: 2\n"));
+    assert!(yaml.contains("\n  simulation:\n    schema: 3\n"));
+    let legacy_yaml = yaml
+        .replacen("version: 2\n", "version: 1\n", 1)
+        .replacen("\n  simulation:\n    schema: 3\n", "\n  alife:\n    schema: 2\n", 1);
+    let migrated = SaveFile::from_yaml(&legacy_yaml).expect("migrate populated legacy save");
+    assert_eq!(migrated.version, 2);
+    assert_eq!(migrated.runtime.alife.as_ref().unwrap().schema, 3);
+    assert_eq!(migrated.to_yaml().unwrap(), yaml);
+    println!("SIMULATION_LEGACY_SAVE PASS");
+    // Reject malformed ownership before touching the live world.
+    let mut invalid = SaveFile::from_yaml(&yaml).expect("decode saved state");
+    invalid.runtime.alife.as_mut().unwrap().bindings[0].2.push(0);
+    let state_before = world.capture_save("transaction probe").unwrap().to_yaml().unwrap();
+    assert!(world.apply_save(&invalid).is_err(), "invalid binding accepted");
+    let state_after = world.capture_save("transaction probe").unwrap().to_yaml().unwrap();
+    assert_eq!(state_before, state_after, "failed restore changed the live world");
+    world.alife_validate_residency().expect("ownership after rejected load");
+    println!("SIMULATION_REJECTED_SAVE_ATOMIC PASS");
+    world.apply_save(&migrated).expect("restore migrated save");
     let after = world.alife_debug_snapshot(None, 100).unwrap();
     assert_eq!(before.tick, after.tick);
     assert_eq!(before.total_agents, after.total_agents);

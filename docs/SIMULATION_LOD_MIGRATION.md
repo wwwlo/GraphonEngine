@@ -502,3 +502,25 @@ startup of every region remain separate checks. Named actions were zero in
 the final smoke snapshot; sustained action execution is not proven.
 Logs: logs/builds/simulation_lod_stage11_scene.log and
 logs/builds/simulation_lod_stage11_headless.log.
+
+## Stage 12 — serialized save conformance
+
+SaveFile::from_yaml now upgrades the outer simulation schema to 3 after
+rejecting unsupported versions. Headless --roundtrip encodes and decodes
+the checkpoint with serde_yaml_ng at the midpoint and compares the entire
+checkpoint debug representation against an independent uninterrupted run.
+The hash is a diagnostic only, not the equality criterion. The core replay
+test also uses a serialized checkpoint. Scene smoke checks a populated
+legacy version 1 / alife / schema 2 document, canonical rewrite equality,
+and rejection of a malformed entity binding without changing the live save.
+
+Verification: 259 passed, 0 failed, 2 ignored across graphon_alife,
+graphon_simulation and graphon_behavior (including doc test).
+Headless fixture seed 42, 300 ticks: YAML at tick 150 (38484 bytes),
+ALIFE_YAML_PARITY PASS, fingerprint 74904a79b53cc449, P50/P95/P99
+8/24/46 us, zero deferred jobs. Scene smoke: SIMULATION_LEGACY_SAVE PASS,
+SIMULATION_REJECTED_SAVE_ATOMIC PASS, ALIFE_SCENE_SMOKE PASS.
+Logs: logs/builds/simulation_lod_stage12_{core,headless,scene}.log.
+This proves the tested checkpoint and malformed binding case, not every
+possible invalid runtime section or in-flight asynchronous transition.
+Full GPU/editor Play parity and general asynchronous save remain open.

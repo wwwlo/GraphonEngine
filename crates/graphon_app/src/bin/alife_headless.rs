@@ -131,12 +131,14 @@ fn build(opt:&Options)->Result<LivingWorld,String>{
     world.initialize_decisions();
     Ok(world)
 }
-fn canonical(world:&LivingWorld)->u64 {
-    let debug=format!("{:?}",world.checkpoint());
-    debug.bytes().fold(0xcbf29ce484222325u64,|acc,b|
+fn canonical(world:&LivingWorld)->String {
+    format!("{:?}",world.checkpoint())
+}
+fn fingerprint(state:&str)->u64 {
+    state.bytes().fold(0xcbf29ce484222325u64,|acc,b|
         acc.wrapping_mul(0x100000001b3)^u64::from(b))
 }
-fn run(mut world:LivingWorld,opt:&Options)->Result<(u64,Vec<(u64,u64,u64,usize,usize,u64)>),String>{
+fn run(mut world:LivingWorld,opt:&Options)->Result<(String,Vec<(u64,u64,u64,usize,usize,u64)>),String>{
     let mut executor=SerialExecutor;
     let mut reports=Vec::new();
     let mut samples=Vec::new();
@@ -146,9 +148,14 @@ fn run(mut world:LivingWorld,opt:&Options)->Result<(u64,Vec<(u64,u64,u64,usize,u
         world.advance(Duration::from_micros(quantum),&mut executor,|_|Action::None,&mut reports)
             .map_err(|e|format!("tick {}: {e:?}",index+1))?;
         let elapsed=started.elapsed().as_micros().min(u64::MAX as u128) as u64;
-        if opt.roundtrip && index==opt.ticks/2{
-            world=LivingWorld::restore(world.checkpoint())
+        if opt.roundtrip && index==(opt.ticks-1)/2{
+            let yaml=serde_yaml_ng::to_string(&world.checkpoint())
+                .map_err(|e|format!("checkpoint YAML encode: {e}"))?;
+            let saved:LivingWorldCheckpoint=serde_yaml_ng::from_str(&yaml)
+                .map_err(|e|format!("checkpoint YAML decode: {e}"))?;
+            world=LivingWorld::restore(saved)
                 .map_err(|e|format!("checkpoint roundtrip: {e:?}"))?;
+            println!("ALIFE_YAML_ROUNDTRIP tick={} bytes={}",index+1,yaml.len());
         }
         let metric=world.runtime().metrics();
         samples.push((world.runtime().clock().tick().get(),elapsed,
@@ -173,7 +180,18 @@ fn main(){
         let total=Instant::now();
         let world=build(&options)?;
         let agents=world.runtime().registry().len();
-        let (digest,records)=run(world,&options)?;
+        let (state,records)=run(world,&options)?;
+        let elapsed_ms=total.elapsed().as_millis();
+        let digest=fingerprint(&state);
+        if options.roundtrip {
+            let mut uninterrupted=options.clone();
+            uninterrupted.roundtrip=false;
+            let (baseline,_)=run(build(&uninterrupted)?,&uninterrupted)?;
+            if state!=baseline {
+                return Err(format!("checkpoint replay diverged: restored={digest:016x} uninterrupted={:016x}",fingerprint(&baseline)));
+            }
+            println!("ALIFE_YAML_PARITY PASS fingerprint={digest:016x}");
+        }
         if let Some(path)=&options.csv{write_csv(path,&records)?;}
         let mut wall=records.iter().map(|s|s.1).collect::<Vec<_>>();
         let mut core=records.iter().map(|s|s.2).collect::<Vec<_>>();
@@ -185,7 +203,7 @@ fn main(){
             options.seed,agents,options.ticks,digest,
             p(&wall,50),p(&wall,95),p(&wall,99),
             p(&core,50),p(&core,95),p(&core,99),
-            max_deferred,max_age,total.elapsed().as_millis(),options.roundtrip);
+            max_deferred,max_age,elapsed_ms,options.roundtrip);
         if options.fixture.is_none() && agents==1000 {
             println!("ALIFE_GATE status=NOT_MEASURED reason=synthetic fixture has no materialized Play agents; core_us excludes strategic and rendering/physics costs");
         }
