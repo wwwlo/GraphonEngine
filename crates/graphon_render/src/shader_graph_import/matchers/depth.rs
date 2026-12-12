@@ -3,6 +3,39 @@
 //! ChainLoad), число уровней пирамиды (textureNumLevels).
 use super::*;
 
+/// DepthFade is a single screen-space node, not a chain of generic math
+/// and compute-depth nodes. Match its raw expression before extracting calls.
+pub(crate) fn match_depth_fade(im: &BlockParse, r: &Rhs) -> Result<Option<Matched>, SgImportError> {
+    let Rhs::Call(name, args) = r else {
+        return Ok(None);
+    };
+    if name != "smoothstep" || args.len() != 3 || args[0].render() != "0.0" {
+        return Ok(None);
+    }
+    let Rhs::Call(max_name, max_args) = &args[1] else {
+        return Ok(None);
+    };
+    if max_name != "max" || max_args.len() != 2 || max_args[1].render() != "1e-5" {
+        return Ok(None);
+    }
+    let Rhs::Bin(op, scene, frag) = &args[2] else {
+        return Ok(None);
+    };
+    let norm = |s: String| s.replace(' ', "");
+    if op != "-"
+        || norm(scene.render()) != "linear_depth(textureLoad(g_depth,vec2i(in.pos.xy),0))"
+        || norm(frag.render()) != "linear_depth(in.pos.z)"
+    {
+        return Ok(None);
+    }
+    Ok(Some(Matched {
+        kind: SgNodeKind::DepthFade,
+        in_ports: vec![im.bind_slot(&max_args[0], "0.5", false)?],
+        out_port: 0,
+        out_ty: (false, 1),
+    }))
+}
+
 pub(crate) fn match_depth(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>, SgImportError> {
     let Rhs::Call(name, args) = r else {
         return Ok(None);

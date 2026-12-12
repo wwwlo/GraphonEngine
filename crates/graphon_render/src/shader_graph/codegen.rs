@@ -5264,7 +5264,7 @@ impl<'g> Codegen<'g> {
         };
         // Направление луча (мир): Снелл на входе (η = 1/ior) или зеркало.
         let dir = match mode {
-            SgProbeMode::Refract => format!("dielectric_refract(unit_rd, {n}, 1.0 / {ior})"),
+            SgProbeMode::Refract => format!("glass_refract(unit_rd, {n}, {ior}, exiting)"),
             SgProbeMode::Reflect => format!("reflect(unit_rd, {n})"),
         };
         Ok(vec![

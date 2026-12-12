@@ -42,6 +42,16 @@ fn probe_dir_shape(dir: &Rhs) -> Option<(crate::shader_graph::SgProbeMode, Probe
         return None;
     };
     match (fn_name.as_str(), fa.as_slice()) {
+        ("glass_refract", [a, n, ior, side]) => {
+            if a.render() != "unit_rd" || side.render() != "exiting" {
+                return None;
+            }
+            Some((
+                crate::shader_graph::SgProbeMode::Refract,
+                probe_normal(n)?,
+                probe_ior_value(ior)?,
+            ))
+        }
         ("dielectric_refract", [a, n, eta]) => {
             if a.render() != "unit_rd" {
                 return None;
@@ -81,6 +91,15 @@ fn probe_normal(n: &Rhs) -> Option<ProbeNormal> {
 }
 
 /// eta преломления: `(1.0 / ior)` (порт на дефолте) или `(1.0 / <литерал>)`.
+fn probe_ior_value(ior: &Rhs) -> Option<PortVal> {
+    match ior {
+        Rhs::Raw(s) if s == "ior" => Some(PortVal::Free),
+        Rhs::Lit(v) => Some(PortVal::ConstScalar(v.parse().ok()?)),
+        Rhs::Ref(n, p) => Some(PortVal::Edge(*n, *p)),
+        _ => None,
+    }
+}
+
 fn probe_ior(eta: &Rhs) -> Option<PortVal> {
     let Rhs::Bin(iop, il, ir) = eta else {
         return None;
@@ -88,11 +107,7 @@ fn probe_ior(eta: &Rhs) -> Option<PortVal> {
     if iop != "/" || il.render() != "1.0" {
         return None;
     }
-    match &**ir {
-        Rhs::Raw(s) if s == "ior" => Some(PortVal::Free),
-        Rhs::Lit(v) => Some(PortVal::ConstScalar(v.parse().ok()?)),
-        _ => None,
-    }
+    probe_ior_value(ir)
 }
 
 /// Плоский мировой луч фолбэка color-строки: `dielectric_refract(unit_rd,
@@ -104,6 +119,14 @@ fn probe_world_dir_shape(dir: &Rhs) -> Option<crate::shader_graph::SgProbeMode> 
         return None;
     };
     match (name.as_str(), fa.as_slice()) {
+        ("glass_refract", [a, n, ior, side]) => {
+            if a.render() != "unit_rd" || side.render() != "exiting" {
+                return None;
+            }
+            probe_normal(n)?;
+            probe_ior_value(ior)?;
+            Some(crate::shader_graph::SgProbeMode::Refract)
+        }
         ("dielectric_refract", [a, n, eta]) => {
             if a.render() != "unit_rd" {
                 return None;
@@ -153,6 +176,13 @@ pub(crate) fn match_probe_let(
                     PortVal::Edge(n, p)
                 }
                 ProbeNormal::Default => PortVal::Free,
+            };
+            let ior = match ior {
+                PortVal::Edge(n, p) => {
+                    let (n, p) = im.resolve(n, p);
+                    PortVal::Edge(n, p)
+                }
+                other => other,
             };
             return Ok(Some(Matched {
                 kind: SgNodeKind::ScreenProbe { mode },
@@ -620,6 +650,39 @@ pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
     let Rhs::Call(name, args) = r else {
         return Ok(None);
     };
+    let glass = match (name.as_str(), args.as_slice()) {
+        ("glass_dielectric_fresnel", [rd, _, _, side])
+            if rd.render() == "unit_rd" && side.render() == "exiting" =>
+        {
+            Some((SgNodeKind::GlassFresnel, &args[1..3]))
+        }
+        ("glass_safe_scene_uv", [_, frag]) if frag.render() == "in.pos" => {
+            Some((SgNodeKind::DepthSafeScreenUv, &args[..1]))
+        }
+        ("glass_transmittance", [_, _, _, _, pos, side])
+            if pos.render() == "p_view" && side.render() == "exiting" =>
+        {
+            Some((SgNodeKind::GlassTransmittance, &args[..4]))
+        }
+        ("glass_entering", [side]) if side.render() == "exiting" => {
+            Some((SgNodeKind::GlassEntering, &args[..0]))
+        }
+        _ => None,
+    };
+    if let Some((kind, explicit_args)) = glass {
+        let in_ports = explicit_args
+            .iter()
+            .zip(kind.inputs())
+            .map(|(arg, port)| im.bind_slot(arg, &port.default, port.ty.is_bool()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let out_ty = fixed_out(&kind);
+        return Ok(Some(Matched {
+            kind,
+            in_ports,
+            out_port: 0,
+            out_ty,
+        }));
+    }
     if name == "normalize" && args.len() == 1 {
         if let Some(m) = match_sample_normal(im, &args[0])? {
             return Ok(Some(m));

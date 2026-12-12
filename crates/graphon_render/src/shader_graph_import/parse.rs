@@ -697,6 +697,11 @@ impl BlockParse {
             }
             return Ok(());
         }
+        if let Some(m) = crate::shader_graph_import::match_depth_fade(self, &rhs)? {
+            self.outs.insert((id, m.out_port), m.out_ty);
+            self.nodes.push((id, m.kind, m.in_ports));
+            return Ok(());
+        }
         // Вложенные вызовы — отдельные узлы; верхнеуровневый остаётся
         // match_let'у (там id lhs и мерж много-выходных).
         let top_is_fn = matches!(&rhs, Rhs::Call(n, _) if self.fn_defs.contains_key(n) || codegen_fn_arity(n).is_some());

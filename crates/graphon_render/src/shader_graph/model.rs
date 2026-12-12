@@ -1950,6 +1950,14 @@ pub enum SgNodeKind {
     /// скоуп fs_glass, как у ScreenProbe; g_depth биндят обе glass-группы
     /// (bgl_glass/bgl_glass_sg, g1b3).
     DepthFade,
+    /// Side-aware dielectric Fresnel, including total internal reflection.
+    GlassFresnel,
+    /// Reject screen UV samples whose color footprint contains foreground geometry.
+    DepthSafeScreenUv,
+    /// RGB Beer-Lambert transmittance of the sampled or camera-side medium path.
+    GlassTransmittance,
+    /// 1 on the entering/front side of the dielectric, 0 on the exiting side.
+    GlassEntering,
 
     // ── Planar reflections (Etaz 5 plana otrazheniy) ──
     /// Plavnoe otrazhenie: cvet zerkalnogo kadra vody v tochke poverhnosti.
