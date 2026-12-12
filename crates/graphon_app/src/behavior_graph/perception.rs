@@ -207,6 +207,11 @@ impl BgNodeDef for FindTarget {
         Some(Box::new(s.into_state()))
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        if !cx.host.perception_enabled(cx.self_id) {
+            cx.rt.local_remove(node.id);
+            cx.next();
+            return;
+        }
         let target_tag = node.param_str("target_tag");
         let include_children = node.param_bool("include_children", false);
         let range = node.param_f32("range", 20.0).max(0.0);
@@ -407,7 +412,11 @@ impl BgNodeDef for FindTarget {
     fn eval_out(&self, node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         // Порты 1..4: цель/дистанция/видна/последняя известная позиция;
         // нет цели — 0/0/false/нулевой Vec3.
-        let hit = cx.rt.local_ref::<FindTargetState>(node.id).copied();
+        let hit = if cx.host.perception_enabled(cx.self_id) {
+            cx.rt.local_ref::<FindTargetState>(node.id).copied()
+        } else {
+            None
+        };
         Some(match (hit, port) {
             (Some(h), 1) => BgValue::Entity(h.last_target),
             (Some(h), 2) => BgValue::F32(h.dist),
@@ -487,6 +496,37 @@ mod tests {
         host.tags.entry(id).or_default().push(name.to_string());
     }
 
+    #[test]
+    fn detached_perception_masks_cached_outputs_and_performs_no_queries() {
+        let plan=enemy_plan();
+        let mut host=FakeHost::default();
+        host.perception_interval=10.0;
+        host.positions.insert(SELF,Vec3::ZERO);
+        host.positions.insert(10,Vec3::new(0.,0.,-5.));
+        tag(&mut host,10,"enemy");
+        let mut rt=BgRuntime::from_graph(&plan.graph);
+        tick_fake(&mut host,0.0,&IDLE,&plan,&mut rt);
+        assert_eq!(out_of(&plan,&mut rt,&host,2,1),BgValue::Entity(10));
+        assert_eq!(out_of(&plan,&mut rt,&host,2,3),BgValue::Bool(true));
+        let scans=host.perception_tag_queries;
+        let rays=host.ray_calls;
+        assert!(scans>0&&rays>0);
+        host.perception_disabled=true;
+        // Mask immediately even before the next sensor activation.
+        assert_eq!(out_of(&plan,&mut rt,&host,2,1),BgValue::Entity(0));
+        assert_eq!(out_of(&plan,&mut rt,&host,2,3),BgValue::Bool(false));
+        tick_fake(&mut host,0.1,&IDLE,&plan,&mut rt);
+        assert!(rt.local_ref::<FindTargetState>(2).is_none());
+        assert_eq!(host.perception_tag_queries,scans);
+        assert_eq!(host.ray_calls,rays);
+        host.positions.insert(11,Vec3::new(0.,0.,-2.));
+        tag(&mut host,11,"enemy");
+        host.perception_disabled=false;
+        tick_fake(&mut host,0.2,&IDLE,&plan,&mut rt);
+        assert_eq!(out_of(&plan,&mut rt,&host,2,1),BgValue::Entity(11));
+        assert_eq!(host.perception_tag_queries,scans+1);
+        assert!(host.ray_calls>rays);
+    }
     #[test]
     fn reduced_perception_rescans_on_deadline_and_revalidates_los(){
         let plan=enemy_plan();

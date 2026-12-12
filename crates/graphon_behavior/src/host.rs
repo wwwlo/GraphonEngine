@@ -399,6 +399,8 @@ pub struct BgSplineSample {
 pub trait BgHost {
     /// Minimum interval between broad perception scans. Default is unrestricted.
     fn perception_scan_interval(&self,_entity:u64)->f32{0.0}
+    /// Live sensor admission; disabled sensors must not publish cached visibility.
+    fn perception_enabled(&self,_entity:u64)->bool{true}
     /// Schedule owned work; workers must never borrow the world.
     fn submit_async(
         &mut self,

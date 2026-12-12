@@ -2471,6 +2471,7 @@ fn bg_spline_sample(sample: crate::spline::SplineSample) -> graphon_behavior::Bg
 
 impl crate::behavior_graph::BgHost for World {
     fn perception_scan_interval(&self,entity:u64)->f32{self.simulation_perception_interval(entity)}
+    fn perception_enabled(&self,entity:u64)->bool{self.simulation_local_perception_enabled(entity)}
     fn deformable_vertex_count(&self, id: u64) -> Option<u32> {
         let active = self.deformable_play.as_ref()?.entities.get(&id)?;
         u32::try_from(active.asset.as_ref()?.mesh().rest_positions.len()).ok()

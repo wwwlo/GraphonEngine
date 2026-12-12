@@ -841,3 +841,23 @@ saved owner, loaded/dormant YAML roundtrip, independent physics and
 fresh path after resume verified. SIMULATION_INDEPENDENT_NAVIGATION PASS,
 ALIFE_SCENE_SMOKE PASS. Logs: simulation_lod_stage14g_core.log and
 simulation_lod_stage14g_scene.log.
+
+## Stage 14h - independent local Perception sensor representation
+
+Registered mesh owners with a FindTarget sensor can detach its local
+perception representation independently of Behavior and Rendering.
+Detach removes the sensor local state and cached payload; execution
+does not scan tags or cast visibility rays while detached, and read
+outputs are masked immediately. Reattach performs a fresh scan.
+The optional suspended_perception map is checked for persistent
+ownership during loaded/dormant save, streaming, transfer and restore.
+Scope: FindTarget only, not global logical cognition or other raycast
+consumers. Local target memory is intentionally retired, not preserved.
+
+Verification: graphon_behavior 197 passed, 1 ignored; targeted
+graphon_app perception suite 22 passed, 0 failed. Scene smoke exited 0:
+SIMULATION_INDEPENDENT_PERCEPTION PASS and ALIFE_SCENE_SMOKE PASS,
+including independent Behavior/Rendering, invalid owner rejection,
+loaded/dormant YAML roundtrip and sensor reacquisition.
+Logs: simulation_lod_stage14h_core.log,
+simulation_lod_stage14h_perception.log and simulation_lod_stage14h_scene.log.

@@ -426,6 +426,34 @@ fn main() {
     }
     assert!(world.simulation_physics_body(b));
     world.behavior_async_navigation=async_navigation;
+    // Exercise a real fixed-update FindTarget sensor without removing Behavior.
+    let sensor_node=world.spawn_gameplay_object("perception probe","cube",
+        glam::Mat4::from_translation(Vec3::new(102.,8.,8.)),None);
+    assert_ne!(sensor_node,0);
+    let sensor_id=world.simulation_register_entity(sensor_node,SimulationEntityKind::Dynamic,SimulationProfile::default()).unwrap();
+    world.attach_behavior(sensor_node,"behaviors/ai_demo/guard.geb").unwrap();
+    world.update(0.05);
+    let sensor_before=world.capture_save("active sensor").unwrap();
+    let sensor_runtime=sensor_before.runtime.bg.iter().find(|p|p.entity==sensor_node).unwrap();
+    assert!(sensor_runtime.rt.locals.iter().any(|l|l.node==2));
+    assert!(BgHost::perception_enabled(&world,sensor_node));
+    world.simulation_request_perception(sensor_id,false,10).unwrap();
+    assert!(world.simulation_perception_pending(sensor_id));
+    world.update(0.05);
+    assert!(world.simulation_perception_suspended(sensor_id));
+    assert!(!world.simulation_perception_pending(sensor_id));
+    assert!(!BgHost::perception_enabled(&world,sensor_node));
+    assert!(world.has_behavior(sensor_node));
+    assert!(world.extract(1.6,60.,0.1,1000.).instances.iter().any(|o|o.object_id==sensor_node));
+    let sensor_detached=world.capture_save("detached sensor").unwrap();
+    let sensor_runtime=sensor_detached.runtime.bg.iter().find(|p|p.entity==sensor_node).unwrap();
+    assert!(!sensor_runtime.rt.locals.iter().any(|l|l.node==2));
+    let mut invalid=SaveFile::from_yaml(&sensor_detached.to_yaml().unwrap()).unwrap();
+    invalid.runtime.alife.as_mut().unwrap().suspended_perception.insert(sensor_id,physical);
+    assert!(world.apply_save(&invalid).is_err());
+    assert!(world.simulation_perception_suspended(sensor_id));
+    world.apply_save(&SaveFile::from_yaml(&sensor_detached.to_yaml().unwrap()).unwrap()).unwrap();
+    assert!(!BgHost::perception_enabled(&world,sensor_node));
     // Real physics resource removal, with node and persistent ID intact.
     // Render detachment does not disable gameplay or remove the physics body.
     let render_before=world.extract(1.6,60.,0.1,1000.);
@@ -632,6 +660,21 @@ fn main() {
     assert!(matches!(BgHost::nav_path_request_detailed(&mut world,physical,901,3,nav_from,nav_to),BgDetailedNavPathResult::Ready(Some(path)) if !path.points.is_empty()));
     world.behavior_async_navigation=async_navigation;
     println!("SIMULATION_INDEPENDENT_NAVIGATION PASS");
+    assert_eq!(world.simulation_object_for_node(sensor_node),Some(sensor_id));
+    assert!(world.simulation_perception_suspended(sensor_id));
+    assert!(!BgHost::perception_enabled(&world,sensor_node));
+    assert!(world.has_behavior(sensor_node));
+    let sensor_dormant=world.capture_save("reloaded sensor").unwrap();
+    assert!(!sensor_dormant.runtime.bg.iter().find(|p|p.entity==sensor_node).unwrap().rt.locals.iter().any(|l|l.node==2));
+    world.simulation_request_perception(sensor_id,true,10).unwrap();
+    world.update(0.05);
+    assert!(!world.simulation_perception_suspended(sensor_id));
+    assert!(!world.simulation_perception_pending(sensor_id));
+    assert!(BgHost::perception_enabled(&world,sensor_node));
+    let sensor_resumed=world.capture_save("resumed sensor").unwrap();
+    assert!(sensor_resumed.runtime.bg.iter().find(|p|p.entity==sensor_node).unwrap().rt.locals.iter().any(|l|l.node==2));
+    assert!(world.remove_gameplay_object(sensor_node));
+    println!("SIMULATION_INDEPENDENT_PERCEPTION PASS");
     if let Some((backend,emitter,name))=audio_probe.as_mut(){
         assert_eq!(world.simulation_object_for_node(dynamic),Some(a));
         assert!(world.simulation_audio_suspended(a));
