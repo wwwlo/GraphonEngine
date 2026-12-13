@@ -3031,6 +3031,79 @@ impl crate::behavior_graph::BgHost for World {
         true
     }
 
+    fn gameplay_property_get(
+        &self,
+        entity: u64,
+        component: &str,
+        property: &str,
+    ) -> Option<crate::behavior_graph::BgValue> {
+        use crate::behavior_graph::BgValue;
+        use crate::scene::GameplayValue;
+        let value = self
+            .instances
+            .iter()
+            .find(|object| object.id == entity)?
+            .gameplay
+            .get(component)?
+            .get(property)?;
+        match value {
+            GameplayValue::Bool(value) => Some(BgValue::Bool(*value)),
+            GameplayValue::Float(value) if value.is_finite() => Some(BgValue::F32(*value)),
+            GameplayValue::Int(value) if value.unsigned_abs() <= 16_777_216 => {
+                Some(BgValue::F32(*value as f32))
+            }
+            GameplayValue::String(value) => Some(BgValue::Str(value.clone())),
+            GameplayValue::Vec3(value) if value.iter().all(|v| v.is_finite()) => {
+                Some(BgValue::Vec3(*value))
+            }
+            GameplayValue::Entity(value) => Some(BgValue::Entity(*value)),
+            _ => None,
+        }
+    }
+
+    fn gameplay_property_set(
+        &mut self,
+        entity: u64,
+        component: &str,
+        property: &str,
+        value: crate::behavior_graph::BgValue,
+    ) -> Result<(), String> {
+        use crate::behavior_graph::BgValue;
+        use crate::scene::GameplayValue;
+        let fields = self
+            .instances
+            .iter_mut()
+            .find(|object| object.id == entity)
+            .ok_or_else(|| format!("объект #{entity} не найден"))?
+            .gameplay
+            .get_mut(component)
+            .ok_or_else(|| format!("компонент {component} отсутствует"))?;
+        let current = fields
+            .get_mut(property)
+            .ok_or_else(|| format!("свойство {component}.{property} отсутствует"))?;
+        let next = match (&*current, value) {
+            (GameplayValue::Bool(_), BgValue::Bool(value)) => GameplayValue::Bool(value),
+            (GameplayValue::Float(_), BgValue::F32(value)) if value.is_finite() => {
+                GameplayValue::Float(value)
+            }
+            (GameplayValue::Int(_), BgValue::F32(value))
+                if value.is_finite() && value.fract() == 0.0 && value.abs() <= 16_777_216.0 =>
+            {
+                GameplayValue::Int(value as i64)
+            }
+            (GameplayValue::String(_), BgValue::Str(value)) => GameplayValue::String(value),
+            (GameplayValue::Vec3(_), BgValue::Vec3(value))
+                if value.iter().all(|v| v.is_finite()) =>
+            {
+                GameplayValue::Vec3(value)
+            }
+            (GameplayValue::Entity(_), BgValue::Entity(value)) => GameplayValue::Entity(value),
+            _ => return Err(format!("неверный тип {component}.{property}")),
+        };
+        *current = next;
+        Ok(())
+    }
+
     fn sequence_start(&mut self, rel: &str) -> bool {
         self.play_named_sequence(rel)
     }

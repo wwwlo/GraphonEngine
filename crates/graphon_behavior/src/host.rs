@@ -588,6 +588,29 @@ pub trait BgHost {
         false
     }
 
+    /// Typed project-authored component property. Implementations must not
+    /// inspect GUI state: this is persistent gameplay data on the entity.
+    fn gameplay_property_get(
+        &self,
+        _entity: u64,
+        _component: &str,
+        _property: &str,
+    ) -> Option<BgValue> {
+        None
+    }
+
+    /// Write only existing properties of a matching scalar type; return a
+    /// diagnostic on missing entities, properties or invalid values.
+    fn gameplay_property_set(
+        &mut self,
+        _entity: u64,
+        _component: &str,
+        _property: &str,
+        _value: BgValue,
+    ) -> Result<(), String> {
+        Err("игровые компоненты недоступны".into())
+    }
+
     /// Активная игровая камера (0 — свободный вид/нет сущности).
     fn active_camera(&self) -> u64 {
         0

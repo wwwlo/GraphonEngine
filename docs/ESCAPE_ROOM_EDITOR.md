@@ -10,7 +10,7 @@
 | Физическое взаимодействие | Частично расширено | `world/interaction.rs`: raycast, occlusion, дистанция, фокус, одноразовость; добавлены типы Press/Pickup/Use/Inspect, проверка Bool-переменной Behavior Graph и события отказа. Нет завершённой системы подборов/осмотра, визуального debug-ray и UI-обратной связи. |
 | Вход | Реализовано базово | `input.rs::InputState`: имена действий; `Interactable.action` использует Input Action Map, а не отдельный обработчик клавиши. Inspector пока текстовый, без валидации действия. |
 | События взаимодействия | Частично расширено | `behavior_graph/interaction_nodes.rs`: сохранён `on-interact`, добавлены события press/pickup/use/inspect/failed; произвольные события успеха/отказа через поля Interactable. Связи с инвентарём и механизмами ещё не созданы. |
-| Behavior Graph | Частично для Escape Room | Есть `on-event`, `send-event`, переменные и сохраняемый runtime; не подтверждён полный редактор состояний головоломок, Entity Picker и визуальная проверка всех ссылок. |
+| Behavior Graph | Частично расширен | Есть `on-event`, `send-event`, переменные и сохраняемый runtime. Добавлены 10 типизированных узлов чтения/записи свойств `.gcs` в `MAIN_THREAD`; полноценный редактор состояний головоломок и статическая проверка всех Entity/Asset-ссылок ещё нужны. |
 | Inspector объектов | Расширен типизированными схемами | `editor/inspector/object.rs` редактирует `Interactable` и `gameplay` через ObjectEdits/Undo/Redo. `editor/inspector/gameplay.rs` формирует поля из `.gcs`; `scene/gameplay_components.rs` проверяет типы и диапазоны. |
 | Сцена и Prefab | Расширены игровыми данными | В `SceneObject`, `WorldObject`, `GesMesh` добавлены `GameplayComponents`; `.ges`, Prefab patches, World authoring и ремап внутренних Entity-ссылок. Проверки round-trip/override прошли. |
 | Gameplay Inventory | Схемы без runtime-операций | Есть данные `.gcs` для `Pickup`, `Usable`, `InventoryItem`, `ItemContainer`. В `world/alife.rs` есть инвентарь Simulation/A-Life, но независимого Escape Room inventory runtime и операций AddItem/RemoveItem/UseItem/CombineItems пока нет. |
@@ -53,4 +53,5 @@
 - Сейвы UI: `world::save_data::tests::save_preserves_ui_mutations`.
 - Добавлены тесты для типизированного снимка ViewModel и для сохранения инвентарной коллекции в `.gesave`.
 - Три проверки новых взаимодействий: `interaction_kind_events_and_condition_gate_keep_one_shot_atomic`, `interactable_component_round_trips`, `interactable_respects_occlusion_range_and_press_edge` — все прошли.
+- Геймплейные свойства из Behavior Graph: `gameplay_properties_are_typed_and_persistent_without_ui`, `gameplay_nodes_are_registered_with_serial_world_access`; поля списков/ассетов остаются отдельным этапом.
 - Полное прохождение игровой квест-комнаты с сохранением между запусками ещё не подтверждено и не должно обозначаться «готово».

@@ -7030,6 +7030,113 @@ fn interactable_respects_occlusion_range_and_press_edge() {
     world.stop_play();
 }
 
+#[test]
+fn gameplay_properties_are_typed_and_persistent_without_ui() {
+    use crate::behavior_graph::{BgHost, BgValue};
+    use crate::scene::GameplayValue;
+
+    let mut scene = SceneData::demo();
+    let actor = scene.objects[0].id;
+    let mut fields = std::collections::BTreeMap::new();
+    fields.insert("solved".into(), GameplayValue::Bool(false));
+    fields.insert("attempts".into(), GameplayValue::Int(0));
+    fields.insert("target".into(), GameplayValue::Entity(88));
+    fields.insert("label".into(), GameplayValue::String("initial".into()));
+    fields.insert("position".into(), GameplayValue::Vec3([1.0, 2.0, 3.0]));
+    scene.objects[0]
+        .gameplay
+        .insert("CustomPuzzle".into(), fields);
+
+    let mut world = World::from_scene(&scene);
+    assert_eq!(
+        BgHost::gameplay_property_get(&world, actor, "CustomPuzzle", "solved"),
+        Some(BgValue::Bool(false))
+    );
+    BgHost::gameplay_property_set(
+        &mut world,
+        actor,
+        "CustomPuzzle",
+        "solved",
+        BgValue::Bool(true),
+    )
+    .unwrap();
+    BgHost::gameplay_property_set(
+        &mut world,
+        actor,
+        "CustomPuzzle",
+        "attempts",
+        BgValue::F32(4.0),
+    )
+    .unwrap();
+    BgHost::gameplay_property_set(
+        &mut world,
+        actor,
+        "CustomPuzzle",
+        "target",
+        BgValue::Entity(u64::MAX - 4),
+    )
+    .unwrap();
+    BgHost::gameplay_property_set(
+        &mut world,
+        actor,
+        "CustomPuzzle",
+        "label",
+        BgValue::Str("solved".into()),
+    )
+    .unwrap();
+    assert!(BgHost::gameplay_property_set(
+        &mut world,
+        actor,
+        "CustomPuzzle",
+        "attempts",
+        BgValue::F32(2.5)
+    )
+    .is_err());
+    assert!(BgHost::gameplay_property_set(
+        &mut world,
+        actor,
+        "CustomPuzzle",
+        "solved",
+        BgValue::F32(1.0)
+    )
+    .is_err());
+    assert!(BgHost::gameplay_property_set(
+        &mut world,
+        actor,
+        "CustomPuzzle",
+        "position",
+        BgValue::Vec3([f32::NAN, 0.0, 0.0])
+    )
+    .is_err());
+    assert!(BgHost::gameplay_property_set(
+        &mut world,
+        actor,
+        "Missing",
+        "solved",
+        BgValue::Bool(false)
+    )
+    .is_err());
+
+    let saved = SceneData::from_world(&world);
+    let obj = &saved.objects[0];
+    assert_eq!(
+        obj.gameplay["CustomPuzzle"]["solved"],
+        GameplayValue::Bool(true)
+    );
+    assert_eq!(
+        obj.gameplay["CustomPuzzle"]["attempts"],
+        GameplayValue::Int(4)
+    );
+    assert_eq!(
+        obj.gameplay["CustomPuzzle"]["target"],
+        GameplayValue::Entity(u64::MAX - 4)
+    );
+    assert_eq!(
+        obj.gameplay["CustomPuzzle"]["position"],
+        GameplayValue::Vec3([1.0, 2.0, 3.0])
+    );
+}
+
 /// Тип события и условия определяются компонентом .ges, без логики предмета в Rust.
 #[test]
 fn interaction_kind_events_and_condition_gate_keep_one_shot_atomic() {
