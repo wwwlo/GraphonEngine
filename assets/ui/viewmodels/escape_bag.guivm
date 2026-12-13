@@ -1,0 +1,9 @@
+version: 1
+name: EscapeBag
+properties:
+  items:
+    type: list
+    default: []
+  selected:
+    type: string
+    default: ''

@@ -1,0 +1,126 @@
+version: 1
+elements:
+- name: armed
+  visible: false
+  transform:
+    anchor_min:
+    - 1
+    - 0
+    anchor_max:
+    - 1
+    - 0
+    offsets:
+    - -196
+    - 12
+    - -12
+    - 52
+  components:
+  - panel:
+      color:
+      - 0.02
+      - 0.12
+      - 0.15
+      - 0.95
+      corner_radius: 7
+  - text:
+      value: Первая кнопка
+      align: center
+      size: 17
+      color:
+      - 0.67
+      - 0.98
+      - 0.91
+      - 0.99
+- name: code
+  visible: false
+  transform:
+    anchor_min:
+    - 1
+    - 0
+    anchor_max:
+    - 1
+    - 0
+    offsets:
+    - -196
+    - 60
+    - -12
+    - 100
+  components:
+  - panel:
+      color:
+      - 0.02
+      - 0.12
+      - 0.15
+      - 0.95
+      corner_radius: 7
+  - text:
+      value: Код принят
+      align: center
+      size: 17
+      color:
+      - 0.67
+      - 0.98
+      - 0.91
+      - 0.99
+- name: ready
+  visible: false
+  transform:
+    anchor_min:
+    - 1
+    - 0
+    anchor_max:
+    - 1
+    - 0
+    offsets:
+    - -196
+    - 108
+    - -12
+    - 148
+  components:
+  - panel:
+      color:
+      - 0.02
+      - 0.12
+      - 0.15
+      - 0.95
+      corner_radius: 7
+  - text:
+      value: Реле включены
+      align: center
+      size: 17
+      color:
+      - 0.67
+      - 0.98
+      - 0.91
+      - 0.99
+- name: complete
+  visible: false
+  transform:
+    anchor_min:
+    - 1
+    - 0
+    anchor_max:
+    - 1
+    - 0
+    offsets:
+    - -196
+    - 156
+    - -12
+    - 196
+  components:
+  - panel:
+      color:
+      - 0.02
+      - 0.12
+      - 0.15
+      - 0.95
+      corner_radius: 7
+  - text:
+      value: Шлюз открыт
+      align: center
+      size: 17
+      color:
+      - 0.67
+      - 0.98
+      - 0.91
+      - 0.99

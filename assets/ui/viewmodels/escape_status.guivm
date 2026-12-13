@@ -1,0 +1,15 @@
+version: 1
+name: EscapeStatus
+properties:
+  armed:
+    type: bool
+    default: false
+  code:
+    type: bool
+    default: false
+  ready:
+    type: bool
+    default: false
+  complete:
+    type: bool
+    default: false

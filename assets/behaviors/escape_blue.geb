@@ -1,0 +1,21 @@
+version: 2
+name: blue
+vars: []
+nodes:
+- id: 1
+  kind: on-interact
+  pos:
+  - 0
+  - 0
+- id: 2
+  kind: send-event
+  pos:
+  - 260
+  - 0
+  params:
+    event: panel.blue
+edges:
+- from_node: 1
+  from_port: 0
+  to_node: 2
+  to_port: 0
