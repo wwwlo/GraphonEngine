@@ -1373,3 +1373,22 @@ HUD прокручивает её в поле зрения. В инспекто�
 World не передаёт игровой ввод в Frame/FixedPre; физика и очередь явных
 команд продолжают исполняться. Подтверждение и отмена обрабатываются по
 границе нажатия кадра; release gate гасит пересечение PadEast/vehicle_exit.
+
+### Инвентарь в ListView и GridView
+
+Пример в `scenes/escape_room.ges` использует `ui/escape_bag.gui`,
+`ui/templates/escape_slot.guit` и `ui/viewmodels/escape_bag.guivm`.
+На владельце инвентаря добавьте ItemContainer и назначьте в ui_owner
+сущность Canvas. Укажите в ViewModel список items и строку selected.
+В коллекции выберите items, шаблон карточки и режим single.
+В привязках Canvas задайте selected → bag.grid_view.selected_key, режим two_way.
+Для ListView замените grid_view на list_view и укажите имя своего элемента вместо bag.
+
+Каждая строка содержит key, uid, path, name, quantity и max_stack.
+Название берётся из InventoryItem.display_name объекта с соответствующим
+Pickup.item. Без него выводится идентификатор ассета. В selected для таких
+привязок хранится строковое представление ItemId. Для обычных строковых
+привязок сохранён ключ ассета. World хранит ссылку на выбранный предмет,
+поэтому пересборка Canvas восстанавливает список и выбор из ItemContainer.
+Если у предмета несколько стеков, выбор относится к типу предмета и
+при синхронизации отображается на первом подходящем стеке.

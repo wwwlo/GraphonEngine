@@ -2265,6 +2265,11 @@ mod footsteps_ui_guard {
             .expect("generic component change must be undoable");
         crate::editor::undo::apply_command(&mut world, &cmd, true).unwrap();
         assert!(world.instances[idx].gameplay.is_empty());
+        crate::editor::undo::apply_command(&mut world, &cmd, false).unwrap();
+        assert_eq!(
+            world.instances[idx].gameplay["InventoryItem"]["display_name"],
+            crate::scene::GameplayValue::String("Key".into())
+        );
     }
 
     #[test]

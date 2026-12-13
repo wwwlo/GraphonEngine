@@ -90,16 +90,65 @@ impl World {
         component: &crate::scene::Interactable,
     ) -> Option<&'static str> {
         let name = component.require_var.trim();
-        if name.is_empty() {
-            return None;
-        }
-        match self.bg_var(target, name) {
-            Some(crate::behavior_graph::BgValue::Bool(value))
-                if value != component.invert_requirement =>
+        if !name.is_empty() {
+            if let Some(error) =
+                self.interaction_flag_error(target, name, component.invert_requirement)
             {
-                None
+                return Some(error);
             }
-            Some(crate::behavior_graph::BgValue::Bool(_)) => Some("Условие не выполнено"),
+        }
+        self.puzzle_condition_error(target)
+    }
+
+    pub(super) fn puzzle_condition_error(&self, target: u64) -> Option<&'static str> {
+        use crate::scene::GameplayValue;
+        let condition = self
+            .instances
+            .iter()
+            .find(|object| object.id == target)?
+            .gameplay
+            .get("PuzzleCondition")?;
+        let source = match condition.get("actor") {
+            Some(GameplayValue::Entity(0)) | None => target,
+            Some(GameplayValue::Entity(id)) if self.entity_exists(*id) => *id,
+            _ => return Some("Не найден объект условия"),
+        };
+        let Some(GameplayValue::String(variable)) = condition.get("variable") else {
+            return Some("Не задана переменная условия");
+        };
+        if variable.trim().is_empty() {
+            return Some("Не задана переменная условия");
+        }
+        let invert = match condition.get("invert") {
+            Some(GameplayValue::Bool(value)) => *value,
+            None => false,
+            _ => return Some("Неверный тип инверсии условия"),
+        };
+        self.interaction_flag_error(source, variable.trim(), invert)
+    }
+
+    fn interaction_flag_error(
+        &self,
+        source: u64,
+        name: &str,
+        invert: bool,
+    ) -> Option<&'static str> {
+        use crate::behavior_graph::{BgRuntime, BgValue};
+        let mut matches = self
+            .play_bg
+            .iter()
+            .filter(|graph| graph.entity == source)
+            .filter_map(|graph| {
+                let index = BgRuntime::var_index(&graph.plan, name)?;
+                graph.rt.vars.get(index)
+            });
+        let value = matches.next();
+        if matches.next().is_some() {
+            return Some("Имя переменной встречается в нескольких графах");
+        }
+        match value {
+            Some(BgValue::Bool(value)) if *value != invert => None,
+            Some(BgValue::Bool(_)) => Some("Условие не выполнено"),
             _ => Some("Булева переменная Behavior Graph не найдена"),
         }
     }

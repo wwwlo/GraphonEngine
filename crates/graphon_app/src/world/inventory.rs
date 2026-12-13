@@ -98,7 +98,45 @@ impl World {
         consume: bool,
     ) -> Result<(), String> {
         let (item, _, _) = self.inventory_item_source(source)?;
-        self.inventory_use(owner, &item, consume)
+        let usable = self
+            .instances
+            .iter()
+            .find(|object| object.id == source)
+            .and_then(|object| object.gameplay.get("Usable"));
+        let Some(fields) = usable else {
+            return self.inventory_use(owner, &item, consume);
+        };
+        if let Some(reason) = self.puzzle_condition_error(source) {
+            return Err(reason.into());
+        }
+        let target = match fields.get("target") {
+            Some(GameplayValue::Entity(0)) | None => source,
+            Some(GameplayValue::Entity(id)) if self.entity_exists(*id) => *id,
+            _ => return Err("Не найден получатель события применения".into()),
+        };
+        let event = match fields.get("use_event") {
+            Some(GameplayValue::String(name)) => name.trim().to_owned(),
+            None => String::new(),
+            _ => return Err("Usable.use_event должен быть строкой".into()),
+        };
+        let consume = match fields.get("consume") {
+            Some(GameplayValue::Bool(value)) => *value,
+            None => consume,
+            _ => return Err("Usable.consume должен быть bool".into()),
+        };
+        self.inventory_use(owner, &item, consume)?;
+        if !event.is_empty() {
+            self.queue_play_event(super::GameEvent::Custom {
+                name: event,
+                sender: owner,
+                target,
+                f32: 0.0,
+                flag: consume,
+                vec3: [0.0; 3],
+                entity: source,
+            });
+        }
+        Ok(())
     }
 
     pub fn inventory_transfer_component(
@@ -139,6 +177,35 @@ impl World {
         }
         Ok(())
     }
+    fn inventory_uses_row_ids(&self, owner: u64, property: &str) -> bool {
+        self.canvas_of(owner).is_some_and(|canvas| {
+            canvas.bindings.iter().any(|binding| {
+                binding.var == property
+                    && (binding.path.ends_with(".grid_view.selected_key")
+                        || binding.path.ends_with(".list_view.selected_key"))
+            })
+        })
+    }
+
+    fn inventory_item_label(&self, item: &GesRef) -> String {
+        self.instances
+            .iter()
+            .find_map(|object| {
+                let GameplayValue::Asset(source) = object.gameplay.get("Pickup")?.get("item")?
+                else {
+                    return None;
+                };
+                if !item_matches(source, item) {
+                    return None;
+                }
+                match object.gameplay.get("InventoryItem")?.get("display_name")? {
+                    GameplayValue::String(name) if !name.trim().is_empty() => Some(name.clone()),
+                    _ => None,
+                }
+            })
+            .unwrap_or_else(|| model_key(item))
+    }
+
     pub fn sync_inventory_view_model(&self, owner: u64) -> Result<(), String> {
         let fields = self.inventory_fields(owner)?;
         let state = InventoryState::from_fields(fields)?;
@@ -176,6 +243,10 @@ impl World {
                             "key".into(),
                             UiVmValue::String(format!("{}:{index}", model_key(&stack.item))),
                         ),
+                        (
+                            "name".into(),
+                            UiVmValue::String(self.inventory_item_label(&stack.item)),
+                        ),
                         ("path".into(), UiVmValue::String(stack.item.path.clone())),
                         ("uid".into(), UiVmValue::String(stack.item.uid.to_string())),
                         ("quantity".into(), UiVmValue::Int(i64::from(stack.quantity))),
@@ -187,8 +258,6 @@ impl World {
                 })
                 .collect(),
         );
-        let selected =
-            UiVmValue::String(state.selected.as_ref().map(model_key).unwrap_or_default());
         models.ingest(ui_owner, items_property, items)?;
         if let Some(model) = models.instance_mut(ui_owner) {
             if model
@@ -199,7 +268,26 @@ impl World {
                 model.set_collection_key_field(items_property, "key")?;
             }
         }
-        models.ingest(ui_owner, selected_property, selected)?;
+        let selected = match &state.selected {
+            None => String::new(),
+            Some(item) if self.inventory_uses_row_ids(ui_owner, selected_property) => {
+                let index = state
+                    .stacks
+                    .iter()
+                    .position(|stack| item_matches(&stack.item, item))
+                    .ok_or("выбранный предмет отсутствует")?;
+                models
+                    .instance(ui_owner)
+                    .and_then(|model| model.collection(items_property))
+                    .and_then(|list| list.items().get(index))
+                    .ok_or("отсутствует строка выбранного предмета")?
+                    .id
+                    .0
+                    .to_string()
+            }
+            Some(item) => model_key(item),
+        };
+        models.ingest(ui_owner, selected_property, UiVmValue::String(selected))?;
         Ok(())
     }
     /// Commit a two-way inventory selection binding to World, not to the
@@ -246,6 +334,38 @@ impl World {
         let state = self.inventory_state(owner)?;
         let selected = if key.is_empty() {
             None
+        } else if self.inventory_uses_row_ids(ui_owner, property) {
+            let id = key.parse::<u64>().map_err(|_| "некорректный ID строки")?;
+            let items = match self.inventory_fields(owner)?.get("ui_items_property") {
+                Some(GameplayValue::String(name)) => name.as_str(),
+                _ => "items",
+            };
+            let ui = self.ui.borrow();
+            let row = ui
+                .as_ref()
+                .and_then(|runtime| runtime.view_models().instance(ui_owner))
+                .and_then(|model| model.collection(items))
+                .and_then(|list| list.get(graphon_ui::UiItemId(id)))
+                .ok_or("строка инвентаря не найдена")?;
+            let UiVmValue::Object(fields) = &row.value else {
+                return Err("некорректная строка инвентаря".into());
+            };
+            let Some(UiVmValue::String(row_key)) = fields.get("key") else {
+                return Err("отсутствует ключ строки".into());
+            };
+            Some(
+                state
+                    .stacks
+                    .iter()
+                    .enumerate()
+                    .find(|(index, stack)| {
+                        format!("{}:{index}", model_key(&stack.item)) == *row_key
+                    })
+                    .ok_or("строка инвентаря устарела")?
+                    .1
+                    .item
+                    .clone(),
+            )
         } else {
             Some(
                 state
