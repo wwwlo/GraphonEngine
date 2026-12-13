@@ -667,27 +667,23 @@ fn main() {
     // историю ~10 кадров). Фикс: накапливается только дельта отражения
     // (на небе ≡ 0). A/B: один и тот же пан с накопителем вкл/выкл —
     // небо обязано совпасть (расхождение = шлейф накопителя в небе).
-    let sky_mask = || {
-        let (x0, x1) = (
-            (0.02 * WIDTH as f32) as usize,
-            (0.98 * WIDTH as f32) as usize,
-        );
-        let (y0, y1) = (0usize, (0.45 * HEIGHT as f32) as usize);
-        let mut m = vec![false; (WIDTH * HEIGHT) as usize];
-        for y in y0..y1 {
-            for x in x0..x1 {
-                m[y * WIDTH as usize + x] = true;
-            }
-        }
-        m
-    };
+    // Нельзя называть верхние 45% изображения небом: при повороте камеры
+    // яркий куб пересекает эту область, и его законные SSR-изменения дают
+    // ложноположительный результат. Маску строим из DebugView::Depth на
+    // ТОЙ ЖЕ позе, где захвачены A/B-кадры, с отступом от границ геометрии.
+
     // Максимум по блокам 8×8: шлейф локален, средний rmse его размывает.
     let max_block_diff = |mask: &[bool], a: &[u8], b: &[u8]| {
         let w = WIDTH as usize;
         let mut worst = 0.0f64;
         for by in 0..(HEIGHT as usize / 8) {
             for bx in 0..w / 8 {
-                if !mask[(by * 8) * w + bx * 8] {
+                // Ни один пиксель блока не должен принадлежать геометрии:
+                // иначе SSR на ярком кубе принимается за шлейф в небе.
+                let all_sky = (0..8).all(|dy| {
+                    (0..8).all(|dx| mask[(by * 8 + dy) * w + bx * 8 + dx])
+                });
+                if !all_sky {
                     continue;
                 }
                 let (mut sum, mut n) = (0.0f64, 0usize);
@@ -735,9 +731,57 @@ fn main() {
     };
     let pan_on = pan_run(&mut world, true, 18);
     let pan_off = pan_run(&mut world, false, 18);
+
+    // Маска измеряется по реальной depth-поверхности после A/B-захвата,
+    // поэтому диагностический кадр не влияет на сравниваемые истории.
+    let eye_v = Vec3::from(EYE);
+    let base_dir = (Vec3::from(LOOK) - eye_v).normalize();
+    let capture_dir = Mat3::from_rotation_y(18.0_f32.to_radians()) * base_dir;
+    world.set_free_camera(eye_v, eye_v + capture_dir * 10.0);
+    world.debug_view = graphon_render::DebugView::Depth;
+    let depth_debug = render_one(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &one,
+    );
+    world.debug_view = graphon_render::DebugView::Final;
+    write_png(&out.join("ssr_sky_depth_capture.png"), &depth_debug);
+
+    let width = WIDTH as usize;
+    let height = HEIGHT as usize;
+    // Depth debug: фон d=1 → чёрный; непрозрачная поверхность → >0.
+    // Держим 8px отступ от силуэтов, чтобы TAA edge pixels не загрязняли
+    // измерение настоящего неба при движении светлого куба.
+    let is_background = |x: usize, y: usize| {
+        luma(&depth_debug, (y * width + x) * 4) <= 2.0
+    };
+    let mut sky_mask = vec![false; width * height];
+    let x0 = (0.02 * WIDTH as f32) as usize + 8;
+    let x1 = (0.98 * WIDTH as f32) as usize - 8;
+    let y1 = (0.45 * HEIGHT as f32) as usize;
+    for y in 16..y1.saturating_sub(8) {
+        for x in x0..x1 {
+            if is_background(x, y)
+                && is_background(x - 8, y)
+                && is_background(x + 8, y)
+                && is_background(x, y - 8)
+                && is_background(x, y + 8)
+            {
+                sky_mask[y * width + x] = true;
+            }
+        }
+    }
+    let sky_pixels = sky_mask.iter().filter(|pixel| **pixel).count();
+    println!("панорама: реальных пикселей неба {sky_pixels}");
+    assert!(sky_pixels > width * height / 100, "Depth debug did not produce a usable sky mask");
+
     write_png(&out.join("ssr_sky_pan_on.png"), &pan_on);
     write_png(&out.join("ssr_sky_pan_off.png"), &pan_off);
-    let sky_diff = max_block_diff(&sky_mask(), &pan_on, &pan_off);
+    let sky_diff = max_block_diff(&sky_mask, &pan_on, &pan_off);
     println!("панорама: небо on/off max-блок {sky_diff:.2}");
     // Небо обязано совпасть: накопитель на небе пишет текущий кадр
     // (дельта ≡ 0), расхождение — только фаза джиттера TAA (< 1).
