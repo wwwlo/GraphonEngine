@@ -105376,7 +105376,7 @@ nodes:
     scale:
     - 1.0
     - 1.0
-    - 0.9999964
+    - 0.99999636
   mesh:
     source:
       path: procedural:cube
@@ -105412,6 +105412,53 @@ nodes:
         material:
           uid: 2364573635007130594
           path: materials/Default.gmat
+- id: 11992855931368887058
+  name: Grass_export
+  kind: mesh
+  transform:
+    pos:
+    - 100.01017
+    - 1.3276224
+    - -38.545086
+    rot_x: 0.016662696
+    rot_y: 0.000105509775
+    rot_z: 0.012663733
+  mesh:
+    source:
+      uid: 399668000712946540
+      path: Grass/Grass_export.gem
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 9704703998940252947
+        path: Grass/Grass_export_Mat.gmat
+    surfaces:
+    - index: 0
+      name: Grass_export_Mat
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 9704703998940252947
+          path: Grass/Grass_export_Mat.gmat
 - id: 11105881705478282549
   name: Туманный объём 1
   kind: fog_volume

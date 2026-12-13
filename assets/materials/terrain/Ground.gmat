@@ -1,4 +1,4 @@
-version: 1
+version: 2
 name: Ground
 shader:
   path: materials/terrain/Terrain шейдер-граф.gsg
@@ -9,7 +9,7 @@ albedo:
 roughness: 0.4
 checker: true
 params:
-  Metal: 1.0
+  Metal: 0.0
   param1:
   - 0.30054384
   - 0.30054384

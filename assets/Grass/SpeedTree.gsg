@@ -1,7 +1,12 @@
-version: 2
+version: 3
 kind: surface
 name: Новый материал
 params:
+- name: alpha_mip_bias
+  default: 0.75
+  range:
+  - 0.0
+  - 2.0
 - name: mult
   default: 1.0
 - name: power
@@ -9,31 +14,30 @@ params:
   range:
   - 0.5
   - 2.0
-- name: alpha_mip_bias
-  default: 0.75
-  range:
-  - 0.0
-  - 2.0
+- name: металичность
+  default: 0.0
+- name: хороховатость
+  default: 0.8
 nodes:
 - id: 1
   pos:
-  - 568.0711
-  - 107.885284
+  - 748.3232
+  - -42.297672
   kind: surface-output
   defaults:
     custom_lighting: '0.0'
 - id: 3
   pos:
-  - -367.56943
-  - 169.3118
+  - -446.42166
+  - -156.78923
   kind: sampler-state
-  filter: linear
-  wrap: repeat
-  aniso: none
+  filter: trilinear
+  wrap: clamp
+  aniso: a16
 - id: 5
   pos:
-  - -78.81019
-  - -51.987667
+  - -163.00848
+  - -53.324207
   kind: constant-texture
   path: assets/Grass/Grass_export_Color.png
   clamp: true
@@ -43,19 +47,19 @@ nodes:
     aniso: a16
 - id: 6
   pos:
-  - 110.202324
-  - 363.31903
+  - 239.84076
+  - -157.90811
   kind: param-scalar
   name: power
 - id: 7
   pos:
-  - 294.44424
-  - 245.71841
+  - 528.3282
+  - -274.17212
   kind: power
 - id: 9
   pos:
-  - 109.483665
-  - 196.87582
+  - 328.6665
+  - -305.6406
   kind: remap
   defaults:
     in_max: '0.5'
@@ -73,22 +77,19 @@ nodes:
     aniso: none
 - id: 11
   pos:
-  - 398.90857
-  - -41.44919
+  - 400.69437
+  - 89.01419
   kind: multiply
 - id: 12
   pos:
-  - 232.52536
-  - 98.59394
+  - 143.77489
+  - 112.529945
   kind: param-scalar
   name: mult
-# The RGB sample (5) stays sharp; this independent alpha sample uses
-# a small positive mip bias to suppress sub-texel grass-mask aliasing.
-# The same alpha path is used by color, depth and shadow graph variants.
 - id: 13
   pos:
-  - -84.0
-  - -320.0
+  - -142.80518
+  - -305.29877
   kind: constant-texture
   path: assets/Grass/Grass_export_Color.png
   clamp: true
@@ -103,11 +104,31 @@ nodes:
   - -365.0
   kind: param-scalar
   name: alpha_mip_bias
+- id: 16
+  pos:
+  - 432.32745
+  - 2.891397
+  kind: param-scalar
+  name: металичность
+- id: 17
+  pos:
+  - 531.3045
+  - -83.03717
+  kind: param-scalar
+  name: хороховатость
 edges:
 - from_node: 5
   from_port: 0
   to_node: 1
   to_port: 0
+- from_node: 17
+  from_port: 0
+  to_node: 1
+  to_port: 1
+- from_node: 16
+  from_port: 0
+  to_node: 1
+  to_port: 2
 - from_node: 11
   from_port: 0
   to_node: 1
@@ -136,14 +157,6 @@ edges:
   from_port: 1
   to_node: 9
   to_port: 0
-- from_node: 3
-  from_port: 0
-  to_node: 13
-  to_port: 1
-- from_node: 14
-  from_port: 0
-  to_node: 13
-  to_port: 2
 - from_node: 5
   from_port: 0
   to_node: 11
@@ -152,5 +165,13 @@ edges:
   from_port: 0
   to_node: 11
   to_port: 1
+- from_node: 3
+  from_port: 0
+  to_node: 13
+  to_port: 1
+- from_node: 14
+  from_port: 0
+  to_node: 13
+  to_port: 2
 render_state:
   cull: back
