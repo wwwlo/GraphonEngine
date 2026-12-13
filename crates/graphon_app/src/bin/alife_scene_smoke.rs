@@ -784,9 +784,9 @@ fn main() {
     assert_eq!(world.scene_serial, serial);
     assert!(world.simulation_rendering_pending(b));
     let mut failed = SaveFile::from_yaml(&pending).unwrap();
-    let state = failed.runtime.alife.as_mut().unwrap();
-    let request = &state.queued_representations[0];
-    state
+    let alife_state = failed.runtime.alife.as_mut().unwrap();
+    let request = &alife_state.queued_representations[0];
+    alife_state
         .failed_representations
         .push(graphon_simulation::RepresentationFailure {
             entity: request.entity,
