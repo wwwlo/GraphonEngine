@@ -18,6 +18,7 @@ pub enum GameplayValue {
     Entity(u64),
     Asset(GesRef),
     List(Vec<GameplayValue>),
+    Object(BTreeMap<String, GameplayValue>),
 }
 
 impl GameplayValue {
@@ -30,6 +31,7 @@ impl GameplayValue {
             Self::Float(value) => value.is_finite(),
             Self::Vec3(values) => values.iter().all(|value| value.is_finite()),
             Self::List(values) => values.iter().all(Self::valid),
+            Self::Object(values) => values.values().all(Self::valid),
             Self::Bool(_) | Self::Int(_) | Self::String(_) | Self::Entity(_) | Self::Asset(_) => {
                 true
             }
@@ -57,6 +59,11 @@ pub fn remap_gameplay_entities(
             }
             GameplayValue::List(items) => {
                 for item in items {
+                    visit(item, ids);
+                }
+            }
+            GameplayValue::Object(fields) => {
+                for item in fields.values_mut() {
                     visit(item, ids);
                 }
             }

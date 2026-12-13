@@ -45,6 +45,7 @@ mod convert;
 mod defs;
 mod demo;
 mod gameplay_components;
+mod inventory;
 mod patch;
 
 // Публичные типы (SceneData, Ges*) — прежние пути crate::scene::*;
@@ -54,6 +55,7 @@ pub(crate) use convert::*;
 pub use defs::*;
 pub use demo::{HOPPER_BEHAVIOR, HOPPER_NAME};
 pub use gameplay_components::*;
+pub use inventory::*;
 pub(crate) use patch::*;
 
 impl SceneData {
@@ -4665,7 +4667,7 @@ fn gameplay_component_ges_world_prefab_patch_round_trip() {
     let schema_dir =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/gameplay_components");
     let schemas = GameplaySchemaRegistry::load_dir(&schema_dir).unwrap();
-    assert_eq!(schemas.schemas.len(), 9);
+    assert_eq!(schemas.schemas.len(), 10);
     let mut lock = schemas.instantiate("Lock").unwrap();
     lock.insert("code".into(), GameplayValue::String("2468".into()));
     lock.insert("locked".into(), GameplayValue::Bool(true));
@@ -4675,10 +4677,7 @@ fn gameplay_component_ges_world_prefab_patch_round_trip() {
     let target_id = scene.objects[0].id;
     scene.objects[0].gameplay.insert(
         "CustomComponent".into(),
-        std::collections::BTreeMap::from([(
-            "target".into(),
-            GameplayValue::Entity(target_id),
-        )]),
+        std::collections::BTreeMap::from([("target".into(), GameplayValue::Entity(target_id))]),
     );
     let yaml = scene.to_ges_string(None).unwrap();
     assert!(yaml.contains("gameplay:"));

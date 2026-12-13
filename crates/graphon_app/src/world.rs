@@ -149,6 +149,7 @@ mod footsteps;
 mod graphs;
 mod hierarchy;
 mod interaction;
+mod inventory;
 mod load;
 mod machine;
 mod material_pass;

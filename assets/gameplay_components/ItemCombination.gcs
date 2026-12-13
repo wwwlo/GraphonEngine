@@ -1,0 +1,23 @@
+name: ItemCombination
+label: Комбинация предметов
+description: Правило преобразования двух предметов инвентаря в новый; задаётся данными.
+properties:
+  first:
+    label: Первый предмет
+    default: {kind: asset, data: {uid: 0, path: ""}}
+  second:
+    label: Второй предмет
+    default: {kind: asset, data: {uid: 0, path: ""}}
+  result:
+    label: Результат
+    default: {kind: asset, data: {uid: 0, path: ""}}
+  result_quantity:
+    label: Количество результата
+    default: {kind: int, data: 1}
+    min: 1
+    max: 999999
+  result_max_stack:
+    label: Макс. в стеке результата
+    default: {kind: int, data: 1}
+    min: 1
+    max: 999999

@@ -1,13 +1,30 @@
 name: ItemContainer
 label: Контейнер предметов
-description: Контейнер игровых предметов и ограничения вместимости.
+description: Игровое состояние предметов и представление инвентаря в Typed ViewModel.
 properties:
   capacity:
-    label: Вместимость
-    default: {"kind":"int","data":8}
+    label: Количество слотов
+    default: {kind: int, data: 8}
     min: 0
     max: 999999
   items:
-    label: Предметы
-    default: {"kind":"list","data":[]}
-    element_default: {"kind":"asset","data":{"uid":0,"path":""}}
+    label: Стеки предметов
+    default: {kind: list, data: []}
+    element_default:
+      kind: object
+      data:
+        item: {kind: asset, data: {uid: 0, path: ""}}
+        quantity: {kind: int, data: 1}
+        max_stack: {kind: int, data: 1}
+  selected:
+    label: Выбранный предмет
+    default: {kind: asset, data: {uid: 0, path: ""}}
+  ui_owner:
+    label: Entity-владелец ViewModel
+    default: {kind: entity, data: 0}
+  ui_items_property:
+    label: Имя коллекции ViewModel
+    default: {kind: string, data: "items"}
+  ui_selected_property:
+    label: Имя выбранного предмета ViewModel
+    default: {kind: string, data: "selected"}

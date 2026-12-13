@@ -107,6 +107,23 @@ fn gameplay_value_row(
             });
             dirty
         }
+        GameplayValue::Object(fields) => {
+            let mut dirty = false;
+            for (name, entry) in fields.iter_mut() {
+                ui.push_id(name, |ui| {
+                    ui.label(name);
+                    let nested = GameplayPropertySchema {
+                        label: name.clone(),
+                        default: entry.clone(),
+                        min: None,
+                        max: None,
+                        element_default: None,
+                    };
+                    dirty |= gameplay_value_row(ui, world, entry, &nested);
+                });
+            }
+            dirty
+        }
         GameplayValue::List(items) => {
             let mut dirty = false;
             let mut remove = None;

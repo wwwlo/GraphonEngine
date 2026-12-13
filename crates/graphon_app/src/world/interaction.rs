@@ -171,6 +171,41 @@ impl World {
             }
             return;
         }
+        // Execute authorable Pickup/Lock actions before emitting success or
+        // consuming the one-shot interaction. A failed transfer must not
+        // change the interactive object or report a successful action.
+        let inventory_event =
+            match self.apply_inventory_interaction(focus.actor, focus.target, kind) {
+                Ok(event) => event,
+                Err(error) => {
+                    log::debug!(
+                        "interaction #{}, inventory action rejected: {error}",
+                        focus.target
+                    );
+                    self.emit_interaction("interaction-failed", focus);
+                    let name = failure_event.trim();
+                    if !name.is_empty() && name != "interaction-failed" {
+                        self.emit_interaction(name, focus);
+                    }
+                    let denied = self
+                        .instances
+                        .iter()
+                        .find(|object| object.id == focus.target)
+                        .and_then(|object| object.gameplay.get("Lock"))
+                        .and_then(|fields| fields.get("denied_event"))
+                        .and_then(|value| match value {
+                            crate::scene::GameplayValue::String(value) => Some(value.clone()),
+                            _ => None,
+                        });
+                    if let Some(denied) = denied {
+                        let denied = denied.trim();
+                        if !denied.is_empty() && denied != "interaction-failed" && denied != name {
+                            self.emit_interaction(denied, focus);
+                        }
+                    }
+                    return;
+                }
+            };
         // Сейв сохраняет одноразовость, Stop откатывает снимок Play.
         if one_shot {
             if let Some(component) = self
@@ -188,6 +223,16 @@ impl World {
         let name = success_event.trim();
         if !name.is_empty() && name != "interact" && name != kind.event_name() {
             self.emit_interaction(name, focus);
+        }
+        if let Some(inventory_event) = inventory_event {
+            let event = inventory_event.trim();
+            if !event.is_empty()
+                && event != "interact"
+                && event != kind.event_name()
+                && event != name
+            {
+                self.emit_interaction(event, focus);
+            }
         }
     }
 }

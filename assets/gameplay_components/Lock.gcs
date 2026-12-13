@@ -8,6 +8,12 @@ properties:
   key_item:
     label: Предмет-ключ
     default: {"kind":"asset","data":{"uid":0,"path":""}}
+  inventory_owner:
+    label: Контейнер ключа (0 — взаимодействующий персонаж)
+    default: {kind: entity, data: 0}
+  consume_key:
+    label: Израсходовать ключ после открытия
+    default: {kind: bool, data: false}
   code:
     label: Код
     default: {"kind":"string","data":""}
