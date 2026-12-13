@@ -2975,6 +2975,23 @@ impl crate::behavior_graph::BgHost for World {
         Ok(handle)
     }
 
+    fn inventory_pickup_component(&mut self, owner: u64, pickup: u64) -> Result<(), String> {
+        self.inventory_pickup(owner, pickup)
+    }
+
+    fn inventory_combine_component(&mut self, owner: u64, recipe: u64) -> Result<(), String> {
+        self.inventory_combine(owner, recipe)
+    }
+
+    fn inventory_unlock_component(
+        &mut self,
+        owner: u64,
+        lock: u64,
+        consume: bool,
+    ) -> Result<(), String> {
+        self.inventory_unlock(owner, lock, consume)
+    }
+
     fn active_camera(&self) -> u64 {
         self.play_source_camera_id().unwrap_or(0)
     }

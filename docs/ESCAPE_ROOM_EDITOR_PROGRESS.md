@@ -29,6 +29,17 @@
 - `Interactable.require_var` выполняется до изменения инвентаря. События `pickup_event`, `unlock_event` и `denied_event` определяются автором проекта. При неуспехе не отправляются события успеха и не расходуется one-shot.
 - Все предметы задаются `GesRef`, названия/пути, коды и Entity ID конкретной сцены в runtime отсутствуют.
 
+## Проверенный прогресс — 13.12.2026
+
+- Реализован общий контракт `BgHost` для `inventory_pickup_component`, `inventory_combine_component`, `inventory_unlock_component` с недеструктивным выходом ошибки при неподдерживаемом host.
+- В реестре `Behavior Graph` зарегистрированы узлы `inventory-pickup`, `inventory-combine`, `inventory-unlock`. Порты owner/target — Entity references; предметы, рецепты и ключи считываются из игровых компонентов. Исполнение — main thread с барьером, ошибочные действия направляются на отдельный exec-порт.
+- `cargo check --locked -p graphon_app --jobs 4` — успешно.
+- `cargo test --locked -p graphon_app --lib escape_inventory_ --jobs 4 -- --test-threads=1` — 3 теста пройдены, 0 ошибок.
+- Тест `save_preserves_typed_inventory_and_legacy_compatibility` — 1 пройден.
+- Тест `inventory_nodes_registered_with_serial_world_access_and_error_paths` — 1 пройден.
+- Первое тестовое построение не успело завершиться до лимита Desktop Commander, повторная команда на том же кэше успешно выполнила 3 теста.
+- Не подтверждены полноценный редактор UI инвентаря, узлы для всех операций с предметами, отдельная `.ges` тестовая комната и запуск игры с полным прохождением.
+
 ## Проверки
 
 `cargo fmt -p graphon_app`
