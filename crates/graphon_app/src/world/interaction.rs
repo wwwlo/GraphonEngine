@@ -83,6 +83,35 @@ impl World {
         })
     }
 
+    /// Read-only diagnostic for the Inspector; does not execute graph nodes.
+    pub(crate) fn interaction_requirement_error(
+        &self,
+        target: u64,
+        component: &crate::scene::Interactable,
+    ) -> Option<&'static str> {
+        let name = component.require_var.trim();
+        if name.is_empty() {
+            return None;
+        }
+        match self.bg_var(target, name) {
+            Some(crate::behavior_graph::BgValue::Bool(value))
+                if value != component.invert_requirement =>
+            {
+                None
+            }
+            Some(crate::behavior_graph::BgValue::Bool(_)) => Some("Условие не выполнено"),
+            _ => Some("Булева переменная Behavior Graph не найдена"),
+        }
+    }
+
+    /// The hit is available in Play, so the editor can display the actual
+    /// collider and distance without recasting or mutating physics.
+    pub(crate) fn interaction_trace(&self, target: u64) -> Option<(f32, u64)> {
+        self.interaction_focus
+            .filter(|focus| focus.target == target)
+            .map(|focus| (focus.distance, focus.collider))
+    }
+
     fn emit_interaction(&mut self, name: &str, focus: InteractionFocus) {
         self.queue_play_event(GameEvent::Custom {
             name: name.into(),
@@ -116,19 +145,49 @@ impl World {
         };
         let Some(component) = self
             .instances
-            .iter_mut()
+            .iter()
             .find(|object| object.id == focus.target)
-            .and_then(|object| object.interactable.as_mut())
+            .and_then(|object| object.interactable.as_ref())
         else {
             return;
         };
         if !self.play_input_state.pressed(&component.action) {
             return;
         }
-        // Сейв сохраняет одноразовость, Stop откатывает снимок Play.
-        if component.one_shot {
-            component.enabled = false;
+        // Keep authoring data separate from the event transport. A condition
+        // is evaluated on the target's Behavior Graph, never on a UI widget.
+        let rejected = self
+            .interaction_requirement_error(focus.target, component)
+            .is_some();
+        let kind = component.kind;
+        let one_shot = component.one_shot;
+        let success_event = component.success_event.clone();
+        let failure_event = component.failure_event.clone();
+        if rejected {
+            self.emit_interaction("interaction-failed", focus);
+            let name = failure_event.trim();
+            if !name.is_empty() && name != "interaction-failed" {
+                self.emit_interaction(name, focus);
+            }
+            return;
         }
+        // Сейв сохраняет одноразовость, Stop откатывает снимок Play.
+        if one_shot {
+            if let Some(component) = self
+                .instances
+                .iter_mut()
+                .find(|object| object.id == focus.target)
+                .and_then(|object| object.interactable.as_mut())
+            {
+                component.enabled = false;
+            }
+        }
+        // Preserve the original generic event for existing .geb graphs.
         self.emit_interaction("interact", focus);
+        self.emit_interaction(kind.event_name(), focus);
+        let name = success_event.trim();
+        if !name.is_empty() && name != "interact" && name != kind.event_name() {
+            self.emit_interaction(name, focus);
+        }
     }
 }

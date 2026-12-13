@@ -7021,6 +7021,99 @@ fn interactable_respects_occlusion_range_and_press_edge() {
     world.stop_play();
 }
 
+/// Тип события и условия определяются компонентом .ges, без логики предмета в Rust.
+#[test]
+fn interaction_kind_events_and_condition_gate_keep_one_shot_atomic() {
+    use crate::behavior_graph::BgHost;
+    use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics, Interactable, InteractionKind};
+
+    let mut scene = SceneData::empty();
+    let mut switch = walker_object(9101, [2.0, 0.0, 0.0]);
+    switch.physics = Some(GesPhysics {
+        body: GesBodyKind::Static,
+        collider: GesColliderKind::Box,
+        ..Default::default()
+    });
+    switch.interactable = Some(Interactable {
+        kind: InteractionKind::Use,
+        distance: 3.0,
+        require_var: "power_on".into(),
+        success_event: "mechanism-activated".into(),
+        failure_event: "mechanism-denied".into(),
+        one_shot: true,
+        ..Default::default()
+    });
+    scene.objects.push(switch);
+
+    let mut world = World::from_scene(&scene);
+    world.start_play();
+    world.play_cam.pos = Vec3::ZERO;
+    world.play_cam.yaw = 0.0;
+    world.play_cam.pitch = 0.0;
+    world.update_interaction();
+    assert_eq!(world.focused_interactable(), 9101);
+    let (distance, collider) = world.interaction_trace(9101).unwrap();
+    assert!(distance <= 3.0);
+    assert_eq!(collider, 9101);
+    world.drain_game_events();
+    let mut input = InputState::default();
+    input.set_action("interact", true);
+    world.play_update(&input, 1.0 / 60.0);
+    world.update_interaction();
+    let events = world.drain_game_events();
+    let names: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            super::GameEvent::Custom {
+                name, target: 9101, ..
+            } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(names.contains(&"interaction-failed"), "{names:?}");
+    assert!(names.contains(&"mechanism-denied"), "{names:?}");
+    assert!(!names.contains(&"interact"), "{names:?}");
+    assert!(
+        world.instances[0].interactable.as_ref().unwrap().enabled,
+        "an unmet condition must not consume a one-shot interaction"
+    );
+    world.stop_play();
+
+    // The identical component becomes usable by changing only data.
+    scene.objects[0]
+        .interactable
+        .as_mut()
+        .unwrap()
+        .require_var
+        .clear();
+    let mut world = World::from_scene(&scene);
+    world.start_play();
+    world.play_cam.pos = Vec3::ZERO;
+    world.play_cam.yaw = 0.0;
+    world.play_cam.pitch = 0.0;
+    world.update_interaction();
+    let mut input = InputState::default();
+    input.set_action("interact", true);
+    world.play_update(&input, 1.0 / 60.0);
+    world.update_interaction();
+    let events = world.drain_game_events();
+    let names: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            super::GameEvent::Custom {
+                name, target: 9101, ..
+            } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(names.contains(&"interact"), "{names:?}");
+    assert!(names.contains(&"interaction-use"), "{names:?}");
+    assert!(names.contains(&"mechanism-activated"), "{names:?}");
+    assert!(!names.contains(&"interaction-failed"), "{names:?}");
+    assert!(!world.instances[0].interactable.as_ref().unwrap().enabled);
+    world.stop_play();
+}
+
 /// Cut сохраняет живую позу исходной камеры; Timeline запрещает
 /// конкурирующий cut, ручной ввод и освобождает вид на Finish/Stop.
 #[test]

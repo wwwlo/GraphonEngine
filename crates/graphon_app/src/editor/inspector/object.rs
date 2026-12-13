@@ -579,10 +579,28 @@ pub(crate) fn inspect_object(
                             .prefix("Дальность, м "),
                     )
                     .changed();
-                ui.label("Действие ввода");
+                ui.label("Тип действия");
+                egui::ComboBox::from_id_salt(("interaction_kind", world.instances[idx].id))
+                    .selected_text(component.kind.label())
+                    .show_ui(ui, |ui| {
+                        for kind in [
+                            crate::scene::InteractionKind::Press,
+                            crate::scene::InteractionKind::Pickup,
+                            crate::scene::InteractionKind::Use,
+                            crate::scene::InteractionKind::Inspect,
+                        ] {
+                            edits.dirty_interactable |= ui
+                                .selectable_value(&mut component.kind, kind, kind.label())
+                                .changed();
+                        }
+                    });
+                ui.label("Действие Input Action Map");
                 edits.dirty_interactable |= ui
                     .add(egui::TextEdit::singleline(&mut component.action).desired_width(140.0))
                     .changed();
+                if component.action.trim().is_empty() {
+                    ui.colored_label(egui::Color32::YELLOW, "Не назначено действие ввода");
+                }
                 ui.label("Подсказка игроку");
                 edits.dirty_interactable |= ui
                     .add(egui::TextEdit::singleline(&mut component.prompt).desired_width(140.0))
@@ -590,6 +608,44 @@ pub(crate) fn inspect_object(
                 edits.dirty_interactable |= ui
                     .checkbox(&mut component.one_shot, "Одноразовое")
                     .changed();
+                ui.label("Условие: Bool-переменная Behavior Graph объекта");
+                edits.dirty_interactable |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut component.require_var)
+                            .hint_text("Пусто = без условия")
+                            .desired_width(170.0),
+                    )
+                    .changed();
+                if !component.require_var.trim().is_empty() {
+                    edits.dirty_interactable |= ui
+                        .checkbox(&mut component.invert_requirement, "Требовать false")
+                        .changed();
+                }
+                ui.label("Событие после успеха (необязательно)");
+                edits.dirty_interactable |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut component.success_event)
+                            .desired_width(170.0),
+                    )
+                    .changed();
+                ui.label("Событие после отказа (необязательно)");
+                edits.dirty_interactable |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut component.failure_event)
+                            .desired_width(170.0),
+                    )
+                    .changed();
+                let id = world.instances[idx].id;
+                if let Some((distance, collider)) = world.interaction_trace(id) {
+                    ui.small(format!(
+                        "Play: в фокусе, {distance:.2} м, коллайдер #{collider}"
+                    ));
+                }
+                if let Some(reason) = world.interaction_requirement_error(id, component) {
+                    if world.playing {
+                        ui.colored_label(egui::Color32::YELLOW, reason);
+                    }
+                }
                 ui.small("Нужен физический коллайдер объекта или его дочерней ноды");
             }
         },

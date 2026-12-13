@@ -4630,9 +4630,15 @@ fn interactable_component_round_trips() {
         distance: 3.0,
         prompt: "Нажать кнопку".into(),
         one_shot: true,
+        kind: InteractionKind::Inspect,
+        require_var: "power_on".into(),
+        success_event: "inspect-note".into(),
+        failure_event: "inspect-locked".into(),
         ..Default::default()
     });
     let text = scene.to_ges_string(None).unwrap();
+    assert!(text.contains("kind: inspect"));
+    assert!(text.contains("require_var: power_on"));
     let loaded = SceneData::from_ges_str(&text, &registry).unwrap();
     assert_eq!(
         loaded.objects[0].interactable,

@@ -7,9 +7,9 @@
 
 | Подсистема | Состояние | Проверенная точка интеграции и граница |
 |---|---|---|
-| Физическое взаимодействие | Реализовано базово | `world/interaction.rs`: raycast, occlusion, дистанция, фокус, одноразовое событие; `scene/defs.rs::Interactable`. Нет конфигурируемой причины отказа, типов действий, условий через Inspector. |
+| Физическое взаимодействие | Частично расширено | `world/interaction.rs`: raycast, occlusion, дистанция, фокус, одноразовость; добавлены типы Press/Pickup/Use/Inspect, проверка Bool-переменной Behavior Graph и события отказа. Нет завершённой системы подборов/осмотра, визуального debug-ray и UI-обратной связи. |
 | Вход | Реализовано базово | `input.rs::InputState`: имена действий; `Interactable.action` использует Input Action Map, а не отдельный обработчик клавиши. Inspector пока текстовый, без валидации действия. |
-| События взаимодействия | Частично | `behavior_graph/interaction_nodes.rs`: `on-interact`, фокус enter/exit, управление доступностью. Для сложных головоломок нужен набор универсальных типизированных событий и связей. |
+| События взаимодействия | Частично расширено | `behavior_graph/interaction_nodes.rs`: сохранён `on-interact`, добавлены события press/pickup/use/inspect/failed; произвольные события успеха/отказа через поля Interactable. Связи с инвентарём и механизмами ещё не созданы. |
 | Behavior Graph | Частично для Escape Room | Есть `on-event`, `send-event`, переменные и сохраняемый runtime; не подтверждён полный редактор состояний головоломок, Entity Picker и визуальная проверка всех ссылок. |
 | Inspector объектов | Реализован базово | `editor/inspector/object.rs` правит `Interactable` через ObjectEdits и историю Undo/Redo. Не найден общий реестр схем и генератор редактора произвольных игровых компонентов. |
 | Сцена и Prefab | Реализованы базово | `scene/defs.rs` сериализует `Interactable` в `.ges`; `scene/patch.rs` формирует prefab-патчи и `scene/convert.rs` их применяет. Нужна проверка наследуемых override будущих компонентов. |
@@ -52,4 +52,5 @@
 - Базовый тест взаимодействия: `world::tests::interactable_respects_occlusion_range_and_press_edge`.
 - Сейвы UI: `world::save_data::tests::save_preserves_ui_mutations`.
 - Добавлены тесты для типизированного снимка ViewModel и для сохранения инвентарной коллекции в `.gesave`.
+- Три проверки новых взаимодействий: `interaction_kind_events_and_condition_gate_keep_one_shot_atomic`, `interactable_component_round_trips`, `interactable_respects_occlusion_range_and_press_edge` — все прошли.
 - Полное прохождение игровой квест-комнаты с сохранением между запусками ещё не подтверждено и не должно обозначаться «готово».
