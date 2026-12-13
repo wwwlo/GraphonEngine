@@ -656,7 +656,57 @@ impl InterObjectGpuContacts {
         buffers: &SimulationBuffers,
         options: StepOptions,
     ) -> Result<PeerContactHooks<'_>, String> {
-        let counts = buffers.topology_counts();
+        self.hooks_for_impl(device, queue, owner, buffers, options, None)
+    }
+
+    /// The reserved dimensions drive dispatch; authoritative active counts
+    /// are read from GPU topology by every VT/EE query.
+    pub fn hooks_for_resident(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        owner: u64,
+        buffers: &SimulationBuffers,
+        options: StepOptions,
+        resident: &graphon_deform::gpu::resident_cloth::GpuResidentCloth,
+    ) -> Result<PeerContactHooks<'_>, String> {
+        self.hooks_for_impl(device, queue, owner, buffers, options, Some(resident))
+    }
+    fn hooks_for_impl(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        owner: u64,
+        buffers: &SimulationBuffers,
+        options: StepOptions,
+        resident: Option<&graphon_deform::gpu::resident_cloth::GpuResidentCloth>,
+    ) -> Result<PeerContactHooks<'_>, String> {
+        let counts = resident.map_or_else(|| buffers.topology_counts(), |r| r.capacity_counts());
+        let active_counts = if let Some(r) = resident {
+            r.state().clone()
+        } else {
+            let b = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("static peer active counts"),
+                size: 32,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(
+                &b,
+                0,
+                &uniform_bytes([
+                    counts.vertices,
+                    counts.faces,
+                    counts.edges,
+                    counts.hinges,
+                    0,
+                    0,
+                    0,
+                    0,
+                ]),
+            );
+            b
+        };
         let radius = options.contact_radius.max(1.0e-5) as f32;
         let search = (options.query_radius.max(options.contact_radius)) as f32;
         let stiffness = options.contact_stiffness as f32;
@@ -713,6 +763,10 @@ impl InterObjectGpuContacts {
                         binding: 8,
                         resource: buffers.get("grad_u32").as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 15,
+                        resource: active_counts.as_entire_binding(),
+                    },
                 ],
             ))
         } else {
@@ -747,6 +801,10 @@ impl InterObjectGpuContacts {
                     wgpu::BindGroupEntry {
                         binding: 8,
                         resource: buffers.get("grad_u32").as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 15,
+                        resource: active_counts.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 10,
@@ -795,6 +853,10 @@ impl InterObjectGpuContacts {
                     wgpu::BindGroupEntry {
                         binding: 8,
                         resource: buffers.get("grad_u32").as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 15,
+                        resource: active_counts.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 10,

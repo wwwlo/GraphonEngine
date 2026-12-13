@@ -355,7 +355,11 @@ impl FractureAwareCage {
 
     /// Insert intersection vertices where a visual polygon straddles a
     /// fractured original simulation edge. No work occurs for intact cages.
-    fn clip_fractured_faces(&self, simulation: &PreparedMesh) -> Result<Option<Self>, String> {
+    fn clip_fractured_faces(
+        &self,
+        simulation: &PreparedMesh,
+        all_potential: bool,
+    ) -> Result<Option<Self>, String> {
         if simulation.faces.len() != self.simulation_faces.len()
             || simulation.face_area.len() != simulation.faces.len()
         {
@@ -383,7 +387,8 @@ impl FractureAwareCage {
                             .ok_or("fracture cage lost original face edge")?;
                         Ok(simulation.faces[face_id][corner])
                     };
-                    if active0
+                    if !all_potential
+                        && active0
                         && active1
                         && physical(f0, a)? == physical(f1, a)?
                         && physical(f0, b)? == physical(f1, b)?
@@ -569,7 +574,7 @@ impl FractureAwareCage {
         // Only topology changes can introduce visible cut edges. Once the
         // source polygons are clipped, the existing fan split/rebinding
         // handles their separated normals, UVs and GPU index topology.
-        if let Some(clipped) = self.clip_fractured_faces(simulation)? {
+        if let Some(clipped) = self.clip_fractured_faces(simulation, false)? {
             clipped.rebuild_without_clipping(simulation, simulation_lineage)
         } else {
             self.rebuild_without_clipping(simulation, simulation_lineage)
@@ -754,7 +759,175 @@ impl FractureAwareCage {
         })
     }
 
+    /// Immutable worst-case render layout, prepared once before Play. Clip
+    /// potential material edges even when intact. GPU fan welding makes those
+    /// seams invisible until their physical endpoints actually separate.
+    pub fn prepare_gpu(&self, simulation: &PreparedMesh) -> Result<GpuFractureRenderPlan, String> {
+        if simulation.faces.len() != self.simulation_faces.len()
+            || simulation
+                .faces
+                .iter()
+                .enumerate()
+                .any(|(i, f)| f[3] != 0 || f[..3] != self.simulation_faces[i])
+            || simulation
+                .face_area
+                .iter()
+                .any(|&a| a <= 0.0 || !a.is_finite())
+        {
+            return Err("GPU fracture render plan requires intact material faces".into());
+        }
+        let clipped = self.clip_fractured_faces(simulation, true)?;
+        let cage = clipped.as_ref().unwrap_or(self);
+        let mut plan = GpuFractureRenderPlan::default();
+        let mut triangles = Vec::new();
+        let mut owners = Vec::new();
+        let mut groups = BTreeMap::<u32, Vec<u32>>::new();
+        let mut incidences = BTreeMap::<(u32, u32), Vec<(usize, usize, usize)>>::new();
+        for surface in 0..cage.surface_count {
+            let start =
+                u32::try_from(plan.bindings.len()).map_err(|_| "GPU visual index overflow")?;
+            for face_id in 0..cage.visual.triangles.len() {
+                if cage.visual_surfaces[face_id] != surface {
+                    continue;
+                }
+                let tri = cage.visual.triangles[face_id];
+                let owner = cage.face_owner[face_id];
+                let face_slot = triangles.len();
+                triangles.push(tri);
+                owners.push(owner);
+                for corner in 0..3 {
+                    let slot = u32::try_from(plan.bindings.len())
+                        .map_err(|_| "GPU visual index overflow")?;
+                    let visual = tri[corner];
+                    let source = cage.vertex_sources[visual as usize];
+                    let dominant = (0..4)
+                        .max_by(|&a, &b| source.weights[a].total_cmp(&source.weights[b]))
+                        .unwrap();
+                    let mut binding = cage.face_bindings[face_id][corner];
+                    binding.indices = [owner as u32, 0, 0, 0];
+                    plan.bindings.push(binding);
+                    plan.vertex_sources.push(source);
+                    plan.vertex_lineage.push(source.vertices[dominant]);
+                    plan.uvs.push(
+                        cage.visual
+                            .uvs
+                            .get(visual as usize)
+                            .copied()
+                            .unwrap_or([0.; 2]),
+                    );
+                    plan.rest_positions
+                        .push(cage.visual.positions[visual as usize]);
+                    groups.entry(visual).or_default().push(slot);
+                }
+                for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+                    incidences
+                        .entry(edge(tri[a], tri[b]))
+                        .or_default()
+                        .push((face_slot, a, b));
+                }
+            }
+            let end =
+                u32::try_from(plan.bindings.len()).map_err(|_| "GPU visual index overflow")?;
+            plan.surface_ranges.push((start, end - start));
+        }
+        if plan.bindings.is_empty() {
+            return Err("GPU fracture plan has no visual triangles".into());
+        }
+        let mut links = vec![Vec::<[u32; 4]>::new(); plan.bindings.len()];
+        for entries in incidences.values() {
+            for (i, &(f0, a0, b0)) in entries.iter().enumerate() {
+                for &(f1, a1, b1) in &entries[i + 1..] {
+                    let original0 = cage.simulation_faces[owners[f0]];
+                    let original1 = cage.simulation_faces[owners[f1]];
+                    let mut pairs = Vec::new();
+                    if owners[f0] != owners[f1] {
+                        for (a, v) in original0.iter().enumerate() {
+                            if let Some(b) = original1.iter().position(|x| x == v) {
+                                pairs.push((a as u32, b as u32));
+                            }
+                        }
+                    }
+                    // Match physical endpoint IDs for every shared material
+                    // corner. Non-neighboring owners follow the existing
+                    // visual edge fan rule, which blocks actual shared cracks.
+                    let comparison = |reverse: bool, index: usize| {
+                        pairs.get(index).map_or(u32::MAX, |&(a, b)| {
+                            if reverse {
+                                b * 4 + a
+                            } else {
+                                a * 4 + b
+                            }
+                        })
+                    };
+                    for (c0, c1) in [
+                        (
+                            a0,
+                            if triangles[f1][a1] == triangles[f0][a0] {
+                                a1
+                            } else {
+                                b1
+                            },
+                        ),
+                        (
+                            b0,
+                            if triangles[f1][a1] == triangles[f0][b0] {
+                                a1
+                            } else {
+                                b1
+                            },
+                        ),
+                    ] {
+                        let x = f0 * 3 + c0;
+                        let y = f1 * 3 + c1;
+                        links[x].push([y as u32, comparison(false, 0), comparison(false, 1), 0]);
+                        links[y].push([x as u32, comparison(true, 0), comparison(true, 1), 0]);
+                    }
+                }
+            }
+        }
+        plan.group_offsets.push(0);
+        for members in groups.into_values() {
+            plan.members.extend(members);
+            plan.group_offsets
+                .push(u32::try_from(plan.members.len()).map_err(|_| "GPU visual group overflow")?);
+        }
+        plan.link_offsets.push(0);
+        for mut row in links {
+            row.sort_unstable();
+            row.dedup();
+            plan.links.extend(row);
+            plan.link_offsets.push(
+                u32::try_from(plan.links.len()).map_err(|_| "GPU visual adjacency overflow")?,
+            );
+        }
+        Ok(plan)
+    }
+
     pub fn source_face(&self, render_face: usize) -> Option<usize> {
         self.face_owner.get(render_face).copied()
+    }
+}
+
+/// Stable visual triangle-corner allocation. Material source attributes and
+/// index ranges are immutable; the GPU resolves connected visual vertex fans.
+#[derive(Clone, Debug, Default)]
+pub struct GpuFractureRenderPlan {
+    pub(crate) bindings: Vec<CageBinding>,
+    pub(crate) group_offsets: Vec<u32>,
+    pub(crate) members: Vec<u32>,
+    pub(crate) link_offsets: Vec<u32>,
+    pub(crate) links: Vec<[u32; 4]>,
+    pub(crate) uvs: Vec<[f32; 2]>,
+    pub rest_positions: Vec<[f32; 3]>,
+    pub vertex_sources: Vec<AttributeSource>,
+    pub vertex_lineage: Vec<u32>,
+    pub surface_ranges: Vec<(u32, u32)>,
+}
+impl GpuFractureRenderPlan {
+    pub fn vertex_count(&self) -> u32 {
+        self.bindings.len() as u32
+    }
+    pub fn indices(&self) -> Vec<u32> {
+        (0..self.vertex_count()).collect()
     }
 }

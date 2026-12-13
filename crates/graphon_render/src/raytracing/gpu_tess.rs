@@ -250,9 +250,13 @@ fn cs_main(@builtin(global_invocation_id) id: vec3u) {
             cache: None,
         });
 
-        for (frame, (cpu, apply_displacement)) in [(&original, false), (&fractured, true)]
-            .into_iter()
-            .enumerate()
+        for (frame, (cpu, apply_displacement, world_scale)) in [
+            (&original, false, [1.0f32, 1.0, 1.0]),
+            (&fractured, true, [1.0, 1.0, 1.0]),
+            (&fractured, true, [2.0, 0.5, 3.0]),
+        ]
+        .into_iter()
+        .enumerate()
         {
             // CPU builds the *connectivity* only. The actual final vertices,
             // refitted BLAS root and world bounds are generated on the GPU.
@@ -278,6 +282,10 @@ fn cs_main(@builtin(global_invocation_id) id: vec3u) {
                     objects[index + axis * 5] = 1.0;
                 }
             }
+            // Non-uniform scale must be included in the conservative world sphere.
+            objects[0] = world_scale[0];
+            objects[5] = world_scale[1];
+            objects[10] = world_scale[2];
             objects[12] = 3.0; // world translation of model
             objects[14] = -1.0;
             let objects = device.create_buffer_init(&util::BufferInitDescriptor {
@@ -381,7 +389,11 @@ fn cs_main(@builtin(global_invocation_id) id: vec3u) {
             // Object.bounds is vec4 at byte 240 = float offset 60.
             let center = &world[60..63];
             let radius = world[63];
-            let expected_center = [3.0 + expected_x - 0.5, expected_y * 0.5, -1.0];
+            let expected_center = [
+                3.0 + (expected_x - 0.5) * world_scale[0],
+                expected_y * 0.5 * world_scale[1],
+                -1.0,
+            ];
             for axis in 0..3 {
                 assert!(
                     (center[axis] - expected_center[axis]).abs() < 0.002,
@@ -390,15 +402,18 @@ fn cs_main(@builtin(global_invocation_id) id: vec3u) {
                     expected_center
                 );
             }
-            let expected_radius =
-                (0.5f32.powi(2) + (expected_y * 0.5).powi(2) + 0.5f32.powi(2)).sqrt() * 1.0001;
+            let expected_radius = ((0.5 * world_scale[0]).powi(2)
+                + (expected_y * 0.5 * world_scale[1]).powi(2)
+                + (0.5 * world_scale[2]).powi(2))
+            .sqrt()
+                * 1.0001;
             assert!(
                 (radius - expected_radius).abs() < 0.003,
                 "frame={frame}: world radius {radius} vs {expected_radius}"
             );
             // Check the fracture's *GPU* triangle pointers: a shared seam
             // must refer to the duplicated vertices on the displaced side.
-            if frame == 1 {
+            if frame > 0 {
                 let tri_base = vertices * 4;
                 let mut prim_indices = Vec::new();
                 for tri in blas[tri_base * 4..(tri_base + 2) * 4].chunks_exact(4) {

@@ -46,6 +46,7 @@ struct EdgeQueryInfo {
 @group(0) @binding(11) var<storage, read_write> edge_bounds: array<Bounds>;
 @group(0) @binding(13) var<storage, read> local_edges: array<vec2<u32>>;
 @group(0) @binding(14) var<uniform> edge_query: EdgeQueryInfo;
+@group(0) @binding(15) var<storage, read> active_counts: array<u32>;
 
 const LEAF_SIZE: u32 = 8u;
 struct Bounds { lo: vec3<f32>, owner_lo: u32, hi: vec3<f32>, owner_hi: u32 };
@@ -161,7 +162,7 @@ fn vertex_force(f: SceneTriangle, p: vec3<f32>) -> vec3<f32> {
 }
 
 fn query_vertex(id: u32) {
-    if (id >= query.vertex_count || candidate[id].w > 0.5) { return; }
+    if (id >= min(query.vertex_count,active_counts[0]) || candidate[id].w > 0.5) { return; }
     let p = candidate[id].xyz;
     var total = vec3<f32>(0.0);
     var node = 1u;
@@ -251,9 +252,9 @@ fn seg_closest(p1: vec3<f32>, q1: vec3<f32>, p2: vec3<f32>, q2: vec3<f32>) -> ve
     return vec2<f32>(s, t);
 }
 fn query_edge(id: u32) {
-    if (id >= edge_query.local_count) { return; }
+    if (id >= min(edge_query.local_count,active_counts[2])) { return; }
     let e = local_edges[id];
-    if (any(e >= vec2<u32>(arrayLength(&candidate)))) { return; }
+    if (any(e >= vec2<u32>(min(arrayLength(&candidate),active_counts[0])))) { return; }
     let movable0 = candidate[e.x].w <= 0.5;
     let movable1 = candidate[e.y].w <= 0.5;
     if (!movable0 && !movable1) { return; }

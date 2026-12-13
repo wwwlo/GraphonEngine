@@ -3,6 +3,7 @@
 //! Modified: persistent Rust bind groups and checked dispatch dimensions.
 use crate::gpu::{
     compute::ComputePipelines,
+    multigrid_publish::{stage_offset, GpuMultigridPublication},
     pipelines::{stage_groups, Stage},
     simulation_buffers::SimulationBuffers,
     weights::GpuWeights,
@@ -91,6 +92,7 @@ struct BoundStage {
 pub struct MultigridCycleBindings {
     stages: Arc<[BoundStage]>,
     commit: Arc<BoundStage>,
+    indirect: Option<wgpu::Buffer>,
 }
 
 /// Borrows the exact buffers and pipelines it binds, preventing premature retirement.
@@ -101,6 +103,7 @@ pub struct MultigridCycle<'a> {
     weights: Arc<GpuWeights>,
     stages: Arc<[BoundStage]>,
     commit: Arc<BoundStage>,
+    indirect: Option<wgpu::Buffer>,
 }
 impl<'a> MultigridCycle<'a> {
     pub async fn new(
@@ -109,6 +112,39 @@ impl<'a> MultigridCycle<'a> {
         buffers: &'a SimulationBuffers,
         weights: Arc<GpuWeights>,
         counts: GridCounts,
+    ) -> Result<Self, String> {
+        Self::new_impl(device, pipelines, buffers, weights, counts, None).await
+    }
+
+    /// Uses the same production neural kernels and binding schemas, but reads
+    /// active graph sizes and adjacency from GPU-published topology. Scratch
+    /// must have been reserved for the worst-case topology capacity.
+    pub async fn new_gpu_rebuilt(
+        device: &wgpu::Device,
+        pipelines: &'a ComputePipelines,
+        buffers: &'a SimulationBuffers,
+        weights: Arc<GpuWeights>,
+        publication: &GpuMultigridPublication,
+    ) -> Result<Self, String> {
+        let counts = publication.capacity_counts(buffers, pipelines)?;
+        Self::new_impl(
+            device,
+            pipelines,
+            buffers,
+            weights,
+            counts,
+            Some(publication),
+        )
+        .await
+    }
+
+    async fn new_impl(
+        device: &wgpu::Device,
+        pipelines: &'a ComputePipelines,
+        buffers: &'a SimulationBuffers,
+        weights: Arc<GpuWeights>,
+        counts: GridCounts,
+        publication: Option<&GpuMultigridPublication>,
     ) -> Result<Self, String> {
         let fp16 = pipelines.tier.fp16();
         if weights.precision()
@@ -120,9 +156,10 @@ impl<'a> MultigridCycle<'a> {
         {
             return Err("weight precision mismatch".into());
         }
-        if counts.vertices != buffers.counts().0
-            || counts.clusters != buffers.counts().1
-            || counts.supers != buffers.counts().2
+        if (publication.is_none()
+            && (counts.vertices != buffers.counts().0
+                || counts.clusters != buffers.counts().1
+                || counts.supers != buffers.counts().2))
             || fp16 != buffers.fp16()
         {
             return Err("buffer hierarchy or precision mismatch".into());
@@ -144,8 +181,9 @@ impl<'a> MultigridCycle<'a> {
                         let buffer = match e.name {
                             "weights" | "weights_u32" => weights.buffer(),
                             "grad_in" => buffers.get("grad_u32"),
-                            name => buffers
-                                .lookup(name)
+                            name => publication
+                                .and_then(|p| p.lookup(name))
+                                .or_else(|| buffers.lookup(name))
                                 .ok_or_else(|| format!("missing buffer {name}"))?,
                         };
                         Ok(wgpu::BindGroupEntry {
@@ -199,6 +237,7 @@ impl<'a> MultigridCycle<'a> {
             weights,
             stages: stages?.into(),
             commit: Arc::new(commit?),
+            indirect: publication.map(|p| p.indirect().clone()),
         })
     }
     /// Snapshot once after GPU binding creation. Cloning the handles does not
@@ -207,6 +246,7 @@ impl<'a> MultigridCycle<'a> {
         MultigridCycleBindings {
             stages: self.stages.clone(),
             commit: self.commit.clone(),
+            indirect: self.indirect.clone(),
         }
     }
     pub fn from_cached_bindings(
@@ -221,6 +261,7 @@ impl<'a> MultigridCycle<'a> {
             weights,
             stages: bindings.stages.clone(),
             commit: bindings.commit.clone(),
+            indirect: bindings.indirect.clone(),
         }
     }
     fn record(&self, pass: &mut wgpu::ComputePass<'_>, stage: &BoundStage) {
@@ -228,7 +269,11 @@ impl<'a> MultigridCycle<'a> {
         for (i, g) in stage.groups.iter().enumerate() {
             pass.set_bind_group(i as u32, g, &[]);
         }
-        pass.dispatch_workgroups(stage.workgroups, 1, 1);
+        if let (Some(indirect), Some(offset)) = (&self.indirect, stage_offset(stage.stage)) {
+            pass.dispatch_workgroups_indirect(indirect, offset);
+        } else {
+            pass.dispatch_workgroups(stage.workgroups, 1, 1);
+        }
     }
     /// Input: grad_u32 (bit-compatible vec4<f32>), history, current log scale.
     /// Output: update_out and proposed log scale. DAT must accept the update before commit.
@@ -237,7 +282,9 @@ impl<'a> MultigridCycle<'a> {
             self.record(pass, stage);
         }
     }
-    /// Visit the actual dispatches without changing their ordering or pass boundaries.
+    /// Visit the dispatches without changing ordering or pass boundaries.
+    /// GPU-rebuilt mode reports reserved workgroup estimates; the actual
+    /// indirect dimensions are generated on the device.
     pub fn encode_observed(
         &self,
         pass: &mut wgpu::ComputePass<'_>,

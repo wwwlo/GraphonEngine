@@ -666,6 +666,135 @@ impl<'a> GpuSolverScheduler<'a> {
             },
         )
         .await?;
+        Self::new_with_cycle(device, queue, pipelines, buffers, cycle).await
+    }
+
+    pub async fn new_resident(
+        device: &'a wgpu::Device,
+        queue: &'a wgpu::Queue,
+        pipelines: &'a ComputePipelines,
+        buffers: &'a SimulationBuffers,
+        weights: Arc<GpuWeights>,
+        resident: &crate::gpu::resident_cloth::GpuResidentCloth,
+    ) -> Result<Self, String> {
+        if !resident.matches(buffers) {
+            return Err("resident cloth owner/buffer mismatch".into());
+        }
+        let cycle = MultigridCycle::new_gpu_rebuilt(
+            device,
+            pipelines,
+            buffers,
+            weights,
+            resident.publication(),
+        )
+        .await?;
+        Self::new_with_cycle(device, queue, pipelines, buffers, cycle).await
+    }
+
+    /// Update the visual/material target stream without advancing pending ticks.
+    pub fn publish_resident_animation(
+        &self,
+        resident: &crate::gpu::resident_cloth::GpuResidentCloth,
+        animation: Option<(
+            &crate::animation::AnimationFrame,
+            &mut crate::animation::AnimationCursor,
+        )>,
+        batch: &mut SolverSubmissionBatch<'_>,
+    ) -> Result<(), String> {
+        if !resident.matches(self.buffers) {
+            return Err("resident cloth owner/buffer mismatch".into());
+        }
+        if let Some((frame, cursor)) = animation {
+            if cursor.epoch.is_some_and(|epoch| epoch != frame.reset_epoch) {
+                return Err("resident animation epoch changed: recreate cloth owner".into());
+            }
+            resident
+                .animation
+                .upload(&frame.current, |buffer, offset, bytes| {
+                    batch.write_buffer(buffer, offset, bytes)
+                })?;
+            resident.animation.encode(batch.encoder());
+            cursor.epoch = Some(frame.reset_epoch);
+        } else {
+            resident.animation.clear(batch.encoder());
+        }
+        Ok(())
+    }
+    pub fn advance_resident_batched(
+        &self,
+        resident: &crate::gpu::resident_cloth::GpuResidentCloth,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        options: StepOptions,
+        animation: Option<(
+            &crate::animation::AnimationFrame,
+            &mut crate::animation::AnimationCursor,
+        )>,
+        hooks: &mut impl SolverHooks,
+        frame: &PackedCollisionFrame,
+        batch: &mut SolverSubmissionBatch<'_>,
+    ) -> Result<FrameReport, String> {
+        let s = self;
+        if !resident.matches(self.buffers) {
+            return Err("resident cloth owner/buffer mismatch".into());
+        }
+        s.validate_rigid_pose_atlas(config, frame)?;
+        if !elapsed.is_finite()
+            || elapsed < 0.
+            || config.backend != DeformableBackend::Gpu
+            || !hooks.allows_substep_batching()
+            || hooks.requires_substep_submission()
+        {
+            return Err("invalid resident cloth batched inputs".into());
+        }
+        let animation_frame = if let Some((frame, cursor)) = animation.as_ref() {
+            if cursor.epoch.is_some_and(|epoch| epoch != frame.reset_epoch) {
+                return Err("resident animation epoch changed: recreate cloth owner".into());
+            }
+            resident.animation.validate(&frame.previous)?;
+            resident.animation.validate(&frame.current)?;
+            Some((*frame, &[][..]))
+        } else {
+            None
+        };
+        let report = s.advance_rigid_batch(
+            clock,
+            config,
+            elapsed,
+            broadphase_every,
+            |_| Ok((options, CapsuleSet::default())),
+            hooks,
+            |_, _, _| Err("resident rigid atlas must not request CPU substep snapshots".into()),
+            Some(frame),
+            animation_frame,
+            Some(resident),
+            batch,
+        )?;
+        if let Some((frame, cursor)) = animation {
+            // The final sample drives fractional visual skin blend even on
+            // zero-tick frames or when fracture occurred during the last step.
+            resident
+                .animation
+                .upload(&frame.current, |buffer, offset, bytes| {
+                    batch.write_buffer(buffer, offset, bytes)
+                })?;
+            resident.animation.encode(batch.encoder());
+            cursor.epoch = Some(frame.reset_epoch);
+        } else {
+            resident.animation.clear(batch.encoder());
+        }
+        Ok(report)
+    }
+
+    async fn new_with_cycle(
+        device: &'a wgpu::Device,
+        queue: &'a wgpu::Queue,
+        pipelines: &'a ComputePipelines,
+        buffers: &'a SimulationBuffers,
+        cycle: MultigridCycle<'a>,
+    ) -> Result<Self, String> {
         use Stage::*;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let stages = (|| {
@@ -1904,6 +2033,7 @@ impl<'a> GpuSolverScheduler<'a> {
             sync,
             None,
             None,
+            None,
             batch,
         )
     }
@@ -1934,6 +2064,7 @@ impl<'a> GpuSolverScheduler<'a> {
             hooks,
             |_, _, _| Err("GPU rigid atlas must not request CPU substep snapshots".into()),
             Some(frame),
+            None,
             None,
             batch,
         )
@@ -2034,6 +2165,7 @@ impl<'a> GpuSolverScheduler<'a> {
             |_, _, _| Err("GPU rigid atlas must not request CPU substep snapshots".into()),
             Some(frame),
             Some((animation, rest_directors)),
+            None,
             batch,
         )?;
         if report.steps != 0 {
@@ -2056,9 +2188,13 @@ impl<'a> GpuSolverScheduler<'a> {
         mut sync: impl FnMut(FixedTick, u32, f64) -> Result<PackedCollisionScene, String>,
         gpu_poses: Option<&PackedCollisionFrame>,
         animation: Option<(&crate::animation::AnimationFrame, &[[f32; 4]])>,
+        resident: Option<&crate::gpu::resident_cloth::GpuResidentCloth>,
         batch: &mut SolverSubmissionBatch<'_>,
     ) -> Result<FrameReport, String> {
         if !hooks.allows_substep_batching() || hooks.requires_substep_submission() {
+            if resident.is_some() {
+                return Err("resident cloth requires encode-only solver hooks".into());
+            }
             batch.flush();
             return self.advance_frame_with_rigid_immediate(
                 clock,
@@ -2073,7 +2209,10 @@ impl<'a> GpuSolverScheduler<'a> {
         if config.backend != DeformableBackend::Gpu {
             return Err("GPU solver requires GPU backend".into());
         }
-        let counts = self.buffers.topology_counts();
+        let counts = resident.map_or_else(
+            || self.buffers.topology_counts(),
+            |owner| owner.capacity_counts(),
+        );
         let capacity = self.buffers.config;
         let limit = self.device.limits().max_compute_workgroups_per_dimension;
         let pose_atlas = if let Some(frame) = gpu_poses.filter(|f| !f.poses.is_empty()) {
@@ -2148,11 +2287,18 @@ impl<'a> GpuSolverScheduler<'a> {
                 }
             }
             if let (Some(sample), Some((_, rest_directors))) = (sample.as_ref(), animation) {
-                self.buffers.write_animation_sample(
-                    sample,
-                    rest_directors,
-                    |buffer, offset, bytes| batch.write_buffer(buffer, offset, bytes),
-                )?;
+                if let Some(owner) = resident {
+                    owner.animation.upload(sample, |buffer, offset, bytes| {
+                        batch.write_buffer(buffer, offset, bytes)
+                    })?;
+                    owner.animation.encode(batch.encoder());
+                } else {
+                    self.buffers.write_animation_sample(
+                        sample,
+                        rest_directors,
+                        |buffer, offset, bytes| batch.write_buffer(buffer, offset, bytes),
+                    )?;
+                }
             }
             self.buffers
                 .write_uniforms(&sim, &dat, &capsules, |buffer, offset, bytes| {
@@ -2180,13 +2326,18 @@ impl<'a> GpuSolverScheduler<'a> {
                 first_tick = false;
             }
             if snapshot {
-                self.buffers.snapshot_previous(batch.encoder());
+                if let Some(owner) = resident {
+                    owner.snapshot_previous(batch.encoder(), self.buffers);
+                } else {
+                    self.buffers.snapshot_previous(batch.encoder());
+                }
                 snapshot = false;
             }
             // Stationary atlas: no writes or copies are needed between substeps.
             // Retain original substep timestamp coverage on adapters supporting
             // in-pass queries; otherwise keep separate profiled compute passes.
-            if gpu_poses.is_some()
+            if resident.is_none()
+                && gpu_poses.is_some()
                 && pose_atlas.is_none()
                 && config.substeps > 1
                 && (self.profile_queries.is_none()
@@ -2270,7 +2421,13 @@ impl<'a> GpuSolverScheduler<'a> {
                 hooks.before_substep(tick, substep as u32, config.substeps, self.queue)?;
                 profile.hooks_ms += elapsed_ms(start);
                 let start = Instant::now();
+                if let Some(owner) = resident {
+                    owner.patch_counts(batch.encoder(), self.buffers);
+                }
                 self.encode_substep(batch.encoder(), &plan, tick, substep as u32, hooks);
+                if let Some(owner) = resident {
+                    owner.encode_damage(batch.encoder());
+                }
                 profile.encode_ms += elapsed_ms(start);
                 self.cpu_profile.set(profile);
             }
@@ -2281,10 +2438,16 @@ impl<'a> GpuSolverScheduler<'a> {
         }
         let report = report?;
         if snapshot {
-            self.buffers.snapshot_previous(batch.encoder());
+            if let Some(owner) = resident {
+                owner.snapshot_previous(batch.encoder(), self.buffers);
+            } else {
+                self.buffers.snapshot_previous(batch.encoder());
+            }
         }
         // Opt-in hooks are encode-only; publish is a CPU notification.
-        hooks.publish(self.geometry(), report);
+        if resident.is_none() {
+            hooks.publish(self.geometry(), report);
+        }
         Ok(report)
     }
     fn advance_frame_with_rigid_immediate(
@@ -2400,6 +2563,162 @@ impl<'a> GpuSolverScheduler<'a> {
         }
         hooks.publish(self.geometry(), report);
         Ok(report)
+    }
+}
+
+/// Native physical solver with GPU-owned cloth topology and neural hierarchy.
+/// Unlike the legacy scheduler API, this does not publish CPU vertex counts or
+/// expose a CPU damage snapshot. The application must consume GPU counts and
+/// indices rather than infer active counts from allocation sizes.
+pub struct GpuResidentClothScheduler<'a> {
+    solver: GpuSolverScheduler<'a>,
+    resident: &'a crate::gpu::resident_cloth::GpuResidentCloth,
+}
+
+impl<'a> GpuResidentClothScheduler<'a> {
+    pub async fn new(
+        device: &'a wgpu::Device,
+        queue: &'a wgpu::Queue,
+        pipelines: &'a ComputePipelines,
+        buffers: &'a SimulationBuffers,
+        weights: Arc<GpuWeights>,
+        resident: &'a crate::gpu::resident_cloth::GpuResidentCloth,
+    ) -> Result<Self, String> {
+        if !resident.matches(buffers) {
+            return Err("GPU resident cloth owner does not match native buffers".into());
+        }
+        let cycle = MultigridCycle::new_gpu_rebuilt(
+            device,
+            pipelines,
+            buffers,
+            weights,
+            resident.publication(),
+        )
+        .await?;
+        let solver =
+            GpuSolverScheduler::new_with_cycle(device, queue, pipelines, buffers, cycle).await?;
+        Ok(Self { solver, resident })
+    }
+
+    /// Primitive collision storage can be refreshed without topology readback.
+    /// Inter-object and animated hooks with CPU topology assumptions are not
+    /// accepted by this entry point.
+    pub fn update_collision_scene(&self, scene: &PackedCollisionScene) -> Result<(), String> {
+        self.solver.update_collision_scene(scene)
+    }
+
+    /// Run real fixed ticks and native prediction, contact, elastic, neural,
+    /// DAT, plasticity and fracture kernels. Topology changes are committed
+    /// between substeps in command order, even within the same submission.
+    pub fn advance_frame(
+        &self,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        mut inputs: impl FnMut(FixedTick) -> (StepOptions, CapsuleSet),
+    ) -> Result<FrameReport, String> {
+        if config.backend != DeformableBackend::Gpu {
+            return Err("GPU resident cloth requires GPU backend".into());
+        }
+        let s = &self.solver;
+        let counts = self.resident.capacity_counts();
+        let capacity = s.buffers.config;
+        let limit = s.device.limits().max_compute_workgroups_per_dimension;
+        let mut snapshot = true;
+        let report = clock.advance(config, elapsed, |tick| {
+            let (mut options, capsules) = inputs(tick);
+            if capsules.count > LEGACY_CAPSULE_SET_CAPACITY as u32 {
+                return Err("legacy CapsuleSet exceeds its 32-entry compatibility ABI".into());
+            }
+            options.dt = tick.dt;
+            options.substeps = config.substeps;
+            options.num_capsules = capsules.count;
+            let plan = StepPlan::new_with_contacts(
+                counts,
+                *config,
+                capacity.hash_size,
+                options.enable_vt,
+                options.enable_ee,
+                broadphase_every,
+                limit,
+            )?;
+            let (mut sim, dat) = options.pack(StepMeshCounts {
+                verts: counts.vertices,
+                faces: counts.faces,
+                hinges: counts.hinges,
+                edges: counts.edges,
+            })?;
+            sim.max_vt_pairs = capacity.max_vt_pairs;
+            sim.ee_params[0] = capacity.max_ee_pairs;
+            sim.hash_table_mask = capacity.hash_size - 1;
+            s.buffers.update_uniforms(s.queue, &sim, &dat, &capsules)?;
+            let mut enc = s.device.create_command_encoder(&Default::default());
+            if snapshot {
+                self.resident.snapshot_previous(&mut enc, s.buffers);
+                snapshot = false;
+            }
+            for substep in 0..config.substeps {
+                self.resident.patch_counts(&mut enc, s.buffers);
+                s.encode_substep(&mut enc, &plan, tick, substep, &mut ());
+                self.resident.encode_damage(&mut enc);
+            }
+            s.queue.submit([enc.finish()]);
+            let mut work = s.workload.get();
+            work.submissions += 1;
+            s.workload.set(work);
+            Ok(())
+        })?;
+        if snapshot {
+            let mut enc = s.device.create_command_encoder(&Default::default());
+            self.resident.snapshot_previous(&mut enc, s.buffers);
+            s.queue.submit([enc.finish()]);
+        }
+        Ok(report)
+    }
+
+    /// Native resident path sharing the existing rigid atlas and frame batch.
+    /// Animation samples retain original material vertex count, while the
+    /// active physical target expansion uses the committed device lineage.
+    /// A reset epoch must recreate the resident owner (Play already rebuilds
+    /// instances on epoch changes); resetting only original vertices would
+    /// leave split topology and optimizer state inconsistent.
+    pub fn advance_batched(
+        &self,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        options: StepOptions,
+        animation: Option<(
+            &crate::animation::AnimationFrame,
+            &mut crate::animation::AnimationCursor,
+        )>,
+        hooks: &mut impl SolverHooks,
+        frame: &PackedCollisionFrame,
+        batch: &mut SolverSubmissionBatch<'_>,
+    ) -> Result<FrameReport, String> {
+        self.solver.advance_resident_batched(
+            self.resident,
+            clock,
+            config,
+            elapsed,
+            broadphase_every,
+            options,
+            animation,
+            hooks,
+            frame,
+            batch,
+        )
+    }
+    pub fn current_positions(&self) -> &wgpu::Buffer {
+        self.solver.buffers.get("pos_curr")
+    }
+    pub fn previous_positions(&self) -> &wgpu::Buffer {
+        self.solver.buffers.get("pos_prev")
+    }
+    pub fn topology(&self) -> &crate::gpu::resident_cloth::GpuResidentCloth {
+        self.resident
     }
 }
 

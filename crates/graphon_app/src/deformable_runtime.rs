@@ -531,6 +531,10 @@ struct ClothGpuInstance {
     reset_epoch: u64,
     prepared: PreparedMesh,
     topology: Option<DynamicClothTopology>,
+    resident: Option<(
+        graphon_deform::gpu::resident_cloth::GpuResidentCloth,
+        graphon_deform::gpu::resident_render_cage::GpuResidentRenderCage,
+    )>,
     fracture_cage: Option<FractureAwareCage>,
     damage_render_indices: Vec<u32>,
     render_topology: Option<GpuDeformableTopology>,
@@ -631,11 +635,20 @@ impl ClothGpuRuntime {
     /// assert increases in both generation and vertex/lineage counts.
     pub fn live_topology(&self, object_id: u64) -> Option<(u64, usize, usize)> {
         let instance = self.instances.get(&object_id)?;
+        if instance.resident.is_some() {
+            return None;
+        }
         Some((
             instance.topology_generation,
             instance.prepared.positions.len(),
             instance.render_topology.as_ref()?.vertex_lineage.len(),
         ))
+    }
+
+    /// Explicit diagnostic handle. Normal Play never maps this buffer.
+    pub fn live_gpu_topology(&self, object_id: u64) -> Option<(&wgpu::Buffer, u32)> {
+        let (owner, cage) = self.instances.get(&object_id)?.resident.as_ref()?;
+        Some((owner.state(), cage.vertices()))
     }
 
     pub fn live_clock(&self, object_id: u64) -> Option<FrameReport> {
@@ -654,9 +667,19 @@ impl ClothGpuRuntime {
                 object_id,
                 positions: instance.buffers.get("pos_curr").clone(),
                 faces: instance.buffers.get("faces").clone(),
-                face_count: instance.prepared.faces.len() as u32,
+                face_count: instance
+                    .resident
+                    .as_ref()
+                    .map_or(instance.prepared.faces.len() as u32, |(owner, _)| {
+                        owner.layout().faces
+                    }),
                 edges: instance.buffers.get("edges").clone(),
-                edge_count: instance.prepared.edges.len() as u32,
+                edge_count: instance
+                    .resident
+                    .as_ref()
+                    .map_or(instance.prepared.edges.len() as u32, |(owner, _)| {
+                        owner.layout().edges
+                    }),
             })
             .collect()
     }
@@ -1188,11 +1211,251 @@ impl ClothGpuRuntime {
                 owner_slots = owner_slots.saturating_sub(1);
             }
             let elapsed = 0.0;
-            let needs_probe = frame.tearing.is_some_and(|tearing| tearing.enable_tearing)
+            let needs_probe = instance.resident.is_none()
+                && frame.tearing.is_some_and(|tearing| tearing.enable_tearing)
                 && !paused_for_damage
                 && instance.clock.report().total_ticks > instance.damage_probe_tick
                 && !instance.damage_probe.is_pending();
-            let render_buffers = if !can_advance
+            let render_buffers = if let Some((owner, cage)) = instance.resident.as_ref() {
+                let mut options = StepOptions::default();
+                instance.component.configure_step(&mut options, frame.wind);
+                options.rest_excl_r2 = instance.prepared.rest_excl_r2;
+                let collider_frame = if can_advance {
+                    Some(PackedCollisionFrame::from_snapshots(
+                        &frame.rigid_colliders,
+                        CollisionFilter {
+                            owner_entity: Some(frame.object_id),
+                            ..Default::default()
+                        },
+                        ContactMaterial::default(),
+                        instance.config.substeps,
+                    )?)
+                } else {
+                    None
+                };
+                if let Some(colliders) = collider_frame.as_ref() {
+                    if instance
+                        .buffers
+                        .ensure_collision_capacity(device, &colliders.current)?
+                    {
+                        instance.solver_bindings = None;
+                    }
+                }
+                let mut scheduler = if let Some(cache) = instance.solver_bindings.as_ref() {
+                    GpuSolverScheduler::from_cached_bindings(
+                        device,
+                        queue,
+                        &context.pipelines,
+                        &instance.buffers,
+                        Arc::clone(&context.weights),
+                        cache,
+                    )
+                } else {
+                    let solver = pollster::block_on(GpuSolverScheduler::new_resident(
+                        device,
+                        queue,
+                        &context.pipelines,
+                        &instance.buffers,
+                        Arc::clone(&context.weights),
+                        owner,
+                    ))?;
+                    instance.solver_bindings = Some(solver.snapshot_bindings());
+                    solver
+                };
+                if let Some(timer) = timer {
+                    scheduler.set_profile_queries(timer.query_set, timer.cursor, timer.capacity);
+                    if detail_target == Some(frame.object_id) {
+                        scheduler.enable_detail_profile();
+                    }
+                }
+                let mut hooks = match peers.filter(|_| can_advance) {
+                    Some(scene) => scene.hooks_for_resident(
+                        device,
+                        queue,
+                        frame.object_id,
+                        &instance.buffers,
+                        options,
+                        owner,
+                    )?,
+                    None => crate::deformable_interobject::PeerContactHooks::disabled(),
+                };
+                // Keep the existing adaptive broadphase policy. The native
+                // StepPlan always refreshes on the first pass of every substep,
+                // so a fracture cannot reuse the previous topology's pairs.
+                let shell = (options.query_radius - options.contact_radius).max(0.) as f32;
+                let motion_limit = shell * 0.25;
+                let moving_pins = frame.animation.as_ref().is_some_and(|a| {
+                    a.current
+                        .targets
+                        .iter()
+                        .zip(&a.previous.targets)
+                        .any(|(x, y)| {
+                            x[3] == 1.
+                                && Vec3::new(x[0] - y[0], x[1] - y[1], x[2] - y[2]).length()
+                                    > motion_limit
+                        })
+                });
+                let moving_colliders = frame.rigid_colliders.iter().any(|c| {
+                    c.entity_id != frame.object_id
+                        && !c.sensor
+                        && ((c.position - c.previous_position).length() > motion_limit
+                            || c.rotation.dot(c.previous_rotation).abs() < 0.999)
+                });
+                let crowded = u64::from(instance.last_contacts.vt_pairs)
+                    + u64::from(instance.last_contacts.ee_pairs)
+                    > (instance.prepared.positions.len() as u64).saturating_mul(8);
+                let motion = instance.last_contacts.max_motion();
+                if moving_pins
+                    || moving_colliders
+                    || crowded
+                    || !motion.is_finite()
+                    || motion > motion_limit
+                    || shell <= 0.
+                {
+                    instance.broadphase_cooldown = 4;
+                }
+                let broadphase_every = if instance.broadphase_cooldown > 0 {
+                    4
+                } else {
+                    0
+                };
+                self.profile.setup_ms += profile_ms(setup_start);
+                let start = Instant::now();
+                let animation = frame
+                    .animation
+                    .as_ref()
+                    .map(|a| (a, &mut instance.animation_cursor));
+                let report = if let Some(colliders) = collider_frame.as_ref() {
+                    scheduler.advance_resident_batched(
+                        owner,
+                        &mut instance.clock,
+                        &instance.config,
+                        0.,
+                        broadphase_every,
+                        options,
+                        animation,
+                        &mut hooks,
+                        colliders,
+                        &mut batch,
+                    )?
+                } else {
+                    scheduler.publish_resident_animation(owner, animation, &mut batch)?;
+                    instance.clock.report()
+                };
+                self.profile.solver_ms += profile_ms(start);
+                let cpu = scheduler.cpu_profile();
+                self.profile.collider_ms += cpu.collider_ms;
+                self.profile.encode_ms += cpu.encode_ms;
+                self.profile.submit_ms += cpu.submit_ms;
+                self.profile.hooks_ms += cpu.hooks_ms;
+                let (batched, legacy) = hooks.expansion_workload();
+                self.profile.peer_batch_dispatches += batched;
+                self.profile.peer_legacy_dispatches += legacy;
+                let (refits, reused, queries) = hooks.contact_workload();
+                self.profile.peer_refits += refits;
+                self.profile.peer_reused_substeps += reused;
+                self.profile.peer_query_dispatches += queries;
+                let work = scheduler.workload();
+                self.profile.direct_dispatches += work.direct_dispatches;
+                self.profile.indirect_dispatches += work.indirect_dispatches;
+                self.profile.direct_workgroups += work.direct_workgroups;
+                self.profile.iterations += work.iterations;
+                self.profile.hook_calls += work.hook_calls;
+                self.profile.solver_submissions += work.submissions;
+                for i in 0..work.kernel_dispatches.len() {
+                    self.profile.kernel_dispatches[i] += work.kernel_dispatches[i];
+                    self.profile.kernel_workgroups[i] += work.kernel_workgroups[i];
+                }
+                remaining_extra = remaining_extra.saturating_sub(report.steps.saturating_sub(1));
+                self.profile.fixed_steps += report.steps;
+                if report.steps > 0 {
+                    instance.broadphase_cooldown =
+                        instance.broadphase_cooldown.saturating_sub(report.steps);
+                    if broadphase_every == 0 {
+                        self.profile.broadphase_reuse_objects += 1;
+                    } else {
+                        self.profile.broadphase_refresh_objects += 1;
+                    }
+                }
+                let substeps = report.steps.saturating_mul(instance.config.substeps);
+                self.profile.substeps += substeps;
+                let debt_ms = (report.pending_seconds * 1000.) as f32;
+                self.profile.total_backlog_ms += debt_ms;
+                if debt_ms > self.profile.backlog_ms {
+                    self.profile.backlog_ms = debt_ms;
+                    self.profile.backlog_object = frame.object_id;
+                }
+                *expected += substeps;
+                record_cloth_pairs(timer, keys, "solver", self.profile.sequence);
+                for (kind, (count, labels)) in [
+                    ("detail", scheduler.take_detail_profile()),
+                    ("kernel", scheduler.take_kernel_profile()),
+                    ("peer_kernel", scheduler.take_hook_kernel_profile()),
+                ] {
+                    for (pair, label) in labels {
+                        if let Some(key) = keys.get_mut(pair as usize) {
+                            key.label = format!("{kind}|{}|{count}|{label}", frame.object_id);
+                        }
+                    }
+                }
+                if report.steps > 0
+                    && !instance.contact_slot.is_pending()
+                    && (instance.contact_probe_tick == 0
+                        || report
+                            .total_ticks
+                            .saturating_sub(instance.contact_probe_tick)
+                            >= 4)
+                {
+                    let start = Instant::now();
+                    scheduler
+                        .begin_contact_readback_batched(&mut instance.contact_slot, &mut batch)?;
+                    instance.contact_probe_tick = report.total_ticks;
+                    self.profile.contact_readback_ms += profile_ms(start);
+                    self.profile.contact_readback_requests += 1;
+                }
+                if instance.contact_slot.is_pending() {
+                    self.profile.contact_pending_objects += 1;
+                }
+                let start = Instant::now();
+                let pair = timer.and_then(|t| {
+                    graphon_render::gpu_timer::alloc_pair(t.cursor, t.capacity).map(|p| (t, p))
+                });
+                if let Some((t, p)) = pair {
+                    let _pass = batch
+                        .encoder()
+                        .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("resident cage start"),
+                            timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                                query_set: t.query_set,
+                                beginning_of_pass_write_index: Some(p * 2),
+                                end_of_pass_write_index: None,
+                            }),
+                        });
+                }
+                cage.encode(batch.encoder(), rebuild);
+                if let Some((t, p)) = pair {
+                    let _pass = batch
+                        .encoder()
+                        .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("resident cage end"),
+                            timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                                query_set: t.query_set,
+                                beginning_of_pass_write_index: None,
+                                end_of_pass_write_index: Some(p * 2 + 1),
+                            }),
+                        });
+                    *expected += 1;
+                    record_cloth_pairs(timer, keys, "reconstruction", self.profile.sequence);
+                }
+                self.profile.reconstruction_ms += profile_ms(start);
+                (
+                    cage.current().clone(),
+                    cage.normals().clone(),
+                    cage.tangents().clone(),
+                    cage.vertices(),
+                    cage.previous().clone(),
+                )
+            } else if !can_advance
                 && !needs_damage_snapshot
                 && !needs_probe
                 && !rebuild
@@ -1643,6 +1906,7 @@ fn build_instance(
     let clock = FrameClock::new(&config, DEFAULT_MAX_STEPS_PER_FRAME).map_err(str::to_owned)?;
     let mut pool = BufferPool::new(device, queue, 1024 * 1024 * 1024);
 
+    let mut resident = None;
     let (prepared, topology, fracture_cage, damage_render_indices, render_topology, buffers) =
         if let Some(tearing) = frame.tearing {
             validate_tearing_render_contract(source)?;
@@ -1660,33 +1924,80 @@ fn build_instance(
                 source.surface_count(),
                 frame.simulation_cage,
             )?;
-            let topology = DynamicClothTopology::new(prepared, tearing)?;
-            let (render, gpu_topology) = build_tearing_render_mesh(&fracture_cage, &topology)?;
-            let damage = topology.prepare_streaming_damage()?;
-            let buffer_config =
-                play_buffer_config(topology.mesh(), &frame.rigid_colliders, frame.object_id)?;
-            let mut buffers = SimulationBuffers::create_with_damage_and_render_mesh(
-                &mut pool,
-                topology.mesh(),
-                buffer_config,
-                context.fp16,
-                &damage,
-                topology.capacity(),
-                None,
-                &render,
-            )
-            .map_err(str::to_owned)?;
-            buffers.enable_streaming_damage()?;
-            let damage_render_indices = topology.render_indices().to_vec();
-            let prepared = topology.mesh().clone();
-            (
-                prepared,
-                Some(topology),
-                Some(fracture_cage),
-                damage_render_indices,
-                Some(gpu_topology),
-                buffers,
-            )
+            if tearing.enable_tearing {
+                let plan = fracture_cage.prepare_gpu(&prepared)?;
+                let gpu_topology = GpuDeformableTopology {
+                    indices: Arc::from(plan.indices().into_boxed_slice()),
+                    vertex_lineage: Arc::from(plan.vertex_lineage.clone().into_boxed_slice()),
+                    vertex_sources: Some(Arc::from(
+                        plan.vertex_sources
+                            .iter()
+                            .map(|s| DeformableAttributeSource {
+                                vertices: s.vertices,
+                                weights: s.weights,
+                            })
+                            .collect::<Vec<_>>()
+                            .into_boxed_slice(),
+                    )),
+                    surface_ranges: Arc::from(plan.surface_ranges.clone().into_boxed_slice()),
+                };
+                let buffer_config =
+                    play_buffer_config(&prepared, &frame.rigid_colliders, frame.object_id)?;
+                let (buffers, owner) = pollster::block_on(
+                    graphon_deform::gpu::resident_cloth::GpuResidentCloth::allocate(
+                        device,
+                        queue,
+                        &mut pool,
+                        &prepared,
+                        buffer_config,
+                        &context.pipelines,
+                        tearing,
+                        None,
+                    ),
+                )?;
+                let cage = pollster::block_on(
+                    graphon_deform::gpu::resident_render_cage::GpuResidentRenderCage::new(
+                        device, &owner, &buffers, &plan,
+                    ),
+                )?;
+                resident = Some((owner, cage));
+                (
+                    prepared,
+                    None,
+                    None,
+                    Vec::new(),
+                    Some(gpu_topology),
+                    buffers,
+                )
+            } else {
+                let topology = DynamicClothTopology::new(prepared, tearing)?;
+                let (render, gpu_topology) = build_tearing_render_mesh(&fracture_cage, &topology)?;
+                let damage = topology.prepare_streaming_damage()?;
+                let buffer_config =
+                    play_buffer_config(topology.mesh(), &frame.rigid_colliders, frame.object_id)?;
+                let mut buffers = SimulationBuffers::create_with_damage_and_render_mesh(
+                    &mut pool,
+                    topology.mesh(),
+                    buffer_config,
+                    context.fp16,
+                    &damage,
+                    topology.capacity(),
+                    None,
+                    &render,
+                )
+                .map_err(str::to_owned)?;
+                buffers.enable_streaming_damage()?;
+                let damage_render_indices = topology.render_indices().to_vec();
+                let prepared = topology.mesh().clone();
+                (
+                    prepared,
+                    Some(topology),
+                    Some(fracture_cage),
+                    damage_render_indices,
+                    Some(gpu_topology),
+                    buffers,
+                )
+            }
         } else {
             let render = frame.simulation_cage.bind(&prepared, &visual)?;
             let buffer_config =
@@ -1712,6 +2023,7 @@ fn build_instance(
         reset_epoch: frame.reset_epoch,
         prepared,
         topology,
+        resident,
         fracture_cage,
         damage_render_indices,
         render_topology,
