@@ -416,3 +416,43 @@ The full-scene application acceptance is separate from this core result.
 The follow-up implementation assigns a 64-lane workgroup to each large connected component, with cooperative neighbor eligibility, ranking, queue linking and assignment. Greedy seed ordering is retained; small components remain independent. Cluster size one bypasses component discovery. The regression fixture now includes interleaved components and cluster targets 129/97, plus a native deactivation edge-only fracture case. Play now selects resident topology for both enabled tearing modes, and full-scene acceptance requires visible damage in both modes and zero structural readbacks.
 
 Verification boundary: the 19/19 RTX 4070 Ti result above applies to commit 5cb73c51. The subsequent cooperative shader passed Naga validation. Final hardware and Play acceptance are not recorded as passed: the shared Cargo artifact directory was locked by other builds, the initial app build hit E0061 in the A-Life presentation API (the workspace source and cached artifact have different signatures), and Desktop Commander returned a device-response timeout. A per-workspace compiler wrapper in the existing target was prepared to isolate workspace crate hashes without changing other workspaces. The initial failure log is retained in logs/builds/gpu_dynamic_topology_shared_cache_failure.log. No FPS acceptance result is claimed.
+
+## Stage 10 — Integration with BLAS, Bounds, and Collision
+
+The existing resident Play pipeline publishes a fixed-capacity fracture-aware
+visual stream through `DeformableGpuBridge` before raster, shadow, occlusion,
+and software-triangle ray passes. Physical vertex splitting and element
+deactivation change the GPU-produced positions without requiring a CPU topology
+snapshot. The visual index layout remains stable; `RaySceneCache` transfers the
+final post-modifier vertices to its GPU triangle arena and refits the associated
+BLAS on each frame. This is a software triangle BLAS integration, not an assertion
+of hardware-RT BLAS availability.
+
+`GpuBlasRefit::encode_occlusion_bounds` writes current-frame `Object.bounds`
+from the refitted root, including the complete affine model transform. A
+non-finite or invalid root produces conservative fail-open bounds. Until the GPU
+bounds are ready, the renderer also uses a fail-open sphere rather than
+rest-pose bounds. Inter-object VT/EE hooks use the resident topology's GPU
+active counts and invalidated structural edges; reserved buffer capacity is
+not interpreted as the active collision topology.
+
+Acceptance coverage includes `tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu`
+(eight live cloth objects, both fracture modes, GPU peer queries, shadows,
+occlusion and software triangle RT),
+`physical_gpu_fracture_displacement_blas_and_occlusion_bounds` (original,
+fractured and non-uniformly scaled post-displacement BLAS/bounds), and the GPU
+resident/multigrid tests. The new scene assertion requires peer contact query
+dispatches after fracture; the bounds regression covers world scale (2, 0.5,
+3), in addition to the existing unit-scale cases.
+
+Validation on 2026-12-13: `cargo check --offline --locked --lib -j 1 -p
+graphon_app -p graphon_deform -p graphon_render` passed, and the updated
+`multigrid_rebuild_gpu` suite passed 12/12 physical-GPU tests on RTX 4070 Ti.
+The expanded three-frame BLAS/bounds GPU test passed 1/1 from the rebuilt
+`graphon_render` test executable on RTX 4070 Ti. The modified render unit test
+and the Play scene test both passed `cargo check` in test configuration, and
+both modified Rust files passed `rustfmt --check`. The full Play executable
+build was interrupted because the shared Windows target build was excessively
+slow; fresh end-to-end Play scene execution is not claimed here. The original source-compiler quota error
+(os error 1816) was avoided by limiting Cargo to one job and using the existing
+worker-03 workspace compiler wrapper. No FPS target is claimed.

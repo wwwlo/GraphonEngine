@@ -356,6 +356,10 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
         "GPU solver never generated a render-visible DynamicVertexSplit by 180 ticks;          do not mark full scene fracture acceptance as passed",
     );
     let original = before.unwrap();
+    assert!(
+        runtime.profile().peer_query_dispatches > 0,
+        "the resident solver must execute inter-object GPU contact queries after fracture"
+    );
     assert!(fractured.0 > original.0, "topology generation must advance");
     assert!(
         fractured.1 > original.1,
