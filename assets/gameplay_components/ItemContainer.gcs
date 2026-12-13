@@ -1,0 +1,13 @@
+name: ItemContainer
+label: Контейнер предметов
+description: Контейнер игровых предметов и ограничения вместимости.
+properties:
+  capacity:
+    label: Вместимость
+    default: {"kind":"int","data":8}
+    min: 0
+    max: 999999
+  items:
+    label: Предметы
+    default: {"kind":"list","data":[]}
+    element_default: {"kind":"asset","data":{"uid":0,"path":""}}

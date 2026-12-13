@@ -235,6 +235,7 @@ pub(crate) fn inspect_group(
 
 // === этап R10: механический вынос из inspector.rs без изменения логики ===
 mod deformable;
+mod gameplay;
 mod inspect_camera;
 mod inspect_particles;
 mod inspect_world;
@@ -249,6 +250,7 @@ mod vehicle;
 mod widgets;
 
 pub(crate) use deformable::*;
+pub(crate) use gameplay::*;
 pub(crate) use inspect_camera::*;
 pub(crate) use inspect_particles::*;
 pub(crate) use inspect_world::*;

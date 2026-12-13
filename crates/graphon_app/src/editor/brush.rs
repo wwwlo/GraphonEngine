@@ -800,6 +800,7 @@ mod tests {
     fn lod_test_world_instance(world: &mut crate::world::World, mesh: MeshId) {
         use crate::world::{MeshInstance, WorldObject};
         world.instances.push(WorldObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,

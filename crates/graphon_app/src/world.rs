@@ -706,6 +706,7 @@ pub struct WorldObject {
     /// система выключена.
     pub footsteps: Option<crate::scene::FootstepRig>,
     pub interactable: Option<crate::scene::Interactable>,
+    pub gameplay: crate::scene::GameplayComponents,
 }
 
 /// Пустышка мира (этап 20): transform-only нода иерархии — носитель детей

@@ -74,6 +74,7 @@ impl EditorUi {
             rt_preview,
             custom_chrome,
             session: EditorSession {
+                gameplay_schemas: None,
                 selected_reflection_probe: None,
                 probe_cube_bake: None,
                 visible: true,

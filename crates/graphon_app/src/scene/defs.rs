@@ -397,6 +397,8 @@ pub struct SceneObject {
     pub footsteps: Option<FootstepRig>,
     /// None — объект не участвует в игровом взаимодействии.
     pub interactable: Option<Interactable>,
+    /// Type-safe components; names resolve to editable .gcs project schemas.
+    pub gameplay: GameplayComponents,
 }
 
 /// Оверрайд материала одной поверхности (41b): индекс в списке поверхностей
@@ -2433,6 +2435,8 @@ pub struct GesMesh {
     pub footsteps: Option<FootstepRig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interactable: Option<Interactable>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gameplay: GameplayComponents,
 }
 
 /// Оверрайд материала поверхности в файле (41b). Прозрачность PBR-импорта
@@ -3351,6 +3355,7 @@ impl Default for GesMesh {
             sound_surfaces: SurfaceBindings::default(),
             footsteps: None,
             interactable: None,
+            gameplay: Default::default(),
         }
     }
 }

@@ -298,6 +298,7 @@ impl World {
             );
             let material = palette[rng.next() as usize % palette.len()];
             self.instances.push(WorldObject {
+                gameplay: Default::default(),
                 nav_source: false,
                 sound_surfaces: Default::default(),
                 footsteps: None,

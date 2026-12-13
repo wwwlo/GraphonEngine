@@ -317,6 +317,7 @@ pub(crate) mod tests {
 
     fn object(mesh: MeshId, id: u64) -> WorldObject {
         WorldObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,

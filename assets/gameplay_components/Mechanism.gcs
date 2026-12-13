@@ -1,0 +1,19 @@
+name: Mechanism
+label: Механизм
+description: Цель, анимация и универсальные события активации.
+properties:
+  target:
+    label: Управляемый объект
+    default: {"kind":"entity","data":0}
+  animation:
+    label: Анимация
+    default: {"kind":"asset","data":{"uid":0,"path":""}}
+  timeline:
+    label: Timeline
+    default: {"kind":"asset","data":{"uid":0,"path":""}}
+  initial_state:
+    label: Начальное состояние
+    default: {"kind":"string","data":""}
+  activate_event:
+    label: Событие активации
+    default: {"kind":"string","data":""}

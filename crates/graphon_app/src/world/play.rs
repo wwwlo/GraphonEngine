@@ -1566,6 +1566,7 @@ impl World {
     ) -> u64 {
         let id = new_scene_id();
         let obj = WorldObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
@@ -5494,6 +5495,7 @@ mod physics_children {
         kind: graphon_physics::BodyKind,
     ) -> crate::world::WorldObject {
         crate::world::WorldObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,

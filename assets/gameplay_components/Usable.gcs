@@ -1,0 +1,13 @@
+name: Usable
+label: Применение
+description: Параметры использования предмета и отправляемые игровые события.
+properties:
+  target:
+    label: Объект-получатель
+    default: {"kind":"entity","data":0}
+  use_event:
+    label: Событие использования
+    default: {"kind":"string","data":""}
+  consume:
+    label: Расходуется
+    default: {"kind":"bool","data":false}

@@ -2296,6 +2296,7 @@ mod sg16_tests {
         }];
         type ParamMap = std::collections::BTreeMap<u32, std::collections::BTreeMap<String, f32>>;
         let mk_object = |id: u64, params: ParamMap| WorldObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
@@ -2402,6 +2403,7 @@ mod sg16_tests {
              mesh: MeshId,
              asset: u64,
              mat_params: std::collections::BTreeMap<String, f32>| WorldObject {
+                gameplay: Default::default(),
                 nav_source: false,
                 sound_surfaces: Default::default(),
                 footsteps: None,
@@ -2568,6 +2570,7 @@ mod sg16_tests {
              albedo: glam::Vec3,
              sg: std::collections::BTreeMap<String, SgParamValue>,
              mat_params: std::collections::BTreeMap<String, f32>| WorldObject {
+                gameplay: Default::default(),
                 nav_source: false,
                 sound_surfaces: Default::default(),
                 footsteps: None,
@@ -2718,6 +2721,7 @@ mod sg16_tests {
         world.instances.clear();
         let inline_gray = glam::Vec3::splat(0.3);
         let mk = |id: u64, asset: u64| WorldObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
@@ -2812,6 +2816,7 @@ mod sg16_tests {
         world.instances.clear();
         let inline_gray = glam::Vec3::splat(0.3);
         let mk = |id: u64, shader: u64| WorldObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,

@@ -120,6 +120,7 @@ pub const WIN_SEQUENCE: &str = "Последовательность";
 /// #[cfg(test)] — бинарники пакета (curve_smoke и пр.) тоже пользуются.
 pub fn test_session() -> EditorSession {
     let mut session = EditorSession {
+        gameplay_schemas: None,
         visible: true,
         gizmo_mode: Default::default(),
         selected: None,
@@ -2532,6 +2533,7 @@ mod tests {
     /// Малый шаблон: корень-куб (101) + ребёнок-сфера (102) + свет (103).
     fn test_template() -> crate::scene::SceneData {
         let root = SceneObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
@@ -2592,6 +2594,7 @@ mod tests {
             canvas: None,
         };
         let child = SceneObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
@@ -2756,6 +2759,7 @@ mod tests {
             animation: None,
             layer: 0,
             mesh: Some(crate::scene::GesMesh {
+                gameplay: Default::default(),
                 sound_surfaces: Default::default(),
                 footsteps: None,
                 interactable: None,

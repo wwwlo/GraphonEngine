@@ -74,6 +74,8 @@ pub(crate) struct ObjectEdits {
     pub(crate) dirty_footsteps: bool,
     pub(crate) interactable: Option<crate::scene::Interactable>,
     pub(crate) dirty_interactable: bool,
+    pub(crate) gameplay: crate::scene::GameplayComponents,
+    pub(crate) dirty_gameplay: bool,
 }
 
 impl ObjectEdits {
@@ -140,6 +142,8 @@ impl ObjectEdits {
             dirty_footsteps: false,
             interactable: obj.interactable.clone(),
             dirty_interactable: false,
+            gameplay: obj.gameplay.clone(),
+            dirty_gameplay: false,
         }
     }
 
@@ -161,7 +165,8 @@ impl ObjectEdits {
             || self.dirty_canvas
             || self.dirty_sound_surfaces
             || self.dirty_footsteps
-            || self.dirty_interactable)
+            || self.dirty_interactable
+            || self.dirty_gameplay)
         {
             return;
         }
@@ -232,6 +237,9 @@ impl ObjectEdits {
             }
             if self.dirty_interactable {
                 obj.interactable = self.interactable.clone();
+            }
+            if self.dirty_gameplay {
+                obj.gameplay = self.gameplay.clone();
             }
         }
         if self.dirty_canvas {
@@ -650,6 +658,7 @@ pub(crate) fn inspect_object(
             }
         },
     );
+    gameplay_components_section_ui(ui, world, &mut edits, &mut session.gameplay_schemas);
     let surface_title = session
         .selected_surface
         .map(|s| {
@@ -2230,6 +2239,32 @@ mod footsteps_ui_guard {
         assert!(world.instances[idx].sound_surfaces.default.is_empty());
         assert!(world.instances[idx].footsteps.is_none());
         assert!(world.instances[idx].interactable.is_none());
+    }
+
+    #[test]
+    fn gameplay_schema_component_edit_is_undoable() {
+        let mut session = crate::editor::test_session();
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let schema_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/gameplay_components");
+        let schemas = crate::scene::GameplaySchemaRegistry::load_dir(&schema_dir).unwrap();
+        let idx = 0;
+        let mut edits = ObjectEdits::snapshot(&world.instances[idx], None);
+        let mut item = schemas.instantiate("InventoryItem").unwrap();
+        item.insert(
+            "display_name".into(),
+            crate::scene::GameplayValue::String("Key".into()),
+        );
+        edits.gameplay.insert("InventoryItem".into(), item);
+        edits.dirty_gameplay = true;
+        edits.apply(&mut world, idx, &mut session);
+        assert!(world.instances[idx].gameplay.contains_key("InventoryItem"));
+        let cmd = session
+            .undo
+            .pop()
+            .expect("generic component change must be undoable");
+        crate::editor::undo::apply_command(&mut world, &cmd, true).unwrap();
+        assert!(world.instances[idx].gameplay.is_empty());
     }
 
     #[test]

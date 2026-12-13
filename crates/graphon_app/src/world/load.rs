@@ -333,11 +333,21 @@ impl World {
                 instance.prev_transform = composed;
             }
         }
+        // Index only authored gameplay data once. A linear search for each
+        // spawned mesh would turn large grass/instance scenes into O(n²).
+        let gameplay_by_id: std::collections::HashMap<u64, crate::scene::GameplayComponents> =
+            scene
+                .objects
+                .iter()
+                .filter(|object| !object.gameplay.is_empty())
+                .map(|object| (object.id, object.gameplay.clone()))
+                .collect();
         let instances: Vec<WorldObject> = instance_tuples
             .into_iter()
             .map(
                 |(id, name, parent, instance, physics, enabled, tags, layer, grass, scatter)| {
                     WorldObject {
+                        gameplay: gameplay_by_id.get(&id).cloned().unwrap_or_default(),
                         id,
                         name,
                         parent,

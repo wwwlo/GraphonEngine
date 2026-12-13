@@ -44,6 +44,7 @@ mod author;
 mod convert;
 mod defs;
 mod demo;
+mod gameplay_components;
 mod patch;
 
 // Публичные типы (SceneData, Ges*) — прежние пути crate::scene::*;
@@ -52,6 +53,7 @@ pub(crate) use author::*;
 pub(crate) use convert::*;
 pub use defs::*;
 pub use demo::{HOPPER_BEHAVIOR, HOPPER_NAME};
+pub use gameplay_components::*;
 pub(crate) use patch::*;
 
 impl SceneData {
@@ -1407,6 +1409,7 @@ nodes: []
     fn tags_round_trip() {
         let mut scene = scene_with_camera();
         scene.objects.push(SceneObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
@@ -1563,6 +1566,7 @@ nodes:
     fn layer_round_trip_and_patch() {
         let mut scene = scene_with_camera();
         scene.objects.push(SceneObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
@@ -1634,6 +1638,7 @@ nodes:
         let mut scene = scene_with_camera();
         scene.lights.last_mut().unwrap().cast_shadows = false;
         scene.objects.push(SceneObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
@@ -3172,6 +3177,7 @@ nodes:
         let mut scene = SceneData::demo();
         scene.objects = (0..30_000)
             .map(|i| SceneObject {
+                gameplay: Default::default(),
                 nav_source: false,
                 sound_surfaces: Default::default(),
                 footsteps: None,
@@ -3881,6 +3887,7 @@ color_over_lifetime:
         let mut template = crate::scene::content_scene(
             "с частицами".into(),
             vec![crate::scene::SceneObject {
+                gameplay: Default::default(),
                 nav_source: false,
                 sound_surfaces: Default::default(),
                 footsteps: None,
@@ -4649,4 +4656,66 @@ fn interactable_component_round_trips() {
         world.instances[0].interactable,
         scene.objects[0].interactable
     );
+}
+
+#[test]
+fn gameplay_component_ges_world_prefab_patch_round_trip() {
+    let registry = AssetRegistry::default();
+    let mut scene = SceneData::demo();
+    let schema_dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/gameplay_components");
+    let schemas = GameplaySchemaRegistry::load_dir(&schema_dir).unwrap();
+    assert_eq!(schemas.schemas.len(), 9);
+    let mut lock = schemas.instantiate("Lock").unwrap();
+    lock.insert("code".into(), GameplayValue::String("2468".into()));
+    lock.insert("locked".into(), GameplayValue::Bool(true));
+    scene.objects[0]
+        .gameplay
+        .insert("Lock".into(), lock.clone());
+    let target_id = scene.objects[0].id;
+    scene.objects[0].gameplay.insert(
+        "CustomComponent".into(),
+        std::collections::BTreeMap::from([(
+            "target".into(),
+            GameplayValue::Entity(target_id),
+        )]),
+    );
+    let yaml = scene.to_ges_string(None).unwrap();
+    assert!(yaml.contains("gameplay:"));
+    let loaded = SceneData::from_ges_str(&yaml, &registry).unwrap();
+    assert_eq!(loaded.objects[0].gameplay, scene.objects[0].gameplay);
+    let world = World::from_scene(&loaded);
+    assert_eq!(world.instances[0].gameplay, scene.objects[0].gameplay);
+    assert_eq!(
+        SceneData::from_world(&world).objects[0].gameplay,
+        scene.objects[0].gameplay
+    );
+
+    let mut template = SceneData::demo();
+    let node_id = template.objects[0].id;
+    let patches = diff_object(&template.objects[0], &scene.objects[0]);
+    assert!(patches.iter().any(|(field, _)| field == "gameplay"));
+    for (prop, value) in patches {
+        template.apply_patch(
+            &GesPatch::Set {
+                node: node_id,
+                prop,
+                value,
+            },
+            &registry,
+        );
+    }
+    assert_eq!(template.objects[0].gameplay, scene.objects[0].gameplay);
+    let revert = diff_object(&scene.objects[0], &SceneData::demo().objects[0]);
+    for (prop, value) in revert {
+        template.apply_patch(
+            &GesPatch::Set {
+                node: node_id,
+                prop,
+                value,
+            },
+            &registry,
+        );
+    }
+    assert!(template.objects[0].gameplay.is_empty());
 }

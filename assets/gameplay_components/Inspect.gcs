@@ -1,0 +1,24 @@
+name: Inspect
+label: Осмотр
+description: Положение камеры, увеличение и точки интереса.
+properties:
+  camera:
+    label: Камера осмотра
+    default: {"kind":"entity","data":0}
+  zoom_min:
+    label: Минимальный zoom
+    default: {"kind":"float","data":0.5}
+    min: 0.01
+    max: 100
+  zoom_max:
+    label: Максимальный zoom
+    default: {"kind":"float","data":3}
+    min: 0.01
+    max: 100
+  rotation_limit:
+    label: Ограничение вращения
+    default: {"kind":"vec3","data":[180,180,180]}
+  hotspots:
+    label: Точки интереса
+    default: {"kind":"list","data":[]}
+    element_default: {"kind":"entity","data":0}
