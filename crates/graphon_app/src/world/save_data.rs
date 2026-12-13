@@ -79,6 +79,10 @@ pub struct RuntimeSave {
     /// None — UI отсутствует или не мутировался осмысленно.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui: Option<String>,
+    /// Typed ViewModel state and observable collection identities; independent
+    /// of the rendered UI document. Older .gesave files default to empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ui_view_models: Vec<graphon_ui::UiVmOwnerSnapshot>,
     /// Групповой blackboard отрядов Play (тег, ключ, значение).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bg_group_vars: Vec<BgGroupVarSave>,
@@ -681,6 +685,7 @@ impl World {
                 particles: self.particle_sim.save_states(),
                 animators: self.capture_animators(),
                 ui: self.capture_ui(),
+                ui_view_models: self.capture_ui_view_models()?,
                 bg_group_vars: self
                     .bg_group_vars
                     .iter()
@@ -831,6 +836,19 @@ impl World {
         }
     }
 
+    /// Persist committed ViewModel values and flush any same-frame Behavior
+    /// collection commands before taking the snapshot.
+    fn capture_ui_view_models(&self) -> Result<Vec<graphon_ui::UiVmOwnerSnapshot>, String> {
+        let mut ui = self.ui.borrow_mut();
+        let Some(runtime) = ui.as_mut() else {
+            return Ok(Vec::new());
+        };
+        for result in runtime.view_models_mut().flush_collection_commands() {
+            result.map_err(|error| format!("UI collection save: {error}"))?;
+        }
+        Ok(runtime.view_models().snapshots())
+    }
+
     /// Снимок + запись в файл (удобство для нод .geb и плеера).
     pub fn save_to_file(&self, path: &std::path::Path, name: &str) -> Result<(), String> {
         self.capture_save(name)?.save_to_file(path)
@@ -971,7 +989,7 @@ impl World {
         }
         // Мутации UI-документа: и в Play (правки ui-set-*), и в редакторе
         // (док пересобран из тех же ui_src — замена эквивалентна).
-        world.apply_save_ui(save);
+        world.apply_save_ui(save)?;
         // start_play ставит время/камеру по умолчанию — кладём сейв-поверх.
         world.play_time_s = save.runtime.play_time_s;
         world.machine_fade_scale = save.runtime.machine_fade_scale;
@@ -1364,25 +1382,41 @@ impl World {
         }
     }
 
-    /// UI: мега-документ рантайма заменяется сохранённым (мутированным) —
-    /// правки ui-set-*/ввода продолжают жить. Раскладка сбрасывается; шрифты
-    /// и картинки атласа не менялись (набор элементов тот же).
-    pub(crate) fn apply_save_ui(&mut self, save: &SaveFile) {
-        let Some(text) = save.runtime.ui.as_deref() else {
-            return;
-        };
-        let doc: graphon_ui::UiDocument = match serde_yaml_ng::from_str(text) {
-            Ok(d) => d,
-            Err(e) => {
-                log::warn!("сейв «{}»: UI-документ не разобран — {}", save.name, e);
-                return;
-            }
-        };
+    /// Restore the author UI document and independent typed ViewModel state.
+    /// Invalid collection identities abort the prepared-world transaction.
+    pub(crate) fn apply_save_ui(&mut self, save: &SaveFile) -> Result<(), String> {
+        let doc = save
+            .runtime
+            .ui
+            .as_deref()
+            .map(|yaml| {
+                serde_yaml_ng::from_str::<graphon_ui::UiDocument>(yaml)
+                    .map_err(|error| format!("saved UI document: {error}"))
+            })
+            .transpose()?;
+        if doc.is_none() && save.runtime.ui_view_models.is_empty() {
+            return Ok(());
+        }
         let mut ui = self.ui.borrow_mut();
-        if let Some(rt) = ui.as_mut() {
+        let Some(rt) = ui.as_mut() else {
+            if save.runtime.ui_view_models.is_empty() {
+                return Ok(());
+            }
+            return Err("saved ViewModel has no UI runtime".into());
+        };
+        rt.view_models_mut()
+            .restore_snapshots(&save.runtime.ui_view_models)?;
+        if let Some(doc) = doc {
             *rt.doc_mut() = doc;
             rt.invalidate();
         }
+        for error in rt.sync_view_model_bindings() {
+            log::warn!("saved UI binding: {error}");
+        }
+        for error in rt.sync_item_templates().0 {
+            log::warn!("saved UI item template: {error}");
+        }
+        Ok(())
     }
 }
 
@@ -2061,7 +2095,7 @@ mod tests {
         // Наложение на живой рантайм без пересборки контента: apply_save
         // через replace_with_scene пересобрал бы UI из demo (без .gui) —
         // полный цикл контента покрыт другими тестами.
-        w2.apply_save_ui(&save);
+        w2.apply_save_ui(&save).unwrap();
 
         let got = w2
             .ui
@@ -2071,6 +2105,88 @@ mod tests {
             .get_property("hp.text.value")
             .unwrap();
         assert_eq!(got, UiValue::Str("42".into()), "мутация UI восстановлена");
+    }
+
+    /// Quest inventory ViewModels are independent of widget YAML and keep
+    /// collection identities across a serialized .gesave round trip.
+    #[test]
+    fn save_preserves_typed_inventory_and_legacy_compatibility() {
+        use graphon_ui::{
+            CosmicFonts, UiCollectionCommand, UiCollectionItem, UiItemId, UiRuntime,
+            UiViewModelSchema, UiVmValue,
+        };
+        use std::collections::BTreeMap;
+
+        let base = crate::scene::SceneData::demo();
+        let mut source = World::from_scene(&base);
+        let mut restored = World::from_scene(&base);
+        let owner = source.instances[0].id;
+        let doc: graphon_ui::UiDocument =
+            serde_yaml_ng::from_str("version: 1\nelements: []\n").unwrap();
+        let schema = UiViewModelSchema::from_yaml(
+            "name: Inventory\nproperties:\n  items: {type: list, default: []}\n  selected: {type: entity_ref, default: 0}\n",
+        )
+        .unwrap();
+        for world in [&mut source, &mut restored] {
+            let mut runtime = UiRuntime::new(doc.clone(), CosmicFonts::new());
+            runtime
+                .view_models_mut()
+                .register(owner, schema.clone())
+                .unwrap();
+            *world.ui.borrow_mut() = Some(runtime);
+        }
+
+        {
+            let mut ui = source.ui.borrow_mut();
+            let inventory = ui
+                .as_mut()
+                .unwrap()
+                .view_models_mut()
+                .instance_mut(owner)
+                .unwrap();
+            inventory.set_collection_key_field("items", "id").unwrap();
+            inventory
+                .mutate_collection(
+                    "items",
+                    UiCollectionCommand::Insert {
+                        index: 0,
+                        item: UiCollectionItem {
+                            id: UiItemId(204),
+                            value: UiVmValue::Object(BTreeMap::from([
+                                ("id".to_string(), UiVmValue::Int(204)),
+                                ("name".to_string(), UiVmValue::String("Bronze Key".into())),
+                            ])),
+                        },
+                    },
+                )
+                .unwrap();
+            inventory.set("selected", UiVmValue::Int(204)).unwrap();
+        }
+
+        let save = source.capture_save("inventory").unwrap();
+        let save = SaveFile::from_yaml(&save.to_yaml().unwrap()).unwrap();
+        assert_eq!(save.runtime.ui_view_models.len(), 1);
+        restored.apply_save_ui(&save).unwrap();
+
+        let ui = restored.ui.borrow();
+        let model = ui.as_ref().unwrap().view_models().instance(owner).unwrap();
+        assert_eq!(model.get("selected"), Some(&UiVmValue::Int(204)));
+        let items = model.collection("items").unwrap();
+        assert_eq!(items.items()[0].id, UiItemId(204));
+        assert_eq!(items.key_field(), Some("id"));
+        assert_eq!(
+            items.items()[0].value,
+            UiVmValue::Object(BTreeMap::from([
+                ("id".to_string(), UiVmValue::Int(204)),
+                ("name".to_string(), UiVmValue::String("Bronze Key".into())),
+            ]))
+        );
+        drop(ui);
+
+        let mut legacy = save;
+        legacy.runtime.ui_view_models.clear();
+        let old_format = SaveFile::from_yaml(&legacy.to_yaml().unwrap()).unwrap();
+        assert!(old_format.runtime.ui_view_models.is_empty());
     }
 
     /// Б6: «Загрузить сцену» в Play — контент заменён и Play продолжается

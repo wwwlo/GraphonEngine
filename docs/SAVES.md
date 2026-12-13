@@ -64,6 +64,22 @@ runtime:
         machine: { asset: 777, current: "run", previous: "walk", params: { speed: 4.5 },
                    auto_fired: [...], exit_seen: {...}, marker_seen: {...}, child: null } }
   ui: "<мега-документ UI (YAML) со всеми мутациями ui-set-*/ввода>"
+  ui_view_models:            # отдельные данные Typed ViewModel, без виджетов
+    - owner: 17
+      dynamic: false
+      properties:
+        selected: { value: { type: int, value: 204 } }
+        items:
+          value:
+            type: list
+            value:
+              - type: object
+                value:
+                  id: { type: int, value: 204 }
+                  name: { type: string, value: "Bronze Key" }
+          item_ids: [204]
+          key_field: id
+          next_id: 205
 ```
 
 ### Ключевой принцип
@@ -107,6 +123,7 @@ stride. Каталог звуков берётся из `project.gproj`, не и
 | Аниматоры: стек клипов слоёв (время/скорость/вес), NLA (время/playing/speed/ИК-оверрайды/пины), машина (состояние/параметры/книжки сработавшего) | Производные буферы (bone_speeds, prev_pose) — пересчитаются первым тиком |
 | Авторские `sound_surfaces`/`footsteps` меш-нод (в `ges`-секции), включая патчи префабов | Рантайм шагов (состояния/курсоры/bag'и/очередь cues) — пересоздаётся на старте Play |
 | Игровой UI: весь мутированный мега-документ (тексты, значения, видимость) | hover/focus/каретка, играющие UI-анимации — транзиенты |
+| Typed ViewModel: типы и значения свойств, динамические коллекции, стабильные IDs, key_field и счётчик next_id | Очереди неподтверждённых мутаций, подписки и журналы изменений: после загрузки пересоздаются |
 | Время и камера Play, темп фейдов машин | bg_sounds (гасятся при Stop по существующей семантике), play_fx (спавн вне undo) |
 
 ## Ноды графов (.geb)
