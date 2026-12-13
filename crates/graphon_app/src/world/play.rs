@@ -2397,6 +2397,7 @@ impl World {
         }
         self.reset_play_controls();
         self.interaction_focus = None;
+        self.inspect_session = None;
         // Ручной взгляд — новая сессия: скриптовые камеры снова ведут.
         self.play_cam_manual = false;
         self.play_fx.clear();
@@ -2710,6 +2711,7 @@ impl World {
         // делает World::restore из снимка редактора.
         self.play_physics = None;
         self.play_deformable_colliders.clear();
+        self.reset_inspection_without_events();
         self.reset_play_controls();
         self.interaction_focus = None;
         self.physics_accum = 0.0;
@@ -5304,6 +5306,15 @@ impl World {
         if !self.playing {
             return;
         }
+        if self.inspect_session.is_some() {
+            // Inspect consumes only its configured actions; gameplay graphs
+            // never receive stale movement/fire edges during an inspection.
+            self.play_input_state = input.clone();
+            self.play_input_state.release_all();
+            self.play_fixed_input_state.release_all();
+            self.update_inspection(input);
+            return;
+        }
         if self.update_vehicle_advanced(input) {
             self.play_input_state.release_all();
             self.play_fixed_input_state.release_all();
@@ -5366,6 +5377,11 @@ impl World {
     /// camera_pose_decompose start_play), local — через инверс родителя.
     /// Дети у камеры невозможны (лист иерархии) — recompute не нужен.
     pub(crate) fn sync_play_camera_to_node(&mut self) {
+        // Inspection is a temporary view. Do not write its orbit pose into
+        // the authored camera entity (and therefore into .ges/.gesave).
+        if self.inspect_session.is_some() {
+            return;
+        }
         let Some(src_id) = self.play_source_camera_id() else {
             return;
         };

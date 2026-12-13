@@ -12,7 +12,7 @@
 | 3. Взаимодействия | Типы Press/Pickup/Use/Inspect, Action Map, луч, условие, события; интегрированы Pickup и ключевой Lock | `world/interaction.rs`, `world/inventory.rs` |
 | 4. Головоломки | Есть события Interaction и узлы чтения/записи игровых свойств; полный визуальный редактор последовательностей и проверки комбинаций не подтверждён | `behavior_graph/gameplay_nodes.rs`, `behavior_graph/interaction_nodes.rs` |
 | 5. Инвентарь | World-owned состояние, транзакционные Add/Remove/Has/Use/Select/Transfer/Combine/Pickup/Unlock, проекция Typed ViewModel и девять соответствующих операций Behavior Graph; игровой UI выбора предметов и его двусторонняя интеграция остаются не подтверждены | `scene/inventory.rs`, `world/inventory.rs` |
-| 6. Осмотр предметов | Схема `Inspect.gcs` имеется; полноценный Inspect Mode не подтверждён | `assets/gameplay_components/Inspect.gcs` |
+| 6. Осмотр предметов | Реализован Play-only Inspect Mode: камера вокруг объекта, zoom, yaw/pitch/roll, авторские ограничения, выбор/активация hotspots, события графа, Input Action Map, безопасный выход/Stop Play. Inspector генерируется из `Inspect.gcs`; UI-подсказки/визуальный E2E без GPU ещё не подтверждены | `world/inspect.rs`, `world/interaction.rs`, `world/play.rs`, `assets/gameplay_components/Inspect.gcs` |
 | 7. Механизмы | Схемы Lock/Mechanism существуют; ключевой Lock интегрирован в Interaction, универсальная привязка анимаций/Timeline не проверена | `assets/gameplay_components/` |
 | 8. Игровой UI | Поддержка Typed ViewModel имеется; редактор всех видов интерфейса квестов не подтверждён | `graphon_ui`, `UI Editor` |
 | 9. Сохранение | Есть `.gesave` и поддержка Typed ViewModel; требуется сквозная проверка с закрытием и повторным запуском приложения | `world/save_data.rs`, `world/tests.rs` |
@@ -28,6 +28,8 @@
 - `Lock` без корректного `key_item` не обрабатывается автоматически: его `code` и другие условия остаются в Behavior Graph.
 - `Interactable.require_var` выполняется до изменения инвентаря. События `pickup_event`, `unlock_event` и `denied_event` определяются автором проекта. При неуспехе не отправляются события успеха и не расходуется one-shot.
 - Все предметы задаются `GesRef`, названия/пути, коды и Entity ID конкретной сцены в runtime отсутствуют.
+- `Interactable.kind = Inspect` + `Inspect.gcs` активирует инспекцию в Play; камера и начальная дистанция могут задаваться Entity-ссылкой `camera` либо текущей камерой. Hotspots задаются списком Entity references. При ошибке конфигурации состояние не меняется, а действия и события успеха не исполняются. Без `Inspect` сохраняется прежнее событие `interaction-inspect` для авторского Behavior Graph.
+- Сессионная камера Inspect не переписывает активный CameraNode/`.ges`, на выходе/Stop восстанавливается исходная камера. В игровую Input Action Map добавлены переопределяемые `inspect_*` actions, события `inspect-begin`/`inspect-hotspot`/`inspect-end` и проектные дополнительные события.
 
 ## Проверенный прогресс — 13.12.2026
 
@@ -42,6 +44,19 @@
 - `cargo test --locked -p graphon_app --lib registry_core_plus_domain_count --jobs 4 -- --test-threads=1` — 1 тест пройден, exit code 0; учтены `gameplay_defs` и `inventory_defs`.
 - `cargo build --locked -p graphon_app --jobs 4` — полная Debug-сборка `graphon_app` и всех бинарных целей успешна, exit code 0; после первичной компиляции повтор из существующего `target` подтвердил успешное завершение. Существующие предупреждения Rust не блокируют сборку.
 - Первое тестовое построение не успело завершиться до лимита Desktop Commander, повторная команда на том же кэше успешно выполнила 3 теста.
+### Этап 6: Inspect Mode — подтверждено кодом и тестами
+
+- Добавлен `world/inspect.rs` с Play-only `InspectSession`. `Interactable.kind = Inspect` использует `Inspect.gcs`, перемещение по лучу и единую систему событий; при отсутствии Inspect-компонента сохранена совместимость с прежними `interaction-inspect` событиями.
+- Камера вращается вокруг существующей сцены с настраиваемыми yaw/pitch/roll, ограничениями, zoom и Hotspots. Ввод через восемь actions `.geim` с возможностью переопределения; не требуется писать коды предметов, ID и клавиши в игровую логику.
+- При выходе и `Stop Play` сессионная камера восстанавливается; `sync_play_camera_to_node` не переносит transient-орбиту в CameraNode сцены. Некорректные ссылки/диапазоны/exit action отклоняются атомарно; выключенный во время осмотра hotspot не активируется.
+- `cargo check --locked -p graphon_app --jobs 4` — успешно после интеграции и последующих исправлений (exit code 0).
+- `cargo test --locked -p graphon_app --lib escape_inspect_ --jobs 4 -- --test-threads=1` — **6 пройдено, 0 ошибок, exit code 0** (повторная команда по кэшу после долгой линковки).
+- `input_map::tests::inspect_actions_use_input_map_and_are_rebindable` и `input_map::tests::default_map_matches_legacy_actions` — оба пройдены, exit code 0.
+- Регрессии: `interactable_respects_occlusion_range_and_press_edge` и `interaction_kind_events_and_condition_gate_keep_one_shot_atomic` — обе пройдены, exit code 0.
+- `schema_round_trip_maintains_user_components_and_typed_references` — 1 тест пройден, exit code 0.
+- `cargo build --locked -p graphon_app --jobs 4` — **полная Debug-сборка всех целей `graphon_app` успешна, exit code 0**. После первичного вывода `Finished dev profile` служебная операция Desktop Commander не освободила workspace; повторный запуск из того же `target` подтвердил код 0. Rust-предупреждения существующих модулей не блокируют сборку.
+- Отдельное визуальное тестирование GPU, пользовательская `.ges` комната, полный Inspect UI и квестовые механизмы пока не подтверждены.
+
 - Не подтверждены полноценный игровой UI инвентаря и двусторонняя привязка выбора предметов, отдельная `.ges` тестовая комната и запуск игры с полным прохождением.
 
 ## Проверки

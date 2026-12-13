@@ -148,6 +148,7 @@ mod fog_volume;
 mod footsteps;
 mod graphs;
 mod hierarchy;
+mod inspect;
 mod interaction;
 mod inventory;
 mod load;
@@ -1722,6 +1723,8 @@ pub struct World {
     camera_control_enabled: bool,
     /// Текущий доступный объект по лучу камеры, только в Play.
     interaction_focus: Option<interaction::InteractionFocus>,
+    /// Ephemeral Play-only 3D inspection; authoring remains in Inspect.gcs.
+    inspect_session: Option<inspect::InspectSession>,
     /// Latch ввода до первого fixed-шага: грани нажатий не теряются.
     play_fixed_input_state: crate::input::InputState,
     /// События геймплея кадра (этап 23): столкновения физики + позже урон.

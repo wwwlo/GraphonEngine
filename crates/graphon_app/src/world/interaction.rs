@@ -125,6 +125,14 @@ impl World {
     }
 
     pub(crate) fn update_interaction(&mut self) {
+        if self.inspect_session.is_some() {
+            if let Some(focus) = self.interaction_focus.take() {
+                self.emit_interaction("interaction-focus-exit", focus);
+            }
+            // Enforce inspection view after graph and Timeline camera steps.
+            self.apply_inspection_camera();
+            return;
+        }
         let next = if self.playing && self.player_control_enabled {
             self.trace_interaction()
         } else {
@@ -174,38 +182,41 @@ impl World {
         // Execute authorable Pickup/Lock actions before emitting success or
         // consuming the one-shot interaction. A failed transfer must not
         // change the interactive object or report a successful action.
-        let inventory_event =
-            match self.apply_inventory_interaction(focus.actor, focus.target, kind) {
-                Ok(event) => event,
-                Err(error) => {
-                    log::debug!(
-                        "interaction #{}, inventory action rejected: {error}",
-                        focus.target
-                    );
-                    self.emit_interaction("interaction-failed", focus);
-                    let name = failure_event.trim();
-                    if !name.is_empty() && name != "interaction-failed" {
-                        self.emit_interaction(name, focus);
-                    }
-                    let denied = self
-                        .instances
-                        .iter()
-                        .find(|object| object.id == focus.target)
-                        .and_then(|object| object.gameplay.get("Lock"))
-                        .and_then(|fields| fields.get("denied_event"))
-                        .and_then(|value| match value {
-                            crate::scene::GameplayValue::String(value) => Some(value.clone()),
-                            _ => None,
-                        });
-                    if let Some(denied) = denied {
-                        let denied = denied.trim();
-                        if !denied.is_empty() && denied != "interaction-failed" && denied != name {
-                            self.emit_interaction(denied, focus);
-                        }
-                    }
-                    return;
+        let inventory_event = match if kind == crate::scene::InteractionKind::Inspect {
+            self.begin_inspection(focus.actor, focus.target)
+        } else {
+            self.apply_inventory_interaction(focus.actor, focus.target, kind)
+        } {
+            Ok(event) => event,
+            Err(error) => {
+                log::debug!(
+                    "interaction #{}, inventory action rejected: {error}",
+                    focus.target
+                );
+                self.emit_interaction("interaction-failed", focus);
+                let name = failure_event.trim();
+                if !name.is_empty() && name != "interaction-failed" {
+                    self.emit_interaction(name, focus);
                 }
-            };
+                let denied = self
+                    .instances
+                    .iter()
+                    .find(|object| object.id == focus.target)
+                    .and_then(|object| object.gameplay.get("Lock"))
+                    .and_then(|fields| fields.get("denied_event"))
+                    .and_then(|value| match value {
+                        crate::scene::GameplayValue::String(value) => Some(value.clone()),
+                        _ => None,
+                    });
+                if let Some(denied) = denied {
+                    let denied = denied.trim();
+                    if !denied.is_empty() && denied != "interaction-failed" && denied != name {
+                        self.emit_interaction(denied, focus);
+                    }
+                }
+                return;
+            }
+        };
         // Сейв сохраняет одноразовость, Stop откатывает снимок Play.
         if one_shot {
             if let Some(component) = self

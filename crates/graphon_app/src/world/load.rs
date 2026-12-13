@@ -605,6 +605,7 @@ impl World {
             player_control_epoch: 0,
             camera_control_enabled: true,
             interaction_focus: None,
+            inspect_session: None,
             play_fixed_input_state: crate::input::InputState::default(),
             play_events: Vec::new(),
             play_frame_event_base: 0,
