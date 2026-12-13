@@ -66,6 +66,19 @@ gbuffer / forward geometry fill
 - В `shaders/ssr.wgsl` комплементарная временная пара `0.618/0.382` заменена на 2D low-discrepancy **R2** `1/g`, `1/g²` (plastic constant). GPU smoke `logs/forward_stage4_ssr_r2_gpu_20261213.log`: `E1=0.705`, `E64=0.353`, округлённое `E64/E1=0.50`, проверка порога `>0.5` прошла; отражение `165.9` против `152.0` без SSR, шлейф к 64-му кадру `0.20`, небо `0.77`, **`СМОК OK` (exit 0)**.
 - Эти smoke-проверки доказывают заявленные инварианты только на встроенной SSR-сцене. Визуальный паритет Deferred/Forward × все источники и приёмники, GPU A/B производительности и остальные 30 этапов **не подтверждены**.
 
+## SSR: реальная матрица Deferred/Forward на RTX 4070 Ti
+
+В `ssr_temporal_smoke` добавлены четыре варианта одной и той же сцены. Источник света, геометрия, материалы, камера и параметры SSR не меняются; выбирается только `SceneMaterial.forward` у пола (receiver) и куба (source). В этой фазе TAA/SSR temporal отключены для исключения прежней истории. Сохраняются PNG `artifacts/ssr_matrix_<receiver>_<source>_{on,off}.png`, которые можно сравнить вручную.
+
+| Отражающая поверхность | Отражаемый объект | Средняя яркость SSR ON | SSR OFF | Вклад SSR |
+|---|---|---:|---:|---:|
+| Deferred | Deferred | 166.077 | 152.425 | 13.652 |
+| Deferred | Forward | 165.848 | 152.412 | 13.437 |
+| Forward | Deferred | 166.079 | 152.535 | 13.544 |
+| Forward | Forward | 165.794 | 152.522 | 13.272 |
+
+Лог `logs/forward_stage4_ssr_matrix_gpu_20261213.log`: **`SSR_MATRIX OK`, `СМОК OK`, exit 0**. Разброс вклада SSR — 2,8% между экстремумами в этой сцене. Контроль требует ненулевого заметного вклада (`>2`) и коридора `0.5–2.0` относительно Deferred→Deferred; это smoke, а не строгий image-diff. Проверка не доказывает полноценный RT fallback, roughness/material variants, прозрачное стекло или Path Tracing.
+
 ## Depth equality и deformable motion vectors (частичный этап 2)
 
 - `deformable_gpu.rs` создаёт непрозрачный `deformable motion overlay` с `CompareFunction::Equal`. На целевой Vulkan-карте wgpu предупреждал об отсутствии `@invariant` у выходной clip-позиции VS: возможны расхождения глубины и пропуски velocity.
