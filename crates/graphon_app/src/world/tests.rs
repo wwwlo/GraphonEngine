@@ -7479,6 +7479,24 @@ fn escape_inventory_graph_commands_share_transactional_world_state() {
         GameplayValue::Bool(false)
     );
     assert!(pickup_object.interactable.as_ref().unwrap().enabled);
+    let mut usable = schemas.instantiate("Usable").unwrap();
+    usable.insert("target".into(), GameplayValue::Entity(u64::MAX));
+    usable.insert("use_event".into(), GameplayValue::String("accepted".into()));
+    usable.insert("consume".into(), GameplayValue::Bool(true));
+    let idx = world.instances.iter().position(|o| o.id == source).unwrap();
+    world.instances[idx]
+        .gameplay
+        .insert("Usable".into(), usable);
+    assert!(world.inventory_use_component(owner, source, false).is_err());
+    assert!(world.inventory_has(owner, &item, 1));
+    world.instances[idx]
+        .gameplay
+        .get_mut("Usable")
+        .unwrap()
+        .insert("target".into(), GameplayValue::Entity(destination));
+    world.inventory_use_component(owner, source, false).unwrap();
+    assert!(!world.inventory_has(owner, &item, 1));
+    assert!(world.drain_game_events().iter().any(|e| matches!(e,super::GameEvent::Custom {name,target,sender,entity,..} if name=="accepted" && *target==destination && *sender==owner && *entity==source)));
 }
 
 /// Pickup and key locks are wired to generic Interactable kinds; authored
@@ -7954,4 +7972,272 @@ fn cinematic_button_asset_full_cycle() {
             .is_empty());
         world.stop_play();
     }
+}
+
+// Run the save and resume phases in separate processes so graph and UI caches
+// cannot mask missing persisted state. Only the child uses the project CWD.
+#[test]
+fn escape_room_asset_playthrough() {
+    use crate::behavior_graph::{BgHost, BgValue};
+    use crate::scene::GameplayValue;
+    const DT: f32 = 1.0 / 60.0;
+    let Some(path) = std::env::var_os("GRAPHON_TEST_ROOM_SAVE") else {
+        let path = std::env::temp_dir().join(format!("graphon_room_{}.gesave", std::process::id()));
+        for phase in ["start", "resume", "finished"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+                .args([
+                    "--exact",
+                    "world::tests::escape_room_asset_playthrough",
+                    "--nocapture",
+                ])
+                .env("GRAPHON_TEST_ROOM_SAVE", &path)
+                .env("GRAPHON_TEST_ROOM_PHASE", phase)
+                .status()
+                .unwrap();
+            assert!(status.success(), "phase {phase}");
+        }
+        std::fs::remove_file(path).unwrap();
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let assets = AssetRegistry::scan_read_only(std::path::Path::new("assets"));
+    crate::asset_ids::set_global_uids(assets.clone());
+    let scene = SceneData::from_ges_str(
+        &std::fs::read_to_string("assets/scenes/escape_room.ges").unwrap(),
+        &assets,
+    )
+    .unwrap();
+    let mut world = World::from_scene_in(&scene, &assets);
+    world.start_play();
+    let phase = std::env::var("GRAPHON_TEST_ROOM_PHASE").unwrap();
+    if phase != "start" {
+        world
+            .apply_save(&super::SaveFile::load(&path).unwrap())
+            .unwrap();
+    }
+    let player = world.find_by_tag("player", false)[0];
+    let door = world.find_by_tag("exit.door", false)[0];
+    let idle = |w: &mut World| {
+        w.play_update(&InputState::default(), DT);
+        w.update(DT);
+    };
+    let interact = |w: &mut World, tag: &str| {
+        let id = w.find_by_tag(tag, false)[0];
+        let pos = w.world_transform_of(id).unwrap().w_axis.truncate();
+        let mut input = InputState::with_actions(vec!["interact".into(), "inspect_exit".into()]);
+        input.set_action("interact", true);
+        w.play_update(&input, DT);
+        w.play_cam.pos = pos + Vec3::Z * 0.9;
+        w.play_cam.yaw = -std::f32::consts::FRAC_PI_2;
+        w.play_cam.pitch = 0.0;
+        w.update_interaction();
+        assert_eq!(w.focused_interactable(), id, "{tag}");
+        for _ in 0..3 {
+            idle(w);
+        }
+    };
+    let flag = |w: &World, name: &str| {
+        w.bg_var(door, name)
+            .unwrap_or_else(|| panic!("missing {name}"))
+    };
+    idle(&mut world);
+    if phase == "start" {
+        assert_eq!(flag(&world, "ready"), BgValue::Bool(false));
+        interact(&mut world, "hint");
+        assert!(world.inspection_focus().is_some());
+        assert!(world.finish_inspection());
+        interact(&mut world, "access.card");
+        assert_eq!(world.inventory_state(player).unwrap().stacks.len(), 1);
+        world.inventory_select(player, None).unwrap();
+        world.sync_ui_bindings();
+        let events = {
+            let mut ui = world.ui.borrow_mut();
+            let ui = ui.as_mut().unwrap();
+            ui.set_viewport([960.0, 540.0]);
+            assert_eq!(ui.sync_item_templates().0, Vec::<String>::new());
+            ui.bake();
+            ui.on_mouse_button(0, true, 35.0, 35.0);
+            ui.on_mouse_button(0, false, 35.0, 35.0);
+            ui.take_events()
+        };
+        assert!(
+            events
+                .iter()
+                .any(|e| e.kind == graphon_ui::UiEventKind::Change),
+            "{events:?}"
+        );
+        for event in events {
+            world.apply_ui_binding_event(&event);
+        }
+        assert!(world.inventory_state(player).unwrap().selected.is_some());
+        interact(&mut world, "relay.left");
+        interact(&mut world, "code.amber");
+        assert_eq!(flag(&world, "code"), BgValue::Bool(false));
+        interact(&mut world, "exit.door");
+        assert!(!world.sequence_is_playing());
+        interact(&mut world, "code.panel");
+        let panel = world.find_by_tag("code.panel", false)[0];
+        let click = |w: &mut World, x: f32, y: f32| {
+            {
+                let mut ui = w.ui.borrow_mut();
+                let ui = ui.as_mut().unwrap();
+                assert_eq!(
+                    ui.get_property(&format!("#{panel}/keypad.visible")),
+                    Ok(graphon_ui::UiValue::Bool(true))
+                );
+                ui.on_mouse_button(0, true, x, y);
+                ui.on_mouse_button(0, false, x, y);
+            }
+            for _ in 0..3 {
+                idle(w);
+            }
+        };
+        click(&mut world, 400.0, 250.0);
+        click(&mut world, 480.0, 325.0);
+        assert_eq!(
+            world
+                .ui
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .get_property(&format!("#{panel}/keypad.visible")),
+            Ok(graphon_ui::UiValue::Bool(false))
+        );
+        assert_eq!(flag(&world, "armed"), BgValue::Bool(true));
+        world.save_to_file(&path, "checkpoint").unwrap();
+        return;
+    }
+    assert!(world.inventory_state(player).unwrap().selected.is_some());
+    if phase == "resume" {
+        assert_eq!(flag(&world, "armed"), BgValue::Bool(true));
+        interact(&mut world, "code.amber");
+        assert_eq!(flag(&world, "code"), BgValue::Bool(true));
+        assert_eq!(flag(&world, "ready"), BgValue::Bool(false));
+        interact(&mut world, "relay.right");
+        assert_eq!(flag(&world, "ready"), BgValue::Bool(true));
+        interact(&mut world, "exit.door");
+        assert!(world.sequence_is_playing());
+        for _ in 0..100 {
+            idle(&mut world);
+        }
+        world.save_to_file(&path, "complete").unwrap();
+    }
+    assert_eq!(flag(&world, "complete"), BgValue::Bool(true));
+    world.sync_ui_bindings();
+    assert_eq!(
+        world
+            .ui
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .get_property(&format!("#{door}/complete.visible")),
+        Ok(graphon_ui::UiValue::Bool(true))
+    );
+    let exit = world.instances.iter().find(|o| o.id == door).unwrap();
+    assert_eq!(exit.gameplay["Lock"]["locked"], GameplayValue::Bool(false));
+    assert!(world.world_transform_of(door).unwrap().w_axis.y > 4.0);
+}
+
+#[test]
+fn escape_room_templates_round_trip_with_registered_schemas() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let schemas =
+        crate::scene::GameplaySchemaRegistry::load_dir(&root.join("gameplay_components")).unwrap();
+    let assets = AssetRegistry::scan_read_only(&root);
+    for name in [
+        "key",
+        "relay",
+        "panel",
+        "hint",
+        "exit",
+        "button",
+        "lever",
+        "locker",
+        "electronic",
+        "key_door",
+        "sequence",
+    ] {
+        let path = root.join(format!("prefabs/escape_{name}.gesp"));
+        let scene =
+            SceneData::from_ges_str(&std::fs::read_to_string(path).unwrap(), &assets).unwrap();
+        let saved = scene.to_ges_string(Some(&assets)).unwrap();
+        let read = SceneData::from_ges_str(&saved, &assets).unwrap();
+        assert!(!scene.objects.is_empty());
+        if name == "panel" {
+            let mut template = scene.clone();
+            for object in &mut template.objects {
+                object.behavior_graph.clear();
+            }
+            let mut world = World::from_scene(&SceneData::empty());
+            world.spawn_prefab_from_template(
+                93,
+                name,
+                0,
+                String::new(),
+                &template,
+                &[],
+                Mat4::IDENTITY,
+            );
+            let canvas = world
+                .instances
+                .iter()
+                .find_map(|o| o.canvas.as_ref())
+                .unwrap();
+            assert_eq!(canvas.doc, template.objects[0].canvas.as_ref().unwrap().doc);
+            assert_eq!(canvas.bindings.len(), 1);
+            let authored = crate::scene::author_object(&world, 0).unwrap();
+            assert_eq!(authored.canvas.unwrap().doc, canvas.doc);
+        }
+        for object in scene.objects {
+            let other = read.objects.iter().find(|o| o.id == object.id).unwrap();
+            assert_eq!(other.gameplay, object.gameplay);
+            for (component, fields) in object.gameplay {
+                schemas.schemas[&component].validate(&fields).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn escape_external_condition_reads_named_graph_and_rejects_broken_references() {
+    use crate::behavior_graph::{BehaviorGraph, BgValue, BgVar};
+    use crate::scene::{GameplayValue, Interactable};
+    let mut scene = SceneData::empty();
+    let mut target = walker_object(11, [1.0, 0.0, 0.0]);
+    target.gameplay.insert(
+        "PuzzleCondition".into(),
+        [
+            ("actor".into(), GameplayValue::Entity(12)),
+            ("variable".into(), GameplayValue::String("powered".into())),
+            ("invert".into(), GameplayValue::Bool(true)),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    scene
+        .objects
+        .extend([target, walker_object(12, [3.0, 0.0, 0.0])]);
+    let mut world = World::from_scene(&scene);
+    let mut graph = BehaviorGraph::new("source");
+    graph.vars.push(BgVar {
+        name: "powered".into(),
+        value: BgValue::Bool(false),
+    });
+    world.behavior_graphs.insert(90, graph);
+    world.instances[1].behavior_graph = vec![90];
+    world.start_play();
+    let action = Interactable::default();
+    assert_eq!(world.interaction_requirement_error(11, &action), None);
+    assert!(world.bg_set_var(12, "powered", BgValue::Bool(true)));
+    assert!(world.interaction_requirement_error(11, &action).is_some());
+    world.instances[0]
+        .gameplay
+        .get_mut("PuzzleCondition")
+        .unwrap()
+        .insert("actor".into(), GameplayValue::Entity(99));
+    assert_eq!(
+        world.interaction_requirement_error(11, &action),
+        Some("Не найден объект условия")
+    );
 }
