@@ -52,6 +52,13 @@ gbuffer / forward geometry fill
 - Сборка `cargo test -p graphon_render --lib ...` на чистом кэше `worker-05` начата через Desktop Commander, лог: `logs/forward_stage1_baseline_20261213.log`. Результат и GPU A/B необходимо фиксировать отдельно, не считать тесты успешными до exit code 0.
 - Реальные FPS, p95/p99, VRAM, GPU timestamps и скриншоты baseline этой ревизии **пока не измерены**. Без них этап 1 не закрывается полностью, даже если статические тесты проходят.
 
+## Исправление контракта глубины (тот же день, незавершённый этап 11)
+
+- В непрозрачных потребителях SSR/SSR fallback, GI Apply, GTAO/SAO, Opaque HiZ и AO-денойза `rt.depth_merged` заменена на `rt.depth` — теперь глубина соответствует GBuffer0/1/2.
+- `glass_depth` продолжает формировать `rt.depth_merged`; она остаётся доступной DOF, flares, debug/composite и независимым эффектам прозрачности.
+- Обновлены диагностические SameFrame-рёбра `render_graph.rs` и добавлен тест `opaque_screen_space_stages_read_opaque_depth`.
+- Это **не завершение этапа 11**: отдельные TransparentDepth/TransparentHiZ, многослойные поверхности, режимы refraction и GPU A/B-проверки ещё требуются. Публиковать результат как полностью проверенный нельзя.
+
 ## Порядок продолжения
 
 Сначала устранить непрозрачные P0-регрессии Forward fill/base/SSR/GI/resolve (этапы 2–6) и подтвердить A/B на одной сцене. Затем унификация освещения (7–10); раздельный контракт глубины/прозрачности (11–16); temporal (17–18); Shader Graph/editor (19–20); планировщик и профилирование (21–26); полная тестовая матрица и production readiness (27–30).

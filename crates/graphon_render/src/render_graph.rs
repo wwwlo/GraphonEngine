@@ -1044,23 +1044,22 @@ fn build_topology() -> Topology {
     r(
         &mut topo,
         "depth_pyramid",
-        "depth_merged",
+        "depth",
         EdgeKind::SameFrame,
     );
     w(&mut topo, "depth_pyramid", "depth_pyramid");
-    r(&mut topo, "depth_pyramid", "depth", EdgeKind::SameFrame);
     w(&mut topo, "depth_pyramid", "occlusion_hiz");
 
     // --- Экранное затенение ----------------------------------------------
     r(&mut topo, "ssao", "gbuffer1", EdgeKind::SameFrame);
-    r(&mut topo, "ssao", "depth_merged", EdgeKind::SameFrame);
+    r(&mut topo, "ssao", "depth", EdgeKind::SameFrame);
     r(&mut topo, "ssao", "depth_pyramid", EdgeKind::SameFrame);
     w(&mut topo, "ssao", "ao_chain");
     w(&mut topo, "ssao", "ssao");
     w(&mut topo, "ssao", "sg_chain");
     // SAO (второй AO, порт GShade AO_SAO): расчёт по глубине; свет-пасс
     // биндит rt.sao всегда (гейт — frame.sao.x в light.wgsl).
-    r(&mut topo, "sao", "depth_merged", EdgeKind::SameFrame);
+    r(&mut topo, "sao", "depth", EdgeKind::SameFrame);
     w(&mut topo, "sao", "sao");
 
     // --- Тени --------------------------------------------------------------
@@ -1183,7 +1182,7 @@ fn build_topology() -> Topology {
         "gbuffer0",
         "gbuffer1",
         "gbuffer2",
-        "depth_merged",
+        "depth",
         "light_buffer",
         "blue_noise",
         "env_spec",
@@ -1233,7 +1232,7 @@ fn build_topology() -> Topology {
     for res in [
         "gbuffer0",
         "gbuffer1",
-        "depth_merged",
+        "depth",
         "ssr_acc",
         "light_buffer",
     ] {
@@ -1268,7 +1267,7 @@ fn build_topology() -> Topology {
     r(&mut topo, "gi_trace", "velocity", EdgeKind::SameFrame);
     r(&mut topo, "gi_trace", "mask", EdgeKind::SameFrame);
     r(&mut topo, "gi_trace", "depth", EdgeKind::SameFrame);
-    for res in ["gi", "gbuffer0", "depth_merged", "ssao"] {
+    for res in ["gi", "gbuffer0", "depth", "ssao"] {
         r(&mut topo, "gi_apply", res, EdgeKind::SameFrame);
     }
     // gi_apply: база (b0) — накопленный SSR вместо голого reflect;
@@ -2228,6 +2227,42 @@ mod tests {
         assert!(topo.writes.contains(&(accumulator, delta)));
         assert!(topo.reads.contains(&(accumulator, delta, EdgeKind::PrevFrame)));
         assert!(!topo.reads.contains(&(accumulator, delta, EdgeKind::SameFrame)));
+    }
+
+    /// Screen-space opaque shading must trace the surface described by GBuffer.
+    /// Glass-composited depth is reserved for its own transparent consumers.
+    #[test]
+    fn opaque_screen_space_stages_read_opaque_depth() {
+        let topo = topology();
+        let depth = topo.resource("depth");
+        let merged = topo.resource("depth_merged");
+        for stage in [
+            "depth_pyramid",
+            "ssao",
+            "sao",
+            "ssr",
+            "gi_trace",
+            "gi_apply",
+        ] {
+            let pass = topo.pass(stage);
+            assert!(
+                topo.reads.contains(&(pass, depth, EdgeKind::SameFrame)),
+                "{stage} must use opaque depth to match its GBuffer inputs"
+            );
+            assert!(
+                !topo.reads.contains(&(pass, merged, EdgeKind::SameFrame)),
+                "{stage} must not combine transparent depth and opaque GBuffer"
+            );
+        }
+        assert!(topo.writes.contains(&(topo.pass("glass_depth"), merged)));
+
+        let groups = include_str!("resources/groups.rs");
+        let opaque_start = groups.find("let depth_pyramid_seed =").unwrap();
+        let opaque_end = groups.find("let composite_a =").unwrap();
+        assert!(!groups[opaque_start..opaque_end].contains("tex(&rt.depth_merged)"));
+        let ssr_fallback = groups.find("let ssr_fallback").unwrap();
+        assert!(!groups[ssr_fallback..].contains("tex(&rt.depth_merged)"));
+        assert!(groups.contains("resource: tex(&rt.depth_merged)"));
     }
 
     /// У каждого пасса есть хотя бы одно ребро; свопчейн — терминальный.

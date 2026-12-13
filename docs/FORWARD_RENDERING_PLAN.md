@@ -1,7 +1,8 @@
 # GraphonEngine — план исправления Forward Rendering
 
 Исходный план: 2026-12-11, база `master`. Текущая рабочая ветка: `feature/forward-pass-ordering`.
-Статус на 2026-12-13: частичная реализация Forward Opaque в коммитах `40ab5ca1`–`de064004`; все 30 этапов ещё не завершены и не проверены.
+Статус на 2026-12-13: частичная реализация Forward Opaque в коммитах `40ab5ca1`–`de064004`; проведён аудит зависимостей и исправлено смешение стеклянной глубины с opaque-GBuffer в SSR/GI/AO. Все 30 этапов ещё не завершены и не проверены.
+Проверки: `cargo test -p graphon_render --lib` — 958 passed, 9 ignored; baseline `ssr_temporal_smoke` на RTX 4070 Ti — **FAILED** (E64/E1 0,46; sky diff 14,77, норма ≤2). Полный GPU A/B после изменения глубины ещё не проведён.
 Аудит: [FORWARD_RENDERING_AUDIT_20261213.md](FORWARD_RENDERING_AUDIT_20261213.md).
 Связанная спецификация: [RENDER_PIPELINE.md](RENDER_PIPELINE.md).
 Базовый снимок для планирования: `aacb8fe61d7fd23634da7a75c706f34b546495d4` (HEAD при подготовке документа).
