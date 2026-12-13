@@ -814,7 +814,7 @@ fn tick_inner(
     rt: &mut BgRuntime,
     frame: &BgFrame,
 ) {
-    if rt.depth > 8 {
+    if rt.depth > MAX_GRAPH_DEPTH {
         rt.warn_once(
             "tick-depth",
             "слишком глубокая вложенность подграфов (цикл вызовов?) — тик пропущен",
@@ -1813,6 +1813,8 @@ pub(crate) fn exec_node(cx: &mut ExecCx, node_id: u64) {
     cx.node = node_id;
     def.exec(node, cx);
 }
+
+pub(crate) const MAX_GRAPH_DEPTH: u8 = 8;
 
 /// Глубина вложенности подграфа: +1 к текущей (защита от циклов вызовов).
 fn rt_depth_hint(rt: &BgRuntime) -> u8 {

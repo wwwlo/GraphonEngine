@@ -748,7 +748,8 @@ Explicit Audio requests use the same bounded subsystem lifecycle. Host
 dispatch filters by channel: the World phase consumes non-audio requests,
 then the App audio boundary consumes only the unused frame budget. Each
 Audio transition completes synchronously against AudioSystem. A successful
-source retirement suppresses the scene emitter from AudioFrame; a
+source retirement masks the voice during source selection while AudioFrame
+continues driving its logical clock. A
 successful source allocation/play acknowledges attachment. Failures leave
 the prior logical state; unavailable audio is not reported as success.
 The optional suspended_audio map associates persistent owners with stable
@@ -757,7 +758,8 @@ Destruction and portal transfer retire ownership bookkeeping.
 
 Initial scope: one uniquely named, directly parented, authored looping
 emitter, no Behavior-owned loops, arbitrary descendants, one-shots or
-phase-preserving voice virtualization. Reattachment restarts the loop.
+portable playback across region eviction. Reattachment of a resident loop
+uses the logical PCM cursor.
 Backend buffer assets remain shared. Host phases share budget but CPU
 phase has priority over Audio; no fairness guarantee yet. No audible
 output, source-budget performance or full Audio LOD claim.
@@ -1018,3 +1020,65 @@ Logs: `logs/simulation_lod_epoch_red_isolated.log`,
 World/save integration is under verification. Desired/Scheduled/Applied quality,
 all-adapter failure reporting, owner migration and the other completion criteria
 remain open.
+
+## 2026-12-13 — восстановление запросов представлений
+
+В Play World готовит замену отдельно и восстанавливает ожидающие запросы
+семи каналов через публичные адаптеры. Ошибка поколения отменяет загрузку.
+Ограничения сохраняются для операций в исполнении, внешних ресурсов,
+непереносимых локальных состояний графов и возобновления аудио после
+выгрузки. Полная приёмка пунктов 11–27 остаётся открытой.
+
+### Независимый реестр и диагностика
+
+Операции с узлами и объектами сцены перенесены в
+`graphon_simulation::SimulationEntityStore<D>`. A-Life использует общий
+распределитель и совместимый формат checkpoint. Подробности в [ARCHITECTURE.md](ARCHITECTURE.md).
+Метод `World::simulation_representation_transition` сообщает о постановке
+в очередь, выдаче работы или отказе с причиной. Это состояние операции
+attach/detach. Оно не подтверждает качество графики или звука само по себе.
+
+### Измерения без графического устройства
+
+После `cargo build --locked -p graphon_app --bin alife_headless` запустить
+`scripts/measure_simulation_headless.ps1`. Каждый размер проверяется трижды
+с seed 42 и лимитом 4096 работ. Сравниваются последовательный исполнитель,
+пул из двух и четырёх потоков и адаптивный выбор исполнения на четырёх
+потоках. Для ручной проверки есть `alife_headless --workers 2 --roundtrip`.
+После загрузки результат сверяется с непрерывным последовательным запуском.
+Скрипт отбрасывает первые 300 тактов из 3300, сравнивает контрольные суммы,
+пишет в `artifacts/alife` CSV по тактам и сводку перцентилей в микросекундах.
+Пиковая память процесса включает инициализацию и построение checkpoint.
+Синтетический сценарий не измеряет время кадра Play, GPU, VRAM или стриминг.
+
+Режим `alife_scene_smoke --region-churn` повторяет 100 циклов загрузки
+и выгрузки Тёмной долины в одном World. Он проверяет ID узла 800403,
+поколение, фазу представления и индекс владельцев. Время в
+`artifacts/alife/region_churn.csv` включает опрос готовности IO.
+Количество владельцев не является измерением использования памяти.
+
+### Проверки 13 декабря 2026 года
+
+- `alife_scene_smoke --audio-lod` прошёл на трёх локациях. Подтверждены
+  Billboard, перенос через портал, семь независимых каналов, миграция
+  заполненного сейва v1, отказ при устаревшем поколении и повторная выдача
+  отложенного Rendering после загрузки. У аудиоустройства EFX и HRTF отключены.
+- `--region-churn` прошёл 100 циклов. При каждой загрузке в регионе было
+  11 узлов, после выгрузки 0. Во всём индексе соответственно 34 и 23.
+  Поколение объекта выросло с 1 до 200. Эти счётчики не доказывают
+  отсутствие утечек в драйвере, аллокаторе или кэшах.
+- `alife_headless --seed 42 --ticks 300 --roundtrip` при 1, 2 и 4 потоках
+  совпал с последовательным эталоном для проекта (`d56d69245d2e689f`)
+  и для 10 000 синтетических агентов (`77226b6371e97887`).
+- Открыты перенос владельцев из AlifeSession, сохранение аудиокурсоров,
+  полный перенос локальных состояний Behavior, интеграция
+  ресурсных бюджетов и GPU-потребителей, сравнение с Full, визуальная
+  проверка редактора и полная матрица Play. Эксплуатационная готовность
+  пока не подтверждена.
+
+### GPU и локальная навигация
+
+Предварительный отбор соседей для обхода NPC использует ограниченную очередь
+и повторную проверку актуальности. При недоступном или неполном ответе
+остаётся полный список соседей. Пределы и проверка описаны в
+[SIMULATION_GPU_CANDIDATES.md](SIMULATION_GPU_CANDIDATES.md).

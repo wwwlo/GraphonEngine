@@ -125,3 +125,30 @@ not actual hardware device loss. Select a backend with
 `GRAPHON_CANDIDATES_GPU_BACKEND=vulkan` or `dx12` and run on each target adapter
 separately. The implementation was verified on an NVIDIA GeForce RTX 4070 Ti
 using both Vulkan and DX12; that does not establish parity on other GPUs.
+
+## Local navigation consumer
+
+`graphon_app/src/navigation_candidates.rs` connects the simulation owner to
+the render thread through one bounded request slot and a one-result channel.
+The render thread lazily allocates its executor and polls without blocking.
+The simulation owner expires the request lease after two logical ticks or
+on replacement. A cancelled slot remains occupied until its GPU fence signals.
+
+For 32–4096 online actors with capsule radii up to 1 m the query runs in the
+horizontal XZ plane. Its 24 m search covers the 13 m maximum extent of the
+current two-segment detour and up to 4 m motion per participant since submission.
+The consumer checks the original stamp, ID sequence, generations and movement
+before reusing rows. A movement outside this envelope during the same steering
+pass invalidates subsequent rows. The exact test still runs on current positions
+and checks vertical overlap, region, NavMesh and segment clearance. Changes to
+the geometry in `graphon_navigation::choose_online_detour` must preserve the
+envelope or update the guard. Empty inbox, stale work, overflow, oversized
+capsules and unsupported batch sizes use the complete CPU neighbour list.
+This path shares the normal render queue. Perception, physics and visibility
+still need separate consumers.
+
+The focused validation command is
+`cargo test -p graphon_app --lib navigation_candidates -- --include-ignored`.
+The physical-device test submits a 32-actor batch through the bounded transport
+and verifies the indices used by the steering filter. The CPU test covers
+motion invalidation, generation changes, deadlines and overflow.

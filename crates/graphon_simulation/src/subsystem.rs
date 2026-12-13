@@ -10,7 +10,17 @@ pub struct SubsystemKey {
     pub entity: PersistentEntityId,
     pub channel: SimulationChannel,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepresentationFailure {
+    pub entity: PersistentEntityId,
+    pub channel: SimulationChannel,
+    pub generation: u64,
+    pub operation: SubsystemOperation,
+    pub reason: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SubsystemOperation {
     Attach,
     Detach,
@@ -76,10 +86,23 @@ struct Request {
     priority: i32,
     dispatched: bool,
 }
+/// The binding remains authoritative while an operation is pending or failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepresentationTransition<'a> {
+    Idle,
+    Queued(SubsystemOperation),
+    Scheduled(SubsystemOperation),
+    Failed {
+        operation: SubsystemOperation,
+        reason: &'a str,
+    },
+}
+
 pub enum SubsystemCompletion<R> {
     Attached { binding: EntityBinding, region: R },
     Detached,
     Failed,
+    FailedWithReason(String),
 }
 
 /// Each channel has an independent handle namespace and ownership map.
@@ -88,6 +111,7 @@ pub struct SubsystemRepresentations<R> {
     epoch: SimulationEpoch,
     channels: BTreeMap<SimulationChannel, EntityRepresentationManager<R>>,
     pending: BTreeMap<SubsystemKey, Request>,
+    failures: BTreeMap<SubsystemKey, RepresentationFailure>,
     next_sequence: u64,
     max_pending: usize,
     max_in_flight: usize,
@@ -97,10 +121,14 @@ pub struct SubsystemRepresentations<R> {
 }
 impl<R: Copy> SubsystemRepresentations<R> {
     pub fn new(max_pending: usize, max_in_flight: usize) -> Self {
+        Self::with_epoch(SimulationEpoch::allocate(), max_pending, max_in_flight)
+    }
+    pub fn with_epoch(epoch: SimulationEpoch, max_pending: usize, max_in_flight: usize) -> Self {
         Self {
-            epoch: SimulationEpoch::allocate(),
+            epoch,
             channels: BTreeMap::new(),
             pending: BTreeMap::new(),
+            failures: BTreeMap::new(),
             next_sequence: 1,
             max_pending,
             max_in_flight,
@@ -169,6 +197,7 @@ impl<R: Copy> SubsystemRepresentations<R> {
             .or_default()
             .attach(key.entity, binding, region, sequence)
             .map_err(SubsystemError::Binding)?;
+        self.failures.remove(&key);
         self.next_sequence = next;
         Ok(())
     }
@@ -180,6 +209,7 @@ impl<R: Copy> SubsystemRepresentations<R> {
             return Err(SubsystemError::Busy);
         }
         self.pending.remove(&key);
+        self.failures.remove(&key);
         if let Some(generation) = self.active(key).map(|a| a.generation) {
             self.channels
                 .get_mut(&key.channel)
@@ -189,8 +219,54 @@ impl<R: Copy> SubsystemRepresentations<R> {
         }
         Ok(())
     }
+    pub fn transition(&self, key: SubsystemKey) -> RepresentationTransition<'_> {
+        if let Some(request) = self.pending.get(&key) {
+            return if request.dispatched {
+                RepresentationTransition::Scheduled(request.token.operation)
+            } else {
+                RepresentationTransition::Queued(request.token.operation)
+            };
+        }
+        if let Some(failure) = self.failures.get(&key) {
+            return RepresentationTransition::Failed {
+                operation: failure.operation,
+                reason: &failure.reason,
+            };
+        }
+        RepresentationTransition::Idle
+    }
+    pub fn failures(&self) -> impl Iterator<Item = &RepresentationFailure> {
+        self.failures.values()
+    }
+    /// The host checks the applied state. Restoring a diagnostic must never
+    /// enqueue an operation, allocate a resource or consume a frame budget.
+    pub fn restore_failure(
+        &mut self,
+        failure: RepresentationFailure,
+        generation: u64,
+    ) -> Result<(), SubsystemError> {
+        let key = SubsystemKey {
+            entity: failure.entity,
+            channel: failure.channel,
+        };
+        if generation != failure.generation {
+            return Err(SubsystemError::Stale);
+        }
+        if self.pending.contains_key(&key) || self.failures.contains_key(&key) {
+            return Err(SubsystemError::Busy);
+        }
+        self.failures.insert(key, failure);
+        Ok(())
+    }
     pub fn pending(&self, key: SubsystemKey) -> Option<SubsystemToken> {
         self.pending.get(&key).map(|r| r.token)
+    }
+    /// Only undispatched work can be replayed without duplicating host effects.
+    pub fn queued(&self) -> impl Iterator<Item = (SubsystemToken, i32)> + '_ {
+        self.pending
+            .values()
+            .filter(|r| !r.dispatched)
+            .map(|r| (r.token, r.priority))
     }
     pub fn pending_count(&self) -> usize {
         self.pending.len()
@@ -232,6 +308,7 @@ impl<R: Copy> SubsystemRepresentations<R> {
             owner_generation,
             sequence,
         };
+        self.failures.remove(&key);
         self.pending.insert(
             key,
             Request {
@@ -339,7 +416,25 @@ impl<R: Copy> SubsystemRepresentations<R> {
         }
         let key = token.key;
         match (token.operation, result) {
-            (_, SubsystemCompletion::Failed) => Ok(()),
+            (
+                operation,
+                result @ (SubsystemCompletion::FailedWithReason(_) | SubsystemCompletion::Failed),
+            ) => {
+                let reason = match result {
+                    SubsystemCompletion::FailedWithReason(reason) => reason,
+                    _ => "adapter rejected transition".into(),
+                };
+                self.restore_failure(
+                    RepresentationFailure {
+                        entity: key.entity,
+                        channel: key.channel,
+                        generation: current_owner_generation,
+                        operation,
+                        reason,
+                    },
+                    current_owner_generation,
+                )
+            }
             (SubsystemOperation::Attach, SubsystemCompletion::Attached { binding, region }) => self
                 .channels
                 .entry(key.channel)
@@ -381,6 +476,86 @@ mod tests {
             region: 1,
         }
     }
+    #[test]
+    fn failed_detach_keeps_applied_binding_and_reason_until_retry() {
+        let mut m = SubsystemRepresentations::<u32>::new(2, 1);
+        let k = key(1, SimulationChannel::Animation);
+        m.adopt(
+            k,
+            EntityBinding {
+                root: 9,
+                entities: vec![9],
+            },
+            1,
+        )
+        .unwrap();
+        let detach = SubsystemOperation::Detach;
+        let token = m.request(k, detach, 2, 1).unwrap();
+        assert_eq!(m.transition(k), RepresentationTransition::Queued(detach));
+        assert_eq!(m.dispatch(1), [token]);
+        assert_eq!(m.transition(k), RepresentationTransition::Scheduled(detach));
+        m.complete(
+            token,
+            2,
+            SubsystemCompletion::FailedWithReason("IK active".into()),
+        )
+        .unwrap();
+        assert_eq!(
+            m.transition(k),
+            RepresentationTransition::Failed {
+                operation: detach,
+                reason: "IK active"
+            }
+        );
+        assert_eq!(m.active(k).unwrap().binding.root, 9);
+        let failure = m.failures().next().unwrap().clone();
+        let mut restored = SubsystemRepresentations::<u32>::new(2, 1);
+        assert_eq!(
+            restored.restore_failure(failure.clone(), 3),
+            Err(SubsystemError::Stale)
+        );
+        restored.restore_failure(failure.clone(), 2).unwrap();
+        assert_eq!(
+            restored.restore_failure(failure, 2),
+            Err(SubsystemError::Busy)
+        );
+        assert_eq!(restored.transition(k), m.transition(k));
+        assert!(restored.dispatch(2).is_empty());
+        let retry = m.request(k, detach, 2, 1).unwrap();
+        assert_eq!(m.dispatch(1), [retry]);
+        assert!(m.complete(token, 2, SubsystemCompletion::Failed).is_err());
+        assert_eq!(m.transition(k), RepresentationTransition::Scheduled(detach));
+        m.complete(retry, 2, SubsystemCompletion::Detached).unwrap();
+        assert_eq!(m.transition(k), RepresentationTransition::Idle);
+        assert!(m.active(k).is_none());
+    }
+
+    #[test]
+    fn queue_checkpoint_excludes_dispatched_work() {
+        let mut manager = SubsystemRepresentations::<u32>::new(2, 1);
+        let first = manager
+            .request(
+                key(1, SimulationChannel::Audio),
+                SubsystemOperation::Attach,
+                9,
+                8,
+            )
+            .unwrap();
+        let second = manager
+            .request(
+                key(2, SimulationChannel::Rendering),
+                SubsystemOperation::Attach,
+                4,
+                3,
+            )
+            .unwrap();
+        assert_eq!(manager.dispatch(1), [first]);
+        assert_eq!(manager.queued().collect::<Vec<_>>(), [(second, 3)]);
+        manager.cancel_queued(second).unwrap();
+        assert_eq!(manager.queued().count(), 0);
+        assert_eq!(manager.in_flight_count(), 1);
+    }
+
     #[test]
     fn independent_channels_and_bounded_dispatch() {
         use SimulationChannel::*;

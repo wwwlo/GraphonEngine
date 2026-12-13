@@ -236,11 +236,6 @@ impl World {
             .as_ref()
             .is_some_and(|s| s.suspended_audio.contains_key(&id))
     }
-    pub(crate) fn simulation_audio_emitter_enabled(&self, emitter: u64) -> bool {
-        self.alife_session
-            .as_ref()
-            .is_none_or(|s| !s.suspended_audio.values().any(|e| *e == emitter))
-    }
     pub(crate) fn scene_emitter_frame(&self, e: &AudioEmitter) -> EmitterFrame {
         EmitterFrame {
             name: e.name.clone(),
@@ -261,6 +256,7 @@ impl World {
     /// No in-flight token survives this synchronous operation.
     pub fn simulation_process_audio(&mut self, backend: &mut AudioSystem) {
         let Some(mut s) = self.alife_session.take() else {
+            backend.set_virtual_emitters(std::iter::empty());
             return;
         };
         let budget = std::mem::take(&mut s.audio_dispatch_budget);
@@ -278,13 +274,19 @@ impl World {
                 Ok(result) => result,
                 Err(error) => {
                     log::warn!("Audio LOD {:?}: {error}", token.key);
-                    SubsystemCompletion::Failed
+                    SubsystemCompletion::FailedWithReason(error)
                 }
             };
             if let Err(e) = s.subsystems.complete(token, generation, result) {
                 log::error!("Audio LOD acknowledgement: {e:?}")
             }
         }
+        backend.set_virtual_emitters(s.suspended_audio.values().filter_map(|id| {
+            self.emitters
+                .iter()
+                .find(|e| e.id == *id)
+                .map(|e| e.name.as_str())
+        }));
         self.alife_session = Some(s);
     }
 }

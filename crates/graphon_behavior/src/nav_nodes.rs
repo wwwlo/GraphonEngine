@@ -322,16 +322,26 @@ impl BgNodeDef for RunGraph {
         reg: &BgNodeRegistry,
         host: &mut dyn crate::host::BgHost,
     ) -> Option<Box<dyn std::any::Any + Send>> {
+        self.load_local_at_depth(node, value, reg, host, 0)
+    }
+    fn load_local_at_depth(
+        &self,
+        node: &BgNode,
+        value: serde_yaml_ng::Value,
+        reg: &BgNodeRegistry,
+        host: &mut dyn crate::host::BgHost,
+        owner_depth: u8,
+    ) -> Option<Box<dyn std::any::Any + Send>> {
+        let depth = owner_depth.checked_add(1)?;
+        if depth > crate::runtime::MAX_GRAPH_DEPTH {
+            return None;
+        }
         let save: PersistentSubSave = serde_yaml_ng::from_value(value).ok()?;
         let path = node.param_str_or("path", "");
         let plan = host.behavior_plan(path)?;
         let mut rt = BgRuntime::from_graph(&plan.graph);
+        rt.depth = depth;
         crate::save::apply_runtime_save(&mut rt, &plan.graph, reg, host, &save.rt, "run-graph");
-        // shortcut: глубина вложенности в сейве не хранится — персистентный
-        // подграф вложенный в другой персистентный после загрузки получает
-        // глубину 1 (защита от циклов вызовов ослаблена на 1 уровень);
-        // хранить depth, когда понадобятся цепочки persistent-в-persistent.
-        rt.depth = 1;
         Some(Box::new(PersistentSub { plan, rt }))
     }
 }
@@ -424,7 +434,6 @@ mod tests {
             name: "hp".into(),
             value: BgValue::F32(100.0),
         });
-        let sub_plan = Arc::new(sub.compile(&reg).unwrap());
         // Основной граф: одна нода run-graph (persistent).
         let mut main = BehaviorGraph::new("main");
         main.nodes.push(BgNode {
@@ -439,9 +448,24 @@ mod tests {
                 ),
             ]),
         });
+        sub.nodes.push(main.nodes[0].clone());
+        let sub_plan = Arc::new(sub.compile(&reg).unwrap());
         let mut rt = BgRuntime::default();
         let mut sub_rt = BgRuntime::from_graph(&sub_plan.graph);
+        sub_rt.local.insert(
+            1,
+            Box::new(PersistentSub {
+                plan: Arc::clone(&sub_plan),
+                rt: BgRuntime::from_graph(&sub_plan.graph),
+            }),
+        );
         sub_rt.vars[0] = BgValue::F32(7.0);
+        sub_rt.enable_resumable();
+        sub_rt.portable_slice_tick = Some(42);
+        sub_rt
+            .continuation
+            .call_outputs
+            .insert(7, BTreeMap::from([(0, BgValue::Entity(u64::MAX - 2))]));
         sub_rt.pending.push((1.5, 5));
         sub_rt.started = true;
         rt.local.insert(
@@ -472,6 +496,13 @@ mod tests {
         assert_eq!(sub2.rt.vars, vec![BgValue::F32(7.0)]);
         assert_eq!(sub2.rt.pending, vec![(1.5, 5)]);
         assert!(sub2.rt.started);
+        assert!(sub2.rt.is_resumable());
+        assert_eq!(sub2.rt.portable_slice_tick, Some(42));
+        assert_eq!(
+            sub2.rt.continuation.call_outputs[&7][&0],
+            BgValue::Entity(u64::MAX - 2)
+        );
+        assert_eq!(sub2.rt.local_ref::<PersistentSub>(1).unwrap().rt.depth, 2);
         assert_eq!(sub2.rt.depth, 1, "глубина персистентного подграфа");
     }
 }

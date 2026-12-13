@@ -220,6 +220,7 @@ pub struct AudioSystem {
     next_oneshot_seq: u64,
     voices: HashMap<String, LogicalVoice>,
     voice_policies: HashMap<String, VoicePolicy>,
+    virtual_emitters: HashSet<String>,
     retained_voices: HashSet<String>,
     voice_events: VecDeque<VoiceEvent>,
     dropped_voice_events: u64,
@@ -417,6 +418,7 @@ impl AudioSystem {
             next_oneshot_seq: 0,
             voices: HashMap::new(),
             voice_policies: HashMap::new(),
+            virtual_emitters: HashSet::new(),
             retained_voices: HashSet::new(),
             voice_events: VecDeque::new(),
             dropped_voice_events: 0,
@@ -426,6 +428,13 @@ impl AudioSystem {
             update_sequence: 0,
             last_update: Instant::now(),
         }
+    }
+
+    /// Replace the simulation mask, preserving user pause, priority and playback settings.
+    pub fn set_virtual_emitters<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
+        self.virtual_emitters.clear();
+        self.virtual_emitters
+            .extend(names.into_iter().map(str::to_owned));
     }
 
     pub fn set_voice_policy(&mut self, name: &str, policy: VoicePolicy) {
@@ -819,7 +828,8 @@ impl AudioSystem {
                 }
                 if self.sources.contains_key(&emitter.name) {
                     voice.waiting_seconds = 0.0;
-                } else if policy.allow_physical
+                } else if !self.virtual_emitters.contains(&emitter.name)
+                    && policy.allow_physical
                     && policy.playing
                     && !policy.paused
                     && !voice.finished
@@ -1430,6 +1440,7 @@ impl AudioSystem {
             &frame.emitters,
             &self.voices,
             &self.voice_policies,
+            &self.virtual_emitters,
             frame.listener_pos,
             capacity,
         );

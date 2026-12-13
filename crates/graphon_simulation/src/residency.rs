@@ -1,4 +1,4 @@
-use crate::{AssetUid, PersistentEntityId as AgentId, RegionId};
+use crate::{AssetUid, PersistentEntityId as AgentId, RegionId, SimulationEpoch};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,6 +33,7 @@ pub enum ResidencyState {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RegionToken {
+    pub epoch: SimulationEpoch,
     pub region: RegionId,
     pub generation: u64,
     pub phase: ResidencyState,
@@ -58,12 +59,24 @@ struct Entry {
     entities: BTreeSet<u64>,
     pins: BTreeSet<Pin>,
 }
-#[derive(Default)]
 pub struct ResidencyRegistry {
+    epoch: SimulationEpoch,
     entries: BTreeMap<RegionId, Entry>,
     owners: BTreeMap<u64, RegionId>,
 }
+impl Default for ResidencyRegistry {
+    fn default() -> Self {
+        Self {
+            epoch: SimulationEpoch::allocate(),
+            entries: BTreeMap::new(),
+            owners: BTreeMap::new(),
+        }
+    }
+}
 impl ResidencyRegistry {
+    pub fn epoch(&self) -> SimulationEpoch {
+        self.epoch
+    }
     pub fn register(&mut self, region: RegionId, scene: AssetUid) -> Result<(), ResidencyError> {
         if self.entries.contains_key(&region) {
             return Err(ResidencyError::Duplicate);
@@ -263,12 +276,16 @@ impl ResidencyRegistry {
             .ok_or(ResidencyError::Exhausted)?;
         e.state = phase;
         Ok(RegionToken {
+            epoch: self.epoch,
             region,
             generation: e.generation,
             phase,
         })
     }
     fn check(&self, t: RegionToken) -> Result<&Entry, ResidencyError> {
+        if t.epoch != self.epoch {
+            return Err(ResidencyError::Stale);
+        }
         let e = self.entries.get(&t.region).ok_or(ResidencyError::Unknown)?;
         if e.generation != t.generation
             || e.state != t.phase
@@ -371,8 +388,32 @@ impl ResidencyRegistry {
 }
 
 #[cfg(test)]
-mod debug_pin_tests {
+mod tests {
     use super::*;
+    #[test]
+    fn region_callbacks_cannot_cross_restore_even_with_matching_generations() {
+        let region = RegionId::new(1).unwrap();
+        let start = || {
+            let mut registry = ResidencyRegistry::default();
+            registry
+                .register(region, AssetUid::new(1).unwrap())
+                .unwrap();
+            let token = registry.begin(region, ResidencyState::Loading).unwrap();
+            (registry, token)
+        };
+        let (mut old, previous) = start();
+        let (mut new, current) = start();
+        assert_eq!(previous.generation, current.generation);
+        assert_eq!(new.finish_load(previous, &[1]), Err(ResidencyError::Stale));
+        assert_eq!(new.rollback(previous), Err(ResidencyError::Stale));
+        old.finish_load(previous, &[1]).unwrap();
+        new.finish_load(current, &[2]).unwrap();
+        let previous = old.begin(region, ResidencyState::Unloading).unwrap();
+        let current = new.begin(region, ResidencyState::Unloading).unwrap();
+        assert_eq!(new.finish_unload(previous), Err(ResidencyError::Stale));
+        assert_eq!(new.owner(2), Some(region));
+        new.finish_unload(current).unwrap();
+    }
     #[test]
     fn debug_pin_is_independent_of_camera_and_not_persisted() {
         let region = RegionId::new(1).unwrap();

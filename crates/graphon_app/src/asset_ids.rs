@@ -1142,10 +1142,17 @@ impl AssetRegistry {
         if !root.is_dir() {
             return;
         }
-        self.walk(root, root);
+        self.walk(root, root, true);
     }
 
-    fn walk(&mut self, root: &Path, dir: &Path) {
+    /// Build a diagnostic index from existing metadata without importing or repairing assets.
+    pub fn scan_read_only(root: &Path) -> Self {
+        let mut registry = Self::default();
+        registry.walk(root, root, false);
+        registry
+    }
+
+    fn walk(&mut self, root: &Path, dir: &Path, refresh: bool) {
         let Ok(read) = fs::read_dir(dir) else { return };
         for e in read.flatten() {
             let Some(name) = e.file_name().into_string().ok() else {
@@ -1158,20 +1165,22 @@ impl AssetRegistry {
                 if name == RUNTIMES_DIR {
                     continue;
                 }
-                self.walk(root, &path);
+                self.walk(root, &path, refresh);
                 continue;
             }
             let Some(kind) = meta_kind_of(&name) else {
                 continue;
             };
-            let Some(refreshed) = refresh_meta(&path, kind) else {
-                continue;
+            let uid = if refresh {
+                refresh_meta(&path, kind).map(|result| result.record.uid)
+            } else {
+                read_meta(&path).map(|record| record.uid)
             };
+            let Some(uid) = uid else { continue };
             let rel = match path.strip_prefix(root) {
                 Ok(p) => p.to_string_lossy().replace('\\', "/"),
                 Err(_) => continue,
             };
-            let uid = refreshed.record.uid;
             self.by_uid.insert(uid, rel.clone());
             self.by_path.insert(rel, uid);
         }
@@ -1389,6 +1398,23 @@ mod tests {
         );
         let _ = std::fs::remove_file(meta_path_of(&asset));
         let _ = std::fs::remove_file(&asset);
+    }
+
+    #[test]
+    fn diagnostic_scan_leaves_stale_and_missing_metadata_alone() {
+        let dir = TempDir::new("readonly_scan");
+        let known = dir.0.join("known.png");
+        let new = dir.0.join("new.png");
+        std::fs::write(&known, b"x").unwrap();
+        let initial = AssetRegistry::scan(&dir.0);
+        let before = std::fs::read(meta_path_of(&known)).unwrap();
+        std::fs::write(&known, b"changed").unwrap();
+        std::fs::write(&new, b"x").unwrap();
+        let registry = AssetRegistry::scan_read_only(&dir.0);
+        assert_eq!(registry.len(), 1);
+        assert_eq!(initial.uid_of("known.png"), registry.uid_of("known.png"));
+        assert_eq!(std::fs::read(meta_path_of(&known)).unwrap(), before);
+        assert!(!meta_path_of(&new).exists());
     }
 
     /// Скан собирает карту uid→путь с «/»-разделителями и отдаёт обе

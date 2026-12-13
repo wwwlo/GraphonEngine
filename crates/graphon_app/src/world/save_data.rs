@@ -3,10 +3,8 @@
 //! Сейв — это полный снимок контента мира в проверенном формате .ges
 //! (переиспользуется round-trip `SceneData::from_world` → `to_ges_string`,
 //! включая сущности, заспавненные за сессию Play) плюс секции рантайма.
-//! Загрузка: разбор ges → замена контента ([`World::replace_with_scene`])
-//! → при активном Play пересбор рантайма (физика/графы/UI) → наложение
-//! рантайм-секций. Редакторский снимок Play не трогается — Stop по-прежнему
-//! откатывает к состоянию до входа.
+//! Загрузка готовит отдельный мир с контентом и рантаймами перед заменой.
+//! Редакторский снимок Play сохраняется для Stop.
 
 use super::*;
 
@@ -903,9 +901,15 @@ impl World {
         let scene = SceneData::from_ges_str(&save.ges, &self.assets)
             .map_err(|e| format!("контент сейва: {e}"))?;
         let was_playing = self.playing;
-        // Preflight logical and physical entity ownership on a staged World.
-        // A bad A-Life binding cannot destroy the running session.
-        let staged = if let Some(alife) = &save.runtime.alife {
+        let mut world = Self::from_scene_in(&scene, &self.assets);
+        world.project = self.project.clone();
+        world.project_path = self.project_path.clone();
+        world.scene_path = self.scene_path.clone();
+        world.scene_name = self.scene_name.clone();
+        world.paused = self.paused;
+        world.apply_render_prefs(&self.render_prefs());
+        world.reload_surface_audio();
+        let prepared_alife = if let Some(alife) = &save.runtime.alife {
             if alife.suspended_physics.values().any(|state| {
                 save.runtime
                     .physics
@@ -929,77 +933,133 @@ impl World {
             {
                 return Err("suspended Behavior conflicts with saved live runtime".into());
             }
-            let mut world = Self::from_scene_in(&scene, &self.assets);
-            world.project = self.project.clone();
-            world.project_path = self.project_path.clone();
             world.simulation_preload_billboard_assets(&alife.billboard_materials)?;
             let session = world.prepare_alife_restore(alife.clone())?;
-            Some((world, session))
-        } else {
-            None
-        };
-        let paused = self.paused;
-        let scene_path = std::mem::take(&mut self.scene_path);
-        let scene_name = std::mem::take(&mut self.scene_name);
-        let prepared_alife = if let Some((world, session)) = staged {
-            self.replace_with_prepared_scene(world);
+            if was_playing {
+                for path in alife.region_ui.values() {
+                    if !world.ui_src.contains_key(path) {
+                        world.load_ui_source(path)?;
+                    }
+                }
+            }
             Some(session)
         } else {
-            self.replace_with_scene(&scene);
             None
         };
-        self.scene_path = scene_path;
-        self.scene_name = scene_name;
-        self.paused = paused;
         if was_playing {
-            // Рантайм снесён заменой контента — пересбор из новых пулов
-            // (физика/графы/UI), как при входе в Play. Редакторский снимок
-            // Stop держит редактор — он не трогается.
-            self.start_play_with_alife(false);
-            self.apply_save_bg(save);
+            world.start_play_with_alife(false);
+            if let Some(error) = &world.deformable_load_error {
+                return Err(format!("deformable Play restore: {error}"));
+            }
+            world.validate_restore_targets(&save.runtime)?;
+            world.apply_save_bg(save);
             // Куклы до тел: активация pose-match'ит по свежей позе аниматора,
             // секция физики сразу после кладёт тела в сохранённые позы.
-            self.apply_save_ragdolls(save);
-            self.apply_save_physics(save);
-            self.apply_save_particles(save);
-            self.apply_save_anim(save);
+            world.apply_save_ragdolls(save);
+            world.apply_save_physics(save);
+            world.apply_save_particles(save);
+            world.apply_save_anim(save);
             if let Some(session) = prepared_alife {
-                self.install_alife_restore(session);
+                world.install_alife_restore(session);
+                if let Some(alife) = &save.runtime.alife {
+                    world.restore_representation_queue(
+                        &alife.queued_representations,
+                        &alife.failed_representations,
+                    )?;
+                }
             }
         }
         // Мутации UI-документа: и в Play (правки ui-set-*), и в редакторе
         // (док пересобран из тех же ui_src — замена эквивалентна).
-        self.apply_save_ui(save);
+        world.apply_save_ui(save);
         // start_play ставит время/камеру по умолчанию — кладём сейв-поверх.
-        self.play_time_s = save.runtime.play_time_s;
-        self.machine_fade_scale = save.runtime.machine_fade_scale;
+        world.play_time_s = save.runtime.play_time_s;
+        world.machine_fade_scale = save.runtime.machine_fade_scale;
         if let Some(c) = save.runtime.play_cam {
-            self.play_cam = c.into();
-            self.play_cam_manual = false;
+            world.play_cam = c.into();
+            world.play_cam_manual = false;
         }
         // Отряды: групповой blackboard и TTL-заявки слотов — поверх
         // сброшенных start_play. expires абсолютны, play_time_s уже
         // восстановлен выше — заявки живут свой остаток, а не с t=0.
         if was_playing {
-            self.bg_group_vars = save
+            world.bg_group_vars = save
                 .runtime
                 .bg_group_vars
                 .iter()
                 .map(|g| ((g.tag.clone(), g.key.clone()), g.value.clone().into()))
                 .collect();
-            self.bg_slots = save
+            world.bg_slots = save
                 .runtime
                 .bg_slots
                 .iter()
                 .map(|s| (s.target, s.claims.clone()))
                 .collect();
         }
+        // Nothing above this point mutates the running world. Keep editor-owned
+        // state and commit only after the last runtime section succeeds.
+        self.install_prepared_world(world);
         log::info!(
             "сейв «{}» применён (контент: {} объектов, время {:.2} с)",
             save.name,
             self.instances.len(),
             self.play_time_s
         );
+        Ok(())
+    }
+
+    fn validate_restore_targets(&self, runtime: &RuntimeSave) -> Result<(), String> {
+        use std::collections::BTreeSet;
+        let mut seen = BTreeSet::new();
+        for body in &runtime.physics {
+            if !seen.insert(body.entity)
+                || self
+                    .play_physics
+                    .as_ref()
+                    .and_then(|p| p.body_transform(body.entity))
+                    .is_none()
+            {
+                return Err(format!("missing or duplicate physics body {}", body.entity));
+            }
+        }
+        seen.clear();
+        for state in &runtime.ragdolls {
+            let doll = self
+                .instances
+                .iter()
+                .position(|o| o.id == state.entity)
+                .and_then(|idx| self.ragdolls.get(&idx));
+            if !seen.insert(state.entity) || doll.is_none_or(|d| d.pose.len() != state.pose.len()) {
+                return Err(format!("invalid ragdoll target {}", state.entity));
+            }
+        }
+        seen.clear();
+        for state in &runtime.animators {
+            let animator = self.animators.iter().find(|a| {
+                self.instances
+                    .get(a.instance)
+                    .is_some_and(|o| o.id == state.entity)
+            });
+            if !seen.insert(state.entity)
+                || animator.is_none_or(|a| state.layers.len() > a.controller.layers().len())
+            {
+                return Err(format!("invalid animator target {}", state.entity));
+            }
+        }
+        seen.clear();
+        for state in &runtime.particles {
+            if !seen.insert(state.node) || !self.particles.iter().any(|p| p.id == state.node) {
+                return Err(format!("invalid particle target {}", state.node));
+            }
+        }
+        let mut graphs = BTreeSet::new();
+        for state in &runtime.bg {
+            if !graphs.insert((state.entity, state.graph_uid))
+                || state.rt.pending.iter().any(|(due, _)| !due.is_finite())
+            {
+                return Err(format!("invalid Behavior instance {}", state.entity));
+            }
+        }
         Ok(())
     }
 
@@ -1446,19 +1506,19 @@ mod tests {
             match stage {
                 0 => save.runtime.ui = Some("[".into()),
                 1 => save.runtime.physics.push(PhysicsBodySave {
-                    entity: u64::MAX,
+                    entity: u64::MAX - 1,
                     transform: Mat4::IDENTITY.to_cols_array(),
                     lin: [0.; 3],
                     ang: [0.; 3],
                 }),
                 2 => save.runtime.ragdolls.push(RagdollSave {
-                    entity: u64::MAX,
+                    entity: u64::MAX - 1,
                     active: true,
                     blend: 0.5,
                     pose: vec![],
                 }),
                 3 => save.runtime.animators.push(AnimatorSave {
-                    entity: u64::MAX,
+                    entity: u64::MAX - 1,
                     layers: vec![],
                     nla: None,
                     machine: None,
@@ -1475,7 +1535,7 @@ mod tests {
                     .runtime
                     .particles
                     .push(crate::particles::ParticleSystemSave {
-                        node: u64::MAX,
+                        node: u64::MAX - 1,
                         time: 0.,
                         spawn_acc: 0.,
                         burst_pending: false,

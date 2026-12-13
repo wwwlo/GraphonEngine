@@ -107,6 +107,11 @@ pub fn apply_runtime_save(
     rt.pending = save.pending.clone();
     rt.started = save.started;
     rt.portable_slice_tick = save.portable_slice_tick;
+    // A resumed child must continue the portable slice on its next tick.
+    // Legacy runtimes without a slice retain the mode chosen by their host.
+    if save.portable_slice_tick.is_some() || !save.continuation.is_empty() {
+        rt.enable_resumable();
+    }
     rt.continuation = save.continuation.clone();
     for l in &save.locals {
         let Some(node) = graph.nodes.iter().find(|n| n.id == l.node) else {
@@ -125,7 +130,7 @@ pub fn apply_runtime_save(
             );
             continue;
         };
-        match def.load_local(node, l.value.clone(), reg, host) {
+        match def.load_local_at_depth(node, l.value.clone(), reg, host, rt.depth) {
             Some(b) => {
                 rt.local.insert(l.node, b);
             }
@@ -305,7 +310,7 @@ mod suspension_tests {
         );
     }
     #[test]
-    fn suspension_rejects_lost_locals_invalid_execution_and_nested_type_loss() {
+    fn suspension_rejects_lost_locals_and_preserves_nested_entity_types() {
         let graph = BehaviorGraph::new("reject");
         let reg = BgNodeRegistry::new();
         let mut rt = BgRuntime::from_graph(&graph);
@@ -325,9 +330,22 @@ mod suspension_tests {
         rt.continuation
             .call_outputs
             .insert(1, [(0, BgValue::Entity(7))].into_iter().collect());
+        let checkpoint = BgSuspensionCheckpoint::capture(&rt, &graph, &reg).unwrap();
+        let restored = checkpoint.runtime_for_graph(&graph).unwrap();
+        assert_eq!(restored.continuation, rt.continuation);
+    }
+
+    #[test]
+    fn runtime_yaml_distinguishes_entity_from_legacy_numeric_values() {
+        let saved = vec![BgValue::Entity(u64::MAX - 3), BgValue::F32(7.)];
+        let yaml = serde_yaml_ng::to_string(&saved).unwrap();
         assert_eq!(
-            BgSuspensionCheckpoint::capture(&rt, &graph, &reg),
-            Err(BgSuspensionError::LossySerialization)
+            serde_yaml_ng::from_str::<Vec<BgValue>>(&yaml).unwrap(),
+            saved
+        );
+        assert_eq!(
+            serde_yaml_ng::from_str::<BgValue>("7").unwrap(),
+            BgValue::F32(7.)
         );
     }
 }

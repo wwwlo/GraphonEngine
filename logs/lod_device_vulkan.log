@@ -1,0 +1,16 @@
+
+running 2 tests
+test candidates::tests::addressable_gpu_parity_bounded_slot_deadline_and_recovery ... candidate adapter: NVIDIA GeForce RTX 4070 Ti DiscreteGpu Vulkan; ordinary compute queue
+hash buckets 1: parity, overflow, busy, stale, deadline, cancelled map, reuse passed
+hash buckets 31: parity, overflow, busy, stale, deadline, cancelled map, reuse passed
+hash buckets 256: parity, overflow, busy, stale, deadline, cancelled map, reuse passed
+ok
+test gpu_smoke::spatial_gpu_matches_cpu_and_reuses_buffers ... adapter: NVIDIA GeForce RTX 4070 Ti DiscreteGpu Vulkan
+4096: [861, 820, 1640, 775], readback 3.2129ms
+100000: [21000, 20000, 40000, 19000], readback 15.5µs
+1024: [231, 203, 400, 190], readback 1.2434ms
+65539: [13776, 13118, 26200, 12445], readback 1.1238ms
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.75s
+

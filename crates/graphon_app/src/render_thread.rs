@@ -86,6 +86,7 @@ pub enum Job {
 /// Ручка рендер-потока. Drop отправителя останавливает поток.
 pub struct RenderThread {
     tx: Option<std::sync::mpsc::Sender<Job>>,
+    pub(crate) navigation_tx: std::sync::mpsc::SyncSender<crate::navigation_candidates::Request>,
     simulation_tx: std::sync::mpsc::SyncSender<crate::simulation_gpu::SpatialBatch>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -103,6 +104,7 @@ impl RenderThread {
         rt_preview: std::sync::Arc<crate::rt_preview::RtPreview>,
     ) -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        let (navigation_tx, navigation_rx) = std::sync::mpsc::sync_channel(1);
         let (simulation_tx, simulation_rx) = std::sync::mpsc::sync_channel(1);
         let handle = std::thread::Builder::new()
             .name("graphon-render".into())
@@ -110,6 +112,7 @@ impl RenderThread {
                 run(
                     rx,
                     simulation_rx,
+                    navigation_rx,
                     surface,
                     instance,
                     window,
@@ -125,6 +128,7 @@ impl RenderThread {
         Self {
             tx: Some(tx),
             simulation_tx,
+            navigation_tx,
             handle: Some(handle),
         }
     }
@@ -726,6 +730,7 @@ impl OutputPacing {
 fn run(
     rx: std::sync::mpsc::Receiver<Job>,
     simulation_rx: std::sync::mpsc::Receiver<crate::simulation_gpu::SpatialBatch>,
+    navigation_rx: std::sync::mpsc::Receiver<crate::navigation_candidates::Request>,
     surface: wgpu::Surface<'static>,
     instance: wgpu::Instance,
     window: Arc<Window>,
@@ -839,8 +844,10 @@ fn run(
     // рендер-поток (vsync), а главный поток не успевает за очередью.
     window.request_redraw();
     // Separate bounded work channel; frame coalescing cannot discard a batch.
+    let mut navigation_gpu = crate::navigation_candidates::RenderCandidates::default();
     let mut simulation_gpu: Option<crate::simulation_gpu::SpatialGpuExecutor> = None;
     loop {
+        navigation_gpu.pump(&gfx.device, &gfx.queue, &navigation_rx);
         if let Some(executor) = simulation_gpu.as_mut() {
             if executor.busy() {
                 let _ = gfx.device.poll(wgpu::PollType::Poll);

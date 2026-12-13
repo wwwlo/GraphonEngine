@@ -211,12 +211,74 @@ fn visit(world: &mut World, x: f32, expected: u64) {
         .unwrap();
     println!("ALIFE_VISIT region={expected} tick={} total={} active={} local={} agents={:?} diagnostics={:?}", s.tick.get(), s.total_agents, s.active_agents, s.agents.len(),s.agents.iter().map(|a|(a.id.get(),a.lod,a.position)).collect::<Vec<_>>(),world.alife_lod_diagnostics());
 }
+/// Exercise the same live world repeatedly. Do not reset IDs or caches between cycles.
+fn region_churn(world: &mut World) {
+    use graphon_simulation::{PersistentEntity, RepresentationPhase};
+    let mut samples = Vec::new();
+    let mut expected = None;
+    let mut last_generation = None;
+    for cycle in 0..100 {
+        for (x, target, phase) in [
+            (96., ResidencyState::Loaded, RepresentationPhase::Attached),
+            (-20., ResidencyState::Unloaded, RepresentationPhase::Absent),
+        ] {
+            let start = std::time::Instant::now();
+            world.play_cam_manual = true;
+            world.play_cam.pos = Vec3::new(x, 7., 8.);
+            world.play_cam.yaw = std::f32::consts::PI;
+            for _ in 0..300 {
+                world.update(0.1);
+                if state(world, 3) == target {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(state(world, 3), target, "cycle {cycle}");
+            let elapsed = start.elapsed().as_micros();
+            world.alife_validate_residency().expect("region ownership");
+            let id = world
+                .simulation_object_for_node(800403)
+                .expect("persistent object");
+            assert_eq!(*expected.get_or_insert(id), id);
+            let record = world.simulation_object(id).unwrap();
+            assert_eq!(record.lifecycle().representation(), phase);
+            assert!(last_generation.is_none_or(|old| record.generation() > old));
+            last_generation = Some(record.generation());
+            let diagnostics = world.alife_residency_diagnostics().unwrap();
+            let region = diagnostics
+                .regions
+                .iter()
+                .find(|r| r.region == region(3))
+                .unwrap();
+            assert_eq!(region.entity_count == 0, target == ResidencyState::Unloaded);
+            samples.push((
+                cycle,
+                target,
+                elapsed,
+                region.entity_count,
+                diagnostics.owned_entities,
+                record.generation(),
+            ));
+        }
+    }
+    let dir = Path::new("artifacts/alife");
+    std::fs::create_dir_all(dir).unwrap();
+    let mut csv = String::from("cycle,state,wall_us,region_entities,owned_entities,generation\n");
+    for (cycle, state, elapsed, count, owned, generation) in samples {
+        csv.push_str(&format!(
+            "{cycle},{state:?},{elapsed},{count},{owned},{generation}\n"
+        ));
+    }
+    std::fs::write(dir.join("region_churn.csv"), csv).unwrap();
+    println!("SIMULATION_REGION_CHURN PASS cycles=100");
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     if std::env::args().any(|a| a == "--bake") {
         bake();
     }
-    let mut assets = AssetRegistry::scan(Path::new("assets"));
+    let mut assets = AssetRegistry::scan_read_only(Path::new("assets"));
     let billboard_fixture = billboard_fixture::BillboardFixture::new(&mut assets);
     let project_path = Path::new("project.gproj");
     let (project, err) = ProjectSettings::load(project_path);
@@ -252,6 +314,10 @@ fn main() {
     assert!(preview.regions.iter().all(|r| r.state.is_none()));
     println!("ALIFE_GRAPH_PREVIEW PASS");
     world.start_play();
+    if std::env::args().any(|a| a == "--region-churn") {
+        region_churn(&mut world);
+        return;
+    }
     let authored_primary = world
         .simulation_object_for_node(800201)
         .expect("primary authored object");
@@ -450,12 +516,24 @@ fn main() {
         world.update(0.);
         // World must leave audio queued until the backend boundary.
         assert!(world.simulation_audio_pending(a));
-        assert!(world.capture_save("pending audio").is_err());
+        assert!(!world
+            .capture_save("pending audio")
+            .unwrap()
+            .runtime
+            .alife
+            .unwrap()
+            .queued_representations
+            .is_empty());
         world.simulation_process_audio(&mut backend);
         assert!(!world.simulation_audio_pending(a));
         assert!(world.simulation_audio_suspended(a));
         assert_eq!(backend.emitter_playing(name), Ok(false));
-        assert!(!world.audio_frame().emitters.iter().any(|e| e.name == name));
+        assert!(world.audio_frame().emitters.iter().any(|e| e.name == name));
+        let cursor = backend.voice_status(name).unwrap().sample_cursor;
+        backend.update_with_delta(&world.audio_frame(), 0.025);
+        let voice = backend.voice_status(name).unwrap();
+        assert!(!voice.source_allocated);
+        assert_ne!(cursor, voice.sample_cursor);
         assert!(world
             .extract(1.6, 60., 0.1, 1000.)
             .instances
@@ -527,7 +605,14 @@ fn main() {
     assert!(world
         .attach_behavior(dynamic, "behaviors/demo.geb")
         .is_err());
-    assert!(world.capture_save("pending Behavior").is_err());
+    assert!(!world
+        .capture_save("pending Behavior")
+        .unwrap()
+        .runtime
+        .alife
+        .unwrap()
+        .queued_representations
+        .is_empty());
     world.update(0.);
     for (node, id) in [(dynamic, a), (delay_node, delay_id)] {
         assert!(world.simulation_behavior_suspended(id));
@@ -687,7 +772,74 @@ fn main() {
     world.simulation_request_rendering(b, false, 10).unwrap();
     assert!(world.simulation_rendering_pending(b));
     assert!(world.simulation_request_rendering(b, true, 10).is_err());
-    assert!(world.capture_save("pending render").is_err());
+    let pending = world
+        .capture_save("pending render")
+        .unwrap()
+        .to_yaml()
+        .unwrap();
+    let mut stale = SaveFile::from_yaml(&pending).unwrap();
+    stale.runtime.alife.as_mut().unwrap().queued_representations[0].generation ^= 1;
+    let serial = world.scene_serial;
+    assert!(world.apply_save(&stale).is_err());
+    assert_eq!(world.scene_serial, serial);
+    assert!(world.simulation_rendering_pending(b));
+    let mut failed = SaveFile::from_yaml(&pending).unwrap();
+    let state = failed.runtime.alife.as_mut().unwrap();
+    let request = &state.queued_representations[0];
+    state
+        .failed_representations
+        .push(graphon_simulation::RepresentationFailure {
+            entity: request.entity,
+            channel: request.channel,
+            generation: request.generation,
+            operation: graphon_simulation::SubsystemOperation::Detach,
+            reason: "render adapter busy".into(),
+        });
+    assert!(
+        world.apply_save(&failed).is_err(),
+        "pending and failed conflict"
+    );
+    assert_eq!(world.scene_serial, serial);
+    failed
+        .runtime
+        .alife
+        .as_mut()
+        .unwrap()
+        .queued_representations
+        .clear();
+    world
+        .apply_save(&SaveFile::from_yaml(&failed.to_yaml().unwrap()).unwrap())
+        .unwrap();
+    world.update(0.);
+    assert!(!world.simulation_rendering_pending(b));
+    assert!(!world.simulation_rendering_suspended(b));
+    assert!(matches!(
+        world.simulation_representation_transition(
+            b,
+            graphon_simulation::SimulationChannel::Rendering
+        ),
+        Some(graphon_simulation::RepresentationTransition::Failed {
+            operation: graphon_simulation::SubsystemOperation::Detach,
+            reason: "render adapter busy"
+        })
+    ));
+    assert_eq!(
+        world
+            .capture_save("failed render")
+            .unwrap()
+            .runtime
+            .alife
+            .unwrap()
+            .failed_representations,
+        failed.runtime.alife.unwrap().failed_representations
+    );
+    println!("SIMULATION_FAILED_TRANSITION_SAVE PASS");
+    world
+        .apply_save(&SaveFile::from_yaml(&pending).unwrap())
+        .unwrap();
+    assert_ne!(world.scene_serial, serial);
+    assert!(world.simulation_rendering_pending(b));
+    println!("SIMULATION_PENDING_QUEUE_SAVE PASS");
     world.update(0.);
     assert!(world.simulation_rendering_suspended(b));
     assert!(!world.simulation_rendering_pending(b));
@@ -718,7 +870,14 @@ fn main() {
     world.simulation_request_physics(b, false, 10).unwrap();
     assert!(world.simulation_physics_pending(b));
     assert!(world.simulation_request_physics(b, false, 10).is_err());
-    assert!(world.capture_save("pending physics").is_err());
+    assert!(!world
+        .capture_save("pending physics")
+        .unwrap()
+        .runtime
+        .alife
+        .unwrap()
+        .queued_representations
+        .is_empty());
     world.update(0.0);
     assert!(!world.simulation_physics_pending(b));
     assert!(world.simulation_physics_suspended(b));
@@ -1127,7 +1286,7 @@ fn main() {
             .emitters
             .iter()
             .any(|e| e.id == *emitter && e.parent == Some(dynamic)));
-        assert!(!world.audio_frame().emitters.iter().any(|e| e.name == *name));
+        assert!(world.audio_frame().emitters.iter().any(|e| e.name == *name));
         let mut invalid = world.capture_save("invalid audio probe").unwrap();
         invalid
             .runtime

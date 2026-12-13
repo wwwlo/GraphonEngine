@@ -1,0 +1,1 @@
+ALIFE_RESULT seed=42 agents=100 ticks=3300 fingerprint=34ab0582c7919c00 wall_p50_us=2 wall_p95_us=2 wall_p99_us=9 core_p50_us=0 core_p95_us=0 core_p99_us=1 max_deferred=0 max_due_age=0 elapsed_ms=9 roundtrip=false

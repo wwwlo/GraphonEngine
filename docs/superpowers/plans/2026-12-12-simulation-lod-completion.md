@@ -32,7 +32,7 @@ Files: `crates/graphon_app/src/bin/alife_scene_smoke.rs`, `bin/alife_scene_smoke
 Produces: одноразовые PNG/GMAT/save fixtures; fixture UID регистрируется до создания World.
 - [x] Воспроизвести исходный scene smoke failure на отсутствующей speedtree_smoke texture.
 - [x] Заменить зависимость теста на собственный alpha-tested fixture; сохранить production assets.
-- [ ] Проверить final smoke и неизменность существующего log-save, clippy, app alife tests.
+- [x] Проверить final smoke и неизменность существующего log-save, clippy, app alife tests.
 - [ ] Зафиксировать результаты и commit только файлов задачи.
 
 ### Task 2: Безопасные переходы независимых представлений (14, 17)
@@ -40,9 +40,9 @@ Produces: одноразовые PNG/GMAT/save fixtures; fixture UID регис�
 Files: `crates/graphon_simulation/src/subsystem.rs`, новый `epoch.rs`, `lib.rs`; app host dispatch в `world/alife.rs` и канальных адаптерах.
 Consumes: SubsystemKey/Operation/Completion, existing channel enum.
 Produces: `SimulationEpoch::allocate()`; epoch-bearing SubsystemToken; `SubsystemBudget`; `set_budget(channel,budget)`, `begin_frame(frame)`, existing dispatch/complete API with enforced limits.
-- [ ] RED: completion из прежнего manager при совпадающем key/generation/sequence отклоняется как Stale.
-- [ ] GREEN: уникальный runtime epoch в токене и manager, без сериализации device identity.
-- [ ] RED/GREEN: per-channel pending/in-flight/attach/detach limits; failed work всё равно расходует frame work; чужой канал не блокируется.
+- [x] RED: completion из прежнего manager при совпадающем key/generation/sequence отклоняется как Stale.
+- [x] GREEN: уникальный runtime epoch в токене и manager, без сериализации device identity.
+- [x] RED/GREEN: per-channel pending/in-flight/attach/detach limits; failed work всё равно расходует frame work; чужой канал не блокируется.
 - [ ] Интегрировать frame reset и host budgets; проверить app+core, fmt/clippy; commit.
 
 ### Task 3: Общий реестр и канонические заголовки (13)
@@ -133,4 +133,5 @@ Produces: canonical profile editor, overrides, zones, queues/history/entity time
 - Design approved by user. Inline execution; master explicitly required by project instructions.
 - Ruling: сначала ввести epoch/канальные лимиты, затем переносить registry/World owner. Это prerequisite безопасных load/Stop callbacks, а не второй владелец.
 - Baseline: core/alife/behavior 273 passed, 2 ignored; scene smoke with generated texture passed; all-targets cargo check passed after targeted graphon_alife cache rebuild.
-- Pending: final fixture/save path validation and all architectural tasks.
+- 13 декабря. Повторный smoke с временным сейвом и чтением метаданных прошёл. Восстановление World перенесено до commit. Проверены отложенный Rendering и отклонение устаревшего поколения, повторяемость 1/2/4 workers и 100 циклов региона.
+- В ядро перенесены индекс узлов и операции с объектами. Владелец World ещё не перенесён. Перечень оставшихся проверок ведётся в docs/SIMULATION_LOD_MIGRATION.md.

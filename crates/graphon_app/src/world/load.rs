@@ -68,6 +68,17 @@ impl World {
 
     /// Use a world validated off to the side before committing a save restore.
     pub(super) fn replace_with_prepared_scene(&mut self, prepared: Self) {
+        self.install_prepared_world(prepared);
+        self.reload_surface_audio();
+        // Миграция inline-кривых частиц → .gecv (идемпотентна; старые .ges
+        // и .gesp-патчи с inline-ключами получают ассеты в assets/curves/).
+        // Только на файловых загрузках редактора: демо-сцена и плейер
+        // оценивают legacy inline (миграция писала бы на диск).
+        self.migrate_particle_curves();
+    }
+
+    /// Commit staged runtime without rerunning scene migrations or resetting audio.
+    pub(super) fn install_prepared_world(&mut self, prepared: Self) {
         let render = self.render_prefs();
         let asset_db = std::mem::take(&mut self.asset_db);
         // Проект — не контент сцены: переживает замену (как ассет-база).
@@ -85,12 +96,6 @@ impl World {
         self.project_load_error = project_error;
         self.project_path = project_path;
         self.warn_unknown_graph_tags();
-        self.reload_surface_audio();
-        // Миграция inline-кривых частиц → .gecv (идемпотентна; старые .ges
-        // и .gesp-патчи с inline-ключами получают ассеты в assets/curves/).
-        // Только на файловых загрузках редактора: демо-сцена и плейер
-        // оценивают legacy inline (миграция писала бы на диск).
-        self.migrate_particle_curves();
     }
 
     /// Догружает звуки project surface-каталога после установки project.

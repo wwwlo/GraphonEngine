@@ -323,7 +323,7 @@ impl AlifeSession {
                 Ok(result) => result,
                 Err(e) => {
                     log::warn!("Subsystem LOD {:?}: {e}", token.key);
-                    SubsystemCompletion::Failed
+                    SubsystemCompletion::FailedWithReason(e)
                 }
             };
             // Same owner thread, no callbacks or concurrent registry mutation.

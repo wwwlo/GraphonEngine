@@ -393,9 +393,23 @@ pub struct AlifeSave {
     pub auto_rendering: BTreeSet<AgentId>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub billboard_materials: BTreeMap<AgentId, u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued_representations: Vec<QueuedRepresentation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_representations: Vec<graphon_simulation::RepresentationFailure>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub subsystem_budgets: BTreeMap<SimulationChannel, graphon_simulation::SubsystemBudget>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueuedRepresentation {
+    pub entity: AgentId,
+    pub channel: SimulationChannel,
+    pub generation: u64,
+    pub enabled: bool,
+    pub priority: i32,
+}
+
 pub struct AlifeSession {
     pub living: LivingWorld,
     // Runtime owners are transient; the actual graph state is keyed by AgentId in cognition.
@@ -416,6 +430,7 @@ pub struct AlifeSession {
     spatial_pending:
         Option<std::sync::mpsc::Receiver<Result<crate::simulation_gpu::SpatialBandSample, String>>>,
     spatial_gpu_failed: bool,
+    steering_candidates: crate::navigation_candidates::SteeringCandidates,
     reports: Vec<TickReport>,
     batch_scratch: crate::alife_executor::AlifeExecutorScratch,
     fractional_ns: f64,
@@ -455,6 +470,7 @@ pub struct AlifeSession {
 }
 impl AlifeSession {
     fn new(living: LivingWorld, primary: RegionId) -> Self {
+        let epoch = living.residency.epoch();
         Self {
             living,
             portable_graph_owners: BTreeMap::new(),
@@ -473,6 +489,7 @@ impl AlifeSession {
             spatial_sample_at: None,
             spatial_pending: None,
             spatial_gpu_failed: false,
+            steering_candidates: Default::default(),
             reports: Vec::new(),
             batch_scratch: Default::default(),
             fractional_ns: 0.,
@@ -495,7 +512,7 @@ impl AlifeSession {
             stream_primary: false,
             dormant: BTreeMap::new(),
             opaque_shader_leases: BTreeMap::new(),
-            subsystems: graphon_simulation::SubsystemRepresentations::new(1024, 64),
+            subsystems: graphon_simulation::SubsystemRepresentations::with_epoch(epoch, 1024, 64),
             suspended_physics: BTreeMap::new(),
             suspended_animation: BTreeMap::new(),
             suspended_rendering: BTreeMap::new(),
@@ -697,6 +714,18 @@ impl AlifeSession {
             auto_rendering: self.auto_rendering.clone(),
             billboard_materials: self.billboard_materials.clone(),
             subsystem_budgets: self.subsystems.budgets().collect(),
+            failed_representations: self.subsystems.failures().cloned().collect(),
+            queued_representations: self
+                .subsystems
+                .queued()
+                .map(|(token, priority)| QueuedRepresentation {
+                    entity: token.key.entity,
+                    channel: token.key.channel,
+                    generation: token.owner_generation,
+                    enabled: token.operation == graphon_simulation::SubsystemOperation::Attach,
+                    priority,
+                })
+                .collect(),
         }
     }
     fn request_load(&mut self, world: &World, region: RegionId) -> Result<(), String> {
@@ -3275,6 +3304,9 @@ impl World {
         let Some(s) = self.alife_session.as_mut() else {
             return;
         };
+        s.steering_candidates
+            .sender
+            .get_or_insert_with(|| render.navigation_tx.clone());
         if let Some(pending) = s.spatial_pending.as_ref() {
             match pending.try_recv() {
                 Ok(Ok(sample)) => {
@@ -4556,8 +4588,8 @@ impl World {
         let Some(s) = self.alife_session.as_ref() else {
             return Ok(None);
         };
-        if s.subsystems.pending_count() != 0 {
-            return Err("save requires drained subsystem transitions".into());
+        if s.subsystems.in_flight_count() != 0 {
+            return Err("save requires completed in-flight subsystem operations".into());
         }
         s.validate_suspended_physics(self)?;
         s.validate_suspended_animation(self, true)?;
@@ -5479,6 +5511,11 @@ impl AlifeSession {
             .collect();
         let mut departed = Vec::new();
         let tick = self.living.runtime().clock().tick();
+        let registry = self.living.runtime().registry();
+        self.steering_candidates
+            .begin(self.subsystems.epoch(), tick, &neighbours, |id| {
+                registry.get(id).map(|agent| agent.generation)
+            });
         for id in ids {
             let Some(t) = self
                 .living
@@ -5623,7 +5660,10 @@ impl AlifeSession {
                     radius: policy.capsule_radius,
                     half_height: policy.capsule_half_height,
                 };
-                path.detour = choose_online_detour(nav, me, next, &neighbours, path.preferred_side);
+                let local = self
+                    .steering_candidates
+                    .select(&me, &neighbours, path.preferred_side);
+                path.detour = choose_online_detour(nav, me, next, local, path.preferred_side);
             }
             let target = path.detour.as_ref().map_or(next, |d| d.points[d.cursor]);
             let delta = (target - pos).clamp_length_max(canonical_speed * dt);
@@ -5637,8 +5677,9 @@ impl AlifeSession {
             let actual = world
                 .bg_self_pos(root)
                 .map_or(pos, |p| p - Vec3::Y * policy.root_height);
-            if let Some(me) = neighbours.iter_mut().find(|n| n.id == id) {
+            if let Some((index, me)) = neighbours.iter_mut().enumerate().find(|(_, n)| n.id == id) {
                 me.position = actual;
+                self.steering_candidates.moved(index, me);
             }
             let intended = horizontal(delta).length();
             let progress = horizontal(actual - pos).dot(horizontal(delta).normalize_or_zero());

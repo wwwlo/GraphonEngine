@@ -254,6 +254,7 @@ pub(crate) fn select_voices(
     emitters: &[EmitterFrame],
     voices: &HashMap<String, LogicalVoice>,
     policies: &HashMap<String, VoicePolicy>,
+    virtual_emitters: &std::collections::HashSet<String>,
     listener: Vec3,
     capacity: usize,
 ) -> Vec<String> {
@@ -262,7 +263,12 @@ pub(crate) fn select_voices(
         .filter_map(|emitter| {
             let voice = voices.get(&emitter.name)?;
             let policy = policies.get(&emitter.name).copied().unwrap_or_default();
-            if !policy.allow_physical || !policy.playing || policy.paused || voice.finished {
+            if virtual_emitters.contains(&emitter.name)
+                || !policy.allow_physical
+                || !policy.playing
+                || policy.paused
+                || voice.finished
+            {
                 return None;
             }
             let priority = if policy.priority.is_finite() {
@@ -333,6 +339,41 @@ mod tests {
     }
 
     #[test]
+    fn virtual_mask_does_not_consume_the_only_source() {
+        let library = library();
+        let a = EmitterFrame::neutral("a".into(), "clip".into(), Vec3::ZERO);
+        let b = EmitterFrame::neutral("b".into(), "clip".into(), Vec3::ZERO);
+        let voices = HashMap::from([
+            (a.name.clone(), LogicalVoice::new(&a, &library)),
+            (b.name.clone(), LogicalVoice::new(&b, &library)),
+        ]);
+        let policies = HashMap::from([(
+            "a".into(),
+            VoicePolicy {
+                critical: true,
+                ..Default::default()
+            },
+        )]);
+        let mask = std::collections::HashSet::from(["a".into()]);
+        let emitters = [a, b];
+        assert_eq!(
+            select_voices(&emitters, &voices, &policies, &mask, Vec3::ZERO, 1),
+            ["b"]
+        );
+        assert_eq!(
+            select_voices(
+                &emitters,
+                &voices,
+                &policies,
+                &Default::default(),
+                Vec3::ZERO,
+                1
+            ),
+            ["a"]
+        );
+    }
+
+    #[test]
     fn selection_is_stable_and_aging_prevents_starvation() {
         let library = library();
         let a = EmitterFrame::neutral("a".into(), "clip".into(), Vec3::ZERO);
@@ -343,12 +384,26 @@ mod tests {
         ]);
         let policies = std::collections::HashMap::new();
         assert_eq!(
-            select_voices(&[b.clone(), a.clone()], &voices, &policies, Vec3::ZERO, 1),
+            select_voices(
+                &[b.clone(), a.clone()],
+                &voices,
+                &policies,
+                &Default::default(),
+                Vec3::ZERO,
+                1
+            ),
             vec!["a"]
         );
         voices.get_mut("b").unwrap().waiting_seconds = 20.0;
         assert_eq!(
-            select_voices(&[a, b], &voices, &policies, Vec3::ZERO, 1),
+            select_voices(
+                &[a, b],
+                &voices,
+                &policies,
+                &Default::default(),
+                Vec3::ZERO,
+                1
+            ),
             vec!["b"]
         );
     }
@@ -370,12 +425,26 @@ mod tests {
             },
         )]);
         assert_eq!(
-            select_voices(&[a.clone(), b.clone()], &voices, &policies, Vec3::ZERO, 1),
+            select_voices(
+                &[a.clone(), b.clone()],
+                &voices,
+                &policies,
+                &Default::default(),
+                Vec3::ZERO,
+                1
+            ),
             vec!["b"]
         );
         policies.get_mut("b").unwrap().allow_physical = false;
         assert_eq!(
-            select_voices(&[a, b], &voices, &policies, Vec3::ZERO, 1),
+            select_voices(
+                &[a, b],
+                &voices,
+                &policies,
+                &Default::default(),
+                Vec3::ZERO,
+                1
+            ),
             vec!["a"]
         );
     }

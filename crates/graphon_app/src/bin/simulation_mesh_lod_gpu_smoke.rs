@@ -126,7 +126,7 @@ fn main() {
         view_formats: &[],
     });
     let view = target.create_view(&Default::default());
-    let assets = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
+    let assets = AssetRegistry::scan_read_only(std::path::Path::new(ASSETS_ROOT));
     let scene = SceneData::from_ges_str(SCENE, &assets).unwrap();
     let mut world = World::from_scene_in(&scene, &assets);
     world.taa_enabled = false;

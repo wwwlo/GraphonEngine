@@ -478,6 +478,17 @@ pub trait BgNodeDef: Send + Sync {
     ) -> Option<serde_yaml_ng::Value> {
         None
     }
+    /// Nested runtimes derive depth from the owner, never from serialized data.
+    fn load_local_at_depth(
+        &self,
+        node: &BgNode,
+        value: serde_yaml_ng::Value,
+        reg: &BgNodeRegistry,
+        host: &mut dyn crate::host::BgHost,
+        _owner_depth: u8,
+    ) -> Option<Box<dyn std::any::Any + Send>> {
+        self.load_local(node, value, reg, host)
+    }
     fn load_local(
         &self,
         _node: &BgNode,

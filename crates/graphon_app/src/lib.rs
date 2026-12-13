@@ -43,6 +43,7 @@ pub mod input_window;
 pub mod machine_editor;
 pub mod mods;
 pub mod nav;
+mod navigation_candidates;
 pub mod navmesh_window;
 pub mod nla_editor;
 pub mod nvapi_perf;

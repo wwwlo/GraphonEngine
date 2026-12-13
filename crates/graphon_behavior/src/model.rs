@@ -93,19 +93,36 @@ impl fmt::Display for BgType {
 
 /// Значение data-порта (вход по умолчанию / переменная / вычисление).
 /// Сериализация untagged — переменные графа пишут `value` голым числом
-/// (f32), bool-литералом, тройкой или строкой; Entity в файлах не живёт
-/// (стартовое значение ссылки на сущность бессмысленно), при чтении число
-/// станет F32.
+/// (f32), bool-литералом, тройкой или строкой. Для Entity в состоянии
+/// выполнения нужен отдельный ключ, иначе YAML прочитает ID как F32.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum BgValue {
     F32(f32),
     Bool(bool),
     Vec3([f32; 3]),
-    Entity(u64),
+    Entity(#[serde(with = "entity_value")] u64),
     /// Строка (имя/тег/путь по ребру; владельческая — Copy у значения
     /// нет).
     Str(String),
+}
+
+mod entity_value {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reference {
+        entity: u64,
+    }
+
+    pub(super) fn serialize<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        Reference { entity: *value }.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+        Reference::deserialize(deserializer).map(|reference| reference.entity)
+    }
 }
 
 impl Default for BgValue {

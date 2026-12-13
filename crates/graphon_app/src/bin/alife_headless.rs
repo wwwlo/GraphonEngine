@@ -19,6 +19,8 @@ struct Options {
     ticks: u64,
     roundtrip: bool,
     max_work: u32,
+    workers: usize,
+    adaptive: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -30,6 +32,8 @@ impl Default for Options {
             ticks: 300,
             roundtrip: false,
             max_work: 4096,
+            workers: 1,
+            adaptive: false,
         }
     }
 }
@@ -70,9 +74,20 @@ fn options() -> Result<Options, String> {
                     .parse()
                     .map_err(|_| "invalid work")?
             }
+            "--workers" => {
+                opt.workers = args
+                    .next()
+                    .ok_or("missing --workers")?
+                    .parse()
+                    .map_err(|_| "invalid worker count")?;
+                if !matches!(opt.workers, 1 | 2 | 4) {
+                    return Err("workers must be 1, 2 or 4".into());
+                }
+            }
+            "--adaptive" => opt.adaptive = true,
             "--roundtrip" => opt.roundtrip = true,
             "--help" => {
-                println!("--fixture PATH | --agents 100|1000|10000|100000 --seed N --ticks N --max-work N --roundtrip --csv OUTPUT");
+                println!("--fixture PATH | --agents 100|1000|10000|100000 --seed N --ticks N --max-work N --workers 1|2|4 [--adaptive] --roundtrip --csv OUTPUT");
                 std::process::exit(0)
             }
             _ => return Err(format!("unknown flag {flag}")),
@@ -250,11 +265,23 @@ fn fingerprint(state: &str) -> u64 {
         acc.wrapping_mul(0x100000001b3) ^ u64::from(b)
     })
 }
-fn run(
+type TickSample = (u64, u64, u64, usize, usize, u64);
+
+fn run(world: LivingWorld, opt: &Options) -> Result<(String, Vec<TickSample>), String> {
+    if opt.workers == 1 {
+        return run_with_executor(world, opt, &mut SerialExecutor);
+    }
+    let pool = graphon_app::background::BatchExecutor::new(opt.workers);
+    let mut executor = graphon_app::alife_executor::AlifeBatchExecutor::new(&pool, 8);
+    executor.force_workers(!opt.adaptive);
+    run_with_executor(world, opt, &mut executor)
+}
+
+fn run_with_executor(
     mut world: LivingWorld,
     opt: &Options,
-) -> Result<(String, Vec<(u64, u64, u64, usize, usize, u64)>), String> {
-    let mut executor = SerialExecutor;
+    executor: &mut impl JobExecutor,
+) -> Result<(String, Vec<TickSample>), String> {
     let mut reports = Vec::new();
     let mut samples = Vec::new();
     let quantum = world.runtime().clock().tick_micros();
@@ -263,7 +290,7 @@ fn run(
         world
             .advance(
                 Duration::from_micros(quantum),
-                &mut executor,
+                executor,
                 |_| Action::None,
                 &mut reports,
             )
@@ -299,10 +326,7 @@ fn run(
     }
     Ok((canonical(&world), samples))
 }
-fn write_csv(
-    path: &std::path::Path,
-    records: &[(u64, u64, u64, usize, usize, u64)],
-) -> Result<(), String> {
+fn write_csv(path: &std::path::Path, records: &[TickSample]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -321,9 +345,15 @@ fn main() {
         let (state, records) = run(world, &options)?;
         let elapsed_ms = total.elapsed().as_millis();
         let digest = fingerprint(&state);
+        println!(
+            "ALIFE_EXECUTOR workers={} adaptive={}",
+            options.workers,
+            options.adaptive && options.workers > 1
+        );
         if options.roundtrip {
             let mut uninterrupted = options.clone();
             uninterrupted.roundtrip = false;
+            uninterrupted.workers = 1;
             let (baseline, _) = run(build(&uninterrupted)?, &uninterrupted)?;
             if state != baseline {
                 return Err(format!(

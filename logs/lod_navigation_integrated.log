@@ -1,0 +1,7 @@
+
+running 2 tests
+test navigation_candidates::tests::fallback_on_motion_stale_generation_deadline_and_overflow ... ok
+test navigation_candidates::tests::navigation_gpu_submission_and_consumer ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1826 filtered out; finished in 0.66s
+

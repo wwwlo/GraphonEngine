@@ -456,6 +456,8 @@ pub use lifecycle::*;
 
 mod entity_registry;
 pub use entity_registry::*;
+mod scene_entities;
+pub use scene_entities::*;
 mod entity_header;
 pub use entity_header::*;
 

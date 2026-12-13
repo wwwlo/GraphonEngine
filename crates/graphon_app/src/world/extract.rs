@@ -118,7 +118,7 @@ impl World {
         frame.emitters = self
             .emitters
             .iter()
-            .filter(|e| self.simulation_audio_emitter_enabled(e.id) && self.visible_in_editor(e.id))
+            .filter(|e| self.visible_in_editor(e.id))
             .map(|e| self.scene_emitter_frame(e))
             .collect();
         // Лупы поведений (37b): позиция живого хозяина каждый кадр; у

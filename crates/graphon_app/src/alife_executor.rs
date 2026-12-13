@@ -24,7 +24,7 @@ pub struct AlifeExecutorScratch {
     tagged: Vec<(graphon_simulation::CpuJobId, EvaluationJob)>,
     dispatch: CpuBatchScratch<EvaluationJob, Action>,
     results: Vec<Result<Action, BatchError>>,
-    average_job_nanos: Option<u128>,
+    timing: EvaluationTiming,
 }
 impl Default for AlifeExecutorScratch {
     fn default() -> Self {
@@ -35,7 +35,7 @@ impl Default for AlifeExecutorScratch {
             tagged: Vec::new(),
             dispatch: CpuBatchScratch::new(MAX_EVALUATION_ITEMS),
             results: Vec::new(),
-            average_job_nanos: None,
+            timing: EvaluationTiming::default(),
         }
     }
 }
@@ -79,14 +79,50 @@ impl AlifeExecutorScratch {
         }
         self.graph.compile()
     }
-    fn record_cost(&mut self, started: Instant, count: usize) {
+}
+
+/// Compare end-to-end costs per item. A slow dispatch must not inflate the
+/// estimate of serial work and thereby select the pool indefinitely.
+#[derive(Default)]
+struct EvaluationTiming {
+    serial: Option<u128>,
+    parallel: Option<u128>,
+    samples: u64,
+}
+impl EvaluationTiming {
+    fn use_pool(&self, count: usize) -> bool {
+        let Some(serial) = self.serial else {
+            return false;
+        };
+        if serial.saturating_mul(count as u128) < PARALLEL_MIN_NANOS {
+            return false;
+        }
+        let Some(parallel) = self.parallel else {
+            return true;
+        };
+        // Refresh both estimates when the workload changes. Each probe runs
+        // the batch once, just like any other tick.
+        match self.samples % 32 {
+            0 => false,
+            1 => true,
+            _ => parallel < serial,
+        }
+    }
+
+    fn record(&mut self, parallel: bool, nanos: u128, count: usize) {
         if count == 0 {
             return;
         }
-        let nanos = started.elapsed().as_nanos() / count as u128;
-        self.average_job_nanos = Some(self.average_job_nanos.map_or(nanos, |previous| {
-            previous.saturating_mul(7).saturating_add(nanos) / 8
+        let cost = nanos / count as u128;
+        let slot = if parallel {
+            &mut self.parallel
+        } else {
+            &mut self.serial
+        };
+        *slot = Some(slot.map_or(cost, |previous| {
+            previous.saturating_mul(7).saturating_add(cost) / 8
         }));
+        self.samples = self.samples.wrapping_add(1);
     }
 }
 
@@ -150,19 +186,16 @@ impl JobExecutor for AlifeBatchExecutor<'_> {
         F: Fn(&EvaluationJob) -> Action + Send + Sync + 'static,
     {
         let count = jobs.len();
-        let estimated_nanos = self
-            .scratch
-            .average_job_nanos
-            .unwrap_or(25_000)
-            .saturating_mul(count as u128);
+        let started = Instant::now();
         if self.pool.worker_count() <= 1
             || (!self.force_workers
-                && (count <= self.serial_threshold || estimated_nanos < PARALLEL_MIN_NANOS))
+                && (count <= self.serial_threshold || !self.scratch.timing.use_pool(count)))
         {
             self.scratch.graph.clear();
-            let started = Instant::now();
             SerialExecutor.execute(jobs, output, evaluate);
-            self.scratch.record_cost(started, count);
+            self.scratch
+                .timing
+                .record(false, started.elapsed().as_nanos(), count);
             return;
         }
         if count > MAX_EVALUATION_ITEMS
@@ -178,7 +211,6 @@ impl JobExecutor for AlifeBatchExecutor<'_> {
             let group = self.scratch.chunks[index / self.scratch.chunk_size];
             self.scratch.tagged.push((group, job));
         }
-        let started = Instant::now();
         let result = self.scratch.dispatch.execute(
             self.pool,
             &self.scratch.graph,
@@ -194,7 +226,6 @@ impl JobExecutor for AlifeBatchExecutor<'_> {
                 .resize_with(count, || Err(BatchError::Shutdown));
         }
         self.scratch.tagged.clear();
-        self.scratch.record_cost(started, count);
         output.clear();
         output.extend(
             self.scratch
@@ -202,6 +233,9 @@ impl JobExecutor for AlifeBatchExecutor<'_> {
                 .drain(..)
                 .map(|result| result.map_err(|_| EvaluationError::WorkerFailed)),
         );
+        self.scratch
+            .timing
+            .record(true, started.elapsed().as_nanos(), count);
     }
 }
 
@@ -210,6 +244,24 @@ mod tests {
     use super::*;
     use graphon_alife::*;
     use std::time::Duration;
+
+    #[test]
+    fn adaptive_costs_keep_dispatch_overhead_out_of_serial_estimate() {
+        let mut timing = EvaluationTiming::default();
+        assert!(!timing.use_pool(4096));
+        timing.record(false, 40_960, 4096);
+        assert!(!timing.use_pool(4096));
+        timing.record(true, 4_096_000, 4096);
+        assert!(!timing.use_pool(4096));
+        let mut expensive = EvaluationTiming::default();
+        expensive.record(false, 4_096_000, 4096);
+        assert!(expensive.use_pool(4096));
+        expensive.record(true, 2_048_000, 4096);
+        assert!(expensive.use_pool(4096));
+        assert!(!expensive.use_pool(32));
+        expensive.record(true, 40_960_000, 4096);
+        assert!(!expensive.use_pool(4096));
+    }
 
     fn fixture() -> SimulationRuntime {
         let config = SimulationConfig::try_new(SimulationSettings {

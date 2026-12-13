@@ -1,0 +1,310 @@
+ALIFE_GRAPH_PREVIEW PASS
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+ALIFE_START agents=8 active=3
+ALIFE_GLOBAL_GRAPH regions=3 portals=4 alive=8 online=3 moving=2 waiting=0 named_goals=0 named_actions=0
+ALIFE_NAMEPLATES live=3 unique=3
+ALIFE_GLOBAL_GRAPH regions=3 portals=4 alive=9 online=3 moving=2 waiting=0 named_goals=9 named_actions=0
+ALIFE_NAMEPLATES live=3 unique=3
+ALIFE_VISIT region=1 tick=51 total=9 active=3 local=3 agents=[(101, Full, [-4.0, -0.0, -1.0]), (102, Full, [8.977991, 0.0, -0.109194055]), (107, Full, [5.0, -0.0, -4.0])] diagnostics=Some([])
+ALIFE_GLOBAL_GRAPH regions=3 portals=4 alive=9 online=2 moving=2 waiting=0 named_goals=9 named_actions=0
+ALIFE_NAMEPLATES live=2 unique=2
+ALIFE_VISIT region=2 tick=110 total=9 active=2 local=2 agents=[(105, Full, [50.0, -0.0, 1.0]), (106, Full, [43.0, -0.0, 4.0])] diagnostics=Some([(LodDecision { agent: PersistentEntityId(102), previous: Abstract, desired: Reduced, reason: Distance }, Err(UnsafePosition))])
+ALIFE_GLOBAL_GRAPH regions=3 portals=4 alive=9 online=3 moving=2 waiting=0 named_goals=9 named_actions=0
+ALIFE_NAMEPLATES live=3 unique=3
+ALIFE_VISIT region=3 tick=168 total=9 active=3 local=4 agents=[(103, Full, [99.0, -0.0, -3.0]), (104, Abstract, [76.0, -0.0, 0.0]), (108, Full, [91.0, -0.0, 2.0]), (110, Full, [93.0, -0.0, -4.0])] diagnostics=Some([])
+SIMULATION_LEGACY_SAVE PASS
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+SIMULATION_REJECTED_SAVE_ATOMIC PASS
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:07Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+ALIFE_SAVE restored tick=168 agents=9
+ALIFE_GLOBAL_GRAPH regions=3 portals=4 alive=9 online=3 moving=2 waiting=0 named_goals=9 named_actions=0
+ALIFE_NAMEPLATES live=3 unique=3
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:08Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+SIMULATION_PENDING_QUEUE_SAVE PASS
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+ALIFE_GLOBAL_GRAPH regions=3 portals=4 alive=9 online=2 moving=2 waiting=0 named_goals=9 named_actions=0
+ALIFE_NAMEPLATES live=2 unique=2
+ALIFE_VISIT region=1 tick=220 total=9 active=2 local=2 agents=[(101, Full, [-4.0, -0.0, -1.0]), (107, Full, [5.0, -0.0, -4.0])] diagnostics=Some([])
+ALIFE_RETURN region2=Unloaded region3=Unloaded
+ALIFE_GLOBAL_GRAPH regions=3 portals=4 alive=10 online=2 moving=2 waiting=0 named_goals=10 named_actions=0
+ALIFE_NAMEPLATES live=2 unique=2
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+ALIFE_GLOBAL_GRAPH regions=3 portals=4 alive=10 online=4 moving=2 waiting=0 named_goals=10 named_actions=0
+ALIFE_NAMEPLATES live=4 unique=4
+ALIFE_VISIT region=3 tick=380 total=10 active=4 local=4 agents=[(103, Full, [99.0, -0.0, -3.0]), (108, Full, [91.0, -0.0, 2.0]), (110, Full, [93.0, -0.0, -4.0]), (117, Full, [102.0, -0.0, 4.0])] diagnostics=Some([])
+SIMULATION_AUTHORED_REGISTRY PASS
+SIMULATION_INDEPENDENT_ANIMATION PASS
+SIMULATION_INDEPENDENT_RENDERING PASS
+SIMULATION_INDEPENDENT_PHYSICS PASS
+SIMULATION_INDEPENDENT_BEHAVIOR PASS
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:09Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+SIMULATION_INDEPENDENT_NAVIGATION PASS
+SIMULATION_INDEPENDENT_PERCEPTION PASS
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+SIMULATION_INDEPENDENT_AUDIO PASS
+SIMULATION_MIXED_REGISTRY PASS
+ALIFE_GLOBAL_GRAPH regions=3 portals=4 alive=10 online=2 moving=2 waiting=0 named_goals=10 named_actions=0
+ALIFE_NAMEPLATES live=2 unique=2
+ALIFE_VISIT region=2 tick=437 total=10 active=2 local=4 agents=[(102, Abstract, [68.59227, 0.0, -14.15]), (104, Abstract, [35.115334, 0.0, -14.15]), (105, Full, [50.0, -0.0, 1.0]), (106, Full, [43.0, -0.0, 4.0])] diagnostics=Some([])
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+SIMULATION_PORTAL_REGISTRY PASS
+SIMULATION_MESH_QUALITY PASS
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+SIMULATION_AUTO_RENDERING PASS
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:10Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+SIMULATION_BILLBOARD PASS
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «run-graph» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «get-position» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «translate» уже зарегистрирован — заменяю
+[2026-12-13T04:45:11Z WARN  graphon_behavior::registry] реестр нод: вид «set-position» уже зарегистрирован — заменяю
+SIMULATION_REPRESENTATION_BUDGET_SAVE PASS
+ALIFE_SCENE_SMOKE PASS
