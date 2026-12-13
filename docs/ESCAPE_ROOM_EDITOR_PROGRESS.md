@@ -11,7 +11,7 @@
 | 2. Схемы компонентов | Базовая регистрация `.gcs`, типизированные свойства и генерация Inspector существуют; проверка пользовательских компонентов и Undo/Redo остаётся отдельной задачей | `editor/inspector/gameplay.rs`, `scene/gameplay_components.rs` |
 | 3. Взаимодействия | Типы Press/Pickup/Use/Inspect, Action Map, луч, условие, события; интегрированы Pickup и ключевой Lock | `world/interaction.rs`, `world/inventory.rs` |
 | 4. Головоломки | Есть события Interaction и узлы чтения/записи игровых свойств; полный визуальный редактор последовательностей и проверки комбинаций не подтверждён | `behavior_graph/gameplay_nodes.rs`, `behavior_graph/interaction_nodes.rs` |
-| 5. Инвентарь | World-owned состояние, транзакционные Add/Remove/Has/Use/Select/Transfer/Combine/Pickup/Unlock, проекция Typed ViewModel и девять соответствующих операций Behavior Graph; игровой UI выбора предметов и его двусторонняя интеграция остаются не подтверждены | `scene/inventory.rs`, `world/inventory.rs` |
+| 5. Инвентарь | World-owned состояние, транзакционные Add/Remove/Has/Use/Select/Transfer/Combine/Pickup/Unlock, проекция Typed ViewModel и девять соответствующих операций Behavior Graph; двусторонний выбор из UI обновляет World с проверкой принадлежности предмета. Сквозная проверка пользовательского виджета UI Editor ещё не выполнена | `scene/inventory.rs`, `world/inventory.rs`, `world/ui.rs` |
 | 6. Осмотр предметов | Реализован Play-only Inspect Mode: камера вокруг объекта, zoom, yaw/pitch/roll, авторские ограничения, выбор/активация hotspots, события графа, Input Action Map, безопасный выход/Stop Play. Inspector генерируется из `Inspect.gcs`; UI-подсказки/визуальный E2E без GPU ещё не подтверждены | `world/inspect.rs`, `world/interaction.rs`, `world/play.rs`, `assets/gameplay_components/Inspect.gcs` |
 | 7. Механизмы | Частично: универсальный `Mechanism` запускает назначенную сцене `.geseq` по Asset UID, исполняет настраиваемые события, хранит активность/состояние и повторяемость; проверяет ссылки до коммита взаимодействия. Привязка отдельного `animation`, звук, физические ограничения и полноценная дверь ещё не реализованы | `world/mechanism.rs`, `world/interaction.rs`, `world/play.rs`, `assets/gameplay_components/Mechanism.gcs` |
 | 8. Игровой UI | Поддержка Typed ViewModel имеется; редактор всех видов интерфейса квестов не подтверждён | `graphon_ui`, `UI Editor` |
@@ -68,6 +68,15 @@
 - Регрессии: `interaction_kind_events_and_condition_gate_keep_one_shot_atomic` — **1 тест**, `escape_inventory_` — **4 теста**, оба запуска exit code 0.
 
 - Не подтверждены полноценный игровой UI инвентаря и двусторонняя привязка выбора предметов, отдельная `.ges` тестовая комната и запуск игры с полным прохождением.
+
+### Этап 5: двусторонний выбор инвентаря — 13.12.2026
+
+- События двухсторонней привязки `ItemContainer.ui_owner` / `ui_selected_property` направляются в `World::inventory_select` через `apply_ui_binding_event`. Источник истины — `ItemContainer` в World, а не временный ViewModel.
+- Обработка допускает выбор только существующего в контейнере предмета по стабильной идентичности Asset UID/пути. Некорректный тип, отсутствующий предмет и неоднозначная привязка отвергаются без изменения игрового состояния; используется стандартный механизм восстановления UI binding.
+- `rustfmt --edition 2021 --check` для `world/inventory.rs`, `world/ui.rs`, `world/tests.rs` — успешно.
+- `cargo test --locked -p graphon_app --lib escape_inventory_ --jobs 4 -- --test-threads=1` — **5 тестов прошли**, exit code 0; в том числе новый `escape_inventory_ui_selection_updates_world_and_rejects_unknown_items`.
+- `cargo build --locked -p graphon_app --jobs 4` — **полная Debug-сборка успешна**, exit code 0; остались существующие предупреждения несвязанных модулей.
+- Визуальный UI-тест на реальном `ListView/GridView`, пользовательская сцена `.ges`, GPU-проверка и сквозной перезапуск `.gesave` этим изменением не подтверждены.
 
 ## Проверки
 

@@ -7262,6 +7262,67 @@ fn escape_inventory_pickup_and_unlock_survive_scene_and_ui_roundtrip() {
 }
 
 #[test]
+fn escape_inventory_ui_selection_updates_world_and_rejects_unknown_items() {
+    use crate::scene::{GameplaySchemaRegistry, GameplayValue, GesRef};
+    use graphon_ui::{CosmicFonts, UiDocument, UiRuntime, UiVmValue};
+
+    let schemas = GameplaySchemaRegistry::load_dir(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/gameplay_components"),
+    )
+    .unwrap();
+    let mut scene = SceneData::demo();
+    let owner = scene.objects[0].id;
+    let mut inventory = schemas.instantiate("ItemContainer").unwrap();
+    inventory.insert("ui_owner".into(), GameplayValue::Entity(owner));
+    scene.objects[0]
+        .gameplay
+        .insert("ItemContainer".into(), inventory);
+    let mut world = World::from_scene(&scene);
+    let doc: UiDocument = serde_yaml_ng::from_str("version: 1\nelements: []\n").unwrap();
+    *world.ui.borrow_mut() = Some(UiRuntime::new(doc, CosmicFonts::new()));
+
+    let item = GesRef {
+        uid: 918_345,
+        path: "assets/items/author-defined.gprefab".into(),
+    };
+    world.inventory_add(owner, item.clone(), 1, 1).unwrap();
+    let key = format!("uid:{}", item.uid);
+    assert!(!world
+        .apply_inventory_ui_selection(owner, "not-selected", &UiVmValue::String(key.clone()))
+        .unwrap());
+    assert!(world
+        .apply_inventory_ui_selection(owner, "selected", &UiVmValue::String(key.clone()))
+        .unwrap());
+    assert_eq!(
+        world.inventory_state(owner).unwrap().selected,
+        Some(item.clone())
+    );
+    let ui = world.ui.borrow();
+    let selected = ui
+        .as_ref()
+        .unwrap()
+        .view_models()
+        .instance(owner)
+        .unwrap()
+        .get("selected")
+        .cloned();
+    assert_eq!(selected, Some(UiVmValue::String(key)));
+    drop(ui);
+
+    assert!(world
+        .apply_inventory_ui_selection(owner, "selected", &UiVmValue::String("uid:0".into()))
+        .is_err());
+    assert!(world
+        .apply_inventory_ui_selection(owner, "selected", &UiVmValue::Int(1))
+        .is_err());
+    assert_eq!(world.inventory_state(owner).unwrap().selected, Some(item));
+    assert!(world
+        .apply_inventory_ui_selection(owner, "selected", &UiVmValue::String(String::new()))
+        .unwrap());
+    assert_eq!(world.inventory_state(owner).unwrap().selected, None);
+}
+
+#[test]
 fn escape_inventory_failed_pickup_and_transfer_do_not_mutate_scene() {
     use crate::scene::{GameplaySchemaRegistry, GameplayValue, GesRef, Interactable};
     let schemas = GameplaySchemaRegistry::load_dir(

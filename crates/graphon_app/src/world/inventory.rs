@@ -202,6 +202,65 @@ impl World {
         models.ingest(ui_owner, selected_property, selected)?;
         Ok(())
     }
+    /// Commit a two-way inventory selection binding to World, not to the
+    /// temporary ViewModel. Only keys of items actually owned by this
+    /// container are accepted; ambiguous UI bindings are rejected.
+    pub(crate) fn apply_inventory_ui_selection(
+        &mut self,
+        ui_owner: u64,
+        property: &str,
+        value: &UiVmValue,
+    ) -> Result<bool, String> {
+        let mut container = None;
+        for object in &self.instances {
+            let Some(fields) = object.gameplay.get("ItemContainer") else {
+                continue;
+            };
+            let matches_owner = matches!(
+                fields.get("ui_owner"),
+                Some(GameplayValue::Entity(id)) if *id != 0 && *id == ui_owner
+            );
+            if !matches_owner {
+                continue;
+            }
+            let selected_property = match fields.get("ui_selected_property") {
+                Some(GameplayValue::String(name)) if !name.trim().is_empty() => name.as_str(),
+                None => "selected",
+                _ => continue,
+            };
+            if selected_property != property {
+                continue;
+            }
+            if container.replace(object.id).is_some() {
+                return Err(format!(
+                    "несколько ItemContainer привязаны к ViewModel #{ui_owner}.{property}"
+                ));
+            }
+        }
+        let Some(owner) = container else {
+            return Ok(false);
+        };
+        let UiVmValue::String(key) = value else {
+            return Err("выбор инвентаря ожидает строковый ключ предмета".into());
+        };
+        let state = self.inventory_state(owner)?;
+        let selected = if key.is_empty() {
+            None
+        } else {
+            Some(
+                state
+                    .stacks
+                    .iter()
+                    .find(|stack| model_key(&stack.item) == *key)
+                    .ok_or_else(|| format!("предмет '{key}' отсутствует в инвентаре"))?
+                    .item
+                    .clone(),
+            )
+        };
+        self.inventory_select(owner, selected)?;
+        Ok(true)
+    }
+
     fn inventory_modify(
         &mut self,
         owner: u64,

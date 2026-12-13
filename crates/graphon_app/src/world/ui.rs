@@ -507,6 +507,15 @@ impl World {
                     continue;
                 }
             };
+            match self.apply_inventory_ui_selection(write.owner, &write.source, &write.value) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => {
+                    rejected = true;
+                    log::warn!("UI inventory selection: {error}");
+                    continue;
+                }
+            }
             let Some(current) = self.bg_var(write.owner, &write.source) else {
                 // A declared ViewModel may be an independent source (e.g. UI
                 // settings). Behavior ownership is optional, not mandatory.
