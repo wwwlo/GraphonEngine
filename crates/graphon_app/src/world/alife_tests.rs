@@ -1,4 +1,60 @@
 use super::*;
+
+#[test]
+fn scene_only_play_has_navigation_and_restores_queued_rendering_without_gameplay() {
+    let mut world = World::from_scene(&crate::scene::SceneData::demo());
+    world.project.alife = SimulationConfig::default();
+    world.alife_authoring = None;
+    world.start_play();
+    assert!(!world.alife_gameplay_active());
+    let initial = world.simulation_representation_epoch().unwrap();
+    let plain = world.capture_save("ordinary scene").unwrap();
+    assert!(plain.runtime.alife.is_none());
+    world.apply_save(&plain).unwrap();
+    assert_ne!(Some(initial), world.simulation_representation_epoch());
+    let node = world
+        .instances
+        .iter()
+        .find(|o| rendering_lod::rendering_node(&world, o.id).is_ok())
+        .unwrap()
+        .id;
+    let id = world
+        .simulation_register_entity(
+            node,
+            SimulationEntityKind::Interactive,
+            SimulationProfile::default(),
+        )
+        .unwrap();
+    world.simulation_request_rendering(id, false, 1).unwrap();
+    let yaml = world
+        .capture_save("scene rendering")
+        .unwrap()
+        .to_yaml()
+        .unwrap();
+    let save = crate::world::save_data::SaveFile::from_yaml(&yaml).unwrap();
+    world.apply_save(&save).unwrap();
+    assert_eq!(world.simulation_object_for_node(node), Some(id));
+    assert!(world.simulation_rendering_pending(id));
+    world.update(0.1);
+    assert!(world.simulation_rendering_suspended(id));
+    let session = world.simulation_session.as_ref().unwrap();
+    assert!(session
+        .living
+        .system
+        .navigation
+        .region(session.primary)
+        .is_some());
+    assert_eq!(
+        session.living.system.residency.owner(node),
+        Some(session.primary)
+    );
+    assert!(session.living.cognition.initialized().is_none());
+    assert!(session.living.strategic.initialized().is_none());
+    assert!(session.living.quests.initialized().is_none());
+    world.stop_play();
+    assert!(world.simulation_session.is_none());
+}
+
 #[test]
 fn world_region_backend_attach_detach_real_entities() {
     let mut world = World::from_scene(&crate::scene::SceneData::demo());
@@ -99,7 +155,7 @@ fn actual_world_prefab_one_hundred_online_offline_cycles() {
     ];
     let nav = Arc::new(crate::nav::bake(&floor, &crate::nav::NavBakeConfig::default()).unwrap());
     let navmeshes = BTreeMap::from([(region, nav)]);
-    let mut registry = AgentRegistry::default();
+    let mut registry = NpcDomain::default();
     let id = registry.spawn(uid, region, 100.).unwrap();
     registry
         .set_location(id, 0, region, [110., 0., 110.])
@@ -242,7 +298,7 @@ fn loot_presentation_is_unique_and_rematerializes_after_destroy() {
     let mut world = World::from_scene(&crate::scene::SceneData::demo());
     world.start_play();
     let region = RegionId::new(1).unwrap();
-    let mut registry = AgentRegistry::default();
+    let mut registry = NpcDomain::default();
     let id = registry
         .spawn(AssetUid::new(1).unwrap(), region, 100.)
         .unwrap();
@@ -259,9 +315,10 @@ fn loot_presentation_is_unique_and_rematerializes_after_destroy() {
         .unwrap();
     registry.kill(id, 1).unwrap();
     let runtime = SimulationRuntime::new(world.project.alife, registry);
-    let mut session = AlifeSession::new(LivingWorld::new(runtime), region);
+    let mut session = SimulationSession::new(LivingWorld::new(runtime), region);
     session
         .living
+        .system
         .residency
         .register(region, AssetUid::new(1).unwrap())
         .unwrap();
@@ -287,8 +344,8 @@ fn loot_presentation_is_unique_and_rematerializes_after_destroy() {
             .len(),
         1
     );
-    assert_eq!(session.living.residency.owner(first), None);
-    assert_eq!(session.living.residency.owner(second), Some(region));
+    assert_eq!(session.living.system.residency.owner(first), None);
+    assert_eq!(session.living.system.residency.owner(second), Some(region));
 }
 
 #[test]
@@ -311,8 +368,8 @@ fn typed_asset_collection_keeps_referenced_textures_and_retires_unrelated_slots(
     world.free_light = None;
     world.free_compute.clear();
     let region = RegionId::new(1).unwrap();
-    let runtime = SimulationRuntime::new(world.project.alife, AgentRegistry::default());
-    let mut session = AlifeSession::new(LivingWorld::new(runtime), region);
+    let runtime = SimulationRuntime::new(world.project.alife, NpcDomain::default());
+    let mut session = SimulationSession::new(LivingWorld::new(runtime), region);
     session.asset_keep = Some(AssetKeep::capture(&world));
     let live =
         Arc::make_mut(&mut world.textures).push("textures/alife_live".into(), &[255; 4], 1, 1);
@@ -348,11 +405,11 @@ fn dormant_primary_snapshot_does_not_respawn_moved_or_destroyed_entities() {
     let base = RegionId::new(1).unwrap();
     let next = RegionId::new(2).unwrap();
     let uid = AssetUid::new(1).unwrap();
-    let runtime = SimulationRuntime::new(world.project.alife, AgentRegistry::default());
-    let mut session = AlifeSession::new(LivingWorld::new(runtime), base);
+    let runtime = SimulationRuntime::new(world.project.alife, NpcDomain::default());
+    let mut session = SimulationSession::new(LivingWorld::new(runtime), base);
     session.stream_primary = true;
     for r in [base, next] {
-        session.living.residency.register(r, uid).unwrap();
+        session.living.system.residency.register(r, uid).unwrap();
     }
     let keep = world.instances[0].id;
     let moved = world.spawn_gameplay_object("moved", "cube", Mat4::IDENTITY, None);
@@ -363,11 +420,12 @@ fn dormant_primary_snapshot_does_not_respawn_moved_or_destroyed_entities() {
     session.mark_loaded(next, vec![], None).unwrap();
     session
         .living
+        .system
         .residency
         .transfer_entities(base, next, &[moved])
         .unwrap();
     world.remove_gameplay_object(destroyed);
-    session.living.residency.release_entity(destroyed);
+    session.living.system.residency.release_entity(destroyed);
     let snap = session.capture_dormant(&world, base).unwrap();
     assert_eq!(snap.entities, vec![keep]);
     let restored = crate::scene::SceneData::from_ges_str(&snap.ges, &world.assets).unwrap();
@@ -440,10 +498,11 @@ fn actual_dormant_region_one_hundred_round_trips() {
     let mut world = World::from_scene(&scene);
     world.start_play();
     let region = RegionId::new(1).unwrap();
-    let runtime = SimulationRuntime::new(world.project.alife, AgentRegistry::default());
-    let mut s = AlifeSession::new(LivingWorld::new(runtime), region);
+    let runtime = SimulationRuntime::new(world.project.alife, NpcDomain::default());
+    let mut s = SimulationSession::new(LivingWorld::new(runtime), region);
     s.stream_primary = true;
     s.living
+        .system
         .residency
         .register(region, AssetUid::new(1).unwrap())
         .unwrap();
@@ -475,10 +534,12 @@ fn actual_dormant_region_one_hundred_round_trips() {
             Some(World::parse_alife_region_runtime(&snap.runtime, &BTreeSet::from([id])).unwrap());
         let token = s
             .living
+            .system
             .residency
             .begin(region, ResidencyState::Loading)
             .unwrap();
         s.living
+            .system
             .residency
             .commit_load(
                 token,
@@ -493,7 +554,7 @@ fn actual_dormant_region_one_hundred_round_trips() {
         s.dormant.remove(&region);
         assert_eq!(world.instances.len(), 1);
         assert_eq!(world.physics_body_count(), 1);
-        assert_eq!(s.living.residency.owner(id), Some(region));
+        assert_eq!(s.living.system.residency.owner(id), Some(region));
         let p = world.play_physics.as_ref().unwrap();
         assert!((p.body_transform(id).unwrap().w_axis - start.w_axis).length() < 1e-4);
         assert_eq!(p.body_velocities(id).unwrap(), (velocity, Vec3::Y));
@@ -573,7 +634,7 @@ fn alife_online_npcs_pass_head_on_and_avoid_stationary_npc() {
         .unwrap(),
     );
     for with_stationary in [false, true] {
-        let mut registry = AgentRegistry::default();
+        let mut registry = NpcDomain::default();
         let a = registry.spawn(uid, region, 100.).unwrap();
         let b = registry.spawn(uid, region, 100.).unwrap();
         registry
@@ -593,7 +654,7 @@ fn alife_online_npcs_pass_head_on_and_avoid_stationary_npc() {
         };
         let runtime = SimulationRuntime::new(world.project.alife, registry);
         let mut living = LivingWorld::new(runtime);
-        living.navigation = NavigationSystem::from_definitions(
+        living.system.navigation = NavigationSystem::from_definitions(
             [region, west, east]
                 .into_iter()
                 .map(|id| RegionDefinition { id, scene: uid })
@@ -625,17 +686,22 @@ fn alife_online_npcs_pass_head_on_and_avoid_stationary_npc() {
         )
         .unwrap();
         let quantum = living.runtime().clock().tick_micros();
-        let bake = bake_region_portals(&living.navigation, region, &nav, quantum);
-        living.navigation.set_bake(bake).unwrap();
+        let bake = bake_region_portals(&living.system.navigation, region, &nav, quantum);
+        living.system.navigation.set_bake(bake).unwrap();
         for (id, destination) in [(a, east), (b, west)] {
             let position = living.runtime().registry().get(id).unwrap().position;
-            let paths = start_paths(&living.navigation, region, position, &nav, quantum);
+            let paths = start_paths(&living.system.navigation, region, position, &nav, quantum);
             living
                 .set_destination_from_paths_profile(id, destination, 0, 1, 0, 1000, &paths)
                 .unwrap();
         }
-        let mut session = AlifeSession::new(living, region);
-        session.living.residency.register(region, uid).unwrap();
+        let mut session = SimulationSession::new(living, region);
+        session
+            .living
+            .system
+            .residency
+            .register(region, uid)
+            .unwrap();
         session
             .mark_loaded(region, vec![], Some(nav.clone()))
             .unwrap();
@@ -691,7 +757,7 @@ fn alife_online_npcs_pass_head_on_and_avoid_stationary_npc() {
         drop(backend);
         let roots: Vec<_> = ids
             .iter()
-            .map(|id| session.living.bridge.binding(*id).unwrap().root)
+            .map(|id| session.living.system.bridge.binding(*id).unwrap().root)
             .collect();
         let mut minimum = f32::MAX;
         let mut took_detour = false;
@@ -725,7 +791,16 @@ fn alife_online_npcs_pass_head_on_and_avoid_stationary_npc() {
         }
         let entities: Vec<_> = ids
             .iter()
-            .flat_map(|id| session.living.bridge.binding(*id).unwrap().entities.clone())
+            .flat_map(|id| {
+                session
+                    .living
+                    .system
+                    .bridge
+                    .binding(*id)
+                    .unwrap()
+                    .entities
+                    .clone()
+            })
             .collect();
         world.alife_remove_entities(&entities);
     }

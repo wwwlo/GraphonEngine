@@ -2302,10 +2302,10 @@ impl World {
     /// редактора (Play можно жать сразу, не спавня камеру). Снимок мира
     /// для отката берёт редактор ([`World::snapshot`]) ДО вызова.
     pub fn start_play(&mut self) {
-        self.start_play_with_alife(true);
+        self.start_play_with_simulation(true);
     }
 
-    pub(super) fn start_play_with_alife(&mut self, initialize_alife: bool) {
+    pub(super) fn start_play_with_simulation(&mut self, initialize_simulation: bool) {
         if self.playing {
             return;
         }
@@ -2650,8 +2650,8 @@ impl World {
         // инициализации play_cam — трек активной камеры перекрывает её.
         self.start_sequence_play();
         self.update_deformable_animation(0.0);
-        if initialize_alife {
-            self.alife_start();
+        if initialize_simulation {
+            self.start_simulation();
         }
         log::info!(
             "play: камера в {:?}, yaw {:.2}, pitch {:.2}{}",
@@ -2674,7 +2674,7 @@ impl World {
         if !self.playing {
             return;
         }
-        self.alife_session = None;
+        self.simulation_session = None;
         self.alife_region_ui.clear();
         self.playing = false;
         self.deformable_play = None;
@@ -4763,7 +4763,7 @@ impl World {
         pitch: f32,
         trim: (f32, f32),
     ) {
-        let normalized = if self.alife_session.is_some() {
+        let normalized = if self.alife_gameplay_active() {
             self.ensure_audio_buffer(buffer);
             super::load::normalize_audio_buffer_key(buffer)
         } else {
@@ -4796,7 +4796,7 @@ impl World {
         pitch: f32,
         trim: (f32, f32),
     ) {
-        let normalized = if self.alife_session.is_some() {
+        let normalized = if self.alife_gameplay_active() {
             self.ensure_audio_buffer(buffer);
             super::load::normalize_audio_buffer_key(buffer)
         } else {

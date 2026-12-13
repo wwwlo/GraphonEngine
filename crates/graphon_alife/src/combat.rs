@@ -1,8 +1,8 @@
 //! Deterministic short-interval offline combat; never runs for active bodies.
 //! All damage uses authoritative registry revisions and existing death/loot.
 use crate::{
-    deterministic_random, AgentId, AgentRegistry, AssetUid, FactionSystem, KnowledgeSystem,
-    LifeState, RegistryError, SimulationTick,
+    deterministic_random, AgentId, AssetUid, FactionSystem, KnowledgeSystem, LifeState, NpcDomain,
+    RegistryError, SimulationTick,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -107,7 +107,7 @@ impl CombatSystem {
         interval_ticks: u64,
         now: SimulationTick,
         seed: u64,
-        registry: &AgentRegistry,
+        registry: &NpcDomain,
         factions: &FactionSystem,
         knowledge: &KnowledgeSystem,
         half_life: u64,
@@ -189,7 +189,7 @@ impl CombatSystem {
         }
         (profile.power * profile.morale, true)
     }
-    fn ammo(registry: &AgentRegistry, id: AgentId, profile: &CombatProfile) -> u32 {
+    fn ammo(registry: &NpcDomain, id: AgentId, profile: &CombatProfile) -> u32 {
         if profile.ammo.is_none() {
             return profile.ammo_per_volley;
         }
@@ -205,7 +205,7 @@ impl CombatSystem {
             .min(profile.ammo_per_volley)
     }
     fn spend(
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         id: AgentId,
         profile: &CombatProfile,
         count: u32,
@@ -235,7 +235,7 @@ impl CombatSystem {
     pub fn advance(
         &mut self,
         now: SimulationTick,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         factions: &FactionSystem,
         max_rounds: usize,
     ) -> Vec<CombatReport> {
@@ -383,7 +383,7 @@ impl CombatSystem {
     pub fn restore(
         saved: CombatCheckpoint,
         now: SimulationTick,
-        registry: &AgentRegistry,
+        registry: &NpcDomain,
     ) -> Result<Self, CombatError> {
         let mut system = Self::default();
         for e in saved.engagements {

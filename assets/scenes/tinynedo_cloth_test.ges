@@ -541,9 +541,9 @@ nodes:
       - 6.0
       velocity:
       - 0.0
+      - 1.2
       - 0.0
-      - 4.0
-      turbulence: 0.0
+      turbulence: 0.93
 - id: 301
   name: Cloth C - left tensile pin
   kind: group
@@ -747,7 +747,7 @@ nodes:
     - -4.0
     - 0.95
     - -3.8
-    rot_z: 0.32000005
+    rot_z: 0.32000008
     scale:
     - 1.55
     - 0.28

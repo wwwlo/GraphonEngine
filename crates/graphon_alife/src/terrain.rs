@@ -303,7 +303,7 @@ impl TerrainSystem {
     pub fn reap_invalid(
         &mut self,
         now: SimulationTick,
-        registry: &crate::AgentRegistry,
+        registry: &crate::NpcDomain,
     ) -> Vec<JobLease> {
         let invalid: Vec<_> = self
             .leases

@@ -7,7 +7,7 @@ fn id(raw: u64) -> AgentId {
 fn region(raw: u64) -> RegionId {
     RegionId::new(raw).unwrap()
 }
-fn spawn(registry: &mut AgentRegistry) -> AgentId {
+fn spawn(registry: &mut NpcDomain) -> AgentId {
     registry
         .spawn(AssetUid::new(1).unwrap(), region(1), 100.0)
         .unwrap()
@@ -30,7 +30,7 @@ fn slot(raw: u32) -> ClaimKey {
 
 #[test]
 fn registry_round_trip_10000_and_tombstones() {
-    let mut registry = AgentRegistry::default();
+    let mut registry = NpcDomain::default();
     let faction = FactionId::new(2).unwrap();
     let squad = SquadId::new(3).unwrap();
     for i in 1..=10_000 {
@@ -57,7 +57,7 @@ fn registry_round_trip_10000_and_tombstones() {
     let before = registry.checkpoint();
     let yaml = serde_yaml_ng::to_string(&before).unwrap();
     let decoded: RegistryCheckpoint = serde_yaml_ng::from_str(&yaml).unwrap();
-    let mut restored = AgentRegistry::restore(decoded).unwrap();
+    let mut restored = NpcDomain::restore(decoded).unwrap();
     assert_eq!(restored.checkpoint(), before);
     assert_eq!(restored.get(id(1)).unwrap().life(), LifeState::Removed);
     assert_eq!(restored.by_squad(squad).count(), 9999);
@@ -75,40 +75,40 @@ fn registry_round_trip_10000_and_tombstones() {
 
 #[test]
 fn load_rejects_bad_ids_links_claims_and_health() {
-    let mut registry = AgentRegistry::default();
+    let mut registry = NpcDomain::default();
     spawn(&mut registry);
     spawn(&mut registry);
     let valid = registry.checkpoint();
     let mut duplicate = valid.clone();
     duplicate.agents.push(duplicate.agents[0].clone());
     assert!(matches!(
-        AgentRegistry::restore(duplicate),
+        NpcDomain::restore(duplicate),
         Err(RegistryError::DuplicateId)
     ));
     let mut dangling = valid.clone();
     dangling.agents[0].target = Some(id(99));
     assert!(matches!(
-        AgentRegistry::restore(dangling),
+        NpcDomain::restore(dangling),
         Err(RegistryError::InvalidReference)
     ));
     let mut conflict = valid.clone();
     conflict.agents[0].claim = Some(slot(0));
     conflict.agents[1].claim = Some(slot(0));
     assert!(matches!(
-        AgentRegistry::restore(conflict),
+        NpcDomain::restore(conflict),
         Err(RegistryError::ClaimOccupied)
     ));
     let mut nan = valid.clone();
     nan.agents[0].health = f32::NAN;
-    assert!(AgentRegistry::restore(nan).is_err());
+    assert!(NpcDomain::restore(nan).is_err());
     let mut cursor = valid;
     cursor.next_id = 2;
-    assert!(AgentRegistry::restore(cursor).is_err());
+    assert!(NpcDomain::restore(cursor).is_err());
 }
 
 #[test]
 fn transition_rollback_generation_and_revision_guards() {
-    let mut registry = AgentRegistry::default();
+    let mut registry = NpcDomain::default();
     let agent = spawn(&mut registry);
     let first = registry
         .begin_transition(agent, 0, LifeState::Activating)
@@ -139,7 +139,7 @@ fn transition_rollback_generation_and_revision_guards() {
 }
 
 fn fixture(budget: u32, count: u64) -> SimulationRuntime {
-    let mut runtime = SimulationRuntime::new(config(budget), AgentRegistry::default());
+    let mut runtime = SimulationRuntime::new(config(budget), NpcDomain::default());
     for i in 1..=count {
         let agent = runtime
             .spawn(AssetUid::new(1).unwrap(), region(1), 100.0)

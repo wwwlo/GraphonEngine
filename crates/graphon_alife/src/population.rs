@@ -1,8 +1,8 @@
 //! Persistent population with explicit spawn markers, finite resources and
 //! no resurrection of dead AgentId. Online agents are never culled by LOD.
 use crate::{
-    AgentId, AgentRegistry, AssetUid, EconomySystem, FactionId, LifeState, RegionId,
-    SimulationTick, SpawnerId,
+    AgentId, AssetUid, EconomySystem, FactionId, LifeState, NpcDomain, RegionId, SimulationTick,
+    SpawnerId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -107,7 +107,7 @@ impl PopulationSystem {
     }
     pub fn count(
         &self,
-        registry: &AgentRegistry,
+        registry: &NpcDomain,
         archetype: AssetUid,
         region: Option<RegionId>,
     ) -> usize {
@@ -124,7 +124,7 @@ impl PopulationSystem {
         day_ticks: u64,
         seed: u64,
         max_spawns: usize,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         economy: &mut EconomySystem,
         visible: impl Fn(RegionId, [f32; 3]) -> bool,
         quest_protected: impl Fn(AgentId) -> bool,
@@ -325,11 +325,7 @@ impl PopulationSystem {
     }
     /// Migrants remain the same persistent AgentIds. Movement is performed
     /// by the existing LivingWorld global navigation layer.
-    pub fn migrations(
-        &self,
-        registry: &AgentRegistry,
-        max_moves: usize,
-    ) -> Vec<(AgentId, RegionId)> {
+    pub fn migrations(&self, registry: &NpcDomain, max_moves: usize) -> Vec<(AgentId, RegionId)> {
         let mut result = Vec::new();
         for spawner in self.spawners.values() {
             if result.len() >= max_moves {
@@ -369,7 +365,7 @@ impl PopulationSystem {
     }
     pub fn restore(
         saved: PopulationCheckpoint,
-        registry: &AgentRegistry,
+        registry: &NpcDomain,
         now: SimulationTick,
     ) -> Result<Self, PopulationError> {
         let mut system = Self::default();

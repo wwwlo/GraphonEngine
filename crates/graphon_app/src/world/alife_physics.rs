@@ -171,19 +171,19 @@ fn recreate(world: &mut World, index: usize, state: &SuspendedPhysics) -> Result
     Ok(())
 }
 
-impl AlifeSession {
+impl SimulationSession {
     fn physics_owner(&self, id: AgentId) -> Result<(u64, RegionId, u64), String> {
         let r = self
             .living
-            .runtime()
-            .registry()
+            .system
+            .entities()
             .object(id)
             .ok_or("unknown physics entity")?;
         if !matches!(
             r.kind(),
             SimulationEntityKind::Physical | SimulationEntityKind::Dynamic
         ) || r.lifecycle().representation() != graphon_simulation::RepresentationPhase::Attached
-            || self.living.residency.owner(r.payload().node_uid) != Some(r.payload().region)
+            || self.living.system.residency.owner(r.payload().node_uid) != Some(r.payload().region)
         {
             return Err("unsupported or nonresident physics entity".into());
         }
@@ -199,7 +199,7 @@ impl AlifeSession {
         let (node, region, generation) = self.physics_owner(id)?;
         let index = isolated_node(world, node)?;
         let key = physics_key(id);
-        if self.subsystems.pending(key).is_some() {
+        if self.living.system.subsystems.pending(key).is_some() {
             return Err("physics transition pending".into());
         }
         let active = world
@@ -227,8 +227,10 @@ impl AlifeSession {
                 return Err("physics body cannot be suspended".into());
             }
             capture(world, index)?;
-            if self.subsystems.active(key).is_none() {
-                self.subsystems
+            if self.living.system.subsystems.active(key).is_none() {
+                self.living
+                    .system
+                    .subsystems
                     .adopt(
                         key,
                         EntityBinding {
@@ -245,8 +247,9 @@ impl AlifeSession {
         } else {
             SubsystemOperation::Detach
         };
-        self.subsystems
-            .request(key, operation, generation, priority)
+        self.living
+            .system
+            .request_representation(key, operation, generation, priority)
             .map_err(|e| format!("{e:?}"))?;
         Ok(())
     }
@@ -298,18 +301,14 @@ impl AlifeSession {
     }
     pub(super) fn process_subsystems(&mut self, world: &mut World) {
         let work = self
+            .living
+            .system
             .subsystems
             .dispatch_where(self.lod_config.max_changes, |k| {
                 k.channel != SimulationChannel::Audio
             });
         self.audio_dispatch_budget = self.lod_config.max_changes.saturating_sub(work.len());
         for token in work {
-            let generation = self
-                .living
-                .runtime()
-                .registry()
-                .object(token.key.entity)
-                .map_or(0, |r| r.generation());
             let operation = match token.key.channel {
                 SimulationChannel::Physics => self.execute_physics(world, token),
                 SimulationChannel::Animation => self.execute_animation(world, token),
@@ -327,7 +326,7 @@ impl AlifeSession {
                 }
             };
             // Same owner thread, no callbacks or concurrent registry mutation.
-            if let Err(e) = self.subsystems.complete(token, generation, result) {
+            if let Err(e) = self.living.system.complete_representation(token, result) {
                 log::warn!("Subsystem LOD acknowledgement: {e:?}");
             }
         }
@@ -336,8 +335,8 @@ impl AlifeSession {
         for (id, state) in &self.suspended_physics {
             let record = self
                 .living
-                .runtime()
-                .registry()
+                .system
+                .entities()
                 .object(*id)
                 .ok_or("missing suspended physics owner")?;
             if !record.lifecycle().existence().is_alive()
@@ -350,7 +349,7 @@ impl AlifeSession {
             {
                 return Err("invalid suspended physics owner or payload".into());
             }
-            if self.living.residency.loaded(record.payload().region) {
+            if self.living.system.residency.loaded(record.payload().region) {
                 let index = isolated_node(world, state.node_uid)?;
                 if world.instances[index].physics.is_some()
                     || world
@@ -389,20 +388,24 @@ impl World {
         priority: i32,
     ) -> Result<(), String> {
         let mut session = self
-            .alife_session
+            .simulation_session
             .take()
             .ok_or("no Simulation LOD session")?;
         let result = session.request_physics(self, id, enabled, priority);
-        self.alife_session = Some(session);
+        self.simulation_session = Some(session);
         result
     }
     pub fn simulation_physics_pending(&self, id: AgentId) -> bool {
-        self.alife_session
-            .as_ref()
-            .is_some_and(|s| s.subsystems.pending(physics_key(id)).is_some())
+        self.simulation_session.as_ref().is_some_and(|s| {
+            s.living
+                .system
+                .subsystems
+                .pending(physics_key(id))
+                .is_some()
+        })
     }
     pub fn simulation_physics_suspended(&self, id: AgentId) -> bool {
-        self.alife_session
+        self.simulation_session
             .as_ref()
             .is_some_and(|s| s.suspended_physics.contains_key(&id))
     }

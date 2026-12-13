@@ -1,7 +1,7 @@
 use crate::{
-    deterministic_random, AgentId, AgentRecord, AgentRegistry, AlifeError, AssetUid, ClaimKey,
-    ClockCheckpoint, FactionId, RegionId, RegistryCheckpoint, RegistryError, ScheduledJob,
-    Scheduler, SelectionScratch, SimulationConfig, SimulationTick, SquadId, TaskId, WorldClock,
+    deterministic_random, AgentId, AgentRecord, AlifeError, AssetUid, ClaimKey, ClockCheckpoint,
+    FactionId, NpcDomain, RegionId, RegistryCheckpoint, RegistryError, ScheduledJob, Scheduler,
+    SelectionScratch, SimulationConfig, SimulationTick, SquadId, TaskId, WorldClock,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -203,7 +203,7 @@ pub struct RuntimeCheckpoint {
 /// committed in the selected order. No wall-clock time enters game decisions.
 pub struct SimulationRuntime {
     config: SimulationConfig,
-    registry: AgentRegistry,
+    registry: NpcDomain,
     clock: WorldClock,
     scheduler: Scheduler,
     paused: bool,
@@ -219,8 +219,18 @@ pub struct SimulationRuntime {
     metrics: RuntimeMetrics,
 }
 
+impl graphon_simulation::SimulationEntities for SimulationRuntime {
+    type Record = std::sync::Arc<graphon_simulation::SimulationEntityHeader>;
+    fn scene_objects_mut(&mut self) -> graphon_simulation::SceneObjectsMut<'_, Self::Record> {
+        self.registry.scene_objects_mut()
+    }
+    fn entities(&self) -> &graphon_simulation::SimulationEntityStore<Self::Record> {
+        self.registry.entity_store()
+    }
+}
+
 impl SimulationRuntime {
-    pub fn new(config: SimulationConfig, registry: AgentRegistry) -> Self {
+    pub fn new(config: SimulationConfig, registry: NpcDomain) -> Self {
         Self {
             config,
             registry,
@@ -240,47 +250,13 @@ impl SimulationRuntime {
         }
     }
 
-    pub fn registry(&self) -> &AgentRegistry {
+    pub fn registry(&self) -> &NpcDomain {
         &self.registry
-    }
-    pub fn relocate_objects(
-        &mut self,
-        from: RegionId,
-        to: RegionId,
-        updates: &[(AgentId, u64, [f32; 16])],
-    ) -> Result<(), RegistryError> {
-        self.registry.relocate_objects(from, to, updates)
-    }
-    pub fn register_resident_objects(
-        &mut self,
-        registrations: Vec<crate::SimulationObjectRegistration>,
-    ) -> Result<Vec<AgentId>, RegistryError> {
-        self.registry.register_resident_objects(registrations)
-    }
-    pub fn register_object(
-        &mut self,
-        kind: graphon_simulation::SimulationEntityKind,
-        profile: graphon_simulation::SimulationProfile,
-        state: crate::SimulationObjectState,
-    ) -> Result<AgentId, RegistryError> {
-        self.registry.register_object(kind, profile, state)
-    }
-    pub fn confirm_object_residency(
-        &mut self,
-        id: AgentId,
-        resident: bool,
-        transform: [f32; 16],
-    ) -> Result<(), RegistryError> {
-        self.registry
-            .confirm_object_residency(id, resident, transform)
-    }
-    pub fn destroy_object(&mut self, id: AgentId) -> Result<(), RegistryError> {
-        self.registry.destroy_object(id)
     }
     pub fn config(&self) -> SimulationConfig {
         self.config
     }
-    pub(crate) fn registry_mut(&mut self) -> &mut AgentRegistry {
+    pub(crate) fn registry_mut(&mut self) -> &mut NpcDomain {
         &mut self.registry
     }
     pub fn clock(&self) -> &WorldClock {
@@ -365,7 +341,7 @@ impl SimulationRuntime {
         {
             return Err(RuntimeError::InvalidCheckpoint);
         }
-        let mut runtime = Self::new(saved.config, AgentRegistry::restore(saved.registry)?);
+        let mut runtime = Self::new(saved.config, NpcDomain::restore(saved.registry)?);
         runtime.clock = WorldClock::restore(&saved.config, saved.clock)?;
         runtime.paused = saved.paused;
         runtime.scale_ppm = saved.scale_ppm;

@@ -244,7 +244,7 @@ impl StrategicRuntime {
     pub fn configure(
         &mut self,
         def: StrategicDefinition,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         navigation: &NavigationGraph,
         cognition: &CognitionRuntime,
         now: SimulationTick,
@@ -371,7 +371,7 @@ impl StrategicRuntime {
     }
     pub fn restore(
         saved: StrategicCheckpoint,
-        registry: &AgentRegistry,
+        registry: &NpcDomain,
         now: SimulationTick,
     ) -> Result<Self, StrategicError> {
         let mut runtime = Self::default();
@@ -415,7 +415,7 @@ impl StrategicRuntime {
         &mut self,
         terms: TradeTerms,
         now: SimulationTick,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
     ) -> Result<TradeReceipt, StrategicError> {
         let from = registry.get(terms.from).ok_or(StrategicError::Unknown)?;
         let to = registry.get(terms.to).ok_or(StrategicError::Unknown)?;
@@ -463,7 +463,7 @@ impl StrategicRuntime {
         &mut self,
         now: SimulationTick,
         seed: u64,
-        registry: &AgentRegistry,
+        registry: &NpcDomain,
         knowledge: &mut KnowledgeSystem,
         quests: &QuestSystem,
         max_new: usize,
@@ -591,7 +591,7 @@ impl StrategicRuntime {
         now: SimulationTick,
         quantum: u64,
         seed: u64,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         cognition: &mut CognitionRuntime,
         navigation: &mut NavigationGraph,
         quests: &QuestSystem,

@@ -96,20 +96,12 @@ pub(super) fn apply_rendering_submission(
     }
     Ok(())
 }
-impl AlifeSession {
+impl SimulationSession {
     fn rendering_owner(&self, id: AgentId) -> Result<(u64, RegionId, u64), String> {
-        let r = self
-            .living
-            .runtime()
-            .registry()
-            .object(id)
-            .ok_or("unknown rendering owner")?;
-        if r.lifecycle().representation() != graphon_simulation::RepresentationPhase::Attached
-            || self.living.residency.owner(r.payload().node_uid) != Some(r.payload().region)
-        {
-            return Err("rendering owner is not resident".into());
-        }
-        Ok((r.payload().node_uid, r.payload().region, r.generation()))
+        self.living
+            .system
+            .resident_object(id)
+            .map_err(|e| format!("invalid rendering owner: {e:?}"))
     }
     fn request_rendering(
         &mut self,
@@ -121,15 +113,17 @@ impl AlifeSession {
         let (node, region, generation) = self.rendering_owner(id)?;
         rendering_node(world, node)?;
         let key = rendering_key(id);
-        if self.subsystems.pending(key).is_some() {
+        if self.living.system.subsystems.pending(key).is_some() {
             return Err("rendering transition pending".into());
         }
         let detached = self.suspended_rendering.contains_key(&id);
         if detached != enabled {
             return Ok(());
         }
-        if !enabled && self.subsystems.active(key).is_none() {
-            self.subsystems
+        if !enabled && self.living.system.subsystems.active(key).is_none() {
+            self.living
+                .system
+                .subsystems
                 .adopt(
                     key,
                     EntityBinding {
@@ -145,8 +139,9 @@ impl AlifeSession {
         } else {
             SubsystemOperation::Detach
         };
-        self.subsystems
-            .request(key, op, generation, priority)
+        self.living
+            .system
+            .request_representation(key, op, generation, priority)
             .map_err(|e| format!("{e:?}"))?;
         Ok(())
     }
@@ -201,14 +196,14 @@ impl AlifeSession {
         for (id, node) in &self.suspended_rendering {
             let record = self
                 .living
-                .runtime()
-                .registry()
+                .system
+                .entities()
                 .object(*id)
                 .ok_or("missing rendering owner")?;
             if !record.lifecycle().existence().is_alive() || *node != record.payload().node_uid {
                 return Err("invalid suspended rendering owner".into());
             }
-            if self.living.residency.loaded(record.payload().region) {
+            if self.living.system.residency.loaded(record.payload().region) {
                 self.validate_rendering_node(world, *id)?;
             } else {
                 let dormant = self
@@ -235,32 +230,36 @@ impl World {
         priority: i32,
     ) -> Result<(), String> {
         let mut s = self
-            .alife_session
+            .simulation_session
             .take()
             .ok_or("no Simulation LOD session")?;
         let result = s.request_rendering(self, id, enabled, priority);
         if result.is_ok() {
             s.disable_auto_rendering(id);
         }
-        self.alife_session = Some(s);
+        self.simulation_session = Some(s);
         result
     }
     pub fn simulation_rendering_pending(&self, id: AgentId) -> bool {
-        self.alife_session
-            .as_ref()
-            .is_some_and(|s| s.subsystems.pending(rendering_key(id)).is_some())
+        self.simulation_session.as_ref().is_some_and(|s| {
+            s.living
+                .system
+                .subsystems
+                .pending(rendering_key(id))
+                .is_some()
+        })
     }
     pub fn simulation_rendering_suspended(&self, id: AgentId) -> bool {
-        self.alife_session
+        self.simulation_session
             .as_ref()
             .is_some_and(|s| s.suspended_rendering.contains_key(&id))
     }
     pub(crate) fn simulation_rendering_enabled(&self, node: u64) -> bool {
-        self.alife_session.as_ref().is_none_or(|s| {
+        self.simulation_session.as_ref().is_none_or(|s| {
             s.suspended_rendering.is_empty()
                 || s.living
-                    .runtime()
-                    .registry()
+                    .system
+                    .entities()
                     .object_for_node(node)
                     .is_none_or(|id| !s.suspended_rendering.contains_key(&id))
         })

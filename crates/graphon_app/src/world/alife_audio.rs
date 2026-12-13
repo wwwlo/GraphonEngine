@@ -3,6 +3,17 @@ use super::*;
 use graphon_audio::{AudioSystem, EmitterFrame};
 use graphon_simulation::{SubsystemCompletion, SubsystemKey, SubsystemOperation, SubsystemToken};
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuspendedLoopClock {
+    pub buffer: String,
+    pub cursor: f64,
+    pub rate: u32,
+    pub frames: u64,
+    #[serde(skip)]
+    pub(super) restore: bool,
+}
+
 pub(super) fn audio_key(id: AgentId) -> SubsystemKey {
     SubsystemKey {
         entity: id,
@@ -40,20 +51,12 @@ fn child_emitter(world: &World, node: u64) -> Result<&AudioEmitter, String> {
     }
     Ok(emitter)
 }
-impl AlifeSession {
+impl SimulationSession {
     fn audio_owner(&self, id: AgentId) -> Result<(u64, RegionId, u64), String> {
-        let r = self
-            .living
-            .runtime()
-            .registry()
-            .object(id)
-            .ok_or("unknown audio owner")?;
-        if r.lifecycle().representation() != graphon_simulation::RepresentationPhase::Attached
-            || self.living.residency.owner(r.payload().node_uid) != Some(r.payload().region)
-        {
-            return Err("audio owner is not resident".into());
-        }
-        Ok((r.payload().node_uid, r.payload().region, r.generation()))
+        self.living
+            .system
+            .resident_object(id)
+            .map_err(|e| format!("invalid audio owner: {e:?}"))
     }
     fn request_audio(
         &mut self,
@@ -64,11 +67,11 @@ impl AlifeSession {
     ) -> Result<(), String> {
         let (node, region, generation) = self.audio_owner(id)?;
         let emitter = child_emitter(world, node)?;
-        if self.living.residency.owner(emitter.id) != Some(region) {
+        if self.living.system.residency.owner(emitter.id) != Some(region) {
             return Err("audio emitter region mismatch".into());
         }
         let key = audio_key(id);
-        if self.subsystems.pending(key).is_some() {
+        if self.living.system.subsystems.pending(key).is_some() {
             return Err("audio transition pending".into());
         }
         let suspended = self.suspended_audio.get(&id);
@@ -78,8 +81,10 @@ impl AlifeSession {
         if suspended.is_some() != enabled {
             return Ok(());
         }
-        if !enabled && self.subsystems.active(key).is_none() {
-            self.subsystems
+        if !enabled && self.living.system.subsystems.active(key).is_none() {
+            self.living
+                .system
+                .subsystems
                 .adopt(
                     key,
                     EntityBinding {
@@ -90,8 +95,9 @@ impl AlifeSession {
                 )
                 .map_err(|e| format!("{e:?}"))?;
         }
-        self.subsystems
-            .request(
+        self.living
+            .system
+            .request_representation(
                 key,
                 if enabled {
                     SubsystemOperation::Attach
@@ -116,7 +122,7 @@ impl AlifeSession {
             return Err("stale audio owner".into());
         }
         let emitter = child_emitter(world, node)?;
-        if self.living.residency.owner(emitter.id) != Some(region) {
+        if self.living.system.residency.owner(emitter.id) != Some(region) {
             return Err("audio emitter region mismatch".into());
         }
         match token.operation {
@@ -125,6 +131,8 @@ impl AlifeSession {
                     return Err("already suspended".into());
                 }
                 if self
+                    .living
+                    .system
                     .subsystems
                     .active(token.key)
                     .is_none_or(|a| a.binding.root != emitter.id)
@@ -139,12 +147,20 @@ impl AlifeSession {
                 if self.suspended_audio.get(&id) != Some(&emitter.id) {
                     return Err("missing suspended emitter".into());
                 }
+                if self
+                    .suspended_loop_clocks
+                    .get(&id)
+                    .is_some_and(|clock| clock.restore)
+                {
+                    return Err("loop cursor not restored".into());
+                }
                 if !world.visible_in_editor(emitter.id) {
                     return Err("emitter not visible".into());
                 }
                 let frame = world.scene_emitter_frame(emitter);
                 backend.attach_loop_emitter(&frame, &world.audio_buffers)?;
                 self.suspended_audio.remove(&id);
+                self.suspended_loop_clocks.remove(&id);
                 Ok(SubsystemCompletion::Attached {
                     binding: EntityBinding {
                         root: emitter.id,
@@ -159,23 +175,39 @@ impl AlifeSession {
         if let Some(emitter) = self.suspended_audio.get(&id) {
             let owner = self
                 .living
-                .runtime()
-                .registry()
+                .system
+                .entities()
                 .object(id)
                 .ok_or("missing audio owner")?;
-            if child_emitter(world, owner.payload().node_uid)?.id != *emitter {
+            let child = child_emitter(world, owner.payload().node_uid)?;
+            if child.id != *emitter
+                || self
+                    .suspended_loop_clocks
+                    .get(&id)
+                    .is_some_and(|clock| clock.buffer != child.buffer)
+            {
                 return Err("invalid suspended emitter identity".into());
             }
         }
         Ok(())
     }
     pub(super) fn validate_suspended_audio(&self, world: &World) -> Result<(), String> {
+        for (id, clock) in &self.suspended_loop_clocks {
+            if !self.suspended_audio.contains_key(id)
+                || clock.rate == 0
+                || clock.frames == 0
+                || !clock.cursor.is_finite()
+                || !(0.0..clock.frames as f64).contains(&clock.cursor)
+            {
+                return Err("invalid suspended audio clock".into());
+            }
+        }
         let mut unique = BTreeSet::new();
         for (id, emitter) in &self.suspended_audio {
             let record = self
                 .living
-                .runtime()
-                .registry()
+                .system
+                .entities()
                 .object(*id)
                 .ok_or("missing audio owner")?;
             if !record.lifecycle().existence().is_alive()
@@ -184,9 +216,9 @@ impl AlifeSession {
             {
                 return Err("invalid suspended audio owner".into());
             }
-            if self.living.residency.loaded(record.payload().region) {
+            if self.living.system.residency.loaded(record.payload().region) {
                 self.validate_audio_node(world, *id)?;
-                if self.living.residency.owner(*emitter) != Some(record.payload().region) {
+                if self.living.system.residency.owner(*emitter) != Some(record.payload().region) {
                     return Err("suspended audio region mismatch".into());
                 }
             } else {
@@ -199,10 +231,15 @@ impl AlifeSession {
                     .audio
                     .iter()
                     .filter(|e| e.parent == Some(record.payload().node_uid));
-                if children
-                    .next()
-                    .is_none_or(|e| e.id != *emitter || !e.looping || e.name.is_empty())
-                    || children.next().is_some()
+                if children.next().is_none_or(|e| {
+                    e.id != *emitter
+                        || !e.looping
+                        || e.name.is_empty()
+                        || self
+                            .suspended_loop_clocks
+                            .get(id)
+                            .is_some_and(|clock| clock.buffer != e.buffer)
+                }) || children.next().is_some()
                 {
                     return Err("invalid dormant audio emitter".into());
                 }
@@ -219,20 +256,20 @@ impl World {
         priority: i32,
     ) -> Result<(), String> {
         let mut s = self
-            .alife_session
+            .simulation_session
             .take()
             .ok_or("no Simulation LOD session")?;
         let result = s.request_audio(self, id, enabled, priority);
-        self.alife_session = Some(s);
+        self.simulation_session = Some(s);
         result
     }
     pub fn simulation_audio_pending(&self, id: AgentId) -> bool {
-        self.alife_session
+        self.simulation_session
             .as_ref()
-            .is_some_and(|s| s.subsystems.pending(audio_key(id)).is_some())
+            .is_some_and(|s| s.living.system.subsystems.pending(audio_key(id)).is_some())
     }
     pub fn simulation_audio_suspended(&self, id: AgentId) -> bool {
-        self.alife_session
+        self.simulation_session
             .as_ref()
             .is_some_and(|s| s.suspended_audio.contains_key(&id))
     }
@@ -252,24 +289,72 @@ impl World {
             trim: (0., 0.),
         }
     }
+    /// Sample only virtualized authored loops after the audio owner advances.
+    pub fn simulation_capture_loop_clocks(&mut self, backend: &AudioSystem) {
+        let Some(s) = &mut self.simulation_session else {
+            return;
+        };
+        for (&id, emitter) in &s.suspended_audio {
+            let Some(e) = self.emitters.iter().find(|e| e.id == *emitter) else {
+                continue;
+            };
+            let Some((cursor, rate, frames)) = backend.loop_progress(&e.name, &e.buffer) else {
+                continue;
+            };
+            let clock = s
+                .suspended_loop_clocks
+                .entry(id)
+                .or_insert_with(|| SuspendedLoopClock {
+                    buffer: e.buffer.clone(),
+                    cursor,
+                    rate,
+                    frames,
+                    restore: false,
+                });
+            if !clock.restore {
+                if clock.buffer != e.buffer {
+                    clock.buffer.clone_from(&e.buffer);
+                }
+                (clock.cursor, clock.rate, clock.frames) = (cursor, rate, frames);
+            }
+        }
+    }
+
     /// Run at the audio owner-thread boundary, before building AudioFrame.
     /// No in-flight token survives this synchronous operation.
     pub fn simulation_process_audio(&mut self, backend: &mut AudioSystem) {
-        let Some(mut s) = self.alife_session.take() else {
+        let Some(mut s) = self.simulation_session.take() else {
             backend.set_virtual_emitters(std::iter::empty());
             return;
         };
+        for (id, clock) in &mut s.suspended_loop_clocks {
+            let Some(emitter) = s.suspended_audio.get(id) else {
+                continue;
+            };
+            let Some(e) = self.emitters.iter().find(|e| e.id == *emitter) else {
+                clock.restore = true;
+                continue;
+            };
+            if clock.restore && e.buffer == clock.buffer {
+                match backend.restore_loop_progress(
+                    self.scene_emitter_frame(e),
+                    &self.audio_buffers,
+                    clock.cursor,
+                    clock.rate,
+                    clock.frames,
+                ) {
+                    Ok(()) => clock.restore = false,
+                    Err(error) => log::warn!("Audio loop restore {id:?}: {error}"),
+                }
+            }
+        }
         let budget = std::mem::take(&mut s.audio_dispatch_budget);
         for token in s
+            .living
+            .system
             .subsystems
             .dispatch_where(budget, |k| k.channel == SimulationChannel::Audio)
         {
-            let generation = s
-                .living
-                .runtime()
-                .registry()
-                .object(token.key.entity)
-                .map_or(0, |r| r.generation());
             let result = match s.execute_audio(self, backend, token) {
                 Ok(result) => result,
                 Err(error) => {
@@ -277,7 +362,7 @@ impl World {
                     SubsystemCompletion::FailedWithReason(error)
                 }
             };
-            if let Err(e) = s.subsystems.complete(token, generation, result) {
+            if let Err(e) = s.living.system.complete_representation(token, result) {
                 log::error!("Audio LOD acknowledgement: {e:?}")
             }
         }
@@ -287,6 +372,6 @@ impl World {
                 .find(|e| e.id == *id)
                 .map(|e| e.name.as_str())
         }));
-        self.alife_session = Some(s);
+        self.simulation_session = Some(s);
     }
 }

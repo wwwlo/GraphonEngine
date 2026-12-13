@@ -270,7 +270,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let mut runtime = SimulationRuntime::new(config, AgentRegistry::default());
+        let mut runtime = SimulationRuntime::new(config, NpcDomain::default());
         for _ in 0..1024 {
             let agent = runtime
                 .spawn(AssetUid::new(1).unwrap(), RegionId::new(1).unwrap(), 100.0)

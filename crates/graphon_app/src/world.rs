@@ -137,7 +137,10 @@ pub(crate) struct PlayRenderCache {
     current: HashMap<u64, Mat4>,
 }
 
-pub mod alife;
+#[path = "world/alife.rs"]
+pub mod simulation;
+// Existing authored A-Life definitions and save DTOs keep their public path.
+pub use simulation as alife;
 mod anim;
 mod assets;
 mod camera;
@@ -1668,7 +1671,7 @@ pub struct World {
     bg_air_carrier_velocity: std::collections::HashMap<u64, Vec3>,
     /// Игровое время Play (сек; для нод Time и Delay). Пауза не тикает.
     play_time_s: f32,
-    pub alife_session: Option<alife::AlifeSession>,
+    pub simulation_session: Option<simulation::SimulationSession>,
     /// Authored A-Life .ges components; no runtime NPC state persisted here.
     pub alife_authoring: Option<graphon_alife::SceneAlifeAuthoring>,
     /// Загруженные .geb по uid (этап 23b; сцена/панель/браузер).
@@ -2702,10 +2705,10 @@ impl crate::behavior_graph::BgHost for World {
         World::alife_share_knowledge(self, sender, recipient, target, confidence)
     }
     fn alife_squad_data(&self, entity: u64) -> (String, String, String) {
-        let Some(s) = self.alife_session.as_ref() else {
+        let Some(s) = self.simulation_session.as_ref() else {
             return Default::default();
         };
-        let Some(agent) = s.living.bridge.agent_for(entity) else {
+        let Some(agent) = s.living.system.bridge.agent_for(entity) else {
             return Default::default();
         };
         let Some(id) = s.living.strategic.squads.of(agent) else {
@@ -2725,10 +2728,10 @@ impl crate::behavior_graph::BgHost for World {
         )
     }
     fn alife_faction_id(&self, entity: u64) -> String {
-        let Some(s) = self.alife_session.as_ref() else {
+        let Some(s) = self.simulation_session.as_ref() else {
             return String::new();
         };
-        let Some(id) = s.living.bridge.agent_for(entity) else {
+        let Some(id) = s.living.system.bridge.agent_for(entity) else {
             return String::new();
         };
         s.living
@@ -2793,10 +2796,10 @@ impl crate::behavior_graph::BgHost for World {
         if name.trim().is_empty() || name.len() > 96 {
             return false;
         }
-        let Some(s) = self.alife_session.as_mut() else {
+        let Some(s) = self.simulation_session.as_mut() else {
             return false;
         };
-        let Some(agent) = s.living.bridge.agent_for(entity) else {
+        let Some(agent) = s.living.system.bridge.agent_for(entity) else {
             return false;
         };
         let Some(record) = s.living.runtime().registry().get(agent).cloned() else {

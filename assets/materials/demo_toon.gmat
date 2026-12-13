@@ -7,3 +7,6 @@ albedo:
 - 0.9
 - 0.9
 roughness: 0.6
+targets:
+- name: target_1
+  format: rgba16f

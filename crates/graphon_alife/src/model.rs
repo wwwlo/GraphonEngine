@@ -1,5 +1,6 @@
 use crate::{AgentId, AssetUid, FactionId, RegionId, SquadId, TaskId};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 pub use graphon_simulation::{EntityLifecycle, LifeState, PersistentLife, RepresentationPhase};
 
@@ -70,8 +71,8 @@ struct AgentRecordWire {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "AgentRecordWire")]
 pub struct AgentRecord {
-    #[serde(flatten)]
-    header: graphon_simulation::SimulationEntityHeader,
+    #[serde(flatten, serialize_with = "serialize_header")]
+    header: Arc<graphon_simulation::SimulationEntityHeader>,
     pub archetype: AssetUid,
     pub faction: Option<FactionId>,
     pub squad: Option<SquadId>,
@@ -84,10 +85,17 @@ pub struct AgentRecord {
     pub intent: Option<AgentIntent>,
 }
 
+fn serialize_header<S: serde::Serializer>(
+    header: &graphon_simulation::SimulationEntityHeader,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    header.serialize(serializer)
+}
+
 impl From<AgentRecordWire> for AgentRecord {
     fn from(record: AgentRecordWire) -> Self {
         Self {
-            header: graphon_simulation::SimulationEntityHeader {
+            header: Arc::new(graphon_simulation::SimulationEntityHeader {
                 id: record.id,
                 region: record.region,
                 position: record.position,
@@ -96,7 +104,7 @@ impl From<AgentRecordWire> for AgentRecord {
                 lifecycle: record.lifecycle,
                 revision: record.revision,
                 generation: record.generation,
-            },
+            }),
             archetype: record.archetype,
             faction: record.faction,
             squad: record.squad,
@@ -119,16 +127,20 @@ impl std::ops::Deref for AgentRecord {
 }
 impl std::ops::DerefMut for AgentRecord {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.header
+        Arc::make_mut(&mut self.header)
     }
 }
 
 impl AgentRecord {
+    pub(crate) fn shared_header(&self) -> Arc<graphon_simulation::SimulationEntityHeader> {
+        Arc::clone(&self.header)
+    }
+
     pub fn header(&self) -> &graphon_simulation::SimulationEntityHeader {
         &self.header
     }
     pub fn header_mut(&mut self) -> &mut graphon_simulation::SimulationEntityHeader {
-        &mut self.header
+        Arc::make_mut(&mut self.header)
     }
     pub fn lifecycle(&self) -> EntityLifecycle {
         self.lifecycle
@@ -141,7 +153,7 @@ impl AgentRecord {
     }
     pub fn new(id: AgentId, archetype: AssetUid, region: RegionId, max_health: f32) -> Self {
         Self {
-            header: graphon_simulation::SimulationEntityHeader::new(id, region),
+            header: Arc::new(graphon_simulation::SimulationEntityHeader::new(id, region)),
             archetype,
             faction: None,
             squad: None,

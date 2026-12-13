@@ -351,6 +351,22 @@ impl<D: PersistentEntity> SimulationEntityStore<D> {
         }
         Ok(())
     }
+    pub(crate) fn destroy_resident(
+        &mut self,
+        id: PersistentEntityId,
+        transform: [f32; 16],
+    ) -> Result<(), SceneEntityError> {
+        let mut record = self.prepare_object_residency(id, false, transform)?;
+        let node = record.payload().node_uid;
+        if self.object_nodes.get(&node) != Some(&id) {
+            return Err(SceneEntityError::InvalidReference);
+        }
+        record.terminate_detached()?;
+        self.entities.replace(StoredEntity::Object(record))?;
+        self.object_nodes.remove(&node);
+        Ok(())
+    }
+
     pub fn destroy_object(&mut self, id: PersistentEntityId) -> Result<(), SceneEntityError> {
         let mut record = self
             .object(id)

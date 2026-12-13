@@ -146,20 +146,12 @@ fn recreate(world: &mut World, state: &SuspendedBehavior) -> Result<(), String> 
     });
     Ok(())
 }
-impl AlifeSession {
+impl SimulationSession {
     fn behavior_owner(&self, id: AgentId) -> Result<(u64, RegionId, u64), String> {
-        let r = self
-            .living
-            .runtime()
-            .registry()
-            .object(id)
-            .ok_or("unknown Behavior owner")?;
-        if r.lifecycle().representation() != graphon_simulation::RepresentationPhase::Attached
-            || self.living.residency.owner(r.payload().node_uid) != Some(r.payload().region)
-        {
-            return Err("Behavior owner is not resident".into());
-        }
-        Ok((r.payload().node_uid, r.payload().region, r.generation()))
+        self.living
+            .system
+            .resident_object(id)
+            .map_err(|e| format!("invalid behavior owner: {e:?}"))
     }
     fn request_behavior(
         &mut self,
@@ -171,7 +163,7 @@ impl AlifeSession {
         let (node, region, generation) = self.behavior_owner(id)?;
         assignment(world, node)?;
         let key = behavior_key(id);
-        if self.subsystems.pending(key).is_some() {
+        if self.living.system.subsystems.pending(key).is_some() {
             return Err("Behavior transition pending".into());
         }
         let active = world.play_bg.iter().any(|p| p.entity == node);
@@ -186,8 +178,10 @@ impl AlifeSession {
             self.validate_behavior_node(world, id, true)?;
         } else {
             capture(world, node)?;
-            if self.subsystems.active(key).is_none() {
-                self.subsystems
+            if self.living.system.subsystems.active(key).is_none() {
+                self.living
+                    .system
+                    .subsystems
                     .adopt(
                         key,
                         EntityBinding {
@@ -199,8 +193,9 @@ impl AlifeSession {
                     .map_err(|e| format!("{e:?}"))?;
             }
         }
-        self.subsystems
-            .request(
+        self.living
+            .system
+            .request_representation(
                 key,
                 if enabled {
                     SubsystemOperation::Attach
@@ -262,8 +257,8 @@ impl AlifeSession {
         if let Some(state) = self.suspended_behavior.get(&id) {
             let owner = self
                 .living
-                .runtime()
-                .registry()
+                .system
+                .entities()
                 .object(id)
                 .ok_or("missing Behavior owner")?;
             if state.node_uid != owner.payload().node_uid
@@ -290,8 +285,8 @@ impl AlifeSession {
         for (id, state) in &self.suspended_behavior {
             let record = self
                 .living
-                .runtime()
-                .registry()
+                .system
+                .entities()
                 .object(*id)
                 .ok_or("missing Behavior owner")?;
             if !record.lifecycle().existence().is_alive()
@@ -299,7 +294,7 @@ impl AlifeSession {
             {
                 return Err("invalid suspended Behavior owner".into());
             }
-            if self.living.residency.loaded(record.payload().region) {
+            if self.living.system.residency.loaded(record.payload().region) {
                 self.validate_behavior_node(world, *id, require_detached)?;
             } else {
                 let dormant = self
@@ -334,7 +329,7 @@ impl AlifeSession {
             .suspended_behavior
             .iter()
             .filter_map(|(id, state)| {
-                let r = self.living.runtime().registry().object(*id)?;
+                let r = self.living.system.entities().object(*id)?;
                 (region.is_none_or(|v| v == r.payload().region)).then_some(state.node_uid)
             })
             .collect();
@@ -349,20 +344,24 @@ impl World {
         priority: i32,
     ) -> Result<(), String> {
         let mut s = self
-            .alife_session
+            .simulation_session
             .take()
             .ok_or("no Simulation LOD session")?;
         let result = s.request_behavior(self, id, enabled, priority);
-        self.alife_session = Some(s);
+        self.simulation_session = Some(s);
         result
     }
     pub fn simulation_behavior_pending(&self, id: AgentId) -> bool {
-        self.alife_session
-            .as_ref()
-            .is_some_and(|s| s.subsystems.pending(behavior_key(id)).is_some())
+        self.simulation_session.as_ref().is_some_and(|s| {
+            s.living
+                .system
+                .subsystems
+                .pending(behavior_key(id))
+                .is_some()
+        })
     }
     pub fn simulation_behavior_suspended(&self, id: AgentId) -> bool {
-        self.alife_session
+        self.simulation_session
             .as_ref()
             .is_some_and(|s| s.suspended_behavior.contains_key(&id))
     }

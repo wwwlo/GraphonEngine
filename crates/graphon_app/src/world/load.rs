@@ -507,7 +507,7 @@ impl World {
             footsteps: super::footsteps::FootstepRuntime::default(),
             bg_air_carrier_velocity: std::collections::HashMap::new(),
             play_time_s: 0.0,
-            alife_session: None,
+            simulation_session: None,
             alife_authoring: scene.alife_authoring.clone(),
             behavior_graphs: bg_loaded
                 .iter()

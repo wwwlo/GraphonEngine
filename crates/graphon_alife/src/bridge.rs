@@ -1,6 +1,6 @@
 use crate::{
-    AgentHandoffState, AgentId, AgentRecord, AgentRegistry, LifeState, Pin, RegionId,
-    RegistryError, ResidencyRegistry,
+    AgentHandoffState, AgentId, AgentRecord, LifeState, NpcDomain, Pin, RegionId, RegistryError,
+    ResidencyRegistry,
 };
 pub use graphon_simulation::EntityBinding;
 use graphon_simulation::{EntityRepresentationManager, RepresentationError};
@@ -87,7 +87,7 @@ impl OnlineBridge {
     }
     pub fn sync_observation<B: AgentBackend>(
         &self,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         backend: &mut B,
         id: AgentId,
     ) -> Result<(), BridgeError> {
@@ -118,7 +118,7 @@ impl OnlineBridge {
     /// Reconcile an existing prefab after a save restore. No new entity is spawned.
     pub fn adopt_existing(
         &mut self,
-        registry: &AgentRegistry,
+        registry: &NpcDomain,
         residency: &mut ResidencyRegistry,
         id: AgentId,
         binding: EntityBinding,
@@ -166,7 +166,7 @@ impl OnlineBridge {
     }
     pub fn materialize<B: AgentBackend>(
         &mut self,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         residency: &mut ResidencyRegistry,
         backend: &mut B,
         id: AgentId,
@@ -241,7 +241,7 @@ impl OnlineBridge {
     }
     pub fn dematerialize<B: AgentBackend>(
         &mut self,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         residency: &mut ResidencyRegistry,
         backend: &mut B,
         id: AgentId,
@@ -296,7 +296,7 @@ impl OnlineBridge {
     }
     pub fn reconcile_death<B: AgentBackend>(
         &mut self,
-        registry: &AgentRegistry,
+        registry: &NpcDomain,
         residency: &mut ResidencyRegistry,
         backend: &mut B,
         id: AgentId,

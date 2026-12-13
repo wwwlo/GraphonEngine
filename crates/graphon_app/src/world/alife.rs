@@ -1,4 +1,4 @@
-//! A-Life Play-session owner. The CPU core never imports World.
+//! World host for simulation services and A-Life gameplay.
 use super::*;
 use graphon_alife::*;
 pub use graphon_navigation::bake_region_portals;
@@ -15,28 +15,23 @@ mod inspector;
 pub use inspector::*;
 #[path = "alife_physics.rs"]
 mod physics_lod;
-use physics_lod::physics_key;
 pub use physics_lod::SuspendedPhysics;
 #[path = "alife_animation.rs"]
 mod animation_lod;
-use animation_lod::animation_key;
 pub use animation_lod::SuspendedAnimation;
 #[path = "alife_rendering.rs"]
 mod rendering_lod;
 use rendering_lod::rendering_key;
 #[path = "alife_audio.rs"]
 mod audio_lod;
-use audio_lod::audio_key;
+pub use audio_lod::SuspendedLoopClock;
 #[path = "alife_behavior.rs"]
 mod behavior_lod;
-use behavior_lod::behavior_key;
 pub use behavior_lod::SuspendedBehavior;
 #[path = "alife_navigation.rs"]
 mod navigation_lod;
-use navigation_lod::navigation_key;
 #[path = "alife_perception.rs"]
 mod perception_lod;
-use perception_lod::perception_key;
 #[path = "alife_render_quality.rs"]
 mod render_quality;
 use render_quality::MeshQualityCache;
@@ -382,6 +377,8 @@ pub struct AlifeSave {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub suspended_audio: BTreeMap<AgentId, u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub suspended_loop_clocks: BTreeMap<AgentId, SuspendedLoopClock>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub suspended_behavior: BTreeMap<AgentId, SuspendedBehavior>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub suspended_navigation: BTreeMap<AgentId, u64>,
@@ -410,7 +407,7 @@ pub struct QueuedRepresentation {
     pub priority: i32,
 }
 
-pub struct AlifeSession {
+pub struct SimulationSession {
     pub living: LivingWorld,
     // Runtime owners are transient; the actual graph state is keyed by AgentId in cognition.
     portable_graph_owners: BTreeMap<AgentId, (u64, u64)>,
@@ -453,11 +450,11 @@ pub struct AlifeSession {
     stream_primary: bool,
     dormant: BTreeMap<RegionId, DormantRegion>,
     opaque_shader_leases: BTreeMap<u64, OpaqueShaderLease>,
-    subsystems: graphon_simulation::SubsystemRepresentations<RegionId>,
     suspended_physics: BTreeMap<AgentId, SuspendedPhysics>,
     suspended_animation: BTreeMap<AgentId, SuspendedAnimation>,
     suspended_rendering: BTreeMap<AgentId, u64>,
     suspended_audio: BTreeMap<AgentId, u64>,
+    suspended_loop_clocks: BTreeMap<AgentId, SuspendedLoopClock>,
     suspended_behavior: BTreeMap<AgentId, SuspendedBehavior>,
     suspended_navigation: BTreeMap<AgentId, u64>,
     suspended_perception: BTreeMap<AgentId, u64>,
@@ -468,9 +465,12 @@ pub struct AlifeSession {
     audio_dispatch_budget: usize,
     subsystem_frame: u64,
 }
-impl AlifeSession {
+impl SimulationSession {
+    pub fn gameplay_enabled(&self) -> bool {
+        self.living.runtime().config().is_enabled()
+    }
+
     fn new(living: LivingWorld, primary: RegionId) -> Self {
-        let epoch = living.residency.epoch();
         Self {
             living,
             portable_graph_owners: BTreeMap::new(),
@@ -512,11 +512,11 @@ impl AlifeSession {
             stream_primary: false,
             dormant: BTreeMap::new(),
             opaque_shader_leases: BTreeMap::new(),
-            subsystems: graphon_simulation::SubsystemRepresentations::with_epoch(epoch, 1024, 64),
             suspended_physics: BTreeMap::new(),
             suspended_animation: BTreeMap::new(),
             suspended_rendering: BTreeMap::new(),
             suspended_audio: BTreeMap::new(),
+            suspended_loop_clocks: BTreeMap::new(),
             suspended_behavior: BTreeMap::new(),
             suspended_navigation: BTreeMap::new(),
             suspended_perception: BTreeMap::new(),
@@ -530,7 +530,7 @@ impl AlifeSession {
     }
     fn capture_portable_graphs(&mut self, world: &World) {
         for entry in &world.play_bg {
-            let Some(id) = self.living.bridge.agent_for(entry.entity) else {
+            let Some(id) = self.living.system.bridge.agent_for(entry.entity) else {
                 continue;
             };
             if self.portable_graph_owners.get(&id) != Some(&(entry.entity, entry.graph_uid))
@@ -565,7 +565,7 @@ impl AlifeSession {
     fn bind_portable_graphs(&mut self, world: &mut World, from_save: bool) {
         let mut owners = BTreeMap::new();
         for entry in &mut world.play_bg {
-            let Some(id) = self.living.bridge.agent_for(entry.entity) else {
+            let Some(id) = self.living.system.bridge.agent_for(entry.entity) else {
                 entry.rt.disable_resumable();
                 continue;
             };
@@ -582,6 +582,7 @@ impl AlifeSession {
             };
             if self
                 .living
+                .system
                 .bridge
                 .binding(id)
                 .is_none_or(|b| b.root != entry.entity)
@@ -647,10 +648,12 @@ impl AlifeSession {
     ) -> Result<(), String> {
         let t = self
             .living
+            .system
             .residency
             .begin(region, ResidencyState::Loading)
             .map_err(|e| format!("{e:?}"))?;
         self.living
+            .system
             .residency
             .finish_load(t, &ids)
             .map_err(|e| format!("{e:?}"))?;
@@ -669,14 +672,22 @@ impl AlifeSession {
             loaded: self
                 .static_entities
                 .keys()
-                .filter_map(|r| self.living.residency.entities(*r).map(|ids| (*r, ids)))
+                .filter_map(|r| {
+                    self.living
+                        .system
+                        .residency
+                        .entities(*r)
+                        .map(|ids| (*r, ids))
+                })
                 .collect(),
             bindings: self
                 .living
+                .system
                 .bridge
                 .agents()
                 .filter_map(|id| {
                     self.living
+                        .system
                         .bridge
                         .binding(id)
                         .map(|b| (id, b.root, b.entities.clone()))
@@ -684,6 +695,7 @@ impl AlifeSession {
                 .collect(),
             corpses: self
                 .living
+                .system
                 .bridge
                 .corpses()
                 .map(|(id, r, ids)| (id, r, ids.to_vec()))
@@ -707,15 +719,18 @@ impl AlifeSession {
             suspended_animation: self.suspended_animation.clone(),
             suspended_rendering: self.suspended_rendering.clone(),
             suspended_audio: self.suspended_audio.clone(),
+            suspended_loop_clocks: self.suspended_loop_clocks.clone(),
             suspended_behavior: self.suspended_behavior.clone(),
             suspended_navigation: self.suspended_navigation.clone(),
             suspended_perception: self.suspended_perception.clone(),
             render_quality: self.render_quality.clone(),
             auto_rendering: self.auto_rendering.clone(),
             billboard_materials: self.billboard_materials.clone(),
-            subsystem_budgets: self.subsystems.budgets().collect(),
-            failed_representations: self.subsystems.failures().cloned().collect(),
+            subsystem_budgets: self.living.system.subsystems.budgets().collect(),
+            failed_representations: self.living.system.subsystems.failures().cloned().collect(),
             queued_representations: self
+                .living
+                .system
                 .subsystems
                 .queued()
                 .map(|(token, priority)| QueuedRepresentation {
@@ -734,6 +749,7 @@ impl AlifeSession {
         }
         let uid = self
             .living
+            .system
             .residency
             .scene(region)
             .ok_or("unknown A-Life region")?;
@@ -758,6 +774,7 @@ impl AlifeSession {
         );
         let token = self
             .living
+            .system
             .residency
             .begin(region, ResidencyState::Loading)
             .map_err(|e| format!("{e:?}"))?;
@@ -787,7 +804,7 @@ impl AlifeSession {
                 Ok(())
             }
             Err(e) => {
-                let _ = self.living.residency.rollback(token);
+                let _ = self.living.system.residency.rollback(token);
                 Err(format!("{e:?}"))
             }
         }
@@ -806,12 +823,12 @@ impl AlifeSession {
             let prepared = match result {
                 Ok(Ok(scene)) => scene,
                 Ok(Err(e)) => {
-                    let _ = self.living.residency.rollback(token);
+                    let _ = self.living.system.residency.rollback(token);
                     log::warn!("A-Life region load: {e}");
                     continue;
                 }
                 Err(e) => {
-                    let _ = self.living.residency.rollback(token);
+                    let _ = self.living.system.residency.rollback(token);
                     log::warn!("A-Life region worker: {e:?}");
                     continue;
                 }
@@ -821,7 +838,7 @@ impl AlifeSession {
             let mut ready = match ReadyRegion::prepare(world, prepared) {
                 Ok(ready) => ready,
                 Err(e) => {
-                    let _ = self.living.residency.rollback(token);
+                    let _ = self.living.system.residency.rollback(token);
                     log::warn!("A-Life region prepare: {e:?}");
                     continue;
                 }
@@ -830,7 +847,7 @@ impl AlifeSession {
             if self.dormant.iter().any(|(region, snapshot)| {
                 *region != token.region && ready.ids.iter().any(|id| snapshot.entities.contains(id))
             }) {
-                let _ = self.living.residency.rollback(token);
+                let _ = self.living.system.residency.rollback(token);
                 log::warn!("A-Life region overlaps reserved dormant identity");
                 continue;
             }
@@ -842,7 +859,7 @@ impl AlifeSession {
             let names = if let Some(snapshot) = dormant {
                 let expected: BTreeSet<_> = snapshot.entities.iter().copied().collect();
                 if ready.ids.iter().copied().collect::<BTreeSet<_>>() != expected {
-                    let _ = self.living.residency.rollback(token);
+                    let _ = self.living.system.residency.rollback(token);
                     log::warn!("A-Life dormant entity identity mismatch");
                     continue;
                 }
@@ -852,7 +869,7 @@ impl AlifeSession {
                     .iter()
                     .any(|p| !p.matches(&ready.additive.particles))
                 {
-                    let _ = self.living.residency.rollback(token);
+                    let _ = self.living.system.residency.rollback(token);
                     log::warn!("A-Life dormant particle capacity mismatch");
                     continue;
                 }
@@ -862,7 +879,7 @@ impl AlifeSession {
                     match World::parse_alife_region_runtime(&snapshot.runtime, &expected) {
                         Ok(runtime) => Some(runtime),
                         Err(e) => {
-                            let _ = self.living.residency.rollback(token);
+                            let _ = self.living.system.residency.rollback(token);
                             log::warn!("A-Life dormant runtime: {e}");
                             continue;
                         }
@@ -880,7 +897,7 @@ impl AlifeSession {
                 .iter()
                 .any(|name| world.probe_volumes.iter().any(|p| p.name == *name))
             {
-                let _ = self.living.residency.rollback(token);
+                let _ = self.living.system.residency.rollback(token);
                 log::warn!("A-Life APV name collision");
                 continue;
             }
@@ -888,7 +905,7 @@ impl AlifeSession {
                 match self.prepare_object_transitions(&ready.additive, token.region, true) {
                     Ok(plan) => plan,
                     Err(e) => {
-                        let _ = self.living.residency.rollback(token);
+                        let _ = self.living.system.residency.rollback(token);
                         log::warn!("Simulation object attach preflight: {e}");
                         continue;
                     }
@@ -897,7 +914,7 @@ impl AlifeSession {
                 match self.prepare_authored_objects(&ready.additive, token.region) {
                     Ok(plan) => plan,
                     Err(e) => {
-                        let _ = self.living.residency.rollback(token);
+                        let _ = self.living.system.residency.rollback(token);
                         log::warn!("Simulation object authoring: {e}");
                         continue;
                     }
@@ -908,6 +925,7 @@ impl AlifeSession {
             let mut backend = WorldRegionBackend { world, nav: None };
             let result = self
                 .living
+                .system
                 .residency
                 .commit_load(token, ready, &mut backend);
             match result {
@@ -919,7 +937,7 @@ impl AlifeSession {
                         token.region,
                         backend
                             .world
-                            .alife_region_entities(token.region, &self.living.residency),
+                            .alife_region_entities(token.region, &self.living.system.residency),
                     );
                     self.region_probes.insert(token.region, names);
                     self.confirm_object_transitions(object_transitions, true);
@@ -927,7 +945,7 @@ impl AlifeSession {
                     self.strip_suspended_behavior(backend.world, Some(token.region));
                     self.strip_suspended_perception(backend.world, Some(token.region));
                     self.living
-                        .runtime_mut()
+                        .system
                         .register_resident_objects(authored_objects)
                         .expect("prevalidated authored objects on owner thread");
                     self.dormant.remove(&token.region);
@@ -938,7 +956,7 @@ impl AlifeSession {
                     backend.world.rebuild_ui();
                 }
                 Err(e) => {
-                    let _ = self.living.residency.rollback(token);
+                    let _ = self.living.system.residency.rollback(token);
                     log::warn!("A-Life region attach: {e:?}");
                 }
             }
@@ -962,7 +980,7 @@ impl AlifeSession {
         }
         self.pending.remove(&id);
         self.ready_regions.retain(|c| c.id != id);
-        let _ = self.living.residency.rollback(token);
+        let _ = self.living.system.residency.rollback(token);
     }
     fn auto_stream(&mut self, world: &mut World) {
         use graphon_simulation::{plan_streaming, StreamingInput, StreamingRequest};
@@ -973,18 +991,25 @@ impl AlifeSession {
             }
             let distance = policy.distance(world.play_cam.pos);
             if distance == 0. {
-                let _ = self.living.residency.pin(policy.region, Pin::Observer);
+                let _ = self
+                    .living
+                    .system
+                    .residency
+                    .pin(policy.region, Pin::Observer);
             } else {
-                self.living.residency.unpin(policy.region, Pin::Observer);
+                self.living
+                    .system
+                    .residency
+                    .unpin(policy.region, Pin::Observer);
             }
-            if let Some(state) = self.living.residency.state(policy.region) {
+            if let Some(state) = self.living.system.residency.state(policy.region) {
                 self.streaming_inputs.push(StreamingInput {
                     region: policy.region,
                     state,
                     distance,
                     load_distance: policy.load_distance,
                     unload_distance: policy.unload_distance,
-                    pinned: self.living.residency.pinned(policy.region),
+                    pinned: self.living.system.residency.pinned(policy.region),
                 });
             }
         }
@@ -1025,7 +1050,7 @@ impl AlifeSession {
             return Ok(Vec::new());
         }
         if author.version != SceneAlifeAuthoring::VERSION
-            || self.living.residency.scene(region) != Some(author.scene)
+            || self.living.system.residency.scene(region) != Some(author.scene)
         {
             return Err("invalid simulation entity authoring scene".into());
         }
@@ -1034,7 +1059,12 @@ impl AlifeSession {
             if author.components.iter().any(|n| {
                 n.entity == entity.node_uid
                     && matches!(n.component, SceneAlifeComponent::Agent { .. })
-            }) || self.living.bridge.agent_for(entity.node_uid).is_some()
+            }) || self
+                .living
+                .system
+                .bridge
+                .agent_for(entity.node_uid)
+                .is_some()
             {
                 return Err("authored simulation object conflicts with NPC ownership".into());
             }
@@ -1072,25 +1102,14 @@ impl AlifeSession {
         region: RegionId,
         resident: bool,
     ) -> Result<Vec<(AgentId, [f32; 16])>, String> {
-        let registry = self.living.runtime().registry();
+        let registry = self.living.system.entities();
         let mut plan = Vec::new();
         for object in registry
             .objects()
             .filter(|o| o.lifecycle().existence().is_alive() && o.payload().region == region)
         {
             let id = object.persistent_id();
-            if [
-                physics_key(id),
-                animation_key(id),
-                rendering_key(id),
-                audio_key(id),
-                behavior_key(id),
-                navigation_key(id),
-                perception_key(id),
-            ]
-            .into_iter()
-            .any(|key| self.subsystems.pending(key).is_some())
-            {
+            if self.living.system.subsystems.has_pending(id) {
                 return Err("pending subsystem transition".into());
             }
             self.validate_animation_node(world, id, !resident)?;
@@ -1117,7 +1136,7 @@ impl AlifeSession {
                 .to_cols_array();
             registry
                 .validate_object_residency(id, resident, transform)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| format!("simulation object {id:?}: {e:?}"))?;
             plan.push((id, transform));
         }
         Ok(plan)
@@ -1125,42 +1144,29 @@ impl AlifeSession {
     fn confirm_object_transitions(&mut self, plan: Vec<(AgentId, [f32; 16])>, resident: bool) {
         for (id, transform) in plan {
             self.living
-                .runtime_mut()
+                .system
                 .confirm_object_residency(id, resident, transform)
                 .expect("prevalidated synchronous region transition");
-            if !resident {
-                for key in [
-                    physics_key(id),
-                    animation_key(id),
-                    rendering_key(id),
-                    audio_key(id),
-                    behavior_key(id),
-                    navigation_key(id),
-                    perception_key(id),
-                ] {
-                    self.subsystems
-                        .forget_binding(key)
-                        .expect("no in-flight subsystem transition");
-                }
-            }
         }
     }
     fn unload(&mut self, world: &mut World, region: RegionId) -> Result<(), String> {
         if region == self.primary && !self.stream_primary {
             return Err("primary region is pinned".into());
         }
-        if self.living.residency.pinned(region) {
+        if self.living.system.residency.pinned(region) {
             return Err("region is pinned".into());
         }
         let object_transitions = self.prepare_object_transitions(world, region, false)?;
         let snapshot = self.capture_dormant(world, region)?;
         let token = self
             .living
+            .system
             .residency
             .begin(region, ResidencyState::Unloading)
             .map_err(|e| format!("{e:?}"))?;
         let mut backend = WorldRegionBackend { world, nav: None };
         self.living
+            .system
             .residency
             .commit_unload(token, &mut backend)
             .map_err(|e| format!("{e:?}"))?;
@@ -1176,7 +1182,7 @@ impl AlifeSession {
         backend.world.rebuild_ui();
         self.loot_visuals.retain(|_, v| v.region != region);
         self.static_entities.remove(&region);
-        self.living.bridge.forget_region_corpses(region);
+        self.living.system.bridge.forget_region_corpses(region);
         self.dormant.insert(region, snapshot);
         self.gc_pending = true;
         self.collect_unused_assets(backend.world);
@@ -1890,8 +1896,77 @@ impl World {
         self.play_fixed_previous.retain(|id, _| !set.contains(id));
         self.bg_spatial_stamp = f32::NEG_INFINITY;
     }
+    pub(super) fn start_simulation(&mut self) {
+        if self.project.alife.is_enabled() {
+            self.alife_start();
+        }
+        if self.simulation_session.is_none() {
+            if let Err(error) = self.start_scene_simulation() {
+                log::warn!("scene simulation: {error}");
+            }
+        }
+    }
+
+    /// A single scene needs neither world definitions nor NPC services.
+    /// Unsaved scenes have a session-local scene ID, never written to asset metadata.
+    pub(super) fn start_scene_simulation(&mut self) -> Result<(), String> {
+        if !self.playing || self.simulation_session.is_some() {
+            return Err("scene simulation requires a fresh Play session".into());
+        }
+        let author = self.alife_authoring.as_ref();
+        let region = author
+            .and_then(|a| {
+                a.components.iter().find_map(|node| match &node.component {
+                    SceneAlifeComponent::Region { region, .. } => Some(*region),
+                    _ => None,
+                })
+            })
+            .unwrap_or_else(|| RegionId::new(1).unwrap());
+        let path = self.scene_path.replace('\\', "/");
+        let rel = path.strip_prefix("assets/").unwrap_or(&path);
+        let scene = self
+            .assets
+            .uid_of(rel)
+            .and_then(|uid| AssetUid::new(uid).ok())
+            .or_else(|| author.map(|a| a.scene))
+            .unwrap_or_else(|| AssetUid::new(u64::MAX).unwrap());
+        let mut living = LivingWorld::scene_only();
+        living.system.navigation = NavigationSystem::from_definitions(
+            vec![RegionDefinition { id: region, scene }],
+            Vec::new(),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        living
+            .system
+            .residency
+            .register(region, scene)
+            .map_err(|e| format!("{e:?}"))?;
+        let mut session = SimulationSession::new(living, region);
+        session.mark_loaded(region, self.alife_entity_ids(), self.navmesh.clone())?;
+        session
+            .living
+            .system
+            .residency
+            .pin(region, Pin::Session)
+            .map_err(|e| format!("{e:?}"))?;
+        let objects = session.prepare_authored_objects(self, region)?;
+        session
+            .living
+            .system
+            .register_resident_objects(objects)
+            .map_err(|e| format!("{e:?}"))?;
+        self.simulation_session = Some(session);
+        Ok(())
+    }
+
+    pub fn alife_gameplay_active(&self) -> bool {
+        self.simulation_session
+            .as_ref()
+            .is_some_and(SimulationSession::gameplay_enabled)
+    }
+
     pub fn alife_start(&mut self) {
-        if !self.project.alife.is_enabled() || self.alife_session.is_some() {
+        if !self.project.alife.is_enabled() || self.simulation_session.is_some() {
             return;
         }
         let config_root = self
@@ -2015,14 +2090,14 @@ impl World {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => log::warn!("A-Life quests {}: {e}", quests_path.display()),
             }
-            if let Some(s) = self.alife_session.as_mut() {
+            if let Some(s) = self.simulation_session.as_mut() {
                 s.initial = true;
             }
             self.alife_frame(0.0);
         }
     }
     pub fn alife_start_definition(&mut self, mut def: AlifeWorldDefinition) -> Result<(), String> {
-        if !self.playing || !self.project.alife.is_enabled() || self.alife_session.is_some() {
+        if !self.playing || !self.project.alife.is_enabled() || self.simulation_session.is_some() {
             return Err("A-Life requires an opt-in Play session".into());
         }
         if self.alife_authoring.is_some() {
@@ -2030,7 +2105,7 @@ impl World {
         }
         self.alife_merge_authored(&mut def)?;
         let portal_yaw = self.alife_resolve_portal_markers(&mut def)?;
-        let mut registry = AgentRegistry::default();
+        let mut registry = NpcDomain::default();
         for a in &def.agents {
             if !a.presentation.valid() {
                 return Err("invalid agent presentation".into());
@@ -2047,11 +2122,13 @@ impl World {
         living
             .configure_channel_lod(def.channel_lod.clone())
             .map_err(|e| format!("{e:?}"))?;
-        living.navigation = NavigationSystem::from_definitions(def.regions.clone(), def.portals)
-            .map_err(|e| format!("{e:?}"))?;
+        living.system.navigation =
+            NavigationSystem::from_definitions(def.regions.clone(), def.portals)
+                .map_err(|e| format!("{e:?}"))?;
         let mut navmeshes = BTreeMap::new();
         for r in &def.regions {
             living
+                .system
                 .residency
                 .register(r.id, r.scene)
                 .map_err(|e| format!("{e:?}"))?;
@@ -2068,6 +2145,7 @@ impl World {
         let authored_bakes: BTreeSet<_> = def.local_bakes.iter().map(|b| b.region).collect();
         for bake in def.local_bakes {
             living
+                .system
                 .navigation
                 .set_bake(bake)
                 .map_err(|e| format!("{e:?}"))?;
@@ -2075,7 +2153,7 @@ impl World {
         for r in &def.regions {
             if !authored_bakes.contains(&r.id) {
                 let bake = if let Some(nav) = navmeshes.get(&r.id) {
-                    bake_region_portals(&living.navigation, r.id, nav, quantum)
+                    bake_region_portals(&living.system.navigation, r.id, nav, quantum)
                 } else {
                     RegionNavBake {
                         region: r.id,
@@ -2083,6 +2161,7 @@ impl World {
                     }
                 };
                 living
+                    .system
                     .navigation
                     .set_bake(bake)
                     .map_err(|e| format!("{e:?}"))?;
@@ -2095,14 +2174,20 @@ impl World {
         }
         let mut presentation = BTreeMap::new();
         for a in def.agents {
-            if living.navigation.region(a.region).is_none() {
+            if living.system.navigation.region(a.region).is_none() {
                 return Err("agent references unknown region".into());
             }
             if let Some(to) = a.destination {
                 let nav = navmeshes
                     .get(&a.region)
                     .ok_or("agent route requires region NavMesh")?;
-                let paths = start_paths(&living.navigation, a.region, a.position, nav, quantum);
+                let paths = start_paths(
+                    &living.system.navigation,
+                    a.region,
+                    a.position,
+                    nav,
+                    quantum,
+                );
                 living
                     .set_destination_from_paths_profile(
                         a.id,
@@ -2124,7 +2209,7 @@ impl World {
             || def
                 .streaming
                 .iter()
-                .any(|p| !p.valid() || living.navigation.region(p.region).is_none())
+                .any(|p| !p.valid() || living.system.navigation.region(p.region).is_none())
             || def
                 .streaming
                 .iter()
@@ -2136,7 +2221,7 @@ impl World {
             return Err("invalid streaming policy or budget".into());
         }
         living.initialize_decisions();
-        let mut session = AlifeSession::new(living, def.primary);
+        let mut session = SimulationSession::new(living, def.primary);
         session.names = AlifeDisplayNames::load(&self.project_path);
         session.portal_yaw = portal_yaw;
         session.stream_primary = def.stream_primary;
@@ -2155,12 +2240,13 @@ impl World {
         let authored = session.prepare_authored_objects(self, def.primary)?;
         session
             .living
-            .runtime_mut()
+            .system
             .register_resident_objects(authored)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("{e:?}"))?;
         if !session.stream_primary {
             session
                 .living
+                .system
                 .residency
                 .pin(def.primary, Pin::Session)
                 .map_err(|e| format!("{e:?}"))?;
@@ -2178,10 +2264,11 @@ impl World {
         }
         session
             .living
+            .system
             .residency
             .pin(def.primary, Pin::Player)
             .map_err(|e| format!("{e:?}"))?;
-        self.alife_session = Some(session);
+        self.simulation_session = Some(session);
         Ok(())
     }
     fn alife_resolve_portal_markers(
@@ -2245,7 +2332,10 @@ impl World {
         opaque_shader_fingerprints(self)
     }
     pub fn alife_player_region(&self) -> Option<RegionId> {
-        self.alife_session.as_ref().map(|s| s.player_region)
+        self.simulation_session
+            .as_ref()
+            .filter(|s| s.gameplay_enabled())
+            .map(|s| s.player_region)
     }
     /// Transfer a closed player/vehicle assembly through a loaded portal.
     /// Descendants, joint-connected bodies and complete prefab instances
@@ -2259,7 +2349,7 @@ impl World {
         radius: f32,
         half_height: f32,
     ) -> Result<(), String> {
-        let mut s = self.alife_session.take().ok_or("no A-Life session")?;
+        let mut s = self.simulation_session.take().ok_or("no A-Life session")?;
         let result = (|| {
             if !self.playing
                 || ![root_height, radius, half_height]
@@ -2271,6 +2361,7 @@ impl World {
             }
             let portal = s
                 .living
+                .system
                 .navigation
                 .portal(portal_id)
                 .cloned()
@@ -2278,10 +2369,10 @@ impl World {
             if portal.from != s.player_region || !NavigationGraph::allowed(&portal, class) {
                 return Err("player portal is closed or in another region".into());
             }
-            if !s.living.residency.loaded(portal.to) {
+            if !s.living.system.residency.loaded(portal.to) {
                 return Err("destination region is not loaded; request it first".into());
             }
-            if s.living.bridge.agent_for(root).is_some() {
+            if s.living.system.bridge.agent_for(root).is_some() {
                 return Err("use the agent bridge for an A-Life NPC".into());
             }
             let Some(object) = self.instances.iter().find(|o| o.id == root) else {
@@ -2334,7 +2425,7 @@ impl World {
             }
             if ids
                 .iter()
-                .any(|id| s.living.bridge.agent_for(*id).is_some())
+                .any(|id| s.living.system.bridge.agent_for(*id).is_some())
             {
                 return Err("assembly contains an independently owned NPC".into());
             }
@@ -2346,6 +2437,7 @@ impl World {
             }
             let entities: Vec<_> = ids.iter().copied().collect();
             s.living
+                .system
                 .residency
                 .validate_transfer(portal.from, portal.to, &entities)
                 .map_err(|e| format!("{e:?}"))?;
@@ -2396,16 +2488,10 @@ impl World {
             // Preflight logical ownership and generation before touching physics.
             let mut relocations = Vec::new();
             for node in &ids {
-                let registry = s.living.runtime().registry();
+                let registry = s.living.system.entities();
                 if let Some(id) = registry.object_for_node(*node) {
-                    if s.subsystems.pending(physics_key(id)).is_some()
+                    if s.living.system.subsystems.has_pending(id)
                         || s.suspended_physics.contains_key(&id)
-                        || s.subsystems.pending(animation_key(id)).is_some()
-                        || s.subsystems.pending(rendering_key(id)).is_some()
-                        || s.subsystems.pending(audio_key(id)).is_some()
-                        || s.subsystems.pending(behavior_key(id)).is_some()
-                        || s.subsystems.pending(navigation_key(id)).is_some()
-                        || s.subsystems.pending(perception_key(id)).is_some()
                     {
                         return Err(
                             "resume physics and drain transitions before portal transfer".into(),
@@ -2431,76 +2517,111 @@ impl World {
                 .map_err(|e| e.to_string())?;
             self.alife_transform_assembly(&ids, motion, rotation)?;
             s.living
+                .system
                 .residency
                 .transfer_entities(portal.from, portal.to, &entities)
                 .expect("prevalidated synchronous residency transfer");
             s.living
-                .runtime_mut()
+                .system
                 .relocate_objects(portal.from, portal.to, &relocations)
                 .expect("prevalidated synchronous persistent relocation");
-            for (id, _, _) in &relocations {
-                for key in [
-                    physics_key(*id),
-                    animation_key(*id),
-                    rendering_key(*id),
-                    audio_key(*id),
-                    behavior_key(*id),
-                    navigation_key(*id),
-                    perception_key(*id),
-                ] {
-                    s.subsystems
-                        .forget_binding(key)
-                        .expect("no in-flight portal transition");
-                }
-            }
+
             s.living
+                .system
                 .residency
                 .pin(portal.to, Pin::Player)
                 .map_err(|e| format!("{e:?}"))?;
-            s.living.residency.unpin(portal.from, Pin::Player);
+            s.living.system.residency.unpin(portal.from, Pin::Player);
             s.player_region = portal.to;
             Ok(())
         })();
-        self.alife_session = Some(s);
+        self.simulation_session = Some(s);
         result
     }
+    /// Register an additive scene in a Play session without a gameplay world definition.
+    pub fn simulation_register_region(
+        &mut self,
+        id: RegionId,
+        scene: AssetUid,
+    ) -> Result<(), String> {
+        let session = self
+            .simulation_session
+            .as_mut()
+            .ok_or("no simulation session")?;
+        if session.gameplay_enabled() {
+            return Err("gameplay regions are defined by the world definition".into());
+        }
+        let system = &mut session.living.system;
+        if system.residency.scene(id).is_some()
+            || system.navigation.regions().any(|r| r.scene == scene)
+        {
+            return Err("duplicate region or scene".into());
+        }
+        if self.assets.path_of(scene.get()).is_none() {
+            return Err("region scene UID not resolved".into());
+        }
+        system
+            .navigation
+            .add_region(RegionDefinition { id, scene })
+            .map_err(|e| format!("{e:?}"))?;
+        system
+            .residency
+            .register(id, scene)
+            .map_err(|e| format!("{e:?}"))
+    }
+
     pub fn alife_request_region(&mut self, region: RegionId) -> Result<(), String> {
-        let mut s = self.alife_session.take().ok_or("no A-Life session")?;
+        self.simulation_request_region(region)
+    }
+
+    pub fn simulation_request_region(&mut self, region: RegionId) -> Result<(), String> {
+        let mut s = self
+            .simulation_session
+            .take()
+            .ok_or("no simulation session")?;
         let result = s.request_load(self, region);
-        self.alife_session = Some(s);
+        self.simulation_session = Some(s);
         result
     }
     pub fn alife_cancel_region_load(&mut self, region: RegionId) -> Result<(), String> {
-        let s = self.alife_session.as_mut().ok_or("no A-Life session")?;
-        if s.living.residency.state(region) != Some(ResidencyState::Loading) {
+        let s = self
+            .simulation_session
+            .as_mut()
+            .ok_or("no A-Life session")?;
+        if s.living.system.residency.state(region) != Some(ResidencyState::Loading) {
             return Err("region is not loading".into());
         }
-        if s.living.residency.pinned(region) {
+        if s.living.system.residency.pinned(region) {
             return Err("region is pinned".into());
         }
         s.cancel_load(region);
         Ok(())
     }
     pub fn alife_unload_region(&mut self, region: RegionId) -> Result<(), String> {
-        let mut s = self.alife_session.take().ok_or("no A-Life session")?;
+        self.simulation_unload_region(region)
+    }
+
+    pub fn simulation_unload_region(&mut self, region: RegionId) -> Result<(), String> {
+        let mut s = self.simulation_session.take().ok_or("no A-Life session")?;
         s.capture_portable_graphs(self);
         let result = s.unload(self, region);
         s.bind_portable_graphs(self, false);
-        self.alife_session = Some(s);
+        self.simulation_session = Some(s);
         result
     }
     pub fn alife_pin_region(&mut self, region: RegionId, pin: Pin) -> Result<(), String> {
-        self.alife_session
+        self.simulation_session
             .as_mut()
             .ok_or("no A-Life session")?
             .living
+            .system
             .residency
             .pin(region, pin)
             .map_err(|e| format!("{e:?}"))
     }
     pub fn alife_unpin_region(&mut self, region: RegionId, pin: Pin) {
-        if let Some(s) = self.alife_session.as_mut() {
-            s.living.residency.unpin(region, pin);
+        if let Some(s) = self.simulation_session.as_mut() {
+            s.living.system.residency.unpin(region, pin);
         }
     }
     /// Ordinary gameplay spawns (not bridge-owned NPCs) acquire region
@@ -2511,7 +2632,7 @@ impl World {
         ids: &[u64],
         position: Vec3,
     ) -> Result<(), String> {
-        let Some(s) = self.alife_session.as_mut() else {
+        let Some(s) = self.simulation_session.as_mut() else {
             return Ok(());
         };
         if !position.is_finite() {
@@ -2520,11 +2641,12 @@ impl World {
         let region = s
             .streaming
             .iter()
-            .filter(|p| s.living.residency.loaded(p.region) && p.distance(position) == 0.)
+            .filter(|p| s.living.system.residency.loaded(p.region) && p.distance(position) == 0.)
             .map(|p| p.region)
             .min()
             .unwrap_or(s.player_region);
         s.living
+            .system
             .residency
             .adopt_entities(region, ids)
             .map_err(|e| format!("regional spawn: {e:?}"))
@@ -2548,23 +2670,25 @@ impl World {
             return Err("unsupported simulation node kind".into());
         }
         let s = self
-            .alife_session
+            .simulation_session
             .as_mut()
             .ok_or("no Simulation LOD session")?;
-        if s.living.bridge.agent_for(node_uid).is_some() {
+        if s.living.system.bridge.agent_for(node_uid).is_some() {
             return Err("node already owned by NPC".into());
         }
         let region = s
             .living
+            .system
             .residency
             .owner(node_uid)
             .ok_or("simulation node has no region owner")?;
-        if !s.living.residency.loaded(region) {
+        if !s.living.system.residency.loaded(region) {
             return Err("simulation node region not loaded".into());
         }
-        let runtime = s.living.runtime_mut();
-        let id = runtime
-            .register_object(
+        let objects = s
+            .living
+            .system
+            .register_resident_objects(vec![(
                 kind,
                 profile,
                 SimulationObjectState {
@@ -2572,35 +2696,32 @@ impl World {
                     region,
                     transform,
                 },
-            )
-            .map_err(|e| e.to_string())?;
-        runtime
-            .confirm_object_residency(id, true, transform)
-            .map_err(|e| e.to_string())?;
-        Ok(id)
+            )])
+            .map_err(|e| format!("{e:?}"))?;
+        Ok(objects[0])
     }
     pub fn simulation_object_for_node(&self, node_uid: u64) -> Option<AgentId> {
-        self.alife_session
+        self.simulation_session
             .as_ref()?
             .living
-            .runtime()
-            .registry()
+            .system
+            .entities()
             .object_for_node(node_uid)
     }
     pub fn simulation_object(&self, id: AgentId) -> Option<&SimulationObjectRecord> {
-        self.alife_session
+        self.simulation_session
             .as_ref()?
             .living
-            .runtime()
-            .registry()
+            .system
+            .entities()
             .object(id)
     }
     pub(super) fn alife_on_destroy(&mut self, id: u64, previous: Option<Mat4>) {
-        if let Some(s) = self.alife_session.as_mut() {
-            let runtime = s.living.runtime_mut();
-            if let Some(object) = runtime.registry().object_for_node(id).filter(|object| {
+        if let Some(s) = self.simulation_session.as_mut() {
+            let system = &mut s.living.system;
+            if let Some(object) = system.entities().object_for_node(id).filter(|object| {
                 previous.is_some()
-                    && runtime.registry().object(*object).is_some_and(|o| {
+                    && system.entities().object(*object).is_some_and(|o| {
                         o.lifecycle().representation()
                             == graphon_simulation::RepresentationPhase::Attached
                     })
@@ -2609,47 +2730,32 @@ impl World {
                     .filter(|m| m.is_finite())
                     .map(|m| m.to_cols_array())
                     .unwrap_or_else(|| {
-                        runtime
-                            .registry()
+                        system
+                            .entities()
                             .object(object)
                             .unwrap()
                             .payload()
                             .transform
                     });
-                if let Err(e) = runtime
-                    .confirm_object_residency(object, false, transform)
-                    .and_then(|_| runtime.destroy_object(object))
-                {
-                    log::error!("Simulation object destruction: {e}");
+                if let Err(e) = system.destroy_resident(object, transform) {
+                    log::error!("Simulation object destruction: {e:?}");
                 } else {
                     s.suspended_physics.remove(&object);
                     s.suspended_animation.remove(&object);
                     s.suspended_rendering.remove(&object);
                     s.suspended_audio.remove(&object);
+                    s.suspended_loop_clocks.remove(&object);
                     s.suspended_behavior.remove(&object);
                     s.suspended_navigation.remove(&object);
                     s.suspended_perception.remove(&object);
                     s.render_quality.remove(&object);
                     s.disable_auto_rendering(object);
                     s.billboard_materials.remove(&object);
-                    for key in [
-                        physics_key(object),
-                        animation_key(object),
-                        rendering_key(object),
-                        audio_key(object),
-                        behavior_key(object),
-                        navigation_key(object),
-                        perception_key(object),
-                    ] {
-                        s.subsystems
-                            .forget_binding(key)
-                            .expect("owner-thread destruction");
-                    }
                 }
             }
-            s.living.residency.release_entity(id);
-            s.living.bridge.forget_child(id);
-            s.living.bridge.forget_corpse_entity(id);
+            s.living.system.residency.release_entity(id);
+            s.living.system.bridge.forget_child(id);
+            s.living.system.bridge.forget_corpse_entity(id);
             s.gc_pending = true;
         }
     }
@@ -2660,16 +2766,17 @@ impl World {
         graph: &crate::behavior_graph::BehaviorGraph,
         rt: &crate::behavior_graph::BgRuntime,
     ) -> bool {
-        let Some(s) = self.alife_session.as_ref() else {
+        let Some(s) = self.simulation_session.as_ref() else {
             return false;
         };
-        let Some(id) = s.living.bridge.agent_for(entity) else {
+        let Some(id) = s.living.system.bridge.agent_for(entity) else {
             return false;
         };
         let Some(record) = s.living.runtime().registry().get(id) else {
             return false;
         };
         s.living
+            .system
             .bridge
             .binding(id)
             .is_some_and(|b| b.root == entity)
@@ -2684,10 +2791,10 @@ impl World {
                     .is_none_or(|at| at > s.living.runtime().clock().tick()))
     }
     pub(super) fn alife_behavior_interval(&self, entity: u64) -> f32 {
-        let Some(s) = self.alife_session.as_ref() else {
+        let Some(s) = self.simulation_session.as_ref() else {
             return 0.;
         };
-        let Some(id) = s.living.bridge.agent_for(entity) else {
+        let Some(id) = s.living.system.bridge.agent_for(entity) else {
             return 0.;
         };
         let lod = s.living.behavior_lod(id);
@@ -2707,38 +2814,51 @@ impl World {
         (micros.get() as f64 / 1e6).min(f64::from(f32::MAX)) as f32
     }
     pub fn alife_nav_for(&self, entity: u64) -> Option<Arc<crate::nav::NavMeshData>> {
-        if let Some(s) = &self.alife_session {
+        if let Some(s) = &self.simulation_session {
+            if !s.gameplay_enabled()
+                && s.living.system.residency.owner(entity).unwrap_or(s.primary) == s.primary
+            {
+                return self.navmesh.clone();
+            }
             if let Some(region) = s
                 .living
+                .system
                 .bridge
                 .agent_for(entity)
-                .and_then(|id| s.living.bridge.region(id))
-                .or_else(|| s.living.residency.owner(entity))
+                .and_then(|id| s.living.system.bridge.region(id))
+                .or_else(|| s.living.system.residency.owner(entity))
             {
                 return s.navmeshes.get(&region).cloned();
             }
         }
-        if let Some(s) = &self.alife_session {
+        if let Some(s) = &self.simulation_session {
             return s.navmeshes.get(&s.player_region).cloned();
         }
         self.navmesh.clone()
     }
     pub(super) fn alife_frame(&mut self, dt: f32) {
-        let Some(mut s) = self.alife_session.take() else {
+        let Some(mut s) = self.simulation_session.take() else {
             return;
         };
         s.subsystem_frame = s
             .subsystem_frame
             .checked_add(1)
             .expect("subsystem frame counter exhausted");
-        s.subsystems.begin_frame(s.subsystem_frame);
+        s.living.system.subsystems.begin_frame(s.subsystem_frame);
+        if !s.gameplay_enabled() {
+            s.poll_loads(self);
+            s.process_subsystems(self);
+            s.process_auto_rendering(self);
+            self.simulation_session = Some(s);
+            return;
+        }
         s.capture_portable_graphs(self);
         let mut volumes = vec![ObservationVolume {
             region: s.player_region,
             position: self.play_cam.pos.to_array(),
             radius: 96.0,
         }];
-        for agent in s.living.bridge.agents().take(2048) {
+        for agent in s.living.system.bridge.agents().take(2048) {
             if let Some(r) = s.living.runtime().registry().get(agent) {
                 volumes.push(ObservationVolume {
                     region: r.region,
@@ -2772,7 +2892,7 @@ impl World {
                     let Some(agent) = AgentId::new(delivery.listener).ok() else {
                         continue;
                     };
-                    let Some(binding) = s.living.bridge.binding(agent) else {
+                    let Some(binding) = s.living.system.bridge.binding(agent) else {
                         continue;
                     };
                     let event = &delivery.event;
@@ -2805,7 +2925,7 @@ impl World {
             }
         }
         let mut candidates: BTreeSet<_> = s.living.lod.tracked().collect();
-        candidates.extend(s.living.bridge.agents());
+        candidates.extend(s.living.system.bridge.agents());
         candidates.extend(s.living.channel_lod().tracked());
         if !s.living.channel_lod().config().is_empty() {
             candidates.extend(s.living.runtime().registry().channel_preferred());
@@ -2817,7 +2937,7 @@ impl World {
                 .filter(|(_, p)| p.critical)
                 .map(|(id, _)| *id),
         );
-        for r in s.living.navigation.regions() {
+        for r in s.living.system.navigation.regions() {
             candidates.extend(
                 s.living.spatial.query(
                     r.id,
@@ -2846,7 +2966,7 @@ impl World {
                 Some(LodInput {
                     agent: r.id,
                     distance,
-                    resident: s.living.residency.loaded(r.region),
+                    resident: s.living.system.residency.loaded(r.region),
                     critical: s.presentation.get(&id).is_some_and(|p| p.critical),
                     visible,
                     audible: distance < 15.,
@@ -2856,22 +2976,24 @@ impl World {
             .collect();
         let regions = s
             .living
+            .system
             .bridge
             .agents()
             .filter_map(|id| {
                 Some((
-                    s.living.bridge.binding(id)?.root,
-                    s.living.bridge.region(id)?,
+                    s.living.system.bridge.binding(id)?.root,
+                    s.living.system.bridge.region(id)?,
                 ))
             })
             .collect();
         let root_agents = s
             .living
+            .system
             .bridge
             .agents()
-            .filter_map(|id| Some((s.living.bridge.binding(id)?.root, id)))
+            .filter_map(|id| Some((s.living.system.bridge.binding(id)?.root, id)))
             .collect();
-        let was_online: BTreeSet<_> = s.living.bridge.agents().collect();
+        let was_online: BTreeSet<_> = s.living.system.bridge.agents().collect();
         let mut backend = WorldAgentBackend {
             world: self,
             primary: s.primary,
@@ -2904,7 +3026,10 @@ impl World {
             } else {
                 s.retry_lod.remove(&id);
             }
-            if result.is_ok() && was_online.contains(&id) && s.living.bridge.binding(id).is_none() {
+            if result.is_ok()
+                && was_online.contains(&id)
+                && s.living.system.bridge.binding(id).is_none()
+            {
                 if let Some(t) =
                     s.living.travel(id).cloned().filter(|t| {
                         matches!(t.status, TravelStatus::Moving | TravelStatus::Waiting)
@@ -2913,7 +3038,7 @@ impl World {
                     let record = s.living.runtime().registry().get(id).unwrap();
                     let paths = s.navmeshes.get(&record.region).map(|nav| {
                         start_paths(
-                            &s.living.navigation,
+                            &s.living.system.navigation,
                             record.region,
                             record.position,
                             nav,
@@ -2992,7 +3117,7 @@ impl World {
                 .config()
                 .contains_key(&SimulationChannel::Physics)
             {
-                for id in s.living.bridge.agents() {
+                for id in s.living.system.bridge.agents() {
                     let Some(lod) = s
                         .living
                         .channel_lod()
@@ -3006,7 +3131,7 @@ impl World {
                         AiLod::Abstract => 6,
                         AiLod::Strategic => 4,
                     };
-                    if let Some(binding) = s.living.bridge.binding(id) {
+                    if let Some(binding) = s.living.system.bridge.binding(id) {
                         for &entity in &binding.entities {
                             if physics.body_kind(entity) == Some(graphon_physics::BodyKind::Dynamic)
                                 && physics.velocity_iteration_cap(entity) != Some(cap)
@@ -3034,7 +3159,7 @@ impl World {
         {
             for input in &inputs {
                 let id = input.agent;
-                let online = s.living.bridge.binding(id).is_some();
+                let online = s.living.system.bridge.binding(id).is_some();
                 let animation = if !online {
                     AiLod::Strategic
                 } else if s.suspended_animation.contains_key(&id) {
@@ -3138,7 +3263,7 @@ impl World {
                     String::new(),
                 ),
             };
-            let Some(root) = s.living.bridge.binding(agent).map(|b| b.root) else {
+            let Some(root) = s.living.system.bridge.binding(agent).map(|b| b.root) else {
                 continue;
             };
             <World as crate::behavior_graph::BgHost>::post_event(
@@ -3162,23 +3287,26 @@ impl World {
         }
         if was_online
             .iter()
-            .any(|id| s.living.bridge.binding(*id).is_none())
+            .any(|id| s.living.system.bridge.binding(*id).is_none())
         {
             s.gc_pending = true;
         }
         s.sync_loot_visuals(self);
         s.collect_unused_assets(self);
-        self.alife_session = Some(s);
+        self.simulation_session = Some(s);
     }
     pub(super) fn alife_after_gameplay(&mut self) {
-        let Some(mut s) = self.alife_session.take() else {
+        if !self.alife_gameplay_active() {
+            return;
+        }
+        let Some(mut s) = self.simulation_session.take() else {
             return;
         };
         s.capture_portable_graphs(self);
-        let ids: Vec<_> = s.living.bridge.agents().collect();
+        let ids: Vec<_> = s.living.system.bridge.agents().collect();
         let active_before = ids.len();
         for id in ids {
-            if let Some(b) = s.living.bridge.binding(id) {
+            if let Some(b) = s.living.system.bridge.binding(id) {
                 if !self.alife_entity_exists(b.root) {
                     let _ = s.living.mark_dead(id);
                 } else if let Some(hp) = s
@@ -3204,20 +3332,22 @@ impl World {
         }
         let regions = s
             .living
+            .system
             .bridge
             .agents()
             .filter_map(|id| {
                 Some((
-                    s.living.bridge.binding(id)?.root,
-                    s.living.bridge.region(id)?,
+                    s.living.system.bridge.binding(id)?.root,
+                    s.living.system.bridge.region(id)?,
                 ))
             })
             .collect();
         let root_agents = s
             .living
+            .system
             .bridge
             .agents()
-            .filter_map(|id| Some((s.living.bridge.binding(id)?.root, id)))
+            .filter_map(|id| Some((s.living.system.bridge.binding(id)?.root, id)))
             .collect();
         let mut backend = WorldAgentBackend {
             world: self,
@@ -3237,20 +3367,23 @@ impl World {
             }
         }
         drop(backend);
-        if s.living.bridge.len() < active_before {
+        if s.living.system.bridge.len() < active_before {
             s.gc_pending = true;
         }
         s.bind_portable_graphs(self, false);
         s.sync_loot_visuals(self);
         s.collect_unused_assets(self);
-        self.alife_session = Some(s);
+        self.simulation_session = Some(s);
     }
     pub fn alife_set_lod_override(
         &mut self,
         agent: AgentId,
         lod: Option<AiLod>,
     ) -> Result<(), String> {
-        let s = self.alife_session.as_mut().ok_or("no A-Life session")?;
+        let s = self
+            .simulation_session
+            .as_mut()
+            .ok_or("no A-Life session")?;
         if !s
             .living
             .runtime()
@@ -3273,9 +3406,9 @@ impl World {
         entity: u64,
         channel: SimulationChannel,
     ) -> Option<AiLod> {
-        let s = self.alife_session.as_ref()?;
+        let s = self.simulation_session.as_ref()?;
         s.living
-            .presentation_channel(s.living.bridge.agent_for(entity)?, channel)
+            .presentation_channel(s.living.system.bridge.agent_for(entity)?, channel)
     }
     pub fn simulation_perception_interval(&self, entity: u64) -> f32 {
         match self.simulation_channel_for_entity(entity, SimulationChannel::Perception) {
@@ -3288,11 +3421,11 @@ impl World {
     pub fn simulation_streaming_stats(
         &self,
     ) -> Option<(graphon_simulation::StreamingBudget, usize, usize)> {
-        let s = self.alife_session.as_ref()?;
+        let s = self.simulation_session.as_ref()?;
         Some((s.streaming_budget, s.pending.len(), s.ready_regions.len()))
     }
     pub fn simulation_spatial_sample(&self) -> Option<crate::simulation_gpu::SpatialBandSample> {
-        self.alife_session.as_ref()?.spatial_sample
+        self.simulation_session.as_ref()?.spatial_sample
     }
     /// Spatial diagnostics never influence authoritative simulation.
     pub fn sample_simulation_spatial(&mut self, render: &crate::render_thread::RenderThread) {
@@ -3301,7 +3434,7 @@ impl World {
         if !self.playing {
             return;
         }
-        let Some(s) = self.alife_session.as_mut() else {
+        let Some(s) = self.simulation_session.as_mut() else {
             return;
         };
         s.steering_candidates
@@ -3367,40 +3500,42 @@ impl World {
         }
     }
     pub fn alife_lod_diagnostics(&self) -> Option<&[(LodDecision, Result<(), BridgeError>)]> {
-        self.alife_session
+        self.simulation_session
             .as_ref()
             .map(|s| s.living.lod_diagnostics())
     }
     pub fn alife_lod_assessments(&self) -> Option<&[LodAssessment]> {
-        self.alife_session
+        self.simulation_session
             .as_ref()
             .map(|s| s.living.lod_assessments())
     }
     pub fn alife_navigation_diagnostics(&self, class: u8) -> Result<NavigationDiagnostics, String> {
-        self.alife_session
+        self.simulation_session
             .as_ref()
             .ok_or("no A-Life session")?
             .living
+            .system
             .navigation
             .diagnostics(class)
             .map_err(|e| format!("{e:?}"))
     }
     pub fn alife_residency_diagnostics(&self) -> Option<ResidencyDiagnostics> {
-        self.alife_session
+        self.simulation_session
             .as_ref()
-            .map(|s| s.living.residency.diagnostics())
+            .map(|s| s.living.system.residency.diagnostics())
     }
     pub fn alife_validate_residency(&self) -> Result<(), String> {
-        self.alife_session
+        self.simulation_session
             .as_ref()
             .ok_or("no A-Life session")?
             .living
+            .system
             .residency
             .validate()
             .map_err(|e| format!("{e:?}"))
     }
     pub fn alife_loot(&self, source: AgentId) -> Option<&LootRecord> {
-        self.alife_session
+        self.simulation_session
             .as_ref()?
             .living
             .runtime()
@@ -3408,7 +3543,7 @@ impl World {
             .loot(source)
     }
     pub fn alife_loot_for_entity(&self, entity: u64) -> Option<&LootRecord> {
-        let s = self.alife_session.as_ref()?;
+        let s = self.simulation_session.as_ref()?;
         if let Some((source, _)) = s
             .loot_visuals
             .iter()
@@ -3419,9 +3554,10 @@ impl World {
         self.alife_loot_for_corpse(entity)
     }
     pub fn alife_loot_for_corpse(&self, entity: u64) -> Option<&LootRecord> {
-        let s = self.alife_session.as_ref()?;
+        let s = self.simulation_session.as_ref()?;
         let source = s
             .living
+            .system
             .bridge
             .corpses()
             .find(|(_, _, ids)| ids.contains(&entity))?
@@ -3435,9 +3571,13 @@ impl World {
         item: ItemInstanceId,
         recipient_entity: u64,
     ) -> Result<(), String> {
-        let s = self.alife_session.as_mut().ok_or("no A-Life session")?;
+        let s = self
+            .simulation_session
+            .as_mut()
+            .ok_or("no A-Life session")?;
         let recipient = s
             .living
+            .system
             .bridge
             .agent_for(recipient_entity)
             .ok_or("recipient is not an A-Life agent")?;
@@ -3453,21 +3593,26 @@ impl World {
             .map_err(|e| e.to_string())
     }
     pub fn alife_agent_for_entity(&self, entity: u64) -> Option<AgentId> {
-        self.alife_session.as_ref()?.living.bridge.agent_for(entity)
+        self.simulation_session
+            .as_ref()?
+            .living
+            .system
+            .bridge
+            .agent_for(entity)
     }
     pub fn alife_inventory(&self, entity: u64) -> Option<&[InventoryItem]> {
-        let s = self.alife_session.as_ref()?;
-        let id = s.living.bridge.agent_for(entity)?;
+        let s = self.simulation_session.as_ref()?;
+        let id = s.living.system.bridge.agent_for(entity)?;
         Some(&s.living.runtime().registry().get(id)?.inventory)
     }
     pub fn alife_intent(&self, entity: u64) -> Option<AgentIntent> {
-        let s = self.alife_session.as_ref()?;
-        let id = s.living.bridge.agent_for(entity)?;
+        let s = self.simulation_session.as_ref()?;
+        let id = s.living.system.bridge.agent_for(entity)?;
         s.living.runtime().registry().get(id)?.intent
     }
     pub fn alife_handoff_state(&self, entity: u64) -> Option<AgentHandoffState> {
-        let s = self.alife_session.as_ref()?;
-        let id = s.living.bridge.agent_for(entity)?;
+        let s = self.simulation_session.as_ref()?;
+        let id = s.living.system.bridge.agent_for(entity)?;
         s.living.handoff_state(id)
     }
     pub fn alife_set_handoff_state(
@@ -3476,9 +3621,13 @@ impl World {
         expected_revision: u64,
         state: AgentHandoffState,
     ) -> Result<(), String> {
-        let s = self.alife_session.as_mut().ok_or("no A-Life session")?;
+        let s = self
+            .simulation_session
+            .as_mut()
+            .ok_or("no A-Life session")?;
         let id = s
             .living
+            .system
             .bridge
             .agent_for(entity)
             .ok_or("entity is not an online A-Life agent")?;
@@ -3538,7 +3687,10 @@ impl World {
             }
             graphs.push((archetype, graph, dependencies));
         }
-        let s = self.alife_session.as_mut().ok_or("no A-Life session")?;
+        let s = self
+            .simulation_session
+            .as_mut()
+            .ok_or("no A-Life session")?;
         for (archetype, graph, dependencies) in graphs {
             s.living
                 .cognition
@@ -3546,7 +3698,7 @@ impl World {
                 .map_err(|e| format!("{e:?}"))?;
         }
         for t in def.terrains {
-            if s.living.navigation.region(t.region).is_none() {
+            if s.living.system.navigation.region(t.region).is_none() {
                 return Err("unknown Smart Terrain region".into());
             }
             s.living
@@ -3630,9 +3782,9 @@ impl World {
         }
         let diagnostics = doc.validate(
             &catalog,
-            self.alife_session
+            self.simulation_session
                 .as_ref()
-                .map(|session| &session.living.navigation.graph),
+                .map(|session| &session.living.system.navigation.graph),
         );
         if diagnostics.valid() {
             Ok(diagnostics)
@@ -3736,7 +3888,10 @@ impl World {
         Ok(())
     }
     pub fn alife_configure_quests(&mut self, def: AlifeQuestDefinition) -> Result<(), String> {
-        let s = self.alife_session.as_mut().ok_or("no A-Life session")?;
+        let s = self
+            .simulation_session
+            .as_mut()
+            .ok_or("no A-Life session")?;
         for agent in &def.authorized_players {
             if s.living.runtime().registry().get(*agent).is_none() {
                 return Err("quest player identity missing".into());
@@ -3754,7 +3909,10 @@ impl World {
         let Some(doc) = self.alife_authoring.as_ref() else {
             return Ok(());
         };
-        let s = self.alife_session.as_mut().ok_or("no A-Life session")?;
+        let s = self
+            .simulation_session
+            .as_mut()
+            .ok_or("no A-Life session")?;
         for component in &doc.components {
             if let SceneAlifeComponent::SmartTerrain { definition, .. } = &component.component {
                 if s.living.cognition.terrains.get(definition.id).is_none() {
@@ -3772,7 +3930,10 @@ impl World {
         let Some(author) = self.alife_authoring.clone() else {
             return Ok(());
         };
-        let s = self.alife_session.as_mut().ok_or("no A-Life session")?;
+        let s = self
+            .simulation_session
+            .as_mut()
+            .ok_or("no A-Life session")?;
         if author.version != SceneAlifeAuthoring::VERSION {
             return Err("unsupported A-Life .ges authoring version".into());
         }
@@ -3799,6 +3960,7 @@ impl World {
                 SceneAlifeComponent::Region { region, scene } => {
                     if !s
                         .living
+                        .system
                         .navigation
                         .region(region)
                         .is_some_and(|r| r.scene == scene)
@@ -3811,6 +3973,7 @@ impl World {
                 } => {
                     if !s
                         .living
+                        .system
                         .navigation
                         .portal(portal)
                         .is_some_and(|p| p.from == from && p.to == to)
@@ -3888,28 +4051,37 @@ impl World {
     }
 
     pub fn alife_configure_strategy(&mut self, def: StrategicDefinition) -> Result<(), String> {
-        let s = self.alife_session.as_mut().ok_or("no A-Life session")?;
+        let s = self
+            .simulation_session
+            .as_mut()
+            .ok_or("no A-Life session")?;
         s.living
             .configure_strategy(def)
             .map_err(|e| format!("{e:?}"))
     }
     pub fn alife_squad_order(&mut self, id: SquadId, order: SquadOrder) -> Result<(), String> {
-        let s = self.alife_session.as_mut().ok_or("no A-Life session")?;
+        let s = self
+            .simulation_session
+            .as_mut()
+            .ok_or("no A-Life session")?;
         s.living
             .issue_squad_order(id, order)
             .map_err(|e| format!("{e:?}"))
     }
     pub fn alife_trade(&mut self, terms: TradeTerms) -> Result<TradeReceipt, String> {
-        let s = self.alife_session.as_mut().ok_or("no A-Life session")?;
+        let s = self
+            .simulation_session
+            .as_mut()
+            .ok_or("no A-Life session")?;
         s.living.exchange(terms).map_err(|e| format!("{e:?}"))
     }
     pub fn alife_wallet(&self, id: AgentId) -> Option<u64> {
-        self.alife_session
+        self.simulation_session
             .as_ref()
             .map(|s| s.living.strategic.trade.balance(id))
     }
     pub fn alife_market_price(&self, region: RegionId, asset: AssetUid) -> Option<u64> {
-        self.alife_session
+        self.simulation_session
             .as_ref()?
             .living
             .strategic
@@ -3917,7 +4089,7 @@ impl World {
             .price(region, asset)
     }
     pub fn alife_faction_relation(&self, a: FactionId, b: FactionId) -> Option<Diplomacy> {
-        let s = self.alife_session.as_ref()?;
+        let s = self.simulation_session.as_ref()?;
         s.living.strategic.factions.policy(a)?;
         s.living.strategic.factions.policy(b)?;
         Some(s.living.strategic.factions.diplomacy(a, b))
@@ -3928,7 +4100,10 @@ impl World {
         b: FactionId,
         delta: i32,
     ) -> Result<i32, String> {
-        let s = self.alife_session.as_mut().ok_or("no A-Life session")?;
+        let s = self
+            .simulation_session
+            .as_mut()
+            .ok_or("no A-Life session")?;
         let next = s
             .living
             .strategic
@@ -3950,7 +4125,10 @@ impl World {
         Ok(next)
     }
     pub fn alife_schedule_world_event(&mut self, event: WorldEvent) -> Result<(), String> {
-        let s = self.alife_session.as_mut().ok_or("no A-Life session")?;
+        let s = self
+            .simulation_session
+            .as_mut()
+            .ok_or("no A-Life session")?;
         if event.scheduled < s.living.runtime().clock().tick() {
             return Err("event scheduled in the past".into());
         }
@@ -3962,10 +4140,10 @@ impl World {
     }
 
     pub fn alife_complete_quest_task(&mut self, entity: u64, task: TaskId) -> bool {
-        let Some(session) = self.alife_session.as_mut() else {
+        let Some(session) = self.simulation_session.as_mut() else {
             return false;
         };
-        let Some(actor) = session.living.bridge.agent_for(entity) else {
+        let Some(actor) = session.living.system.bridge.agent_for(entity) else {
             return false;
         };
         let player = session.living.quests.is_player_authorized(actor);
@@ -4003,7 +4181,7 @@ impl World {
     }
     pub fn alife_set_adaptive_budget(&mut self, budget: AdaptiveBudget) -> Result<(), String> {
         let session = self
-            .alife_session
+            .simulation_session
             .as_mut()
             .ok_or("no A-Life Play session")?;
         session
@@ -4012,13 +4190,13 @@ impl World {
             .map_err(|e| format!("{e:?}"))
     }
     pub fn alife_performance_gate(&self, gate: PerformanceGate) -> Option<GateStatus> {
-        let session = self.alife_session.as_ref()?;
+        let session = self.simulation_session.as_ref()?;
         let count = session.living.runtime().registry().len();
         Some(gate.assess(&session.living.performance, count))
     }
     pub fn alife_debug_enable(&mut self, enabled: bool) -> Result<(), String> {
         let session = self
-            .alife_session
+            .simulation_session
             .as_mut()
             .ok_or("no A-Life Play session")?;
         session.living.debugger.enable(enabled);
@@ -4026,7 +4204,7 @@ impl World {
     }
     pub fn alife_debug_pause(&mut self, paused: bool) -> Result<(), String> {
         let session = self
-            .alife_session
+            .simulation_session
             .as_mut()
             .ok_or("no A-Life Play session")?;
         session.living.runtime_mut().set_paused(paused);
@@ -4037,7 +4215,7 @@ impl World {
     /// gameplay simulation. The previous pause state is restored afterwards.
     pub fn alife_debug_step(&mut self) -> Result<(), String> {
         let session = self
-            .alife_session
+            .simulation_session
             .as_mut()
             .ok_or("no A-Life Play session")?;
         let before = session.living.runtime().clock().tick();
@@ -4045,7 +4223,7 @@ impl World {
         session.living.runtime_mut().request_single_step();
         self.alife_frame(0.0);
         let session = self
-            .alife_session
+            .simulation_session
             .as_mut()
             .ok_or("A-Life Play session ended")?;
         session.living.runtime_mut().set_paused(true);
@@ -4057,7 +4235,7 @@ impl World {
     }
     pub fn alife_debug_select(&mut self, agent: Option<AgentId>) -> Result<(), String> {
         let session = self
-            .alife_session
+            .simulation_session
             .as_mut()
             .ok_or("no A-Life Play session")?;
         if agent.is_some_and(|id| session.living.runtime().registry().get(id).is_none()) {
@@ -4071,7 +4249,7 @@ impl World {
         region: Option<RegionId>,
         max_agents: usize,
     ) -> Option<WorldDebugSnapshot> {
-        let session = self.alife_session.as_ref()?;
+        let session = self.simulation_session.as_ref()?;
         Some(
             session
                 .living
@@ -4080,7 +4258,7 @@ impl World {
         )
     }
     pub fn alife_debug_trace(&self, max: usize) -> Vec<TraceRecord> {
-        self.alife_session
+        self.simulation_session
             .as_ref()
             .map_or_else(Vec::new, |session| {
                 session
@@ -4099,56 +4277,61 @@ impl World {
         enabled: bool,
     ) -> Result<(), String> {
         let session = self
-            .alife_session
+            .simulation_session
             .as_mut()
             .ok_or("no A-Life Play session")?;
-        if session.living.navigation.region(region).is_none() {
+        if session.living.system.navigation.region(region).is_none() {
             return Err("unknown A-Life region".into());
         }
         if enabled {
             session
                 .living
+                .system
                 .residency
                 .pin(region, Pin::DebugObserver)
                 .map_err(|e| format!("{e:?}"))
         } else {
-            session.living.residency.unpin(region, Pin::DebugObserver);
+            session
+                .living
+                .system
+                .residency
+                .unpin(region, Pin::DebugObserver);
             Ok(())
         }
     }
 
     pub fn alife_strategic_snapshot(&self) -> Option<StrategicCheckpoint> {
-        self.alife_session
+        self.simulation_session
             .as_ref()
             .map(|s| s.living.strategic.checkpoint())
     }
 
     pub fn alife_get_need(&self, entity: u64, need: NeedKind) -> Option<f32> {
-        let s = self.alife_session.as_ref()?;
+        let s = self.simulation_session.as_ref()?;
         s.living
             .cognition
             .needs
-            .urgency(s.living.bridge.agent_for(entity)?, need)
+            .urgency(s.living.system.bridge.agent_for(entity)?, need)
     }
     pub fn alife_get_goal(&self, entity: u64) -> Option<AssetUid> {
-        let s = self.alife_session.as_ref()?;
+        let s = self.simulation_session.as_ref()?;
         s.living
             .cognition
             .selector
-            .current(s.living.bridge.agent_for(entity)?)
+            .current(s.living.system.bridge.agent_for(entity)?)
             .map(|g| g.id)
     }
     pub fn alife_get_action(&self, entity: u64) -> Option<&ActionTicket> {
-        let s = self.alife_session.as_ref()?;
+        let s = self.simulation_session.as_ref()?;
         s.living
             .cognition
-            .active_action(s.living.bridge.agent_for(entity)?)
+            .active_action(s.living.system.bridge.agent_for(entity)?)
     }
     pub fn alife_request_goal(&mut self, entity: u64, goal: AssetUid) -> bool {
-        let Some(s) = self.alife_session.as_mut() else {
+        let Some(s) = self.simulation_session.as_mut() else {
             return false;
         };
-        let Some(id) = s.living.bridge.agent_for(entity) else {
+        let Some(id) = s.living.system.bridge.agent_for(entity) else {
             return false;
         };
         let Some(record) = s.living.runtime().registry().get(id) else {
@@ -4173,10 +4356,10 @@ impl World {
         job: TaskId,
         ttl: u64,
     ) -> bool {
-        let Some(s) = self.alife_session.as_mut() else {
+        let Some(s) = self.simulation_session.as_mut() else {
             return false;
         };
-        let Some(id) = s.living.bridge.agent_for(entity) else {
+        let Some(id) = s.living.system.bridge.agent_for(entity) else {
             return false;
         };
         let Some(record) = s.living.runtime().registry().get(id).cloned() else {
@@ -4210,10 +4393,10 @@ impl World {
         true
     }
     pub fn alife_complete_action(&mut self, entity: u64, generation: u64) -> bool {
-        let Some(s) = self.alife_session.as_mut() else {
+        let Some(s) = self.simulation_session.as_mut() else {
             return false;
         };
-        let Some(id) = s.living.bridge.agent_for(entity) else {
+        let Some(id) = s.living.system.bridge.agent_for(entity) else {
             return false;
         };
         s.living
@@ -4229,10 +4412,10 @@ impl World {
         generation: u64,
         reason: ActionFailure,
     ) -> bool {
-        let Some(s) = self.alife_session.as_mut() else {
+        let Some(s) = self.simulation_session.as_mut() else {
             return false;
         };
-        let Some(id) = s.living.bridge.agent_for(entity) else {
+        let Some(id) = s.living.system.bridge.agent_for(entity) else {
             return false;
         };
         s.living
@@ -4246,10 +4429,10 @@ impl World {
             .is_ok()
     }
     pub fn alife_set_action_progress(&mut self, entity: u64, generation: u64, cursor: u32) -> bool {
-        let Some(s) = self.alife_session.as_mut() else {
+        let Some(s) = self.simulation_session.as_mut() else {
             return false;
         };
-        let Some(id) = s.living.bridge.agent_for(entity) else {
+        let Some(id) = s.living.system.bridge.agent_for(entity) else {
             return false;
         };
         s.living
@@ -4263,10 +4446,10 @@ impl World {
             .is_ok()
     }
     pub fn alife_advance_action(&mut self, entity: u64, generation: u64) -> bool {
-        let Some(s) = self.alife_session.as_mut() else {
+        let Some(s) = self.simulation_session.as_mut() else {
             return false;
         };
-        let Some(id) = s.living.bridge.agent_for(entity) else {
+        let Some(id) = s.living.system.bridge.agent_for(entity) else {
             return false;
         };
         s.living
@@ -4277,9 +4460,9 @@ impl World {
             .is_ok()
     }
     pub fn alife_portable_position(&self, entity: u64) -> Option<[f32; 3]> {
-        let s = self.alife_session.as_ref()?;
-        let id = s.living.bridge.agent_for(entity)?;
-        if s.living.bridge.binding(id)?.root != entity {
+        let s = self.simulation_session.as_ref()?;
+        let id = s.living.system.bridge.agent_for(entity)?;
+        if s.living.system.bridge.binding(id)?.root != entity {
             return None;
         }
         s.living
@@ -4295,13 +4478,18 @@ impl World {
         generation: u64,
         pose: Option<graphon_behavior::runtime::BgPoseChange>,
     ) -> bool {
-        let Some(s) = self.alife_session.as_ref() else {
+        let Some(s) = self.simulation_session.as_ref() else {
             return false;
         };
-        let Some(id) = s.living.bridge.agent_for(entity) else {
+        let Some(id) = s.living.system.bridge.agent_for(entity) else {
             return false;
         };
-        if s.living.bridge.binding(id).is_none_or(|b| b.root != entity) {
+        if s.living
+            .system
+            .bridge
+            .binding(id)
+            .is_none_or(|b| b.root != entity)
+        {
             return false;
         }
         let token = ActionToken {
@@ -4322,7 +4510,7 @@ impl World {
             // representation. Direct transforms are not collision queries.
             if !target.is_finite() || current.distance(expected) > 0.001 {
                 let _ = self
-                    .alife_session
+                    .simulation_session
                     .as_mut()
                     .unwrap()
                     .living
@@ -4333,7 +4521,7 @@ impl World {
         } else {
             None
         };
-        let s = self.alife_session.as_mut().unwrap();
+        let s = self.simulation_session.as_mut().unwrap();
         if s.living.advance_portable_behavior(token, pose).is_err() {
             let _ = s.living.fail_behavior(token, ActionFailure::Preconditions);
             return false;
@@ -4348,22 +4536,22 @@ impl World {
         entity: u64,
         path: &str,
     ) -> Option<std::sync::Arc<crate::behavior_graph::BgPlan>> {
-        let s = self.alife_session.as_ref()?;
-        let id = s.living.bridge.agent_for(entity)?;
+        let s = self.simulation_session.as_ref()?;
+        let id = s.living.system.bridge.agent_for(entity)?;
         let archetype = s.living.runtime().registry().get(id)?.archetype;
         s.living.cognition.portable_subgraph(archetype, path)
     }
     pub fn alife_simulation_clock(&self, entity: u64) -> Option<(u64, u64)> {
-        let s = self.alife_session.as_ref()?;
-        s.living.bridge.agent_for(entity)?;
+        let s = self.simulation_session.as_ref()?;
+        s.living.system.bridge.agent_for(entity)?;
         let clock = s.living.runtime().clock();
         Some((clock.tick().get(), clock.tick_micros()))
     }
     pub fn alife_execution_state(&self, entity: u64) -> (String, String, String, String) {
-        let Some(s) = self.alife_session.as_ref() else {
+        let Some(s) = self.simulation_session.as_ref() else {
             return Default::default();
         };
-        let Some(id) = s.living.bridge.agent_for(entity) else {
+        let Some(id) = s.living.system.bridge.agent_for(entity) else {
             return Default::default();
         };
         let mode = match s.living.behavior_execution(id) {
@@ -4388,18 +4576,18 @@ impl World {
         (mode.into(), lod, work, cursor)
     }
     pub fn alife_resolve_target(&self, entity: u64, target: AgentId) -> Option<u64> {
-        let s = self.alife_session.as_ref()?;
-        let observer = s.living.bridge.agent_for(entity)?;
+        let s = self.simulation_session.as_ref()?;
+        let observer = s.living.system.bridge.agent_for(entity)?;
         let now = s.living.runtime().clock().tick();
         s.living
             .cognition
             .knowledge
             .remembered(observer, target, now, 600)?;
-        s.living.bridge.binding(target).map(|b| b.root)
+        s.living.system.bridge.binding(target).map(|b| b.root)
     }
     pub fn alife_last_known_position(&self, entity: u64, target: AgentId) -> Option<[f32; 3]> {
-        let s = self.alife_session.as_ref()?;
-        let observer = s.living.bridge.agent_for(entity)?;
+        let s = self.simulation_session.as_ref()?;
+        let observer = s.living.system.bridge.agent_for(entity)?;
         s.living
             .cognition
             .knowledge
@@ -4416,13 +4604,13 @@ impl World {
         source: EvidenceSource,
         confidence: f32,
     ) -> bool {
-        let Some(s) = self.alife_session.as_mut() else {
+        let Some(s) = self.simulation_session.as_mut() else {
             return false;
         };
-        let Some(observer) = s.living.bridge.agent_for(observer_entity) else {
+        let Some(observer) = s.living.system.bridge.agent_for(observer_entity) else {
             return false;
         };
-        let Some(target) = s.living.bridge.agent_for(target_entity) else {
+        let Some(target) = s.living.system.bridge.agent_for(target_entity) else {
             return false;
         };
         let Some(a) = s.living.runtime().registry().get(observer) else {
@@ -4464,13 +4652,13 @@ impl World {
         target: AgentId,
         attenuation: f32,
     ) -> bool {
-        let Some(s) = self.alife_session.as_mut() else {
+        let Some(s) = self.simulation_session.as_mut() else {
             return false;
         };
-        let Some(sender) = s.living.bridge.agent_for(sender_entity) else {
+        let Some(sender) = s.living.system.bridge.agent_for(sender_entity) else {
             return false;
         };
-        let Some(recipient) = s.living.bridge.agent_for(recipient_entity) else {
+        let Some(recipient) = s.living.system.bridge.agent_for(recipient_entity) else {
             return false;
         };
         let Some(a) = s.living.runtime().registry().get(sender) else {
@@ -4504,7 +4692,7 @@ impl World {
         fact: KnownTarget,
         probability: f32,
     ) -> bool {
-        let Some(s) = self.alife_session.as_mut() else {
+        let Some(s) = self.simulation_session.as_mut() else {
             return false;
         };
         let Some(record) = s.living.runtime().registry().get(observer) else {
@@ -4528,10 +4716,10 @@ impl World {
         confidence: f32,
         source: EvidenceSource,
     ) -> bool {
-        let Some(s) = self.alife_session.as_mut() else {
+        let Some(s) = self.simulation_session.as_mut() else {
             return false;
         };
-        let Some(observer) = s.living.bridge.agent_for(entity) else {
+        let Some(observer) = s.living.system.bridge.agent_for(entity) else {
             return false;
         };
         if s.living.runtime().registry().get(target).is_none() {
@@ -4552,16 +4740,16 @@ impl World {
     }
 
     pub(super) fn alife_health(&self, entity: u64, var: &str) -> Option<f32> {
-        let s = self.alife_session.as_ref()?;
-        let id = s.living.bridge.agent_for(entity)?;
+        let s = self.simulation_session.as_ref()?;
+        let id = s.living.system.bridge.agent_for(entity)?;
         if s.presentation.get(&id)?.health_variable.as_deref() != Some(var) {
             return None;
         }
         s.living.runtime().registry().get(id).map(|r| r.health)
     }
     pub(super) fn alife_set_health(&mut self, entity: u64, var: &str, value: f32) -> Option<bool> {
-        let s = self.alife_session.as_mut()?;
-        let id = s.living.bridge.agent_for(entity)?;
+        let s = self.simulation_session.as_mut()?;
+        let id = s.living.system.bridge.agent_for(entity)?;
         if s.presentation.get(&id)?.health_variable.as_deref() != Some(var) {
             return None;
         }
@@ -4585,10 +4773,17 @@ impl World {
         Some(ok)
     }
     pub(super) fn alife_capture(&self) -> Result<Option<AlifeSave>, String> {
-        let Some(s) = self.alife_session.as_ref() else {
+        let Some(s) = self.simulation_session.as_ref() else {
             return Ok(None);
         };
-        if s.subsystems.in_flight_count() != 0 {
+        if !s.gameplay_enabled()
+            && s.living.system.navigation.regions().nth(1).is_none()
+            && s.living.system.entities().is_empty()
+            && s.living.system.subsystems.budgets().next().is_none()
+        {
+            return Ok(None);
+        }
+        if s.living.system.subsystems.in_flight_count() != 0 {
             return Err("save requires completed in-flight subsystem operations".into());
         }
         s.validate_suspended_physics(self)?;
@@ -4611,7 +4806,7 @@ impl World {
             if object.lifecycle().representation()
                 == graphon_simulation::RepresentationPhase::Attached
             {
-                if s.living.residency.owner(node) != Some(region) {
+                if s.living.system.residency.owner(node) != Some(region) {
                     return Err("simulation object region mismatch".into());
                 }
                 let transform = self
@@ -4624,7 +4819,7 @@ impl World {
                     .map_err(|e| format!("{e:?}"))?;
             } else if object.lifecycle().representation()
                 != graphon_simulation::RepresentationPhase::Absent
-                || s.living.residency.loaded(region)
+                || s.living.system.residency.loaded(region)
                 || !s
                     .dormant
                     .get(&region)
@@ -4635,7 +4830,10 @@ impl World {
         }
         Ok(Some(save))
     }
-    pub(super) fn prepare_alife_restore(&self, save: AlifeSave) -> Result<AlifeSession, String> {
+    pub(super) fn prepare_alife_restore(
+        &self,
+        save: AlifeSave,
+    ) -> Result<SimulationSession, String> {
         if save.schema > 3 {
             return Err(format!(
                 "unsupported Simulation LOD save schema {}",
@@ -4646,13 +4844,17 @@ impl World {
             return Err("unsupported A-Life checkpoint schema".into());
         }
         let living = LivingWorld::restore(save.logical).map_err(|e| format!("{e:?}"))?;
-        let mut s = AlifeSession::new(living, save.primary);
+        let mut s = SimulationSession::new(living, save.primary);
         for (channel, budget) in save.subsystem_budgets {
-            s.subsystems
+            s.living
+                .system
+                .subsystems
                 .set_budget(channel, budget)
                 .map_err(|e| format!("invalid saved subsystem budget: {e:?}"))?;
         }
-        s.names = AlifeDisplayNames::load(&self.project_path);
+        if s.gameplay_enabled() {
+            s.names = AlifeDisplayNames::load(&self.project_path);
+        }
         s.player_region = save.player_region.unwrap_or(save.primary);
         s.stream_primary = save.stream_primary;
         s.dormant = save.dormant;
@@ -4661,6 +4863,10 @@ impl World {
         s.suspended_animation = save.suspended_animation;
         s.suspended_rendering = save.suspended_rendering;
         s.suspended_audio = save.suspended_audio;
+        s.suspended_loop_clocks = save.suspended_loop_clocks;
+        for clock in s.suspended_loop_clocks.values_mut() {
+            clock.restore = true;
+        }
         s.suspended_behavior = save.suspended_behavior;
         s.suspended_navigation = save.suspended_navigation;
         s.suspended_perception = save.suspended_perception;
@@ -4670,7 +4876,7 @@ impl World {
         s.portal_yaw = save.portal_yaw;
         if s.portal_yaw
             .iter()
-            .any(|(id, yaw)| !yaw.is_finite() || s.living.navigation.portal(*id).is_none())
+            .any(|(id, yaw)| !yaw.is_finite() || s.living.system.navigation.portal(*id).is_none())
         {
             return Err("invalid saved portal orientation".into());
         }
@@ -4690,7 +4896,7 @@ impl World {
         let settings = self.project.alife.settings();
         s.lod_config.max_online = settings.max_active_agents as usize;
         s.lod_config.max_changes = settings.max_materializations_per_frame as usize;
-        for region in s.living.navigation.regions() {
+        for region in s.living.system.navigation.regions() {
             if region.id != s.primary {
                 if let Some(nav) = read_region_nav(&self.assets, region)? {
                     s.navmeshes.insert(region.id, nav);
@@ -4708,21 +4914,22 @@ impl World {
             };
             s.mark_loaded(region, ids, nav)?;
         }
-        if (!s.stream_primary && !s.living.residency.loaded(s.primary))
-            || !s.living.residency.loaded(s.player_region)
+        if (!s.stream_primary && !s.living.system.residency.loaded(s.primary))
+            || !s.living.system.residency.loaded(s.player_region)
         {
             return Err("saved player/base region is not loaded".into());
         }
         if !s.stream_primary {
             s.living
+                .system
                 .residency
                 .pin(s.primary, Pin::Session)
                 .map_err(|e| format!("{e:?}"))?;
         }
         let mut dormant_ids = BTreeSet::new();
         for (region, snapshot) in &s.dormant {
-            if s.living.navigation.region(*region).is_none()
-                || s.living.residency.loaded(*region)
+            if s.living.system.navigation.region(*region).is_none()
+                || s.living.system.residency.loaded(*region)
                 || !snapshot.valid()
                 || snapshot
                     .entities
@@ -4737,15 +4944,16 @@ impl World {
             )?;
         }
         if s.stream_primary
-            && !s.living.residency.loaded(s.primary)
+            && !s.living.system.residency.loaded(s.primary)
             && !s.dormant.contains_key(&s.primary)
         {
             return Err("missing dormant primary region".into());
         }
         if s.player_region != s.primary {
-            s.living.residency.unpin(s.primary, Pin::Player);
+            s.living.system.residency.unpin(s.primary, Pin::Player);
         }
         s.living
+            .system
             .residency
             .pin(s.player_region, Pin::Player)
             .map_err(|e| format!("{e:?}"))?;
@@ -4757,7 +4965,7 @@ impl World {
                 .adopt_binding(id, EntityBinding { root, entities })
                 .map_err(|e| format!("{e:?}"))?;
         }
-        for object in s.living.runtime().registry().objects() {
+        for object in s.living.system.entities().objects() {
             if !object.lifecycle().existence().is_alive() {
                 continue;
             }
@@ -4765,12 +4973,12 @@ impl World {
             let region = object.payload().region;
             let valid = match object.lifecycle().representation() {
                 graphon_simulation::RepresentationPhase::Attached => {
-                    s.living.residency.owner(node) == Some(region)
+                    s.living.system.residency.owner(node) == Some(region)
                         && self.world_transform_of(node).is_some_and(|m| m.is_finite())
-                        && s.living.bridge.agent_for(node).is_none()
+                        && s.living.system.bridge.agent_for(node).is_none()
                 }
                 graphon_simulation::RepresentationPhase::Absent => {
-                    !s.living.residency.loaded(region)
+                    !s.living.system.residency.loaded(region)
                         && s.dormant
                             .get(&region)
                             .is_some_and(|d| d.entities.contains(&node))
@@ -4793,7 +5001,7 @@ impl World {
         s.validate_auto_rendering(self)?;
         let mut probe_names = BTreeSet::new();
         for (region, names) in &s.region_probes {
-            if !s.living.residency.loaded(*region)
+            if !s.living.system.residency.loaded(*region)
                 || names.iter().any(|name| {
                     !probe_names.insert(name.clone())
                         || self
@@ -4809,7 +5017,7 @@ impl World {
         }
         if s.region_ui
             .iter()
-            .any(|(region, rel)| !s.living.residency.loaded(*region) || rel.is_empty())
+            .any(|(region, rel)| !s.living.system.residency.loaded(*region) || rel.is_empty())
         {
             return Err("invalid saved region UI ownership".into());
         }
@@ -4824,7 +5032,7 @@ impl World {
                 .is_some_and(|r| r.life() == LifeState::Dead)
                 || entities
                     .iter()
-                    .any(|e| s.living.residency.owner(*e) != Some(region))
+                    .any(|e| s.living.system.residency.owner(*e) != Some(region))
             {
                 return Err("invalid saved corpse ownership".into());
             }
@@ -4834,7 +5042,7 @@ impl World {
             {
                 return Err("duplicate saved corpse ownership".into());
             }
-            s.living.bridge.restore_corpse(id, region, entities);
+            s.living.system.bridge.restore_corpse(id, region, entities);
         }
         let mut visual_ids = BTreeSet::new();
         for (source, v) in save.loot_visuals {
@@ -4849,7 +5057,7 @@ impl World {
                 || v.entities.iter().any(|id| {
                     !visual_ids.insert(*id)
                         || corpse_entities.contains(id)
-                        || s.living.residency.owner(*id) != Some(v.region)
+                        || s.living.system.residency.owner(*id) != Some(v.region)
                         || !self.alife_entity_exists(*id)
                 })
             {
@@ -4857,12 +5065,9 @@ impl World {
             }
             s.loot_visuals.insert(source, v);
         }
-        if s.living
-            .runtime()
-            .registry()
-            .records()
-            .any(|r| r.life() == LifeState::Active && s.living.bridge.binding(r.id).is_none())
-        {
+        if s.living.runtime().registry().records().any(|r| {
+            r.life() == LifeState::Active && s.living.system.bridge.binding(r.id).is_none()
+        }) {
             return Err("missing active agent binding".into());
         }
         if s.living
@@ -4882,7 +5087,7 @@ impl World {
         if !s.streaming_budget.valid()
             || s.streaming
                 .iter()
-                .any(|p| !p.valid() || s.living.navigation.region(p.region).is_none())
+                .any(|p| !p.valid() || s.living.system.navigation.region(p.region).is_none())
             || s.streaming
                 .iter()
                 .map(|p| p.region)
@@ -4894,9 +5099,10 @@ impl World {
         }
         Ok(s)
     }
-    pub(super) fn install_alife_restore(&mut self, mut s: AlifeSession) {
+    pub(super) fn install_alife_restore(&mut self, mut s: SimulationSession) {
         let corpses: BTreeSet<_> = s
             .living
+            .system
             .bridge
             .corpses()
             .flat_map(|(_, _, ids)| ids.iter().copied())
@@ -4915,12 +5121,14 @@ impl World {
         s.strip_suspended_animators(self, None);
         s.strip_suspended_behavior(self, None);
         s.strip_suspended_perception(self, None);
-        s.bind_portable_graphs(self, true);
-        self.alife_session = Some(s);
+        if s.gameplay_enabled() {
+            s.bind_portable_graphs(self, true);
+        }
+        self.simulation_session = Some(s);
     }
 }
 
-impl AlifeSession {
+impl SimulationSession {
     /// Capture the region's *current* owned content, not the original file.
     /// This preserves destroyed/moved entities, and prevents re-spawning the
     /// player when the initial region is loaded again. Corpse and loot
@@ -4928,13 +5136,14 @@ impl AlifeSession {
     fn capture_dormant(&self, world: &World, region: RegionId) -> Result<DormantRegion, String> {
         let mut ids: BTreeSet<_> = self
             .living
+            .system
             .residency
             .entities(region)
             .ok_or("unknown region")?
             .into_iter()
             .filter(|id| world.alife_entity_exists(*id))
             .collect();
-        for (_, r, corpse) in self.living.bridge.corpses() {
+        for (_, r, corpse) in self.living.system.bridge.corpses() {
             if r == region {
                 for id in corpse {
                     ids.remove(id);
@@ -5049,6 +5258,7 @@ impl AlifeSession {
         if region != self.primary {
             let uid = self
                 .living
+                .system
                 .residency
                 .scene(region)
                 .ok_or("unknown region scene")?;
@@ -5393,7 +5603,9 @@ impl AlifeSession {
                     .runtime()
                     .registry()
                     .loot(**id)
-                    .is_some_and(|r| !r.items.is_empty() && self.living.residency.loaded(r.region))
+                    .is_some_and(|r| {
+                        !r.items.is_empty() && self.living.system.residency.loaded(r.region)
+                    })
                     || v.entities.iter().any(|e| !world.alife_entity_exists(*e))
             })
             .map(|(id, _)| *id)
@@ -5403,7 +5615,7 @@ impl AlifeSession {
                 self.gc_pending = true;
                 world.alife_remove_entities(&v.entities);
                 for e in v.entities {
-                    self.living.residency.release_entity(e);
+                    self.living.system.residency.release_entity(e);
                 }
             }
         }
@@ -5415,7 +5627,7 @@ impl AlifeSession {
             .loot_records()
             .filter(|r| {
                 !r.items.is_empty()
-                    && self.living.residency.loaded(r.region)
+                    && self.living.system.residency.loaded(r.region)
                     && !self.loot_visuals.contains_key(&r.source)
             })
             .take(budget)
@@ -5465,6 +5677,7 @@ impl AlifeSession {
             });
             if self
                 .living
+                .system
                 .residency
                 .adopt_entities(record.region, &entities)
                 .is_err()
@@ -5486,9 +5699,9 @@ impl AlifeSession {
     /// Actual online locomotion delegates to the authored graph or, for
     /// graph-free character roots, the existing collision-aware controller.
     fn drive_online(&mut self, world: &mut World, dt: f32) {
-        let ids: Vec<_> = self.living.bridge.agents().collect();
+        let ids: Vec<_> = self.living.system.bridge.agents().collect();
         self.online_paths.retain(|id, _| {
-            self.living.bridge.binding(*id).is_some()
+            self.living.system.bridge.binding(*id).is_some()
                 && self.living.travel(*id).is_some_and(|t| {
                     matches!(t.status, TravelStatus::Moving | TravelStatus::Waiting)
                 })
@@ -5496,8 +5709,8 @@ impl AlifeSession {
         let mut neighbours: Vec<_> = ids
             .iter()
             .filter_map(|&id| {
-                let binding = self.living.bridge.binding(id)?;
-                let region = self.living.bridge.region(id)?;
+                let binding = self.living.system.bridge.binding(id)?;
+                let region = self.living.system.bridge.region(id)?;
                 let policy = self.presentation.get(&id).cloned().unwrap_or_default();
                 let position = world.bg_self_pos(binding.root)? - Vec3::Y * policy.root_height;
                 Some(OnlineNeighbour {
@@ -5512,10 +5725,12 @@ impl AlifeSession {
         let mut departed = Vec::new();
         let tick = self.living.runtime().clock().tick();
         let registry = self.living.runtime().registry();
-        self.steering_candidates
-            .begin(self.subsystems.epoch(), tick, &neighbours, |id| {
-                registry.get(id).map(|agent| agent.generation)
-            });
+        self.steering_candidates.begin(
+            self.living.system.subsystems.epoch(),
+            tick,
+            &neighbours,
+            |id| registry.get(id).map(|agent| agent.generation),
+        );
         for id in ids {
             let Some(t) = self
                 .living
@@ -5527,10 +5742,10 @@ impl AlifeSession {
             let Some(portal_id) = t.route.portals.get(t.cursor).copied() else {
                 continue;
             };
-            let Some(portal) = self.living.navigation.portal(portal_id) else {
+            let Some(portal) = self.living.system.navigation.portal(portal_id) else {
                 continue;
             };
-            let Some(binding) = self.living.bridge.binding(id) else {
+            let Some(binding) = self.living.system.bridge.binding(id) else {
                 continue;
             };
             let root = binding.root;
@@ -5701,20 +5916,22 @@ impl AlifeSession {
         for id in departed {
             let regions = self
                 .living
+                .system
                 .bridge
                 .agents()
                 .filter_map(|id| {
                     Some((
-                        self.living.bridge.binding(id)?.root,
-                        self.living.bridge.region(id)?,
+                        self.living.system.bridge.binding(id)?.root,
+                        self.living.system.bridge.region(id)?,
                     ))
                 })
                 .collect();
             let root_agents = self
                 .living
+                .system
                 .bridge
                 .agents()
-                .filter_map(|id| Some((self.living.bridge.binding(id)?.root, id)))
+                .filter_map(|id| Some((self.living.system.bridge.binding(id)?.root, id)))
                 .collect();
             let mut backend = WorldAgentBackend {
                 world,
@@ -5769,7 +5986,7 @@ impl World {
         max_distance: f32,
         max_labels: usize,
     ) -> Vec<AlifeNameplate> {
-        let Some(s) = self.alife_session.as_ref().filter(|_| self.playing) else {
+        let Some(s) = self.simulation_session.as_ref().filter(|_| self.playing) else {
             return Vec::new();
         };
         if !eye.is_finite() || !max_distance.is_finite() || max_distance <= 0.0 || max_labels == 0 {
@@ -5779,11 +5996,12 @@ impl World {
         let registry = living.runtime().registry();
         let limit = max_distance * max_distance;
         let mut candidates: Vec<_> = living
+            .system
             .bridge
             .agents()
             .filter_map(|id| {
                 let r = registry.get(id)?;
-                let binding = living.bridge.binding(id)?;
+                let binding = living.system.bridge.binding(id)?;
                 let distance = Vec3::from_array(r.position).distance_squared(eye);
                 (r.life() == LifeState::Active && distance.is_finite() && distance <= limit)
                     .then_some((distance, r, binding))

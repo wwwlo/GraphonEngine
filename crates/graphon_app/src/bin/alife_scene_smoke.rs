@@ -212,6 +212,47 @@ fn visit(world: &mut World, x: f32, expected: u64) {
     println!("ALIFE_VISIT region={expected} tick={} total={} active={} local={} agents={:?} diagnostics={:?}", s.tick.get(), s.total_agents, s.active_agents, s.agents.len(),s.agents.iter().map(|a|(a.id.get(),a.lod,a.position)).collect::<Vec<_>>(),world.alife_lod_diagnostics());
 }
 /// Exercise the same live world repeatedly. Do not reset IDs or caches between cycles.
+fn scene_only_streaming(world: &mut World, assets: &AssetRegistry) {
+    world.project.alife = Default::default();
+    world.project_path = "artifacts/alife/no-world/project.gproj".into();
+    world.start_play();
+    assert!(!world.alife_gameplay_active());
+    let scene =
+        graphon_alife::AssetUid::new(assets.uid_of("scenes/locations/dark_valley.ges").unwrap())
+            .unwrap();
+    world.simulation_register_region(region(3), scene).unwrap();
+    assert!(world.simulation_register_region(region(3), scene).is_err());
+    let mut previous = None;
+    for _ in 0..2 {
+        world.simulation_request_region(region(3)).unwrap();
+        for _ in 0..500 {
+            world.update(0.1);
+            if state(world, 3) == ResidencyState::Loaded {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(state(world, 3), ResidencyState::Loaded);
+        let id = world.simulation_object_for_node(800403).unwrap();
+        assert_eq!(*previous.get_or_insert(id), id);
+        world.alife_validate_residency().unwrap();
+        world.simulation_unload_region(region(3)).unwrap();
+        let yaml = world
+            .capture_save("scene streaming")
+            .unwrap()
+            .to_yaml()
+            .unwrap();
+        world
+            .apply_save(&SaveFile::from_yaml(&yaml).unwrap())
+            .unwrap();
+        assert!(!world.alife_gameplay_active());
+        assert_eq!(state(world, 3), ResidencyState::Unloaded);
+    }
+    world.stop_play();
+    assert!(world.simulation_representation_epoch().is_none());
+    println!("SCENE_ONLY_STREAMING PASS");
+}
+
 fn region_churn(world: &mut World) {
     use graphon_simulation::{PersistentEntity, RepresentationPhase};
     let mut samples = Vec::new();
@@ -283,7 +324,7 @@ fn main() {
     let project_path = Path::new("project.gproj");
     let (project, err) = ProjectSettings::load(project_path);
     assert!(err.is_none(), "test project: {err:?}");
-    assert!(project.alife.is_enabled());
+
     let path = "assets/scenes/locations/cordon.ges";
     let mut scene = SceneData::load(path, &assets).expect("load camp");
     // In-memory asset preload only: do not modify any authored scene.
@@ -306,6 +347,11 @@ fn main() {
     world.project_path = project_path.into();
     world.scene_path = path.into();
     assert!(world.navmesh.is_some(), "missing primary NavMesh");
+    if std::env::args().any(|a| a == "--scene-only") {
+        scene_only_streaming(&mut world, &assets);
+        return;
+    }
+    assert!(world.project.alife.is_enabled());
     let preview = world.alife_graph_preview().expect("edit graph");
     assert!(!preview.live);
     assert_eq!(preview.regions.len(), 3);
@@ -463,7 +509,7 @@ fn main() {
             RepresentationPhase::Attached
         );
         assert!(world
-            .alife_session
+            .simulation_session
             .as_ref()
             .unwrap()
             .living
@@ -501,10 +547,11 @@ fn main() {
             occlusion: 0.,
         });
         world
-            .alife_session
+            .simulation_session
             .as_mut()
             .unwrap()
             .living
+            .system
             .residency
             .adopt_entities(region(3), &[emitter])
             .unwrap();
@@ -534,6 +581,7 @@ fn main() {
         let voice = backend.voice_status(name).unwrap();
         assert!(!voice.source_allocated);
         assert_ne!(cursor, voice.sample_cursor);
+        world.simulation_capture_loop_clocks(&backend);
         assert!(world
             .extract(1.6, 60., 0.1, 1000.)
             .instances
@@ -544,9 +592,32 @@ fn main() {
         None
     };
     let mixed = world.capture_save("mixed loaded").unwrap();
+    if let Some((backend, _, name)) = audio_probe.as_mut() {
+        let mut bad = SaveFile::from_yaml(&mixed.to_yaml().unwrap()).unwrap();
+        bad.runtime
+            .alife
+            .as_mut()
+            .unwrap()
+            .suspended_loop_clocks
+            .get_mut(&a)
+            .unwrap()
+            .rate = 0;
+        let serial = world.scene_serial;
+        assert!(world.apply_save(&bad).is_err());
+        assert_eq!(serial, world.scene_serial);
+        backend.forget_voice(name).unwrap();
+    }
     world
         .apply_save(&SaveFile::from_yaml(&mixed.to_yaml().unwrap()).unwrap())
         .unwrap();
+    if let Some((backend, _, name)) = audio_probe.as_mut() {
+        world.simulation_process_audio(backend);
+        let clock = &mixed.runtime.alife.as_ref().unwrap().suspended_loop_clocks[&a];
+        let (cursor, _, _) = backend.loop_progress(name, &clock.buffer).unwrap();
+        assert!((cursor - clock.cursor).abs() < 1e-6);
+        assert!(!backend.voice_status(name).unwrap().source_allocated);
+        println!("SIMULATION_AUDIO_CURSOR_SAVE PASS");
+    }
     let after = world.alife_debug_snapshot(None, 100).unwrap();
     assert_eq!(before.tick, after.tick);
     assert_eq!(before.total_agents, after.total_agents);
@@ -784,9 +855,9 @@ fn main() {
     assert_eq!(world.scene_serial, serial);
     assert!(world.simulation_rendering_pending(b));
     let mut failed = SaveFile::from_yaml(&pending).unwrap();
-    let state = failed.runtime.alife.as_mut().unwrap();
-    let request = &state.queued_representations[0];
-    state
+    let failed_state = failed.runtime.alife.as_mut().unwrap();
+    let request = &failed_state.queued_representations[0];
+    failed_state
         .failed_representations
         .push(graphon_simulation::RepresentationFailure {
             entity: request.entity,
@@ -1067,6 +1138,11 @@ fn main() {
     }
     assert!(world.world_transform_of(dynamic).is_none());
     assert!(world.world_transform_of(physical).is_none());
+    if let Some((backend, _, name)) = audio_probe.as_mut() {
+        world.simulation_process_audio(backend);
+        backend.update_with_delta(&world.audio_frame(), 0.25);
+        assert!(backend.voice_status(name).is_none());
+    }
     assert!(!world.remove_gameplay_object(physical));
     assert_eq!(world.simulation_object_for_node(physical), Some(b));
     // Round-trip the dormant mixed region, then use the real streaming loader.
@@ -1302,6 +1378,10 @@ fn main() {
         world.simulation_process_audio(backend);
         assert!(!world.simulation_audio_suspended(a));
         assert!(!world.simulation_audio_pending(a));
+        let expected = &mixed.runtime.alife.as_ref().unwrap().suspended_loop_clocks[&a];
+        let (actual, _, _) = backend.loop_progress(name, &expected.buffer).unwrap();
+        assert!((actual - expected.cursor).abs() < 1e-6);
+        println!("SIMULATION_AUDIO_REGION_CURSOR PASS");
         assert_eq!(backend.emitter_playing(name), Ok(true));
         assert!(world.audio_frame().emitters.iter().any(|e| e.name == *name));
         backend.update(&world.audio_frame());

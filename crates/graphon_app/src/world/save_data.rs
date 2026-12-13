@@ -645,7 +645,7 @@ impl World {
     }
 
     pub fn capture_save(&self, name: &str) -> Result<SaveFile, String> {
-        if self.alife_session.is_some()
+        if self.alife_gameplay_active()
             && self.play_bg.iter().any(|p| p.rt.async_pending_count() != 0)
         {
             return Err(
@@ -947,7 +947,7 @@ impl World {
             None
         };
         if was_playing {
-            world.start_play_with_alife(false);
+            world.start_play_with_simulation(false);
             if let Some(error) = &world.deformable_load_error {
                 return Err(format!("deformable Play restore: {error}"));
             }
@@ -967,6 +967,8 @@ impl World {
                         &alife.failed_representations,
                     )?;
                 }
+            } else {
+                world.start_scene_simulation()?;
             }
         }
         // Мутации UI-документа: и в Play (правки ui-set-*), и в редакторе
@@ -1070,7 +1072,7 @@ impl World {
     /// Stop возвращает редакторскую сцену (снапшот Stop не трогается),
     /// Ctrl+S после Stop не должен писать в файл ноды.
     pub fn load_play_scene(&mut self, rel: &str) {
-        if self.alife_session.is_some() {
+        if self.alife_gameplay_active() {
             log::warn!(
                 "A-Life: use region streaming instead of destructive scene replacement: {rel}"
             );

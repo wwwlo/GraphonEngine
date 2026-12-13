@@ -139,7 +139,7 @@ fn validate_source(world: &World, o: &WorldObject) -> Result<(), String> {
     }
     Ok(())
 }
-impl AlifeSession {
+impl SimulationSession {
     pub(super) fn billboard_definition(
         &self,
         world: &World,
@@ -151,8 +151,8 @@ impl AlifeSession {
             .ok_or("no authored billboard profile")?;
         let owner = self
             .living
-            .runtime()
-            .registry()
+            .system
+            .entities()
             .object(id)
             .ok_or("missing billboard owner")?;
         source(world, owner.payload().node_uid)?;
@@ -172,14 +172,14 @@ impl AlifeSession {
             billboard_material(world, *uid)?;
             let owner = self
                 .living
-                .runtime()
-                .registry()
+                .system
+                .entities()
                 .object(*id)
                 .ok_or("missing billboard owner")?;
             if !owner.lifecycle().existence().is_alive() {
                 return Err("dead billboard owner".into());
             }
-            if self.living.residency.loaded(owner.payload().region) {
+            if self.living.system.residency.loaded(owner.payload().region) {
                 self.validate_billboard_node(world, *id)?;
             } else {
                 let dormant = self
@@ -262,25 +262,29 @@ impl World {
         uid: Option<u64>,
     ) -> Result<(), String> {
         let mut s = self
-            .alife_session
+            .simulation_session
             .take()
             .ok_or("no Simulation LOD session")?;
         let result = (|| {
             let owner = s
                 .living
-                .runtime()
-                .registry()
+                .system
+                .entities()
                 .object(id)
                 .ok_or("unknown billboard owner")?;
             if !owner.lifecycle().existence().is_alive()
-                || s.subsystems.pending(rendering_key(id)).is_some()
+                || s.living
+                    .system
+                    .subsystems
+                    .pending(rendering_key(id))
+                    .is_some()
             {
                 return Err("billboard owner dead or transitioning".into());
             }
             if let Some(uid) = uid {
                 if owner.lifecycle().representation()
                     != graphon_simulation::RepresentationPhase::Attached
-                    || s.living.residency.owner(owner.payload().node_uid)
+                    || s.living.system.residency.owner(owner.payload().node_uid)
                         != Some(owner.payload().region)
                 {
                     return Err("billboard owner not resident".into());
@@ -296,11 +300,11 @@ impl World {
             }
             Ok(())
         })();
-        self.alife_session = Some(s);
+        self.simulation_session = Some(s);
         result
     }
     pub fn simulation_billboard_material(&self, id: AgentId) -> Option<u64> {
-        self.alife_session
+        self.simulation_session
             .as_ref()?
             .billboard_materials
             .get(&id)
@@ -313,11 +317,11 @@ impl World {
         eye: Vec3,
         up: Vec3,
     ) -> Option<(MeshId, Mat4, MaterialSnapshot)> {
-        let s = self.alife_session.as_ref()?;
+        let s = self.simulation_session.as_ref()?;
         if s.billboard_materials.is_empty() {
             return None;
         }
-        let id = s.living.runtime().registry().object_for_node(o.id)?;
+        let id = s.living.system.entities().object_for_node(o.id)?;
         if s.render_quality.get(&id) != Some(&AiLod::Abstract) {
             return None;
         }

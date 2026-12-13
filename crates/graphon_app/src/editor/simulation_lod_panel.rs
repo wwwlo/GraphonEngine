@@ -550,7 +550,7 @@ pub(crate) fn show(ctx: &egui::Context, world: &mut World, _session: &mut Editor
                             }
                         });
                 }
-                if let Some(session) = world.alife_session.as_ref() {
+                if let Some(session) = world.simulation_session.as_ref() {
                     let snapshot = session.living.debugger.snapshot(&session.living, None, 128);
                     ui.separator();
                     ui.strong("Отладчик симуляции");
@@ -591,6 +591,7 @@ pub(crate) fn show(ctx: &egui::Context, world: &mut World, _session: &mut Editor
                         let pinned = region.is_some_and(|r| {
                             session
                                 .living
+                                .system
                                 .residency
                                 .has_pin(r, graphon_alife::Pin::DebugObserver)
                         });
@@ -615,7 +616,7 @@ pub(crate) fn show(ctx: &egui::Context, world: &mut World, _session: &mut Editor
                     });
                     // The pinned region can outlive the selected agent's stay.
                     // Expose every debug pin so it is always possible to release it.
-                    for diagnostic in session.living.residency.diagnostics().regions {
+                    for diagnostic in session.living.system.residency.diagnostics().regions {
                         if !diagnostic.pins.contains(&graphon_alife::Pin::DebugObserver) {
                             continue;
                         }

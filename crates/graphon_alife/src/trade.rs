@@ -1,8 +1,6 @@
-//! Transactional inventory, barter and money. AgentRegistry is the only
+//! Transactional inventory, barter and money. NpcDomain is the only
 //! authoritative owner of inventory instances, including during online play.
-use crate::{
-    AgentId, AgentRegistry, AssetUid, ItemId, ItemInstanceId, RegistryError, SimulationTick,
-};
+use crate::{AgentId, AssetUid, ItemId, ItemInstanceId, NpcDomain, RegistryError, SimulationTick};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -111,7 +109,7 @@ impl TradeSystem {
         &mut self,
         agent: AgentId,
         value: u64,
-        registry: &AgentRegistry,
+        registry: &NpcDomain,
     ) -> Result<(), TradeError> {
         if !registry.get(agent).is_some_and(|r| r.is_alive()) {
             return Err(TradeError::Unknown);
@@ -123,7 +121,7 @@ impl TradeSystem {
         &mut self,
         agent: AgentId,
         max_weight: u64,
-        registry: &AgentRegistry,
+        registry: &NpcDomain,
     ) -> Result<(), TradeError> {
         let r = registry.get(agent).ok_or(TradeError::Unknown)?;
         if self.weight(&r.inventory)? > max_weight {
@@ -145,7 +143,7 @@ impl TradeSystem {
         item: ItemInstanceId,
         asset: AssetUid,
         amount: u32,
-        registry: &AgentRegistry,
+        registry: &NpcDomain,
     ) -> Result<u32, TradeError> {
         let def = self.definition(asset).ok_or(TradeError::Unknown)?;
         if registry.item_owner(item).is_none() && registry.loot_owner(item).is_none() {
@@ -195,7 +193,7 @@ impl TradeSystem {
         now: SimulationTick,
         ttl: u64,
         token: u64,
-        registry: &AgentRegistry,
+        registry: &NpcDomain,
     ) -> Result<InventoryReservation, TradeError> {
         if token == 0 || line.quantity == 0 || ttl == 0 {
             return Err(TradeError::Invalid);
@@ -249,7 +247,7 @@ impl TradeSystem {
     pub fn release_agent(&mut self, id: AgentId) {
         self.reservations.retain(|_, r| r.owner != id);
     }
-    pub fn expire(&mut self, now: SimulationTick, registry: &AgentRegistry) {
+    pub fn expire(&mut self, now: SimulationTick, registry: &NpcDomain) {
         self.reservations.retain(|_, r| {
             r.expires > now
                 && registry.get(r.owner).is_some_and(|record| {
@@ -263,7 +261,7 @@ impl TradeSystem {
     }
     fn mint(
         &self,
-        registry: &AgentRegistry,
+        registry: &NpcDomain,
         used: &BTreeSet<ItemInstanceId>,
         next: &mut u64,
     ) -> Result<ItemInstanceId, TradeError> {
@@ -281,7 +279,7 @@ impl TradeSystem {
     }
     fn move_lines(
         &self,
-        registry: &AgentRegistry,
+        registry: &NpcDomain,
         owner: AgentId,
         lines: &[TradeLine],
         src: &mut Vec<crate::InventoryItem>,
@@ -341,7 +339,7 @@ impl TradeSystem {
         &mut self,
         terms: TradeTerms,
         now: SimulationTick,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
     ) -> Result<TradeReceipt, TradeError> {
         if terms.from == terms.to
             || (terms.from_items.is_empty()
@@ -431,7 +429,7 @@ impl TradeSystem {
         line: TradeLine,
         price: u64,
         now: SimulationTick,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
     ) -> Result<TradeReceipt, TradeError> {
         self.exchange(
             TradeTerms {
@@ -459,7 +457,7 @@ impl TradeSystem {
     }
     pub fn restore(
         saved: TradeCheckpoint,
-        registry: &AgentRegistry,
+        registry: &NpcDomain,
         now: SimulationTick,
     ) -> Result<Self, TradeError> {
         let mut system = Self::default();

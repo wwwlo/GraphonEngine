@@ -62,3 +62,17 @@ impl PersistentEntity for SimulationEntityHeader {
         self.simulation_profile
     }
 }
+
+// Immutable header references let gameplay views and evaluation snapshots share
+// the canonical record. Mutations publish a new header only after validation.
+impl PersistentEntity for std::sync::Arc<SimulationEntityHeader> {
+    fn persistent_id(&self) -> PersistentEntityId {
+        self.id
+    }
+    fn lifecycle(&self) -> EntityLifecycle {
+        self.lifecycle
+    }
+    fn simulation_profile(&self) -> SimulationProfile {
+        self.simulation_profile
+    }
+}

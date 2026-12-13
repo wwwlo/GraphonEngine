@@ -35,6 +35,31 @@ fn graph() -> NavigationGraph {
     g
 }
 #[test]
+fn npc_and_simulation_share_current_header_across_restore() {
+    use graphon_simulation::SimulationEntities;
+    let mut domain = NpcDomain::default();
+    let id = domain.spawn(asset(1), region(1), 100.).unwrap();
+    let old = domain.get(id).unwrap().clone();
+    domain
+        .set_location(id, old.revision, region(2), [1., 2., 3.])
+        .unwrap();
+    assert_eq!(old.region, region(1));
+    let yaml = serde_yaml_ng::to_string(&domain.checkpoint()).unwrap();
+    assert!(!yaml.contains("header:"));
+    let restored = NpcDomain::restore(serde_yaml_ng::from_str(&yaml).unwrap()).unwrap();
+    for state in [domain, restored] {
+        let runtime = SimulationRuntime::new(SimulationConfig::default(), state);
+        let header = runtime.entities().domain(id).unwrap().as_ref();
+        assert_eq!(header.region, region(2));
+        assert_eq!(header.position, [1., 2., 3.]);
+        assert!(std::ptr::eq(
+            header,
+            runtime.registry().get(id).unwrap().header()
+        ));
+    }
+}
+
+#[test]
 fn route_closure_and_disconnected() {
     let mut g = graph();
     assert_eq!(g.route(region(1), region(3), 0, 0).unwrap().cost, 5);
@@ -52,15 +77,93 @@ fn fixture() -> (LivingWorld, AgentId) {
         ..Default::default()
     })
     .unwrap();
-    let mut registry = AgentRegistry::default();
+    let mut registry = NpcDomain::default();
     let id = registry.spawn(asset(1), region(1), 100.).unwrap();
     let mut world = LivingWorld::new(SimulationRuntime::new(config, registry));
-    world.navigation = graph().into();
+    world.system.navigation = graph().into();
     for n in 1..=3 {
-        world.residency.register(region(n), asset(n)).unwrap();
+        world
+            .system
+            .residency
+            .register(region(n), asset(n))
+            .unwrap();
     }
     (world, id)
 }
+
+#[test]
+fn shared_store_and_channel_lifetimes_survive_domain_checkpoint() {
+    use graphon_simulation::{
+        EntityBinding, SimulationChannel::*, SimulationEntityKind, SimulationProfile, SubsystemKey,
+        SubsystemOperation,
+    };
+    let (mut world, npc) = fixture();
+    assert!(std::ptr::eq(
+        world.system.entities().domain(npc).unwrap().as_ref(),
+        world.runtime().registry().get(npc).unwrap().header()
+    ));
+    let region = region(1);
+    let load = world
+        .system
+        .residency
+        .begin(region, ResidencyState::Loading)
+        .unwrap();
+    world.system.residency.finish_load(load, &[41]).unwrap();
+    let pose = [0.; 16];
+    let entity = world
+        .system
+        .register_resident_objects(vec![(
+            SimulationEntityKind::Interactive,
+            SimulationProfile::default(),
+            SimulationObjectState {
+                node_uid: 41,
+                region,
+                transform: pose,
+            },
+        )])
+        .unwrap()[0];
+    assert_ne!(entity, npc);
+    assert_eq!(world.runtime().registry().object_for_node(41), Some(entity));
+    let generation = world.system.resident_object(entity).unwrap().2;
+    let channels = [
+        Behavior, Navigation, Physics, Animation, Rendering, Perception, Audio,
+    ];
+    for channel in channels {
+        let key = SubsystemKey { entity, channel };
+        world
+            .system
+            .subsystems
+            .adopt(
+                key,
+                EntityBinding {
+                    root: 41,
+                    entities: vec![41],
+                },
+                region,
+            )
+            .unwrap();
+        world
+            .system
+            .request_representation(key, SubsystemOperation::Detach, generation, 0)
+            .unwrap();
+    }
+    let checkpoint = world.checkpoint();
+    let restored = LivingWorld::restore(checkpoint).unwrap();
+    assert_ne!(world.system.epoch(), restored.system.epoch());
+    assert_eq!(restored.system.entities().object_for_node(41), Some(entity));
+    assert_eq!(restored.system.subsystems.pending_count(), 0);
+    world
+        .system
+        .confirm_object_residency(entity, false, pose)
+        .unwrap();
+    assert_eq!(world.system.subsystems.pending_count(), 0);
+    for channel in channels {
+        assert_eq!(world.system.subsystems.owner(channel, 41), None);
+        assert_eq!(restored.system.subsystems.owner(channel, 41), None);
+    }
+    assert!(world.system.entities().domain(npc).is_some());
+}
+
 #[test]
 fn offline_travel_fps_independent() {
     let mut outputs = Vec::new();
@@ -81,7 +184,7 @@ fn offline_travel_fps_independent() {
         let record = w.runtime().registry().get(id).unwrap().clone();
         assert_eq!(record.region, region(3));
         assert_eq!(w.travel(id).unwrap().status, TravelStatus::Arrived);
-        assert!(!w.residency.loaded(region(3)));
+        assert!(!w.system.residency.loaded(region(3)));
         outputs.push((record, w.travel(id).unwrap().clone()));
     }
     assert_eq!(outputs[0], outputs[1]);
@@ -170,33 +273,51 @@ fn region_cycles_pins_stale_tokens_and_rollback() {
     let mut host = Host::default();
     for i in 0..100 {
         let r = region(1 + i % 2);
-        let t = w.residency.begin(r, ResidencyState::Loading).unwrap();
-        w.residency.commit_load(t, vec![1, 2], &mut host).unwrap();
-        assert_eq!(w.residency.owner(1), Some(r));
-        w.residency.pin(r, Pin::Player).unwrap();
+        let t = w
+            .system
+            .residency
+            .begin(r, ResidencyState::Loading)
+            .unwrap();
+        w.system
+            .residency
+            .commit_load(t, vec![1, 2], &mut host)
+            .unwrap();
+        assert_eq!(w.system.residency.owner(1), Some(r));
+        w.system.residency.pin(r, Pin::Player).unwrap();
         assert_eq!(
-            w.residency.begin(r, ResidencyState::Unloading),
+            w.system.residency.begin(r, ResidencyState::Unloading),
             Err(ResidencyError::Pinned)
         );
-        w.residency.unpin(r, Pin::Player);
-        let u = w.residency.begin(r, ResidencyState::Unloading).unwrap();
+        w.system.residency.unpin(r, Pin::Player);
+        let u = w
+            .system
+            .residency
+            .begin(r, ResidencyState::Unloading)
+            .unwrap();
         host.fail = true;
         assert_eq!(
-            w.residency.commit_unload(u, &mut host),
+            w.system.residency.commit_unload(u, &mut host),
             Err(ResidencyError::Backend)
         );
         host.fail = false;
-        assert!(w.residency.loaded(r));
-        assert_eq!(w.residency.finish_load(t, &[3]), Err(ResidencyError::Stale));
-        let u = w.residency.begin(r, ResidencyState::Unloading).unwrap();
-        w.residency.commit_unload(u, &mut host).unwrap();
+        assert!(w.system.residency.loaded(r));
+        assert_eq!(
+            w.system.residency.finish_load(t, &[3]),
+            Err(ResidencyError::Stale)
+        );
+        let u = w
+            .system
+            .residency
+            .begin(r, ResidencyState::Unloading)
+            .unwrap();
+        w.system.residency.commit_unload(u, &mut host).unwrap();
         assert!(host.entities.is_empty());
-        assert_eq!(w.residency.owner(1), None);
+        assert_eq!(w.system.residency.owner(1), None);
     }
 }
 #[test]
 fn hundred_online_offline_cycles_preserve_authority() {
-    let mut registry = AgentRegistry::default();
+    let mut registry = NpcDomain::default();
     let id = registry.spawn(asset(1), region(1), 100.).unwrap();
     registry.set_health(id, 0, 65.).unwrap();
     registry
@@ -425,7 +546,7 @@ fn completed_portal_is_not_restarted_if_closed_in_flight() {
 }
 #[test]
 fn inventory_is_not_duplicated_or_lost_on_death() {
-    let mut registry = AgentRegistry::default();
+    let mut registry = NpcDomain::default();
     let a = registry.spawn(asset(1), region(1), 100.).unwrap();
     let b = registry.spawn(asset(1), region(1), 100.).unwrap();
     let item = InventoryItem {
@@ -441,7 +562,7 @@ fn inventory_is_not_duplicated_or_lost_on_death() {
     registry.kill(a, 1).unwrap();
     assert_eq!(registry.item_owner(item.id), None);
     assert_eq!(registry.loot_owner(item.id), Some(a));
-    let restored = AgentRegistry::restore(registry.checkpoint()).unwrap();
+    let restored = NpcDomain::restore(registry.checkpoint()).unwrap();
     assert!(restored.get(a).unwrap().inventory.is_empty());
     assert_eq!(restored.loot(a).unwrap().items, vec![item.clone()]);
     assert_eq!(restored.loot_owner(item.id), Some(a));
@@ -461,7 +582,7 @@ fn portal_capacity_queues_and_pins_survive_checkpoint() {
     let second = w.runtime_mut().spawn(asset(1), region(1), 100.).unwrap();
     let portal = PortalId::new(1).unwrap();
     w.set_portal_capacity(portal, 1).unwrap();
-    w.residency.pin(region(2), Pin::Quest(17)).unwrap();
+    w.system.residency.pin(region(2), Pin::Quest(17)).unwrap();
     w.set_destination(first, region(2), 0, 0, 0).unwrap();
     w.set_destination(second, region(2), 0, 0, 0).unwrap();
     let mut reports = Vec::new();
@@ -476,7 +597,7 @@ fn portal_capacity_queues_and_pins_survive_checkpoint() {
     assert_eq!(w.travel(second).unwrap().status, TravelStatus::Waiting);
     let yaml = serde_yaml_ng::to_string(&w.checkpoint()).unwrap();
     let mut restored = LivingWorld::restore(serde_yaml_ng::from_str(&yaml).unwrap()).unwrap();
-    assert!(restored.residency.pinned(region(2)));
+    assert!(restored.system.residency.pinned(region(2)));
     restored
         .advance(
             Duration::from_millis(100),
@@ -524,7 +645,7 @@ fn simulation_profile_drives_scheduler_and_survives_checkpoint() {
         ..Default::default()
     })
     .unwrap();
-    let mut registry = AgentRegistry::default();
+    let mut registry = NpcDomain::default();
     let id = AgentId::new(1).unwrap();
     let mut record = AgentRecord::new(id, asset(1), region(1), 100.);
     let legacy_yaml = serde_yaml_ng::to_string(&record).unwrap();
@@ -540,7 +661,7 @@ fn simulation_profile_drives_scheduler_and_survives_checkpoint() {
     let profile = record.simulation_profile;
     registry.register(record).unwrap();
     let mut world = LivingWorld::new(SimulationRuntime::new(config, registry));
-    world.navigation = graph().into();
+    world.system.navigation = graph().into();
     world.initialize_decisions();
     let quantum = world.runtime().clock().tick_micros();
     assert_eq!(
@@ -859,10 +980,11 @@ edges:
     ticks(&mut w, 1);
     assert_eq!(w.cognition.logical_context(id).unwrap(), partial);
     let load = w
+        .system
         .residency
         .begin(region(1), ResidencyState::Loading)
         .unwrap();
-    w.residency.finish_load(load, &[]).unwrap();
+    w.system.residency.finish_load(load, &[]).unwrap();
     let mut host = Host {
         preserve_position: pose && !conflict,
         ..Default::default()
@@ -1098,10 +1220,11 @@ edges:
     assert_eq!(first.execution, ActionExecution::Offline);
     ticks(&mut w, 3);
     let load = w
+        .system
         .residency
         .begin(region(1), ResidencyState::Loading)
         .unwrap();
-    w.residency.finish_load(load, &[]).unwrap();
+    w.system.residency.finish_load(load, &[]).unwrap();
     let mut host = Host::default();
     let mut cfg = LodConfig::default();
     cfg.dwell_ticks = 0;
@@ -1186,10 +1309,11 @@ edges:
         assert_eq!(partial.runtime.continuation.for_frames.len(), 1);
         // Restoring a logical checkpoint registers scenes without loading their assets.
         let load = restored
+            .system
             .residency
             .begin(region(1), ResidencyState::Loading)
             .unwrap();
-        restored.residency.finish_load(load, &[]).unwrap();
+        restored.system.residency.finish_load(load, &[]).unwrap();
         let mut host = Host::default();
         let results = restored.apply_lod(cfg, &[near], &mut host);
         assert!(results.iter().all(|(_, r)| r.is_ok()), "{results:?}");

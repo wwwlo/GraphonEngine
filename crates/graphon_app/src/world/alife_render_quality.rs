@@ -37,16 +37,16 @@ fn validated_lod(world: &World, node: u64, lod: AiLod) -> Result<u8, String> {
         .ok_or_else(|| "mesh has no compatible lower authored LOD".into())
 }
 
-impl AlifeSession {
+impl SimulationSession {
     fn set_mesh_quality(&mut self, world: &World, id: AgentId, lod: AiLod) -> Result<(), String> {
         let r = self
             .living
-            .runtime()
-            .registry()
+            .system
+            .entities()
             .object(id)
             .ok_or("unknown mesh quality owner")?;
         if r.lifecycle().representation() != graphon_simulation::RepresentationPhase::Attached
-            || self.living.residency.owner(r.payload().node_uid) != Some(r.payload().region)
+            || self.living.system.residency.owner(r.payload().node_uid) != Some(r.payload().region)
         {
             return Err("mesh quality owner is not resident".into());
         }
@@ -81,8 +81,8 @@ impl AlifeSession {
         if let Some(lod) = self.render_quality.get(&id) {
             let owner = self
                 .living
-                .runtime()
-                .registry()
+                .system
+                .entities()
                 .object(id)
                 .ok_or("missing mesh quality owner")?;
             if *lod != AiLod::Abstract || self.billboard_definition(world, id).is_err() {
@@ -96,14 +96,14 @@ impl AlifeSession {
             quality_mode(*lod)?;
             let record = self
                 .living
-                .runtime()
-                .registry()
+                .system
+                .entities()
                 .object(*id)
                 .ok_or("missing mesh quality owner")?;
             if !record.lifecycle().existence().is_alive() {
                 return Err("invalid mesh quality owner".into());
             }
-            if self.living.residency.loaded(record.payload().region) {
+            if self.living.system.residency.loaded(record.payload().region) {
                 self.validate_render_quality_node(world, *id)?;
             } else {
                 let dormant = self
@@ -131,30 +131,30 @@ impl World {
     /// Strategic uses independent rendering detachment, not a fake mesh LOD4.
     pub fn simulation_set_mesh_quality(&mut self, id: AgentId, lod: AiLod) -> Result<(), String> {
         let mut s = self
-            .alife_session
+            .simulation_session
             .take()
             .ok_or("no Simulation LOD session")?;
         let result = s.set_mesh_quality(self, id, lod);
         if result.is_ok() {
             s.disable_auto_rendering(id);
         }
-        self.alife_session = Some(s);
+        self.simulation_session = Some(s);
         result
     }
     pub fn simulation_mesh_quality(&self, id: AgentId) -> Option<AiLod> {
-        let s = self.alife_session.as_ref()?;
-        s.living.runtime().registry().object(id)?;
+        let s = self.simulation_session.as_ref()?;
+        s.living.system.entities().object(id)?;
         Some(s.render_quality.get(&id).copied().unwrap_or(AiLod::Full))
     }
     pub(crate) fn simulation_render_quality_override(&self, o: &WorldObject) -> Option<u8> {
         let authored = o.instance.lod_override;
-        let Some(s) = self.alife_session.as_ref() else {
+        let Some(s) = self.simulation_session.as_ref() else {
             return authored;
         };
         if s.render_quality.is_empty() {
             return authored;
         }
-        let Some(id) = s.living.runtime().registry().object_for_node(o.id) else {
+        let Some(id) = s.living.system.entities().object_for_node(o.id) else {
             return authored;
         };
         let Some(lod) = s.render_quality.get(&id).copied() else {
@@ -213,7 +213,7 @@ fn cached_quality(
     selected
 }
 
-impl AlifeSession {
+impl SimulationSession {
     pub(super) fn disable_auto_rendering(&mut self, id: AgentId) {
         self.auto_rendering.remove(&id);
         self.living
@@ -226,13 +226,19 @@ impl AlifeSession {
         id: AgentId,
         enabled: bool,
     ) -> Result<(), String> {
-        if self.subsystems.pending(rendering_key(id)).is_some() {
+        if self
+            .living
+            .system
+            .subsystems
+            .pending(rendering_key(id))
+            .is_some()
+        {
             return Err("rendering transition pending".into());
         }
         let owner = self
             .living
-            .runtime()
-            .registry()
+            .system
+            .entities()
             .object(id)
             .ok_or("unknown auto rendering owner")?;
         if !owner.lifecycle().existence().is_alive() {
@@ -251,7 +257,8 @@ impl AlifeSession {
             return Err("Rendering channel policy is not configured".into());
         }
         if owner.lifecycle().representation() != graphon_simulation::RepresentationPhase::Attached
-            || self.living.residency.owner(owner.payload().node_uid) != Some(owner.payload().region)
+            || self.living.system.residency.owner(owner.payload().node_uid)
+                != Some(owner.payload().region)
         {
             return Err("auto rendering owner is not resident".into());
         }
@@ -272,14 +279,14 @@ impl AlifeSession {
         for id in &self.auto_rendering {
             let owner = self
                 .living
-                .runtime()
-                .registry()
+                .system
+                .entities()
                 .object(*id)
                 .ok_or("missing automatic Rendering owner")?;
             if !owner.lifecycle().existence().is_alive() {
                 return Err("invalid automatic Rendering owner".into());
             }
-            if self.living.residency.loaded(owner.payload().region) {
+            if self.living.system.residency.loaded(owner.payload().region) {
                 quality_node(world, owner.payload().node_uid)?;
             } else {
                 let dormant = self
@@ -301,7 +308,7 @@ impl AlifeSession {
     }
 }
 
-impl AlifeSession {
+impl SimulationSession {
     pub(super) fn process_auto_rendering(&mut self, world: &mut World) {
         use graphon_simulation::{ChannelInput, ChannelPreference};
         if self.auto_rendering.is_empty() {
@@ -316,7 +323,11 @@ impl AlifeSession {
         else {
             return;
         };
-        let tick = self.living.runtime().clock().tick().get();
+        let tick = if self.gameplay_enabled() {
+            self.living.runtime().clock().tick().get()
+        } else {
+            self.subsystem_frame
+        };
         let eye = world.play_cam.pos;
         let basis = world.view_basis();
         let forward = basis.forward;
@@ -324,32 +335,25 @@ impl AlifeSession {
         let mut inputs = Vec::new();
         let mut observations = Vec::new();
         for id in self.auto_rendering.iter().copied() {
-            if self
-                .living
-                .runtime()
-                .registry()
-                .object(id)
-                .is_some_and(|o| {
-                    o.lifecycle().representation()
-                        == graphon_simulation::RepresentationPhase::Absent
-                })
-            {
+            if self.living.system.entities().object(id).is_some_and(|o| {
+                o.lifecycle().representation() == graphon_simulation::RepresentationPhase::Absent
+            }) {
                 observations.push((id, AiLod::Strategic));
             }
         }
         for (index, o) in world.instances.iter().enumerate() {
-            let Some(id) = self.living.runtime().registry().object_for_node(o.id) else {
+            let Some(id) = self.living.system.entities().object_for_node(o.id) else {
                 continue;
             };
             if !self.auto_rendering.contains(&id) {
                 continue;
             }
-            let Some(owner) = self.living.runtime().registry().object(id) else {
+            let Some(owner) = self.living.system.entities().object(id) else {
                 continue;
             };
             if owner.lifecycle().representation()
                 != graphon_simulation::RepresentationPhase::Attached
-                || self.living.residency.owner(o.id) != Some(owner.payload().region)
+                || self.living.system.residency.owner(o.id) != Some(owner.payload().region)
             {
                 continue;
             }
@@ -390,7 +394,13 @@ impl AlifeSession {
                 }
             };
             observations.push((id, actual));
-            if self.subsystems.pending(rendering_key(id)).is_some() {
+            if self
+                .living
+                .system
+                .subsystems
+                .pending(rendering_key(id))
+                .is_some()
+            {
                 continue;
             }
             let delta = o.instance.transform.w_axis.truncate() - eye;
@@ -421,7 +431,7 @@ impl AlifeSession {
                 },
             );
         }
-        let manager = self.living.rendering_lod_mut();
+        let manager = &mut self.living.system.channel_lod;
         for (id, actual) in observations {
             manager.observe(SimulationChannel::Rendering, id, actual, tick);
         }
@@ -445,7 +455,7 @@ impl AlifeSession {
             manager.apply_with(&plan, decision, || {
                 if super::rendering_lod::apply_rendering_submission(
                     world,
-                    &mut self.subsystems,
+                    &mut self.living.system.subsystems,
                     &mut self.suspended_rendering,
                     id,
                     c.index,
@@ -482,15 +492,15 @@ impl World {
         enabled: bool,
     ) -> Result<(), String> {
         let mut s = self
-            .alife_session
+            .simulation_session
             .take()
             .ok_or("no Simulation LOD session")?;
         let result = s.set_auto_rendering(self, id, enabled);
-        self.alife_session = Some(s);
+        self.simulation_session = Some(s);
         result
     }
     pub fn simulation_auto_rendering_level(&self, id: AgentId) -> Option<AiLod> {
-        let s = self.alife_session.as_ref()?;
+        let s = self.simulation_session.as_ref()?;
         if !s.auto_rendering.contains(&id) {
             return None;
         }

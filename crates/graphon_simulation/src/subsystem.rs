@@ -120,6 +120,34 @@ pub struct SubsystemRepresentations<R> {
     usage: [FrameUsage; 7],
 }
 impl<R: Copy> SubsystemRepresentations<R> {
+    const CHANNELS: [SimulationChannel; 7] = {
+        use SimulationChannel::*;
+        [
+            Behavior, Navigation, Physics, Animation, Rendering, Perception, Audio,
+        ]
+    };
+
+    pub fn has_pending(&self, entity: PersistentEntityId) -> bool {
+        Self::CHANNELS
+            .into_iter()
+            .any(|channel| self.pending.contains_key(&SubsystemKey { entity, channel }))
+    }
+
+    pub fn in_flight(&self, entity: PersistentEntityId) -> bool {
+        Self::CHANNELS.into_iter().any(|channel| {
+            self.pending
+                .get(&SubsystemKey { entity, channel })
+                .is_some_and(|request| request.dispatched)
+        })
+    }
+
+    pub(crate) fn release_entity(&mut self, entity: PersistentEntityId) {
+        for channel in Self::CHANNELS {
+            self.forget_binding(SubsystemKey { entity, channel })
+                .expect("preflight excludes dispatched work");
+        }
+    }
+
     pub fn new(max_pending: usize, max_in_flight: usize) -> Self {
         Self::with_epoch(SimulationEpoch::allocate(), max_pending, max_in_flight)
     }
@@ -155,12 +183,9 @@ impl<R: Copy> SubsystemRepresentations<R> {
         self.budgets[channel_slot(channel)]
     }
     pub fn budgets(&self) -> impl Iterator<Item = (SimulationChannel, SubsystemBudget)> + '_ {
-        use SimulationChannel::*;
-        [
-            Behavior, Navigation, Physics, Animation, Rendering, Perception, Audio,
-        ]
-        .into_iter()
-        .filter_map(|channel| self.budget(channel).map(|budget| (channel, budget)))
+        Self::CHANNELS
+            .into_iter()
+            .filter_map(|channel| self.budget(channel).map(|budget| (channel, budget)))
     }
     /// A duplicate or earlier frame must never refill a spent work budget.
     pub fn begin_frame(&mut self, frame: u64) -> bool {
@@ -406,11 +431,20 @@ impl<R: Copy> SubsystemRepresentations<R> {
         current_owner_generation: u64,
         result: SubsystemCompletion<R>,
     ) -> Result<(), SubsystemError> {
+        self.complete_for_owner(token, Some(current_owner_generation), result)
+    }
+    pub(crate) fn complete_for_owner(
+        &mut self,
+        token: SubsystemToken,
+        generation: Option<u64>,
+        result: SubsystemCompletion<R>,
+    ) -> Result<(), SubsystemError> {
         let request = self.pending.get(&token.key).ok_or(SubsystemError::Stale)?;
         if request.token != token || !request.dispatched {
             return Err(SubsystemError::Stale);
         }
         self.pending.remove(&token.key);
+        let current_owner_generation = generation.ok_or(SubsystemError::Stale)?;
         if token.owner_generation != current_owner_generation {
             return Err(SubsystemError::Stale);
         }

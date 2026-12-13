@@ -123,7 +123,7 @@ fn build(opt: &Options) -> Result<LivingWorld, String> {
         ..Default::default()
     };
     let config = SimulationConfig::try_new(settings).map_err(|e| format!("{e:?}"))?;
-    let mut registry = AgentRegistry::default();
+    let mut registry = NpcDomain::default();
     let mut world_def = None;
     if let Some(dir) = &opt.fixture {
         let def: AlifeWorldDefinition = read_simulation(dir, SimulationConfigFile::World)?;
@@ -150,10 +150,12 @@ fn build(opt: &Options) -> Result<LivingWorld, String> {
     }
     let mut world = LivingWorld::new(SimulationRuntime::new(config, registry));
     if let Some(def) = world_def {
-        world.navigation = NavigationSystem::from_definitions(def.regions.clone(), def.portals)
-            .map_err(|e| format!("navigation: {e:?}"))?;
+        world.system.navigation =
+            NavigationSystem::from_definitions(def.regions.clone(), def.portals)
+                .map_err(|e| format!("navigation: {e:?}"))?;
         for region in &def.regions {
             world
+                .system
                 .residency
                 .register(region.id, region.scene)
                 .map_err(|e| format!("residency: {e:?}"))?;
@@ -163,6 +165,7 @@ fn build(opt: &Options) -> Result<LivingWorld, String> {
             .map_err(|e| format!("channels: {e:?}"))?;
         for bake in def.local_bakes {
             world
+                .system
                 .navigation
                 .set_bake(bake)
                 .map_err(|e| format!("bake: {e:?}"))?;
@@ -243,6 +246,7 @@ fn build(opt: &Options) -> Result<LivingWorld, String> {
     } else {
         let region = RegionId::new(1).unwrap();
         world
+            .system
             .navigation
             .add_region(RegionDefinition {
                 id: region,
@@ -250,6 +254,7 @@ fn build(opt: &Options) -> Result<LivingWorld, String> {
             })
             .map_err(|e| format!("{e:?}"))?;
         world
+            .system
             .residency
             .register(region, AssetUid::new(7000101).unwrap())
             .map_err(|e| format!("{e:?}"))?;

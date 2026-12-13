@@ -42,20 +42,12 @@ fn retire_sensor_cache(world: &mut World, node: u64) {
     }
 }
 
-impl AlifeSession {
+impl SimulationSession {
     fn perception_owner(&self, id: AgentId) -> Result<(u64, RegionId, u64), String> {
-        let r = self
-            .living
-            .runtime()
-            .registry()
-            .object(id)
-            .ok_or("unknown perception owner")?;
-        if r.lifecycle().representation() != graphon_simulation::RepresentationPhase::Attached
-            || self.living.residency.owner(r.payload().node_uid) != Some(r.payload().region)
-        {
-            return Err("perception owner is not resident".into());
-        }
-        Ok((r.payload().node_uid, r.payload().region, r.generation()))
+        self.living
+            .system
+            .resident_object(id)
+            .map_err(|e| format!("invalid perception owner: {e:?}"))
     }
     fn request_perception(
         &mut self,
@@ -67,7 +59,7 @@ impl AlifeSession {
         let (node, region, generation) = self.perception_owner(id)?;
         perception_node(world, node)?;
         let key = perception_key(id);
-        if self.subsystems.pending(key).is_some() {
+        if self.living.system.subsystems.pending(key).is_some() {
             return Err("perception transition pending".into());
         }
         let suspended = self.suspended_perception.get(&id);
@@ -77,8 +69,10 @@ impl AlifeSession {
         if suspended.is_some() != enabled {
             return Ok(());
         }
-        if !enabled && self.subsystems.active(key).is_none() {
-            self.subsystems
+        if !enabled && self.living.system.subsystems.active(key).is_none() {
+            self.living
+                .system
+                .subsystems
                 .adopt(
                     key,
                     EntityBinding {
@@ -89,8 +83,9 @@ impl AlifeSession {
                 )
                 .map_err(|e| format!("{e:?}"))?;
         }
-        self.subsystems
-            .request(
+        self.living
+            .system
+            .request_representation(
                 key,
                 if enabled {
                     SubsystemOperation::Attach
@@ -154,14 +149,14 @@ impl AlifeSession {
         for (id, node) in &self.suspended_perception {
             let record = self
                 .living
-                .runtime()
-                .registry()
+                .system
+                .entities()
                 .object(*id)
                 .ok_or("missing perception owner")?;
             if !record.lifecycle().existence().is_alive() || *node != record.payload().node_uid {
                 return Err("invalid suspended perception owner".into());
             }
-            if self.living.residency.loaded(record.payload().region) {
+            if self.living.system.residency.loaded(record.payload().region) {
                 self.validate_perception_node(world, *id)?;
             } else {
                 let dormant = self
@@ -190,8 +185,8 @@ impl AlifeSession {
         for (id, node) in &self.suspended_perception {
             if self
                 .living
-                .runtime()
-                .registry()
+                .system
+                .entities()
                 .object(*id)
                 .is_some_and(|r| region.is_none_or(|v| v == r.payload().region))
             {
@@ -208,29 +203,33 @@ impl World {
         priority: i32,
     ) -> Result<(), String> {
         let mut s = self
-            .alife_session
+            .simulation_session
             .take()
             .ok_or("no Simulation LOD session")?;
         let result = s.request_perception(self, id, enabled, priority);
-        self.alife_session = Some(s);
+        self.simulation_session = Some(s);
         result
     }
     pub fn simulation_perception_pending(&self, id: AgentId) -> bool {
-        self.alife_session
-            .as_ref()
-            .is_some_and(|s| s.subsystems.pending(perception_key(id)).is_some())
+        self.simulation_session.as_ref().is_some_and(|s| {
+            s.living
+                .system
+                .subsystems
+                .pending(perception_key(id))
+                .is_some()
+        })
     }
     pub fn simulation_perception_suspended(&self, id: AgentId) -> bool {
-        self.alife_session
+        self.simulation_session
             .as_ref()
             .is_some_and(|s| s.suspended_perception.contains_key(&id))
     }
     pub(crate) fn simulation_local_perception_enabled(&self, node: u64) -> bool {
-        self.alife_session.as_ref().is_none_or(|s| {
+        self.simulation_session.as_ref().is_none_or(|s| {
             s.suspended_perception.is_empty()
                 || s.living
-                    .runtime()
-                    .registry()
+                    .system
+                    .entities()
                     .object_for_node(node)
                     .is_none_or(|id| !s.suspended_perception.contains_key(&id))
         })

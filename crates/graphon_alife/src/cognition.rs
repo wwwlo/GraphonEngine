@@ -367,7 +367,7 @@ impl CognitionRuntime {
             .and_modify(|due| *due = (*due).min(now))
             .or_insert(now);
     }
-    pub fn seed(&mut self, registry: &AgentRegistry, now: SimulationTick) {
+    pub fn seed(&mut self, registry: &NpcDomain, now: SimulationTick) {
         for agent in registry.records().filter(|r| r.is_alive()) {
             if self.programs.contains_key(&agent.archetype)
                 || self.needs.profiles().contains_key(&agent.archetype)
@@ -430,7 +430,7 @@ impl CognitionRuntime {
     /// Graph and logical executor share the persistent invocation.
     pub fn set_progress(
         &mut self,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         token: ActionToken,
         execution: ActionExecution,
         cursor: u32,
@@ -474,7 +474,7 @@ impl CognitionRuntime {
     /// with real movement/animation may instead report explicit cursor/success.
     pub fn advance_timed_online(
         &mut self,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         token: ActionToken,
         now: SimulationTick,
     ) -> Result<(), CognitionError> {
@@ -482,7 +482,7 @@ impl CognitionRuntime {
     }
     fn advance_timed(
         &mut self,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         token: ActionToken,
         mode: ActionExecution,
         now: SimulationTick,
@@ -491,7 +491,7 @@ impl CognitionRuntime {
     }
     pub fn advance_timed_pose(
         &mut self,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         token: ActionToken,
         mode: ActionExecution,
         now: SimulationTick,
@@ -555,7 +555,7 @@ impl CognitionRuntime {
     }
     pub fn complete(
         &mut self,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         token: ActionToken,
         execution: ActionExecution,
         now: SimulationTick,
@@ -564,7 +564,7 @@ impl CognitionRuntime {
     }
     fn complete_at(
         &mut self,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         token: ActionToken,
         execution: ActionExecution,
         now: SimulationTick,
@@ -662,7 +662,7 @@ impl CognitionRuntime {
     }
     pub fn cancel_with_registry(
         &mut self,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         agent: AgentId,
         now: SimulationTick,
     ) {
@@ -681,7 +681,7 @@ impl CognitionRuntime {
     }
     pub fn fail_with_registry(
         &mut self,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         token: ActionToken,
         execution: ActionExecution,
         reason: ActionFailure,
@@ -710,7 +710,7 @@ impl CognitionRuntime {
     /// token. An online-only action is interrupted, never simulated as a success.
     pub fn reconcile_execution(
         &mut self,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         id: AgentId,
         mode: ActionExecution,
         now: SimulationTick,
@@ -803,7 +803,7 @@ impl CognitionRuntime {
     /// Retire the action with ClaimLost even when it is sleeping or locked.
     pub(crate) fn reconcile_terrain_leases(
         &mut self,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         now: SimulationTick,
     ) {
         for lease in self.terrains.reap_invalid(now, registry) {
@@ -838,7 +838,7 @@ impl CognitionRuntime {
         &mut self,
         now: SimulationTick,
         tick_micros: u64,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         max_work: usize,
     ) {
         self.tick_filtered(
@@ -856,7 +856,7 @@ impl CognitionRuntime {
         &mut self,
         now: SimulationTick,
         tick_micros: u64,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         max_work: usize,
         locked: impl FnMut(AgentId) -> bool,
         claim_allowed: impl FnMut(AgentId, TerrainId, TaskId) -> bool,
@@ -875,7 +875,7 @@ impl CognitionRuntime {
         &mut self,
         now: SimulationTick,
         tick_micros: u64,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         max_work: usize,
         mut locked: impl FnMut(AgentId) -> bool,
         mut claim_allowed: impl FnMut(AgentId, TerrainId, TaskId) -> bool,
@@ -896,7 +896,7 @@ impl CognitionRuntime {
         &mut self,
         now: SimulationTick,
         tick_micros: u64,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
         max_work: usize,
         mut locked: impl FnMut(AgentId) -> bool,
         mut claim_allowed: impl FnMut(AgentId, TerrainId, TaskId) -> bool,
@@ -1273,7 +1273,7 @@ impl CognitionRuntime {
     }
     pub fn restore(
         saved: CognitionCheckpoint,
-        registry: &AgentRegistry,
+        registry: &NpcDomain,
         now: SimulationTick,
         day_ticks: u64,
     ) -> Result<Self, CognitionError> {

@@ -1071,6 +1071,7 @@ impl App {
                 .play_oneshot_ex(&req.buffer, req.pos, gain, req.pitch, req.trim, options);
         }
         self.audio.update(&audio_frame);
+        self.world.simulation_capture_loop_clocks(&self.audio);
         self.world.footsteps.stats.active_voices =
             self.audio
                 .active_oneshots(graphon_audio::OneShotGroup::Footstep) as u32;

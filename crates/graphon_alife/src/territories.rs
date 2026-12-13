@@ -1,6 +1,6 @@
 //! Strategic regional control. A region can be protected or fully peaceful.
 use crate::{
-    AgentRegistry, AssetUid, EconomySystem, FactionId, FactionSystem, RegionId, SimulationTick,
+    AssetUid, EconomySystem, FactionId, FactionSystem, NpcDomain, RegionId, SimulationTick,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -119,7 +119,7 @@ impl TerritorySystem {
     pub fn tick(
         &mut self,
         now: SimulationTick,
-        registry: &AgentRegistry,
+        registry: &NpcDomain,
         factions: &FactionSystem,
         economy: &EconomySystem,
         max_regions: usize,

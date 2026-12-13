@@ -22,7 +22,7 @@ fn fixture(count: usize, seed: u64) -> LivingWorld {
         ..Default::default()
     };
     let config = SimulationConfig::try_new(settings).unwrap();
-    let mut registry = AgentRegistry::default();
+    let mut registry = NpcDomain::default();
     for index in 0..count {
         let r = region(1 + ((index / 20) % 3) as u64);
         let mut a = AgentRecord::new(
@@ -38,16 +38,22 @@ fn fixture(count: usize, seed: u64) -> LivingWorld {
     for n in 1..=3 {
         let r = region(n);
         world
+            .system
             .navigation
             .add_region(RegionDefinition {
                 id: r,
                 scene: asset(7000100 + n),
             })
             .unwrap();
-        world.residency.register(r, asset(7000100 + n)).unwrap();
+        world
+            .system
+            .residency
+            .register(r, asset(7000100 + n))
+            .unwrap();
     }
     for (i, (from, to)) in [(1, 2), (2, 1), (2, 3), (3, 2)].into_iter().enumerate() {
         world
+            .system
             .navigation
             .add_portal(Portal {
                 id: PortalId::new(i as u64 + 1).unwrap(),
@@ -317,7 +323,7 @@ fn mixed_registry_shares_ids_and_restores_legacy_and_generic_records() {
     use graphon_simulation::{
         PersistentEntity, RepresentationPhase, SimulationEntityKind, SimulationProfile,
     };
-    let mut registry = AgentRegistry::default();
+    let mut registry = NpcDomain::default();
     let npc = registry.spawn(asset(1), region(1), 100.0).unwrap();
     let pose = [1.0; 16];
     let object = registry
@@ -342,7 +348,7 @@ fn mixed_registry_shares_ids_and_restores_legacy_and_generic_records() {
         .confirm_object_residency(object, true, pose)
         .unwrap();
     let yaml = serde_yaml_ng::to_string(&registry.checkpoint()).unwrap();
-    let mut restored = AgentRegistry::restore(serde_yaml_ng::from_str(&yaml).unwrap()).unwrap();
+    let mut restored = NpcDomain::restore(serde_yaml_ng::from_str(&yaml).unwrap()).unwrap();
     assert_eq!(restored.object_for_node(999), Some(object));
     assert_eq!(
         restored
@@ -365,7 +371,7 @@ fn authored_object_registration_batch_is_atomic_and_legacy_compatible() {
     use graphon_simulation::{
         PersistentEntity, RepresentationPhase, SimulationEntityKind, SimulationProfile,
     };
-    let mut registry = AgentRegistry::default();
+    let mut registry = NpcDomain::default();
     let npc = registry.spawn(asset(1), region(1), 100.).unwrap();
     let before = registry.checkpoint();
     let make = |node_uid, kind| {
@@ -433,7 +439,7 @@ fn mixed_assembly_relocation_is_atomic_and_invalidates_old_generation() {
     use graphon_simulation::{
         PersistentEntity, RepresentationPhase, SimulationEntityKind, SimulationProfile,
     };
-    let mut registry = AgentRegistry::default();
+    let mut registry = NpcDomain::default();
     let make = |node_uid, kind| {
         (
             kind,
@@ -507,7 +513,7 @@ fn mixed_assembly_relocation_is_atomic_and_invalidates_old_generation() {
     assert_eq!(registry.checkpoint(), after);
     let yaml = serde_yaml_ng::to_string(&after).unwrap();
     assert_eq!(
-        AgentRegistry::restore(serde_yaml_ng::from_str(&yaml).unwrap())
+        NpcDomain::restore(serde_yaml_ng::from_str(&yaml).unwrap())
             .unwrap()
             .checkpoint(),
         after
@@ -516,7 +522,7 @@ fn mixed_assembly_relocation_is_atomic_and_invalidates_old_generation() {
 
 #[test]
 fn smart_terrain_retires_cross_region_claim_even_without_decision_budget() {
-    let mut registry = AgentRegistry::default();
+    let mut registry = NpcDomain::default();
     let owner = id(1);
     let agent = AgentRecord::new(owner, asset(1), region(1), 100.0);
     registry.register(agent).unwrap();

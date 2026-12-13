@@ -488,6 +488,56 @@ impl AudioSystem {
         Ok(())
     }
 
+    /// Sample position relative to the loop, including the fractional frame.
+    pub fn loop_progress(&self, name: &str, buffer: &str) -> Option<(f64, u32, u64)> {
+        let v = self.voices.get(name)?;
+        (v.emitter.looping && !v.finished && v.emitter.buffer == buffer).then_some((
+            v.cursor,
+            v.frequency,
+            v.length as u64,
+        ))
+    }
+
+    /// Restore a scene loop without replacing user-supplied mixer policy.
+    pub fn restore_loop_progress(
+        &mut self,
+        emitter: EmitterFrame,
+        library: &Arc<AudioLibrary>,
+        cursor: f64,
+        rate: u32,
+        frames: u64,
+    ) -> Result<(), String> {
+        if !emitter.looping
+            || emitter.trim != (0., 0.)
+            || self
+                .oneshots
+                .iter()
+                .any(|shot| shot.emitter.name == emitter.name)
+        {
+            return Err("invalid scene loop".into());
+        }
+        let policy = self
+            .voice_policies
+            .get(&emitter.name)
+            .copied()
+            .unwrap_or_default();
+        self.import_voice_checkpoints(
+            &[VoiceCheckpoint {
+                emitter,
+                policy,
+                sample_cursor: cursor,
+                sample_rate: rate,
+                region_start_frame: 0,
+                region_length_frames: frames,
+                finished: false,
+                waiting_seconds: 0.,
+                retained: false,
+                one_shot: None,
+            }],
+            library,
+        )
+    }
+
     pub fn export_voice_checkpoints(&self) -> Vec<VoiceCheckpoint> {
         let mut checkpoints: Vec<_> = self
             .voices

@@ -175,20 +175,12 @@ fn recreate(world: &mut World, index: usize, state: &SuspendedAnimation) -> Resu
     Ok(())
 }
 
-impl AlifeSession {
+impl SimulationSession {
     fn animation_owner(&self, id: AgentId) -> Result<(u64, RegionId, u64), String> {
-        let r = self
-            .living
-            .runtime()
-            .registry()
-            .object(id)
-            .ok_or("unknown animation owner")?;
-        if r.lifecycle().representation() != graphon_simulation::RepresentationPhase::Attached
-            || self.living.residency.owner(r.payload().node_uid) != Some(r.payload().region)
-        {
-            return Err("animation owner is not resident".into());
-        }
-        Ok((r.payload().node_uid, r.payload().region, r.generation()))
+        self.living
+            .system
+            .resident_object(id)
+            .map_err(|e| format!("invalid animation owner: {e:?}"))
     }
     fn request_animation(
         &mut self,
@@ -200,7 +192,7 @@ impl AlifeSession {
         let (node, region, generation) = self.animation_owner(id)?;
         let index = animation_node(world, node)?;
         let key = animation_key(id);
-        if self.subsystems.pending(key).is_some() {
+        if self.living.system.subsystems.pending(key).is_some() {
             return Err("animation transition pending".into());
         }
         let active = world.animators.iter().any(|a| a.instance == index);
@@ -223,8 +215,10 @@ impl AlifeSession {
                 return Err("suspended animation has active controller".into());
             }
             capture(world, index)?;
-            if self.subsystems.active(key).is_none() {
-                self.subsystems
+            if self.living.system.subsystems.active(key).is_none() {
+                self.living
+                    .system
+                    .subsystems
                     .adopt(
                         key,
                         EntityBinding {
@@ -241,8 +235,9 @@ impl AlifeSession {
         } else {
             SubsystemOperation::Detach
         };
-        self.subsystems
-            .request(key, op, generation, priority)
+        self.living
+            .system
+            .request_representation(key, op, generation, priority)
             .map_err(|e| format!("{e:?}"))?;
         Ok(())
     }
@@ -307,8 +302,8 @@ impl AlifeSession {
         for (id, state) in &self.suspended_animation {
             let record = self
                 .living
-                .runtime()
-                .registry()
+                .system
+                .entities()
                 .object(*id)
                 .ok_or("missing suspended animation owner")?;
             if !record.lifecycle().existence().is_alive()
@@ -317,7 +312,7 @@ impl AlifeSession {
             {
                 return Err("invalid suspended animation owner".into());
             }
-            if self.living.residency.loaded(record.payload().region) {
+            if self.living.system.residency.loaded(record.payload().region) {
                 self.validate_animation_node(world, *id, require_detached)?;
             } else {
                 let dormant = self
@@ -342,7 +337,7 @@ impl AlifeSession {
             .suspended_animation
             .iter()
             .filter_map(|(id, state)| {
-                let r = self.living.runtime().registry().object(*id)?;
+                let r = self.living.system.entities().object(*id)?;
                 (region.is_none_or(|v| v == r.payload().region)).then_some(state.node_uid)
             })
             .collect();
@@ -362,27 +357,31 @@ impl World {
         priority: i32,
     ) -> Result<(), String> {
         let mut s = self
-            .alife_session
+            .simulation_session
             .take()
             .ok_or("no Simulation LOD session")?;
         let result = s.request_animation(self, id, enabled, priority);
-        self.alife_session = Some(s);
+        self.simulation_session = Some(s);
         result
     }
     pub fn simulation_animation_pending(&self, id: AgentId) -> bool {
-        self.alife_session
-            .as_ref()
-            .is_some_and(|s| s.subsystems.pending(animation_key(id)).is_some())
+        self.simulation_session.as_ref().is_some_and(|s| {
+            s.living
+                .system
+                .subsystems
+                .pending(animation_key(id))
+                .is_some()
+        })
     }
     pub fn simulation_animation_suspended(&self, id: AgentId) -> bool {
-        self.alife_session
+        self.simulation_session
             .as_ref()
             .is_some_and(|s| s.suspended_animation.contains_key(&id))
     }
     pub(crate) fn simulation_frozen_animation(&self, node: u64) -> Option<&SuspendedAnimation> {
-        let s = self.alife_session.as_ref()?;
+        let s = self.simulation_session.as_ref()?;
         s.suspended_animation
-            .get(&s.living.runtime().registry().object_for_node(node)?)
+            .get(&s.living.system.entities().object_for_node(node)?)
     }
     pub(crate) fn simulation_frozen_animation_authoring(
         &self,

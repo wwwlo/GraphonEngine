@@ -187,7 +187,7 @@ impl World {
         selected: Option<RegionId>,
         limit: usize,
     ) -> Option<AlifeGraphSnapshot> {
-        let session = self.alife_session.as_ref().filter(|_| self.playing)?;
+        let session = self.simulation_session.as_ref().filter(|_| self.playing)?;
         let living = &session.living;
         let names = &session.names;
         let mut counts: BTreeMap<RegionId, (usize, usize)> = BTreeMap::new();
@@ -200,7 +200,7 @@ impl World {
             .records()
             .filter(|r| r.is_alive())
         {
-            let active = living.bridge.binding(r.id).is_some();
+            let active = living.system.bridge.binding(r.id).is_some();
             total += 1;
             online += usize::from(active);
             let c = counts.entry(r.region).or_default();
@@ -222,7 +222,10 @@ impl World {
                 if agents.len() < limit.min(1024) {
                     let progress = travel
                         .and_then(|t| {
-                            let p = living.navigation.portal(*t.route.portals.get(t.cursor)?)?;
+                            let p = living
+                                .system
+                                .navigation
+                                .portal(*t.route.portals.get(t.cursor)?)?;
                             Some(
                                 (t.progress_units as f64 / (p.travel_ticks as f64 * 1000.))
                                     .clamp(0., 1.) as f32,
@@ -248,6 +251,7 @@ impl World {
             }
         }
         let regions = living
+            .system
             .navigation
             .regions()
             .map(|r| {
@@ -257,7 +261,7 @@ impl World {
                     id: r.id,
                     scene: r.scene,
                     name: names.region(r.id),
-                    state: living.residency.state(r.id),
+                    state: living.system.residency.state(r.id),
                     total,
                     online,
                     threat: living.strategic.hazards.get(&r.id).map_or(0., |h| h.0),
@@ -267,6 +271,7 @@ impl World {
             })
             .collect();
         let portals = living
+            .system
             .navigation
             .portals()
             .map(|p| {
@@ -282,7 +287,7 @@ impl World {
         Some(AlifeGraphSnapshot {
             live: true,
             tick: living.runtime().clock().tick().get(),
-            revision: living.navigation.revision(),
+            revision: living.system.navigation.revision(),
             primary: session.primary,
             player_region: Some(session.player_region),
             regions,
@@ -444,7 +449,7 @@ fn channel_adapter(channel: SimulationChannel) -> bool {
 }
 impl World {
     pub fn simulation_lod_overview(&self) -> Option<SimulationLodOverview> {
-        let s = self.alife_session.as_ref().filter(|_| self.playing)?;
+        let s = self.simulation_session.as_ref().filter(|_| self.playing)?;
         let living = &s.living;
         let registry = living.runtime().registry();
         let ids = registry
@@ -478,7 +483,7 @@ impl World {
         Some(SimulationLodOverview {
             tick: living.runtime().clock().tick(),
             representation,
-            materialized: living.bridge.agents().count(),
+            materialized: living.system.bridge.agents().count(),
             channels,
             metrics: living.runtime().metrics().clone(),
             streaming: self.simulation_streaming_stats()?,
@@ -486,7 +491,7 @@ impl World {
         })
     }
     pub fn simulation_entity_channels(&self, id: AgentId) -> Vec<SimulationEntityChannel> {
-        let Some(s) = self.alife_session.as_ref().filter(|_| self.playing) else {
+        let Some(s) = self.simulation_session.as_ref().filter(|_| self.playing) else {
             return Vec::new();
         };
         if !s

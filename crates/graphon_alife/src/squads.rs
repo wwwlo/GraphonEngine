@@ -1,6 +1,6 @@
 //! Persistent squads. No scene entity handles or transient group IDs.
 use crate::{
-    AgentId, AgentRegistry, AssetUid, FactionId, RegionId, RegistryError, SimulationTick, SquadId,
+    AgentId, AssetUid, FactionId, NpcDomain, RegionId, RegistryError, SimulationTick, SquadId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -81,7 +81,7 @@ impl SquadSystem {
     pub fn create(
         &mut self,
         mut squad: SquadRecord,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
     ) -> Result<(), SquadError> {
         if self.squads.contains_key(&squad.id) {
             return Err(SquadError::Duplicate);
@@ -116,7 +116,7 @@ impl SquadSystem {
     fn members_preflight(
         &self,
         roles: &BTreeMap<AgentId, SquadRole>,
-        registry: &AgentRegistry,
+        registry: &NpcDomain,
         faction: Option<FactionId>,
     ) -> Result<Vec<(AgentId, u64, Option<FactionId>)>, SquadError> {
         let mut records = Vec::new();
@@ -175,7 +175,7 @@ impl SquadSystem {
         id: SquadId,
         agent: AgentId,
         role: SquadRole,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
     ) -> Result<(), SquadError> {
         let s = self.squad(id).ok_or(SquadError::Missing)?;
         if s.roles.contains_key(&agent) {
@@ -195,7 +195,7 @@ impl SquadSystem {
     pub fn remove_member(
         &mut self,
         agent: AgentId,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
     ) -> Result<(), SquadError> {
         let squad_id = self.of(agent).ok_or(SquadError::Missing)?;
         let old = self.squad(squad_id).ok_or(SquadError::Missing)?;
@@ -239,7 +239,7 @@ impl SquadSystem {
         }
     }
     /// Reconcile death, removal and external membership changes at a committed tick.
-    pub fn reconcile(&mut self, registry: &AgentRegistry) -> Vec<(SquadId, AgentId)> {
+    pub fn reconcile(&mut self, registry: &NpcDomain) -> Vec<(SquadId, AgentId)> {
         let missing: Vec<_> = self
             .membership
             .iter()
@@ -274,7 +274,7 @@ impl SquadSystem {
         &mut self,
         destination: SquadId,
         source: SquadId,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
     ) -> Result<(), SquadError> {
         if destination == source {
             return Err(SquadError::Invalid);
@@ -316,7 +316,7 @@ impl SquadSystem {
         source: SquadId,
         new_id: SquadId,
         members: BTreeSet<AgentId>,
-        registry: &mut AgentRegistry,
+        registry: &mut NpcDomain,
     ) -> Result<(), SquadError> {
         if members.is_empty() || self.squads.contains_key(&new_id) {
             return Err(SquadError::Invalid);
@@ -361,7 +361,7 @@ impl SquadSystem {
             squads: self.squads.values().cloned().collect(),
         }
     }
-    pub fn restore(saved: SquadsCheckpoint, registry: &AgentRegistry) -> Result<Self, SquadError> {
+    pub fn restore(saved: SquadsCheckpoint, registry: &NpcDomain) -> Result<Self, SquadError> {
         let mut result = Self::default();
         for squad in saved.squads {
             if result.squads.contains_key(&squad.id)

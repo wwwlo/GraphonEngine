@@ -9,10 +9,12 @@ impl World {
         budget: SubsystemBudget,
     ) -> Result<(), String> {
         let session = self
-            .alife_session
+            .simulation_session
             .as_mut()
             .ok_or("no Simulation LOD session")?;
         session
+            .living
+            .system
             .subsystems
             .set_budget(channel, budget)
             .map_err(|error| format!("{error:?}"))
@@ -22,7 +24,12 @@ impl World {
         &self,
         channel: SimulationChannel,
     ) -> Option<SubsystemBudget> {
-        self.alife_session.as_ref()?.subsystems.budget(channel)
+        self.simulation_session
+            .as_ref()?
+            .living
+            .system
+            .subsystems
+            .budget(channel)
     }
 
     /// Current host work and most recent failure for a managed scene object.
@@ -31,17 +38,26 @@ impl World {
         entity: AgentId,
         channel: SimulationChannel,
     ) -> Option<graphon_simulation::RepresentationTransition<'_>> {
-        let session = self.alife_session.as_ref()?;
-        session.living.runtime().registry().object(entity)?;
+        let session = self.simulation_session.as_ref()?;
+        session.living.system.entities().object(entity)?;
         Some(
             session
+                .living
+                .system
                 .subsystems
                 .transition(graphon_simulation::SubsystemKey { entity, channel }),
         )
     }
 
     pub fn simulation_representation_epoch(&self) -> Option<SimulationEpoch> {
-        Some(self.alife_session.as_ref()?.subsystems.epoch())
+        Some(
+            self.simulation_session
+                .as_ref()?
+                .living
+                .system
+                .subsystems
+                .epoch(),
+        )
     }
 }
 
@@ -83,29 +99,33 @@ impl World {
                 channel: request.channel,
             };
             let token = self
-                .alife_session
+                .simulation_session
                 .as_ref()
-                .and_then(|s| s.subsystems.pending(key))
+                .and_then(|s| s.living.system.subsystems.pending(key))
                 .ok_or("queued operation conflicts with applied state")?;
             if token.owner_generation != request.generation {
                 return Err("stale saved representation generation".into());
             }
         }
         let session = self
-            .alife_session
+            .simulation_session
             .as_mut()
             .ok_or("missing simulation session")?;
         for failure in failures {
             let id = failure.entity;
             let owner = session
                 .living
-                .runtime()
-                .registry()
+                .system
+                .entities()
                 .object(id)
                 .ok_or("unknown failed representation owner")?;
             if owner.lifecycle().representation()
                 != graphon_simulation::RepresentationPhase::Attached
-                || session.living.residency.owner(owner.payload().node_uid)
+                || session
+                    .living
+                    .system
+                    .residency
+                    .owner(owner.payload().node_uid)
                     != Some(owner.payload().region)
             {
                 return Err("failed representation owner is not resident".into());
@@ -123,6 +143,8 @@ impl World {
                 return Err("failed operation conflicts with applied state".into());
             }
             session
+                .living
+                .system
                 .subsystems
                 .restore_failure(failure.clone(), owner.generation())
                 .map_err(|error| format!("invalid saved representation failure: {error:?}"))?;

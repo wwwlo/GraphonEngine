@@ -32,20 +32,12 @@ fn retire_local_queries(world: &mut World, node: u64) -> Result<(), String> {
     world.nav_ready.retain(|(id, _, _), _| *id != node);
     Ok(())
 }
-impl AlifeSession {
+impl SimulationSession {
     fn navigation_owner(&self, id: AgentId) -> Result<(u64, RegionId, u64), String> {
-        let r = self
-            .living
-            .runtime()
-            .registry()
-            .object(id)
-            .ok_or("unknown navigation owner")?;
-        if r.lifecycle().representation() != graphon_simulation::RepresentationPhase::Attached
-            || self.living.residency.owner(r.payload().node_uid) != Some(r.payload().region)
-        {
-            return Err("navigation owner is not resident".into());
-        }
-        Ok((r.payload().node_uid, r.payload().region, r.generation()))
+        self.living
+            .system
+            .resident_object(id)
+            .map_err(|e| format!("invalid navigation owner: {e:?}"))
     }
     fn request_navigation(
         &mut self,
@@ -57,7 +49,7 @@ impl AlifeSession {
         let (node, region, generation) = self.navigation_owner(id)?;
         navigation_node(world, node)?;
         let key = navigation_key(id);
-        if self.subsystems.pending(key).is_some() {
+        if self.living.system.subsystems.pending(key).is_some() {
             return Err("navigation transition pending".into());
         }
         let suspended = self.suspended_navigation.get(&id);
@@ -71,8 +63,10 @@ impl AlifeSession {
             if world.nav_inflight.keys().any(|(id, _, _)| *id == node) {
                 return Err("navigation worker is still in flight".into());
             }
-            if self.subsystems.active(key).is_none() {
-                self.subsystems
+            if self.living.system.subsystems.active(key).is_none() {
+                self.living
+                    .system
+                    .subsystems
                     .adopt(
                         key,
                         EntityBinding {
@@ -84,8 +78,9 @@ impl AlifeSession {
                     .map_err(|e| format!("{e:?}"))?;
             }
         }
-        self.subsystems
-            .request(
+        self.living
+            .system
+            .request_representation(
                 key,
                 if enabled {
                     SubsystemOperation::Attach
@@ -156,14 +151,14 @@ impl AlifeSession {
         for (id, node) in &self.suspended_navigation {
             let record = self
                 .living
-                .runtime()
-                .registry()
+                .system
+                .entities()
                 .object(*id)
                 .ok_or("missing navigation owner")?;
             if !record.lifecycle().existence().is_alive() || *node != record.payload().node_uid {
                 return Err("invalid suspended navigation owner".into());
             }
-            if self.living.residency.loaded(record.payload().region) {
+            if self.living.system.residency.loaded(record.payload().region) {
                 self.validate_navigation_node(world, *id)?;
             } else {
                 let dormant = self
@@ -187,20 +182,24 @@ impl World {
         priority: i32,
     ) -> Result<(), String> {
         let mut s = self
-            .alife_session
+            .simulation_session
             .take()
             .ok_or("no Simulation LOD session")?;
         let result = s.request_navigation(self, id, enabled, priority);
-        self.alife_session = Some(s);
+        self.simulation_session = Some(s);
         result
     }
     pub fn simulation_navigation_pending(&self, id: AgentId) -> bool {
-        self.alife_session
-            .as_ref()
-            .is_some_and(|s| s.subsystems.pending(navigation_key(id)).is_some())
+        self.simulation_session.as_ref().is_some_and(|s| {
+            s.living
+                .system
+                .subsystems
+                .pending(navigation_key(id))
+                .is_some()
+        })
     }
     pub fn simulation_navigation_suspended(&self, id: AgentId) -> bool {
-        self.alife_session
+        self.simulation_session
             .as_ref()
             .is_some_and(|s| s.suspended_navigation.contains_key(&id))
     }
@@ -220,11 +219,11 @@ impl World {
         ))
     }
     pub(crate) fn simulation_local_navigation_enabled(&self, node: u64) -> bool {
-        self.alife_session.as_ref().is_none_or(|s| {
+        self.simulation_session.as_ref().is_none_or(|s| {
             s.suspended_navigation.is_empty()
                 || s.living
-                    .runtime()
-                    .registry()
+                    .system
+                    .entities()
                     .object_for_node(node)
                     .is_none_or(|id| !s.suspended_navigation.contains_key(&id))
         })
