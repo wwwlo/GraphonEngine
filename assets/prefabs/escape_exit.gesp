@@ -1,0 +1,142 @@
+scene:
+  version: 1
+  name: Релейная
+settings:
+  camera:
+    orbit_radius: 12.0
+    height: 6.0
+    target:
+    - 4.0
+    - 1.0
+    - 0.0
+  sun:
+    dir:
+    - 0.5
+    - 0.487
+    - 0.716
+    color:
+    - 1.0
+    - 0.94
+    - 0.86
+    intensity: 8.0
+  ambient:
+    sky:
+    - 0.34
+    - 0.46
+    - 0.66
+    sky_gain: 0.12
+    ground:
+    - 0.32
+    - 0.26
+    - 0.2
+    ground_gain: 0.08
+  sequence:
+    path: sequences/escape_exit.geseq
+nodes:
+- id: 20
+  name: Шлюз
+  transform:
+    pos:
+    - 0
+    - 1.55
+    - -2
+    scale:
+    - 2
+    - 3.1
+    - 0.3
+  physics:
+    collider: box
+    body: kinematic
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.35
+      - 0.47
+      - 0.61
+      roughness: 0.55
+    interactable:
+      action: interact
+      distance: 3.0
+      prompt: Применить карту
+      kind: use
+      require_var: ready
+    gameplay:
+      Lock:
+        locked:
+          kind: bool
+          data: true
+        key_item:
+          kind: asset
+          data:
+            path: prefabs/escape_key.gesp
+        inventory_owner:
+          kind: entity
+          data: 0
+        consume_key:
+          kind: bool
+          data: false
+        code:
+          kind: string
+          data: ''
+        unlock_event:
+          kind: string
+          data: ''
+        denied_event:
+          kind: string
+          data: ''
+      Mechanism:
+        target:
+          kind: entity
+          data: 0
+        animation:
+          kind: asset
+          data:
+            uid: 0
+            path: ''
+        animation_clip:
+          kind: string
+          data: ''
+        animation_fade:
+          kind: float
+          data: 0.12
+        timeline:
+          kind: asset
+          data:
+            path: sequences/escape_exit.geseq
+        initial_state:
+          kind: string
+          data: closed
+        activate_event:
+          kind: string
+          data: ''
+        active_state:
+          kind: string
+          data: opened
+        state:
+          kind: string
+          data: ''
+        activated:
+          kind: bool
+          data: false
+        repeatable:
+          kind: bool
+          data: false
+  tags:
+  - exit.door
+  behavior_graph:
+    path: behaviors/escape_exit.geb
+  canvas:
+    doc:
+      path: ui/escape_status.gui
+    view_model: ui/viewmodels/escape_status.guivm
+    bindings:
+    - var: armed
+      path: armed.visible
+    - var: code
+      path: code.visible
+    - var: ready
+      path: ready.visible
+    - var: complete
+      path: complete.visible
