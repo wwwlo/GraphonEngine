@@ -2195,6 +2195,41 @@ mod tests {
         assert_eq!(stage_names, topo_names);
     }
 
+    /// Forward must publish same-frame radiance before SSR/GI consume it.
+    /// A PrevFrame history edge is intentional only for the SSR delta feedback.
+    #[test]
+    fn forward_screen_space_resources_follow_producers() {
+        let topo = topology();
+        let chain = [
+            ("forward_opaque_base", "light_buffer", "ssr"),
+            ("forward_opaque_base", "light_buffer", "ssr_accumulate"),
+            ("indirect_apply", "light_buffer", "gi_trace"),
+            ("ssr_accumulate", "ssr_acc", "gi_trace"),
+            ("ssr_accumulate", "ssr_acc", "gi_apply"),
+            ("gi_trace", "gi", "gi_apply"),
+            ("gi_apply", "gi_applied", "forward_opaque_resolve"),
+        ];
+        for (producer, resource, consumer) in chain {
+            let writer = topo.pass(producer);
+            let reader = topo.pass(consumer);
+            let target = topo.resource(resource);
+            assert!(writer < reader, "{producer} must precede {consumer}");
+            assert!(
+                topo.writes.contains(&(writer, target)),
+                "{producer} must write {resource}"
+            );
+            assert!(
+                topo.reads.contains(&(reader, target, EdgeKind::SameFrame)),
+                "{consumer} must read current-frame {resource}"
+            );
+        }
+        let accumulator = topo.pass("ssr_accumulate");
+        let delta = topo.resource("ssr_delta");
+        assert!(topo.writes.contains(&(accumulator, delta)));
+        assert!(topo.reads.contains(&(accumulator, delta, EdgeKind::PrevFrame)));
+        assert!(!topo.reads.contains(&(accumulator, delta, EdgeKind::SameFrame)));
+    }
+
     /// У каждого пасса есть хотя бы одно ребро; свопчейн — терминальный.
     #[test]
     fn every_pass_is_connected() {

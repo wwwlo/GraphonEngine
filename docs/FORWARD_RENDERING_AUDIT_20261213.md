@@ -1,0 +1,57 @@
+# Forward Rendering — аудит ресурсных зависимостей (13.12.2026)
+
+**Рабочая ветка:** `feature/forward-pass-ordering`, каталог `Workspaces/worker-05`.
+**Проверенная ревизия до аудита:** `de064004`.
+**Статус:** статический аудит и регрессионные проверки; визуальный и производительный baseline GPU отдельно.
+
+## Фактическая последовательность
+
+Источник порядка — `crates/graphon_render/src/stage/frame_data.rs::default_stages()`.
+`render_graph.rs::Topology` представляет диагностическую двудольную модель, **не планировщик исполнения**. `encode_plan.rs` разбивает канонический порядок на непрерывные сегменты; multi-command-buffer отправка сохраняет порядок. Выделенная compute-очередь — отдельный opt-in путь с синхронизацией.
+
+Критическая цепочка непрозрачного цвета:
+
+```text
+gbuffer / forward geometry fill
+  → glass_depth → depth_pyramid → ssao / sao
+  → shadow_taa → deferred_light → sky
+  → forward_opaque_base (light_buffer, Load/Store)
+  → indirect_apply (light_buffer)
+  → ssr → ssr_accumulate (ssr_acc и ssr_delta)
+  → gi_trace → gi_apply (gi_applied)
+  → custom_indirect → forward_opaque_resolve (выборочный Shader Graph redraw)
+  → material_passes_post_light → particles → fog → transparency → temporal
+```
+
+## Карта зависимостей
+
+| Ресурс | Писатель текущего кадра | Читатели / инвариант |
+|---|---|---|
+| `light_buffer` | `gbuffer`/световые накопители, `deferred_light`, `sky`, `forward_opaque_base`, `indirect_apply` | `ssr` и `ssr_accumulate` должны видеть Forward HDR того же кадра; `gi_trace` также читает его. Аддитивные записи используют `LoadOp::Load`. |
+| `gbuffer0/1/2` | `gbuffer`, Forward fill, `decals` | GBuffer normal/roughness/F0/metallic должны соответствовать одной поверхности с выбранной глубиной. |
+| `depth` | depth prepass и GBuffer | Непрозрачная глубина нужна Forward depth test, temporal SSR, GI Apply, SG redraw; стекло не должно подменять её без согласования GBuffer. |
+| `depth_merged` | `glass_depth` (копия opaque + глубина стекла) | `depth_pyramid`, `ssao`, `sao`, `ssr`, `gi_trace` потребляют её одновременно с непрозрачными атрибутами. Это выявленный P0-риск несогласованности. |
+| `ssr_acc` | `ssr_accumulate` | `gi_trace`, `gi_apply` читают накопленный композит текущего кадра, не сырой `reflect`. |
+| `ssr_delta` | `ssr_accumulate` | Внутри накопления читается **PrevFrame**; `custom_indirect` и `forward_opaque_resolve` читают SameFrame. Требуется ping-pong без alias текущей записи с историей. |
+| `gi` | `gi_trace` | `gi_apply` и поздние Shader Graph потребители читают SameFrame. |
+| `gi_applied` | `gi_apply`, `custom_indirect`, `forward_opaque_resolve`, поздние композиции | `forward_opaque_resolve` допустим только после `gi_apply`; стандартная Forward-геометрия не перерисовывается. |
+| `velocity` и `mask` | GBuffer и Forward fill | Temporal-реконструкция, SSR accumulation и Shadow TAA должны получать согласованные идентификаторы и движение. |
+
+## Выявленные риски и зависимости исправлений
+
+1. **P0: смешение стеклянной глубины с opaque-GBuffer.** `glass_depth` исполняется перед SSR/GI/AO; normal, roughness, metallic, F0 при этом остаются от непрозрачной поверхности. Требуется разделить OpaqueDepth/HiZ и TransparentDepth/HiZ, а CompositeDepth использовать только для соответствующих потребителей (этап 11). Простая перестановка стадий недостаточна.
+2. **P0: граф не выполняет валидацию RAW/WAR/WAW.** `Topology::same_frame_deps()` намеренно пропускает writer после reader, а `EncodePlan` использует фиксированный порядок. Общую проверку ресурсо-зависимостей и допуск async compute выполнить в этапе 21.
+3. **P0: история SSR и GI.** `ssr_accumulate` должен считывать предыдущую `ssr_delta`, а текущую публиковать раздельно; чтение `ssr_acc` внутри `gi_trace` — только SameFrame. Добавлен отдельный регрессионный тест контрактов.
+4. **P1: SG-материалы с экранными нодами.** Ветка уже имеет `forward_opaque_resolve` с выборочной поздней перерисовкой. Необходимо проверить на GPU пайплайны skinned/tessellated/alpha-test и отключённые SSR/GI (этапы 2, 4–6, 19).
+5. **P1: прозрачность и temporal.** CompositeDepth, fog depth и multilayer velocity пока нельзя считать визуально подтверждёнными (этапы 12–18).
+
+## Базовая платформа и проверки
+
+- Доступный целевой GPU: **NVIDIA GeForce RTX 4070 Ti, 12282 MiB**, драйвер **581.80** (локальное `nvidia-smi`).
+- Добавлен тест `render_graph::tests::forward_screen_space_resources_follow_producers` на порядок producers/consumers и разделение SameFrame/PrevFrame.
+- Сборка `cargo test -p graphon_render --lib ...` на чистом кэше `worker-05` начата через Desktop Commander, лог: `logs/forward_stage1_baseline_20261213.log`. Результат и GPU A/B необходимо фиксировать отдельно, не считать тесты успешными до exit code 0.
+- Реальные FPS, p95/p99, VRAM, GPU timestamps и скриншоты baseline этой ревизии **пока не измерены**. Без них этап 1 не закрывается полностью, даже если статические тесты проходят.
+
+## Порядок продолжения
+
+Сначала устранить непрозрачные P0-регрессии Forward fill/base/SSR/GI/resolve (этапы 2–6) и подтвердить A/B на одной сцене. Затем унификация освещения (7–10); раздельный контракт глубины/прозрачности (11–16); temporal (17–18); Shader Graph/editor (19–20); планировщик и профилирование (21–26); полная тестовая матрица и production readiness (27–30).
