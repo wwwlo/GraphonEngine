@@ -613,6 +613,42 @@ pub trait BgHost {
 
     /// Generic inventory actions backed by project-authored component data.
     /// A host without inventory support takes the graph's error port.
+    /// Operate on the item described by a project-authored Pickup component.
+    /// The component is a data source; these commands never mark it picked.
+    fn inventory_add_component(&mut self, _owner: u64, _source: u64) -> Result<(), String> {
+        Err("inventory unavailable".into())
+    }
+
+    fn inventory_remove_component(&mut self, _owner: u64, _source: u64) -> Result<(), String> {
+        Err("inventory unavailable".into())
+    }
+
+    fn inventory_has_component(&self, _owner: u64, _source: u64) -> Result<bool, String> {
+        Err("inventory unavailable".into())
+    }
+
+    fn inventory_select_component(&mut self, _owner: u64, _source: u64) -> Result<(), String> {
+        Err("inventory unavailable".into())
+    }
+
+    fn inventory_use_component(
+        &mut self,
+        _owner: u64,
+        _source: u64,
+        _consume: bool,
+    ) -> Result<(), String> {
+        Err("inventory unavailable".into())
+    }
+
+    fn inventory_transfer_component(
+        &mut self,
+        _owner: u64,
+        _destination: u64,
+        _source: u64,
+    ) -> Result<(), String> {
+        Err("inventory unavailable".into())
+    }
+
     fn inventory_pickup_component(&mut self, _owner: u64, _pickup: u64) -> Result<(), String> {
         Err("inventory unavailable".into())
     }

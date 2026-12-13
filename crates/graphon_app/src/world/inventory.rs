@@ -41,6 +41,76 @@ fn model_key(asset: &GesRef) -> String {
 }
 
 impl World {
+    /// An asset identity and stack policy defined by an authorable Pickup
+    /// component. Graph operations do not alter the source scene object.
+    fn inventory_item_source(&self, source: u64) -> Result<(GesRef, u32, u32), String> {
+        let object = self
+            .instances
+            .iter()
+            .find(|instance| instance.id == source)
+            .ok_or_else(|| format!("item source #{source} не найден"))?;
+        let fields = object
+            .gameplay
+            .get("Pickup")
+            .ok_or_else(|| format!("#{source} не имеет компонента Pickup"))?;
+        let item = asset_field(fields, "item")?;
+        let quantity = quantity_field(fields, "quantity")?;
+        let max_stack = match object
+            .gameplay
+            .get("InventoryItem")
+            .and_then(|component| component.get("max_stack"))
+        {
+            Some(GameplayValue::Int(value)) if *value > 0 => {
+                u32::try_from(*value).map_err(|_| "max_stack слишком велик".to_string())?
+            }
+            None => 1,
+            _ => return Err("InventoryItem.max_stack некорректен".into()),
+        };
+        Ok((item, quantity, max_stack))
+    }
+
+    /// The following graph commands use the same persistent InventoryState
+    /// as interactions, without consuming or hiding their source component.
+    pub fn inventory_add_component(&mut self, owner: u64, source: u64) -> Result<(), String> {
+        let (item, quantity, max_stack) = self.inventory_item_source(source)?;
+        self.inventory_add(owner, item, quantity, max_stack)
+    }
+
+    pub fn inventory_remove_component(&mut self, owner: u64, source: u64) -> Result<(), String> {
+        let (item, quantity, _) = self.inventory_item_source(source)?;
+        self.inventory_remove(owner, &item, quantity)
+    }
+
+    pub fn inventory_has_component(&self, owner: u64, source: u64) -> Result<bool, String> {
+        let (item, quantity, _) = self.inventory_item_source(source)?;
+        Ok(self.inventory_state(owner)?.has(&item, quantity))
+    }
+
+    pub fn inventory_select_component(&mut self, owner: u64, source: u64) -> Result<(), String> {
+        let (item, _, _) = self.inventory_item_source(source)?;
+        self.inventory_select(owner, Some(item))
+    }
+
+    pub fn inventory_use_component(
+        &mut self,
+        owner: u64,
+        source: u64,
+        consume: bool,
+    ) -> Result<(), String> {
+        let (item, _, _) = self.inventory_item_source(source)?;
+        self.inventory_use(owner, &item, consume)
+    }
+
+    pub fn inventory_transfer_component(
+        &mut self,
+        source_owner: u64,
+        destination: u64,
+        source: u64,
+    ) -> Result<(), String> {
+        let (item, quantity, max_stack) = self.inventory_item_source(source)?;
+        self.inventory_transfer(source_owner, destination, &item, quantity, max_stack)
+    }
+
     fn inventory_fields(&self, owner: u64) -> Result<&GameplayFields, String> {
         self.instances
             .iter()
@@ -230,24 +300,12 @@ impl World {
         if matches!(fields.get("picked"), Some(GameplayValue::Bool(true))) {
             return Err("предмет уже подобран".into());
         }
-        let item = asset_field(fields, "item")?;
-        let quantity = quantity_field(fields, "quantity")?;
         let auto_select = match fields.get("auto_select") {
             Some(GameplayValue::Bool(value)) => *value,
             None => true,
             _ => return Err("Pickup.auto_select должен быть bool".into()),
         };
-        let max_stack = match pickup
-            .gameplay
-            .get("InventoryItem")
-            .and_then(|component| component.get("max_stack"))
-        {
-            Some(GameplayValue::Int(v)) if *v > 0 => {
-                u32::try_from(*v).map_err(|_| "max_stack слишком велик".to_string())?
-            }
-            None => 1,
-            _ => return Err("InventoryItem.max_stack некорректен".into()),
-        };
+        let (item, quantity, max_stack) = self.inventory_item_source(pickup_entity)?;
         let mut state = self.inventory_state(owner)?;
         state.add(item.clone(), quantity, max_stack)?;
         if auto_select && state.selected.is_none() {

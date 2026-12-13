@@ -2975,6 +2975,40 @@ impl crate::behavior_graph::BgHost for World {
         Ok(handle)
     }
 
+    fn inventory_add_component(&mut self, owner: u64, source: u64) -> Result<(), String> {
+        self.inventory_add_component(owner, source)
+    }
+
+    fn inventory_remove_component(&mut self, owner: u64, source: u64) -> Result<(), String> {
+        self.inventory_remove_component(owner, source)
+    }
+
+    fn inventory_has_component(&self, owner: u64, source: u64) -> Result<bool, String> {
+        self.inventory_has_component(owner, source)
+    }
+
+    fn inventory_select_component(&mut self, owner: u64, source: u64) -> Result<(), String> {
+        self.inventory_select_component(owner, source)
+    }
+
+    fn inventory_use_component(
+        &mut self,
+        owner: u64,
+        source: u64,
+        consume: bool,
+    ) -> Result<(), String> {
+        self.inventory_use_component(owner, source, consume)
+    }
+
+    fn inventory_transfer_component(
+        &mut self,
+        owner: u64,
+        destination: u64,
+        source: u64,
+    ) -> Result<(), String> {
+        self.inventory_transfer_component(owner, destination, source)
+    }
+
     fn inventory_pickup_component(&mut self, owner: u64, pickup: u64) -> Result<(), String> {
         self.inventory_pickup(owner, pickup)
     }

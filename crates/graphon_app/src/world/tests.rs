@@ -7348,6 +7348,78 @@ fn escape_inventory_failed_pickup_and_transfer_do_not_mutate_scene() {
     assert!(world.inventory_has(target_id, &asset, 1));
 }
 
+/// Authorable Pickup/InventoryItem fields drive graph commands without
+/// altering the underlying Pickup or writing state into UI widgets.
+#[test]
+fn escape_inventory_graph_commands_share_transactional_world_state() {
+    use crate::scene::{GameplaySchemaRegistry, GameplayValue, GesRef, Interactable};
+    use graphon_behavior::BgHost;
+
+    let schemas = GameplaySchemaRegistry::load_dir(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/gameplay_components"),
+    )
+    .unwrap();
+    let mut scene = SceneData::demo();
+    let owner = scene.objects[0].id;
+    let destination = 960201;
+    let source = 960202;
+    let container = schemas.instantiate("ItemContainer").unwrap();
+    scene.objects[0]
+        .gameplay
+        .insert("ItemContainer".into(), container.clone());
+    let mut target = walker_object(destination, [3.0, 0.0, 0.0]);
+    target.gameplay.insert("ItemContainer".into(), container);
+    let mut item_source = walker_object(source, [1.0, 0.0, 0.0]);
+    let item = GesRef {
+        uid: 9201,
+        path: String::new(),
+    };
+    let mut pickup = schemas.instantiate("Pickup").unwrap();
+    pickup.insert("item".into(), GameplayValue::Asset(item.clone()));
+    pickup.insert("quantity".into(), GameplayValue::Int(2));
+    item_source.gameplay.insert("Pickup".into(), pickup);
+    let mut inventory_item = schemas.instantiate("InventoryItem").unwrap();
+    inventory_item.insert("max_stack".into(), GameplayValue::Int(4));
+    item_source
+        .gameplay
+        .insert("InventoryItem".into(), inventory_item);
+    item_source.interactable = Some(Interactable::default());
+    scene.objects.extend([target, item_source]);
+
+    let mut world = World::from_scene(&scene);
+    assert!(!BgHost::inventory_has_component(&world, owner, source).unwrap());
+    assert!(BgHost::inventory_remove_component(&mut world, owner, source).is_err());
+    BgHost::inventory_add_component(&mut world, owner, source).unwrap();
+    assert!(BgHost::inventory_has_component(&world, owner, source).unwrap());
+    BgHost::inventory_select_component(&mut world, owner, source).unwrap();
+    BgHost::inventory_use_component(&mut world, owner, source, true).unwrap();
+    assert!(!BgHost::inventory_has_component(&world, owner, source).unwrap());
+    assert_eq!(
+        world.inventory_state(owner).unwrap().selected,
+        Some(item.clone())
+    );
+    assert!(BgHost::inventory_remove_component(&mut world, owner, source).is_err());
+    assert!(world.inventory_has(owner, &item, 1));
+    BgHost::inventory_add_component(&mut world, owner, source).unwrap();
+    BgHost::inventory_transfer_component(&mut world, owner, destination, source).unwrap();
+    assert!(!BgHost::inventory_has_component(&world, owner, source).unwrap());
+    assert!(BgHost::inventory_has_component(&world, destination, source).unwrap());
+    BgHost::inventory_remove_component(&mut world, destination, source).unwrap();
+    assert!(!world.inventory_has(destination, &item, 1));
+    assert!(BgHost::inventory_add_component(&mut world, owner, u64::MAX).is_err());
+    assert!(world.inventory_has(owner, &item, 1));
+    let pickup_object = world
+        .instances
+        .iter()
+        .find(|object| object.id == source)
+        .unwrap();
+    assert_eq!(
+        pickup_object.gameplay["Pickup"]["picked"],
+        GameplayValue::Bool(false)
+    );
+    assert!(pickup_object.interactable.as_ref().unwrap().enabled);
+}
+
 /// Pickup and key locks are wired to generic Interactable kinds; authored
 /// events and inventory owners are data, not hardcoded scene identifiers.
 #[test]
