@@ -8,6 +8,29 @@
 use super::*;
 use wgpu::{BufferUsages, ShaderStages};
 
+// Four hierarchy dispatches cost more than the saved per-object shadow tests
+// on modest foliage populations. Keep the existing per-object fast path by
+// default; large workloads and explicit experiments can enable the hierarchy.
+const DEFAULT_MIN_SHADOW_INSTANCES: u32 = 32_768;
+
+fn shadow_hierarchy_policy(instances: u32, mode: Option<&str>, minimum: u32) -> bool {
+    match mode {
+        Some("0") => false,
+        Some("1") => true,
+        _ => instances >= minimum,
+    }
+}
+
+pub(super) fn should_run_shadow_hierarchy(instances: u32) -> bool {
+    let mode = std::env::var("GRAPHON_FOLIAGE_SHADOW_CULL").ok();
+    let minimum = std::env::var("GRAPHON_FOLIAGE_SHADOW_MIN_INSTANCES")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|&value| value > 0)
+        .unwrap_or(DEFAULT_MIN_SHADOW_INSTANCES);
+    shadow_hierarchy_policy(instances, mode.as_deref(), minimum)
+}
+
 pub(super) struct ShadowCull {
     pipelines: Option<[wgpu::ComputePipeline; 4]>,
     layout: Option<wgpu::BindGroupLayout>,
@@ -175,6 +198,11 @@ impl ShadowCull {
         );
         result.layout = Some(layout);
         result
+    }
+
+    pub(super) fn disable(&mut self) {
+        self.enabled = false;
+        self.group = None;
     }
 
     pub(super) fn main_group(&self) -> &wgpu::BindGroup {
@@ -353,6 +381,36 @@ impl ShadowCull {
 mod tests {
     use super::*;
     use wgpu::{MapMode, PollType};
+
+    #[test]
+    fn shadow_policy_defaults_to_fast_path_until_large_populations() {
+        assert!(!shadow_hierarchy_policy(
+            11_606,
+            None,
+            DEFAULT_MIN_SHADOW_INSTANCES
+        ));
+        assert!(!shadow_hierarchy_policy(
+            32_767,
+            None,
+            DEFAULT_MIN_SHADOW_INSTANCES
+        ));
+        assert!(shadow_hierarchy_policy(
+            32_768,
+            None,
+            DEFAULT_MIN_SHADOW_INSTANCES
+        ));
+        assert!(shadow_hierarchy_policy(
+            11_606,
+            Some("1"),
+            DEFAULT_MIN_SHADOW_INSTANCES
+        ));
+        assert!(!shadow_hierarchy_policy(
+            100_000,
+            Some("0"),
+            DEFAULT_MIN_SHADOW_INSTANCES
+        ));
+        assert!(shadow_hierarchy_policy(11_606, None, 1));
+    }
 
     struct ThreadWake(std::thread::Thread);
     impl std::task::Wake for ThreadWake {

@@ -17,9 +17,37 @@ pub fn run(ctx: &mut FrameContext) {
     // region -> parent -> leaf -> canonical-Object masks for all CSM cascades
     // and point-light faces. Disabled/unsupported paths clear masks to zero,
     // preserving the exact existing per-instance six-plane fallback.
+    // GPU timestamps bracket the entire hierarchy, including mask clear.
+    // Two empty compute passes avoid requiring the optional encoder-level
+    // timestamp feature. A zero-mask fallback gets measured identically.
+    let hierarchy_stamp = ctx.gpu_stamp_compute("foliage shadow hierarchy");
+    if let Some(stamp) = &hierarchy_stamp {
+        let _pass = ctx
+            .encoder
+            .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("foliage shadow hierarchy begin"),
+                timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                    query_set: stamp.query_set,
+                    beginning_of_pass_write_index: stamp.beginning_of_pass_write_index,
+                    end_of_pass_write_index: None,
+                }),
+            });
+    }
     ctx.resources
         .foliage_gpu
         .encode_shadow(ctx.encoder, instances);
+    if let Some(stamp) = &hierarchy_stamp {
+        let _pass = ctx
+            .encoder
+            .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("foliage shadow hierarchy end"),
+                timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                    query_set: stamp.query_set,
+                    beginning_of_pass_write_index: None,
+                    end_of_pass_write_index: stamp.end_of_pass_write_index,
+                }),
+            });
+    }
 
     let stamp = ctx.gpu_stamp_compute("shadow cull");
     let mut c = ctx

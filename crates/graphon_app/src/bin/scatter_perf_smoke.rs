@@ -116,6 +116,8 @@ struct Sample {
     graph_bucket_ms: f32,
     shadow_cpu_ms: f32,
     shadow_gpu_ms: f32,
+    foliage_shadow_gpu_ms: f32,
+    shadow_cull_gpu_ms: f32,
     gbuffer_cpu_ms: f32,
     gbuffer_gpu_ms: f32,
 }
@@ -157,6 +159,24 @@ fn percentile(samples: &[Sample], fraction: f32, value: impl Fn(&Sample) -> f32)
     values[index]
 }
 
+/// Missing readbacks are recorded as 0.0; do not treat them as 0 ms GPU work.
+fn positive_percentile(
+    samples: &[Sample],
+    fraction: f32,
+    value: impl Fn(&Sample) -> f32,
+) -> Option<f32> {
+    let mut values: Vec<f32> = samples
+        .iter()
+        .map(value)
+        .filter(|&ms| ms.is_finite() && ms > 0.0)
+        .collect();
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f32::total_cmp);
+    let at = ((values.len() - 1) as f32 * fraction).round() as usize;
+    Some(values[at])
+}
 #[allow(clippy::too_many_arguments)]
 fn encode_debug_log(
     variant: &str,
@@ -349,6 +369,19 @@ fn render_frame(
             .and_then(|index| report.stages.get(index))
     };
     let shadow = stage("shadow_csm");
+    let shadow_cull_stage = stage("shadow_cull");
+    let shadow_pass_gpu = |name: &str| {
+        shadow_cull_stage
+            .and_then(|stage| {
+                stage
+                    .sub_passes
+                    .iter()
+                    .position(|label| label == name)
+                    .and_then(|index| stage.pass_gpu_ms.get(index))
+            })
+            .copied()
+            .unwrap_or(0.0)
+    };
     let gbuffer = stage("gbuffer");
     let sample = Sample {
         update_ms,
@@ -400,6 +433,8 @@ fn render_frame(
         graph_bucket_ms: prep.graph_bucket_ms,
         shadow_cpu_ms: shadow.map_or(0.0, |stage| stage.cpu_ms),
         shadow_gpu_ms: shadow.map_or(0.0, |stage| stage.gpu_ms),
+        foliage_shadow_gpu_ms: shadow_pass_gpu("foliage shadow hierarchy"),
+        shadow_cull_gpu_ms: shadow_pass_gpu("shadow cull"),
         gbuffer_cpu_ms: gbuffer.map_or(0.0, |stage| stage.cpu_ms),
         gbuffer_gpu_ms: gbuffer.map_or(0.0, |stage| stage.gpu_ms),
     };
@@ -491,9 +526,16 @@ fn main() {
         ("sixteenth", variant_scene(&base, 16)),
         ("quarter", variant_scene(&base, 4)),
     ];
+    // Stage-9 isolated A/B mode: both runs render exactly the same variant
+    // and fixed camera instead of averaging unrelated scene densities.
+    let only_variant = std::env::var("GRAPHON_SCATTER_PERF_ONLY_VARIANT").ok();
+    let only_camera = std::env::var("GRAPHON_SCATTER_PERF_ONLY_CAMERA").ok();
     let mut runs = Vec::new();
 
     for (variant, scene) in variants {
+        if only_variant.as_deref().is_some_and(|only| only != variant) {
+            continue;
+        }
         std::env::set_var(
             "GRAPHON_SCATTER_CULL",
             if variant == "full_no_cull" { "0" } else { "1" },
@@ -509,6 +551,9 @@ fn main() {
                 world.apply_editor_camera_prefs(&BOOKMARKS[0]);
                 "orbit".to_string()
             };
+            if only_camera.as_deref().is_some_and(|only| only != camera) {
+                continue;
+            }
             for _ in 0..warmup_frames {
                 render_frame(
                     &mut world,
@@ -625,6 +670,22 @@ fn main() {
                     percentile(&samples, 0.95, |sample| sample.encode_offcpu_ms),
                     percentile(&samples, 0.50, |sample| sample.poll_ms),
                     percentile(&samples, 0.95, |sample| sample.poll_ms),
+                );
+            }
+            if gpu_timing {
+                let counted = |sample: &Sample| sample.foliage_shadow_gpu_ms > 0.0;
+                let hierarchy_samples = samples.iter().filter(|sample| counted(sample)).count();
+                let cull_samples = samples
+                    .iter()
+                    .filter(|sample| sample.shadow_cull_gpu_ms > 0.0)
+                    .count();
+                println!(
+                    "SUMMARY_SHADOW_GPU {variant} {camera}: hierarchy_valid={hierarchy_samples}/{} hierarchy_p50={:?}ms hierarchy_p95={:?}ms shadow_cull_valid={cull_samples}/{} shadow_cull_p50={:?}ms",
+                    samples.len(),
+                    positive_percentile(&samples, 0.5, |s| s.foliage_shadow_gpu_ms),
+                    positive_percentile(&samples, 0.95, |s| s.foliage_shadow_gpu_ms),
+                    samples.len(),
+                    positive_percentile(&samples, 0.5, |s| s.shadow_cull_gpu_ms),
                 );
             }
             runs.push(Run {
@@ -795,5 +856,29 @@ fn main() {
     }
     json.push_str("  ]\n}\n");
     std::fs::write(&json_path, json).expect("JSON write");
+
+    // Dedicated pass-level timing file; existing CSV/JSON schemas remain
+    // backwards-compatible for third-party scatter performance analyzers.
+    let shadow_path = out.join(format!("shadow_gpu_{tag}.csv"));
+    let mut shadow_csv = String::from(
+        "variant;camera;frame;foliage_shadow_gpu_ms;shadow_cull_gpu_ms;shadow_csm_gpu_ms\n",
+    );
+    for run in &runs {
+        for (frame, sample) in run.samples.iter().enumerate() {
+            writeln!(
+                shadow_csv,
+                "{};{};{};{:.6};{:.6};{:.6}",
+                run.variant,
+                run.camera,
+                frame,
+                sample.foliage_shadow_gpu_ms,
+                sample.shadow_cull_gpu_ms,
+                sample.shadow_gpu_ms,
+            )
+            .expect("shadow CSV write");
+        }
+    }
+    std::fs::write(&shadow_path, shadow_csv).expect("shadow CSV file");
+    println!("saved shadow GPU timings {}", shadow_path.display());
     println!("saved {} and {}", csv_path.display(), json_path.display());
 }

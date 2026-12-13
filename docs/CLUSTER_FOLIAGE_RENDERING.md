@@ -346,3 +346,75 @@ Performance claims require a longer A/B run with GPU timestamps,
 repeatable warmup, stable background load and equal frame workload.
 The standalone 40-volume physical-GPU regression validates output
 equivalence of the existing indirect draw counters in ON/OFF modes.
+
+## Stage 9 — GPU timestamp profiling and small-scene fast path (2026-12-13)
+
+The `shadow_cull` stage now has separate GPU timestamp regions for
+`foliage shadow hierarchy` (mask clear + four hierarchy dispatches)
+and the existing `shadow cull` pass. The original CSM rendering stage
+is measured independently. The scatter smoke can isolate a variant and
+camera via `GRAPHON_SCATTER_PERF_ONLY_VARIANT` and
+`GRAPHON_SCATTER_PERF_ONLY_CAMERA`, and writes
+`artifacts/scatter_perf/shadow_gpu_<tag>.csv`.
+Missing asynchronous timestamp readbacks are recorded as zero, excluded
+from positive-only percentile estimates and counted explicitly.
+
+For reproducible paired A/B sampling, run:
+
+    powershell -NoProfile -File scripts/foliage_shadow_ab.ps1 -Frames 96 -Warmup 24 -Pairs 2 -Tag stage9
+
+The script tests full foliage at bookmark1 with TIMESTAMP_QUERY, runs
+ON / OFF / OFF / ON to mitigate monotonic clock/thermal drift, rejects
+mismatched scenes and insufficient valid GPU samples, and writes raw
+measurements and a per-pair summary to `artifacts/scatter_perf`.
+
+Measured physical-GPU results on the tested full scene, 11,606 foliage
+instances, 96 frames + 24 warmup each run (92 valid samples/run):
+
+| Pair | Mode | Hierarchy p50, ms | Main shadow cull p50, ms | Combined p50, ms | CSM render p50, ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | ON | 0.048128 | 0.009632 | 0.057760 | 0.944128 |
+| 1 | OFF | 0.007168 | 0.009888 | 0.017056 | 0.943104 |
+| 2 | OFF | 0.006144 | 0.009856 | 0.016000 | 0.942080 |
+| 2 | ON | 0.047104 | 0.008576 | 0.055680 | 0.940032 |
+
+The hierarchy costs roughly 0.04 ms more than its fallback on this scene;
+the CSM drawing stage does not show a matching reduction. These are
+GPU pass times, **not an FPS measurement** and not proof of performance
+on larger scenes.
+
+**Automatic fast-path policy:** Unless explicitly overridden, enable
+hierarchical shadow culling only when at least 32,768 foliage instances
+are present. Below that, preserve normal per-instance shadow culling and
+clear all hierarchy masks to prevent stale rejection. The threshold is
+a conservative heuristic based on the small-scene measurements, not a
+claim that 32,768 is universally optimal.
+
+- `GRAPHON_FOLIAGE_SHADOW_CULL=1`: force hierarchy ON regardless of count.
+- `GRAPHON_FOLIAGE_SHADOW_CULL=0`: force hierarchy OFF.
+- Unset/auto: enable at or above the configured minimum.
+- `GRAPHON_FOLIAGE_SHADOW_MIN_INSTANCES`: positive integer overriding the
+  automatic threshold (defaults to 32768).
+
+The standalone GPU hierarchy regression tests the low-level compute
+implementation regardless of the scene-level policy; policy tests cover
+threshold boundaries, explicit ON/OFF and configurable minima.
+
+### Stage 9 implementation verification
+
+- The updated renderer passed `cargo test --locked -p graphon_render
+  --lib foliage -- --include-ignored --nocapture`: 10 passed, 0 failed,
+  including both physical-GPU tests and the policy-boundary unit test.
+- The profiling binary built successfully with the new policy in the
+  existing shared Cargo target.
+- Physical-GPU smoke on the full 11,606-instance scene with 12 warmup
+  frames and 24 measured frames gave 20 valid timestamps per mode:
+  automatic mode: hierarchy-span p50 = 0.007168 ms; forced ON:
+  hierarchy-span p50 = 0.048128 ms. Auto therefore selected the
+  intended per-instance fallback on the tested smaller scene.
+- The profiling script passed its PowerShell parser check and executed
+  both the short sanity A/B and longer ABBA series successfully.
+  Unmodified shader/material paths and existing indirect-draw parity
+  regressions were retained.
+- Smoke-generated tracked asset metadata sidecars were restored;
+  no source assets were changed by these benchmarks.

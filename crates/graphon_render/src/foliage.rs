@@ -595,6 +595,12 @@ impl FoliageGpuStorage {
         let Some(shadow) = &mut self.shadow else {
             return false;
         };
+        // Small populations are cheaper with the existing per-object
+        // shadow cull. Allow explicit ON to benchmark larger workloads.
+        if !shadow::should_run_shadow_hierarchy(self.counts.instances) {
+            shadow.disable();
+            return false;
+        }
         shadow.prepare(
             device,
             main_pipeline,
