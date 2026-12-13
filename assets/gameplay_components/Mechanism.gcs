@@ -6,8 +6,16 @@ properties:
     label: Управляемый объект
     default: {"kind":"entity","data":0}
   animation:
-    label: Анимация
+    label: Набор анимаций (.gean, необязательно)
     default: {"kind":"asset","data":{"uid":0,"path":""}}
+  animation_clip:
+    label: Клип или тег анимации
+    default: {kind: string, data: ""}
+  animation_fade:
+    label: Длительность перехода анимации (с)
+    default: {kind: float, data: 0.12}
+    min: 0
+    max: 10
   timeline:
     label: Timeline
     default: {"kind":"asset","data":{"uid":0,"path":""}}

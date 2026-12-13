@@ -1,11 +1,19 @@
 //! Data-driven activation of scene mechanisms; timeline playback uses the
 //! existing sequence transport and gameplay state persists with the scene.
 use super::{graph_rel_key, World};
-use crate::scene::{GameplayValue, InteractionKind};
+use crate::scene::{GameplayFields, GameplayValue, GesRef, InteractionKind};
+
+struct MechanismAnimation {
+    instance: usize,
+    mesh: graphon_render::mesh::MeshId,
+    clip: usize,
+    fade: f32,
+}
 
 pub(crate) struct MechanismActivation {
     entity: u64,
     sequence: Option<String>,
+    animation: Option<MechanismAnimation>,
     event: String,
     next_state: String,
 }
@@ -33,6 +41,139 @@ impl World {
                 fields.insert("state".into(), GameplayValue::String(initial));
             }
         }
+    }
+
+    /// Resolve an authored animation against the target's already loaded skin.
+    /// A .gean reference selects a specific clip set; without it the clip
+    /// name/tag may refer to a clip embedded in the imported mesh.
+    fn prepare_mechanism_animation(
+        &self,
+        target: u64,
+        fields: &GameplayFields,
+    ) -> Result<Option<MechanismAnimation>, String> {
+        let selector = match fields.get("animation_clip") {
+            Some(GameplayValue::String(value)) => value.trim(),
+            None => "",
+            _ => return Err("Mechanism.animation_clip must be a string".into()),
+        };
+        let asset = match fields.get("animation") {
+            Some(GameplayValue::Asset(value)) => Some(value),
+            None => None,
+            _ => return Err("Mechanism.animation must be an Asset reference".into()),
+        };
+        let asset = asset.filter(|value| value.uid != 0 || !value.path.trim().is_empty());
+        if selector.is_empty() && asset.is_none() {
+            return Ok(None);
+        }
+        if !self.playing {
+            return Err("Mechanism animation can only play in Play mode".into());
+        }
+        let instance = self
+            .instances
+            .iter()
+            .position(|object| object.id == target)
+            .ok_or_else(|| format!("Mechanism.target #{target} not found"))?;
+        let mesh = self.instances[instance].instance.mesh;
+        let animator = self
+            .animators
+            .iter()
+            .find(|animator| animator.instance == instance && animator.mesh == mesh)
+            .ok_or_else(|| format!("Mechanism.target #{target} has no Animator"))?;
+        if animator.controller.layers().is_empty() {
+            return Err("Mechanism target Animator has no base layer".into());
+        }
+        let skin = self
+            .meshes
+            .skin_of(mesh)
+            .ok_or_else(|| format!("Mechanism.target #{target} has no skinned mesh"))?;
+
+        let clip_name = if let Some(asset) = asset {
+            let path = self.resolve_mechanism_animation_path(asset)?;
+            let set = graphon_render::gem::read_anim_clip(&super::ui::on_disk(&path))
+                .map_err(|error| format!("Mechanism.animation '{path}': {error}"))?;
+            if !crate::gem_convert::skeleton_name_matches(&set.skeleton_name, &skin.skeleton.name) {
+                return Err(format!(
+                    "Mechanism.animation '{path}' targets skeleton '{}', not '{}'",
+                    set.skeleton_name, skin.skeleton.name
+                ));
+            }
+            if set
+                .clips
+                .iter()
+                .flat_map(|clip| &clip.channels)
+                .any(|channel| channel.joint as usize >= skin.skeleton.num_joints())
+            {
+                return Err(format!(
+                    "Mechanism.animation '{path}' has invalid joint channels"
+                ));
+            }
+            let clip_index = if selector.is_empty() {
+                if set.clips.len() != 1 {
+                    return Err(format!(
+                        "Mechanism.animation '{path}' requires animation_clip ({} clips)",
+                        set.clips.len()
+                    ));
+                }
+                0
+            } else {
+                set.clips
+                    .iter()
+                    .position(|clip| clip.name.eq_ignore_ascii_case(selector))
+                    .or_else(|| {
+                        set.clip_tags.iter().position(|tags| {
+                            tags.iter().any(|tag| tag.eq_ignore_ascii_case(selector))
+                        })
+                    })
+                    .ok_or_else(|| {
+                        format!("Mechanism.animation_clip '{selector}' missing in '{path}'")
+                    })?
+            };
+            set.clips[clip_index].name.clone()
+        } else {
+            selector.to_owned()
+        };
+        let clip = skin
+            .clip_index_by_name(&clip_name)
+            .or_else(|| {
+                asset
+                    .is_none()
+                    .then(|| skin.clip_index_by_tag(&clip_name))
+                    .flatten()
+            })
+            .ok_or_else(|| {
+                format!("Mechanism.animation_clip '{clip_name}' missing from target #{target}")
+            })?;
+        let fade = match fields.get("animation_fade") {
+            Some(GameplayValue::Float(value))
+                if value.is_finite() && (0.0..=10.0).contains(value) =>
+            {
+                *value
+            }
+            None => 0.12,
+            _ => return Err("Mechanism.animation_fade must be between 0 and 10 seconds".into()),
+        };
+        Ok(Some(MechanismAnimation {
+            instance,
+            mesh,
+            clip,
+            fade,
+        }))
+    }
+
+    fn resolve_mechanism_animation_path(&self, asset: &GesRef) -> Result<String, String> {
+        let path = self
+            .assets
+            .path_of(asset.uid)
+            .filter(|_| asset.uid != 0)
+            .unwrap_or(&asset.path)
+            .trim();
+        if path.is_empty() {
+            return Err(format!("Mechanism.animation UID {} has no path", asset.uid));
+        }
+        if !path.to_ascii_lowercase().ends_with(".gean") {
+            return Err(format!("Mechanism.animation '{path}' must reference .gean"));
+        }
+        Ok(path.to_owned())
     }
 
     /// Validate every authored reference before the interaction can consume
@@ -118,9 +259,11 @@ impl World {
             Some(GameplayValue::Asset(_)) | None => None,
             _ => return Err("Mechanism.timeline must be an Asset reference".into()),
         };
+        let animation = self.prepare_mechanism_animation(controlled, fields)?;
         Ok(Some(MechanismActivation {
             entity,
             sequence,
+            animation,
             event,
             next_state,
         }))
@@ -131,10 +274,33 @@ impl World {
         &mut self,
         activation: MechanismActivation,
     ) -> Result<Option<String>, String> {
+        // Recheck the plan before starting a Timeline: a removed or replaced
+        // Animator must not leave the sequence playing without committing state.
+        if let Some(animation) = &activation.animation {
+            let valid = self
+                .instances
+                .get(animation.instance)
+                .is_some_and(|object| object.instance.mesh == animation.mesh)
+                && self.animators.iter().any(|animator| {
+                    animator.instance == animation.instance
+                        && animator.mesh == animation.mesh
+                        && !animator.controller.layers().is_empty()
+                })
+                && self
+                    .meshes
+                    .skin_of(animation.mesh)
+                    .is_some_and(|skin| skin.clips.get(animation.clip).is_some());
+            if !valid {
+                return Err("Mechanism animation target changed before activation".into());
+            }
+        }
         if let Some(sequence) = &activation.sequence {
             if !self.play_named_sequence(sequence) {
                 return Err(format!("Mechanism.timeline '{sequence}' could not start"));
             }
+        }
+        if let Some(animation) = &activation.animation {
+            self.play_clip(animation.instance, animation.clip, animation.fade);
         }
         let fields = self
             .instances
@@ -181,6 +347,209 @@ mod tests {
             ..Default::default()
         });
         (scene, entity)
+    }
+
+    fn skinned_test_world() -> (World, u64) {
+        use graphon_render::anim::{Clip, LayeredAnimator, LocalTransform, Skeleton};
+        use graphon_render::mesh::SkinAsset;
+        use std::sync::Arc;
+
+        let (scene, entity) = test_scene();
+        let mut world = World::from_scene(&scene);
+        let rest = vec![LocalTransform::default()];
+        let clips = vec![
+            Clip {
+                name: "DoorOpen".into(),
+                duration: 1.0,
+                channels: Vec::new(),
+                events: Vec::new(),
+                root_motion: false,
+                curves: Vec::new(),
+                sync_group: None,
+            },
+            Clip {
+                name: "DoorClose".into(),
+                duration: 1.0,
+                channels: Vec::new(),
+                events: Vec::new(),
+                root_motion: false,
+                curves: Vec::new(),
+                sync_group: None,
+            },
+        ];
+        let skin = SkinAsset {
+            joints: vec![[0, 0, 0, 0]],
+            weights: vec![[1.0; 4]],
+            skeleton: Arc::new(Skeleton {
+                name: "door_skeleton".into(),
+                parents: vec![-1],
+                names: vec!["hinge".into()],
+                rest_local: rest.clone(),
+                inverse_binds: vec![glam::Mat4::IDENTITY],
+            }),
+            clips: Arc::new(clips),
+            modifiers: Vec::new(),
+            blend_spaces: Vec::new(),
+            sections: Vec::new(),
+            clip_tags: vec![vec!["open".into()], vec!["close".into()]],
+        };
+        let mesh = Arc::make_mut(&mut world.meshes).push_skinned(
+            "test_mechanism".into(),
+            graphon_render::mesh::cube(),
+            skin,
+        );
+        world.instances[0].instance.mesh = mesh;
+        world.animators.push(super::super::Animator {
+            instance: 0,
+            mesh,
+            controller: LayeredAnimator::new(rest),
+            nla: None,
+            machine: None,
+            skeleton_asset: None,
+        });
+        world.playing = true;
+        (world, entity)
+    }
+
+    #[test]
+    fn escape_mechanism_animation_uses_target_animator_and_authorable_clip_tag() {
+        let (mut world, entity) = skinned_test_world();
+        let fields = world.instances[0].gameplay.get_mut("Mechanism").unwrap();
+        fields.insert(
+            "animation_clip".into(),
+            GameplayValue::String("OPEN".into()),
+        );
+        fields.insert("animation_fade".into(), GameplayValue::Float(0.0));
+
+        let plan = world
+            .prepare_mechanism_interaction(entity, InteractionKind::Press)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            plan.animation.as_ref().map(|animation| animation.clip),
+            Some(0)
+        );
+        assert_eq!(
+            world.activate_mechanism(plan).unwrap(),
+            Some("door-opened".into())
+        );
+        let clips = world.animator_mut(0).unwrap().active_clips();
+        assert!(clips.iter().any(|clip| clip.clip == 0));
+        assert_eq!(
+            world.instances[0].gameplay["Mechanism"]["state"],
+            GameplayValue::String("opened".into())
+        );
+        assert_eq!(
+            world.instances[0].gameplay["Mechanism"]["activated"],
+            GameplayValue::Bool(true)
+        );
+    }
+
+    #[test]
+    fn escape_mechanism_animation_bad_configuration_does_not_change_state() {
+        let (mut world, entity) = skinned_test_world();
+        let fields = world.instances[0].gameplay.get_mut("Mechanism").unwrap();
+        fields.insert(
+            "animation_clip".into(),
+            GameplayValue::String("missing-clip".into()),
+        );
+        assert!(world
+            .prepare_mechanism_interaction(entity, InteractionKind::Press)
+            .is_err());
+        assert_eq!(
+            world.instances[0].gameplay["Mechanism"]["activated"],
+            GameplayValue::Bool(false)
+        );
+
+        let fields = world.instances[0].gameplay.get_mut("Mechanism").unwrap();
+        fields.insert(
+            "animation_clip".into(),
+            GameplayValue::String(String::new()),
+        );
+        fields.insert(
+            "animation".into(),
+            GameplayValue::Asset(GesRef {
+                uid: 0,
+                path: "assets/animations/nonexistent-mechanism.gean".into(),
+            }),
+        );
+        assert!(world
+            .prepare_mechanism_interaction(entity, InteractionKind::Press)
+            .is_err());
+
+        let fields = world.instances[0].gameplay.get_mut("Mechanism").unwrap();
+        fields.insert(
+            "animation".into(),
+            GameplayValue::Asset(GesRef {
+                uid: 0,
+                path: String::new(),
+            }),
+        );
+        fields.insert(
+            "animation_clip".into(),
+            GameplayValue::String("open".into()),
+        );
+        let staged = world
+            .prepare_mechanism_interaction(entity, InteractionKind::Press)
+            .unwrap()
+            .unwrap();
+        world.animators.clear();
+        assert!(world.activate_mechanism(staged).is_err());
+        assert_eq!(
+            world.instances[0].gameplay["Mechanism"]["activated"],
+            GameplayValue::Bool(false)
+        );
+    }
+
+    #[test]
+    fn escape_mechanism_animation_gean_asset_resolves_clip_and_checks_skeleton() {
+        let (mut world, entity) = skinned_test_world();
+        let mesh = world.instances[0].instance.mesh;
+        let clip = world.meshes.skin_of(mesh).unwrap().clips[0].clone();
+        let path = std::env::temp_dir().join(format!(
+            "graphon_escape_mechanism_{}_{}.gean",
+            std::process::id(),
+            entity
+        ));
+        let write_clip = |skeleton: &str| {
+            let bytes = graphon_render::gem::write_anim_clip_bytes(
+                "test_animation",
+                skeleton,
+                1,
+                std::slice::from_ref(&clip),
+                &[],
+                &[],
+            )
+            .unwrap();
+            std::fs::write(&path, bytes).unwrap();
+        };
+        write_clip("door_skeleton");
+        let fields = world.instances[0].gameplay.get_mut("Mechanism").unwrap();
+        fields.insert(
+            "animation".into(),
+            GameplayValue::Asset(GesRef {
+                uid: 0,
+                path: path.to_string_lossy().into_owned(),
+            }),
+        );
+        let plan = world
+            .prepare_mechanism_interaction(entity, InteractionKind::Press)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            plan.animation.as_ref().map(|animation| animation.clip),
+            Some(0)
+        );
+
+        write_clip("wrong_skeleton");
+        assert!(world
+            .prepare_mechanism_interaction(entity, InteractionKind::Press)
+            .is_err());
+        assert_eq!(
+            world.instances[0].gameplay["Mechanism"]["activated"],
+            GameplayValue::Bool(false)
+        );
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

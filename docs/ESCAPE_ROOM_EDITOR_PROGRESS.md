@@ -13,7 +13,7 @@
 | 4. Головоломки | Есть события Interaction и узлы чтения/записи игровых свойств; полный визуальный редактор последовательностей и проверки комбинаций не подтверждён | `behavior_graph/gameplay_nodes.rs`, `behavior_graph/interaction_nodes.rs` |
 | 5. Инвентарь | World-owned состояние, транзакционные Add/Remove/Has/Use/Select/Transfer/Combine/Pickup/Unlock, проекция Typed ViewModel и девять соответствующих операций Behavior Graph; двусторонний выбор из UI обновляет World с проверкой принадлежности предмета. Сквозная проверка пользовательского виджета UI Editor ещё не выполнена | `scene/inventory.rs`, `world/inventory.rs`, `world/ui.rs` |
 | 6. Осмотр предметов | Реализован Play-only Inspect Mode: камера вокруг объекта, zoom, yaw/pitch/roll, авторские ограничения, выбор/активация hotspots, события графа, Input Action Map, безопасный выход/Stop Play. Inspector генерируется из `Inspect.gcs`; UI-подсказки/визуальный E2E без GPU ещё не подтверждены | `world/inspect.rs`, `world/interaction.rs`, `world/play.rs`, `assets/gameplay_components/Inspect.gcs` |
-| 7. Механизмы | Частично: универсальный `Mechanism` запускает назначенную сцене `.geseq` по Asset UID, исполняет настраиваемые события, хранит активность/состояние и повторяемость; проверяет ссылки до коммита взаимодействия. Привязка отдельного `animation`, звук, физические ограничения и полноценная дверь ещё не реализованы | `world/mechanism.rs`, `world/interaction.rs`, `world/play.rs`, `assets/gameplay_components/Mechanism.gcs` |
+| 7. Механизмы | Частично: универсальный `Mechanism` запускает `.geseq` по Asset UID, воспроизводит клип существующего Animator по имени/тегу либо из `.gean`, управляет плавным переходом, событиями, состоянием и повторяемостью; ошибки конфигурации отклоняются до изменения игрового состояния. Звук, физические ограничения, параллельные Timeline и полноценная дверь ещё не реализованы | `world/mechanism.rs`, `world/interaction.rs`, `world/play.rs`, `assets/gameplay_components/Mechanism.gcs` |
 | 8. Игровой UI | Поддержка Typed ViewModel имеется; редактор всех видов интерфейса квестов не подтверждён | `graphon_ui`, `UI Editor` |
 | 9. Сохранение | Есть `.gesave` и поддержка Typed ViewModel; требуется сквозная проверка с закрытием и повторным запуском приложения | `world/save_data.rs`, `world/tests.rs` |
 | 10. Диагностика | Есть диагностика Interaction и типизированных схем; глобальная валидация всех ссылок и граф зависимостей не подтверждены | Inspector, Behavior Graph |
@@ -67,7 +67,7 @@
 - `cargo test --locked -p graphon_app --lib escape_mechanism_ --jobs 4 -- --test-threads=1` — **5 тестов прошли**, exit code 0 (повтор после тяжёлой первичной линковки).
 - Регрессии: `interaction_kind_events_and_condition_gate_keep_one_shot_atomic` — **1 тест**, `escape_inventory_` — **4 теста**, оба запуска exit code 0.
 
-- Не подтверждены полноценный игровой UI инвентаря и двусторонняя привязка выбора предметов, отдельная `.ges` тестовая комната и запуск игры с полным прохождением.
+- Не подтверждены визуальный E2E выбора предметов в пользовательском UI, отдельная `.ges` тестовая комната и запуск игры с полным прохождением. Двусторонний выбор на уровне World/Typed ViewModel реализован и проверен в следующем подразделе.
 
 ### Этап 5: двусторонний выбор инвентаря — 13.12.2026
 
@@ -77,6 +77,17 @@
 - `cargo test --locked -p graphon_app --lib escape_inventory_ --jobs 4 -- --test-threads=1` — **5 тестов прошли**, exit code 0; в том числе новый `escape_inventory_ui_selection_updates_world_and_rejects_unknown_items`.
 - `cargo build --locked -p graphon_app --jobs 4` — **полная Debug-сборка успешна**, exit code 0; остались существующие предупреждения несвязанных модулей.
 - Визуальный UI-тест на реальном `ListView/GridView`, пользовательская сцена `.ges`, GPU-проверка и сквозной перезапуск `.gesave` этим изменением не подтверждены.
+
+### Этап 7: запуск клипов Animator механизмом — 13.12.2026
+
+- `Mechanism.animation` — необязательная ссылка на `.gean`; `animation_clip` — имя либо тег клипа (без ссылки на набор можно выбирать встроенный клип меша); `animation_fade` — длительность перехода 0–10 с. Новые поля редактируются существующим `.gcs` Inspector, без отдельных настроек в Rust под конкретный предмет.
+- `Mechanism.target` определяет объект с Animator; без отдельной цели используется сам объект механизма. В Play проверяются Animator, базовый слой, скелет `.gean`, индексы каналов и присутствие клипа в загруженном скине. Ошибки отклоняются до использования предметов, событий успеха, one-shot и изменения `state/activated`.
+- Успешная активация использует существующий `World::play_clip`, сохраняет прежний запуск `.geseq` и события Behavior Graph. Новый стек анимаций не создаётся; авторские настройки находятся в `Mechanism.gcs`.
+- `cargo check --locked -p graphon_app --jobs 4` — **exit 0**; `rustfmt --edition 2021 --check crates/graphon_app/src/world/mechanism.rs` — **exit 0**.
+- `cargo test --locked -p graphon_app --lib escape_mechanism_ --jobs 4 -- --test-threads=1` — **8/8 тестов, exit 0**; `escape_inventory_` — **5/5, exit 0**. Проверены .gean, тег, отсутствующий клип, несовместимый скелет, состояние при отказе и прежний Timeline.
+- `cargo build --locked -p graphon_app --jobs 4` — **Debug-сборка всех целей, BUILD_EXIT:0**; лог `logs/escape-room-mechanism-animation-build.log`.
+- `cargo clippy --locked -p graphon_app --lib --jobs 4` — **CLIPPY_EXIT:0**; оставлены существующие предупреждения несвязанных модулей, лог `logs/escape-room-mechanism-animation-clippy.log`.
+- Ещё не подтверждены звук механизма, физические петли/ограничения, несколько независимых параллельных Timeline, визуальный GPU E2E и полный сценарий квест-комнаты с сохранением после перезапуска.
 
 ## Проверки
 
