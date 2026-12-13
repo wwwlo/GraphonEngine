@@ -1490,6 +1490,24 @@ mod tests {
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         }
     }
+    /// Motion overlay uses CompareFunction::Equal against the depth written
+    /// by the material's geometry pass; every matching VS clip output must
+    /// retain the WGSL invariant contract to prevent cross-pass depth drift.
+    #[test]
+    fn exact_depth_motion_pipeline_has_invariant_clip_position() {
+        for (name, source) in [
+            ("deformable motion", MOTION_SHADER),
+            ("deferred GBuffer", include_str!("../../../shaders/mesh.wgsl")),
+            ("forward opaque", include_str!("../../../shaders/mesh_forward.wgsl")),
+            ("forward fill", include_str!("../../../shaders/mesh_forward_fill.wgsl")),
+        ] {
+            assert!(
+                source.contains("@invariant @builtin(position)"),
+                "{name} must mark the vertex clip position invariant"
+            );
+        }
+    }
+
     #[test]
     fn topology_rebuild_reset_survives_gpu_bake_for_shader_graph() {
         // After encode(), raster.topology_generation is already current.

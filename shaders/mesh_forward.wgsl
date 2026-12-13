@@ -90,7 +90,7 @@ fn prev_skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
 // varying'и — те же, что у mesh.wgsl (общий vertex_layout и SG-маркеры
 // %SG_VSOUT_EXTRA%/%SG_VSOUT_INIT% для будущего forward-класса графов).
 struct VsOutForward {
-    @builtin(position) pos: vec4f,
+    @invariant @builtin(position) pos: vec4f,
     @location(0) world: vec3f,
     @location(1) normal: vec3f,
     @location(2) clip_now: vec4f,

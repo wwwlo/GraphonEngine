@@ -66,6 +66,14 @@ gbuffer / forward geometry fill
 - В `shaders/ssr.wgsl` комплементарная временная пара `0.618/0.382` заменена на 2D low-discrepancy **R2** `1/g`, `1/g²` (plastic constant). GPU smoke `logs/forward_stage4_ssr_r2_gpu_20261213.log`: `E1=0.705`, `E64=0.353`, округлённое `E64/E1=0.50`, проверка порога `>0.5` прошла; отражение `165.9` против `152.0` без SSR, шлейф к 64-му кадру `0.20`, небо `0.77`, **`СМОК OK` (exit 0)**.
 - Эти smoke-проверки доказывают заявленные инварианты только на встроенной SSR-сцене. Визуальный паритет Deferred/Forward × все источники и приёмники, GPU A/B производительности и остальные 30 этапов **не подтверждены**.
 
+## Depth equality и deformable motion vectors (частичный этап 2)
+
+- `deformable_gpu.rs` создаёт непрозрачный `deformable motion overlay` с `CompareFunction::Equal`. На целевой Vulkan-карте wgpu предупреждал об отсутствии `@invariant` у выходной clip-позиции VS: возможны расхождения глубины и пропуски velocity.
+- Добавлен WGSL `@invariant` в `crates/graphon_render/shaders/deformable_motion.wgsl` и в геометрические `mesh.wgsl`, `mesh_forward.wgsl`, `mesh_forward_fill.wgsl`, чтобы глубина в цепочке prepass/GBuffer/Forward/motion была стабильной. Обновлены ровно три эталона WGSL Shader Graph, соответствующие изменённому контракту.
+- Тест `deformable_gpu::tests::exact_depth_motion_pipeline_has_invariant_clip_position` гарантирует атрибут в этих четырёх источниках. Полный `cargo test -p graphon_render --lib` — **959 passed, 0 failed, 9 ignored** (`logs/forward_stage4_ssr_invariant_alltests_fixed_20261213.log`).
+- Повторный физический GPU smoke (`logs/forward_stage4_ssr_r2_invariant_gpu_20261213.log`) — `СМОК OK`, **exit 0**, предупреждение wgpu про `CompareFunction::Equal` / отсутствие `@invariant` больше не возникает.
+- Это устранение конкретной регрессии не означает выполнение всего этапа 2: Skinning/Morph/Cloth/Tessellation/Vertex Displacement/Alpha Test требуют проверки визуального совпадения покрытия и motion-vector parity в комплексной сцене.
+
 ## Порядок продолжения
 
 Сначала устранить непрозрачные P0-регрессии Forward fill/base/SSR/GI/resolve (этапы 2–6) и подтвердить A/B на одной сцене. Затем унификация освещения (7–10); раздельный контракт глубины/прозрачности (11–16); temporal (17–18); Shader Graph/editor (19–20); планировщик и профилирование (21–26); полная тестовая матрица и production readiness (27–30).
