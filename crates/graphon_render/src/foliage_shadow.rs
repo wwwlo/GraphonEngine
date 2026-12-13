@@ -13,6 +13,12 @@ use wgpu::{BufferUsages, ShaderStages};
 // default; large workloads and explicit experiments can enable the hierarchy.
 const DEFAULT_MIN_SHADOW_INSTANCES: u32 = 32_768;
 
+// A fused leaf dispatch needs one workgroup per leaf. A device with fewer
+// available workgroups always uses the legacy 4-dispatch fallback.
+fn shadow_fused_policy(leaves: u32, max_workgroups: u32, mode: Option<&str>) -> bool {
+    leaves > 0 && leaves <= max_workgroups && mode != Some("0")
+}
+
 fn shadow_hierarchy_policy(instances: u32, mode: Option<&str>, minimum: u32) -> bool {
     match mode {
         Some("0") => false,
@@ -32,7 +38,8 @@ pub(super) fn should_run_shadow_hierarchy(instances: u32) -> bool {
 }
 
 pub(super) struct ShadowCull {
-    pipelines: Option<[wgpu::ComputePipeline; 4]>,
+    pipelines: Option<[wgpu::ComputePipeline; 5]>,
+    fused: bool,
     layout: Option<wgpu::BindGroupLayout>,
     group: Option<wgpu::BindGroup>,
     main_group: wgpu::BindGroup,
@@ -91,6 +98,7 @@ impl ShadowCull {
         let main_group = Self::make_main_group(device, main_pipeline, &mask);
         let mut result = Self {
             pipelines: None,
+            fused: false,
             layout: None,
             group: None,
             main_group,
@@ -184,6 +192,7 @@ impl ShadowCull {
                 "shadow_parents",
                 "shadow_leaves",
                 "shadow_scatter",
+                "shadow_leaves_scatter",
             ]
             .map(|entry| {
                 device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -203,6 +212,7 @@ impl ShadowCull {
     pub(super) fn disable(&mut self) {
         self.enabled = false;
         self.group = None;
+        self.fused = false;
     }
 
     pub(super) fn main_group(&self) -> &wgpu::BindGroup {
@@ -232,6 +242,7 @@ impl ShadowCull {
     ) -> bool {
         self.enabled = false;
         self.group = None;
+        self.fused = false;
         if std::env::var("GRAPHON_FOLIAGE_SHADOW_CULL").as_deref() == Ok("0")
             || self.pipelines.is_none()
             || volumes == 0
@@ -244,6 +255,13 @@ impl ShadowCull {
         }
         let limits = device.limits();
         let max = u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
+        self.fused = shadow_fused_policy(
+            counts.leaves,
+            limits.max_compute_workgroups_per_dimension,
+            std::env::var("GRAPHON_FOLIAGE_SHADOW_FUSED")
+                .ok()
+                .as_deref(),
+        );
         let object_count = object_count as u64;
         let state_rows =
             u64::from(counts.regions) + u64::from(counts.parents) + u64::from(counts.leaves);
@@ -354,21 +372,35 @@ impl ShadowCull {
         else {
             return;
         };
-        for (pipeline, count) in
-            pipelines
-                .iter()
-                .zip([counts.regions, counts.parents, counts.leaves, counts.leaves])
-        {
-            if count == 0 {
+        // Fused: region -> parent -> leaf+scatter. One workgroup handles one
+        // complete leaf. On GPU limits or opt-out, retain all four original
+        // dispatches, including a separate sequential leaf scatter.
+        let dispatches: [(usize, u32); 4] = if self.fused {
+            [
+                (0, counts.regions.div_ceil(64)),
+                (1, counts.parents.div_ceil(64)),
+                (4, counts.leaves),
+                (0, 0),
+            ]
+        } else {
+            [
+                (0, counts.regions.div_ceil(64)),
+                (1, counts.parents.div_ceil(64)),
+                (2, counts.leaves.div_ceil(64)),
+                (3, counts.leaves.div_ceil(64)),
+            ]
+        };
+        for (index, workgroups) in dispatches {
+            if workgroups == 0 {
                 continue;
             }
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("GPU foliage independent shadow-volume hierarchy"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(pipeline);
+            pass.set_pipeline(&pipelines[index]);
             pass.set_bind_group(0, group, &[]);
-            pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
+            pass.dispatch_workgroups(workgroups, 1, 1);
         }
     }
 
@@ -410,6 +442,11 @@ mod tests {
             DEFAULT_MIN_SHADOW_INSTANCES
         ));
         assert!(shadow_hierarchy_policy(11_606, None, 1));
+        assert!(shadow_fused_policy(256, 65_535, None));
+        assert!(shadow_fused_policy(65_535, 65_535, Some("1")));
+        assert!(!shadow_fused_policy(65_536, 65_535, Some("1")));
+        assert!(!shadow_fused_policy(256, 65_535, Some("0")));
+        assert!(!shadow_fused_policy(0, 65_535, None));
     }
 
     struct ThreadWake(std::thread::Thread);
@@ -486,8 +523,12 @@ fn test_consumer() { atomicStore(&sink, foliage_shadow_masks[0].x); }
             children: [start, 1, owner, 0],
         };
         let xs = [0.0, 10.0, 0.0, 0.0];
+        // Exercise all 64 scatter lanes and the stride across 256 members,
+        // followed by three single-member leaves of different visibility.
+        const FANOUT: u32 = 256;
+        const OBJECTS: u32 = FANOUT + 3;
         let tables = Arc::new(FoliageTables {
-            instances: (0..4)
+            instances: (0..OBJECTS)
                 .map(|i| FoliageInstance {
                     object_slot: i,
                     species: 0,
@@ -502,13 +543,18 @@ fn test_consumer() { atomicStore(&sink, foliage_shadow_masks[0].x); }
                 .map(|i| c(xs[i as usize], if i == 3 { 2.5 } else { 0.25 }, i, i))
                 .collect(),
             leaves: (0..4)
-                .map(|i| c(xs[i as usize], if i == 3 { 2.5 } else { 0.25 }, i, i))
+                .map(|i| {
+                    let start = if i == 0 { 0 } else { FANOUT + i - 1 };
+                    let mut leaf = c(xs[i as usize], if i == 3 { 2.5 } else { 0.25 }, start, i);
+                    leaf.children[1] = if i == 0 { FANOUT } else { 1 };
+                    leaf
+                })
                 .collect(),
         });
         let upload = gpu.sync(&device, Some(&tables), |buffer, at, data| {
             queue.write_buffer(buffer, at, data);
         });
-        assert_eq!(upload.counts.instances, 4);
+        assert_eq!(upload.counts.instances, OBJECTS);
         let volumes = 40u32;
         // Six normalized Gribb-Hartmann planes, 0/33 centered at x=0,
         // 1/32 centered at x=10. All other volumes use x=0.
@@ -538,27 +584,28 @@ fn test_consumer() { atomicStore(&sink, foliage_shadow_masks[0].x); }
         queue.write_buffer(&planes, 0, bytes(&data));
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shadow hierarchy physical GPU readback"),
-            size: 4 * 16,
+            size: u64::from(OBJECTS) * 16,
             usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         let mut shadow = ShadowCull::new(&device, &main);
-        let safe = [1u32, 1, 0, 1];
+        let mut safe = vec![1u32; OBJECTS as usize];
+        safe[(FANOUT + 1) as usize] = 0;
         assert!(shadow.prepare(
             &device,
             &main,
             &planes,
             (&gpu.regions, &gpu.parents, &gpu.leaves, &gpu.instances),
             gpu.counts,
-            4,
+            OBJECTS as usize,
             volumes,
             &safe,
             &mut |buffer, at, data| queue.write_buffer(buffer, at, data),
         ));
         let read = |shadow: &ShadowCull| -> Vec<[u32; 4]> {
             let mut encoder = device.create_command_encoder(&Default::default());
-            shadow.encode(&mut encoder, gpu.counts, 4);
-            encoder.copy_buffer_to_buffer(shadow.masks(), 0, &staging, 0, 4 * 16);
+            shadow.encode(&mut encoder, gpu.counts, OBJECTS);
+            encoder.copy_buffer_to_buffer(shadow.masks(), 0, &staging, 0, u64::from(OBJECTS) * 16);
             queue.submit([encoder.finish()]);
             let slice = staging.slice(..);
             let (tx, rx) = std::sync::mpsc::channel();
@@ -579,6 +626,24 @@ fn test_consumer() { atomicStore(&sink, foliage_shadow_masks[0].x); }
             result
         };
         let mask = read(&shadow);
+        // Both actual GPU algorithms must produce bit-for-bit equal masks,
+        // including high-volume bits and conservative deformation fallback.
+        assert!(
+            shadow.fused,
+            "physical GPU should support four leaf workgroups"
+        );
+        shadow.fused = false;
+        assert_eq!(
+            mask,
+            read(&shadow),
+            "fused / legacy GPU shadow mask mismatch"
+        );
+        shadow.fused = true;
+        // All lanes and the last stride of the 256-member leaf must receive
+        // exactly the same inherited mask, including its 40-volume high bits.
+        for slot in [1, 63, 64, 127, 128, 191, 192, 255] {
+            assert_eq!(mask[slot], mask[0], "parallel fan-out slot {slot}");
+        }
         // 0 is inside x=0 but outside x=10 (bit 1 low, bit 0 high).
         assert!(mask[0][0] & (1 << 1) != 0, "{mask:?}");
         assert!(mask[0][2] & 1 != 0, "{mask:?}");
@@ -586,27 +651,31 @@ fn test_consumer() { atomicStore(&sink, foliage_shadow_masks[0].x); }
         assert!(mask[0][3] & 2 != 0, "volume 33 high bit: {mask:?}");
         assert!(mask[0][3] & (1 << 7) != 0, "volume 39 high bit: {mask:?}");
         // 1 reverses the classification for both volume ranges.
-        assert!(mask[1][0] & 1 != 0, "{mask:?}");
-        assert!(mask[1][2] & (1 << 1) != 0, "{mask:?}");
-        assert!(mask[1][3] & 1 != 0, "{mask:?}");
-        assert!(mask[1][1] & 2 != 0, "{mask:?}");
+        assert!(mask[FANOUT as usize][0] & 1 != 0, "{mask:?}");
+        assert!(mask[FANOUT as usize][2] & (1 << 1) != 0, "{mask:?}");
+        assert!(mask[FANOUT as usize][3] & 1 != 0, "{mask:?}");
+        assert!(mask[FANOUT as usize][1] & 2 != 0, "{mask:?}");
         assert!(
-            mask[1][1] & (1 << 7) != 0,
+            mask[FANOUT as usize][1] & (1 << 7) != 0,
             "volume 39 must reject x=10: {mask:?}"
         );
-        assert_eq!(mask[2], [0; 4], "unsafe/deforming foliage must fail open");
         assert_eq!(
-            mask[3][0] & 1,
+            mask[(FANOUT + 1) as usize],
+            [0; 4],
+            "unsafe/deforming foliage must fail open"
+        );
+        assert_eq!(
+            mask[(FANOUT + 2) as usize][0] & 1,
             0,
             "intersecting leaf must use original shadow plane test"
         );
         assert_eq!(
-            mask[3][2] & 1,
+            mask[(FANOUT + 2) as usize][2] & 1,
             0,
             "intersecting leaf cannot bypass original shadow plane test"
         );
         assert_eq!(
-            mask[3][0] & 2,
+            mask[(FANOUT + 2) as usize][0] & 2,
             2,
             "intersecting other volume still rejects whole leaf"
         );
@@ -624,12 +693,12 @@ fn test_consumer() { atomicStore(&sink, foliage_shadow_masks[0].x); }
             &planes,
             (&gpu.regions, &gpu.parents, &gpu.leaves, &gpu.instances),
             gpu.counts,
-            4,
+            OBJECTS as usize,
             0,
             &safe,
             &mut |buffer, at, data| queue.write_buffer(buffer, at, data),
         ));
-        assert_eq!(read(&shadow), vec![[0u32; 4]; 4]);
+        assert_eq!(read(&shadow), vec![[0u32; 4]; OBJECTS as usize]);
         assert!(
             block_on(scope.pop()).is_none(),
             "shadow hierarchy GPU validation failed"

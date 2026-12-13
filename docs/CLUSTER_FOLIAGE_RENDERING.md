@@ -418,3 +418,67 @@ threshold boundaries, explicit ON/OFF and configurable minima.
   regressions were retained.
 - Smoke-generated tracked asset metadata sidecars were restored;
   no source assets were changed by these benchmarks.
+
+## Stage 10 — fused shadow leaf classification and parallel scatter (2026-12-13)
+
+The original four-pass GPU shadow hierarchy classified regions, parents,
+and leaves in separate dispatches and then launched a fourth dispatch where
+**one invocation processed every object slot in one leaf sequentially**.
+This left most lanes idle and introduced another GPU dispatch/barrier.
+
+The default hierarchy path now performs **three** passes:
+1. `shadow_regions`: per-region inherited shadow-frustum masks.
+2. `shadow_parents`: per-parent inherited masks.
+3. `shadow_leaves_scatter`: one workgroup per leaf. Lane 0 classifies the
+   leaf against the still-intersecting shadow volumes, shares its mask via
+   workgroup memory and `workgroupBarrier`, and all 64 lanes write distinct
+   object slots with a 64-wide strided loop. The per-leaf hierarchy state
+   remains written for parity/debug. Canonical mask clearing, static
+   eligibility, 40-volume bit assignment, and the original indirect shadow
+   culler remain unchanged.
+
+`GRAPHON_FOLIAGE_SHADOW_FUSED=0` explicitly enables the original
+four-pass implementation. Unset or `=1` selects fused for supported
+workloads. When `leaf_count` exceeds
+`max_compute_workgroups_per_dimension`, the renderer automatically uses
+the original four-pass implementation; the GPU hierarchy itself is still
+gated by the stage 9 minimum-instance policy. No changes were made to
+`master`, CPU-visible shadow lists, or the material/shadow pipelines.
+
+**Validation:** `cargo test --locked -p graphon_render --lib foliage --
+--include-ignored --nocapture` passed **10/10 tests**, including the
+physical-GPU hierarchy regression. That test now has a 256-member leaf
+plus three distinct single-member leaves (259 canonical objects),
+covering all 64 scatter lanes, strides beyond the first 64 elements,
+invalid static eligibility, 40 shadow volumes, inside/outside propagation,
+conservative intersecting bounds, disabled-frame clearing, and exact
+fused-versus-four-pass GPU mask equivalence. CPU policy tests verify
+workgroup-limit fallback and the explicit opt-out.
+
+**GPU timestamp A/B** on the existing full terrain scene, camera
+`bookmark1`, 11,606 foliage instances, 24 warmup + 96 measured frames,
+92 valid samples/run, with pairs ON/OFF/OFF/ON. Both A/B modes forced
+`GRAPHON_FOLIAGE_SHADOW_CULL=1`; ON means fused and OFF means legacy.
+
+| Pair | Implementation | Hierarchy p50, ms | Main shadow cull p50, ms | Combined p50, ms | CSM p50, ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | Fused | 0.027648 | 0.008512 | 0.036160 | 0.936960 |
+| 1 | Legacy | 0.047104 | 0.009024 | 0.056128 | 0.948224 |
+| 2 | Legacy | 0.047104 | 0.009280 | 0.056384 | 0.944128 |
+| 2 | Fused | 0.026624 | 0.008928 | 0.035552 | 0.943104 |
+
+Fusing lowers the combined GPU selection stage by approximately **36%**
+compared with the original hierarchy in this scene. The ordinary
+per-object shadow fast path from stage 9 (about 0.016–0.017 ms)
+remains cheaper at this foliage count, hence its automatic threshold
+is preserved. CSM render time does not show a significant improvement;
+these measurements are **not** an FPS speedup claim.
+
+The reproducible test is:
+
+    powershell -NoProfile -File scripts/foliage_shadow_ab.ps1 -Compare fused -Frames 96 -Warmup 24 -Pairs 2 -Tag stage10_fused
+
+It produces `artifacts/scatter_perf/shadow_ab_stage10_fused_summary.csv`,
+`shadow_gpu_stage10_fused_{1,2}_{on,off}.csv` and corresponding smoke
+logs/JSON. The same script's default `-Compare hierarchy` retains
+the original stage-9 hierarchy ON/OFF A/B behavior.

@@ -1,7 +1,9 @@
 // GPU-driven multi-volume foliage shadow classification.
 //
-// A single pass classifies each region, parent, and leaf against the same
-// normalized planes used by the regular CSM/point-shadow culler. The result
+// Region, parent and leaf bounds are classified against the same normalized
+// planes used by the regular CSM/point-shadow culler. The fast path fuses
+// leaf classification and parallel canonical-slot mask scattering into one
+// workgroup per leaf; the legacy four-dispatch path stays available. The result
 // is a 40-volume pair of outside/inside bitmasks per canonical Object slot.
 // Deformed/nonstatic objects are never given a hierarchy mask. The regular
 // shadow shader remains authoritative for intersecting leaves and every
@@ -149,6 +151,44 @@ fn shadow_scatter(@builtin(global_invocation_id) gid: vec3u) {
         if (slot < params.settings.y && slot < arrayLength(&masks) &&
             slot < arrayLength(&safe) && safe[slot] != 0u) {
             masks[slot] = inherited;
+        }
+    }
+}
+
+// Three-dispatch path. Lane 0 computes the leaf mask once and
+// broadcasts through workgroup memory; 64 lanes scatter distinct slots.
+// Each workgroup owns exactly one leaf and needs no atomics.
+var<workgroup> shared_leaf_mask: vec4u;
+
+@compute @workgroup_size(64)
+fn shadow_leaves_scatter(
+    @builtin(workgroup_id) wg: vec3u,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    let i = wg.x;
+    if (i >= params.counts.z) { return; }
+    let c = leaves[i];
+    if (lane == 0u) {
+        var mask = vec4u(0u);
+        let parent = c.children.z;
+        if (parent < params.counts.y) {
+            let ancestor = states[params.counts.x + parent];
+            mask = classify_inherited(ancestor, c.sphere);
+        }
+        // Keep the hierarchy state buffer valid for debug/parity paths.
+        states[params.counts.x + params.counts.y + i] = mask;
+        shared_leaf_mask = mask;
+    }
+    workgroupBarrier();
+
+    // Each invocation covers leaf members lane, lane+64, lane+128, ...
+    // Use the four-pass fallback above the GPU workgroup-count limit.
+    let end = min(c.children.x + c.children.y, params.counts.w);
+    for (var j = c.children.x + lane; j < end; j += 64u) {
+        let slot = foliage[j].object_slot;
+        if (slot < params.settings.y && slot < arrayLength(&masks) &&
+            slot < arrayLength(&safe) && safe[slot] != 0u) {
+            masks[slot] = shared_leaf_mask;
         }
     }
 }

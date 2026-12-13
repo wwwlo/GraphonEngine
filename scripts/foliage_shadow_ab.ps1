@@ -1,7 +1,9 @@
 <#
-Reproducible GPU shadow hierarchy ON/OFF comparison.
+Reproducible GPU shadow hierarchy ON/OFF or fused/legacy comparison.
 Requires the existing shared-target scatter_perf_smoke.exe.
 Example: powershell -NoProfile -File scripts/foliage_shadow_ab.ps1 -Frames 96 -Warmup 24 -Pairs 2
+Compare fused versus legacy (same enabled hierarchy):
+  powershell -NoProfile -File scripts/foliage_shadow_ab.ps1 -Compare fused -Frames 96 -Warmup 24 -Pairs 2 -Tag stage10
 #>
 [CmdletBinding()]
 param(
@@ -10,6 +12,7 @@ param(
     [ValidateSet('full','full_no_cull','quarter','sixteenth','no_scatter')][string]$Variant = 'full',
     [ValidateSet('bookmark1','bookmark2','bookmark3','orbit')][string]$Camera = 'bookmark1',
     [ValidateRange(1, 5)][int]$Pairs = 2,
+    [ValidateSet('hierarchy','fused')][string]$Compare = 'hierarchy',
     [ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Tag = 'stage9'
 )
 $ErrorActionPreference = 'Stop'
@@ -53,7 +56,8 @@ for ($pair = 1; $pair -le $Pairs; $pair++) {
     # Two adjacent pairs use ABBA order to reduce thermal drift.
     $modes = if ($pair % 2 -eq 1) { @('on','off') } else { @('off','on') }
     foreach ($mode in $modes) {
-        $env:GRAPHON_FOLIAGE_SHADOW_CULL = if ($mode -eq 'on') { '1' } else { '0' }
+        $env:GRAPHON_FOLIAGE_SHADOW_CULL = if ($Compare -eq 'fused' -or $mode -eq 'on') { '1' } else { '0' }
+        $env:GRAPHON_FOLIAGE_SHADOW_FUSED = if ($Compare -eq 'fused' -and $mode -eq 'off') { '0' } else { '1' }
         $runTag = $Tag + '_' + $pair + '_' + $mode
         $env:GRAPHON_SCATTER_PERF_TAG = $runTag
         $log = Join-Path $logs ('shadow_ab_' + $runTag + '.log')
@@ -93,6 +97,7 @@ for ($pair = 1; $pair -le $Pairs; $pair++) {
         })
         $item = [PSCustomObject]@{
             pair = $pair
+            comparison = $Compare
             mode = $mode
             variant = $Variant
             camera = $Camera
