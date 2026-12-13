@@ -448,6 +448,12 @@ mod material_pass_section_guard {
                 "strength_guard",
                 "сброс",
                 "Металл ассета",
+                "Текстуры ассета",
+                "Albedo",
+                "Normal",
+                "Metallic / Roughness",
+                "Tint",
+                "Alpha ассета",
                 "Плотность",
             ] {
                 assert_visible(&texts, needle);
@@ -485,8 +491,13 @@ mod material_pass_section_guard {
             }
             let _ = run_details(&ctx, &mut world, &mut session);
             let texts = run_details(&ctx, &mut world, &mut session);
-            for needle in ["Проходы материала", "＋ Проход", "Базовый проход"]
-            {
+            for needle in [
+                "Проходы материала",
+                "＋ Проход",
+                "Базовый проход",
+                "Render Targets (локальные)",
+                "Расширенные настройки прохода",
+            ] {
                 assert_visible(&texts, needle);
             }
         }
@@ -1192,4 +1203,31 @@ mod particles_section_guard {
         assert_eq!(world.particles[0].params.looping, looping);
         assert_eq!(world.particles[0].local, local);
     }
+}
+
+#[test]
+fn decal_material_rebase_preserves_per_decal_color_and_alpha() {
+    let mut previous = crate::graphon_material::DecalMaterial::new("decal");
+    previous.tint = [0.5, 0.25, 1.0];
+    previous.alpha = 0.25;
+    let original_color = Vec3::new(0.8, 0.6, 0.4);
+    let mut snapshot = graphon_render::snapshot::DecalSnapshot {
+        id: 1,
+        shader: 0,
+        sg_identity_hash: 0,
+        sg_params_key: 0,
+        model: Mat4::IDENTITY,
+        inv_model: Mat4::IDENTITY,
+        color: original_color * Vec3::from_array(previous.tint),
+        alpha: 0.6 * previous.alpha,
+        roughness: 0.5,
+        metal: 0.0,
+        albedo_layer: 0,
+        normal_layer: 0,
+        mr_layer: 0,
+        blend: 0,
+    };
+    decal_unapply_material(&mut snapshot, &previous);
+    assert!((snapshot.color - original_color).length() < 1e-5);
+    assert!((snapshot.alpha - 0.6).abs() < 1e-6);
 }

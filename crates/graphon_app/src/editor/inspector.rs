@@ -5,6 +5,72 @@
 
 use super::*;
 
+/// Редактирование отдельных карт .gdm с пикером, DnD, сбросом и превью.
+fn decal_material_texture_row_ui(
+    ui: &mut egui::Ui,
+    session: &mut EditorSession,
+    label: &str,
+    slot: &mut Option<crate::scene::GesRef>,
+) -> bool {
+    use crate::content_browser::AssetKind;
+    let mut dirty = false;
+    ui.push_id(("decal_texture", label), |ui| {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            if let Some(gesref) = slot.as_ref() {
+                if let Some(handle) =
+                    crate::content_browser::asset_ops::texture_thumb(ui, session, &gesref.path)
+                {
+                    ui.add(egui::Image::new((handle.id(), egui::vec2(32.0, 32.0))));
+                }
+            }
+            let previous = slot.as_ref().map(|ref_| ref_.path.as_str());
+            match asset_pick_ui_labeled(
+                ui,
+                egui::Id::new("decal_texture_pick"),
+                &[AssetKind::Texture],
+                previous,
+                previous.and_then(|path| path.rsplit('/').next()),
+            ) {
+                PickChange::None => {}
+                PickChange::Clear => {
+                    *slot = None;
+                    dirty = true;
+                }
+                PickChange::Assign(path) => {
+                    if previous != Some(path.as_str()) {
+                        *slot = Some(crate::scene::GesRef { uid: 0, path });
+                        dirty = true;
+                    }
+                }
+            }
+        });
+    });
+    dirty
+}
+
+/// Убираем прежние множители .gdm, прежде чем применять изменённый ассет.
+/// Значения пятна остаются исходными, а Tint/Alpha не накапливаются.
+fn decal_unapply_material(
+    snapshot: &mut graphon_render::snapshot::DecalSnapshot,
+    old: &crate::graphon_material::DecalMaterial,
+) {
+    let mut base = snapshot.color.to_array();
+    for (channel, old_tint) in base.iter_mut().zip(old.tint) {
+        *channel = if old_tint.abs() > 0.000001 {
+            *channel / old_tint
+        } else {
+            1.0
+        };
+    }
+    snapshot.color = Vec3::from_array(base);
+    snapshot.alpha = if old.alpha.abs() > 0.000001 {
+        snapshot.alpha / old.alpha
+    } else {
+        1.0
+    };
+}
+
 /// Инспектор пустышки (этап 20): имя и трансформ; префаб-связанная —
 /// бейдж и revert. Материала нет — рисовать нечего.
 pub(crate) fn inspect_group(
@@ -172,6 +238,7 @@ mod deformable;
 mod inspect_camera;
 mod inspect_particles;
 mod inspect_world;
+mod material_pass_advanced;
 mod object;
 mod object_material;
 mod script_section;
@@ -441,7 +508,11 @@ pub(crate) fn inspect_decal(
     let mut mat_pick: Option<Option<crate::scene::GesRef>> = None;
     // Правка параметров .gdm (50c): поля ассета через файл (паттерн .gmat —
     // правка из UI пишет ассет); перезолв снапшота — в хвосте.
-    let mut gdm_edit: Option<(crate::graphon_material::DecalMaterial, bool)> = None;
+    let mut gdm_edit: Option<(
+        crate::graphon_material::DecalMaterial,
+        crate::graphon_material::DecalMaterial,
+        bool,
+    )> = None;
     section_ui(ui, "decal_material", "Материал", |ui| {
         let current = before.material.as_ref().map(|g| g.path.clone());
         let change = asset_pick_ui(
@@ -518,6 +589,26 @@ pub(crate) fn inspect_decal(
                             &world.texture_names(),
                         );
                     }
+                    ui.separator();
+                    ui.label(egui::RichText::new("Текстуры ассета").strong());
+                    edited |= decal_material_texture_row_ui(ui, session, "Albedo", &mut mat.albedo);
+                    edited |= decal_material_texture_row_ui(ui, session, "Normal", &mut mat.normal);
+                    edited |= decal_material_texture_row_ui(
+                        ui,
+                        session,
+                        "Metallic / Roughness",
+                        &mut mat.mr,
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label("Tint");
+                        let mut tint_srgb = srgb_of(Vec3::from_array(mat.tint));
+                        if ui.color_edit_button_srgb(&mut tint_srgb).changed() {
+                            mat.tint = lin_of(tint_srgb).to_array();
+                            edited = true;
+                        }
+                    });
+                    edited |= drag_f32(ui, "Alpha ассета", &mut mat.alpha, 0.01);
+                    mat.alpha = mat.alpha.clamp(0.0, 1.0);
                     edited |= drag_f32(ui, "Шероховатость ассета", &mut mat.roughness, 0.02);
                     edited |= drag_f32(ui, "Металл ассета", &mut mat.metal, 0.02);
                     ui.horizontal(|ui| {
@@ -535,7 +626,7 @@ pub(crate) fn inspect_decal(
                         let mut fixed = mat.clone();
                         fixed.sg_params = original.sg_params.clone();
                         let fixed_changed = fixed != original;
-                        gdm_edit = Some((mat, fixed_changed));
+                        gdm_edit = Some((mat, original, fixed_changed));
                     }
                 }
             }
@@ -581,7 +672,7 @@ pub(crate) fn inspect_decal(
                 log::warn!("декаль {}: материал «{}»: {e}", after.id, gesref.path);
             }
         }
-    } else if let Some((mat, fixed_changed)) = gdm_edit {
+    } else if let Some((mat, previous_mat, fixed_changed)) = gdm_edit {
         // Правка .gdm: файл + перезагрузка ассета + перезолв снапшота.
         if let Some(gesref) = after.material.clone() {
             let path = std::path::Path::new(crate::content_browser::ROOT).join(&gesref.path);
@@ -597,8 +688,35 @@ pub(crate) fn inspect_decal(
             }
             session.refs_dirty = true;
             if fixed_changed {
+                decal_unapply_material(&mut after.snapshot, &previous_mat);
                 if let Err(e) = world.resolve_decal_material(&mut after.snapshot, &gesref) {
                     log::warn!("материал «{}»: {e}", gesref.path);
+                }
+                // Общий .gdm должен обновлять все остальные декали, а не только выделенную.
+                let related: Vec<_> = world
+                    .decals
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, decal)| {
+                        *index != di
+                            && decal
+                                .material
+                                .as_ref()
+                                .is_some_and(|r| r.path == gesref.path)
+                    })
+                    .map(|(index, _)| index)
+                    .collect();
+                for index in related {
+                    let mut snapshot = world.decals[index].snapshot.clone();
+                    decal_unapply_material(&mut snapshot, &previous_mat);
+                    match world.resolve_decal_material(&mut snapshot, &gesref) {
+                        Ok(()) => world.decals[index].snapshot = snapshot,
+                        Err(e) => log::warn!(
+                            "декаль {}: материал «{}»: {e}",
+                            world.decals[index].id,
+                            gesref.path
+                        ),
+                    }
                 }
             }
         }

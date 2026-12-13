@@ -446,14 +446,13 @@ fn create_material_from_surface(
     rel
 }
 
-/// Pass-list многопроходного материала (v2): базовый проход, список
-/// MaterialPass-шейдеров, фаз и диагностика. Продвинутые targets/reads
-/// правятся в `.gmat`; здесь — структурная работа и частый overlay-дефолт.
+/// Редактор многопроходного .gmat: фазы, зависимости и GPU state всех проходов.
 fn material_passes_ui(
     ui: &mut egui::Ui,
     world: &mut World,
     session: &mut EditorSession,
     mat: &mut crate::graphon_material::GraphonMaterial,
+    material_uid: u64,
 ) -> bool {
     use crate::content_browser::AssetKind;
     use crate::graphon_material::{
@@ -470,16 +469,14 @@ fn material_passes_ui(
         {
             dirty = true;
         }
-        if mat.targets.is_empty() {
-            ui.weak("custom targets нет");
-        } else {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Targets:");
-                for t in &mat.targets {
-                    ui.code(format!("{} ({:?} ×{:.2})", t.name, t.format, t.scale));
-                }
-            });
-        }
+        dirty |= super::material_pass_advanced::targets_ui(ui, mat);
+        let target_specs = mat.targets.clone();
+        let pass_catalog: super::material_pass_advanced::PassCatalog = mat
+            .passes
+            .iter()
+            .map(|p| (p.name.clone(), p.phase))
+            .collect();
+        let external_catalog = super::material_pass_advanced::external_catalog(world, material_uid);
         let mut actions: Vec<(usize, i32)> = Vec::new();
         for (i, p) in mat.passes.iter_mut().enumerate() {
             ui.push_id(("mat_pass", i), |ui| {
@@ -593,8 +590,31 @@ fn material_passes_ui(
                         dirty = true;
                     }
                 });
+                dirty |= super::material_pass_advanced::pass_ui(
+                    ui,
+                    world,
+                    session,
+                    p,
+                    i,
+                    &target_specs,
+                    &pass_catalog,
+                    &external_catalog,
+                );
             });
             ui.separator();
+        }
+        // Переименования проходов обновляют локальные after-ссылки.
+        for (index, (old_name, _)) in pass_catalog.iter().enumerate() {
+            let new_name = mat.passes[index].name.clone();
+            if old_name != &new_name {
+                for pass in &mut mat.passes {
+                    for after in &mut pass.after {
+                        if after == old_name {
+                            *after = new_name.clone();
+                        }
+                    }
+                }
+            }
         }
         for (i, dir) in actions {
             if dir == i32::MIN {
@@ -947,7 +967,7 @@ pub(crate) fn material_section(
         // Тесселяция глушится при назначенном графе: рендер тесселирует
         // только встроенный PBR-путь (frame_data.rs:977/787).
         if let Some((_, working)) = working_asset.as_mut() {
-            asset_dirty |= material_passes_ui(ui, world, session, working);
+            asset_dirty |= material_passes_ui(ui, world, session, working, sm.material_asset);
             section_ui(
                 ui,
                 "mat_surface_opts",
