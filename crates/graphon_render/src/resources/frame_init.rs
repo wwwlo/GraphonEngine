@@ -1080,6 +1080,10 @@ impl FrameResources {
             bgl_geometry,
             bgl_geometry_sg,
             bgl_cull_compute,
+            foliage_gpu: crate::foliage::FoliageGpuStorage::new_with_shadow(
+                device,
+                &shadow_cull_pipeline,
+            ),
             bgl_light,
             bgl_forward_light,
             normals_mode,
@@ -2420,6 +2424,7 @@ impl FrameResources {
             gi_trace_pipeline: light.gi_trace_pipeline,
             gi_directional_trace_pipeline: light.gi_directional_trace_pipeline,
             gi_apply_pipeline: light.gi_apply_pipeline,
+
             cull_pipeline: trace.cull_pipeline,
             cull_late_pipeline: trace.cull_late_pipeline,
             graph_early_pipeline: trace.graph_early_pipeline,

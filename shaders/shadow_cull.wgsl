@@ -30,6 +30,10 @@
 // Six normalized Gribb-Hartmann planes per volume. Computed on CPU once,
 // not reconstructed for each (instance, cascade/point face) combination.
 @group(0) @binding(2) var<uniform> shadow_planes: array<vec4f, 240u>;
+// Hierarchical masks are computed for each independent shadow volume.
+// This binding always points to a valid buffer; if hierarchy is disabled
+// the mask is zero and the six-plane per-instance fallback is unchanged.
+@group(1) @binding(0) var<storage, read> foliage_shadow_masks: array<vec4u>;
 
 const MAX_VOLUMES: u32 = 40u;
 const ARGS_STRIDE: u32 = 8u;
@@ -78,6 +82,10 @@ fn cs_shadow_cull(@builtin(global_invocation_id) gid: vec3u) {
     let center = inst.bounds.xyz;
     let radius = inst.bounds.w;
     let volumes = atomicLoad(&shadow_cull[0]);
+    var hierarchy = vec4u(0u);
+    if (i < arrayLength(&foliage_shadow_masks)) {
+        hierarchy = foliage_shadow_masks[i];
+    }
     // Runtime prefix table reserves exactly the number of eligible casters
     // per mesh/section slot. The last prefix is the aligned volume stride.
     let prefix_base = 5u + mesh_count;
@@ -88,12 +96,22 @@ fn cs_shadow_cull(@builtin(global_invocation_id) gid: vec3u) {
     let list_base = (args_base + MAX_VOLUMES * total * ARGS_STRIDE + LIST_ALIGN - 1u)
         & ~(LIST_ALIGN - 1u);
     for (var v = 0u; v < volumes; v++) {
+        let bit = 1u << (v & 31u);
+        let hierarchical_outside = select(
+            (hierarchy.x & bit) != 0u, (hierarchy.y & bit) != 0u, v >= 32u);
+        if (hierarchical_outside) {
+            continue;
+        }
+        let hierarchical_inside = select(
+            (hierarchy.z & bit) != 0u, (hierarchy.w & bit) != 0u, v >= 32u);
         var outside = false;
-        for (var p = 0u; p < 6u; p++) {
-            let plane = shadow_planes[v * 6u + p];
-            if (dot(plane.xyz, center) + plane.w < -radius) {
-                outside = true;
-                break;
+        if (!hierarchical_inside) {
+            for (var p = 0u; p < 6u; p++) {
+                let plane = shadow_planes[v * 6u + p];
+                if (dot(plane.xyz, center) + plane.w < -radius) {
+                    outside = true;
+                    break;
+                }
             }
         }
         if (outside) {

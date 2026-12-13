@@ -425,7 +425,7 @@ pub(super) fn fixture(
     let mut b = a.clone();
     b.section = 1;
     b.material.albedo = Vec3::Y;
-    snapshot.instances = vec![near, far, cube, masked, behind_mask, a, b];
+    snapshot.instances = vec![near, far, cube, masked, behind_mask, a, b].into();
     let mut graph0 = make(
         MeshId::PLANE,
         101,

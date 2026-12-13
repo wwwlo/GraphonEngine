@@ -736,9 +736,12 @@ impl World {
             } else {
                 Vec::new()
             };
-        let mut instance_snaps: Vec<InstanceSnapshot> = Vec::new();
         let mut camera_visibility: Vec<u8> = Vec::new();
         let scatter_models = self.parallel_scatter_models(extract_threads);
+        let snapshot_start = std::time::Instant::now();
+        let mut instance_snaps =
+            std::mem::take(&mut self.scatter_model_cache.borrow_mut().snapshots);
+        instance_snaps.begin(self.mesh_blend_enabled);
         let scatter_view_proj = proj * view;
         let scatter_camera_culling = std::env::var("GRAPHON_SCATTER_CULL").as_deref() != Ok("0");
         let render_models = self.play_render_models();
@@ -966,28 +969,48 @@ impl World {
                 let models = scatter_models.get(&(i, GRASS_MODEL_LAYER));
                 let visibility = models
                     .as_ref()
-                    .filter(|_| scatter_camera_culling)
+                    .filter(|_| {
+                        scatter_camera_culling
+                            && std::env::var("GRAPHON_FOLIAGE_GPU_CULL").as_deref() == Ok("0")
+                    })
                     .map(|set| scatter_camera_visibility(set, scatter_view_proj));
+                let species = [(
+                    graphon_render::mesh::MeshId::BLADE,
+                    object_material,
+                    object_transparent,
+                )];
+                let reuse = instance_snaps.reuse_batch(
+                    (o.id, GRASS_MODEL_LAYER),
+                    models,
+                    &species,
+                    o.instance.cast_shadows,
+                    field.points.len(),
+                );
                 for (pi, p) in field.points.iter().enumerate() {
-                    let model = models.as_ref().map_or_else(
-                        || grass_point_model(o.instance.transform, p, o.id, pi),
-                        |models| models.models[pi],
-                    );
-                    instance_snaps.push(InstanceSnapshot {
-                        mesh: graphon_render::mesh::MeshId::BLADE,
-                        model,
-                        prev_model: model,
-                        material: object_material,
-                        transparent: object_transparent,
-                        cast_shadows: o.instance.cast_shadows,
-                        skin_base: 0,
-                        section: 0,
-                        sectioned: false,
-                        object_id: crate::scene::derived_id(o.id, pi as u64 + 1),
-                        lod_override: None,
-                        morph_weights: Vec::new(),
-                        refl_probe: 0,
-                    });
+                    if !reuse {
+                        let model = models.as_ref().map_or_else(
+                            || grass_point_model(o.instance.transform, p, o.id, pi),
+                            |models| models.models[pi],
+                        );
+                        instance_snaps.push(InstanceSnapshot {
+                            mesh: graphon_render::mesh::MeshId::BLADE,
+                            model,
+                            prev_model: model,
+                            material: object_material,
+                            transparent: object_transparent,
+                            cast_shadows: o.instance.cast_shadows,
+                            skin_base: 0,
+                            section: 0,
+                            sectioned: false,
+                            object_id: crate::scene::derived_id(
+                                o.id,
+                                models.map_or(pi as u64, |set| set.identity.serials[pi] as u64) + 1,
+                            ),
+                            lod_override: None,
+                            morph_weights: Vec::new(),
+                            refl_probe: 0,
+                        });
+                    }
                     camera_visibility.push(
                         visibility
                             .as_ref()
@@ -1066,39 +1089,54 @@ impl World {
                     let models = scatter_models.get(&(i, li));
                     let visibility = models
                         .as_ref()
-                        .filter(|_| scatter_camera_culling)
+                        .filter(|_| {
+                            scatter_camera_culling
+                                && std::env::var("GRAPHON_FOLIAGE_GPU_CULL").as_deref() == Ok("0")
+                        })
                         .map(|set| scatter_camera_visibility(set, scatter_view_proj));
+                    let reuse = instance_snaps.reuse_batch(
+                        (o.id, li),
+                        models,
+                        &variant_assets,
+                        o.instance.cast_shadows,
+                        layer.points.len(),
+                    );
                     for (pi, p) in layer.points.iter().enumerate() {
-                        // Вариант из точки; битый индекс — первый вариант
-                        // (легаси-точки с 0 и порча данных не гасят слой).
-                        let len = variant_assets.len();
-                        let raw = p.variant as usize;
-                        let vi = if raw < len { raw } else { 0 };
-                        let (mesh, type_material, type_transparent) = &variant_assets[vi];
-                        let model = models.as_ref().map_or_else(
-                            || scatter_point_model(o.instance.transform, p, t, o.id, li, pi),
-                            |models| models.models[pi],
-                        );
-                        instance_snaps.push(InstanceSnapshot {
-                            mesh: *mesh,
-                            model,
-                            prev_model: model,
-                            material: type_material.clone(),
-                            transparent: *type_transparent,
-                            cast_shadows: o.instance.cast_shadows,
-                            skin_base: 0,
-                            section: 0,
-                            sectioned: false,
-                            // Шаблон ≥ 2⁴⁴ — множества не пересекаются с
-                            // кустами Э1 (шаблон = индекс точки).
-                            object_id: crate::scene::derived_id(
-                                o.id,
-                                ((li as u64 + 1) << 44) ^ (pi as u64 + 1),
-                            ),
-                            lod_override: None,
-                            morph_weights: Vec::new(),
-                            refl_probe: 0,
-                        });
+                        if !reuse {
+                            // Вариант из точки; битый индекс — первый вариант
+                            // (легаси-точки с 0 и порча данных не гасят слой).
+                            let len = variant_assets.len();
+                            let raw = p.variant as usize;
+                            let vi = if raw < len { raw } else { 0 };
+                            let (mesh, type_material, type_transparent) = &variant_assets[vi];
+                            let model = models.as_ref().map_or_else(
+                                || scatter_point_model(o.instance.transform, p, t, o.id, li, pi),
+                                |models| models.models[pi],
+                            );
+                            instance_snaps.push(InstanceSnapshot {
+                                mesh: *mesh,
+                                model,
+                                prev_model: model,
+                                material: type_material.clone(),
+                                transparent: *type_transparent,
+                                cast_shadows: o.instance.cast_shadows,
+                                skin_base: 0,
+                                section: 0,
+                                sectioned: false,
+                                // Шаблон ≥ 2⁴⁴ — множества не пересекаются с
+                                // кустами Э1 (шаблон = индекс точки).
+                                object_id: crate::scene::derived_id(
+                                    o.id,
+                                    ((li as u64 + 1) << 44)
+                                        ^ (models.map_or(pi as u64, |set| {
+                                            set.identity.serials[pi] as u64
+                                        }) + 1),
+                                ),
+                                lod_override: None,
+                                morph_weights: Vec::new(),
+                                refl_probe: 0,
+                            });
+                        }
                         camera_visibility.push(
                             visibility
                                 .as_ref()
@@ -1125,16 +1163,29 @@ impl World {
             }
         }
 
+        let (instance_snaps, snapshot_stats) = instance_snaps.finish();
+        let foliage = graphon_render::snapshot::FoliageSnapshot::new(
+            &instance_snaps,
+            snapshot_stats.tables.clone(),
+        );
+        {
+            let mut cache = self.scatter_model_cache.borrow_mut();
+            cache.profile.snapshot_ms = snapshot_start.elapsed().as_secs_f32() * 1000.0;
+            cache.profile.snapshot_reused = snapshot_stats.reused;
+            cache.profile.snapshot_rebuilt = snapshot_stats.rebuilt;
+            cache.profile.snapshot_bytes =
+                instance_snaps.capacity() as u64 * std::mem::size_of::<InstanceSnapshot>() as u64;
+            cache.snapshots.instances = instance_snaps.clone();
+            cache.profile.metadata_bytes = snapshot_stats.tables.cpu_bytes();
+            cache.snapshots.tables = snapshot_stats.tables;
+            cache.snapshots.previous = snapshot_stats.batches;
+        }
         debug_assert_eq!(camera_visibility.len(), instance_snaps.len());
         let has_forward = instance_snaps.iter().any(|i| i.material.forward);
         // Mesh blend: мастер-выключатель зануляет fade_distance ДО подсчёта
         // has_fade и пакинга — выкл ≡ фичи нет (бит-в-бит), кэши резолва
         // материалов не трогаем (флаг живёт только здесь).
-        if !self.mesh_blend_enabled {
-            for i in &mut instance_snaps {
-                i.material.fade_distance = 0.0;
-            }
-        }
+
         // Z-prepass: гейт «в сцене есть deferred-opaque» (пустой пул — пасс
         // не тратим). Прозрачные с forward=false дают ложный positives —
         // безвредно: в Opaque-списки они не компактятся (cull.wgsl), пасс
@@ -1204,6 +1255,7 @@ impl World {
                 far,
             },
             instances: instance_snaps,
+            foliage,
             camera_visibility,
             skin_palette,
             particles_enabled: self.particles_enabled,
@@ -1507,10 +1559,14 @@ impl World {
     /// Все большие grass/scatter чанки кадра выполняются в одном scope,
     /// а не порождают потоки заново на каждое поле или слой. Постоянный
     /// кэш хранит модели и пространственные чанки между кадрами.
+    pub fn foliage_extract_profile(&self) -> FoliageExtractProfile {
+        self.scatter_model_cache.borrow().profile
+    }
     fn parallel_scatter_models(
         &self,
         workers: usize,
     ) -> std::collections::HashMap<(usize, usize), Arc<ScatterModelSet>> {
+        let cache_start = std::time::Instant::now();
         let mut output = std::collections::HashMap::new();
         let mut pending = Vec::new();
         let mut used = std::collections::HashSet::new();
@@ -1570,6 +1626,31 @@ impl World {
             }
         }
 
+        let hierarchy_start = std::time::Instant::now();
+        let cache_hits = output.len();
+        let cache_misses = pending.len();
+        let mut identities = HashMap::new();
+        for &(object_index, layer_index, _) in &pending {
+            let object = &self.instances[object_index];
+            let points = if layer_index == GRASS_MODEL_LAYER {
+                &object.grass.as_ref().expect("pending grass").points
+            } else {
+                &object
+                    .scatter
+                    .as_ref()
+                    .expect("pending scatter host")
+                    .layers[layer_index]
+                    .points
+            };
+            let old = cache
+                .entries
+                .get(&(object.id, layer_index))
+                .map(|entry| &entry.set.identity);
+            identities.insert(
+                (object_index, layer_index),
+                ScatterPointIdentity::build(points, old),
+            );
+        }
         let mut computed: HashMap<(usize, usize), Vec<Mat4>> = HashMap::new();
         std::thread::scope(|scope| {
             let mut handles = Vec::new();
@@ -1577,6 +1658,7 @@ impl World {
                 let object = &self.instances[object_index];
                 let transform = object.instance.transform;
                 let object_id = object.id;
+                let identity = &identities[&(object_index, layer_index)];
                 let (total, is_grass) = if layer_index == GRASS_MODEL_LAYER {
                     (
                         object.grass.as_ref().map_or(0, |field| field.points.len()),
@@ -1602,7 +1684,7 @@ impl World {
                                     transform,
                                     point,
                                     object_id,
-                                    start + index,
+                                    identity.serials[start + index] as usize,
                                 ));
                             }
                         } else {
@@ -1616,7 +1698,7 @@ impl World {
                                     kind,
                                     object_id,
                                     layer_index,
-                                    start + index,
+                                    identity.serials[start + index] as usize,
                                 ));
                             }
                         }
@@ -1636,6 +1718,9 @@ impl World {
 
         for (object_index, layer_index, input_key) in pending {
             let object = &self.instances[object_index];
+            let identity = identities
+                .remove(&(object_index, layer_index))
+                .expect("scatter identity");
             let models = computed
                 .remove(&(object_index, layer_index))
                 .unwrap_or_else(|| {
@@ -1650,7 +1735,7 @@ impl World {
                                     object.instance.transform,
                                     point,
                                     object.id,
-                                    index,
+                                    identity.serials[index] as usize,
                                 )
                             })
                             .collect()
@@ -1669,26 +1754,42 @@ impl World {
                                     kind,
                                     object.id,
                                     layer_index,
-                                    index,
+                                    identity.serials[index] as usize,
                                 )
                             })
                             .collect()
                     }
                 });
+            let previous = cache
+                .entries
+                .get(&(object.id, layer_index))
+                .map(|entry| entry.set.as_ref());
             let set = Arc::new(if layer_index == GRASS_MODEL_LAYER {
                 let field = object.grass.as_ref().expect("pending grass");
-                build_scatter_model_set(&field.points, models, &self.meshes, |_| {
-                    graphon_render::mesh::MeshId::BLADE
-                })
+                build_scatter_model_set_with_identity(
+                    &field.points,
+                    models,
+                    &self.meshes,
+                    |_| graphon_render::mesh::MeshId::BLADE,
+                    previous,
+                    identity,
+                )
             } else {
                 let host = object.scatter.as_ref().expect("pending scatter host");
                 let layer = &host.layers[layer_index];
                 let kind = &host.types[layer.type_index];
-                build_scatter_model_set(&layer.points, models, &self.meshes, |point| {
-                    let raw = point.variant as usize;
-                    let variant = if raw < kind.variants.len() { raw } else { 0 };
-                    kind.variants[variant].mesh
-                })
+                build_scatter_model_set_with_identity(
+                    &layer.points,
+                    models,
+                    &self.meshes,
+                    |point| {
+                        let raw = point.variant as usize;
+                        let variant = if raw < kind.variants.len() { raw } else { 0 };
+                        kind.variants[variant].mesh
+                    },
+                    previous,
+                    identity,
+                )
             });
             cache.entries.insert(
                 (object.id, layer_index),
@@ -1701,18 +1802,368 @@ impl World {
         }
         // Удалённые/скрытые хосты не удерживают модели и bounds до пересоздания World.
         cache.entries.retain(|key, _| used.contains(key));
+        let hierarchy_build_ms = if cache_misses > 0 {
+            hierarchy_start.elapsed().as_secs_f32() * 1000.0
+        } else {
+            0.0
+        };
+        let mut profile = FoliageExtractProfile {
+            cache_ms: cache_start.elapsed().as_secs_f32() * 1000.0,
+            hierarchy_build_ms,
+            cache_hits,
+            cache_misses,
+            ..Default::default()
+        };
+        for set in output.values() {
+            profile.points += set.models.len();
+            profile.leaves += set.chunks.len();
+            profile.parents += set.parents.len();
+            profile.regions += set.regions.len();
+            profile.hierarchy_bytes += set.estimated_bytes();
+        }
+        cache.profile = profile;
         output
     }
 }
 
 const GRASS_MODEL_LAYER: usize = usize::MAX;
-const SCATTER_CHUNK_SIZE: f32 = 2.0;
-/// Four 2m leaf cells per axis share an 8m hierarchical cluster.
-const SCATTER_PARENT_CELLS: i32 = 4;
+type ScatterCell = (i32, i32, i32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ScatterHierarchyConfig {
+    leaf_m: u32,
+    parent_cells: i32,
+    region_cells: i32,
+    leaf_budget: usize,
+}
+
+impl ScatterHierarchyConfig {
+    fn from_env() -> Self {
+        let read = |key: &str, fallback: u32| {
+            std::env::var(key)
+                .ok()
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(fallback)
+        };
+        let leaf_m = read("GRAPHON_FOLIAGE_LEAF_M", 4).clamp(1, 128);
+        let parent_m = read("GRAPHON_FOLIAGE_PARENT_M", 16).clamp(leaf_m, 1024);
+        let parent_cells = parent_m.div_ceil(leaf_m);
+        let effective_parent_m = leaf_m * parent_cells;
+        let region_m = read("GRAPHON_FOLIAGE_REGION_M", 128).clamp(effective_parent_m, 8192);
+        Self {
+            leaf_m,
+            parent_cells: parent_cells as i32,
+            region_cells: region_m.div_ceil(effective_parent_m) as i32,
+            leaf_budget: read("GRAPHON_FOLIAGE_LEAF_BUDGET", 128).clamp(64, 256) as usize,
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct ScatterModelCache {
     entries: HashMap<(u64, usize), ScatterCacheEntry>,
+    snapshots: ScatterSnapshotCache,
+    profile: FoliageExtractProfile,
+}
+
+/// Per-extract counters for the foliage benchmark, without GPU readback.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FoliageExtractProfile {
+    pub cache_ms: f32,
+    pub hierarchy_build_ms: f32,
+    pub cache_hits: usize,
+    pub cache_misses: usize,
+    pub points: usize,
+    pub leaves: usize,
+    pub parents: usize,
+    pub regions: usize,
+    pub hierarchy_bytes: u64,
+    pub snapshot_ms: f32,
+    pub snapshot_reused: usize,
+    pub snapshot_rebuilt: usize,
+    pub snapshot_bytes: u64,
+    pub metadata_bytes: u64,
+}
+
+type FoliageSpecies = (
+    graphon_render::mesh::MeshId,
+    graphon_render::snapshot::MaterialSnapshot,
+    bool,
+);
+
+struct FoliageBatch {
+    start: usize,
+    len: usize,
+    models: Arc<ScatterModelSet>,
+    species: Vec<FoliageSpecies>,
+    cast_shadows: bool,
+    mesh_blend: bool,
+}
+
+#[derive(Default)]
+struct ScatterSnapshotCache {
+    tables: Arc<graphon_render::foliage::FoliageTables>,
+    changed: bool,
+    instances: graphon_render::snapshot::InstanceSnapshots,
+    previous: HashMap<(u64, usize), FoliageBatch>,
+    current: HashMap<(u64, usize), FoliageBatch>,
+    cursor: usize,
+    reused: usize,
+    rebuilt: usize,
+    mesh_blend: bool,
+}
+
+struct FoliageSnapshotStats {
+    tables: Arc<graphon_render::foliage::FoliageTables>,
+    reused: usize,
+    rebuilt: usize,
+    batches: HashMap<(u64, usize), FoliageBatch>,
+}
+
+impl ScatterSnapshotCache {
+    fn begin(&mut self, mesh_blend: bool) {
+        self.cursor = 0;
+        self.changed = false;
+        self.reused = 0;
+        self.rebuilt = 0;
+        self.mesh_blend = mesh_blend;
+        self.current.clear();
+        // Full reconstruction is retained as a profiling / regression reference.
+        if std::env::var("GRAPHON_FOLIAGE_SNAPSHOT_CACHE").as_deref() == Ok("0") {
+            self.previous.clear();
+            self.changed = true;
+            self.instances = Default::default();
+        }
+    }
+
+    fn push(&mut self, mut value: InstanceSnapshot) {
+        if !self.mesh_blend {
+            value.material.fade_distance = 0.0;
+        }
+        if self.cursor == self.instances.len() {
+            self.instances.push(value);
+        } else if self.instances[self.cursor] != value {
+            self.instances[self.cursor] = value;
+        }
+        self.cursor += 1;
+    }
+
+    fn reuse_batch(
+        &mut self,
+        key: (u64, usize),
+        models: Option<&Arc<ScatterModelSet>>,
+        species: &[FoliageSpecies],
+        cast_shadows: bool,
+        count: usize,
+    ) -> bool {
+        let Some(models) = models else {
+            self.changed = true;
+            self.rebuilt += count;
+            return false;
+        };
+        if let Some(old) = self.previous.remove(&key) {
+            if old.start == self.cursor
+                && old.len == count
+                && Arc::ptr_eq(&old.models, models)
+                && old.species == species
+                && old.cast_shadows == cast_shadows
+                && old.mesh_blend == self.mesh_blend
+                && self.cursor + count <= self.instances.len()
+            {
+                self.cursor += count;
+                self.reused += count;
+                self.current.insert(key, old);
+                return true;
+            }
+        }
+        self.changed = true;
+        self.current.insert(
+            key,
+            FoliageBatch {
+                start: self.cursor,
+                len: count,
+                models: Arc::clone(models),
+                species: species.to_vec(),
+                cast_shadows,
+                mesh_blend: self.mesh_blend,
+            },
+        );
+        self.rebuilt += count;
+        false
+    }
+
+    fn finish(
+        mut self,
+    ) -> (
+        graphon_render::snapshot::InstanceSnapshots,
+        FoliageSnapshotStats,
+    ) {
+        if self.changed || !self.previous.is_empty() {
+            self.tables = Arc::new(build_foliage_tables(&self.current, &self.instances));
+        }
+        if self.instances.len() > self.cursor {
+            self.instances.truncate(self.cursor);
+        }
+        (
+            self.instances,
+            FoliageSnapshotStats {
+                tables: self.tables,
+                reused: self.reused,
+                rebuilt: self.rebuilt,
+                batches: self.current,
+            },
+        )
+    }
+}
+
+fn build_foliage_tables(
+    batches: &HashMap<(u64, usize), FoliageBatch>,
+    instances: &[InstanceSnapshot],
+) -> graphon_render::foliage::FoliageTables {
+    use graphon_render::foliage::{FoliageCluster, FoliageInstance, FoliageRegion, FoliageTables};
+    fn words(v: u64) -> [u32; 2] {
+        [v as u32, (v >> 32) as u32]
+    }
+    fn pair(a: u64, b: u64) -> [u32; 4] {
+        let [a0, a1] = words(a);
+        let [b0, b1] = words(b);
+        [a0, a1, b0, b1]
+    }
+    fn index(n: usize) -> u32 {
+        u32::try_from(n).expect("foliage index exceeds u32")
+    }
+    fn cluster(
+        b: &ScatterBounds,
+        cell: ScatterCell,
+        page: u32,
+        owner: [u32; 4],
+        start: usize,
+        end: usize,
+        instance_radius: f32,
+        owner_index: u32,
+    ) -> FoliageCluster {
+        FoliageCluster {
+            sphere: b.center.extend(b.radius).to_array(),
+            aabb_min: b.min.extend(instance_radius).to_array(),
+            aabb_max: b.max.extend(0.0).to_array(),
+            cell_page: [cell.0, cell.1, cell.2, page as i32],
+            owner_layer: owner,
+            children: [index(start), index(end - start), owner_index, 0],
+        }
+    }
+    let mut sorted: Vec<_> = batches.iter().collect();
+    sorted.sort_unstable_by_key(|(key, _)| **key);
+    let mut tables = FoliageTables::default();
+    tables
+        .instances
+        .reserve(sorted.iter().map(|(_, b)| b.len).sum());
+    for (&(owner, layer), batch) in sorted {
+        if batch.len == 0 || batch.species.is_empty() {
+            continue;
+        }
+        let owner = pair(owner, layer as u64);
+        let species_base = tables.species.len();
+        let variant = |i| {
+            let v = batch.models.identity.variant(i);
+            if v < batch.species.len() {
+                v
+            } else {
+                0
+            }
+        };
+        let mut representatives = vec![u32::MAX; batch.species.len()];
+        for i in 0..batch.len {
+            let slot = &mut representatives[variant(i)];
+            if *slot == u32::MAX {
+                *slot = index(batch.start + i);
+            }
+        }
+        for (&(mesh, ref material, transparent), representative) in
+            batch.species.iter().zip(representatives)
+        {
+            tables
+                .species
+                .push(graphon_render::foliage::FoliageSpecies {
+                    mesh_flags_slot: [
+                        mesh.0,
+                        u32::from(transparent) | (u32::from(batch.cast_shadows) << 1),
+                        representative,
+                        0,
+                    ],
+                    material_shader: pair(material.material_asset, material.shader),
+                    params_statics: pair(material.sg_params_key, material.sg_statics_key),
+                });
+        }
+        for region in &batch.models.regions {
+            let region_index = index(tables.regions.len());
+            let parent_start = tables.parents.len();
+            for parent in &region.children {
+                let parent_index = index(tables.parents.len());
+                let leaf_start = tables.leaves.len();
+                for leaf in &parent.children {
+                    let instance_start = tables.instances.len();
+                    for &serial in &leaf.indices {
+                        let i = batch.models.identity.index(serial);
+                        let slot = batch.start + i;
+                        tables.instances.push(FoliageInstance {
+                            object_slot: index(slot),
+                            species: index(species_base + variant(i)),
+                            stable_id: words(instances[slot].object_id),
+                        });
+                    }
+                    // Mean bound radius approximates the leaf's geometric
+                    // screen-space error independently of its spatial extent.
+                    // Per-instance projected bounds remain authoritative near
+                    // the camera and for unusually large members.
+                    let mean_radius = leaf
+                        .indices
+                        .iter()
+                        .map(|&serial| {
+                            let radius =
+                                batch.models.point_bounds[batch.models.identity.index(serial)][3];
+                            if radius.is_finite() && radius > 0.0 {
+                                radius
+                            } else {
+                                0.0
+                            }
+                        })
+                        .sum::<f32>()
+                        / leaf.indices.len().max(1) as f32;
+                    tables.leaves.push(cluster(
+                        &leaf.bounds,
+                        leaf.cell,
+                        leaf.page,
+                        owner,
+                        instance_start,
+                        tables.instances.len(),
+                        mean_radius,
+                        parent_index,
+                    ));
+                }
+                tables.parents.push(cluster(
+                    &parent.bounds,
+                    parent.cell,
+                    0,
+                    owner,
+                    leaf_start,
+                    tables.leaves.len(),
+                    0.0,
+                    region_index,
+                ));
+            }
+            tables.regions.push(FoliageRegion(cluster(
+                &region.bounds,
+                region.cell,
+                0,
+                owner,
+                parent_start,
+                tables.parents.len(),
+                0.0,
+                0,
+            )));
+        }
+    }
+    tables
 }
 
 struct ScatterCacheEntry {
@@ -1720,30 +2171,204 @@ struct ScatterCacheEntry {
     set: Arc<ScatterModelSet>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ScatterBounds {
+    min: Vec3,
+    max: Vec3,
+    center: Vec3,
+    radius: f32,
+}
+
+impl ScatterBounds {
+    fn from_spheres(spheres: impl IntoIterator<Item = (Vec3, f32)>) -> Self {
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for (center, radius) in spheres {
+            min = min.min(center - Vec3::splat(radius));
+            max = max.max(center + Vec3::splat(radius));
+        }
+        Self {
+            min,
+            max,
+            center: (min + max) * 0.5,
+            radius: (max - min).length() * 0.5 * 1.001 + 0.001,
+        }
+    }
+}
+
+/// Runtime IDs preserve unchanged points across append, erase, reorder and
+/// in-place edits. Legacy scenes have no authoring point ID; exact bit keys
+/// match surviving points before assigning new serials. Ambiguous replacement
+/// of indistinguishable points is resolved in original order.
+struct ScatterPointIdentity {
+    keys: Vec<[u32; 8]>,
+    serials: Vec<u32>,
+    // Most layers never erase or reorder: index == serial is a fast path.
+    index_by_serial: HashMap<u32, usize>,
+    next_serial: u32,
+}
+
+impl ScatterPointIdentity {
+    fn key(p: &crate::scene::GesGrassPoint) -> [u32; 8] {
+        [
+            p.pos[0].to_bits(),
+            p.pos[1].to_bits(),
+            p.pos[2].to_bits(),
+            p.normal[0].to_bits(),
+            p.normal[1].to_bits(),
+            p.normal[2].to_bits(),
+            p.scale.to_bits(),
+            p.variant as u32,
+        ]
+    }
+
+    fn build(points: &[crate::scene::GesGrassPoint], previous: Option<&Self>) -> Self {
+        use std::collections::VecDeque;
+        let keys: Vec<_> = points.iter().map(Self::key).collect();
+        let mut next_serial = previous.map_or(0, |old| old.next_serial);
+        let mut serials = vec![u32::MAX; keys.len()];
+        if let Some(old) = previous {
+            let mut used = vec![false; old.keys.len()];
+            // Keep identical positions first (also avoids allocating a map
+            // for the common pure append / transform / material-change case).
+            for i in 0..keys.len().min(old.keys.len()) {
+                if keys[i] == old.keys[i] {
+                    serials[i] = old.serials[i];
+                    used[i] = true;
+                }
+            }
+            let mut unmatched: HashMap<[u32; 8], VecDeque<usize>> = HashMap::new();
+            for (i, &key) in old.keys.iter().enumerate() {
+                if !used[i] {
+                    unmatched.entry(key).or_default().push_back(i);
+                }
+            }
+            for (i, &key) in keys.iter().enumerate() {
+                if serials[i] == u32::MAX {
+                    if let Some(old_index) = unmatched.get_mut(&key).and_then(VecDeque::pop_front) {
+                        serials[i] = old.serials[old_index];
+                        used[old_index] = true;
+                    }
+                }
+            }
+            // Same-size in-place edits retain the identity at an unmatched
+            // slot; insert/erase instead allocate a fresh serial.
+            if keys.len() == old.keys.len() {
+                for (i, serial) in serials.iter_mut().enumerate() {
+                    if *serial == u32::MAX && !used[i] {
+                        *serial = old.serials[i];
+                        used[i] = true;
+                    }
+                }
+            }
+        }
+        for serial in &mut serials {
+            if *serial == u32::MAX {
+                *serial = next_serial;
+                next_serial = next_serial
+                    .checked_add(1)
+                    .expect("foliage serial exhaustion");
+            }
+        }
+        let index_by_serial = serials
+            .iter()
+            .enumerate()
+            .filter(|&(i, serial)| i != *serial as usize)
+            .map(|(i, &serial)| (serial, i))
+            .collect();
+        Self {
+            keys,
+            serials,
+            index_by_serial,
+            next_serial,
+        }
+    }
+
+    fn index(&self, serial: u32) -> usize {
+        let i = serial as usize;
+        if self.serials.get(i) == Some(&serial) {
+            i
+        } else {
+            self.index_by_serial[&serial]
+        }
+    }
+
+    fn variant(&self, index: usize) -> usize {
+        self.keys[index][7] as usize
+    }
+}
+
 struct ScatterModelSet {
+    config: ScatterHierarchyConfig,
+    identity: ScatterPointIdentity,
     models: Vec<Mat4>,
     point_bounds: Vec<[f32; 4]>,
-    /// Two-level hierarchy: parent (8m local cell) -> leaf (2m) -> points.
-    /// Stable point indices keep derived IDs, LOD and material bindings intact.
-    chunks: Vec<ScatterChunk>,
-    parents: Vec<ScatterParentCluster>,
+    // IDs are cell coordinates + page, scoped by the owning object/layer.
+    chunks: Vec<Arc<ScatterChunk>>,
+    parents: Vec<Arc<ScatterParentCluster>>,
+    regions: Vec<Arc<ScatterRegion>>,
+}
+
+impl ScatterModelSet {
+    fn estimated_bytes(&self) -> u64 {
+        use std::mem::size_of;
+        let mut bytes = self.identity.keys.capacity() * size_of::<[u32; 8]>()
+            + self.identity.serials.capacity() * size_of::<u32>()
+            + self.identity.index_by_serial.capacity() * size_of::<(u32, usize)>()
+            + self.models.capacity() * size_of::<Mat4>()
+            + self.point_bounds.capacity() * size_of::<[f32; 4]>()
+            + self.chunks.capacity() * size_of::<Arc<ScatterChunk>>()
+            + self.parents.capacity() * size_of::<Arc<ScatterParentCluster>>()
+            + self.regions.capacity() * size_of::<Arc<ScatterRegion>>();
+        for leaf in &self.chunks {
+            bytes += size_of::<ScatterChunk>() + leaf.indices.capacity() * size_of::<u32>();
+        }
+        for parent in &self.parents {
+            bytes += size_of::<ScatterParentCluster>()
+                + parent.children.capacity() * size_of::<Arc<ScatterChunk>>();
+        }
+        for region in &self.regions {
+            bytes += size_of::<ScatterRegion>()
+                + region.children.capacity() * size_of::<Arc<ScatterParentCluster>>();
+        }
+        bytes as u64
+    }
 }
 
 struct ScatterChunk {
-    cell: (i32, i32, i32),
+    cell: ScatterCell,
+    page: u32,
     indices: Vec<u32>,
-    center: Vec3,
-    radius: f32,
+    bounds: ScatterBounds,
 }
 
 struct ScatterParentCluster {
-    children: Vec<usize>,
-    center: Vec3,
-    radius: f32,
+    cell: ScatterCell,
+    children: Vec<Arc<ScatterChunk>>,
+    bounds: ScatterBounds,
+}
+
+struct ScatterRegion {
+    cell: ScatterCell,
+    children: Vec<Arc<ScatterParentCluster>>,
+    bounds: ScatterBounds,
+}
+
+fn scatter_parent_cell(cell: ScatterCell, divisor: i32) -> ScatterCell {
+    (
+        cell.0.div_euclid(divisor),
+        cell.1.div_euclid(divisor),
+        cell.2.div_euclid(divisor),
+    )
+}
+
+fn same_scatter_children<T>(old: &[Arc<T>], new: &[Arc<T>]) -> bool {
+    old.len() == new.len() && old.iter().zip(new).all(|(a, b)| Arc::ptr_eq(a, b))
 }
 
 #[derive(Default, Debug)]
 struct ScatterCullStats {
+    region_tests: usize,
     parent_tests: usize,
     leaf_tests: usize,
     point_tests: usize,
@@ -1768,6 +2393,15 @@ fn scatter_input_key(
     let mut key = 0xCBF2_9CE4_8422_2325u64;
     scatter_key_mix(&mut key, object_id);
     scatter_key_mix(&mut key, layer as u64);
+    let config = ScatterHierarchyConfig::from_env();
+    for value in [
+        config.leaf_m as u64,
+        config.parent_cells as u64,
+        config.region_cells as u64,
+        config.leaf_budget as u64,
+    ] {
+        scatter_key_mix(&mut key, value);
+    }
     for value in transform.to_cols_array() {
         scatter_key_mix(&mut key, value.to_bits() as u64);
     }
@@ -1816,31 +2450,61 @@ fn scatter_input_key(
 
 /// Модели остаются в исходном порядке; чанки хранят индексы, а не переставляют
 /// точки. Сфера чанка покрывает world-bounds всех его вариантов меша.
+#[cfg(test)]
 fn build_scatter_model_set(
     points: &[crate::scene::GesGrassPoint],
     models: Vec<Mat4>,
     meshes: &MeshLibrary,
     mesh_of: impl Fn(&crate::scene::GesGrassPoint) -> graphon_render::mesh::MeshId,
 ) -> ScatterModelSet {
+    build_scatter_model_set_incremental(points, models, meshes, mesh_of, None)
+}
+
+#[cfg(test)]
+fn build_scatter_model_set_incremental(
+    points: &[crate::scene::GesGrassPoint],
+    models: Vec<Mat4>,
+    meshes: &MeshLibrary,
+    mesh_of: impl Fn(&crate::scene::GesGrassPoint) -> graphon_render::mesh::MeshId,
+    previous: Option<&ScatterModelSet>,
+) -> ScatterModelSet {
+    let identity = ScatterPointIdentity::build(points, previous.map(|old| &old.identity));
+    build_scatter_model_set_with_identity(points, models, meshes, mesh_of, previous, identity)
+}
+
+fn build_scatter_model_set_with_identity(
+    points: &[crate::scene::GesGrassPoint],
+    models: Vec<Mat4>,
+    meshes: &MeshLibrary,
+    mesh_of: impl Fn(&crate::scene::GesGrassPoint) -> graphon_render::mesh::MeshId,
+    previous: Option<&ScatterModelSet>,
+    identity: ScatterPointIdentity,
+) -> ScatterModelSet {
+    use std::collections::BTreeMap;
     debug_assert_eq!(points.len(), models.len());
-    let mut chunk_of: HashMap<(i32, i32, i32), usize> = HashMap::new();
-    let mut chunks: Vec<ScatterChunk> = Vec::new();
-    let mut bounds: Vec<(Vec3, Vec3)> = Vec::new();
+    let config = ScatterHierarchyConfig::from_env();
+    let previous = previous.filter(|old| old.config == config);
+    let old_leaves: HashMap<_, _> = previous
+        .into_iter()
+        .flat_map(|old| &old.chunks)
+        .map(|leaf| ((leaf.cell, leaf.page), leaf))
+        .collect();
+    let old_parents: HashMap<_, _> = previous
+        .into_iter()
+        .flat_map(|old| &old.parents)
+        .map(|parent| (parent.cell, parent))
+        .collect();
+    let old_regions: HashMap<_, _> = previous
+        .into_iter()
+        .flat_map(|old| &old.regions)
+        .map(|region| (region.cell, region))
+        .collect();
+    let mut cells: BTreeMap<ScatterCell, Vec<u32>> = BTreeMap::new();
     let mut point_bounds = Vec::with_capacity(points.len());
     for (index, (point, model)) in points.iter().zip(&models).enumerate() {
-        let cell = (Vec3::from_array(point.pos) / SCATTER_CHUNK_SIZE).floor();
+        let cell = (Vec3::from_array(point.pos) / config.leaf_m as f32).floor();
         let cell = (cell.x as i32, cell.y as i32, cell.z as i32);
-        let chunk_index = *chunk_of.entry(cell).or_insert_with(|| {
-            chunks.push(ScatterChunk {
-                cell,
-                indices: Vec::new(),
-                center: Vec3::ZERO,
-                radius: 0.0,
-            });
-            bounds.push((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)));
-            chunks.len() - 1
-        });
-        chunks[chunk_index].indices.push(index as u32);
+        cells.entry(cell).or_default().push(identity.serials[index]);
         let asset = meshes.asset(mesh_of(point));
         let center = model.transform_point3(Vec3::from(asset.bounds_center));
         let scale = model
@@ -1850,56 +2514,134 @@ fn build_scatter_model_set(
             .max(model.z_axis.length());
         let radius = asset.bounds_radius * scale * 1.05;
         point_bounds.push([center.x, center.y, center.z, radius]);
-        let (min, max) = &mut bounds[chunk_index];
-        *min = min.min(center - Vec3::splat(radius));
-        *max = max.max(center + Vec3::splat(radius));
     }
-    for (chunk, (min, max)) in chunks.iter_mut().zip(bounds) {
-        chunk.center = (min + max) * 0.5;
-        // A small outward margin prevents floating-point rounding from
-        // classifying a boundary cluster as fully inside the frustum.
-        chunk.radius = (max - min).length() * 0.5 * 1.001 + 0.001;
+    let mut chunks = Vec::new();
+    let mut parent_groups: BTreeMap<ScatterCell, Vec<Arc<ScatterChunk>>> = BTreeMap::new();
+    let mut previous_page = HashMap::new();
+    if let Some(old) = previous {
+        for leaf in &old.chunks {
+            for &serial in &leaf.indices {
+                previous_page.insert(serial, (leaf.cell, leaf.page));
+            }
+        }
     }
-    chunks.sort_by_key(|chunk| chunk.indices.first().copied().unwrap_or(u32::MAX));
-
-    let mut parent_lookup: HashMap<(i32, i32, i32), usize> = HashMap::new();
-    let mut parents: Vec<ScatterParentCluster> = Vec::new();
-    let mut parent_bounds: Vec<(Vec3, Vec3)> = Vec::new();
-    for (leaf_index, leaf) in chunks.iter().enumerate() {
-        // Euclidean division handles negative world/local coordinates without
-        // merging cells across a zero boundary.
-        let cell = (
-            leaf.cell.0.div_euclid(SCATTER_PARENT_CELLS),
-            leaf.cell.1.div_euclid(SCATTER_PARENT_CELLS),
-            leaf.cell.2.div_euclid(SCATTER_PARENT_CELLS),
-        );
-        let parent_index = *parent_lookup.entry(cell).or_insert_with(|| {
-            parents.push(ScatterParentCluster {
-                children: Vec::new(),
-                center: Vec3::ZERO,
-                radius: 0.0,
+    for (cell, serials) in cells {
+        let mut pages: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        let mut unassigned = Vec::new();
+        for serial in serials {
+            if let Some(&(old_cell, page)) = previous_page
+                .get(&serial)
+                .filter(|(old_cell, _)| *old_cell == cell)
+            {
+                debug_assert_eq!(old_cell, cell);
+                pages.entry(page).or_default().push(serial);
+            } else {
+                unassigned.push(serial);
+            }
+        }
+        // Fill holes in surviving pages without moving existing members.
+        let mut unassigned = unassigned.into_iter();
+        for indices in pages.values_mut() {
+            indices.extend(unassigned.by_ref().take(config.leaf_budget - indices.len()));
+        }
+        let mut next_page = pages.last_key_value().map_or(0, |(&page, _)| page + 1);
+        loop {
+            let indices: Vec<_> = unassigned.by_ref().take(config.leaf_budget).collect();
+            if indices.is_empty() {
+                break;
+            }
+            pages.insert(next_page, indices);
+            next_page += 1;
+        }
+        for (page, mut indices) in pages {
+            indices.sort_unstable();
+            let old = old_leaves.get(&(cell, page)).copied().filter(|leaf| {
+                leaf.indices == indices
+                    && previous.is_some_and(|old| {
+                        indices.iter().all(|&i| {
+                            old.point_bounds[old.identity.index(i)]
+                                == point_bounds[identity.index(i)]
+                        })
+                    })
             });
-            parent_bounds.push((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)));
-            parents.len() - 1
-        });
-        parents[parent_index].children.push(leaf_index);
-        let (min, max) = &mut parent_bounds[parent_index];
-        *min = min.min(leaf.center - Vec3::splat(leaf.radius));
-        *max = max.max(leaf.center + Vec3::splat(leaf.radius));
+            let leaf = if let Some(old) = old {
+                Arc::clone(old)
+            } else {
+                let bounds = ScatterBounds::from_spheres(indices.iter().map(|&index| {
+                    let b = point_bounds[identity.index(index)];
+                    (Vec3::new(b[0], b[1], b[2]), b[3])
+                }));
+                Arc::new(ScatterChunk {
+                    cell,
+                    page,
+                    indices,
+                    bounds,
+                })
+            };
+            parent_groups
+                .entry(scatter_parent_cell(cell, config.parent_cells))
+                .or_default()
+                .push(Arc::clone(&leaf));
+            chunks.push(leaf);
+        }
     }
-    for (parent, (min, max)) in parents.iter_mut().zip(parent_bounds) {
-        parent.center = (min + max) * 0.5;
-        parent.radius = (max - min).length() * 0.5 * 1.001 + 0.001;
+    let mut parents = Vec::new();
+    let mut region_groups: BTreeMap<ScatterCell, Vec<Arc<ScatterParentCluster>>> = BTreeMap::new();
+    for (cell, children) in parent_groups {
+        let parent = if let Some(old) = old_parents
+            .get(&cell)
+            .copied()
+            .filter(|old| same_scatter_children(&old.children, &children))
+        {
+            Arc::clone(old)
+        } else {
+            let bounds = ScatterBounds::from_spheres(
+                children.iter().map(|c| (c.bounds.center, c.bounds.radius)),
+            );
+            Arc::new(ScatterParentCluster {
+                cell,
+                children,
+                bounds,
+            })
+        };
+        region_groups
+            .entry(scatter_parent_cell(cell, config.region_cells))
+            .or_default()
+            .push(Arc::clone(&parent));
+        parents.push(parent);
+    }
+    let mut regions = Vec::new();
+    for (cell, children) in region_groups {
+        let region = if let Some(old) = old_regions
+            .get(&cell)
+            .copied()
+            .filter(|old| same_scatter_children(&old.children, &children))
+        {
+            Arc::clone(old)
+        } else {
+            let bounds = ScatterBounds::from_spheres(
+                children.iter().map(|c| (c.bounds.center, c.bounds.radius)),
+            );
+            Arc::new(ScatterRegion {
+                cell,
+                children,
+                bounds,
+            })
+        };
+        regions.push(region);
     }
     ScatterModelSet {
+        config,
+        identity,
         models,
         point_bounds,
         chunks,
         parents,
+        regions,
     }
 }
 
-/// Camera-only culling. Two-level conservative hierarchy avoids testing
+/// Camera-only culling. Three-level conservative hierarchy avoids testing
 /// per-blade bounds for entire rejected or fully accepted spatial groups.
 /// All indices stay in their authoring order; shadows/GI/probes still receive
 /// every instance regardless of this main-camera visibility mask.
@@ -1930,40 +2672,53 @@ fn scatter_camera_visibility_with_stats(
     let mut visibility = vec![1u8; set.models.len()];
     let frustum = Frustum::from_view_proj(view_proj);
     let mut stats = ScatterCullStats::default();
-    for parent in &set.parents {
-        stats.parent_tests += 1;
-        match frustum.classify_sphere(parent.center, parent.radius) {
+    for region in &set.regions {
+        stats.region_tests += 1;
+        match frustum.classify_sphere(region.bounds.center, region.bounds.radius) {
+            SphereFrustumClass::Inside => continue,
             SphereFrustumClass::Outside => {
-                stats.rejected_parents += 1;
-                for &leaf_index in &parent.children {
-                    for &index in &set.chunks[leaf_index].indices {
-                        visibility[index as usize] = 0;
+                for parent in &region.children {
+                    for leaf in &parent.children {
+                        for &index in &leaf.indices {
+                            visibility[set.identity.index(index)] = 0;
+                        }
                     }
                 }
+                continue;
             }
-            SphereFrustumClass::Inside => {
-                // Parent contains every leaf sphere: no further work.
-            }
-            SphereFrustumClass::Intersecting => {
-                for &leaf_index in &parent.children {
-                    let leaf = &set.chunks[leaf_index];
-                    stats.leaf_tests += 1;
-                    match frustum.classify_sphere(leaf.center, leaf.radius) {
-                        SphereFrustumClass::Outside => {
-                            for &index in &leaf.indices {
-                                visibility[index as usize] = 0;
-                            }
+            SphereFrustumClass::Intersecting => {}
+        }
+        for parent in &region.children {
+            stats.parent_tests += 1;
+            match frustum.classify_sphere(parent.bounds.center, parent.bounds.radius) {
+                SphereFrustumClass::Outside => {
+                    stats.rejected_parents += 1;
+                    for leaf in &parent.children {
+                        for &index in &leaf.indices {
+                            visibility[set.identity.index(index)] = 0;
                         }
-                        SphereFrustumClass::Inside => {}
-                        SphereFrustumClass::Intersecting => {
-                            for &index in &leaf.indices {
-                                stats.point_tests += 1;
-                                let bounds = set.point_bounds[index as usize];
-                                if !frustum.contains_sphere(
-                                    Vec3::from_array([bounds[0], bounds[1], bounds[2]]),
-                                    bounds[3],
-                                ) {
-                                    visibility[index as usize] = 0;
+                    }
+                }
+                SphereFrustumClass::Inside => {}
+                SphereFrustumClass::Intersecting => {
+                    for leaf in &parent.children {
+                        stats.leaf_tests += 1;
+                        match frustum.classify_sphere(leaf.bounds.center, leaf.bounds.radius) {
+                            SphereFrustumClass::Outside => {
+                                for &index in &leaf.indices {
+                                    visibility[set.identity.index(index)] = 0;
+                                }
+                            }
+                            SphereFrustumClass::Inside => {}
+                            SphereFrustumClass::Intersecting => {
+                                for &index in &leaf.indices {
+                                    let bounds = set.point_bounds[set.identity.index(index)];
+                                    if !frustum.contains_sphere(
+                                        Vec3::new(bounds[0], bounds[1], bounds[2]),
+                                        bounds[3],
+                                    ) {
+                                        visibility[set.identity.index(index)] = 0;
+                                    }
                                 }
                             }
                         }
@@ -2338,7 +3093,7 @@ mod tests {
     #[test]
     fn hierarchical_grass_handles_negative_cells_without_reordering() {
         let library = MeshLibrary::procedural();
-        let points: Vec<_> = [-8.5, -0.5, 0.5, 8.5]
+        let points: Vec<_> = [-16.5, -0.5, 0.5, 16.5]
             .iter()
             .map(|&x| crate::scene::GesGrassPoint {
                 pos: [x, 0.0, 0.0],
@@ -2362,6 +3117,51 @@ mod tests {
             .collect();
         indices.sort_unstable();
         assert_eq!(indices, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn foliage_hierarchy_reuses_unchanged_regions_and_caps_dense_leaves() {
+        let library = MeshLibrary::procedural();
+        let mut points: Vec<_> = (0..600)
+            .map(|i| crate::scene::GesGrassPoint {
+                pos: [if i < 300 { 0.1 } else { 1024.1 }, 0.0, 0.0],
+                normal: [0.0, 1.0, 0.0],
+                scale: 1.0,
+                variant: 0,
+            })
+            .collect();
+        let models = |points: &[crate::scene::GesGrassPoint]| {
+            points
+                .iter()
+                .map(|p| Mat4::from_translation(Vec3::from_array(p.pos)))
+                .collect()
+        };
+        let mesh = |_: &crate::scene::GesGrassPoint| graphon_render::mesh::MeshId::BLADE;
+        let old = build_scatter_model_set(&points, models(&points), &library, mesh);
+        assert!(old
+            .chunks
+            .iter()
+            .all(|leaf| leaf.indices.len() <= old.config.leaf_budget));
+        assert_eq!(old.regions.len(), 2);
+        assert!(old
+            .chunks
+            .iter()
+            .all(|leaf| leaf.bounds.min.cmple(leaf.bounds.max).all()));
+        points[0].pos[0] += 0.2;
+        let new = build_scatter_model_set_incremental(
+            &points,
+            models(&points),
+            &library,
+            mesh,
+            Some(&old),
+        );
+        assert!(!Arc::ptr_eq(&old.regions[0], &new.regions[0]));
+        assert!(Arc::ptr_eq(&old.regions[1], &new.regions[1]));
+        assert!(Arc::ptr_eq(&old.chunks[1], &new.chunks[1]));
+        assert_eq!(
+            new.chunks.iter().map(|c| c.indices.len()).sum::<usize>(),
+            points.len()
+        );
     }
 
     #[test]

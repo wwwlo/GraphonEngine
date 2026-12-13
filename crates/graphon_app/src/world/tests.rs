@@ -293,16 +293,70 @@ fn thirty_thousand_grass_instances_survive_camera_cluster_culling() {
         30_000
     );
     assert_eq!(snap.instances.len(), snap.camera_visibility.len());
-    assert!(
-        snap.camera_visibility.contains(&0),
-        "offscreen grass remains available to shadows"
-    );
-    assert!(
-        snap.camera_visibility.contains(&1),
-        "nearby grass remains camera-visible"
-    );
+    // GPU mode emits topology, not a CPU camera visibility mask. Every
+    // instance remains in the snapshot for shadow/GI/reflection passes.
+    if std::env::var("GRAPHON_FOLIAGE_GPU_CULL").as_deref() == Ok("0") {
+        assert!(snap.camera_visibility.contains(&0));
+        assert!(snap.camera_visibility.contains(&1));
+    } else {
+        assert!(snap.camera_visibility.iter().all(|&flag| flag == u8::MAX));
+        let tables = snap
+            .foliage
+            .tables(&snap.instances)
+            .expect("GPU foliage topology");
+        let counts = tables.counts();
+        assert_eq!(counts.instances, 30_000);
+        assert!(counts.regions > 0 && counts.parents > 0 && counts.leaves > 0);
+        let mut visited = vec![false; snap.instances.len()];
+        for (region_index, region) in tables.regions.iter().enumerate() {
+            let r = region.0.children;
+            for (relative_parent, parent) in tables.parents[r[0] as usize..(r[0] + r[1]) as usize]
+                .iter()
+                .enumerate()
+            {
+                let p = parent.children;
+                let parent_index = r[0] + relative_parent as u32;
+                assert_eq!(
+                    p[2], region_index as u32,
+                    "shadow parent must point to its containing region"
+                );
+                for leaf in &tables.leaves[p[0] as usize..(p[0] + p[1]) as usize] {
+                    let l = leaf.children;
+                    assert_eq!(
+                        l[2], parent_index,
+                        "shadow leaf must point to its containing parent"
+                    );
+                    assert!(l[1] > 0 && l[1] <= 256);
+                    assert!(
+                        leaf.aabb_min[3].is_finite() && leaf.aabb_min[3] > 0.0,
+                        "leaf must carry a valid mean instance radius for density LOD"
+                    );
+                    for entry in &tables.instances[l[0] as usize..(l[0] + l[1]) as usize] {
+                        let slot = entry.object_slot as usize;
+                        assert!(!visited[slot], "duplicate foliage slot");
+                        visited[slot] = true;
+                        assert_eq!(snap.instances[slot].object_id as u32, entry.stable_id[0]);
+                        assert_eq!(
+                            (snap.instances[slot].object_id >> 32) as u32,
+                            entry.stable_id[1]
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(visited.iter().filter(|&&v| v).count(), 30_000);
+    }
     let second = world.extract(16.0 / 9.0, 60.0, 0.1, 100.0);
     assert_eq!(snap.camera_visibility, second.camera_visibility);
+    if let (Some(a), Some(b)) = (
+        snap.foliage.tables(&snap.instances),
+        second.foliage.tables(&second.instances),
+    ) {
+        assert!(
+            std::sync::Arc::ptr_eq(a, b),
+            "stationary foliage topology must remain GPU resident"
+        );
+    }
     assert_eq!(
         snap.instances.last().unwrap().object_id,
         second.instances.last().unwrap().object_id,
@@ -481,7 +535,12 @@ fn scatter_instances_have_derived_object_ids() {
     let culled = world.extract(1.0, 50.0, 1000.0, 1001.0);
     assert_eq!(culled.instances.len(), snap.instances.len());
     assert_eq!(culled.camera_visibility.len(), culled.instances.len());
-    assert!(culled.camera_visibility.contains(&0));
+    if std::env::var("GRAPHON_FOLIAGE_GPU_CULL").as_deref() == Ok("0") {
+        assert!(culled.camera_visibility.contains(&0));
+    } else {
+        // With GPU-driven foliage, the extract snapshot is camera-independent.
+        assert!(culled.camera_visibility.iter().all(|&flag| flag == u8::MAX));
+    }
     for (a, b) in snap.instances.iter().zip(&culled.instances) {
         assert_eq!(a.object_id, b.object_id);
     }

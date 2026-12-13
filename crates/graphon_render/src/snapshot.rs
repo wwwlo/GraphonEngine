@@ -143,7 +143,7 @@ impl MaterialSnapshot {
 }
 
 /// Один отрисовываемый объект сцены.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct InstanceSnapshot {
     pub mesh: MeshId,
     pub model: Mat4,
@@ -1508,6 +1508,92 @@ impl DirectionalGiSettings {
     }
 }
 
+/// A contiguous, copy-on-write instance array. Extract can retain its allocation
+/// across frames while old snapshots remain immutable for render workers.
+#[derive(Clone, Default, Debug)]
+pub struct InstanceSnapshots(Arc<Vec<InstanceSnapshot>>);
+
+impl InstanceSnapshots {
+    pub fn shares_storage_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Metadata belongs to one immutable instance array. Mutating a smoke-test
+/// snapshot through the public copy-on-write API invalidates its GPU ranges.
+#[derive(Default)]
+pub struct FoliageSnapshot {
+    source: std::sync::Weak<Vec<InstanceSnapshot>>,
+    tables: Arc<crate::foliage::FoliageTables>,
+}
+
+impl FoliageSnapshot {
+    pub fn new(instances: &InstanceSnapshots, tables: Arc<crate::foliage::FoliageTables>) -> Self {
+        Self {
+            source: Arc::downgrade(&instances.0),
+            tables,
+        }
+    }
+
+    pub fn tables(
+        &self,
+        instances: &InstanceSnapshots,
+    ) -> Option<&Arc<crate::foliage::FoliageTables>> {
+        self.source
+            .ptr_eq(&Arc::downgrade(&instances.0))
+            .then_some(&self.tables)
+    }
+}
+
+impl From<Vec<InstanceSnapshot>> for InstanceSnapshots {
+    fn from(value: Vec<InstanceSnapshot>) -> Self {
+        Self(Arc::new(value))
+    }
+}
+
+impl FromIterator<InstanceSnapshot> for InstanceSnapshots {
+    fn from_iter<T: IntoIterator<Item = InstanceSnapshot>>(iter: T) -> Self {
+        Vec::from_iter(iter).into()
+    }
+}
+
+impl std::ops::Deref for InstanceSnapshots {
+    type Target = Vec<InstanceSnapshot>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for InstanceSnapshots {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl<'a> IntoIterator for &'a InstanceSnapshots {
+    type Item = &'a InstanceSnapshot;
+    type IntoIter = std::slice::Iter<'a, InstanceSnapshot>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut InstanceSnapshots {
+    type Item = &'a mut InstanceSnapshot;
+    type IntoIter = std::slice::IterMut<'a, InstanceSnapshot>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
+impl IntoIterator for InstanceSnapshots {
+    type Item = InstanceSnapshot;
+    type IntoIter = std::vec::IntoIter<InstanceSnapshot>;
+    fn into_iter(self) -> Self::IntoIter {
+        Arc::unwrap_or_clone(self.0).into_iter()
+    }
+}
+
 /// Immutable-вход рендера на кадр.
 pub struct RenderSnapshot {
     pub time_s: f32,
@@ -1526,7 +1612,8 @@ pub struct RenderSnapshot {
     /// Библиотека карт данных (44b): normal/MR, ЛИНЕЙНАЯ (rgba8unorm) —
     /// рендер держит второй массив без sRGB-декода.
     pub textures_data: Arc<TextureLibrary>,
-    pub instances: Vec<InstanceSnapshot>,
+    pub instances: InstanceSnapshots,
+    pub foliage: FoliageSnapshot,
     /// Camera-only видимость scatter, параллельно `instances`: 0 — вне
     /// frustum/far, 1 — внутри, 255 — решение оставить рендеру. Пустой список
     /// означает 255 для всех. Тени/GI и дополнительные камеры её не читают.

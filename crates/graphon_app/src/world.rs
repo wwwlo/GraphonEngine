@@ -147,6 +147,7 @@ mod camera;
 mod curves;
 mod entities;
 mod extract;
+pub use extract::FoliageExtractProfile;
 mod fog_volume;
 mod footsteps;
 mod graphs;

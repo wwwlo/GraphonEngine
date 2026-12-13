@@ -368,7 +368,9 @@ mod pt_scene_tests {
                 lod_override: None,
                 morph_weights: Vec::new(),
                 refl_probe: 0,
-            }],
+            }]
+            .into(),
+            foliage: Default::default(),
             camera_visibility: Vec::new(),
             skin_palette: vec![],
             particles: Default::default(),
