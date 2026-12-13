@@ -1056,7 +1056,9 @@ fn body_ui(
     let mut remove: Option<usize> = None;
     for (i, v) in panel.vars.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            ui.add_sized([80.0, 18.0], egui::TextEdit::singleline(&mut v.name));
+            var_changed |= ui
+                .add_sized([80.0, 18.0], egui::TextEdit::singleline(&mut v.name))
+                .changed();
             match &mut v.value {
                 BgValue::F32(value) => {
                     if ui.add(egui::DragValue::new(value).speed(0.05)).changed() {
@@ -1091,13 +1093,28 @@ fn body_ui(
         panel.vars.remove(i);
         var_changed = true;
     }
-    if ui.button("+ Переменная").clicked() {
-        panel.vars.push(BgVar {
-            name: format!("переменная{}", panel.vars.len()),
-            value: BgValue::F32(0.0),
-        });
-        var_changed = true;
-    }
+    ui.horizontal_wrapped(|ui| {
+        for (label, prefix, value) in [
+            ("+ Переменная", "переменная", BgValue::F32(0.0)),
+            ("+ Флаг", "флаг", BgValue::Bool(false)),
+        ] {
+            if ui.button(label).clicked() {
+                let mut index = panel.vars.len();
+                while panel
+                    .vars
+                    .iter()
+                    .any(|v| v.name == format!("{prefix}{index}"))
+                {
+                    index += 1;
+                }
+                panel.vars.push(BgVar {
+                    name: format!("{prefix}{index}"),
+                    value,
+                });
+                var_changed = true;
+            }
+        }
+    });
     if var_changed {
         *changed = true;
     }
@@ -2384,6 +2401,10 @@ mod tests {
                 })
                 .collect();
             assert!(
+                texts.iter().any(|t| t.contains("+ Флаг")),
+                "docked={docked}"
+            );
+            assert!(
                 texts.iter().any(|t| t.contains("Сигнатура вызова")),
                 "заголовок «Сигнатура вызова» не виден (docked={docked})"
             );
@@ -2762,7 +2783,11 @@ mod tests {
             let needs_graph_vars = def.params().iter().any(|s| {
                 matches!(
                     s.options,
-                    Some(BgParamOptions::GraphVarF32 | BgParamOptions::GraphVarVec3)
+                    Some(
+                        BgParamOptions::GraphVarF32
+                            | BgParamOptions::GraphVarVec3
+                            | BgParamOptions::GraphVarBool
+                    )
                 )
             });
             if needs_graph_vars {
