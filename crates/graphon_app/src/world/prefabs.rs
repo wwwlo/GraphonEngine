@@ -420,8 +420,7 @@ impl World {
                 script_params: o.script_params.clone(),
                 enabled: o.enabled,
                 tags: o.tags.clone(),
-
-                canvas: None,
+                canvas: o.canvas.clone(),
             });
             self.note_instance_inserted(new_index);
         }
