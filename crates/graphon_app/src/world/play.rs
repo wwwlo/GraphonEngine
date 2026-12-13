@@ -2311,6 +2311,7 @@ impl World {
             return;
         }
         self.playing = true;
+        self.initialize_mechanism_states();
         self.deformable_load_error = None;
         // Ignore components whose nodes were deleted in Edit and may still
         // live in the undo history. They cannot create hidden physics bodies.

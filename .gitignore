@@ -11,3 +11,5 @@ _research/
 crates/graphon_app/assets/curves/
 # тестовый CWD-мусор спавна Default.gmat (primitive_spawn_links_default_material)
 crates/graphon_app/assets/materials/
+# локальные логи тестирования и сборки Escape Room (файлы сохраняются на диске)
+/logs/escape-room-*.log

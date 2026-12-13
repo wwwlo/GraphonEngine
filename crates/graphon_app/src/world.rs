@@ -152,6 +152,7 @@ mod inspect;
 mod interaction;
 mod inventory;
 mod load;
+mod mechanism;
 mod machine;
 mod material_pass;
 mod multiscene;

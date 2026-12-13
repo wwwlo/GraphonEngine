@@ -17,3 +17,15 @@ properties:
   activate_event:
     label: Событие активации
     default: {"kind":"string","data":""}
+  active_state:
+    label: Состояние после активации
+    default: {kind: string, data: active}
+  state:
+    label: Текущее состояние (пусто — initial_state)
+    default: {kind: string, data: ""}
+  activated:
+    label: Активирован
+    default: {kind: bool, data: false}
+  repeatable:
+    label: Разрешить повторное включение
+    default: {kind: bool, data: false}

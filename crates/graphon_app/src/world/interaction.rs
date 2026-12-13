@@ -182,15 +182,23 @@ impl World {
         // Execute authorable Pickup/Lock actions before emitting success or
         // consuming the one-shot interaction. A failed transfer must not
         // change the interactive object or report a successful action.
-        let inventory_event = match if kind == crate::scene::InteractionKind::Inspect {
-            self.begin_inspection(focus.actor, focus.target)
-        } else {
-            self.apply_inventory_interaction(focus.actor, focus.target, kind)
-        } {
-            Ok(event) => event,
+        let (inventory_event, mechanism_event) = match (|| {
+            let mechanism = self.prepare_mechanism_interaction(focus.target, kind)?;
+            let inventory_event = if kind == crate::scene::InteractionKind::Inspect {
+                self.begin_inspection(focus.actor, focus.target)
+            } else {
+                self.apply_inventory_interaction(focus.actor, focus.target, kind)
+            }?;
+            let mechanism_event = match mechanism {
+                Some(activation) => self.activate_mechanism(activation)?,
+                None => None,
+            };
+            Ok::<_, String>((inventory_event, mechanism_event))
+        })() {
+            Ok(events) => events,
             Err(error) => {
                 log::debug!(
-                    "interaction #{}, inventory action rejected: {error}",
+                    "interaction #{}, gameplay action rejected: {error}",
                     focus.target
                 );
                 self.emit_interaction("interaction-failed", focus);
@@ -235,8 +243,8 @@ impl World {
         if !name.is_empty() && name != "interact" && name != kind.event_name() {
             self.emit_interaction(name, focus);
         }
-        if let Some(inventory_event) = inventory_event {
-            let event = inventory_event.trim();
+        for event in [inventory_event, mechanism_event].into_iter().flatten() {
+            let event = event.trim();
             if !event.is_empty()
                 && event != "interact"
                 && event != kind.event_name()

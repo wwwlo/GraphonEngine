@@ -13,7 +13,7 @@
 | 4. Головоломки | Есть события Interaction и узлы чтения/записи игровых свойств; полный визуальный редактор последовательностей и проверки комбинаций не подтверждён | `behavior_graph/gameplay_nodes.rs`, `behavior_graph/interaction_nodes.rs` |
 | 5. Инвентарь | World-owned состояние, транзакционные Add/Remove/Has/Use/Select/Transfer/Combine/Pickup/Unlock, проекция Typed ViewModel и девять соответствующих операций Behavior Graph; игровой UI выбора предметов и его двусторонняя интеграция остаются не подтверждены | `scene/inventory.rs`, `world/inventory.rs` |
 | 6. Осмотр предметов | Реализован Play-only Inspect Mode: камера вокруг объекта, zoom, yaw/pitch/roll, авторские ограничения, выбор/активация hotspots, события графа, Input Action Map, безопасный выход/Stop Play. Inspector генерируется из `Inspect.gcs`; UI-подсказки/визуальный E2E без GPU ещё не подтверждены | `world/inspect.rs`, `world/interaction.rs`, `world/play.rs`, `assets/gameplay_components/Inspect.gcs` |
-| 7. Механизмы | Схемы Lock/Mechanism существуют; ключевой Lock интегрирован в Interaction, универсальная привязка анимаций/Timeline не проверена | `assets/gameplay_components/` |
+| 7. Механизмы | Частично: универсальный `Mechanism` запускает назначенную сцене `.geseq` по Asset UID, исполняет настраиваемые события, хранит активность/состояние и повторяемость; проверяет ссылки до коммита взаимодействия. Привязка отдельного `animation`, звук, физические ограничения и полноценная дверь ещё не реализованы | `world/mechanism.rs`, `world/interaction.rs`, `world/play.rs`, `assets/gameplay_components/Mechanism.gcs` |
 | 8. Игровой UI | Поддержка Typed ViewModel имеется; редактор всех видов интерфейса квестов не подтверждён | `graphon_ui`, `UI Editor` |
 | 9. Сохранение | Есть `.gesave` и поддержка Typed ViewModel; требуется сквозная проверка с закрытием и повторным запуском приложения | `world/save_data.rs`, `world/tests.rs` |
 | 10. Диагностика | Есть диагностика Interaction и типизированных схем; глобальная валидация всех ссылок и граф зависимостей не подтверждены | Inspector, Behavior Graph |
@@ -55,7 +55,17 @@
 - Регрессии: `interactable_respects_occlusion_range_and_press_edge` и `interaction_kind_events_and_condition_gate_keep_one_shot_atomic` — обе пройдены, exit code 0.
 - `schema_round_trip_maintains_user_components_and_typed_references` — 1 тест пройден, exit code 0.
 - `cargo build --locked -p graphon_app --jobs 4` — **полная Debug-сборка всех целей `graphon_app` успешна, exit code 0**. После первичного вывода `Finished dev profile` служебная операция Desktop Commander не освободила workspace; повторный запуск из того же `target` подтвердил код 0. Rust-предупреждения существующих модулей не блокируют сборку.
-- Отдельное визуальное тестирование GPU, пользовательская `.ges` комната, полный Inspect UI и квестовые механизмы пока не подтверждены.
+- Отдельное визуальное тестирование GPU, пользовательская `.ges` комната и полный Inspect UI пока не подтверждены; механизмы частично реализованы, см. этап 7.
+
+### Этап 7: механизмы и Timeline — частично
+
+- `Mechanism.gcs` расширен полями `active_state`, `state`, `activated`, `repeatable`; значения редактируются универсальным Inspector и хранятся в `gameplay` сцены. При входе в Play пустое состояние инициализируется из `initial_state`, уже заданное состояние сохраняется.
+- `Interactable.kind = Press/Use` с компонентом `Mechanism` проверяет `target` Entity, `timeline` Asset и повторяемость до инвентарного действия. При успехе запускает назначенную сцене `.geseq` через прежний Play-транспорт (UID имеет приоритет над устаревшим путём), устанавливает `state`/`activated` и отправляет авторское `activate_event`. Ошибка не расходует одноразовое взаимодействие.
+- `animation` остаётся описательным Asset-полем: отдельное воспроизведение клипа, звук, физические ограничения, несколько независимых одновременно работающих механизмов, полноценная игровая дверь и сохранение с перезапуском приложения пока не подтверждены.
+- `cargo check --locked -p graphon_app --jobs 4` — успешно, exit code 0.
+- `cargo build --locked -p graphon_app --jobs 4` — полная Debug-сборка приложения и всех бинарных целей успешна; `BUILD_EXIT:0` зафиксирован в выводе команды, полный лог — `logs/escape-room-mechanism-build.log`. После выхода Cargo служебная операция Desktop Commander не освободила workspace; её отменили при отсутствии процесса `cargo.exe`.
+- `cargo test --locked -p graphon_app --lib escape_mechanism_ --jobs 4 -- --test-threads=1` — **5 тестов прошли**, exit code 0 (повтор после тяжёлой первичной линковки).
+- Регрессии: `interaction_kind_events_and_condition_gate_keep_one_shot_atomic` — **1 тест**, `escape_inventory_` — **4 теста**, оба запуска exit code 0.
 
 - Не подтверждены полноценный игровой UI инвентаря и двусторонняя привязка выбора предметов, отдельная `.ges` тестовая комната и запуск игры с полным прохождением.
 
