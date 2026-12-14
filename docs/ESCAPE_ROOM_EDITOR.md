@@ -73,4 +73,11 @@
 - Чтобы механизм не перехватывал камеру игрока, проверка перед расходованием инвентаря и одноразового взаимодействия отклоняет Camera, CameraCut, CameraShake, а также Transform/Property/Anim, направленные на CameraNode. Для кинематографических треков остаётся штатный `play_named_sequence`.
 - Проверки через Desktop Commander: `cargo check --locked -p graphon_app --jobs 4` — `CHECK_EXIT:0`; `cargo test --locked -p graphon_app --lib world::sequence::tests --jobs 4 -- --test-threads=1` — **56/56**; `escape_mechanism_` — **11/11**; `escape_inventory_` — **5/5**; `manual_sequence_isolated_` — **1/1**, все коды 0.
 - `cargo build --locked -p graphon_app --jobs 4` — `BUILD_EXIT:0`, `cargo clippy --locked -p graphon_app --lib --jobs 4` — `CLIPPY_EXIT:0`. Логи: `logs/escape-room-mechanism-parallel-sequences-build.log`, `logs/escape-room-mechanism-parallel-sequences-clippy.log`. Существующие предупреждения несвязанных модулей остались.
-- Физические петли/ограничения, реальный визуальный GPU Play E2E и аппаратный звук не подтверждены этой проверкой. Время исполняемых Timeline runtime-only, как и у основного транспорта: сохранение `state/activated` компонента реализовано, но прогресс анимации внутри одного незавершённого клипа не сериализуется.
+- Физические петли/ограничения, реальный визуальный GPU Play E2E и аппаратный звук не подтверждены этой проверкой.
+
+## Загрузка в процессе открытия двери
+
+Полное сохранение Play включает прогресс независимых Timeline механизмов.
+Проверка `escape_room_asset_playthrough` разделяет ввод кода, запуск двери,
+продолжение движения и загрузку финала между четырьмя процессами.
+Кинематографический проигрыватель при открытии двери остаётся выключенным.

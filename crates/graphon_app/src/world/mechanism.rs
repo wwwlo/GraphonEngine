@@ -263,6 +263,48 @@ impl World {
         }))
     }
 
+    pub(super) fn mechanism_timeline(
+        &self,
+        fields: &GameplayFields,
+    ) -> Result<Option<String>, String> {
+        let sequence = match fields.get("timeline") {
+            Some(GameplayValue::Asset(asset))
+                if asset.uid != 0 || !asset.path.trim().is_empty() =>
+            {
+                let rel = if asset.uid != 0 {
+                    self.sequence_refs
+                        .iter()
+                        .find(|r| r.uid == asset.uid)
+                        .map(|r| r.path.as_str())
+                        .unwrap_or(asset.path.as_str())
+                } else {
+                    asset.path.as_str()
+                };
+                let rel = graph_rel_key(rel);
+                let assigned = self
+                    .sequence_layers
+                    .iter()
+                    .any(|layer| graph_rel_key(&layer.rel) == rel)
+                    || (self.sequence_layers.is_empty()
+                        && self.sequence_asset.is_some()
+                        && self
+                            .sequence_rel
+                            .as_deref()
+                            .is_some_and(|path| graph_rel_key(path) == rel));
+                if !self.playing || !assigned {
+                    return Err(format!(
+                        "Mechanism.timeline '{rel}' is not an active scene sequence"
+                    ));
+                }
+                self.validate_mechanism_sequence(&rel)?;
+                Some(rel)
+            }
+            Some(GameplayValue::Asset(_)) | None => None,
+            _ => return Err("Mechanism.timeline must be an Asset reference".into()),
+        };
+        Ok(sequence)
+    }
+
     /// Validate every authored reference before the interaction can consume
     /// inventory, one-shot input, or change persistent gameplay state.
     pub(crate) fn prepare_mechanism_interaction(
@@ -312,41 +354,7 @@ impl World {
             None | Some(GameplayValue::String(_)) => "active".into(),
             _ => return Err("Mechanism.active_state must be a string".into()),
         };
-        let sequence = match fields.get("timeline") {
-            Some(GameplayValue::Asset(asset))
-                if asset.uid != 0 || !asset.path.trim().is_empty() =>
-            {
-                let rel = if asset.uid != 0 {
-                    self.sequence_refs
-                        .iter()
-                        .find(|r| r.uid == asset.uid)
-                        .map(|r| r.path.as_str())
-                        .unwrap_or(asset.path.as_str())
-                } else {
-                    asset.path.as_str()
-                };
-                let rel = graph_rel_key(rel);
-                let assigned = self
-                    .sequence_layers
-                    .iter()
-                    .any(|layer| graph_rel_key(&layer.rel) == rel)
-                    || (self.sequence_layers.is_empty()
-                        && self.sequence_asset.is_some()
-                        && self
-                            .sequence_rel
-                            .as_deref()
-                            .is_some_and(|path| graph_rel_key(path) == rel));
-                if !self.playing || !assigned {
-                    return Err(format!(
-                        "Mechanism.timeline '{rel}' is not an active scene sequence"
-                    ));
-                }
-                self.validate_mechanism_sequence(&rel)?;
-                Some(rel)
-            }
-            Some(GameplayValue::Asset(_)) | None => None,
-            _ => return Err("Mechanism.timeline must be an Asset reference".into()),
-        };
+        let sequence = self.mechanism_timeline(fields)?;
         let animation = self.prepare_mechanism_animation(controlled, fields)?;
         let sound = self.prepare_mechanism_sound(controlled, fields)?;
         Ok(Some(MechanismActivation {

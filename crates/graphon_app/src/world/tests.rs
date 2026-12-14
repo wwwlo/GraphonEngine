@@ -7983,7 +7983,7 @@ fn escape_room_asset_playthrough() {
     const DT: f32 = 1.0 / 60.0;
     let Some(path) = std::env::var_os("GRAPHON_TEST_ROOM_SAVE") else {
         let path = std::env::temp_dir().join(format!("graphon_room_{}.gesave", std::process::id()));
-        for phase in ["start", "resume", "finished"] {
+        for phase in ["start", "resume", "opening", "finished"] {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
                 .args([
@@ -8076,6 +8076,9 @@ fn escape_room_asset_playthrough() {
         assert_eq!(flag(&world, "code"), BgValue::Bool(false));
         interact(&mut world, "exit.door");
         assert!(!world.sequence_is_playing());
+        assert!(world.mechanism_sequence_plays.is_empty());
+        let exit = world.instances.iter().find(|o| o.id == door).unwrap();
+        assert_eq!(exit.gameplay["Lock"]["locked"], GameplayValue::Bool(true));
         interact(&mut world, "code.panel");
         let panel = world.find_by_tag("code.panel", false)[0];
         let click = |w: &mut World, x: f32, y: f32| {
@@ -8117,10 +8120,47 @@ fn escape_room_asset_playthrough() {
         interact(&mut world, "relay.right");
         assert_eq!(flag(&world, "ready"), BgValue::Bool(true));
         interact(&mut world, "exit.door");
-        assert!(world.sequence_is_playing());
-        for _ in 0..100 {
+        assert!(!world.sequence_is_playing());
+        for _ in 0..24 {
             idle(&mut world);
         }
+        world.sequence_update(DT * 0.25);
+        let play = &world.mechanism_sequence_plays[0];
+        assert_eq!(play.owner, door);
+        assert!(play.time > 0.0 && play.accum > 0.0);
+        let y = world.world_transform_of(door).unwrap().w_axis.y;
+        assert!(y > 1.55 && y < 4.85);
+        world.save_to_file(&path, "opening").unwrap();
+        return;
+    }
+    if phase == "opening" {
+        assert!(!world.sequence_is_playing());
+        let mut save = super::SaveFile::load(&path).unwrap();
+        let clocks = &mut save.runtime.mechanism_sequences;
+        assert_eq!(clocks.len(), 1);
+        let saved = clocks[0].clone();
+        let play = &world.mechanism_sequence_plays[0];
+        assert_eq!(play.owner, door);
+        // One idle frame has elapsed since loading.
+        assert!((play.time - saved.time - DT).abs() < 1e-6);
+        assert!((play.accum - saved.accum).abs() < 1e-6);
+        let time = play.time;
+        clocks.push(saved);
+        assert!(world
+            .apply_save(&save)
+            .unwrap_err()
+            .contains("duplicate mechanism"));
+        save.runtime.mechanism_sequences.pop();
+        save.runtime.mechanism_sequences[0].time = f32::NAN;
+        assert!(world
+            .apply_save(&save)
+            .unwrap_err()
+            .contains("invalid timeline clock"));
+        assert_eq!(world.mechanism_sequence_plays[0].time, time);
+        for _ in 0..55 {
+            idle(&mut world);
+        }
+        assert!(world.mechanism_sequence_plays.is_empty());
         world.save_to_file(&path, "complete").unwrap();
     }
     assert_eq!(flag(&world, "complete"), BgValue::Bool(true));

@@ -59,6 +59,8 @@ pub struct RuntimeSave {
         skip_serializing_if = "fade_is_default"
     )]
     pub machine_fade_scale: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) mechanism_sequences: Vec<super::sequence::MechanismSequencePlayback>,
     /// Рантаймы визуальных скриптов Play (переменные, Delay, локальные
     /// состояния нод). Пусто вне Play.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -679,6 +681,7 @@ impl World {
                 play_time_s: self.play_time_s,
                 play_cam: Some(self.play_cam.into()),
                 machine_fade_scale: self.machine_fade_scale,
+                mechanism_sequences: self.mechanism_sequence_plays.clone(),
                 bg,
                 physics: self.capture_physics(),
                 ragdolls: self.capture_ragdolls(),
@@ -970,6 +973,7 @@ impl World {
                 return Err(format!("deformable Play restore: {error}"));
             }
             world.validate_restore_targets(&save.runtime)?;
+            world.restore_mechanism_sequences(&save.runtime.mechanism_sequences)?;
             world.apply_save_bg(save);
             // Куклы до тел: активация pose-match'ит по свежей позе аниматора,
             // секция физики сразу после кладёт тела в сохранённые позы.

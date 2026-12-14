@@ -34,7 +34,7 @@ pub struct SequencePlayback {
 /// Independent Play transport for a single gameplay mechanism. The normal
 /// cinematic timeline and other mechanisms keep their own fixed-step clocks.
 /// Runtime-only: Stop Play discards these jobs, scene authoring is untouched.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MechanismSequencePlayback {
     pub owner: u64,
     pub rel: String,
@@ -1212,6 +1212,41 @@ impl World {
                 rel
             ));
         }
+        Ok(())
+    }
+
+    /// The scene snapshot already contains the pose. Starting playback here
+    /// would rewind it and fire the initial cues a second time.
+    pub(super) fn restore_mechanism_sequences(
+        &mut self,
+        plays: &[MechanismSequencePlayback],
+    ) -> Result<(), String> {
+        let mut owners = std::collections::HashSet::new();
+        for play in plays {
+            let owner = play.owner;
+            if !owners.insert(owner) {
+                return Err(format!("duplicate mechanism timeline for #{owner}"));
+            }
+            let fields = self
+                .instances
+                .iter()
+                .find(|o| o.id == owner)
+                .and_then(|o| o.gameplay.get("Mechanism"))
+                .ok_or_else(|| format!("missing mechanism for timeline #{owner}"))?;
+            if self.mechanism_timeline(fields)?.as_deref() != Some(play.rel.as_str()) {
+                return Err(format!("timeline mismatch for mechanism #{owner}"));
+            }
+            let (asset, take) = self
+                .mechanism_sequence_asset(&play.rel)
+                .ok_or_else(|| format!("missing timeline for mechanism #{owner}"))?;
+            if !play.time.is_finite()
+                || !(0.0..asset.take_duration(take)).contains(&play.time)
+                || !(0.0..PLAY_FIXED_DT).contains(&play.accum)
+            {
+                return Err(format!("invalid timeline clock for mechanism #{owner}"));
+            }
+        }
+        self.mechanism_sequence_plays = plays.to_vec();
         Ok(())
     }
 
