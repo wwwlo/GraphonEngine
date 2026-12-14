@@ -785,6 +785,8 @@ fn readback_label(id: &str) -> Option<&'static str> {
         "gbuffer1" => Some("gbuffer1"),
         "gbuffer2" => Some("gbuffer2"),
         "depth" => Some("depth"),
+        "depth_transparent" => Some("depth transparent"),
+        "depth_merged" => Some("depth merged"),
         "ssao" => Some("ssao"),
         "velocity" => Some("velocity"),
         "mask" => Some("material mask"),
@@ -1045,7 +1047,7 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         // Glass-depth: копия depth → merged + стекло пишет глубину —
         // тоггл на стадии, чекбокс «Стекло» живёт у forward_transparent.
         "glass_depth" => flag(ui, &mut world.glass_depth_enabled, "TransparentDepth"),
-        "composite_depth" => {
+        "composite_depth" | "composite_depth_late" => {
             ui.weak("CompositeDepth = min(OpaqueDepth, TransparentDepth)");
         },
         // The HDR pyramid is a required producer of the transparent pass:

@@ -587,6 +587,10 @@ pub fn default_stages() -> Vec<Stage> {
             run: crate::passes::particles::run,
         },
         Stage {
+            name: "composite_depth_late",
+            run: crate::passes::composite_depth::run_late,
+        },
+        Stage {
             name: "volumetric_fog",
             run: crate::passes::volumetric_fog::run,
         },

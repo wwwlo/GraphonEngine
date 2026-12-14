@@ -4891,8 +4891,8 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         })
     }
 
-    /// Glass-depth (хвост «стекло в depth»): тот же модуль и vs_glass, но
-    /// без фрагмента — только запись глубины в rt.depth_merged. Лейаут —
+    /// Glass-depth: same vertex module, writing only TransparentDepth.
+    /// Fullscreen CompositeDepth is resolved separately. Layout —
     /// полный glass_sg: вершина читает instances/cull (группа 1).
     pub(crate) fn build_glass_depth_pipeline(
         &self,

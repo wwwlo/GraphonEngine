@@ -203,20 +203,28 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("нет видимых частиц");
         return;
     }
-    // Независимая от mesh-blend копия: soft/DepthFade читают глубину сцены,
-    // а depth-write pipelines далее пишут rt.depth без feedback. Выполняется
+    // Independent depth copies: soft/DepthFade sample the opaque snapshot,
+    // while depth-writing particle color pipelines use a separate writable
+    // test surface. OpaqueDepth must remain GBuffer-matched after particles.
+    // Выполняется
     // и для distortion-only кадров — volumetric_fog глубину не меняет.
     {
         let rt = &ctx.resources.rt;
         ctx.note_pass("particle scene depth copy");
+        let size = wgpu::Extent3d {
+            width: rt.size.0.max(1),
+            height: rt.size.1.max(1),
+            depth_or_array_layers: 1,
+        };
         ctx.encoder.copy_texture_to_texture(
             rt.depth_tex.as_image_copy(),
             rt.depth_fade_tex.as_image_copy(),
-            wgpu::Extent3d {
-                width: rt.size.0.max(1),
-                height: rt.size.1.max(1),
-                depth_or_array_layers: 1,
-            },
+            size,
+        );
+        ctx.encoder.copy_texture_to_texture(
+            rt.depth_tex.as_image_copy(),
+            rt.particle_depth_test_tex.as_image_copy(),
+            size,
         );
     }
     if !has_visible_mode(ctx, None) {
@@ -263,7 +271,7 @@ pub fn run(ctx: &mut FrameContext) {
             }),
         ],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: &rt.depth,
+            view: &rt.particle_depth_test,
             depth_ops: Some(wgpu::Operations {
                 load: wgpu::LoadOp::Load,
                 store: wgpu::StoreOp::Store,
@@ -325,9 +333,9 @@ pub fn run(ctx: &mut FrameContext) {
     run_merged_depth(ctx);
 }
 
-/// Позднее обновление merged-глубины только cutout-системами. SSR/GI уже
-/// завершены и ретроактивно не меняются; DOF/debug/поздние потребители видят
-/// частицы вместе с ранее записанным стеклом.
+/// Cutout particle depth is part of TransparentDepth, not OpaqueDepth or
+/// CompositeDepth. The subsequent composite_depth_late stage republishes
+/// min(opaque, glass+cutout particles) before fog/DoF.
 fn run_merged_depth(ctx: &mut FrameContext) {
     let runs: Vec<ParticleRun> = sorted_particle_runs(&ctx.snapshot.particles, None)
         .into_iter()
@@ -342,12 +350,12 @@ fn run_merged_depth(ctx: &mut FrameContext) {
     if runs.is_empty() {
         return;
     }
-    let stamp = ctx.gpu_stamp("particles merged depth");
+    let stamp = ctx.gpu_stamp("particles transparent depth");
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("particles merged depth"),
+        label: Some("particles transparent depth"),
         color_attachments: &[],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: &ctx.resources.rt.depth_merged,
+            view: &ctx.resources.rt.depth_transparent,
             depth_ops: Some(wgpu::Operations {
                 load: wgpu::LoadOp::Load,
                 store: wgpu::StoreOp::Store,

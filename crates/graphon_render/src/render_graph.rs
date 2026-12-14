@@ -262,6 +262,7 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "decals" => ("Декали", PassCategory::Geometry),
         "glass_depth" => ("TransparentDepth (стекло)", PassCategory::Occlusion),
         "composite_depth" => ("CompositeDepth resolve", PassCategory::Occlusion),
+        "composite_depth_late" => ("CompositeDepth после частиц", PassCategory::Occlusion),
         "depth_pyramid" => ("Пирамида глубины", PassCategory::Debug),
         "debug_wireframe" => ("Wireframe", PassCategory::Debug),
         "debug_overdraw" => ("Overdraw", PassCategory::Debug),
@@ -439,6 +440,13 @@ fn build_topology() -> Topology {
             format: "D32F",
             size_hint: "внутр",
             internal: false,
+        },
+        ResourceNode {
+            id: "particle_depth_test",
+            title: "Тест глубины частиц (копия opaque)",
+            format: "D32F",
+            size_hint: "внутр",
+            internal: true,
         },
         ResourceNode {
             id: "depth_merged",
@@ -1401,13 +1409,22 @@ fn build_topology() -> Topology {
     // --- Прозрачное и атмосфера ------------------------------------------------
     r(&mut topo, "particles", "depth", EdgeKind::SameFrame);
     r(&mut topo, "particles", "depth_fade", EdgeKind::SameFrame);
-    r(&mut topo, "particles", "depth_merged", EdgeKind::SameFrame);
+    r(&mut topo, "particles", "depth_transparent", EdgeKind::SameFrame);
     r(&mut topo, "particles", "velocity", EdgeKind::SameFrame);
     r(&mut topo, "particles", "mask", EdgeKind::SameFrame);
     r(&mut topo, "particles", "gi_applied", EdgeKind::SameFrame);
-    w(&mut topo, "particles", "depth");
+    w(&mut topo, "particles", "particle_depth_test");
     w(&mut topo, "particles", "depth_fade");
-    w(&mut topo, "particles", "depth_merged");
+    w(&mut topo, "particles", "depth_transparent");
+    for resource in ["depth", "depth_transparent"] {
+        r(
+            &mut topo,
+            "composite_depth_late",
+            resource,
+            EdgeKind::SameFrame,
+        );
+    }
+    w(&mut topo, "composite_depth_late", "depth_merged");
     w(&mut topo, "particles", "velocity");
     w(&mut topo, "particles", "mask");
     w(&mut topo, "particles", "gi_applied");
@@ -2439,6 +2456,16 @@ mod tests {
         )));
         assert!(topo.writes.contains(&(topo.pass("composite_depth"), merged)));
         assert!(!topo.writes.contains(&(topo.pass("glass_depth"), merged)));
+        let particles = topo.pass("particles");
+        let late = topo.pass("composite_depth_late");
+        assert!(topo.reads.contains(&(
+            late,
+            transparent,
+            EdgeKind::SameFrame,
+        )));
+        assert!(topo.writes.contains(&(particles, transparent)));
+        assert!(topo.writes.contains(&(late, merged)));
+        assert!(!topo.writes.contains(&(particles, depth)));
 
         let groups = include_str!("resources/groups.rs");
         let opaque_start = groups.find("let depth_pyramid_seed =").unwrap();

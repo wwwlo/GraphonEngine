@@ -627,6 +627,17 @@ fn enforce_composite_depth_dependencies(
             skips[resolve] = Some("нет валидной прозрачной глубины");
         }
     }
+    // A later composite pass reads the same transparent surface after the
+    // particles pass has optionally written cutout depth into it.
+    if let Some(late) = stage_names.iter().position(|name| *name == "composite_depth_late") {
+        if let Some(source) = source {
+            if source >= late || skips[source].is_some() {
+                skips[late] = Some("нет валидной прозрачной глубины");
+            }
+        } else {
+            skips[late] = Some("нет валидной прозрачной глубины");
+        }
+    }
 }
 
 /// A transparent draw must never sample an HDR pyramid whose producer was

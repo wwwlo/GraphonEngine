@@ -85,6 +85,10 @@ pub struct RenderTargets {
     /// before its raster pass. Opaque samples are never written here.
     pub depth_transparent: TextureView,
     pub depth_transparent_tex: Texture,
+    /// Per-particle color-pass depth test: starts from OpaqueDepth each
+    /// frame, but depth-writing particle pipelines never mutate rt.depth.
+    pub particle_depth_test: TextureView,
+    pub particle_depth_test_tex: Texture,
     /// CompositeDepth: min(OpaqueDepth, TransparentDepth), assembled by a
     /// fullscreen fragment-depth resolve. SSR/GI/AO retain pure rt.depth
     /// while composite consumers can include nearer glass.
@@ -765,6 +769,13 @@ impl RenderTargets {
             gbuffer_spec::DEPTH_FORMAT,
             internal,
         ));
+        let (particle_depth_test_tex, particle_depth_test) = rt_texture(
+            device,
+            "particle depth test",
+            gbuffer_spec::DEPTH_FORMAT,
+            internal,
+            TextureUsages::COPY_DST,
+        );
         // Composite depth is a third, independently allocated depth target.
         // Unlike the previous implementation it is never used as an
         // attachment during the transparent geometry draw.
@@ -1336,6 +1347,8 @@ impl RenderTargets {
             depth_tex,
             depth_transparent,
             depth_transparent_tex,
+            particle_depth_test,
+            particle_depth_test_tex,
             depth_merged,
             depth_merged_tex,
             composite_depth_pipeline,

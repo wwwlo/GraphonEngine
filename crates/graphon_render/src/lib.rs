@@ -178,6 +178,7 @@ mod tests {
                 "forward_opaque_resolve",
                 "material_passes_post_light",
                 "particles",
+                "composite_depth_late",
                 "volumetric_fog",
                 "particles_distortion",
                 "material_passes_post_fog",

@@ -101,8 +101,8 @@ pub(crate) fn create_particle_shadow_pipeline(
     })
 }
 
-/// Depth-only particle pass в rt.depth_merged после color. Отдельный проход
-/// сохраняет уже записанное стекло; копия rt.depth → merged здесь не нужна.
+/// Depth-only cutout particle pass in rt.depth_transparent after color.
+— No writes to the GBuffer-matched opaque depth or CompositeDepth.
 pub(crate) fn create_particle_merged_depth_pipeline(
     device: &Device,
     bgl_frame: &BindGroupLayout,
