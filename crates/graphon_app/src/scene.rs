@@ -3107,6 +3107,20 @@ nodes:
             scene.objects.iter().any(|object| object.material.emissive > 0.0),
             "missing SSR/GI emitter",
         );
+        assert!(
+            scene.objects.iter().any(|object| {
+                object.animation.is_some()
+                    && object.material.forward
+                    && object.surfaces.iter().all(|surface| surface.material.forward)
+            }),
+            "missing skinned animation with Forward material on every surface",
+        );
+        assert!(
+            scene.objects.iter().any(|object| {
+                object.transparent && object.material.tess.is_some()
+            }),
+            "missing transparent tessellated geometry",
+        );
     }
 
     /// Каждая .ges в assets/scenes (смоуки + тестовые карты) парсится,

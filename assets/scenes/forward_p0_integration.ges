@@ -414,7 +414,8 @@ nodes:
         - 0.85
         - 0.6
         - 0.4
-        roughness: 0.8
+        roughness: 0.4
+        forward: true
         metalness: 0.0
         emissive: 0.0
         checker: false
