@@ -40,7 +40,7 @@
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/forward_p0_validate.ps1 -Jobs 16
 ```
 
-Команды внутри: `cargo fmt --all -- --check`; `cargo build --locked --workspace --jobs 16`; `cargo build --locked --release --workspace --jobs 16`; `cargo test --locked --workspace --jobs 16`; GPU `ssr_temporal_smoke`, `gi_accum_smoke` (матрица `GRAPHON_GI_MATRIX=1`), `async_compute_smoke`, `screen_indirect_smoke`; затем `screenshot` с `GRAPHON_VIEWS=0,2,4,5,6,9,47` и тремя A/B вариантами Glass/GlassDepth. Любой ненулевой exit code — отказ приёмки.
+Команды внутри: `cargo fmt --all -- --check`; `cargo build --locked --workspace --jobs 16`; `cargo build --locked --release --workspace --jobs 16`; `cargo test --locked --workspace --jobs 16`; `cargo test --locked --release --workspace --jobs 16`; GPU `ssr_temporal_smoke`, `gi_accum_smoke` (матрица `GRAPHON_GI_MATRIX=1`), `async_compute_smoke` (one queue и native Vulkan `GRAPHON_ASYNC_COMPUTE=1`), `screen_indirect_smoke`, `tess_smoke`, `simulation_mesh_lod_gpu_smoke`, `nla_smoke`, `hashed_alpha_smoke`, `sg_two_sided_smoke`, `cloth_two_sided_smoke`, `material_pass_smoke`, `depth_fade_smoke` и `vfx_smoke` (также `GRAPHON_PARTICLE_SG=2`); затем `screenshot` с `GRAPHON_VIEWS=0,2,4,5,6,9,47` и тремя A/B вариантами Glass/GlassDepth. Любой ненулевой exit code — отказ приёмки.
 
 A/B инварианты: Glass On/Off **должны** различаться в Final, GlassDepth On/Off — в Depth, а opaque `LightBuffer` **не должен** зависеть от Glass toggle. Скрипт вычисляет sampled-pixel differences, исключает устаревшие снимки и сохраняет stderr/stdout, SHA и PNG в `artifacts/forward_p0_validation/<run_id>/`.
 

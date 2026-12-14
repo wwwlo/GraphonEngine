@@ -68,6 +68,7 @@ Invoke-Verified 'format' @('fmt','--all','--','--check')
 Invoke-Verified 'debug' @('build','--locked','--workspace','--jobs',"$Jobs")
 Invoke-Verified 'release' @('build','--locked','--release','--workspace','--jobs',"$Jobs")
 Invoke-Verified 'unit_full' @('test','--locked','--workspace','--jobs',"$Jobs")
+Invoke-Verified 'unit_release' @('test','--locked','--release','--workspace','--jobs',"$Jobs")
 
 # Live GPU A/B: existing renderer exercises Deferred/Forward permutations.
 Invoke-Verified 'gpu_ssr_matrix' @('run','--locked','--release','-p','graphon_app','--bin','ssr_temporal_smoke')
@@ -78,7 +79,49 @@ try {
     Remove-Item Env:\GRAPHON_GI_MATRIX -ErrorAction SilentlyContinue
 }
 Invoke-Verified 'gpu_async_compute' @('run','--locked','--release','-p','graphon_app','--bin','async_compute_smoke')
+# Native async has dedicated ownership/fences. A native SKIP must be
+# reported as missing hardware coverage rather than counting as PASS.
+$originalBackend = $env:WGPU_BACKEND
+$originalAsync = $env:GRAPHON_ASYNC_COMPUTE
+$env:WGPU_BACKEND = 'vulkan'
+$env:GRAPHON_ASYNC_COMPUTE = '1'
+try {
+    Invoke-Verified 'gpu_native_async' @('run','--locked','--release','-p','graphon_app','--bin','async_compute_smoke')
+} finally {
+    if ($null -eq $originalBackend) { Remove-Item Env:\WGPU_BACKEND -ErrorAction SilentlyContinue }
+    else { $env:WGPU_BACKEND = $originalBackend }
+    if ($null -eq $originalAsync) { Remove-Item Env:\GRAPHON_ASYNC_COMPUTE -ErrorAction SilentlyContinue }
+    else { $env:GRAPHON_ASYNC_COMPUTE = $originalAsync }
+}
+$nativeOutput = (Get-Content (Join-Path $logs 'gpu_native_async.out.log') -Raw) +
+    (Get-Content (Join-Path $logs 'gpu_native_async.err.log') -Raw)
+if ($nativeOutput -match '(?i)native.*SKIP|SKIP.*native|no dedicated compute') {
+    throw 'Dedicated Vulkan compute queue unavailable: native async cannot be accepted'
+}
 Invoke-Verified 'gpu_screen_indirect' @('run','--locked','--release','-p','graphon_app','--bin','screen_indirect_smoke')
+# Separate coverage for static/dynamic geometry, alpha cutout, SG,
+# two-sided cloth, multi-pass and particle depth/motion.
+foreach ($smoke in @(
+    'tess_smoke',
+    'simulation_mesh_lod_gpu_smoke',
+    'nla_smoke',
+    'hashed_alpha_smoke',
+    'sg_two_sided_smoke',
+    'cloth_two_sided_smoke',
+    'material_pass_smoke',
+    'depth_fade_smoke',
+    'vfx_smoke'
+)) {
+    Invoke-Verified ("gpu_" + $smoke) @('run','--locked','--release','-p','graphon_app','--bin',$smoke)
+}
+# Particle SG alpha-depth/velocity must be exercised with its dedicated
+# depth_write and motion vectors A/B, not only the default particle shader.
+$env:GRAPHON_PARTICLE_SG = '2'
+try {
+    Invoke-Verified 'gpu_particle_sg_depth_motion' @('run','--locked','--release','-p','graphon_app','--bin','vfx_smoke')
+} finally {
+    Remove-Item Env:\GRAPHON_PARTICLE_SG -ErrorAction SilentlyContinue
+}
 
 # The screenshot program supports a deterministic debug-view subset.
 $env:GRAPHON_SCENE = 'assets/scenes/forward_p0_integration.ges'
