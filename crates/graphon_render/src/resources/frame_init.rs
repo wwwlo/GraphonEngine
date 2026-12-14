@@ -15,6 +15,8 @@ pub(crate) use pipelines_geometry::{
     create_particle_merged_depth_pipeline, create_particle_pipeline,
     create_particle_shadow_pipeline, GeometryPipelines,
 };
+#[cfg(test)]
+pub(crate) use pipelines_geometry::default_forward_fill_source;
 use pipelines_light::LightPipelines;
 use pipelines_post::PostPipelines;
 use pipelines_trace::TracePipelines;
