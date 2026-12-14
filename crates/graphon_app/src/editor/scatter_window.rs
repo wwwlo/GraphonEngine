@@ -387,11 +387,17 @@ pub fn panel_body(
         .default_open(true)
         .show(ui, |ui| {
             let grass = &mut session.grass;
-            ui.add(
-                egui::Slider::new(&mut grass.radius_px, 8.0..=512.0)
-                    .text("Размер кисти, px")
-                    .integer(),
-            );
+            ui.checkbox(&mut grass.radius_in_meters, "Фиксированный размер в метрах");
+            if grass.radius_in_meters {
+                ui.add(egui::Slider::new(&mut grass.radius_m, 0.02..=100.0)
+                    .logarithmic(true).text("Радиус, м"));
+            } else {
+                ui.add(
+                    egui::Slider::new(&mut grass.radius_px, 8.0..=512.0)
+                        .text("Размер кисти, px")
+                        .integer(),
+                );
+            }
             // Живой мировой радиус — из прицела прошлого кадра (0 — прицел
             // не рисовался: курсор над UI/промах).
             let r = session.grass_world_radius_m;
