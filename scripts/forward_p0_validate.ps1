@@ -1,0 +1,179 @@
+#requires -Version 5.1
+<#
+GraphonEngine Forward P0 integration acceptance.
+Run from an authorized existing master workspace via Desktop Commander:
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/forward_p0_validate.ps1
+No clones, worktrees, checkouts, resets, or branch mutations are performed.
+Each command has its own stdout/stderr log. Exit nonzero on any failed gate.
+#>
+[CmdletBinding()]
+param(
+    [ValidateRange(1,16)][int]$Jobs = 16,
+    [ValidateRange(1,20)][int]$PixelStride = 4,
+    [string]$GoldenDir = ""
+)
+
+$ErrorActionPreference = 'Stop'
+Set-Location (Split-Path -Parent $PSScriptRoot)
+$repo = (Get-Location).Path
+$branch = (& git.exe branch --show-current).Trim()
+if ($LASTEXITCODE -ne 0 -or $branch -ne 'master') {
+    throw "P0 validation requires the authorized master workspace, found: '$branch'"
+}
+$sha = (& git.exe rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $sha -notmatch '^[0-9a-f]{40}$') {
+    throw 'Unable to identify exact Git commit'
+}
+$dirty = @(& git.exe status --porcelain --untracked-files=no)
+if ($LASTEXITCODE -ne 0 -or $dirty.Count -gt 0) {
+    throw 'Tracked files are dirty; build provenance would be ambiguous'
+}
+$cargoCmd = Get-Command cargo.exe -ErrorAction SilentlyContinue
+if ($cargoCmd) {
+    $cargo = $cargoCmd.Source
+} else {
+    $cargo = Join-Path $env:USERPROFILE '.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\cargo.exe'
+}
+if (!(Test-Path -LiteralPath $cargo)) {
+    throw "cargo.exe not found: $cargo"
+}
+$runId = (Get-Date -Format 'yyyyMMdd-HHmmss') + "-" + $sha.Substring(0,8)
+$logs = Join-Path $repo ("artifacts/forward_p0_validation/" + $runId)
+New-Item -ItemType Directory -Force -Path $logs | Out-Null
+"commit=$sha" | Set-Content -Encoding utf8 -Path (Join-Path $logs 'provenance.txt')
+"branch=master" | Add-Content -Path (Join-Path $logs 'provenance.txt')
+"cwd=$repo" | Add-Content -Path (Join-Path $logs 'provenance.txt')
+$results = New-Object System.Collections.Generic.List[string]
+
+function Invoke-Verified {
+    param([string]$Name, [string[]]$Arguments)
+    $out = Join-Path $logs ($Name + '.out.log')
+    $err = Join-Path $logs ($Name + '.err.log')
+    Write-Host "[P0] $Name : cargo $($Arguments -join ' ')"
+    $process = Start-Process -FilePath $cargo -ArgumentList $Arguments -WorkingDirectory $repo -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+    $results.Add("$Name=$($process.ExitCode)") | Out-Null
+    if ($process.ExitCode -ne 0) {
+        throw "$Name failed with exit code $($process.ExitCode); see $out and $err"
+    }
+    if ($Name.StartsWith('screenshot_')) {
+        $errorText = Get-Content -LiteralPath $err -Raw -ErrorAction SilentlyContinue
+        if ($errorText -match 'GRAPHON_SCENE.*демо-сцена') {
+            throw "$Name silently loaded the demo fallback, not the integration scene"
+        }
+    }
+}
+
+# Build/test gates. Test configuration and GPU driver stay in the machine logs.
+Invoke-Verified 'format' @('fmt','--all','--','--check')
+Invoke-Verified 'debug' @('build','--locked','--workspace','--jobs',"$Jobs")
+Invoke-Verified 'release' @('build','--locked','--release','--workspace','--jobs',"$Jobs")
+Invoke-Verified 'unit_full' @('test','--locked','--workspace','--jobs',"$Jobs")
+
+# Live GPU A/B: existing renderer exercises Deferred/Forward permutations.
+Invoke-Verified 'gpu_ssr_matrix' @('run','--locked','--release','-p','graphon_app','--bin','ssr_temporal_smoke')
+$env:GRAPHON_GI_MATRIX = '1'
+try {
+    Invoke-Verified 'gpu_gi_matrix' @('run','--locked','--release','-p','graphon_app','--bin','gi_accum_smoke')
+} finally {
+    Remove-Item Env:\GRAPHON_GI_MATRIX -ErrorAction SilentlyContinue
+}
+Invoke-Verified 'gpu_async_compute' @('run','--locked','--release','-p','graphon_app','--bin','async_compute_smoke')
+Invoke-Verified 'gpu_screen_indirect' @('run','--locked','--release','-p','graphon_app','--bin','screen_indirect_smoke')
+
+# The screenshot program supports a deterministic debug-view subset.
+$env:GRAPHON_SCENE = 'assets/scenes/forward_p0_integration.ges'
+$env:GRAPHON_VIEWS = '0,2,4,5,6,9,47'
+$env:GRAPHON_WARMUP = '4'
+$env:GRAPHON_TAA = '0'
+$env:GRAPHON_GI_MODE = 'ssrtgi'
+$env:GRAPHON_PT_FRAMES = '2'
+function Capture-Case([string]$Name, [string]$Glass, [string]$GlassDepth) {
+    $env:GRAPHON_GLASS = $Glass
+    $env:GRAPHON_GLASS_DEPTH = $GlassDepth
+    Invoke-Verified ("screenshot_" + $Name) @('run','--locked','--release','-p','graphon_app','--bin','screenshot')
+    $dest = Join-Path $logs $Name
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    $files = @(Get-ChildItem -Path (Join-Path $repo 'artifacts') -Filter 'phase1_*.png')
+    if ($files.Count -ne 7) {
+        throw "$Name expected 7 diagnostic screenshots, found $($files.Count)"
+    }
+    foreach ($item in $files) {
+        Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $dest $item.Name)
+    }
+}
+try {
+    Capture-Case 'glass_on' '1' '1'
+    Capture-Case 'glass_off' '0' '1'
+    Capture-Case 'glass_no_depth' '1' '0'
+} finally {
+    foreach ($name in @('GRAPHON_SCENE','GRAPHON_VIEWS','GRAPHON_WARMUP','GRAPHON_TAA','GRAPHON_GI_MODE','GRAPHON_PT_FRAMES','GRAPHON_GLASS','GRAPHON_GLASS_DEPTH')) {
+        Remove-Item -Path ("Env:\" + $name) -ErrorAction SilentlyContinue
+    }
+}
+
+# Pixel-level invariants are not an artistic golden, but they prevent
+# accidentally bypassing all glass, contaminating opaque HDR and depth gates.
+Add-Type -AssemblyName System.Drawing
+function Compare-Png([string]$A, [string]$B, [int]$Stride) {
+    $one = [System.Drawing.Bitmap]::new($A)
+    $two = [System.Drawing.Bitmap]::new($B)
+    try {
+        if ($one.Width -ne $two.Width -or $one.Height -ne $two.Height) {
+            throw "Image size mismatch: $A vs $B"
+        }
+        [long]$sum = 0
+        [long]$changed = 0
+        [long]$samples = 0
+        for ($y=0; $y -lt $one.Height; $y += $Stride) {
+            for ($x=0; $x -lt $one.Width; $x += $Stride) {
+                $c = $one.GetPixel($x,$y)
+                $d = $two.GetPixel($x,$y)
+                $delta = [Math]::Abs([int]$c.R-[int]$d.R) + [Math]::Abs([int]$c.G-[int]$d.G) + [Math]::Abs([int]$c.B-[int]$d.B)
+                $sum += $delta
+                if ($delta -ge 12) { $changed++ }
+                $samples++
+            }
+        }
+        [pscustomobject]@{
+            Samples = $samples
+            Changed = $changed
+            MeanRgbError = [Math]::Round($sum / [double](3*$samples),4)
+        }
+    } finally {
+        $one.Dispose()
+        $two.Dispose()
+    }
+}
+function Png([string]$Case, [string]$View) {
+    return Join-Path (Join-Path $logs $Case) ("phase1_" + $View + ".png")
+}
+$glassDiff = Compare-Png (Png 'glass_on' 'final') (Png 'glass_off' 'final') $PixelStride
+$depthDiff = Compare-Png (Png 'glass_on' 'depth') (Png 'glass_no_depth' 'depth') $PixelStride
+$opaqueDiff = Compare-Png (Png 'glass_on' 'light_buffer') (Png 'glass_off' 'light_buffer') $PixelStride
+$check = @(
+    "Glass final ON/OFF: $($glassDiff | ConvertTo-Json -Compress)"
+    "GlassDepth depth ON/OFF: $($depthDiff | ConvertTo-Json -Compress)"
+    "Opaque LightBuffer glass ON/OFF: $($opaqueDiff | ConvertTo-Json -Compress)"
+)
+$check | Set-Content -Path (Join-Path $logs 'visual_ab.txt') -Encoding utf8
+if ($glassDiff.Changed -lt 64) { throw 'Glass ON/OFF had no meaningful visible effect' }
+if ($depthDiff.Changed -lt 64) { throw 'TransparentDepth ON/OFF had no visible depth effect' }
+if ($opaqueDiff.Changed -gt 0) { throw 'Opaque HDR changed when only transparent glass was toggled' }
+
+# Only compare a golden after the user has explicitly approved one.
+# Never bless an unverified screenshot automatically.
+if ($GoldenDir) {
+    if (!(Test-Path -LiteralPath $GoldenDir)) { throw "Golden directory missing: $GoldenDir" }
+    foreach ($case in @('glass_on','glass_off','glass_no_depth')) {
+        foreach ($file in Get-ChildItem (Join-Path $logs $case) -Filter 'phase1_*.png') {
+            $golden = Join-Path (Join-Path $GoldenDir $case) $file.Name
+            if (!(Test-Path -LiteralPath $golden)) { throw "Golden missing: $golden" }
+            $diff = Compare-Png $file.FullName $golden $PixelStride
+            if ($diff.MeanRgbError -gt 2.0) {
+                throw "Visual regression: $case/$($file.Name) mean RGB error=$($diff.MeanRgbError)"
+            }
+        }
+    }
+}
+$results | Set-Content -Path (Join-Path $logs 'summary.txt') -Encoding utf8
+Write-Host "[P0] ALL GATES PASSED for $sha. Logs: $logs"
