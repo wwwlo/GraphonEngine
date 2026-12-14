@@ -292,7 +292,7 @@ pub(crate) fn ges_scatter_host(
                         material: v.material.as_ref().map(|m| ges_material(m, reg)),
                     })
                     .collect(),
-                density: t.density,
+                variant_weights: t.variant_weights.clone(),                density: t.density,
                 spacing: t.spacing,
                 slope_max_deg: t.slope_max_deg,
                 slope_min_deg: t.slope_min_deg,
@@ -347,7 +347,7 @@ pub(crate) fn scene_scatter_host(
                 };
                 crate::scene::SceneScatterType {
                     variants,
-                    density: t.density,
+                    variant_weights: t.variant_weights.clone(),                    density: t.density,
                     spacing: t.spacing,
                     slope_max_deg: t.slope_max_deg,
                     slope_min_deg: t.slope_min_deg,
