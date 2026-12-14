@@ -2363,16 +2363,52 @@ pub(crate) fn asset_context_menu(
             session.browser.listing = None;
             ui.close();
         }
-        let collections: Vec<String> = session.browser.settings
-            .asset_collections.keys().cloned().collect();
+        let collections = session.browser.settings.asset_collection_names();
         if !collections.is_empty() {
-            ui.menu_button("Добавить в коллекцию", |ui| {
+            let mut selected_rels = vec![rel.to_string()];
+            if session.browser.is_key_selected(&format!("file:{rel}"))
+                || session
+                    .browser
+                    .selected_extra
+                    .iter()
+                    .any(|key| key.strip_prefix("file:").unwrap_or(key).split('#').next() == Some(rel))
+            {
+                for key in session.browser.selected_keys() {
+                    let raw = key.strip_prefix("file:").unwrap_or(&key);
+                    let selected_rel = raw.split('#').next().unwrap_or(raw);
+                    if !selected_rel.is_empty()
+                        && !selected_rels.iter().any(|value| value == selected_rel)
+                    {
+                        selected_rels.push(selected_rel.to_string());
+                    }
+                }
+            }
+            let selected_uids: Vec<u64> = selected_rels
+                .iter()
+                .filter_map(|path| world.asset_db.entry_of_rel(path).map(|entry| entry.uid))
+                .collect();
+            ui.menu_button("Коллекции", |ui| {
                 for name in collections {
-                    let included = session.browser.settings.asset_collections
-                        .get(&name).is_some_and(|list| list.iter().any(|p| p == rel));
-                    let text = if included { format!("✓ {name}") } else { name.clone() };
+                    let members = session.browser.settings.collection_uids(&name);
+                    let all_included = !selected_uids.is_empty()
+                        && selected_uids.iter().all(|uid| members.contains(uid));
+                    let text = if all_included {
+                        format!("✓ {name}")
+                    } else {
+                        name.clone()
+                    };
                     if ui.button(text).clicked() {
-                        session.browser.settings.toggle_asset_in_collection(&name, rel);
+                        if all_included {
+                            session
+                                .browser
+                                .settings
+                                .remove_asset_uids_from_collection(&name, &selected_uids);
+                        } else {
+                            session
+                                .browser
+                                .settings
+                                .add_asset_uids_to_collection(&name, &selected_uids);
+                        }
                         session.browser.settings.save();
                         session.browser.listing = None;
                         ui.close();

@@ -106,10 +106,130 @@ pub const FAVORITES_REL: &str = ":favorites";
 /// Virtual folder of mesh assets in the active scene.
 pub const ON_LEVEL_REL: &str = ":on_level";
 pub const RECENT_REL: &str = ":recent";
+/// Assets ordered by import/creation/first-discovery time, not usage history.
+pub const RECENTLY_ADDED_REL: &str = ":recently_added";
 pub const SPAWN_REL: &str = ":spawn";
 pub const COLLECTION_PREFIX: &str = ":collection/";
 /// Сторона 3D-превью меша — согласована с graphon_render::preview.
 pub const PREVIEW_SIZE: usize = 128;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum RecentlyAddedRange {
+    Today,
+    #[default]
+    Last24Hours,
+    Last7Days,
+    Last30Days,
+}
+
+impl RecentlyAddedRange {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Today => "Сегодня",
+            Self::Last24Hours => "Последние 24 часа",
+            Self::Last7Days => "Последние 7 дней",
+            Self::Last30Days => "Последние 30 дней",
+        }
+    }
+
+    fn accepts(self, timestamp: u64, now: u64) -> bool {
+        if timestamp == 0 {
+            return false;
+        }
+        let age = now.saturating_sub(timestamp);
+        match self {
+            // Calendar-local midnight would need a timezone dependency; the
+            // editor intentionally uses a rolling UTC day for deterministic
+            // project behaviour. "Last 24 Hours" is kept as a separate UX
+            // preset and may span the previous date.
+            Self::Today => age <= 86_400,
+            Self::Last24Hours => age <= 86_400,
+            Self::Last7Days => age <= 7 * 86_400,
+            Self::Last30Days => age <= 30 * 86_400,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct AdvancedFilters {
+    kinds: Vec<String>,
+    tags: Vec<String>,
+    extensions: Vec<String>,
+    min_size: Option<u64>,
+    max_size: Option<u64>,
+    modified_days: Option<u32>,
+    created_days: Option<u32>,
+    import_status: Option<String>,
+    used: Option<bool>,
+    missing: Option<bool>,
+    duplicate: Option<bool>,
+}
+
+impl AdvancedFilters {
+    fn is_empty(&self) -> bool {
+        self.kinds.is_empty()
+            && self.tags.is_empty()
+            && self.extensions.is_empty()
+            && self.min_size.is_none()
+            && self.max_size.is_none()
+            && self.modified_days.is_none()
+            && self.created_days.is_none()
+            && self.import_status.is_none()
+            && self.used.is_none()
+            && self.missing.is_none()
+            && self.duplicate.is_none()
+    }
+
+    fn to_query_expr(&self) -> query::QueryExpr {
+        use query::{CompareOp as Op, QueryExpr as Expr, QueryField as Field, QueryTerm as Term};
+        let mut and = Vec::new();
+        let ors = |field, values: &[String]| {
+            Expr::Or(values.iter().map(|value| Expr::Term(Term {
+                field,
+                op: Op::Contains,
+                value: value.clone(),
+            })).collect())
+        };
+        if !self.kinds.is_empty() {
+            and.push(ors(Field::Type, &self.kinds));
+        }
+        for tag in &self.tags {
+            and.push(Expr::Term(Term { field: Field::Tag, op: Op::Contains, value: tag.clone() }));
+        }
+        if !self.extensions.is_empty() {
+            and.push(ors(Field::Ext, &self.extensions));
+        }
+        if let Some(size) = self.min_size {
+            and.push(Expr::Term(Term { field: Field::Size, op: Op::Gt, value: size.to_string() }));
+        }
+        if let Some(size) = self.max_size {
+            and.push(Expr::Term(Term { field: Field::Size, op: Op::Lt, value: size.to_string() }));
+        }
+        if let Some(days) = self.modified_days {
+            and.push(Expr::Term(Term { field: Field::Modified, op: Op::Lt, value: format!("{days}d") }));
+        }
+        if let Some(days) = self.created_days {
+            and.push(Expr::Term(Term { field: Field::Created, op: Op::Lt, value: format!("{days}d") }));
+        }
+        if let Some(status) = &self.import_status {
+            and.push(Expr::Term(Term { field: Field::ImportStatus, op: Op::Eq, value: status.clone() }));
+        }
+        for (field, value) in [
+            (Field::Used, self.used),
+            (Field::Missing, self.missing),
+            (Field::Duplicate, self.duplicate),
+        ] {
+            if let Some(value) = value {
+                and.push(Expr::Term(Term { field, op: Op::Eq, value: value.to_string() }));
+            }
+        }
+        match and.len() {
+            0 => Expr::True,
+            1 => and.pop().unwrap(),
+            _ => Expr::And(and),
+        }
+    }
+}
 
 /// Хранилище готовых 3D-превью (ключ — имя меша в библиотеке). Общее для
 /// редактора (чтение → TextureHandle) и рендер-потока (запись результатов
@@ -772,6 +892,7 @@ mod fs_ops;
 mod fs_tests;
 mod icons;
 mod import_params;
+pub(crate) mod query;
 #[cfg(test)]
 pub(crate) mod tests;
 mod tiles;
@@ -844,8 +965,21 @@ pub struct Browser {
     expanded: HashSet<String>,
     /// Кэш листинга текущей папки/поиска (None — пересканировать).
     listing: Option<std::sync::Arc<Vec<AssetEntry>>>,
-    /// Read-once catalog for cross-folder search and virtual views.
+    /// UI catalog derived from the persistent AssetDatabase, never from a
+    /// recursive filesystem walk during search/filter/navigation.
     catalog: Option<Vec<AssetEntry>>,
+    index_revision: u64,
+    indexed_records: HashMap<String, crate::asset_db::AssetEntry>,
+    refs_snapshot: crate::refs_index::RefsIndex,
+    refs_signature: u64,
+    duplicate_hashes: HashSet<u64>,
+    missing_targets: HashSet<String>,
+    collections_migrated: bool,
+    recently_added_range: RecentlyAddedRange,
+    filter_panel_open: bool,
+    advanced_filters: AdvancedFilters,
+    query_error: Option<String>,
+    search_history: Vec<String>,
     render_tiles: Arc<Vec<BrowserTile>>,
     render_dirty: bool,
     render_lod: HashSet<String>,
@@ -853,6 +987,8 @@ pub struct Browser {
     sort_by: BrowserSort,
     sort_desc: bool,
     new_collection_name: String,
+    collection_editing: Option<String>,
+    collection_edit_buffer: String,
     tag_input: String,
     recent_selection: Option<String>,
     /// Поиск по всему дереву (непустой — сетка показывает его результаты).
@@ -875,6 +1011,10 @@ pub struct Browser {
     lod_expanded: HashSet<String>,
     /// Все папки дерева — кэш для дерева без ре-скана на кадр.
     tree_dirs: Vec<String>,
+    /// Per-folder catalog offsets; directory navigation does not scan all assets.
+    folder_files: HashMap<String, Vec<usize>>,
+    /// Per-folder child directories; avoids scanning the full tree on navigation.
+    folder_subdirs: HashMap<String, Vec<String>>,
     /// Декодированные миниатюры PNG (rel → None = файл не читается).
     thumb_images: HashMap<String, Option<egui::ColorImage>>,
     /// Read-only decode на фоновом worker; запускается при первой миниатюре.
@@ -1207,99 +1347,245 @@ impl Browser {
         fav_changed
     }
 
-    /// Готовый листинг для сетки: поиск по дереву, «Избранное» либо
-    /// текущая папка (с фильтром типов, этап 15e).
+    fn refs_signature(refs: &crate::refs_index::RefsIndex) -> u64 {
+        let uses_edges: usize = refs.uses_of.values().map(Vec::len).sum();
+        let user_edges: usize = refs.users_of.values().map(Vec::len).sum();
+        ((refs.uses_of.len() as u64) << 48)
+            ^ ((refs.users_of.len() as u64) << 32)
+            ^ ((uses_edges as u64) << 16)
+            ^ user_edges as u64
+    }
+
+    fn ui_entry_from_index(entry: &crate::asset_db::AssetEntry) -> Option<AssetEntry> {
+        // Source-only formats remain import inputs, not duplicate visual
+        // entries beside their native generated asset.
+        if matches!(entry.extension.as_str(), "blend" | "xml") {
+            return None;
+        }
+        let kind = classify(&entry.file_name)?;
+        let modified = (entry.mtime != 0).then(|| {
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(entry.mtime)
+        });
+        Some(AssetEntry {
+            name: entry.file_name.clone(),
+            rel: entry.rel.clone(),
+            kind,
+            size: entry.size,
+            modified,
+        })
+    }
+
+    /// Refresh the in-memory browser view only when the authoritative
+    /// AssetDatabase or dependency index changed. This is the boundary that
+    /// removes recursive filesystem scanning from search/filter/navigation.
+    fn sync_index(&mut self, world: &World, refs: &crate::refs_index::RefsIndex) {
+        // Retry unresolved legacy paths after an index change: a temporarily
+        // missing asset can reappear without restarting the editor.
+        if !self.collections_migrated || self.index_revision != world.asset_db.revision {
+            if self
+                .settings
+                .migrate_asset_collections_to_uids(&world.asset_db)
+            {
+                self.settings.save();
+            }
+            self.collections_migrated = true;
+        }
+
+        if self.index_revision != world.asset_db.revision || self.catalog.is_none() {
+            self.indexed_records = world.asset_db.records.clone();
+            let mut catalog: Vec<AssetEntry> = world
+                .asset_db
+                .all_entries()
+                .filter_map(Self::ui_entry_from_index)
+                .collect();
+            catalog.sort_by(|a, b| a.rel.cmp(&b.rel));
+            self.folder_files.clear();
+            for (index, entry) in catalog.iter().enumerate() {
+                self.folder_files
+                    .entry(parent_of(&entry.rel).to_string())
+                    .or_default()
+                    .push(index);
+            }
+            self.catalog = Some(catalog);
+            self.duplicate_hashes = query::duplicate_hashes(world.asset_db.all_entries());
+            self.index_revision = world.asset_db.revision;
+            self.listing = None;
+            self.render_dirty = true;
+
+            // Folder tree is derived from indexed paths, including every
+            // ancestor. No file stat/read is needed here.
+            let mut dirs = HashSet::new();
+            for rel in self.indexed_records.keys() {
+                let mut parent = parent_of(rel);
+                while !parent.is_empty() {
+                    dirs.insert(parent.to_string());
+                    parent = parent_of(parent);
+                }
+            }
+            let mut dirs: Vec<String> = dirs.into_iter().collect();
+            dirs.sort_by_key(|dir| dir.to_ascii_lowercase());
+            self.folder_subdirs.clear();
+            for dir in &dirs {
+                self.folder_subdirs
+                    .entry(parent_of(dir).to_string())
+                    .or_default()
+                    .push(dir.clone());
+            }
+            self.tree_dirs = dirs;
+        }
+
+        let refs_signature = Self::refs_signature(refs);
+        if refs_signature != self.refs_signature {
+            self.refs_snapshot = refs.clone();
+            let indexed_paths: HashSet<String> = self.indexed_records.keys().cloned().collect();
+            self.missing_targets = query::missing_targets(&self.refs_snapshot, &indexed_paths);
+            self.refs_signature = refs_signature;
+            self.listing = None;
+        }
+    }
+
+    fn indexed_folder_entries(&self, rel: &str) -> Vec<AssetEntry> {
+        let mut out = Vec::new();
+        if let Some(dirs) = self.folder_subdirs.get(rel) {
+            out.extend(dirs.iter().map(|dir| {
+                AssetEntry::new(last_seg(dir).to_string(), dir.clone(), AssetKind::Folder, None)
+            }));
+        }
+        if let (Some(catalog), Some(indices)) = (&self.catalog, self.folder_files.get(rel)) {
+            out.extend(indices.iter().filter_map(|&index| catalog.get(index).cloned()));
+        }
+        out
+    }
+
+    fn combined_query(&mut self) -> query::QueryExpr {
+        let text = self.search.trim();
+        let parsed = if text.is_empty() {
+            query::QueryExpr::True
+        } else {
+            match query::parse(text) {
+                Ok(expr) => {
+                    self.query_error = None;
+                    expr
+                }
+                Err(error) => {
+                    self.query_error = Some(error.to_string());
+                    return query::QueryExpr::Not(Box::new(query::QueryExpr::True));
+                }
+            }
+        };
+        let advanced = self.advanced_filters.to_query_expr();
+        match (parsed, advanced) {
+            (query::QueryExpr::True, rhs) => rhs,
+            (lhs, query::QueryExpr::True) => lhs,
+            (lhs, rhs) => query::QueryExpr::And(vec![lhs, rhs]),
+        }
+    }
+
+    /// Готовый листинг для сетки: поиск по persistent index, виртуальные
+    /// папки либо текущая папка. Файловая система здесь не обходится.
     fn ensure_listing(&mut self) {
         if self.listing.is_some() {
             return;
         }
-        let root = PathBuf::from(ROOT);
-        let full = !self.search.trim().is_empty()
-            || self.cwd == FAVORITES_REL
-            || self.cwd == ON_LEVEL_REL
-            || self.cwd == RECENT_REL
-            || self.cwd == SPAWN_REL
-            || self.cwd.starts_with(COLLECTION_PREFIX);
-        if full && self.catalog.is_none() {
-            let mut catalog = Vec::new();
-            walk_files(&root, "", &mut catalog);
-            self.catalog = Some(catalog);
-        }
-        let mut entries = if !self.search.trim().is_empty() {
-            self.catalog
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .filter(|e| {
-                    matches_asset_query_with_tags(e, self.search.trim(), &self.settings.asset_tags)
-                })
-                .cloned()
-                .collect::<Vec<_>>()
+        let search_active = !self.search.trim().is_empty();
+        let catalog = self.catalog.as_deref().unwrap_or_default();
+        let mut entries = if search_active {
+            catalog.to_vec()
         } else if self.cwd == BUILTIN_REL {
             Vec::new()
         } else if self.cwd == FAVORITES_REL {
-            self.catalog
-                .as_deref()
-                .unwrap_or_default()
+            catalog
                 .iter()
-                .filter(|e| self.settings.favorite_assets.contains(&e.rel))
+                .filter(|entry| self.settings.favorite_assets.contains(&entry.rel))
                 .cloned()
                 .collect()
         } else if self.cwd == RECENT_REL {
-            self.catalog
-                .as_deref()
-                .unwrap_or_default()
+            catalog
                 .iter()
-                .filter(|e| self.settings.recent_assets.contains(&e.rel))
+                .filter(|entry| self.settings.recent_assets.contains(&entry.rel))
                 .cloned()
-                .collect::<Vec<_>>()
-        } else if let Some(collection) = self.cwd.strip_prefix(COLLECTION_PREFIX) {
-            self.catalog
-                .as_deref()
-                .unwrap_or_default()
+                .collect()
+        } else if self.cwd == RECENTLY_ADDED_REL {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |duration| duration.as_secs());
+            catalog
                 .iter()
-                .filter(|e| {
-                    self.settings
-                        .asset_collections
-                        .get(collection)
-                        .is_some_and(|members| members.contains(&e.rel))
+                .filter(|entry| {
+                    self.indexed_records.get(&entry.rel).is_some_and(|record| {
+                        let timestamp = record.imported.max(record.created).max(record.discovered);
+                        self.recently_added_range.accepts(timestamp, now)
+                    })
                 })
                 .cloned()
-                .collect::<Vec<_>>()
-        } else if self.cwd == SPAWN_REL {
-            self.catalog
-                .as_deref()
-                .unwrap_or_default()
+                .collect()
+        } else if let Some(collection) = self.cwd.strip_prefix(COLLECTION_PREFIX) {
+            // Hash membership prevents O(library size * collection size) scans.
+            let members: HashSet<u64> = self
+                .settings
+                .collection_uids(collection)
                 .iter()
-                .filter(|e| matches!(e.kind, AssetKind::Mesh | AssetKind::Prefab))
+                .copied()
+                .collect();
+            catalog
+                .iter()
+                .filter(|entry| {
+                    self.indexed_records
+                        .get(&entry.rel)
+                        .is_some_and(|record| members.contains(&record.uid))
+                })
                 .cloned()
-                .collect::<Vec<_>>()
-        } else if self.cwd == ON_LEVEL_REL {
-            self.catalog
-                .as_deref()
-                .unwrap_or_default()
+                .collect()
+        } else if self.cwd == SPAWN_REL {
+            catalog
                 .iter()
-                .filter(|e| self.scene_counts.contains_key(&e.rel))
+                .filter(|entry| matches!(entry.kind, AssetKind::Mesh | AssetKind::Prefab))
+                .cloned()
+                .collect()
+        } else if self.cwd == ON_LEVEL_REL {
+            catalog
+                .iter()
+                .filter(|entry| self.scene_counts.contains_key(&entry.rel))
                 .cloned()
                 .collect()
         } else {
-            scan_dir(&root, &self.cwd)
+            self.indexed_folder_entries(&self.cwd)
         };
-        if self.tree_dirs.is_empty() {
-            let mut dirs = Vec::new();
-            walk_dirs(&root, "", &mut dirs);
-            self.tree_dirs = dirs;
+
+        if search_active || !self.advanced_filters.is_empty() {
+            let expr = self.combined_query();
+            let runtime =
+                query::QueryRuntime::new(&self.refs_snapshot, &self.duplicate_hashes, &self.missing_targets);
+            entries.retain(|entry| {
+                self.indexed_records
+                    .get(&entry.rel)
+                    .is_some_and(|record| query::evaluate(&expr, record, &runtime))
+            });
+        } else {
+            self.query_error = None;
         }
+
         if self.cwd != BUILTIN_REL {
-            entries.retain(|e| self.filters.allows(e.kind));
+            entries.retain(|entry| self.filters.allows(entry.kind));
         }
-        if self.cwd == RECENT_REL && self.search.trim().is_empty() {
+        if self.cwd == RECENT_REL && !search_active {
             entries.sort_by_key(|entry| {
                 self.settings
                     .recent_assets
                     .iter()
                     .position(|rel| rel == &entry.rel)
                     .unwrap_or(usize::MAX)
+            });
+        } else if self.cwd == RECENTLY_ADDED_REL && !search_active {
+            entries.sort_by(|a, b| {
+                let timestamp = |entry: &AssetEntry| {
+                    self.indexed_records
+                        .get(&entry.rel)
+                        .map_or(0, |record| record.imported.max(record.created).max(record.discovered))
+                };
+                timestamp(b)
+                    .cmp(&timestamp(a))
+                    .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
             });
         } else {
             sort_asset_entries(&mut entries, self.sort_by, self.sort_desc);
@@ -1359,6 +1645,19 @@ impl Browser {
     pub(crate) fn select_single(&mut self, key: &str) {
         self.selected = Some(key.to_string());
         self.selected_extra.clear();
+    }
+
+    pub(crate) fn is_key_selected(&self, key: &str) -> bool {
+        self.selected.as_deref() == Some(key)
+            || self.selected_extra.iter().any(|value| value == key)
+    }
+
+    pub(crate) fn selected_keys(&self) -> Vec<String> {
+        self.selected
+            .iter()
+            .chain(self.selected_extra.iter())
+            .cloned()
+            .collect()
     }
 
     /// Клик по тайлу: без модификаторов — одиночный выбор; Ctrl — тогл
@@ -1630,6 +1929,7 @@ pub fn browser_float_ui(
         return;
     }
     session.browser.poll_thumbs();
+    session.browser.sync_index(world, &session.refs);
     session.browser.ensure_listing();
     const CB_TITLE: &str = "Ассеты";
     let saved = session.float_rect_of(CB_TITLE);
@@ -1699,6 +1999,8 @@ fn browser_body_ui(
     session: &mut EditorSession,
     previews: &PreviewStore,
 ) {
+    // Sync persistent asset/dependency index before any listing rebuild.
+    session.browser.sync_index(world, &session.refs);
     // Порядок тайлов для Shift-диапазона — до любых кликов этого кадра.
     session.browser.refresh_scene_assets(world);
     session.browser.rebuild_order();
@@ -2250,6 +2552,16 @@ fn tree_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         }
     });
     ui.horizontal(|ui| {
+        ui.label("+");
+        ui.add_space(16.0);
+        if ui
+            .selectable_label(cwd == RECENTLY_ADDED_REL, "Недавно добавленные")
+            .clicked()
+        {
+            session.browser.navigate(RECENTLY_ADDED_REL);
+        }
+    });
+    ui.horizontal(|ui| {
         paint_cube_icon(ui);
         ui.add_space(16.0);
         if ui.selectable_label(cwd == SPAWN_REL, "Spawn").clicked() {
@@ -2263,34 +2575,83 @@ fn tree_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                     .desired_width(88.0)
                     .hint_text("Название"),
             );
-            if ui.small_button("+").clicked() {
+            if ui.small_button("+").on_hover_text("Создать коллекцию").clicked() {
                 let name = session.browser.new_collection_name.trim().to_string();
                 if session.browser.settings.create_asset_collection(&name) {
                     session.browser.settings.save();
                     session.browser.new_collection_name.clear();
+                    session.browser.listing = None;
                 }
             }
+            if ui
+                .small_button("A-Z")
+                .on_hover_text("Сортировать коллекции")
+                .clicked()
+            {
+                session.browser.settings.sort_asset_collections();
+                session.browser.settings.save();
+            }
         });
-        let names: Vec<String> = session
-            .browser
-            .settings
-            .asset_collections
-            .keys()
-            .cloned()
-            .collect();
+        let names = session.browser.settings.asset_collection_names();
         for name in names {
+            let rel = format!("{COLLECTION_PREFIX}{name}");
+            let editing = session.browser.collection_editing.as_deref() == Some(name.as_str());
             ui.horizontal(|ui| {
-                let rel = format!("{COLLECTION_PREFIX}{name}");
+                if editing {
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut session.browser.collection_edit_buffer)
+                            .desired_width(105.0),
+                    );
+                    let accept = edit.lost_focus()
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    if accept || ui.small_button("✓").clicked() {
+                        let new_name = session.browser.collection_edit_buffer.trim().to_string();
+                        if session.browser.settings.rename_asset_collection(&name, &new_name) {
+                            if session.browser.cwd == rel {
+                                session.browser.cwd = format!("{COLLECTION_PREFIX}{new_name}");
+                            }
+                            session.browser.settings.save();
+                            session.browser.listing = None;
+                        }
+                        session.browser.collection_editing = None;
+                    }
+                    if ui.small_button("×").on_hover_text("Отменить").clicked() {
+                        session.browser.collection_editing = None;
+                    }
+                    return;
+                }
                 if ui.selectable_label(cwd == rel, &name).clicked() {
                     session.browser.navigate(&rel);
+                }
+                if ui.small_button("✎").on_hover_text("Переименовать").clicked() {
+                    session.browser.collection_editing = Some(name.clone());
+                    session.browser.collection_edit_buffer = name.clone();
+                }
+                if ui.small_button("⧉").on_hover_text("Дублировать").clicked() {
+                    let existing = session.browser.settings.asset_collection_names();
+                    let base = format!("{name} Copy");
+                    let mut duplicate = base.clone();
+                    let mut suffix = 2usize;
+                    while existing.iter().any(|value| value.eq_ignore_ascii_case(&duplicate)) {
+                        duplicate = format!("{base} {suffix}");
+                        suffix += 1;
+                    }
+                    if session
+                        .browser
+                        .settings
+                        .duplicate_asset_collection(&name, &duplicate)
+                    {
+                        session.browser.settings.save();
+                    }
                 }
                 if ui
                     .small_button("×")
                     .on_hover_text("Удалить коллекцию, сохранив ассеты")
                     .clicked()
                 {
-                    session.browser.settings.asset_collections.remove(&name);
-                    session.browser.settings.save();
+                    if session.browser.settings.remove_asset_collection(&name) {
+                        session.browser.settings.save();
+                    }
                     if session.browser.cwd == rel {
                         session.browser.navigate("");
                     }

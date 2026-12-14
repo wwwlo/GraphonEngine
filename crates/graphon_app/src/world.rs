@@ -4774,7 +4774,7 @@ impl World {
         // читает файлы с диска — контент и так свежий; stale здесь —
         // диагностика и работа для runtime-конверсий (.blend переконвертируется
         // лениво при загрузке, см. blend::ensure_glb).
-        let asset_db = crate::asset_db::AssetDatabase::scan(std::path::Path::new(
+        let asset_db = crate::asset_db::AssetDatabase::load_or_scan(std::path::Path::new(
             crate::asset_ids::ASSETS_ROOT,
         ));
         (assets, asset_db)

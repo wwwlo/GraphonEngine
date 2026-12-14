@@ -756,9 +756,17 @@ pub struct EditorSettings {
     /// Recently inspected assets, newest first (independent of scene history).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_assets: Vec<String>,
-    /// Named virtual collections of asset-relative paths.
+    /// Legacy path-based collections. Kept only for backwards-compatible
+    /// deserialization/migration; production Content Browser writes UIDs to
+    /// `asset_collections_uid` instead.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub asset_collections: BTreeMap<String, Vec<String>>,
+    /// Canonical collections: stable asset UIDs survive rename/move.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub asset_collections_uid: BTreeMap<String, Vec<u64>>,
+    /// Explicit sidebar order. Missing names are appended deterministically.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asset_collection_order: Vec<String>,
     /// User-defined tags for the asset browser; keys are relative asset paths.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub asset_tags: BTreeMap<String, Vec<String>>,
@@ -910,24 +918,221 @@ impl EditorSettings {
         self.recent_assets.truncate(32);
     }
 
+    fn has_asset_collection_name(&self, name: &str) -> bool {
+        self.asset_collections_uid
+            .keys()
+            .chain(self.asset_collections.keys())
+            .any(|key| key.eq_ignore_ascii_case(name))
+    }
+
     pub fn create_asset_collection(&mut self, name: &str) -> bool {
         let name = name.trim();
         if name.is_empty()
             || name.len() > 64
             || name.chars().any(|c| matches!(c, '/' | '\\' | ':' | '\n'))
-            || self
-                .asset_collections
-                .keys()
-                .any(|k| k.eq_ignore_ascii_case(name))
+            || self.has_asset_collection_name(name)
         {
             return false;
         }
-        self.asset_collections.insert(name.to_string(), Vec::new());
+        self.asset_collections_uid
+            .insert(name.to_string(), Vec::new());
+        self.asset_collection_order.push(name.to_string());
         true
     }
 
+    /// Convert legacy path members to stable UIDs. Paths that cannot be
+    /// resolved are intentionally retained in the legacy field so a
+    /// temporarily missing asset can migrate on a later editor run.
+    pub fn migrate_asset_collections_to_uids(
+        &mut self,
+        db: &crate::asset_db::AssetDatabase,
+    ) -> bool {
+        let mut changed = false;
+        let names: Vec<String> = self.asset_collections.keys().cloned().collect();
+        for name in names {
+            let legacy = self.asset_collections.get(&name).cloned().unwrap_or_default();
+            let canonical = self.asset_collections_uid.entry(name.clone()).or_default();
+            let mut unresolved = Vec::new();
+            for rel in legacy {
+                match db.entry_of_rel(&rel) {
+                    Some(entry) => {
+                        if !canonical.contains(&entry.uid) {
+                            canonical.push(entry.uid);
+                            changed = true;
+                        }
+                    }
+                    None => unresolved.push(rel),
+                }
+            }
+            canonical.sort_unstable();
+            canonical.dedup();
+            if unresolved.is_empty() {
+                if self.asset_collections.remove(&name).is_some() {
+                    changed = true;
+                }
+            } else if self.asset_collections.get(&name) != Some(&unresolved) {
+                self.asset_collections.insert(name.clone(), unresolved);
+                changed = true;
+            }
+        }
+
+        let mut order_seen = std::collections::BTreeSet::new();
+        self.asset_collection_order.retain(|name| {
+            let exists = self.asset_collections_uid.contains_key(name)
+                || self.asset_collections.contains_key(name);
+            exists && order_seen.insert(name.clone())
+        });
+        let mut missing: Vec<String> = self
+            .asset_collections_uid
+            .keys()
+            .chain(self.asset_collections.keys())
+            .filter(|name| !order_seen.contains(*name))
+            .cloned()
+            .collect();
+        missing.sort_by_key(|name| name.to_lowercase());
+        if !missing.is_empty() {
+            self.asset_collection_order.extend(missing);
+            changed = true;
+        }
+        changed
+    }
+
+    pub fn asset_collection_names(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .asset_collection_order
+            .iter()
+            .filter(|name| {
+                self.asset_collections_uid.contains_key(*name)
+                    || self.asset_collections.contains_key(*name)
+            })
+            .cloned()
+            .collect();
+        for name in self
+            .asset_collections_uid
+            .keys()
+            .chain(self.asset_collections.keys())
+        {
+            if !out.contains(name) {
+                out.push(name.clone());
+            }
+        }
+        out
+    }
+
+    pub fn collection_uids(&self, collection: &str) -> &[u64] {
+        self.asset_collections_uid
+            .get(collection)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn toggle_asset_uid_in_collection(
+        &mut self,
+        collection: &str,
+        uid: u64,
+    ) -> Option<bool> {
+        let entries = self.asset_collections_uid.get_mut(collection)?;
+        if let Some(index) = entries.iter().position(|value| *value == uid) {
+            entries.remove(index);
+            Some(false)
+        } else {
+            entries.push(uid);
+            entries.sort_unstable();
+            Some(true)
+        }
+    }
+
+    pub fn add_asset_uids_to_collection(&mut self, collection: &str, uids: &[u64]) -> usize {
+        let Some(entries) = self.asset_collections_uid.get_mut(collection) else {
+            return 0;
+        };
+        let before = entries.len();
+        entries.extend(uids.iter().copied());
+        entries.sort_unstable();
+        entries.dedup();
+        entries.len().saturating_sub(before)
+    }
+
+    pub fn remove_asset_uids_from_collection(
+        &mut self,
+        collection: &str,
+        uids: &[u64],
+    ) -> usize {
+        let Some(entries) = self.asset_collections_uid.get_mut(collection) else {
+            return 0;
+        };
+        let before = entries.len();
+        entries.retain(|uid| !uids.contains(uid));
+        before.saturating_sub(entries.len())
+    }
+
+    pub fn rename_asset_collection(&mut self, old: &str, new: &str) -> bool {
+        let new = new.trim();
+        if old == new
+            || new.is_empty()
+            || new.len() > 64
+            || new.chars().any(|c| matches!(c, '/' | '\\' | ':' | '\n'))
+            || self.has_asset_collection_name(new)
+        {
+            return false;
+        }
+        let Some(uids) = self.asset_collections_uid.remove(old) else {
+            return false;
+        };
+        self.asset_collections_uid.insert(new.to_string(), uids);
+        if let Some(paths) = self.asset_collections.remove(old) {
+            self.asset_collections.insert(new.to_string(), paths);
+        }
+        for item in &mut self.asset_collection_order {
+            if item == old {
+                *item = new.to_string();
+            }
+        }
+        true
+    }
+
+    pub fn duplicate_asset_collection(&mut self, source: &str, new: &str) -> bool {
+        let new = new.trim();
+        if new.is_empty()
+            || new.len() > 64
+            || new.chars().any(|c| matches!(c, '/' | '\\' | ':' | '\n'))
+            || self.has_asset_collection_name(new)
+        {
+            return false;
+        }
+        let Some(uids) = self.asset_collections_uid.get(source).cloned() else {
+            return false;
+        };
+        self.asset_collections_uid.insert(new.to_string(), uids);
+        if let Some(paths) = self.asset_collections.get(source).cloned() {
+            self.asset_collections.insert(new.to_string(), paths);
+        }
+        self.asset_collection_order.push(new.to_string());
+        true
+    }
+
+    pub fn remove_asset_collection(&mut self, name: &str) -> bool {
+        let a = self.asset_collections_uid.remove(name).is_some();
+        let b = self.asset_collections.remove(name).is_some();
+        self.asset_collection_order.retain(|item| item != name);
+        a || b
+    }
+
+    pub fn sort_asset_collections(&mut self) {
+        self.asset_collection_order = self.asset_collection_names();
+        self.asset_collection_order
+            .sort_by_key(|name| name.to_lowercase());
+    }
+
+    /// Legacy helper retained for old tests/settings tools. New browser code
+    /// resolves the selected asset through AssetDatabase and stores its UID.
     pub fn toggle_asset_in_collection(&mut self, collection: &str, rel: &str) -> Option<bool> {
-        let entries = self.asset_collections.get_mut(collection)?;
+        if !self.asset_collections_uid.contains_key(collection)
+            && !self.asset_collections.contains_key(collection)
+        {
+            return None;
+        }
+        let entries = self.asset_collections.entry(collection.to_string()).or_default();
         if let Some(index) = entries.iter().position(|p| p == rel) {
             entries.remove(index);
             Some(false)

@@ -666,6 +666,11 @@ impl App {
         // Избранные ноды палитры шейдер-графа — из того же browser.settings.
         current.favorite_nodes = editor.session.browser.settings.favorite_nodes.clone();
         current.saved_searches = editor.session.browser.settings.saved_searches.clone();
+        current.recent_assets = editor.session.browser.settings.recent_assets.clone();
+        current.asset_collections = editor.session.browser.settings.asset_collections.clone();
+        current.asset_collections_uid = editor.session.browser.settings.asset_collections_uid.clone();
+        current.asset_collection_order = editor.session.browser.settings.asset_collection_order.clone();
+        current.asset_tags = editor.session.browser.settings.asset_tags.clone();
         current.ui = editor.session.ui_snapshot();
         current.viewport = editor.session.viewport_snapshot();
         current.last_scene = if editor.session.scene_path.is_empty() {
