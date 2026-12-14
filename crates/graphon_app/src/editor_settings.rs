@@ -753,6 +753,15 @@ pub struct EditorSettings {
     /// Сохранённые поиски (в порядке добавления).
     #[serde(default)]
     pub saved_searches: Vec<SavedSearch>,
+    /// Recently inspected assets, newest first (independent of scene history).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_assets: Vec<String>,
+    /// Named virtual collections of asset-relative paths.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub asset_collections: BTreeMap<String, Vec<String>>,
+    /// User-defined tags for the asset browser; keys are relative asset paths.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub asset_tags: BTreeMap<String, Vec<String>>,
     /// Геометрия окна ОС (этап 27).
     #[serde(default)]
     pub window: WindowPrefs,
@@ -867,6 +876,67 @@ impl EditorSettings {
         self.favorite_assets.iter().any(|s| s == rel)
     }
 
+    /// Remember a viewed asset, without duplicate entries or unbounded growth.
+    pub fn add_asset_tag(&mut self, rel: &str, tag: &str) -> bool {
+        let tag = tag.trim();
+        if tag.is_empty() || tag.len() > 48 || tag.chars().any(|c| c.is_control() || c == ':') {
+            return false;
+        }
+        let tags = self.asset_tags.entry(rel.to_string()).or_default();
+        if tags.iter().any(|value| value.eq_ignore_ascii_case(tag)) {
+            return false;
+        }
+        tags.push(tag.to_string());
+        tags.sort_by_key(|value| value.to_lowercase());
+        true
+    }
+
+    pub fn remove_asset_tag(&mut self, rel: &str, tag: &str) -> bool {
+        let Some(tags) = self.asset_tags.get_mut(rel) else {
+            return false;
+        };
+        let count = tags.len();
+        tags.retain(|value| !value.eq_ignore_ascii_case(tag));
+        let changed = tags.len() != count;
+        if tags.is_empty() {
+            self.asset_tags.remove(rel);
+        }
+        changed
+    }
+
+    pub fn record_recent_asset(&mut self, rel: &str) {
+        self.recent_assets.retain(|p| p != rel);
+        self.recent_assets.insert(0, rel.to_string());
+        self.recent_assets.truncate(32);
+    }
+
+    pub fn create_asset_collection(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty()
+            || name.len() > 64
+            || name.chars().any(|c| matches!(c, '/' | '\\' | ':' | '\n'))
+            || self
+                .asset_collections
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case(name))
+        {
+            return false;
+        }
+        self.asset_collections.insert(name.to_string(), Vec::new());
+        true
+    }
+
+    pub fn toggle_asset_in_collection(&mut self, collection: &str, rel: &str) -> Option<bool> {
+        let entries = self.asset_collections.get_mut(collection)?;
+        if let Some(index) = entries.iter().position(|p| p == rel) {
+            entries.remove(index);
+            Some(false)
+        } else {
+            entries.push(rel.to_string());
+            Some(true)
+        }
+    }
+
     /// Переключить ноду в избранных палитры шейдер-графа. true — теперь в
     /// избранном.
     pub fn toggle_node_favorite(
@@ -912,6 +982,21 @@ impl EditorSettings {
                 *s = new.to_string();
             }
         }
+        for item in &mut self.recent_assets {
+            if item == old {
+                *item = new.to_string();
+            }
+        }
+        for collection in self.asset_collections.values_mut() {
+            for item in collection {
+                if item == old {
+                    *item = new.to_string();
+                }
+            }
+        }
+        if let Some(tags) = self.asset_tags.remove(old) {
+            self.asset_tags.insert(new.to_string(), tags);
+        }
     }
 
     /// Префикс-замена после переименования папки (DB1): её строка в
@@ -926,6 +1011,28 @@ impl EditorSettings {
         for s in &mut self.favorite_assets {
             if let Some(tail) = s.strip_prefix(prefix.as_str()) {
                 *s = format!("{new}/{tail}");
+            }
+        }
+        for item in self
+            .recent_assets
+            .iter_mut()
+            .chain(self.asset_collections.values_mut().flatten())
+        {
+            if let Some(tail) = item.strip_prefix(prefix.as_str()) {
+                *item = format!("{new}/{tail}");
+            }
+        }
+        let renames: Vec<(String, String)> = self
+            .asset_tags
+            .keys()
+            .filter_map(|key| {
+                key.strip_prefix(prefix.as_str())
+                    .map(|tail| (key.clone(), format!("{new}/{tail}")))
+            })
+            .collect();
+        for (old_key, new_key) in renames {
+            if let Some(tags) = self.asset_tags.remove(&old_key) {
+                self.asset_tags.insert(new_key, tags);
             }
         }
     }

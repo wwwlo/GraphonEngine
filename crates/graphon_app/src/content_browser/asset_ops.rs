@@ -2363,6 +2363,23 @@ pub(crate) fn asset_context_menu(
             session.browser.listing = None;
             ui.close();
         }
+        let collections: Vec<String> = session.browser.settings
+            .asset_collections.keys().cloned().collect();
+        if !collections.is_empty() {
+            ui.menu_button("Добавить в коллекцию", |ui| {
+                for name in collections {
+                    let included = session.browser.settings.asset_collections
+                        .get(&name).is_some_and(|list| list.iter().any(|p| p == rel));
+                    let text = if included { format!("✓ {name}") } else { name.clone() };
+                    if ui.button(text).clicked() {
+                        session.browser.settings.toggle_asset_in_collection(&name, rel);
+                        session.browser.settings.save();
+                        session.browser.listing = None;
+                        ui.close();
+                    }
+                }
+            });
+        }
         if ui.button("Переименовать").clicked() {
             session.browser.rename_file = Some(rel.to_string());
             session.browser.rename_buffer = last_seg(rel).to_string();

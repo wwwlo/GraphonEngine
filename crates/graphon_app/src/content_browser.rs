@@ -103,6 +103,11 @@ pub const ROOT: &str = "assets";
 pub const BUILTIN_REL: &str = ":builtin";
 /// Виртуальная папка «Избранное» (этап 15e): избранные ассеты.
 pub const FAVORITES_REL: &str = ":favorites";
+/// Virtual folder of mesh assets in the active scene.
+pub const ON_LEVEL_REL: &str = ":on_level";
+pub const RECENT_REL: &str = ":recent";
+pub const SPAWN_REL: &str = ":spawn";
+pub const COLLECTION_PREFIX: &str = ":collection/";
 /// Сторона 3D-превью меша — согласована с graphon_render::preview.
 pub const PREVIEW_SIZE: usize = 128;
 
@@ -487,6 +492,123 @@ impl ViewMode {
 }
 
 /// Классификация файла по расширению имени. None — файл скрыт из браузера.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum BrowserSort {
+    #[default]
+    Name,
+    Kind,
+    Size,
+    Modified,
+}
+
+impl BrowserSort {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Имя",
+            Self::Kind => "Тип",
+            Self::Size => "Размер",
+            Self::Modified => "Изменён",
+        }
+    }
+}
+
+/// Search AND terms, with optional name:, path:, type:, ext: or !negative.
+fn matches_asset_query(entry: &AssetEntry, query: &str) -> bool {
+    let name = entry.name.to_lowercase();
+    let path = entry.rel.to_lowercase();
+    let kind = match entry.kind {
+        AssetKind::Mesh => "mesh model",
+        AssetKind::Texture => "texture image",
+        AssetKind::Scene => "scene",
+        AssetKind::Prefab => "prefab",
+        AssetKind::Sound => "sound audio",
+        AssetKind::Skeleton => "skeleton",
+        AssetKind::AnimationClip => "animation clip",
+        AssetKind::ShaderGraph => "shader graph",
+        AssetKind::Material => "material",
+        AssetKind::DecalMaterial => "decal material",
+        AssetKind::BehaviorGraph => "behavior script graph",
+        AssetKind::UiDocument => "ui document",
+        AssetKind::ShaderCode => "shader wgsl",
+        AssetKind::ShaderFunction => "shader function",
+        AssetKind::Curve => "curve gradient",
+        AssetKind::InputMap => "input",
+        AssetKind::NavMesh => "navmesh",
+        AssetKind::NlaComposition => "nla animation",
+        AssetKind::AnimMachine => "animation machine",
+        AssetKind::Sequence => "sequence",
+        AssetKind::DeformableAsset => "cloth softbody deformable",
+        AssetKind::DeformableMaterial => "deformable material",
+        AssetKind::SdfCollider => "sdf collider",
+        AssetKind::Folder => "folder",
+    };
+    query.split_whitespace().all(|raw| {
+        let (negative, raw) = match raw.strip_prefix('!') {
+            Some(part) => (true, part),
+            None => (false, raw),
+        };
+        let term = raw.to_lowercase();
+        let yes = if let Some((field, value)) = term.split_once(':') {
+            match field {
+                "name" => name.contains(value),
+                "path" => path.contains(value),
+                "type" | "kind" => kind.contains(value),
+                "ext" => name.rsplit_once('.').is_some_and(|(_, ext)| ext == value),
+                _ => name.contains(&term) || path.contains(&term),
+            }
+        } else {
+            name.contains(&term) || path.contains(&term)
+        };
+        yes != negative
+    })
+}
+
+fn matches_asset_query_with_tags(
+    entry: &AssetEntry,
+    query: &str,
+    tags: &std::collections::BTreeMap<String, Vec<String>>,
+) -> bool {
+    let ordinary: Vec<&str> = query
+        .split_whitespace()
+        .filter(|term| !term.trim_start_matches('!').starts_with("tag:"))
+        .collect();
+    if !matches_asset_query(entry, &ordinary.join(" ")) {
+        return false;
+    }
+    query
+        .split_whitespace()
+        .filter_map(|raw| {
+            let (negative, term) = raw
+                .strip_prefix('!')
+                .map_or((false, raw), |term| (true, term));
+            term.strip_prefix("tag:").map(|tag| (negative, tag))
+        })
+        .all(|(negative, tag)| {
+            let has_tag = tags
+                .get(&entry.rel)
+                .is_some_and(|tags| tags.iter().any(|value| value.eq_ignore_ascii_case(tag)));
+            has_tag != negative
+        })
+}
+
+fn sort_asset_entries(entries: &mut [AssetEntry], sort: BrowserSort, descending: bool) {
+    entries.sort_by(|a, b| {
+        // Keep directories before files in either direction.
+        let folders = (b.kind == AssetKind::Folder).cmp(&(a.kind == AssetKind::Folder));
+        if folders != std::cmp::Ordering::Equal {
+            return folders;
+        }
+        let order = match sort {
+            BrowserSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            BrowserSort::Kind => kind_name(a.kind).cmp(kind_name(b.kind)),
+            BrowserSort::Size => a.size.cmp(&b.size),
+            BrowserSort::Modified => a.modified.cmp(&b.modified),
+        };
+        let order = if descending { order.reverse() } else { order };
+        order.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+}
+
 pub fn classify(file_name: &str) -> Option<AssetKind> {
     let ext = Path::new(file_name)
         .extension()?
@@ -698,6 +820,12 @@ fn sg_canvas_surface(session: &EditorSession) -> Option<egui::Rect> {
 // ─── Состояние панели ────────────────────────────────────────────────────
 
 /// Состояние Content Browser (живёт в [`crate::editor::EditorSession`]).
+struct BrowserTile {
+    entry_index: usize,
+    mesh_name: Option<String>,
+    key: String,
+}
+
 #[derive(Default)]
 pub struct Browser {
     /// Панель показана (Ctrl+B; F1 прячет весь UI — см. session.visible).
@@ -715,7 +843,18 @@ pub struct Browser {
     /// Раскрытые узлы дерева.
     expanded: HashSet<String>,
     /// Кэш листинга текущей папки/поиска (None — пересканировать).
-    listing: Option<Vec<AssetEntry>>,
+    listing: Option<std::sync::Arc<Vec<AssetEntry>>>,
+    /// Read-once catalog for cross-folder search and virtual views.
+    catalog: Option<Vec<AssetEntry>>,
+    render_tiles: Arc<Vec<BrowserTile>>,
+    render_dirty: bool,
+    render_lod: HashSet<String>,
+    scene_counts: HashMap<String, usize>,
+    sort_by: BrowserSort,
+    sort_desc: bool,
+    new_collection_name: String,
+    tag_input: String,
+    recent_selection: Option<String>,
     /// Поиск по всему дереву (непустой — сетка показывает его результаты).
     search: String,
     /// Подсветка выбранного тайла (ключ = rel файла или ключ меша) — якорь
@@ -942,6 +1081,8 @@ impl Browser {
     /// Полная инвалидация кэшей (кнопка «Обновить», импорт, вотчер).
     pub fn invalidate(&mut self) {
         self.listing = None;
+        self.catalog = None;
+        self.render_dirty = true;
         self.mesh_names.clear();
         self.tree_dirs.clear();
     }
@@ -951,6 +1092,8 @@ impl Browser {
     /// «file:{rel}».
     pub fn invalidate_asset(&mut self, rel: &str) {
         self.listing = None;
+        self.catalog = None;
+        self.render_dirty = true;
         self.mesh_names.remove(rel);
         let generation = self.thumb_generations.get(rel).copied().unwrap_or(0);
         if let Some(executor) = &self.thumb_executor {
@@ -1015,7 +1158,30 @@ impl Browser {
                 });
             }
         }
+        let matches_deleted = |item: &str| {
+            deleted.iter().any(|(rel, is_dir)| {
+                item == rel || (*is_dir && item.starts_with(&format!("{rel}/")))
+            })
+        };
+        let before = self.settings.recent_assets.len();
+        self.settings
+            .recent_assets
+            .retain(|rel| !matches_deleted(rel));
+        fav_changed |= before != self.settings.recent_assets.len();
+        for members in self.settings.asset_collections.values_mut() {
+            let before = members.len();
+            members.retain(|rel| !matches_deleted(rel));
+            fav_changed |= before != members.len();
+        }
+        let before = self.settings.asset_tags.len();
+        self.settings
+            .asset_tags
+            .retain(|rel, _| !matches_deleted(rel));
+        fav_changed |= before != self.settings.asset_tags.len();
         self.tree_dirs.clear();
+        self.catalog = None;
+        self.listing = None;
+        self.render_dirty = true;
         // Выделение: ключи «file:rel», «file:rel#имя» и голый rel папки.
         let hit = |key: &str| -> bool {
             let k = key.strip_prefix("file:").unwrap_or(key);
@@ -1040,31 +1206,117 @@ impl Browser {
             return;
         }
         let root = PathBuf::from(ROOT);
-        if self.search.trim().is_empty() {
-            self.listing = Some(if self.cwd == BUILTIN_REL {
-                Vec::new() // процедурные меши рисуются из мира
-            } else if self.cwd == FAVORITES_REL {
-                // Избранные ассеты: обход дерева + пересечение с настройками.
-                let mut all = Vec::new();
-                walk_files(&root, "", &mut all);
-                all.retain(|e| self.settings.favorite_assets.contains(&e.rel));
-                all
-            } else {
-                scan_dir(&root, &self.cwd)
-            });
-            if self.tree_dirs.is_empty() {
-                let mut dirs = Vec::new();
-                walk_dirs(&root, "", &mut dirs);
-                self.tree_dirs = dirs;
-            }
-        } else {
-            self.listing = Some(search_all(&root, self.search.trim()));
+        let full = !self.search.trim().is_empty()
+            || self.cwd == FAVORITES_REL
+            || self.cwd == ON_LEVEL_REL
+            || self.cwd == RECENT_REL
+            || self.cwd == SPAWN_REL
+            || self.cwd.starts_with(COLLECTION_PREFIX);
+        if full && self.catalog.is_none() {
+            let mut catalog = Vec::new();
+            walk_files(&root, "", &mut catalog);
+            self.catalog = Some(catalog);
         }
-        // Фильтр типов (виртуальные папки процедурных не фильтруются).
-        if let Some(list) = &mut self.listing {
-            if self.cwd != BUILTIN_REL {
-                list.retain(|e| self.filters.allows(e.kind));
+        let mut entries = if !self.search.trim().is_empty() {
+            self.catalog
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .filter(|e| {
+                    matches_asset_query_with_tags(e, self.search.trim(), &self.settings.asset_tags)
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        } else if self.cwd == BUILTIN_REL {
+            Vec::new()
+        } else if self.cwd == FAVORITES_REL {
+            self.catalog
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .filter(|e| self.settings.favorite_assets.contains(&e.rel))
+                .cloned()
+                .collect()
+        } else if self.cwd == RECENT_REL {
+            self.catalog
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .filter(|e| self.settings.recent_assets.contains(&e.rel))
+                .cloned()
+                .collect::<Vec<_>>()
+        } else if let Some(collection) = self.cwd.strip_prefix(COLLECTION_PREFIX) {
+            self.catalog
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .filter(|e| {
+                    self.settings
+                        .asset_collections
+                        .get(collection)
+                        .is_some_and(|members| members.contains(&e.rel))
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        } else if self.cwd == SPAWN_REL {
+            self.catalog
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .filter(|e| matches!(e.kind, AssetKind::Mesh | AssetKind::Prefab))
+                .cloned()
+                .collect::<Vec<_>>()
+        } else if self.cwd == ON_LEVEL_REL {
+            self.catalog
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .filter(|e| self.scene_counts.contains_key(&e.rel))
+                .cloned()
+                .collect()
+        } else {
+            scan_dir(&root, &self.cwd)
+        };
+        if self.tree_dirs.is_empty() {
+            let mut dirs = Vec::new();
+            walk_dirs(&root, "", &mut dirs);
+            self.tree_dirs = dirs;
+        }
+        if self.cwd != BUILTIN_REL {
+            entries.retain(|e| self.filters.allows(e.kind));
+        }
+        if self.cwd == RECENT_REL && self.search.trim().is_empty() {
+            entries.sort_by_key(|entry| {
+                self.settings
+                    .recent_assets
+                    .iter()
+                    .position(|rel| rel == &entry.rel)
+                    .unwrap_or(usize::MAX)
+            });
+        } else {
+            sort_asset_entries(&mut entries, self.sort_by, self.sort_desc);
+        }
+        self.listing = Some(std::sync::Arc::new(entries));
+        self.render_dirty = true;
+    }
+
+    fn refresh_scene_assets(&mut self, world: &World) {
+        if self.cwd != ON_LEVEL_REL {
+            return;
+        }
+        let mut counts = HashMap::new();
+        for object in &world.instances {
+            let name = world.meshes.name_of(object.instance.mesh);
+            if let Some(file) = name.strip_prefix("file:") {
+                let rel = file.split('#').next().unwrap_or(file);
+                if !rel.is_empty() {
+                    *counts.entry(rel.to_string()).or_insert(0) += 1;
+                }
             }
+        }
+        if self.scene_counts != counts {
+            self.scene_counts = counts;
+            self.listing = None;
         }
     }
 
@@ -1233,30 +1485,50 @@ impl Browser {
     /// Каждый кадр в начале тела панели — порядок всегда свежий.
     fn rebuild_order(&mut self) {
         self.ensure_listing();
-        let mut order = Vec::new();
+        if !self.render_dirty
+            && self.render_lod == self.lod_expanded
+            && (!self.order.is_empty() || self.listing.as_ref().is_some_and(|x| x.is_empty()))
+        {
+            return;
+        }
+        let mut tiles = Vec::new();
         if self.search.trim().is_empty() && self.cwd == BUILTIN_REL {
-            order.extend(["plane", "cube", "sphere"].map(String::from));
+            self.order = ["plane", "cube", "sphere"].map(String::from).to_vec();
         } else {
             let entries = self.listing.clone().unwrap_or_default();
-            let lod_expanded = self.lod_expanded.clone();
-            for e in &entries {
-                if e.kind != AssetKind::Mesh {
-                    order.push(e.rel.clone());
-                    continue;
-                }
-                let names = self.mesh_names(&e.rel);
-                if names.is_empty() {
-                    order.push(format!("file:{}", e.rel));
-                    continue;
-                }
-                for name in &names {
-                    if mesh_line_visible(&names, &e.rel, name, &lod_expanded) {
-                        order.push(format!("file:{}#{}", e.rel, name));
+            for (index, entry) in entries.iter().enumerate() {
+                if entry.kind != AssetKind::Mesh {
+                    tiles.push(BrowserTile {
+                        entry_index: index,
+                        mesh_name: None,
+                        key: entry.rel.clone(),
+                    });
+                } else {
+                    let names = self.mesh_names(&entry.rel);
+                    if names.is_empty() {
+                        tiles.push(BrowserTile {
+                            entry_index: index,
+                            mesh_name: None,
+                            key: format!("file:{}", entry.rel),
+                        });
+                    } else {
+                        for name in &names {
+                            if mesh_line_visible(&names, &entry.rel, name, &self.lod_expanded) {
+                                tiles.push(BrowserTile {
+                                    entry_index: index,
+                                    mesh_name: Some(name.clone()),
+                                    key: format!("file:{}#{}", entry.rel, name),
+                                });
+                            }
+                        }
                     }
                 }
             }
+            self.order = tiles.iter().map(|t| t.key.clone()).collect();
         }
-        self.order = order;
+        self.render_tiles = Arc::new(tiles);
+        self.render_lod = self.lod_expanded.clone();
+        self.render_dirty = false;
     }
 }
 
@@ -1415,6 +1687,7 @@ fn browser_body_ui(
     previews: &PreviewStore,
 ) {
     // Порядок тайлов для Shift-диапазона — до любых кликов этого кадра.
+    session.browser.refresh_scene_assets(world);
     session.browser.rebuild_order();
     // Delete — удалить выделенные ассеты (диалог подтверждения). Гейт
     // wants_keyboard_input: иначе Delete съедал бы правку текста в поиске
@@ -1443,7 +1716,7 @@ fn browser_body_ui(
         let search = ui.add(
             egui::TextEdit::singleline(&mut session.browser.search)
                 .desired_width(130.0)
-                .hint_text("Поиск…"),
+                .hint_text("Поиск: type:mesh path:scenes"),
         );
         if search.changed() {
             session.browser.listing = None;
@@ -1503,12 +1776,58 @@ fn browser_body_ui(
             format!("{ROOT} › Встроенные")
         } else if cwd == FAVORITES_REL {
             "★ Избранное".to_string()
+        } else if cwd == ON_LEVEL_REL {
+            "На сцене".to_string()
+        } else if cwd == RECENT_REL {
+            "Недавние".to_string()
+        } else if cwd == SPAWN_REL {
+            "Spawn".to_string()
+        } else if let Some(name) = cwd.strip_prefix(COLLECTION_PREFIX) {
+            format!("Коллекции › {name}")
         } else if cwd.is_empty() {
             ROOT.to_string()
         } else {
             format!("{ROOT} › {}", cwd.replace('/', " › "))
         };
         ui.label(crumbs);
+        if cwd == ON_LEVEL_REL {
+            let total: usize = session.browser.scene_counts.values().sum();
+            ui.small(format!(
+                "{} ассетов / {} экземпляров",
+                session.browser.scene_counts.len(),
+                total
+            ));
+        }
+        ui.separator();
+        egui::ComboBox::from_id_salt("browser_sort")
+            .selected_text(session.browser.sort_by.label())
+            .show_ui(ui, |ui| {
+                for sort in [
+                    BrowserSort::Name,
+                    BrowserSort::Kind,
+                    BrowserSort::Size,
+                    BrowserSort::Modified,
+                ] {
+                    if ui
+                        .selectable_value(&mut session.browser.sort_by, sort, sort.label())
+                        .changed()
+                    {
+                        session.browser.listing = None;
+                    }
+                }
+            });
+        if ui
+            .small_button(if session.browser.sort_desc {
+                "Z-A"
+            } else {
+                "A-Z"
+            })
+            .on_hover_text("Изменить направление сортировки")
+            .clicked()
+        {
+            session.browser.sort_desc = !session.browser.sort_desc;
+            session.browser.listing = None;
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // Пин прикрепления/открепления (этап 29) — правый край.
             crate::editor::pin_button_ui(ui, &mut session.browser.docked, "Ассеты");
@@ -1533,6 +1852,8 @@ fn browser_body_ui(
         });
     });
     ui.separator();
+
+    session.browser.rebuild_order();
 
     // Панель параметров справа (этап 15e) — перед центральной
     // частью, как дерево слева.
@@ -1562,239 +1883,259 @@ fn browser_body_ui(
         });
 
     egui::CentralPanel::no_frame().show(ui, |ui| {
-        let entries = session.browser.listing.clone().unwrap_or_default();
         let search_active = !session.browser.search.trim().is_empty();
         let cwd = session.browser.cwd.clone();
-        // Скролл строго вертикальный (как сетка Godot): в both-варианте
-        // ширина контента бесконечна, перенос horizontal_wrapped молча
-        // отключается и значки уезжают в одну горизонтальную ленту.
-        egui::ScrollArea::vertical()
-            .id_salt("cb_grid_scroll")
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                asset_drag_autoscroll(ui);
-                ui.add_space(4.0);
-                // Иконные режимы — сетка с переносом; список/таблица — по
-                // одной строке на ассет (таблица — с шапкой колонок).
-                match session.browser.view {
-                    ViewMode::List | ViewMode::Details => {
-                        if session.browser.view == ViewMode::Details {
-                            details_header(ui);
-                        }
-                        ui.vertical(|ui| {
-                            listing_tiles(
-                                ui,
-                                world,
-                                session,
-                                previews,
-                                &entries,
-                                search_active,
-                                &cwd,
-                            )
-                        });
+        let entries = session.browser.listing.clone().unwrap_or_default();
+        let tiles = Arc::clone(&session.browser.render_tiles);
+        let view = session.browser.view;
+        let is_builtin = !search_active && cwd == BUILTIN_REL;
+        if is_builtin {
+            egui::ScrollArea::vertical()
+                .id_salt("cb_grid_scroll")
+                .show(ui, |ui| {
+                    if matches!(view, ViewMode::List | ViewMode::Details) {
+                        builtin_tiles(ui, world, session, previews);
+                    } else {
+                        ui.horizontal_wrapped(|ui| builtin_tiles(ui, world, session, previews));
                     }
-                    _ => {
-                        ui.horizontal_wrapped(|ui| {
-                            listing_tiles(
-                                ui,
-                                world,
-                                session,
-                                previews,
-                                &entries,
-                                search_active,
-                                &cwd,
-                            )
-                        });
-                    }
-                }
-                // Пустое место под тайлами (ПКМ не по ассету/папке) — как у строк
-                // дерева: «Создать папку» в показанной директории. Виртуальные
-                // режимы (поиск, «Встроенные», «Избранное») дисковой папки
-                // не имеют — меню не получают.
-                if !search_active && cwd != BUILTIN_REL && cwd != FAVORITES_REL {
-                    let bg = ui.allocate_response(ui.available_size(), Sense::click());
-                    bg.context_menu(|ui| {
-                        if ui.button("Создать папку").clicked() {
-                            new_folder(session, &cwd);
-                            ui.close();
-                        }
-                        ui.menu_button("Деформируемая физика ▸", |ui| {
-                            for (label, kind) in [
-                                ("Ткань (.gdf)", "cloth"),
-                                ("Мягкое тело (.gdf)", "soft_body"),
-                                ("Стержни / волосы (.gdf)", "rods"),
-                                ("Физический материал (.gdfm)", "material"),
-                            ] {
-                                if ui.button(label).clicked() {
-                                    if let Err(error) = new_deformable_file(session, &cwd, kind) {
-                                        log::error!("создание деформируемого ассета: {error}");
-                                        session.add_toast(crate::toast::Kind::Error, error);
-                                    }
-                                    ui.close();
-                                }
+                });
+        } else {
+            if !search_active && cwd == SPAWN_REL {
+                ui.horizontal_wrapped(|ui| builtin_tiles(ui, world, session, previews));
+                ui.separator();
+            }
+            if view == ViewMode::Details {
+                details_header(ui);
+            }
+            let spacing = ui.spacing().item_spacing;
+            let (tile_width, tile_height) = match view {
+                ViewMode::LargeIcons => (128.0, 124.0 + LABEL_H + 2.0),
+                ViewMode::Icons => (TILE_W, TILE.x + LABEL_H + 2.0),
+                ViewMode::SmallIcons => (96.0, 52.0 + LABEL_H + 2.0),
+                ViewMode::Tiles => (TILES_W, 44.0),
+                ViewMode::List | ViewMode::Details => (ui.available_width(), ROW_H),
+            };
+            let compact = matches!(view, ViewMode::List | ViewMode::Details);
+            let columns = if compact {
+                1usize
+            } else {
+                ((ui.available_width() + spacing.x) / (tile_width + spacing.x))
+                    .floor()
+                    .max(1.0) as usize
+            };
+            let rows = tiles.len().div_ceil(columns);
+            let scroll_height = (ui.available_height() - 24.0).max(0.0);
+            egui::ScrollArea::vertical()
+                .id_salt("cb_grid_scroll")
+                .max_height(scroll_height)
+                .auto_shrink(false)
+                .show_rows(ui, tile_height + spacing.y, rows, |ui, range| {
+                    asset_drag_autoscroll(ui);
+                    for row in range {
+                        ui.horizontal(|ui| {
+                            let end = ((row + 1) * columns).min(tiles.len());
+                            for index in row * columns..end {
+                                let tile = &tiles[index];
+                                let entry = &entries[tile.entry_index];
+                                indexed_entry_tile(
+                                    ui,
+                                    world,
+                                    session,
+                                    previews,
+                                    entry,
+                                    tile.mesh_name.as_deref(),
+                                );
                             }
                         });
-                        // Создать материал (Unity Create > Material):
-                        // одиночный .gmat со встроенным PBR; шейдер-граф
-                        // выбирается пикером в инспекторе.
-                        if ui
-                            .button("Создать материал")
-                            .on_hover_text(
-                                "Материал .gmat со встроенным PBR; шейдер выбирается в инспекторе",
-                            )
-                            .clicked()
-                        {
-                            new_material_asset_default(world, session, &cwd);
+                    }
+                });
+        }
+        // Пустое место под тайлами (ПКМ не по ассету/папке) — как у строк
+        // дерева: «Создать папку» в показанной директории. Виртуальные
+        // режимы (поиск, «Встроенные», «Избранное») дисковой папки
+        // не имеют — меню не получают.
+        if !search_active && !cwd.starts_with(':') {
+            let bg = ui.allocate_response(ui.available_size(), Sense::click());
+            bg.context_menu(|ui| {
+                if ui.button("Создать папку").clicked() {
+                    new_folder(session, &cwd);
+                    ui.close();
+                }
+                ui.menu_button("Деформируемая физика ▸", |ui| {
+                    for (label, kind) in [
+                        ("Ткань (.gdf)", "cloth"),
+                        ("Мягкое тело (.gdf)", "soft_body"),
+                        ("Стержни / волосы (.gdf)", "rods"),
+                        ("Физический материал (.gdfm)", "material"),
+                    ] {
+                        if ui.button(label).clicked() {
+                            if let Err(error) = new_deformable_file(session, &cwd, kind) {
+                                log::error!("создание деформируемого ассета: {error}");
+                                session.add_toast(crate::toast::Kind::Error, error);
+                            }
                             ui.close();
                         }
-                        // Создать шейдер-граф (Unity Create > Shader Graph):
-                        // только .gsg, материал под него создаётся отдельно.
-                        if ui
-                            .button("Создать шейдер-граф")
-                            .on_hover_text("Пустой граф .gsg (новая поверхность)")
-                            .clicked()
-                        {
-                            new_shader_graph_asset(world, session, &cwd, MaterialPreset::Surface);
-                            ui.close();
-                        }
-                        if ui
-                            .button("Создать объёмный Shader Graph")
-                            .on_hover_text(
-                                "Volume .gsg: локальный туман, облака и дым с 3D raymarch",
-                            )
-                            .clicked()
-                        {
-                            new_shader_graph_asset(world, session, &cwd, MaterialPreset::Volume);
-                            ui.close();
-                        }
-                        if ui
-                            .button("Создать Decal Shader Graph")
-                            .on_hover_text("Decal .gsg: проецируемый PBR-материал")
-                            .clicked()
-                        {
-                            new_shader_graph_asset(world, session, &cwd, MaterialPreset::Decal);
-                            ui.close();
-                        }
-                        // Создать шейдер-функцию (SG19, Unity Create > Sub
-                        // Graph): .gsf без своего пайплайна — вызывается из
-                        // шаблонных графов нодой FunctionCall.
-                        if ui
-                            .button("Создать шейдер-функцию")
-                            .on_hover_text(
-                                "Функция .gsf — вызывается нодой FunctionCall в шаблонных графах",
-                            )
-                            .clicked()
-                        {
-                            new_shader_graph_asset(world, session, &cwd, MaterialPreset::Function);
-                            ui.close();
-                        }
-                        // Пресет «Unlit»: текстура × Tint в emissive, без
-                        // света и GI.
-                        if ui
-                            .button("Создать Unlit-шейдер-граф")
-                            .on_hover_text("Граф .gsg с пресетом Unlit")
-                            .clicked()
-                        {
-                            new_shader_graph_asset(world, session, &cwd, MaterialPreset::Unlit);
-                            ui.close();
-                        }
-                        // Пресет «Custom Lighting» (аналог Unity Shader Graph
-                        // Custom Lighting): ламберт с тенью, ambient и циклом
-                        // точечных огней — свет считается нодами графа.
-                        if ui
-                            .button("Создать Custom Lighting-шейдер-граф")
-                            .on_hover_text("Граф .gsg с пресетом Custom Lighting")
-                            .clicked()
-                        {
-                            new_shader_graph_asset(
-                                world,
-                                session,
-                                &cwd,
-                                MaterialPreset::CustomLighting,
-                            );
-                            ui.close();
-                        }
-                        // Пустая сцена .ges (как Ctrl+N редактора): двойной
-                        // клик по тайлу сразу открывает её.
-                        if ui
-                            .button("Добавить сцену")
-                            .on_hover_text("Новая пустая сцена .ges в этой папке")
-                            .clicked()
-                        {
-                            new_scene_file(session, &cwd);
-                            ui.close();
-                        }
-                        // Кривая/градиент .gecv — разделяемый ассет для
-                        // полей кривых частиц в «Параметрах».
-                        if ui
-                            .button("Создать кривую")
-                            .on_hover_text("Новый ассет .gecv: кривая MinMaxCurve")
-                            .clicked()
-                        {
-                            new_curve_file(
-                                session,
-                                &cwd,
-                                crate::curve::CurveAsset::default_curve(),
-                            );
-                            ui.close();
-                        }
-                        if ui
-                            .button("Создать градиент")
-                            .on_hover_text("Новый ассет .gecv: градиент цвета")
-                            .clicked()
-                        {
-                            new_curve_file(
-                                session,
-                                &cwd,
-                                crate::curve::CurveAsset::default_gradient(),
-                            );
-                            ui.close();
-                        }
-                        // Карта ввода .geim — действия/оси для Play-режима
-                        // (окно «Ввод»: ребиндинг + правка дефолтов).
-                        if ui
-                            .button("Создать карту ввода")
-                            .on_hover_text("Новый ассет .geim: набор FPS-действий")
-                            .clicked()
-                        {
-                            new_input_map_file(session, &cwd);
-                            ui.close();
-                        }
-                        // NLA-композиция .genla — монтаж анимации поверх
-                        // клипов скина (окно «НЛА»: дорожки/стрипы).
-                        if ui
-                            .button("Создать NLA-композицию")
-                            .on_hover_text("Новый ассет .genla: дорожки со стрипами под кости")
-                            .clicked()
-                        {
-                            new_nla_file(session, &cwd);
-                            ui.close();
-                        }
-                        // Анимационная машина .geam — записи на скелет с
-                        // кривыми входа/выхода (переходы гоняет скрипт).
-                        // Последовательность .geseq — таймлайн сцены.
-                        if ui
-                            .button("Создать последовательность")
-                            .on_hover_text("Новый ассет .geseq: таймлайн сцены")
-                            .clicked()
-                        {
-                            crate::content_browser::asset_ops::new_sequence_file(session, &cwd);
-                            ui.close();
-                        }
-                        if ui
-                            .button("Создать анимационную машину")
-                            .on_hover_text(
-                                "Новый ассет .geam: анимации скелета + кривые смешивания",
-                            )
-                            .clicked()
-                        {
-                            new_machine_file(session, &cwd);
-                            ui.close();
-                        }
-                    });
+                    }
+                });
+                // Создать материал (Unity Create > Material):
+                // одиночный .gmat со встроенным PBR; шейдер-граф
+                // выбирается пикером в инспекторе.
+                if ui
+                    .button("Создать материал")
+                    .on_hover_text(
+                        "Материал .gmat со встроенным PBR; шейдер выбирается в инспекторе",
+                    )
+                    .clicked()
+                {
+                    new_material_asset_default(world, session, &cwd);
+                    ui.close();
+                }
+                // Создать шейдер-граф (Unity Create > Shader Graph):
+                // только .gsg, материал под него создаётся отдельно.
+                if ui
+                    .button("Создать шейдер-граф")
+                    .on_hover_text("Пустой граф .gsg (новая поверхность)")
+                    .clicked()
+                {
+                    new_shader_graph_asset(world, session, &cwd, MaterialPreset::Surface);
+                    ui.close();
+                }
+                if ui
+                    .button("Создать объёмный Shader Graph")
+                    .on_hover_text("Volume .gsg: локальный туман, облака и дым с 3D raymarch")
+                    .clicked()
+                {
+                    new_shader_graph_asset(world, session, &cwd, MaterialPreset::Volume);
+                    ui.close();
+                }
+                if ui
+                    .button("Создать Decal Shader Graph")
+                    .on_hover_text("Decal .gsg: проецируемый PBR-материал")
+                    .clicked()
+                {
+                    new_shader_graph_asset(world, session, &cwd, MaterialPreset::Decal);
+                    ui.close();
+                }
+                // Создать шейдер-функцию (SG19, Unity Create > Sub
+                // Graph): .gsf без своего пайплайна — вызывается из
+                // шаблонных графов нодой FunctionCall.
+                if ui
+                    .button("Создать шейдер-функцию")
+                    .on_hover_text(
+                        "Функция .gsf — вызывается нодой FunctionCall в шаблонных графах",
+                    )
+                    .clicked()
+                {
+                    new_shader_graph_asset(world, session, &cwd, MaterialPreset::Function);
+                    ui.close();
+                }
+                // Пресет «Unlit»: текстура × Tint в emissive, без
+                // света и GI.
+                if ui
+                    .button("Создать Unlit-шейдер-граф")
+                    .on_hover_text("Граф .gsg с пресетом Unlit")
+                    .clicked()
+                {
+                    new_shader_graph_asset(world, session, &cwd, MaterialPreset::Unlit);
+                    ui.close();
+                }
+                // Пресет «Custom Lighting» (аналог Unity Shader Graph
+                // Custom Lighting): ламберт с тенью, ambient и циклом
+                // точечных огней — свет считается нодами графа.
+                if ui
+                    .button("Создать Custom Lighting-шейдер-граф")
+                    .on_hover_text("Граф .gsg с пресетом Custom Lighting")
+                    .clicked()
+                {
+                    new_shader_graph_asset(world, session, &cwd, MaterialPreset::CustomLighting);
+                    ui.close();
+                }
+                // Пустая сцена .ges (как Ctrl+N редактора): двойной
+                // клик по тайлу сразу открывает её.
+                if ui
+                    .button("Добавить сцену")
+                    .on_hover_text("Новая пустая сцена .ges в этой папке")
+                    .clicked()
+                {
+                    new_scene_file(session, &cwd);
+                    ui.close();
+                }
+                // Кривая/градиент .gecv — разделяемый ассет для
+                // полей кривых частиц в «Параметрах».
+                if ui
+                    .button("Создать кривую")
+                    .on_hover_text("Новый ассет .gecv: кривая MinMaxCurve")
+                    .clicked()
+                {
+                    new_curve_file(session, &cwd, crate::curve::CurveAsset::default_curve());
+                    ui.close();
+                }
+                if ui
+                    .button("Создать градиент")
+                    .on_hover_text("Новый ассет .gecv: градиент цвета")
+                    .clicked()
+                {
+                    new_curve_file(session, &cwd, crate::curve::CurveAsset::default_gradient());
+                    ui.close();
+                }
+                // Карта ввода .geim — действия/оси для Play-режима
+                // (окно «Ввод»: ребиндинг + правка дефолтов).
+                if ui
+                    .button("Создать карту ввода")
+                    .on_hover_text("Новый ассет .geim: набор FPS-действий")
+                    .clicked()
+                {
+                    new_input_map_file(session, &cwd);
+                    ui.close();
+                }
+                // NLA-композиция .genla — монтаж анимации поверх
+                // клипов скина (окно «НЛА»: дорожки/стрипы).
+                if ui
+                    .button("Создать NLA-композицию")
+                    .on_hover_text("Новый ассет .genla: дорожки со стрипами под кости")
+                    .clicked()
+                {
+                    new_nla_file(session, &cwd);
+                    ui.close();
+                }
+                // Анимационная машина .geam — записи на скелет с
+                // кривыми входа/выхода (переходы гоняет скрипт).
+                // Последовательность .geseq — таймлайн сцены.
+                if ui
+                    .button("Создать последовательность")
+                    .on_hover_text("Новый ассет .geseq: таймлайн сцены")
+                    .clicked()
+                {
+                    crate::content_browser::asset_ops::new_sequence_file(session, &cwd);
+                    ui.close();
+                }
+                if ui
+                    .button("Создать анимационную машину")
+                    .on_hover_text("Новый ассет .geam: анимации скелета + кривые смешивания")
+                    .clicked()
+                {
+                    new_machine_file(session, &cwd);
+                    ui.close();
                 }
             });
+        }
     });
+    let viewed = session
+        .browser
+        .selected
+        .as_deref()
+        .and_then(rel_from_key)
+        .filter(|rel| kind_of_rel(rel).is_some());
+    if session.browser.recent_selection != viewed {
+        session.browser.recent_selection = viewed.clone();
+        if let Some(rel) = viewed {
+            session.browser.settings.record_recent_asset(&rel);
+            session.browser.settings.save();
+            if session.browser.cwd == RECENT_REL {
+                session.browser.listing = None;
+            }
+        }
+    }
 }
 
 /// Папка дерева или соседний тайл сетки как цель переноса (DB1): пока над
@@ -1876,6 +2217,72 @@ fn tree_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             .clicked()
         {
             session.browser.navigate(BUILTIN_REL);
+        }
+    });
+    ui.horizontal(|ui| {
+        paint_cube_icon(ui);
+        ui.add_space(16.0);
+        if ui
+            .selectable_label(cwd == ON_LEVEL_REL, "На сцене")
+            .clicked()
+        {
+            session.browser.navigate(ON_LEVEL_REL);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("◷");
+        ui.add_space(16.0);
+        if ui.selectable_label(cwd == RECENT_REL, "Недавние").clicked() {
+            session.browser.navigate(RECENT_REL);
+        }
+    });
+    ui.horizontal(|ui| {
+        paint_cube_icon(ui);
+        ui.add_space(16.0);
+        if ui.selectable_label(cwd == SPAWN_REL, "Spawn").clicked() {
+            session.browser.navigate(SPAWN_REL);
+        }
+    });
+    ui.collapsing("Коллекции", |ui| {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut session.browser.new_collection_name)
+                    .desired_width(88.0)
+                    .hint_text("Название"),
+            );
+            if ui.small_button("+").clicked() {
+                let name = session.browser.new_collection_name.trim().to_string();
+                if session.browser.settings.create_asset_collection(&name) {
+                    session.browser.settings.save();
+                    session.browser.new_collection_name.clear();
+                }
+            }
+        });
+        let names: Vec<String> = session
+            .browser
+            .settings
+            .asset_collections
+            .keys()
+            .cloned()
+            .collect();
+        for name in names {
+            ui.horizontal(|ui| {
+                let rel = format!("{COLLECTION_PREFIX}{name}");
+                if ui.selectable_label(cwd == rel, &name).clicked() {
+                    session.browser.navigate(&rel);
+                }
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Удалить коллекцию, сохранив ассеты")
+                    .clicked()
+                {
+                    session.browser.settings.asset_collections.remove(&name);
+                    session.browser.settings.save();
+                    if session.browser.cwd == rel {
+                        session.browser.navigate("");
+                    }
+                }
+            });
         }
     });
     // Избранное (этап 15e): ассеты виртуальной папкой, сохранённые поиски

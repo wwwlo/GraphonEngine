@@ -227,7 +227,7 @@ fn click_select_plain_ctrl_shift() {
 #[test]
 fn rebuild_order_listing_and_builtin() {
     let mut b = Browser::default();
-    b.listing = Some(vec![
+    b.listing = Some(std::sync::Arc::new(vec![
         AssetEntry::new("b".into(), "meshes/b.gltf".into(), AssetKind::Mesh, None),
         AssetEntry::new(
             "a".into(),
@@ -235,7 +235,7 @@ fn rebuild_order_listing_and_builtin() {
             AssetKind::Texture,
             None,
         ),
-    ]);
+    ]));
     b.rebuild_order();
     // meshes/b.gltf нет на диске → имена пустые → один тайл-заглушка.
     assert_eq!(b.order, vec!["file:meshes/b.gltf", "textures/a.png"]);
@@ -1246,7 +1246,8 @@ fn browser_scroll_content_visible_both_variants() {
                         None,
                     )
                 })
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
         );
         session.capture_float_rect(
             "Ассеты",
@@ -2446,4 +2447,102 @@ fn mesh_tile_lazy_loads_asset_for_preview() {
         2,
         "повторный кадр шлёт запрос снова (retry до появления результата)"
     );
+}
+
+#[test]
+fn advanced_asset_search_fields_and_exclusion() {
+    let mesh = AssetEntry::new(
+        "Bridge.gem".into(),
+        "meshes/Factory/Bridge.gem".into(),
+        AssetKind::Mesh,
+        None,
+    );
+    assert!(matches_asset_query(&mesh, "type:mesh path:factory"));
+    assert!(matches_asset_query(&mesh, "name:bridge ext:gem"));
+    assert!(!matches_asset_query(&mesh, "type:texture"));
+    assert!(!matches_asset_query(&mesh, "bridge !path:factory"));
+}
+
+#[test]
+fn browser_sort_preserves_folders_and_has_stable_tiebreaker() {
+    let mut list = vec![
+        AssetEntry::new("z.gem".into(), "z.gem".into(), AssetKind::Mesh, None),
+        AssetEntry::new("dir".into(), "dir".into(), AssetKind::Folder, None),
+        AssetEntry::new("a.gem".into(), "a.gem".into(), AssetKind::Mesh, None),
+    ];
+    list[0].size = 10;
+    list[2].size = 10;
+    sort_asset_entries(&mut list, BrowserSort::Size, true);
+    assert_eq!(
+        list.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        vec!["dir", "a.gem", "z.gem"]
+    );
+}
+
+#[test]
+fn render_tiles_cached_when_listing_is_unchanged() {
+    let mut browser = Browser::default();
+    browser.listing = Some(std::sync::Arc::new(vec![AssetEntry::new(
+        "image.png".into(),
+        "textures/image.png".into(),
+        AssetKind::Texture,
+        None,
+    )]));
+    browser.rebuild_order();
+    assert_eq!(browser.render_tiles.len(), 1);
+    let initial = std::sync::Arc::clone(&browser.render_tiles);
+    browser.rebuild_order();
+    assert!(std::sync::Arc::ptr_eq(&initial, &browser.render_tiles));
+    browser.invalidate();
+    assert!(browser.catalog.is_none());
+}
+
+#[test]
+fn virtual_collection_uses_stored_members_and_recent_list() {
+    let mut settings = crate::editor_settings::EditorSettings::default();
+    assert!(settings.create_asset_collection("Props"));
+    assert!(!settings.create_asset_collection("props"));
+    assert_eq!(
+        settings.toggle_asset_in_collection("Props", "meshes/box.gem"),
+        Some(true)
+    );
+    assert_eq!(
+        settings.toggle_asset_in_collection("Props", "meshes/box.gem"),
+        Some(false)
+    );
+    settings.record_recent_asset("meshes/box.gem");
+    settings.record_recent_asset("meshes/box.gem");
+    assert_eq!(settings.recent_assets, vec!["meshes/box.gem"]);
+    settings.replace_asset_rel("meshes/box.gem", "meshes/box2.gem");
+    assert_eq!(settings.recent_assets, vec!["meshes/box2.gem"]);
+}
+
+#[test]
+fn asset_tag_search_and_rename() {
+    let mut settings = crate::editor_settings::EditorSettings::default();
+    assert!(settings.add_asset_tag("meshes/Tree.gem", "Vegetation"));
+    assert!(!settings.add_asset_tag("meshes/Tree.gem", "vegetation"));
+    let entry = AssetEntry::new(
+        "Tree.gem".into(),
+        "meshes/Tree.gem".into(),
+        AssetKind::Mesh,
+        None,
+    );
+    assert!(matches_asset_query_with_tags(
+        &entry,
+        "tag:vegetation type:mesh",
+        &settings.asset_tags
+    ));
+    assert!(!matches_asset_query_with_tags(
+        &entry,
+        "!tag:vegetation",
+        &settings.asset_tags
+    ));
+    settings.replace_asset_rel("meshes/Tree.gem", "meshes/Oak.gem");
+    assert_eq!(
+        settings.asset_tags.get("meshes/Oak.gem").unwrap(),
+        &["Vegetation"]
+    );
+    assert!(settings.remove_asset_tag("meshes/Oak.gem", "vegetation"));
+    assert!(!settings.asset_tags.contains_key("meshes/Oak.gem"));
 }

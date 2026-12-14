@@ -504,6 +504,54 @@ pub(crate) fn apply_channel_mask(rgba: &[u8], mask: [bool; 4]) -> Vec<u8> {
 /// Ячейка ассета листинга: диспетчер на тайл по типу (см. `*_tile` ниже).
 /// Тяжёлые случаи (превью шейдер-графов/материалов, пучки glTF) — свои
 /// функции; простые — тайл-фрейм + действия двойного клика + обвязка драга.
+pub(crate) fn indexed_entry_tile(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &PreviewStore,
+    entry: &AssetEntry,
+    mesh_name: Option<&str>,
+) {
+    if entry.kind != AssetKind::Mesh {
+        entry_tiles(ui, world, session, previews, entry);
+        return;
+    }
+    let meta = (entry.size, entry.modified);
+    match mesh_name {
+        None => {
+            let key = format!("file:{}", entry.rel);
+            mesh_tile(
+                ui,
+                world,
+                session,
+                previews,
+                &key,
+                &entry.name,
+                &entry.rel,
+                meta,
+            );
+        }
+        Some(name) => {
+            let key = format!("file:{}#{}", entry.rel, name);
+            let response = mesh_tile(ui, world, session, previews, &key, name, &entry.rel, meta);
+            let names = session.browser.mesh_names(&entry.rel);
+            if let Some(base) = lod_group_head(&names, name) {
+                let levels = names
+                    .iter()
+                    .filter(|n| crate::world::parse_lod_suffix(n).is_some_and(|(b, _)| b == base))
+                    .count();
+                lod_collapse_arrow(
+                    ui,
+                    session,
+                    &format!("{}#{}", entry.rel, base),
+                    levels,
+                    &response,
+                );
+            }
+        }
+    }
+}
+
 pub(crate) fn entry_tiles(
     ui: &mut egui::Ui,
     world: &mut World,

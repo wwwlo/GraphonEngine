@@ -47,6 +47,56 @@ pub(crate) fn params_ui(
         });
     });
 
+    ui.add_space(4.0);
+    ui.strong("Теги ассета");
+    let tags = session
+        .browser
+        .settings
+        .asset_tags
+        .get(&rel)
+        .cloned()
+        .unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        for tag in tags {
+            if ui
+                .small_button(format!("× {tag}"))
+                .on_hover_text("Удалить тег")
+                .clicked()
+            {
+                if session.browser.settings.remove_asset_tag(&rel, &tag) {
+                    session.browser.settings.save();
+                    session.browser.listing = None;
+                }
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut session.browser.tag_input)
+                .hint_text("Новый тег")
+                .desired_width(120.0),
+        );
+        if ui.small_button("Добавить").clicked() {
+            let tag = session.browser.tag_input.trim().to_owned();
+            let targets = session
+                .browser
+                .selected
+                .iter()
+                .chain(session.browser.selected_extra.iter())
+                .filter_map(|key| rel_from_key(key))
+                .collect::<std::collections::HashSet<_>>();
+            let mut changed = false;
+            for target in targets {
+                changed |= session.browser.settings.add_asset_tag(&target, &tag);
+            }
+            if changed {
+                session.browser.settings.save();
+                session.browser.listing = None;
+                session.browser.tag_input.clear();
+            }
+        }
+    });
+
     // Отпечаток из ассет-базы (этап 15a).
     let entry = world.asset_db.entry_of_rel(&rel).cloned();
     egui::Grid::new("params_grid")
@@ -84,6 +134,47 @@ pub(crate) fn params_ui(
             });
             ui.end_row();
         });
+
+    if session.browser.cwd == ON_LEVEL_REL && kind == AssetKind::Mesh {
+        if let Some(count) = session.browser.scene_counts.get(&rel).copied() {
+            ui.label(format!("На сцене: {count} экземпляров"));
+            if ui.button("Выделить экземпляры в сцене").clicked() {
+                let targets: Vec<(usize, u64)> = world
+                    .instances
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, object)| {
+                        world
+                            .meshes
+                            .name_of(object.instance.mesh)
+                            .strip_prefix("file:")
+                            .and_then(|path| path.split('#').next())
+                            == Some(rel.as_str())
+                    })
+                    .map(|(index, object)| (index, object.id))
+                    .collect();
+                if let Some(&(first, _)) = targets.first() {
+                    session.select_entity_slot(world, crate::world::EntitySlot::Object(first));
+                    session.extra_selected = targets.iter().skip(1).map(|(_, id)| *id).collect();
+                    session.sync_selection(world);
+                }
+            }
+        }
+    }
+
+    // Larger passive preview reuses the already rendered GPU thumbnail.
+    if kind == AssetKind::Mesh {
+        if let Some(key) = session.browser.selected.clone() {
+            if let Some((image, width, height)) =
+                mesh_thumb_resolve(ui, world, session, previews, &key)
+            {
+                ui.strong("Предпросмотр модели");
+                let side = ui.available_width().clamp(128.0, 256.0);
+                let (rect, _) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
+                paint_image(ui.painter(), rect, image, width, height);
+            }
+        }
+    }
 
     // Настройки импорта (этап 18a): масштаб/UV для glTF/GLB/.blend.
     // Применение пишет .meta и реимпортирует — runtime-.gem
