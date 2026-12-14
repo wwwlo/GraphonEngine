@@ -189,14 +189,14 @@ pub fn apply_window_mode(
                 window.set_undecorated_shadow(true);
             }
             if let Some(s) = saved_size {
-                window.request_inner_size(s);
+                let _ = window.request_inner_size(s);
             }
         }
         WindowMode::Windowed => {
             window.set_fullscreen(None);
             window.set_decorations(decorated_windowed);
             if let Some(s) = saved_size {
-                window.request_inner_size(s);
+                let _ = window.request_inner_size(s);
             }
         }
     }

@@ -1210,11 +1210,10 @@ impl Renderer {
         queue: &Queue,
         uploads: &mut FrameUploads,
         snapshot: &RenderSnapshot,
-        aspect: f32,
+        _aspect: f32,
         view_proj: Mat4,
         screen_height: u32,
     ) {
-        let cam = &snapshot.camera;
         let foliage_tables = if std::env::var("GRAPHON_FOLIAGE_GPU_STORAGE").as_deref() == Ok("0") {
             None
         } else {

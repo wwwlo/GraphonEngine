@@ -1144,7 +1144,7 @@ impl RenderTargets {
         ));
         let ssr_bounds = super::depth_bounds::DepthBounds::new(device, internal);
         let occlusion_hiz = super::occlusion_hiz::OcclusionHiZ::new(device, internal, &depth);
-        let mut this = Self {
+        let this = Self {
             size: internal,
             full_size: full,
             gi_divisor,

@@ -3130,8 +3130,6 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                 | SgNodeKind::ParticleFlow
                 | SgNodeKind::ParticleWorldNormal
                 | SgNodeKind::ParticleOutput
-                | SgNodeKind::BlueNoiseScreen
-                | SgNodeKind::BlueNoisePosition
                 | SgNodeKind::SkyDir
                 // Кастомные параметры (42a/42b): читают буферы блоков по obj —
                 // varying живёт только в фрагменте.
