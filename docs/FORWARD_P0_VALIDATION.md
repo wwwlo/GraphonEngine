@@ -30,7 +30,7 @@
 
 `assets/scenes/forward_p0_integration.ges`: пол и Deferred opaque, Forward metal, rough, emissive GI/SSR-источник, Forward hashed-alpha, перекрывающиеся dielectric refraction тела, SG Glass Replace, SG Glass Alpha и SG Glass Additive. Графы: `assets/shader_graphs/forward_p0_alpha.gsg` и `forward_p0_additive.gsg`.
 
-Отдельные skinned/deformable/tessellation/multipass/particle smoke-сцены проекта нужны для оставшейся расширенной геометрической матрицы. Текущая P0-сцена не покрывает всё перечисленное, поэтому она не является единственным тестом приемки.
+Сцена дополнена skinned fox с клипом `Run`, прозрачным tessellated glass, Glass Shader Graph water с вершинным смещением и тремя типами частиц (Alpha/Additive/Distortion), заимствованными из существующих работающих .ges без новых asset-путей. Однако GPU deformable/cloth tearing и все виды multipass требуют отдельных smoke-сцен; одна сцена всё ещё не покрывает абсолютно все варианты.
 
 ## 4. Воспроизводимая проверка
 
