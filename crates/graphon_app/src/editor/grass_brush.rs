@@ -1884,6 +1884,28 @@ mod tests {
 
  
     #[test]
+    fn weighted_palette_respects_zero_and_missing_weights() {
+        let mut ty = crate::world::default_grass_type();
+        ty.variants.push(crate::world::ScatterVariant {
+            mesh: graphon_render::mesh::MeshId::CUBE,
+            material: None,
+            material_asset: 0,
+        });
+        // Пустой список — обратно совместимая равномерная вероятность.
+        assert_eq!(weighted_scatter_variant(&ty, 0.1), Some(0));
+        assert_eq!(weighted_scatter_variant(&ty, 0.9), Some(1));
+        ty.variant_weights = vec![0.0, 10.0];
+        assert_eq!(weighted_scatter_variant(&ty, 0.0), Some(1));
+        assert_eq!(weighted_scatter_variant(&ty, 0.5), Some(1));
+        ty.variant_weights = vec![10.0, 0.0];
+        assert_eq!(weighted_scatter_variant(&ty, 0.9), Some(0));
+        ty.variant_weights = vec![0.0, 0.0];
+        assert_eq!(weighted_scatter_variant(&ty, 0.5), None);
+        ty.variant_weights = vec![f32::NAN, 1.0];
+        assert_eq!(weighted_scatter_variant(&ty, 0.5), Some(1));
+    }
+
+    #[test]
     fn spacing_grid_uses_larger_radius_and_neighbouring_cells() {
         let mut grid = ScatterSpacingGrid::new(1.0);
         grid.insert(vec3(0.9, 0.0, 0.0), 0.8);
