@@ -337,6 +337,11 @@ pub fn panel_body(
                 "Кисть посадки: досчёт до целевой плотности слоя (ЛКМ — мазок)",
             ),
             (
+                GrassMode::Single,
+                "Один",
+                "Разместить один экземпляр по ЛКМ с учётом наклона и расстояния",
+            ),
+            (
                 GrassMode::Erase,
                 "Вырывать",
                 "Кисть стирания: прореживание до доли «Плотность стирания»",
@@ -399,6 +404,10 @@ pub fn panel_body(
             }
             ui.add(egui::Slider::new(&mut grass.paint, 0.0..=1.0).text("Плотность нанесения"));
             ui.add(egui::Slider::new(&mut grass.erase, 0.0..=1.0).text("Плотность стирания"));
+            ui.add(egui::Slider::new(&mut grass.soft_edge, 0.0..=1.0).text("Мягкий край"));
+            ui.checkbox(&mut grass.stop_at_density, "Останавливаться при достижении плотности");
+            ui.checkbox(&mut grass.keep_apart_layers, "Keep Apart — учитывать соседние слои")
+                .on_hover_text("Не сажать растения ближе максимального шага соседних слоёв");
             ui.label(
                 egui::RichText::new("Ctrl+колесо над вьюпортом — радиус кисти")
                     .weak()
@@ -812,8 +821,8 @@ pub fn panel_body(
             });
             if ty.noise_texture.is_some() {
                 ui.add(egui::Slider::new(&mut ty.noise_tile, 1.0..=100.0).text("Тайл, м"));
-                ui.add(egui::Slider::new(&mut ty.noise_min, 0.1..=3.0).text("Масштаб от"));
-                ui.add(egui::Slider::new(&mut ty.noise_max, 0.1..=3.0).text("до"));
+                ui.add(egui::Slider::new(&mut ty.noise_min, 0.0..=3.0).text("Множитель от"));
+                ui.add(egui::Slider::new(&mut ty.noise_max, 0.0..=3.0).text("до"));
             } else {
                 ui.label(
                     egui::RichText::new("Путь пуст — маска выключена")
@@ -825,12 +834,30 @@ pub fn panel_body(
     ui.add_space(2.0);
 
     // ── Действия над слоем ──
+    ui.checkbox(
+        &mut session.grass.mask_controls_density,
+        "Маска шума влияет также на плотность",
+    );
+    ui.horizontal(|ui| {
+        ui.label("Seed:");
+        ui.add(egui::DragValue::new(&mut session.grass.fill_seed).speed(1));
+        ui.label("Предел:");
+        ui.add(egui::DragValue::new(&mut session.grass.fill_limit).range(1..=250_000));
+    });
     ui.horizontal(|ui| {
         if ui
             .button("Залить объект")
             .on_hover_text("Расселить по поверхности меша объекта (детерминированно)")
             .clicked()
         {
+            fill_layer(session, world, sel, k);
+        }
+        if ui
+            .button("Re-roll")
+            .on_hover_text("Пересоздать точки с новым seed; результат можно отменить Ctrl+Z")
+            .clicked()
+        {
+            session.grass.fill_seed = session.grass.fill_seed.wrapping_add(1);
             fill_layer(session, world, sel, k);
         }
         if ui
