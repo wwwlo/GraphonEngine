@@ -3064,6 +3064,51 @@ nodes:
         );
     }
 
+    /// P0 integration scene must retain every independently testable
+    /// geometry class after .ges deserialization. No assets are synthesized
+    /// inside the renderer and no hidden scene hardcoding is required.
+    #[test]
+    fn forward_p0_integration_scene_has_all_base_and_glass_classes() {
+        let path = repo_scenes_dir().join("forward_p0_integration.ges");
+        let assets = path.parent().unwrap().parent().unwrap();
+        let registry = AssetRegistry::scan(assets);
+        let scene = SceneData::load(path.to_str().unwrap(), &registry)
+            .expect("P0 Forward integration scene");
+        assert!(
+            scene.objects.iter().any(|object| {
+                !object.transparent && object.material.forward
+            }),
+            "missing opaque Forward raster coverage",
+        );
+        assert!(
+            scene.objects.iter().any(|object| {
+                !object.transparent && !object.material.forward
+            }),
+            "missing Deferred opaque geometry",
+        );
+        assert!(
+            scene.objects.iter().any(|object| {
+                object.transparent && object.material.transmission > 0.0
+            }),
+            "missing physically refractive geometry",
+        );
+        assert!(
+            scene.objects.iter().any(|object| object.transparent
+                && object.material.shader.is_some()),
+            "missing Shader Graph transparent geometry",
+        );
+        assert!(
+            scene.objects.iter().any(|object| {
+                object.material.forward && object.material.alpha_hashed
+            }),
+            "missing Forward hashed-alpha coverage",
+        );
+        assert!(
+            scene.objects.iter().any(|object| object.material.emissive > 0.0),
+            "missing SSR/GI emitter",
+        );
+    }
+
     /// Каждая .ges в assets/scenes (смоуки + тестовые карты) парсится,
     /// проходит валидацию капов и дедуп id. Битая сцена при старте движка
     /// молча заменяется демо — тест ловит это до запуска.

@@ -1,5 +1,32 @@
 use super::*;
 
+/// Integration assets must remain valid Glass programs and retain their
+/// author-selected Alpha/Additive blend mode and nontrivial alpha output.
+/// A color-pass-only probe: depth alpha-discard parity requires a separate
+/// GPU comparison and cannot be inferred from Naga codegen alone.
+#[test]
+fn forward_p0_glass_alpha_and_additive_assets_compile() {
+    for (yaml, expected_blend) in [
+        (
+            include_str!("../../../../../assets/shader_graphs/forward_p0_alpha.gsg"),
+            crate::shader_graph::SgBlend::Alpha,
+        ),
+        (
+            include_str!("../../../../../assets/shader_graphs/forward_p0_additive.gsg"),
+            crate::shader_graph::SgBlend::Additive,
+        ),
+    ] {
+        let graph = ShaderGraph::from_gsg_str(yaml).expect("P0 Glass .gsg");
+        assert_eq!(graph.kind, SgKind::Glass);
+        assert_eq!(graph.render_state.blend, expected_blend);
+        let source = fragment_source(GLASS_WGSL, Some(&graph))
+            .expect("Glass source composition");
+        validate_wgsl(&source).expect("Glass WGSL must validate");
+        assert!(source.contains("let sg_glass_alpha = "));
+        assert!(source.contains("return vec4f(sg_glass_color, sg_glass_alpha);"));
+    }
+}
+
 /// Стекло (SG3): пустой glass-граф валиден на шаблоне glass.wgsl,
 /// дефолт — чистая смесь (sg_glass_color = mix(...) без tint).
 #[test]

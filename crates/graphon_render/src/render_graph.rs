@@ -2415,6 +2415,92 @@ mod tests {
         assert!(!topo.writes.contains(&(refraction, fogged)));
     }
 
+    /// Every stage boundary of the transparent HDR and depth paths has a
+    /// producer/consumer hazard that must be ordered or explicitly fenced.
+    /// This also catches accidentally dropping the SameFrame ownership
+    /// contract when new Shader Graph or particle passes are introduced.
+    #[test]
+    fn transparent_p0_hazards_and_stage_ownership() {
+        let topo = topology();
+        let alone = |name| {
+            let at = topo.pass(name);
+            at..at + 1
+        };
+        let contains = |from, to, resource, kind| {
+            topo.concurrent_hazards(alone(from), alone(to))
+                .contains(&ConcurrentHazard {
+                    resource: topo.resource(resource),
+                    kind,
+                })
+        };
+        assert!(contains(
+            "glass_depth",
+            "composite_depth",
+            "depth_transparent",
+            ConcurrentHazardKind::ReadAfterWrite,
+        ));
+        assert!(contains(
+            "particles",
+            "composite_depth_late",
+            "depth_transparent",
+            ConcurrentHazardKind::ReadAfterWrite,
+        ));
+        assert!(contains(
+            "composite_depth",
+            "composite_depth_late",
+            "depth_merged",
+            ConcurrentHazardKind::WriteAfterWrite,
+        ));
+        assert!(contains(
+            "forward_scene_color_pyramid",
+            "forward_transparent",
+            "scene_color",
+            ConcurrentHazardKind::ReadAfterWrite,
+        ));
+        assert!(contains(
+            "forward_transparent",
+            "forward_refraction",
+            "transparency_color",
+            ConcurrentHazardKind::WriteAfterWrite,
+        ));
+        assert!(contains(
+            "forward_refraction",
+            "forward_transparency_resolve",
+            "transparency_color",
+            ConcurrentHazardKind::ReadAfterWrite,
+        ));
+        // The transparency stages are graphics command ranges; they must
+        // never be hoisted onto a queue that overlaps their own producers.
+        let deps = topo.same_frame_deps();
+        for (producer, consumer) in [
+            ("glass_depth", "composite_depth"),
+            ("particles", "composite_depth_late"),
+            ("forward_scene_color_pyramid", "forward_transparent"),
+            ("forward_transparent", "forward_transparency_resolve"),
+            ("forward_refraction", "forward_transparency_resolve"),
+        ] {
+            assert!(
+                deps.contains(&(topo.pass(producer), topo.pass(consumer))),
+                "missing SameFrame dependency {producer} -> {consumer}"
+            );
+        }
+        let opaque = topo.resource("depth");
+        for name in [
+            "glass_depth",
+            "composite_depth",
+            "particles",
+            "composite_depth_late",
+            "forward_transparent",
+            "forward_refraction",
+            "forward_transparency_resolve",
+        ] {
+            assert!(
+                !topo.writes.contains(&(topo.pass(name), opaque)),
+                "{name} must not mutate OpaqueDepth",
+            );
+        }
+    }
+
     /// Screen-space opaque shading must trace the surface described by GBuffer.
     /// Glass-composited depth is reserved for its own transparent consumers.
     #[test]

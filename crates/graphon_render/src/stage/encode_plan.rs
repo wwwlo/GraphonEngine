@@ -726,6 +726,8 @@ fn stage_skip(
             | "forward_opaque_resolve"
             | "forward_scene_color_pyramid"
             | "forward_transparent"
+            | "forward_refraction"
+            | "forward_transparency_resolve"
             | "editor_grid"
             | "editor_outline"
             | "taa"
@@ -974,6 +976,28 @@ mod tests {
             &mut backward,
         );
         assert_eq!(backward[0], Some("нет готовой HDR-пирамиды прозрачности"));
+
+        let names = [
+            "forward_scene_color_pyramid",
+            "forward_transparent",
+            "forward_refraction",
+            "forward_transparency_resolve",
+            "taa",
+        ];
+        let mut skips = vec![None; names.len()];
+        enforce_forward_transparency_dependencies(&names, &mut skips);
+        assert!(skips.iter().all(Option::is_none));
+        skips[1] = Some("41c: стадия отключена вручную");
+        enforce_forward_transparency_dependencies(&names, &mut skips);
+        assert_eq!(skips[2], Some("нет инициализированного HDR-слоя"));
+        assert_eq!(skips[3], Some("нет инициализированного HDR-слоя"));
+
+        skips = vec![None; names.len()];
+        skips[0] = Some("41c: стадия отключена вручную");
+        enforce_forward_transparency_dependencies(&names, &mut skips);
+        assert_eq!(skips[1], Some("нет готовой HDR-пирамиды прозрачности"));
+        assert_eq!(skips[2], Some("нет инициализированного HDR-слоя"));
+        assert_eq!(skips[3], Some("нет инициализированного HDR-слоя"));
     }
 
     /// Отчёты сегментов сливаются по абсолютным индексам стадий: каждая

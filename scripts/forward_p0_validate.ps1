@@ -93,12 +93,15 @@ function Capture-Case([string]$Name, [string]$Glass, [string]$GlassDepth) {
     Invoke-Verified ("screenshot_" + $Name) @('run','--locked','--release','-p','graphon_app','--bin','screenshot')
     $dest = Join-Path $logs $Name
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
-    $files = @(Get-ChildItem -Path (Join-Path $repo 'artifacts') -Filter 'phase1_*.png')
-    if ($files.Count -ne 7) {
-        throw "$Name expected 7 diagnostic screenshots, found $($files.Count)"
-    }
-    foreach ($item in $files) {
-        Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $dest $item.Name)
+    # Only these requested views count: old artifacts may coexist in the
+    # repository and must not be deleted or mistaken for new screenshots.
+    foreach ($view in @('final','light_buffer','velocity','material_mask','depth','shadow_vis','shadow_atlas')) {
+        $filename = "phase1_$view.png"
+        $src = Join-Path (Join-Path $repo 'artifacts') $filename
+        if (!(Test-Path -LiteralPath $src)) {
+            throw "$Name missing requested diagnostic screenshot: $filename"
+        }
+        Copy-Item -LiteralPath $src -Destination (Join-Path $dest $filename)
     }
 }
 try {
