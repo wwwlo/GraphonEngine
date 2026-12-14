@@ -583,6 +583,7 @@ impl EncodePlan {
             skips.push(stage_skip(debug_view, sg_skip.as_deref(), name));
         }
         enforce_forward_transparency_dependencies(stage_names, &mut skips);
+        enforce_composite_depth_dependencies(stage_names, &mut skips);
         let parallel = parallel && ranges.len() > 1;
         EncodePlan {
             ranges,
@@ -600,6 +601,31 @@ impl EncodePlan {
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.ranges.is_empty()
+    }
+}
+
+/// CompositeDepth must not read an uninitialized TransparentDepth when a
+/// user explicitly disables the depth producer through GRAPHON_SG_SKIP.
+/// The opaque-only fallback would otherwise sample previous-frame glass.
+fn enforce_composite_depth_dependencies(
+    stage_names: &[&str],
+    skips: &mut [Option<&'static str>],
+) {
+    let source = stage_names.iter().position(|name| *name == "glass_depth");
+    let resolve = stage_names.iter().position(|name| *name == "composite_depth");
+    if let Some(resolve) = resolve {
+        if let Some(source) = source {
+            // Always initialize transparent depth if the composite resolve
+            // will execute. Scene-level glass_depth_enabled still disables
+            // geometry while retaining the depth clear.
+            if source < resolve && skips[resolve].is_none() {
+                skips[source] = None;
+            } else if source >= resolve || skips[source].is_some() {
+                skips[resolve] = Some("нет валидной прозрачной глубины");
+            }
+        } else {
+            skips[resolve] = Some("нет валидной прозрачной глубины");
+        }
     }
 }
 
@@ -723,6 +749,22 @@ mod tests {
 
     fn canonical_names() -> Vec<&'static str> {
         default_stages().iter().map(|s| s.name).collect()
+    }
+
+    #[test]
+    fn composite_depth_requires_initialized_transparent_depth() {
+        let names = ["glass_depth", "composite_depth", "depth_pyramid"];
+        let mut skips = vec![Some("manual"), None, None];
+        enforce_composite_depth_dependencies(&names, &mut skips);
+        assert!(skips[0].is_none(), "clear is mandatory before composite");
+        assert!(skips[1].is_none());
+
+        let mut reversed = vec![None; 2];
+        enforce_composite_depth_dependencies(
+            &["composite_depth", "glass_depth"],
+            &mut reversed,
+        );
+        assert_eq!(reversed[0], Some("нет валидной прозрачной глубины"));
     }
 
     /// Opaque Forward and transparent HDR capture must be absent in raw

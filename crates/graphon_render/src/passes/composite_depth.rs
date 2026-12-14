@@ -28,5 +28,6 @@ pub fn run(ctx: &mut FrameContext) {
     pass.set_pipeline(&rt.composite_depth_pipeline);
     pass.set_bind_group(0, &rt.composite_depth_group, &[]);
     pass.draw(0..3, 0..1);
+    drop(pass);
     ctx.note_pass("opaque+transparent depth resolve");
 }

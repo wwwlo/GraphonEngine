@@ -282,8 +282,8 @@ pub(crate) struct SurfaceVariant {
     pub shadow_point_skinned: Option<RenderPipeline>,
     /// Forward-пайплайн стекла (SG3; только у Glass-графов).
     pub glass: Option<RenderPipeline>,
-    /// Depth-only пайплайн стекла (glass-depth, хвост «стекло в depth»):
-    /// vs_glass варианта без фрагмента — пишет rt.depth_merged в prepass.
+    /// Depth-only Shader Graph glass pipeline: same vertex displacement,
+    /// writes rt.depth_transparent, never opaque or composite depth.
     /// None — класс без стекольной стадии (собирается только у Glass).
     pub glass_depth: Option<RenderPipeline>,
     /// Forward-путь непрозрачного материала (render_path=Forward): собран
