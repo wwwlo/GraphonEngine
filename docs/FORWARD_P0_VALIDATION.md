@@ -51,3 +51,32 @@ A/B инварианты: Glass On/Off **должны** различаться �
 **Частичная приёмка OIT (14.12.2026, текущий рабочий diff `master`):** `cargo check -p graphon_render` и `cargo fmt --all -- --check` завершились с кодом 0. `cargo test -p graphon_render --lib`: 974 passed, 0 failed, 11 ignored (включая регрессионный тест HDR-захвата); `cargo build --locked --workspace --jobs 16` и полный `cargo test --locked --workspace --jobs 16` завершились с кодом 0 после обновления устаревшего FP16 ABI-теста `graphon_deform`. Headless `screenshot` на Vulkan прошёл с кодом 0 на `forward_p0_integration.ges` и на отдельно выделенной сцене из нод 1, 2, 101, 106, 107 (`artifacts/forward_oit_alpha_only.ges`, только Alpha/Additive SG). OIT On/Off — оба с кодом 0, контроль Off/Off повторился побайтно. В выборке с шагом 8 пикселей после исправления HDR-копирования (`scene_color_copy_pipeline`: `fs_blit_linear`, не swapchain `fs_blit`) изменилось 1105 пикселей, а в контрольном углу 160×160 — 0. До исправления изменялось 14190 пикселей, включая фон. Файлы текущего прогона: `artifacts/forward_oit_on_fixed.png`, `forward_oit_off_fixed.png`, логи `forward_oit_fixed_*.log`. Полный workspace/GPU A/B, визуальная оценка динамических кадров, D3D12 и перформанс-метрики всё ещё не завершены; **production P0=PASS не заявляется**.
 
 Дополнительные критерии: Vulkan/D3D12 validation без ошибок, нет неинициализированных ресурсов или двойного GI, реальная GPU-производительность и VRAM с одинаковыми сценами/драйверами/масштабами, визуальное отсутствие шлейфов и ошибочной прозрачной глубины; целевой бюджет 60 FPS = 16,67 мс, **не измеренный результат**.
+
+## 6. Отдельная сцена Weighted Blended OIT
+
+**Ассет:** assets/scenes/weighted_blended_oit_test.ges (42 mesh-ноды, из них 15 прозрачных). Открывается через Content Browser. Исходный ракурс камеры со стороны +X: orbit_radius=13, height=3.8, target=[0,1.2,0].
+
+Три расположенных рядом тестовых стенда:
+- **ALPHA ONLY:** пять разноцветных перекрывающихся слоёв (Red/Green/Blue/Cyan) с разной глубиной, геометрией перекрытия и opacity.
+- **ALPHA + ADDITIVE:** чередующиеся Alpha и Additive поверхности для проверки совместного накопления.
+- **ADDITIVE ONLY:** четыре пересекающихся оранжево-фиолетовых Additive-слоя.
+
+Каждый стенд содержит контрастные непрозрачные квадраты и сплошной передний окклюдер. Все прозрачные материалы — Shader Graph kind: glass с render_state.blend: alpha/additive; здесь нет Replace, refraction или transmission, переключающих кадр на глобальную сортировку. Новые цветовые тестовые графы находятся рядом с forward_p0_* в assets/shader_graphs/weighted_oit_*.gsg.
+
+Для воспроизводимого headless-снимка (только Debug, из корня репозитория):
+
+~~~powershell
+$env:GRAPHON_SCENE = 'assets/scenes/weighted_blended_oit_test.ges'
+$env:GRAPHON_VIEWS = '0'
+$env:GRAPHON_TIME = '0'
+$env:GRAPHON_WARMUP = '1'
+$env:GRAPHON_TAA = '0'
+$env:GRAPHON_GLASS = '1'
+.\target\debug\screenshot.exe
+Copy-Item artifacts\phase1_final.png artifacts\weighted_oit_on.png
+$env:GRAPHON_GLASS = '0'
+.\target\debug\screenshot.exe
+Copy-Item artifacts\phase1_final.png artifacts\weighted_oit_off.png
+~~~
+
+**Первичная GPU-проверка 14.12.2026:** оба запуска завершились с кодом 0, ошибок валидации GPU/загрузки Shader Graph не было. При сравнении снимков OIT On/Off с шагом дискретизации 8 пикселей изменились **1012 из 14400** контрольных пикселей; пиксели вне стендов совпали. При переупорядочивании всех 15 прозрачных нод с изменением их ID изображение отличалось в **13 из 14400** контрольных пикселей (порог разности RGB >= 12); это диагностическая проверка приближённой независимости от порядка, а не утверждение о побитовом тождестве. Дополнительно проверен исходный орбитальный ракурс редактора. Логи и тестовые PNG локально в artifacts/weighted_oit_* (не входят в Git).

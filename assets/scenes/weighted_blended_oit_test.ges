@@ -1,0 +1,865 @@
+# Weighted Blended OIT acceptance scene (no Replace/Refraction).
+# Editor default orbit faces from +X; planes face +X (rot_z=-pi/2).
+# Three groups along Z: alpha-only, mixed alpha/additive, additive-only.
+# Use GRAPHON_TIME=0, GRAPHON_VIEWS=0 to reproduce the +X screenshot camera.
+scene:
+  version: 1
+  name: 'Weighted Blended OIT - multilayer acceptance'
+settings:
+  camera:
+    orbit_radius: 13.0
+    height: 3.8
+    target: [0.0, 1.2, 0.0]
+  sun:
+    dir: [-0.55, 0.75, -0.35]
+    color: [1.0, 0.96, 0.9]
+    intensity: 3.5
+  ambient:
+    sky: [0.32, 0.40, 0.52]
+    sky_gain: 0.25
+    ground: [0.15, 0.16, 0.20]
+    ground_gain: 0.16
+nodes:
+- id: 1
+  name: "Floor | ground reference"
+  kind: mesh
+  transform:
+    pos: [0, -0.5, 0]
+    scale: [22, 1, 18]
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.37, 0.42, 0.45]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: true
+      transmission: 0.0
+      ior: 1.5
+- id: 2
+  name: "Opaque reference | silver sphere"
+  kind: mesh
+  transform:
+    pos: [2.25, 0.65, -5.7]
+    scale: [1.2, 1.2, 1.2]
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.78, 0.78, 0.81]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 3
+  name: "Opaque reference | solid blue cube"
+  kind: mesh
+  transform:
+    pos: [1, 0.45, 5.7]
+    scale: [1.3, 1.3, 1.3]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.12, 0.28, 0.84]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 4
+  name: "ALPHA ONLY | dark backdrop"
+  kind: mesh
+  transform:
+    pos: [-1.35, 1.35, -3.35]
+    scale: [0.14, 3.1, 2.9]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.12, 0.14, 0.17]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 5
+  name: "ALPHA ONLY | checker tile 1"
+  kind: mesh
+  transform:
+    pos: [-1.22, 0.72, -4]
+    scale: [0.08, 1.1, 1.2]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.82, 0.85, 0.88]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 6
+  name: "ALPHA ONLY | checker tile 2"
+  kind: mesh
+  transform:
+    pos: [-1.22, 0.72, -2.7]
+    scale: [0.08, 1.1, 1.2]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.09, 0.11, 0.14]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 7
+  name: "ALPHA ONLY | checker tile 3"
+  kind: mesh
+  transform:
+    pos: [-1.22, 1.93, -4]
+    scale: [0.08, 1.1, 1.2]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.09, 0.11, 0.14]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 8
+  name: "ALPHA ONLY | checker tile 4"
+  kind: mesh
+  transform:
+    pos: [-1.22, 1.93, -2.7]
+    scale: [0.08, 1.1, 1.2]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.82, 0.85, 0.88]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 9
+  name: "ALPHA ONLY | bright top reference"
+  kind: mesh
+  transform:
+    pos: [-1.07, 2.73, -3.35]
+    scale: [0.1, 0.14, 2.8]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.93, 0.8, 0.22]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 10
+  name: "ALPHA ONLY | dark bottom reference"
+  kind: mesh
+  transform:
+    pos: [-1.07, -0.05, -3.35]
+    scale: [0.1, 0.13, 2.8]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.09, 0.11, 0.14]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 11
+  name: "ALPHA + ADDITIVE | dark backdrop"
+  kind: mesh
+  transform:
+    pos: [-1.35, 1.35, 0]
+    scale: [0.14, 3.1, 2.9]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.12, 0.14, 0.17]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 12
+  name: "ALPHA + ADDITIVE | checker tile 1"
+  kind: mesh
+  transform:
+    pos: [-1.22, 0.72, -0.65]
+    scale: [0.08, 1.1, 1.2]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.82, 0.85, 0.88]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 13
+  name: "ALPHA + ADDITIVE | checker tile 2"
+  kind: mesh
+  transform:
+    pos: [-1.22, 0.72, 0.65]
+    scale: [0.08, 1.1, 1.2]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.09, 0.11, 0.14]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 14
+  name: "ALPHA + ADDITIVE | checker tile 3"
+  kind: mesh
+  transform:
+    pos: [-1.22, 1.93, -0.65]
+    scale: [0.08, 1.1, 1.2]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.09, 0.11, 0.14]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 15
+  name: "ALPHA + ADDITIVE | checker tile 4"
+  kind: mesh
+  transform:
+    pos: [-1.22, 1.93, 0.65]
+    scale: [0.08, 1.1, 1.2]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.82, 0.85, 0.88]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 16
+  name: "ALPHA + ADDITIVE | bright top reference"
+  kind: mesh
+  transform:
+    pos: [-1.07, 2.73, 0]
+    scale: [0.1, 0.14, 2.8]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.93, 0.8, 0.22]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 17
+  name: "ALPHA + ADDITIVE | dark bottom reference"
+  kind: mesh
+  transform:
+    pos: [-1.07, -0.05, 0]
+    scale: [0.1, 0.13, 2.8]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.09, 0.11, 0.14]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 18
+  name: "ADDITIVE ONLY | dark backdrop"
+  kind: mesh
+  transform:
+    pos: [-1.35, 1.35, 3.35]
+    scale: [0.14, 3.1, 2.9]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.12, 0.14, 0.17]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 19
+  name: "ADDITIVE ONLY | checker tile 1"
+  kind: mesh
+  transform:
+    pos: [-1.22, 0.72, 2.7]
+    scale: [0.08, 1.1, 1.2]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.82, 0.85, 0.88]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 20
+  name: "ADDITIVE ONLY | checker tile 2"
+  kind: mesh
+  transform:
+    pos: [-1.22, 0.72, 4]
+    scale: [0.08, 1.1, 1.2]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.09, 0.11, 0.14]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 21
+  name: "ADDITIVE ONLY | checker tile 3"
+  kind: mesh
+  transform:
+    pos: [-1.22, 1.93, 2.7]
+    scale: [0.08, 1.1, 1.2]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.09, 0.11, 0.14]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 22
+  name: "ADDITIVE ONLY | checker tile 4"
+  kind: mesh
+  transform:
+    pos: [-1.22, 1.93, 4]
+    scale: [0.08, 1.1, 1.2]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.82, 0.85, 0.88]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 23
+  name: "ADDITIVE ONLY | bright top reference"
+  kind: mesh
+  transform:
+    pos: [-1.07, 2.73, 3.35]
+    scale: [0.1, 0.14, 2.8]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.93, 0.8, 0.22]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 24
+  name: "ADDITIVE ONLY | dark bottom reference"
+  kind: mesh
+  transform:
+    pos: [-1.07, -0.05, 3.35]
+    scale: [0.1, 0.13, 2.8]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.09, 0.11, 0.14]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 25
+  name: "ALPHA ONLY | Alpha red rear"
+  kind: mesh
+  transform:
+    pos: [-0.65, 1.38, -3.51]
+    scale: [2.5, 1, 2.36]
+    rot_z: -1.57079633
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: true
+    cast_shadows: false
+    material:
+      albedo: [0.82, 0.86, 0.91]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        path: shader_graphs/weighted_oit_alpha_red.gsg
+- id: 26
+  name: "ALPHA ONLY | Alpha green"
+  kind: mesh
+  transform:
+    pos: [-0.16, 1.42, -3.29]
+    scale: [2.42, 1, 2.21]
+    rot_z: -1.57079633
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: true
+    cast_shadows: false
+    material:
+      albedo: [0.82, 0.86, 0.91]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        path: shader_graphs/weighted_oit_alpha_green.gsg
+- id: 27
+  name: "ALPHA ONLY | Alpha blue"
+  kind: mesh
+  transform:
+    pos: [0.3, 1.33, -3.43]
+    scale: [2.29, 1, 2.16]
+    rot_z: -1.57079633
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: true
+    cast_shadows: false
+    material:
+      albedo: [0.82, 0.86, 0.91]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        path: shader_graphs/weighted_oit_alpha_blue.gsg
+- id: 28
+  name: "ALPHA ONLY | Alpha cyan"
+  kind: mesh
+  transform:
+    pos: [0.75, 1.45, -3.18]
+    scale: [2.19, 1, 2.1]
+    rot_z: -1.57079633
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: true
+    cast_shadows: false
+    material:
+      albedo: [0.82, 0.86, 0.91]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        path: shader_graphs/forward_p0_alpha.gsg
+- id: 29
+  name: "ALPHA ONLY | Alpha red front"
+  kind: mesh
+  transform:
+    pos: [1.17, 1.25, -3.33]
+    scale: [1.83, 1, 1.72]
+    rot_z: -1.57079633
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: true
+    cast_shadows: false
+    material:
+      albedo: [0.82, 0.86, 0.91]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        path: shader_graphs/weighted_oit_alpha_red.gsg
+- id: 30
+  name: "ALPHA + ADDITIVE | Alpha blue rear"
+  kind: mesh
+  transform:
+    pos: [-0.65, 1.42, -0.11]
+    scale: [2.52, 1, 2.35]
+    rot_z: -1.57079633
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: true
+    cast_shadows: false
+    material:
+      albedo: [0.82, 0.86, 0.91]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        path: shader_graphs/weighted_oit_alpha_blue.gsg
+- id: 31
+  name: "ALPHA + ADDITIVE | Add orange mid-rear"
+  kind: mesh
+  transform:
+    pos: [-0.24, 1.33, 0.25]
+    scale: [1.9, 1, 1.54]
+    rot_z: -1.57079633
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: true
+    cast_shadows: false
+    material:
+      albedo: [0.82, 0.86, 0.91]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        path: shader_graphs/forward_p0_additive.gsg
+- id: 32
+  name: "ALPHA + ADDITIVE | Alpha green center"
+  kind: mesh
+  transform:
+    pos: [0.08, 1.41, 0.08]
+    scale: [2.43, 1, 2.16]
+    rot_z: -1.57079633
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: true
+    cast_shadows: false
+    material:
+      albedo: [0.82, 0.86, 0.91]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        path: shader_graphs/weighted_oit_alpha_green.gsg
+- id: 33
+  name: "ALPHA + ADDITIVE | Alpha red front"
+  kind: mesh
+  transform:
+    pos: [0.55, 1.36, -0.1]
+    scale: [2.13, 1, 2.06]
+    rot_z: -1.57079633
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: true
+    cast_shadows: false
+    material:
+      albedo: [0.82, 0.86, 0.91]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        path: shader_graphs/weighted_oit_alpha_red.gsg
+- id: 34
+  name: "ALPHA + ADDITIVE | Add violet front"
+  kind: mesh
+  transform:
+    pos: [0.91, 1.47, -0.14]
+    scale: [2.04, 1, 1.62]
+    rot_z: -1.57079633
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: true
+    cast_shadows: false
+    material:
+      albedo: [0.82, 0.86, 0.91]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        path: shader_graphs/weighted_oit_additive_violet.gsg
+- id: 35
+  name: "ALPHA + ADDITIVE | Alpha cyan final"
+  kind: mesh
+  transform:
+    pos: [1.28, 1.24, 0.11]
+    scale: [1.74, 1, 1.75]
+    rot_z: -1.57079633
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: true
+    cast_shadows: false
+    material:
+      albedo: [0.82, 0.86, 0.91]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        path: shader_graphs/forward_p0_alpha.gsg
+- id: 36
+  name: "ADDITIVE ONLY | Add violet rear"
+  kind: mesh
+  transform:
+    pos: [-0.51, 1.44, 3.23]
+    scale: [2.43, 1, 2.31]
+    rot_z: -1.57079633
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: true
+    cast_shadows: false
+    material:
+      albedo: [0.82, 0.86, 0.91]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        path: shader_graphs/weighted_oit_additive_violet.gsg
+- id: 37
+  name: "ADDITIVE ONLY | Add orange rear"
+  kind: mesh
+  transform:
+    pos: [0.02, 1.42, 3.43]
+    scale: [2.2, 1, 2.13]
+    rot_z: -1.57079633
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: true
+    cast_shadows: false
+    material:
+      albedo: [0.82, 0.86, 0.91]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        path: shader_graphs/forward_p0_additive.gsg
+- id: 38
+  name: "ADDITIVE ONLY | Add violet center"
+  kind: mesh
+  transform:
+    pos: [0.55, 1.29, 3.19]
+    scale: [2.08, 1, 1.98]
+    rot_z: -1.57079633
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: true
+    cast_shadows: false
+    material:
+      albedo: [0.82, 0.86, 0.91]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        path: shader_graphs/weighted_oit_additive_violet.gsg
+- id: 39
+  name: "ADDITIVE ONLY | Add orange front"
+  kind: mesh
+  transform:
+    pos: [1.05, 1.46, 3.49]
+    scale: [1.8, 1, 1.72]
+    rot_z: -1.57079633
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: true
+    cast_shadows: false
+    material:
+      albedo: [0.82, 0.86, 0.91]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        path: shader_graphs/forward_p0_additive.gsg
+- id: 40
+  name: "Depth test | solid occluder across Alpha stack"
+  kind: mesh
+  transform:
+    pos: [1.8, 1, -3.35]
+    scale: [0.32, 1.78, 0.28]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.92, 0.91, 0.87]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 41
+  name: "Depth test | sphere in front of mixed stack"
+  kind: mesh
+  transform:
+    pos: [1.95, 0.72, 0.65]
+    scale: [0.91, 0.91, 0.91]
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.12, 0.16, 0.19]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 42
+  name: "Depth test | dark post in Additive stack"
+  kind: mesh
+  transform:
+    pos: [1.82, 1.05, 3.35]
+    scale: [0.33, 1.68, 0.25]
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo: [0.09, 0.1, 0.12]
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
