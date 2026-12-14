@@ -39,7 +39,7 @@ if errorlevel 1 goto error_pull
 
 :run_validation
 echo.
-echo [P0] Running fmt, Debug, Release, workspace tests, GPU A/B and visual checks...
+echo [P0] Running fmt, Debug build/tests, GPU A/B and visual checks (Debug only)...
 echo [P0] Existing target and Cargo caches will be reused.
 echo [P0] Per-step logs: artifacts\forward_p0_validation\
 echo.
