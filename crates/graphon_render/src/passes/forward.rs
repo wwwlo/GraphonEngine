@@ -1,10 +1,11 @@
-//! Forward transparency is split into two resource-contract stages:
-//! `forward_scene_color_pyramid` prepares an immutable, mipmapped HDR
-//! background; `forward_transparent` refracts/reflects that snapshot into
-//! `fogged`. The latter must not read the texture it renders into.
+//! Four-stage Forward Transparency contract:
+//! - `forward_scene_color_pyramid`: immutable mipmapped HDR background;
+//! - `forward_transparent`: ordinary SG Alpha/Additive into an offscreen HDR;
+//! - `forward_refraction`: glass Replace/default from that same frozen grab;
+//! - `forward_transparency_resolve`: completed HDR into fogged + weighted MV.
 //!
-//! The depth attachment stays read-only and always represents opaque geometry.
-//! Transparent deformable motion is composited after the color pass.
+//! Transparent color stages only read OpaqueDepth, never write it. Multi-layer
+//! OIT/global sort remains separate from this structural decomposition.
 //! PathTrace and frames without transparent instances skip both stages.
 
 use crate::debug_view::DebugView;

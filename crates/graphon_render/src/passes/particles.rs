@@ -404,8 +404,9 @@ pub fn run_distortion(ctx: &mut FrameContext) {
         return;
     }
 
-    // Grab до записи: следующий forward_transparent повторит эту копию уже
-    // после distortion, поэтому стекло увидит тот же искажённый фон.
+    // Grab before distortion writes fogged. The later
+    // forward_scene_color_pyramid refreshes the immutable scene-color
+    // snapshot after the distortion and all post-fog material passes.
     let stamp = ctx.gpu_stamp("particles distortion grab");
     let rt = &ctx.resources.rt;
     {

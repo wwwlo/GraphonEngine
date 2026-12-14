@@ -1044,8 +1044,8 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         // Mesh blend (depth fade у opaque): мастер-выключатель — выкл
         // зануляет fade_distance материалов в extract (бит-в-бит как раньше).
         "fade_depth_copy" => flag(ui, &mut world.mesh_blend_enabled, "Mesh blend"),
-        // Glass-depth: копия depth → merged + стекло пишет глубину —
-        // тоггл на стадии, чекбокс «Стекло» живёт у forward_transparent.
+        // GlassDepth writes independent TransparentDepth. CompositeDepth is
+        // a separate min-depth resolve; both retain the opaque GBuffer depth.
         "glass_depth" => flag(ui, &mut world.glass_depth_enabled, "TransparentDepth"),
         "composite_depth" | "composite_depth_late" => {
             ui.weak("CompositeDepth = min(OpaqueDepth, TransparentDepth)");

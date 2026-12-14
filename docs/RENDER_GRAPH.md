@@ -53,25 +53,26 @@ feedback-петли предыдущего кадра пунктирными д�
   локальные и контактные тени, AO, пробы). Resolve получает также те же
   экранные ресурсы, что custom_indirect, включая SH, mask и GBuffer1.
   Чтение gi_applied в этой паре обозначает Load целевого mip.
-  Hot-air выделен в `particles_distortion`: читает/пишет `fogged` и grab
-  `scene_color` после `volumetric_fog`. Отдельная стадия
-  `forward_scene_color_pyramid` после `material_passes_post_fog` снимает
-  окончательный HDR-снимок `fogged` и обновляет мипы `scene_color` /
-  `gi_applied`; `forward_transparent` читает готовый снимок, не копируя
-  его и не сэмплируя собственный color attachment. Без прозрачных инстансов
-  обе стадии пропускаются (в `glass_depth` обязательная opaque-копия
-  `depth → depth_merged` сохраняется для постэффектов).
-  Основной `particles` дополнительно объявляет Load/Store `depth`, `depth_fade`,
-  `depth_merged`, `velocity` и `mask`: сначала всегда выполняется копия
-  `rt.depth → depth_fade` для любой видимой particle-системы (включая
-  distortion-only), затем cutout/motion pipelines пишут свои targets. Обычный
-  pipeline имеет depth write off, а pipelines без motion/hashed — соответственно
-  velocity/mask write NONE. Hashed Alpha использует depth+motion+mask variant:
-  выживший бинарный фрагмент пишет `MASK_BIT_ALPHA_HASH` и заменяет собой
-  ID/post/forward-биты фона, отброшенный сохраняет фон через Load. Второй depth-only
-  проход дописывает частицы в `depth_merged` с Load после стекла; уже завершённые
-  SSR/GI это не меняет, поздние DOF/debug получают объединённую глубину.
-  Soft/DepthFade читают копию `depth_fade`, а не записываемый `rt.depth`.
+  Forward P0 отделяет OpaqueDepth (`rt.depth`), TransparentDepth
+  (`rt.depth_transparent`) и CompositeDepth (`rt.depth_merged`).
+  `glass_depth` очищает/рисует только прозрачную глубину, а
+  `composite_depth` полноэкранно вычисляет min(opaque, transparent)
+  перед постобработкой. Оpaque-глубина остаётся GBuffer-matched входом
+  AO/SSR/GI и glass screen probes. `particles` тестирует/пишет
+  `particle_depth_test` (копия opaque) в цветовой фазе, а depth-only
+  cutout дописывает в TransparentDepth. `composite_depth_late` после
+  частиц обновляет CompositeDepth для DoF/Depth-debug, не трогая OpaqueDepth.
+  `particles_distortion` выполняет отдельный grab `fogged → scene_color`
+  для hot-air; позже `forward_scene_color_pyramid` снова снимает
+  окончательный HDR фон и mip-цепочку после всех post-fog эффектов.
+  `forward_transparent` копирует этот immutable background в
+  `transparency_color` и смешивает SG Glass Alpha/Additive;
+  `forward_refraction` добавляет refractive/default/Replace материалы.
+  `forward_transparency_resolve` публикует готовый HDR в `fogged`
+  и выполняет weighted прозрачные deformable motion vectors перед TAA.
+  Граф рёбер помечает оба автора `transparency_color` и обе записи
+  `depth_merged` (early/late): они упорядочены SameFrame и не могут
+  выполняться конкурентно без барьеров.
 - `render_graph_panel.rs` — раскладка (слои по длиннейшему пути SameFrame,
   порядок — barycenter; кэш в сессии, не пересчитывается покадрово), канвас
   на egui Painter, карточки.
