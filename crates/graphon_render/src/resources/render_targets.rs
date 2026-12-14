@@ -122,10 +122,10 @@ pub struct RenderTargets {
     pub mask_tex: Texture,
     /// Сцена с SSR (вход тумана).
     pub reflect: TextureView,
-    /// Копия LightBuffer до стекла (сэмпл forward-пасса прозрачных —
-    /// сам attachment сэмплить нельзя; обновляется блитом перед forward).
-    /// Несёт мип-цепочку (пасс mip_downsample перед стеклом) — источник
-    /// LOD-размытия графовых проб по roughness.
+    /// HDR grab окончательного fogged до стекла (forward_scene_color_pyramid).
+    /// Снимок и mip-цепочка готовы до forward_transparent: стекольный pass
+    /// сэмплирует только эту копию, не свой собственный fogged attachment.
+    /// Mip-chain обеспечивает roughness LOD для Shader Graph screen probes.
     pub scene_color: TextureView,
     /// Мип-вью scene_color, индекс = уровень (0 = база, совпадает с
     /// scene_color). Даунсэмпл-фильтр — билинейный блит с тексельных

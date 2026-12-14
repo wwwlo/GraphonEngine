@@ -1045,7 +1045,20 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         // Glass-depth: копия depth → merged + стекло пишет глубину —
         // тоггл на стадии, чекбокс «Стекло» живёт у forward_transparent.
         "glass_depth" => flag(ui, &mut world.glass_depth_enabled, "Стекло в глубине"),
+        // The HDR pyramid is a required producer of the transparent pass:
+        // exposing an independent toggle would leave its consumers sampling
+        // stale frame data. Both stages share the same world-level switch.
+        "forward_scene_color_pyramid" => {
+            flag(ui, &mut world.glass_enabled, "Стекло");
+            ui.weak("HDR-снимок сцены и mip-цепочки перед прозрачностью");
+        }
         "forward_transparent" => flag(ui, &mut world.glass_enabled, "Стекло"),
+        "forward_opaque_base" => {
+            ui.weak("Непрозрачный Forward — до SSR/GI (по материалам)");
+        }
+        "forward_opaque_resolve" => {
+            ui.weak("Поздние экранные ноды Forward — после SSR/GI");
+        },
         "taa" => flag(ui, &mut world.taa_enabled, "TAA"),
         "cas_sharpen" => flag(ui, &mut world.cas_enabled, "CAS"),
         "dlaa_edge" | "dlaa_fuse" => {
@@ -1143,9 +1156,6 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         }
         "surface_flash" | "editor_grid" | "editor_outline" => {
             ui.weak("редакторский оверлей — управляется выделением/Play");
-        }
-        "depth_prepass" => {
-            ui.weak("заглушка (alpha-test материалы — фаза 2)");
         }
         _ => {}
     }

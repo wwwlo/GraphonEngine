@@ -7,7 +7,9 @@
 //!
 //! `particles_distortion` идёт после volumetric_fog и до стекла. Сначала
 //! `fogged` копируется в `scene_color`, затем hot-air читает копию и пишет
-//! `fogged`: чтения собственного attachment нет.
+//! `fogged`: чтения собственного attachment нет. После post-fog стадия
+//! `forward_scene_color_pyramid` снимает отдельный окончательный HDR grab
+//! для преломления стекла; стекло не сэмплирует свой color attachment.
 
 use crate::debug_view::DebugView;
 use crate::snapshot::{ParticleFrame, ParticleMode, PARTICLE_RECORD_FLOATS};
