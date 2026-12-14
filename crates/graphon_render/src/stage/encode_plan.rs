@@ -120,9 +120,23 @@ impl FrameSchedule {
                 },
             ],
         };
-        schedule
-            .is_contiguous(stage_names.len())
-            .then_some(schedule)
+        if !schedule.is_contiguous(stage_names.len()) {
+            return None;
+        }
+        // D1 graphics is intentionally submitted without waiting for C0
+        // compute SSAO. If a new pass introduces RAW/WAR/WAW hazards across
+        // these ranges, disable split/native scheduling rather than risking
+        // an unsynchronized read or concurrent texture layout transition.
+        // The topology and the canonical stage list are static across frames.
+        static INDEPENDENT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let independent = INDEPENDENT.get_or_init(|| {
+            let topo = crate::render_graph::topology();
+            let compute = &schedule.segments[2];
+            let mid = &schedule.segments[3];
+            topo.concurrent_hazards(compute.range.clone(), mid.range.clone())
+                .is_empty()
+        });
+        (*independent).then_some(schedule)
     }
 
     pub(crate) fn dither(stage_names: &[&'static str]) -> Option<Self> {
@@ -748,6 +762,22 @@ mod tests {
         assert_eq!(schedule.stage_count(), all.len());
         assert!(schedule.is_contiguous(all.len()));
         assert!(schedule.segments.iter().all(|s| !s.range.is_empty()));
+    }
+
+    /// The compute AO and independent graphics mid segments must have no
+    /// documented read/write or write/write sharing.
+    #[test]
+    fn native_async_mid_has_no_concurrent_resource_hazards() {
+        let topo = crate::render_graph::topology();
+        let stages = canonical_names();
+        let schedule = FrameSchedule::canonical(&stages).expect("native-safe graph");
+        let compute = &schedule.segments[2];
+        let mid = &schedule.segments[3];
+        let conflicts = topo.concurrent_hazards(compute.range.clone(), mid.range.clone());
+        assert!(
+            conflicts.is_empty(),
+            "native async compute conflicts: {conflicts:?}",
+        );
     }
 
     /// Границы сегментов: prefix gpu_cull..depth_pyramid, отдельный debug,

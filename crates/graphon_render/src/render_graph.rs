@@ -84,6 +84,22 @@ pub struct ResourceNode {
     pub internal: bool,
 }
 
+/// Hazard between two GPU command ranges that may overlap on independent
+/// queues. Read/read sharing is legal; each write introduces an ordering
+/// requirement unless external synchronization is provided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConcurrentHazardKind {
+    ReadAfterWrite,
+    WriteAfterRead,
+    WriteAfterWrite,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConcurrentHazard {
+    pub resource: usize,
+    pub kind: ConcurrentHazardKind,
+}
+
 /// Статическая топология конвейера: двудольный граф «пассы ⇄ ресурсы».
 pub struct Topology {
     /// В порядке [`crate::default_stages`] — индекс пасса = индекс стадии.
@@ -128,6 +144,58 @@ impl Topology {
             .filter(|(p, _, _)| *p == pass)
             .map(|(_, r, _)| *r)
             .collect()
+    }
+
+    /// Conservative conflicts when two ordered stage ranges execute on
+    /// different queues concurrently. Previous-frame reads are included:
+    /// the static graph cannot prove that the underlying ping-pong texture
+    /// is disjoint from a write on the other queue.
+    ///
+    /// The graph is a diagnostic resource inventory, so callers must still
+    /// synchronize resources not represented in this table. It must not be
+    /// treated as a replacement for backend barriers or wgpu validation.
+    pub fn concurrent_hazards(
+        &self,
+        earlier: std::ops::Range<usize>,
+        later: std::ops::Range<usize>,
+    ) -> Vec<ConcurrentHazard> {
+        debug_assert!(earlier.end <= later.start);
+        let mut hazards = Vec::new();
+        for resource in 0..self.resources.len() {
+            let reads = |range: &std::ops::Range<usize>| {
+                self.reads
+                    .iter()
+                    .any(|(pass, id, _)| *id == resource && range.contains(pass))
+            };
+            let writes = |range: &std::ops::Range<usize>| {
+                self.writes
+                    .iter()
+                    .any(|(pass, id)| *id == resource && range.contains(pass))
+            };
+            let first_read = reads(&earlier);
+            let first_write = writes(&earlier);
+            let second_read = reads(&later);
+            let second_write = writes(&later);
+            if first_write && second_read {
+                hazards.push(ConcurrentHazard {
+                    resource,
+                    kind: ConcurrentHazardKind::ReadAfterWrite,
+                });
+            }
+            if first_read && second_write {
+                hazards.push(ConcurrentHazard {
+                    resource,
+                    kind: ConcurrentHazardKind::WriteAfterRead,
+                });
+            }
+            if first_write && second_write {
+                hazards.push(ConcurrentHazard {
+                    resource,
+                    kind: ConcurrentHazardKind::WriteAfterWrite,
+                });
+            }
+        }
+        hazards
     }
 
     /// Рёбра SameFrame как «пасс → пасс» (для топологической сортировки
@@ -2195,6 +2263,46 @@ mod tests {
         let stage_names: Vec<&str> = crate::default_stages().iter().map(|s| s.name).collect();
         let topo_names: Vec<&str> = topo.passes.iter().map(|p| p.name).collect();
         assert_eq!(stage_names, topo_names);
+    }
+
+    #[test]
+    fn concurrent_queue_hazards_classify_raw_war_waw() {
+        let topo = topology();
+        let alone = |name| {
+            let pass = topo.pass(name);
+            pass..pass + 1
+        };
+        let resource = topo.resource("ssao");
+        let raw = topo.concurrent_hazards(alone("ssao"), alone("deferred_light"));
+        assert!(raw.contains(&ConcurrentHazard {
+            resource,
+            kind: ConcurrentHazardKind::ReadAfterWrite,
+        }));
+
+        let buffer = topo.resource("light_buffer");
+        let war = topo.concurrent_hazards(
+            alone("ssr"),
+            alone("forward_opaque_resolve"),
+        );
+        // A later resource writer cannot race with an earlier reader; the
+        // merged-HDR Late Resolve path does not write light_buffer.
+        assert!(!war.contains(&ConcurrentHazard {
+            resource: buffer,
+            kind: ConcurrentHazardKind::WriteAfterRead,
+        }));
+
+        let war = topo.concurrent_hazards(
+            alone("ssr"),
+            alone("post_composite"),
+        );
+        assert!(!war.iter().any(|hazard| hazard.resource == buffer
+            && hazard.kind == ConcurrentHazardKind::WriteAfterRead));
+
+        let waw = topo.concurrent_hazards(alone("sky"), alone("forward_opaque_base"));
+        assert!(waw.contains(&ConcurrentHazard {
+            resource: buffer,
+            kind: ConcurrentHazardKind::WriteAfterWrite,
+        }));
     }
 
     /// Forward must publish same-frame radiance before SSR/GI consume it.
