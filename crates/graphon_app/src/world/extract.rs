@@ -1188,7 +1188,7 @@ impl World {
         let mut has_forward = false;
         let mut has_opaque = false;
         let mut has_fade = false;
-        for instance in &instance_snaps {
+        for instance in instance_snaps.iter() {
             if !instance.material.base_pass || instance.transparent {
                 continue;
             }
