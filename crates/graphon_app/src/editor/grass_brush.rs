@@ -780,6 +780,7 @@ fn dab(
 ) {
     match settings.mode {
         GrassMode::Paint => paint_dab(world, drag, settings, center, noise),
+        GrassMode::Single => single_dab(world, drag, settings, center, noise),
         GrassMode::Erase => erase_dab(world, drag, settings, center),
         GrassMode::Scale => scale_dab(world, drag, settings, center),
         GrassMode::Attract => attract_dab(world, drag, settings, center),
@@ -1002,7 +1003,7 @@ impl EditorSession {
                 last_normal: normal,
             };
             // Маска шума посадки — своя на цель (типы слоёв различаются).
-            let noise = if settings.mode == GrassMode::Paint {
+            let noise = if matches!(settings.mode, GrassMode::Paint | GrassMode::Single) {
                 self.scatter_noise(world, field_index, target)
             } else {
                 None
@@ -1021,6 +1022,9 @@ impl EditorSession {
         if self.grass_drags.is_empty() {
             return;
         }
+        if self.grass.mode == GrassMode::Single {
+            return;
+        }
         let (fov, near, far) = world.view_params();
         let (ro, rd) = world.screen_ray(click, size, fov, near, far);
         let settings = self.grass;
@@ -1035,7 +1039,7 @@ impl EditorSession {
         };
         // Маски шума посадки — до заема drags (self мутируется в кэше);
         // своя маска на цель.
-        let paint = settings.mode == GrassMode::Paint;
+        let paint = matches!(settings.mode, GrassMode::Paint | GrassMode::Single);
         let targets: Vec<(usize, BrushTarget)> = self
             .grass_drags
             .iter()
@@ -1097,7 +1101,7 @@ impl EditorSession {
                     self.push_scatter_modify(drag.field_index, k, drag.gesture, before, after);
                 }
                 mode => {
-                    let paint = mode == GrassMode::Paint;
+                    let paint = matches!(mode, GrassMode::Paint | GrassMode::Single);
                     match drag.target {
                         BrushTarget::Grass => self.push_grass_stroke(
                             drag.field_index,
@@ -1220,7 +1224,7 @@ pub(crate) fn cursor_ui(
         ));
     }
     let color = match session.grass.mode {
-        GrassMode::Paint => crate::theme::ACCENT,
+        GrassMode::Paint | GrassMode::Single => crate::theme::ACCENT,
         GrassMode::Erase => crate::theme::STATUS_WARN,
         GrassMode::Scale => crate::theme::HIGHLIGHT,
         GrassMode::Attract => crate::theme::STOP_FILL,
