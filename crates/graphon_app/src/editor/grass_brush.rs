@@ -228,6 +228,33 @@ fn target_points(world: &World, idx: usize, target: BrushTarget) -> &[GesGrassPo
     }
 }
 
+/// Взвешенная палитра 1..N вариантов: невалидные/отрицательные веса
+/// игнорируются, пустой массив означает равные доли (совместимость сцен).
+/// Если все веса нулевые, размещение блокируется.
+fn weighted_scatter_variant(ty: &crate::world::ScatterType, unit: f32) -> Option<u16> {
+    let count = ty.variants.len();
+    if count == 0 {
+        return None;
+    }
+    let weight = |i: usize| {
+        let w = ty.variant_weights.get(i).copied().unwrap_or(1.0);
+        if w.is_finite() { w.max(0.0) } else { 0.0 }
+    };
+    let total: f32 = (0..count).map(weight).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    let sample = unit.clamp(0.0, 0.999_999_94) * total;
+    let mut cumulative = 0.0;
+    for i in 0..count {
+        cumulative += weight(i);
+        if sample < cumulative {
+            return Some(i.min(u16::MAX as usize) as u16);
+        }
+    }
+    (0..count).rev().find(|&i| weight(i) > 0.0).map(|i| i.min(u16::MAX as usize) as u16)
+}
+
 /// Spatial hash с cell >= max spacing: локальная проверка только 27 ячеек.
 struct ScatterSpacingGrid {
     inv_cell: f32,
@@ -425,7 +452,6 @@ fn paint_dab(
     let tangent = n.any_orthonormal_vector();
     let bitangent = n.cross(tangent);
     let spacing = ty.spacing.max(0.02);
-    let n_variants = ty.variants.len().max(1) as u64;
     let target_f = std::f32::consts::PI
         * radius * radius * ty.density.max(0.0) * settings.paint.clamp(0.0, 1.0);
     // Уже посаженные при этом жесте точки содержатся в target_points,
@@ -502,7 +528,11 @@ fn paint_dab(
         scale *= mask_factor;
         let b01 = ((kh >> 8) & 0xFF) as f32 / 255.0;
         scale *= ty.scale_min + (ty.scale_max - ty.scale_min) * b01;
-        let variant = ((kh >> 16) % n_variants) as u16;
+        let Some(variant) = weighted_scatter_variant(
+            &ty, ((kh >> 16) & 0xFF_FFFF) as f32 / 16_777_216.0,
+        ) else {
+            continue;
+        };
         let p = localize(&field_inv, hit, hit_n, scale.max(0.05), variant);
         push_point(world, drag.field_index, drag.target, p);
         drag.points.push(p);
@@ -547,7 +577,11 @@ fn single_dab(
     }
     let u = (kh & 0xFFFF) as f32 / 65535.0;
     let scale = ((ty.scale_min + (ty.scale_max - ty.scale_min) * u) * factor).max(0.05);
-    let variant = ((kh >> 16) % ty.variants.len().max(1) as u64) as u16;
+    let Some(variant) = weighted_scatter_variant(
+        &ty, ((kh >> 16) & 0xFF_FFFF) as f32 / 16_777_216.0,
+    ) else {
+        return;
+    };
     let inv = world.instances[drag.field_index].instance.transform.inverse();
     let p = localize(&inv, center, n, scale, variant);
     push_point(world, drag.field_index, drag.target, p);
@@ -897,9 +931,9 @@ pub(crate) fn fill_layer(
             scale += (f01() * 2.0 - 1.0) * ty.rand_scale_offset;
         }
         scale = (scale * factor).max(0.05);
-        let n_variants = ty.variants.len().max(1);
-        let variant = ((f01() * n_variants as f32).floor() as usize)
-            .min(n_variants - 1) as u16;
+        let Some(variant) = weighted_scatter_variant(&ty, f01()) else {
+            continue;
+        };
         accepted.push(GesGrassPoint {
             pos: trim_zero3(p.to_array()),
             normal: trim_zero3(local_normal.to_array()),
