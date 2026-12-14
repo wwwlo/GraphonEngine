@@ -430,9 +430,30 @@ fn build_topology() -> Topology {
         ResourceNode {
             id: "transparency_color",
             title: "Прозрачный HDR-слой",
-            format: "RGBA16F",
+            format: "HDR",
             size_hint: "внутр",
             internal: false,
+        },
+        ResourceNode {
+            id: "oit_accum",
+            title: "OIT weighted accumulation",
+            format: "RGBA16F",
+            size_hint: "внутр",
+            internal: true,
+        },
+        ResourceNode {
+            id: "oit_reveal",
+            title: "OIT revealage",
+            format: "RGBA16F",
+            size_hint: "внутр",
+            internal: true,
+        },
+        ResourceNode {
+            id: "oit_additive",
+            title: "OIT additive accumulation",
+            format: "RGBA16F",
+            size_hint: "внутр",
+            internal: true,
         },
         ResourceNode {
             id: "depth_transparent",
@@ -1579,9 +1600,18 @@ fn build_topology() -> Topology {
         r(&mut topo, stage, "depth", EdgeKind::SameFrame);
         w(&mut topo, stage, "transparency_color");
     }
-    // Ordinary alpha/color and refraction never write fogged. The terminal
-    // fullscreen resolve copies the finished HDR layer and composites
-    // alpha-weighted transparent deformation velocity before TAA.
+    // forward_transparent owns both mutually exclusive implementations:
+    // sorted HDR writes transparency_color, weighted OIT writes these three
+    // accumulators. Neutral clears make the terminal resolve mode-agnostic.
+    for resource in ["oit_accum", "oit_reveal", "oit_additive"] {
+        w(&mut topo, "forward_transparent", resource);
+        r(
+            &mut topo,
+            "forward_transparency_resolve",
+            resource,
+            EdgeKind::SameFrame,
+        );
+    }
     r(
         &mut topo,
         "forward_transparency_resolve",
@@ -2411,6 +2441,13 @@ mod tests {
             .contains(&(refraction, scene, EdgeKind::SameFrame)));
         assert!(topo.writes.contains(&(refraction, trans)));
         assert!(topo.reads.contains(&(resolve, trans, EdgeKind::SameFrame)));
+        for resource in ["oit_accum", "oit_reveal", "oit_additive"] {
+            let resource = topo.resource(resource);
+            assert!(topo.writes.contains(&(glass, resource)));
+            assert!(topo
+                .reads
+                .contains(&(resolve, resource, EdgeKind::SameFrame)));
+        }
         assert!(topo.writes.contains(&(resolve, fogged)));
         assert!(!topo.writes.contains(&(glass, fogged)));
         assert!(!topo.writes.contains(&(refraction, fogged)));
@@ -2470,6 +2507,14 @@ mod tests {
             "transparency_color",
             ConcurrentHazardKind::ReadAfterWrite,
         ));
+        for resource in ["oit_accum", "oit_reveal", "oit_additive"] {
+            assert!(contains(
+                "forward_transparent",
+                "forward_transparency_resolve",
+                resource,
+                ConcurrentHazardKind::ReadAfterWrite,
+            ));
+        }
         // The transparency stages are graphics command ranges; they must
         // never be hoisted onto a queue that overlaps their own producers.
         let deps = topo.same_frame_deps();

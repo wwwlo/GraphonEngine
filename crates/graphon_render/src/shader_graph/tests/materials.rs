@@ -23,6 +23,8 @@ fn forward_p0_glass_alpha_and_additive_assets_compile() {
         validate_wgsl(&source).expect("Glass WGSL must validate");
         assert!(source.contains("let sg_glass_alpha = "));
         assert!(source.contains("return vec4f(sg_glass_color, sg_glass_alpha);"));
+        assert!(source.contains("fn fs_glass_oit_alpha("));
+        assert!(source.contains("fn fs_glass_oit_additive("));
     }
 }
 

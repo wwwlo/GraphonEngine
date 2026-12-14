@@ -282,6 +282,9 @@ pub(crate) struct SurfaceVariant {
     pub shadow_point_skinned: Option<RenderPipeline>,
     /// Forward-пайплайн стекла (SG3; только у Glass-графов).
     pub glass: Option<RenderPipeline>,
+    /// Weighted blended OIT pipeline for Alpha/Additive glass graphs.
+    /// Replace/refraction variants keep this None and use globally sorted draws.
+    pub glass_oit: Option<RenderPipeline>,
     /// Depth-only Shader Graph glass pipeline: same vertex displacement,
     /// writes rt.depth_transparent, never opaque or composite depth.
     /// None — класс без стекольной стадии (собирается только у Glass).
@@ -854,8 +857,13 @@ pub struct FrameResources {
     pub(crate) variant_hashes: HashMap<(u64, u64), u64>,
     /// Дро-бакеты граф-инстансов текущего кадра (вариант × меш).
     pub(crate) graph_draws: Vec<GraphDraw>,
-    /// То же для прозрачных (стекло, SG3).
+    /// Глобальный transparent draw stream. При наличии Replace/refraction
+    /// каждый draw содержит один инстанс и список строго back-to-front;
+    /// для чистого Alpha/Additive кадра допускаются батчи и включается OIT.
     pub(crate) glass_graph_draws: Vec<GraphDraw>,
+    /// True only when the current transparent frame can use weighted OIT
+    /// without crossing a refractive/Replace layer.
+    pub(crate) frame_transparency_oit: bool,
     /// То же для непрозрачного forward (render_path=Forward, пасс
     /// forward_lit): fill-бакеты рисуются masked-заливкой gbuffer, lit — в
     /// forward_lit поверх gi_applied; пайплайны — варианта (.forward).

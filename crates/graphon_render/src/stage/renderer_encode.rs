@@ -1153,7 +1153,7 @@ impl Renderer {
             // pass-list материала (если он есть) всё равно обязан получить
             // CPU-бакеты — `shader == 0`/`sectioned == false` не должны
             // отсекать MaterialPass.
-            let normal_draw = is_sg || inst.sectioned;
+            let cpu_base_draw = is_sg || inst.sectioned || inst.transparent;
             // SG11b: вариант выбирает стат-ключ инстанса; у секции с
             // дефолтным PBR варианта нет — рисует gbuffer/glass-пайплайн.
             let (vi, params_key) = if is_sg {
@@ -1163,7 +1163,7 @@ impl Renderer {
                     continue;
                 };
                 (vi, inst.material.sg_params_key)
-            } else if normal_draw {
+            } else if cpu_base_draw {
                 (
                     resources::DEFAULT_PIPELINE_VARIANT,
                     pbr_bucket_key(&inst.material),
@@ -1282,8 +1282,8 @@ impl Renderer {
             if !inst.material.base_pass {
                 continue; // pass-list уже собран выше; базовые color/depth не рисуем
             }
-            if !normal_draw {
-                continue; // базовую PBR-геометрию рисует indirect-путь cull'а
+            if !cpu_base_draw {
+                continue; // opaque PBR без секций остаётся на indirect-пути cull'а
             }
             let (list, index_of, key) = if inst.transparent {
                 (
@@ -1411,6 +1411,20 @@ impl Renderer {
         for bucket in &mut glass_buckets {
             crate::draw_list::sort_transparent_indices(&mut bucket.5, camera_depth);
         }
+        let has_refractive_glass = glass_buckets.iter().any(|(variant, ..)| {
+            *variant == resources::DEFAULT_PIPELINE_VARIANT
+                || self
+                    .resources
+                    .surface_variants
+                    .get(*variant)
+                    .is_none_or(|surface| {
+                        surface.error.is_some()
+                            || !surface.glass_blended
+                            || surface.glass_oit.is_none()
+                    })
+        });
+        self.resources.frame_transparency_oit = !glass_buckets.is_empty() && !has_refractive_glass;
+        let transparency_oit = self.resources.frame_transparency_oit;
 
         let mut slot = 0usize;
         // Бакет эмитится ЧАНКАМИ по GRAPH_SLOT_ENTRIES инстансов: слот региона
@@ -1475,7 +1489,12 @@ impl Renderer {
                 } else {
                     None
                 };
-                for chunk in indices.chunks(resources::GRAPH_SLOT_ENTRIES as usize) {
+                let chunk_size = if li == 1 && !transparency_oit {
+                    1
+                } else {
+                    resources::GRAPH_SLOT_ENTRIES as usize
+                };
+                for chunk in indices.chunks(chunk_size) {
                     if slot >= resources::MAX_GRAPH_DRAWS {
                         log::warn!(
                             "граф-слоты исчерпаны ({}): хвост кадра не нарисован",

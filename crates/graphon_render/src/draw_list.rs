@@ -37,7 +37,13 @@ pub(crate) fn sort_transparent_indices(indices: &mut [u32], depth: impl Fn(u32) 
 /// инстансу *данного чанка* (глубина вдоль взгляда, не расстояние²).
 /// Tie-break по mesh — детерминированный порядок при равной глубине.
 pub(crate) fn sort_transparent_glass(calls: &mut [crate::resources::GraphDraw]) {
-    calls.sort_by(|a, b| b.depth.total_cmp(&a.depth).then(b.mesh.cmp(&a.mesh)));
+    calls.sort_by(|a, b| {
+        b.depth
+            .total_cmp(&a.depth)
+            .then(a.mesh.cmp(&b.mesh))
+            .then(a.variant.cmp(&b.variant))
+            .then(a.byte_offset.cmp(&b.byte_offset))
+    });
 }
 
 /// Forward-геометрия (волосы, стекло без GBuffer): по материалу, затем ближе.
@@ -128,6 +134,35 @@ mod tests {
         sort_opaque(&mut a);
         sort_opaque(&mut b);
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn global_transparent_graph_draws_sort_back_to_front_deterministically() {
+        let draw = |mesh, variant, byte_offset, depth| crate::resources::GraphDraw {
+            variant,
+            mesh,
+            byte_offset,
+            params_offset: 0,
+            count: 1,
+            first_index: 0,
+            index_count: 3,
+            lod: 0,
+            depth,
+        };
+        let mut draws = vec![
+            draw(4, 2, 64, 3.0),
+            draw(7, 1, 32, 12.0),
+            draw(3, 5, 96, 7.0),
+            draw(3, 4, 80, 7.0),
+        ];
+        sort_transparent_glass(&mut draws);
+        assert_eq!(
+            draws
+                .iter()
+                .map(|draw| (draw.depth, draw.mesh, draw.variant))
+                .collect::<Vec<_>>(),
+            vec![(12.0, 7, 1), (7.0, 3, 4), (7.0, 3, 5), (3.0, 4, 2)]
+        );
     }
 
     #[test]

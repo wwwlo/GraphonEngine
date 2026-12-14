@@ -3664,6 +3664,7 @@ impl FrameResources {
             shadow_point: None,
             shadow_point_skinned: None,
             glass: None,
+            glass_oit: None,
             glass_depth: None,
             glass_blended: false,
             forward: None,
@@ -3752,6 +3753,7 @@ impl FrameResources {
                     shadow_point: shadow_quad.2,
                     shadow_point_skinned: shadow_quad.3,
                     glass: None,
+                    glass_oit: None,
                     glass_depth: None,
                     glass_blended: false,
                     forward: None,
@@ -3766,6 +3768,7 @@ impl FrameResources {
             }
             SgKind::Glass => {
                 let glass = self.build_glass_pipeline(device, module, label, state);
+                let glass_oit = self.build_glass_oit_pipeline(device, module, label, state);
                 // TransparentDepth uses the same glass vertex graph as
                 // color, but writes only the independent transparent layer.
                 let glass_depth = self.build_glass_depth_pipeline(device, module, label, state);
@@ -3781,6 +3784,7 @@ impl FrameResources {
                     shadow_point: None,
                     shadow_point_skinned: None,
                     glass: Some(glass),
+                    glass_oit,
                     glass_depth: Some(glass_depth),
                     glass_blended: state.blend != crate::shader_graph::SgBlend::Replace,
                     forward: None,
@@ -3807,6 +3811,7 @@ impl FrameResources {
                     shadow_point: None,
                     shadow_point_skinned: None,
                     glass: None,
+                    glass_oit: None,
                     glass_depth: None,
                     glass_blended: false,
                     forward: None,
@@ -3833,6 +3838,7 @@ impl FrameResources {
                     shadow_point: None,
                     shadow_point_skinned: None,
                     glass: None,
+                    glass_oit: None,
                     glass_depth: None,
                     glass_blended: false,
                     forward: None,
@@ -3859,6 +3865,7 @@ impl FrameResources {
                     shadow_point: None,
                     shadow_point_skinned: None,
                     glass: None,
+                    glass_oit: None,
                     glass_depth: None,
                     glass_blended: false,
                     forward: None,
@@ -4889,6 +4896,98 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             multiview_mask: None,
             cache: None,
         })
+    }
+
+    /// Weighted blended OIT pipeline for Alpha/Additive glass. Replace
+    /// variants stay on the globally sorted transparency path because
+    /// refraction samples the frozen scene and cannot be accumulated.
+    pub(crate) fn build_glass_oit_pipeline(
+        &self,
+        device: &Device,
+        module: &wgpu::ShaderModule,
+        label: &str,
+        state: crate::shader_graph::SgRenderState,
+    ) -> Option<RenderPipeline> {
+        let entry_point = match state.blend {
+            crate::shader_graph::SgBlend::Replace => return None,
+            crate::shader_graph::SgBlend::Alpha => "fs_glass_oit_alpha",
+            crate::shader_graph::SgBlend::Additive => "fs_glass_oit_additive",
+        };
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(&format!("{label} oit layout")),
+            bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_glass_sg)],
+            immediate_size: 0,
+        });
+        let additive = Some(BlendState {
+            color: BlendComponent {
+                src_factor: BlendFactor::One,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::Add,
+            },
+            alpha: BlendComponent {
+                src_factor: BlendFactor::One,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::Add,
+            },
+        });
+        let reveal = Some(BlendState {
+            color: BlendComponent {
+                src_factor: BlendFactor::Zero,
+                dst_factor: BlendFactor::OneMinusSrcAlpha,
+                operation: BlendOperation::Add,
+            },
+            alpha: BlendComponent {
+                src_factor: BlendFactor::Zero,
+                dst_factor: BlendFactor::OneMinusSrcAlpha,
+                operation: BlendOperation::Add,
+            },
+        });
+        Some(device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some(&format!("{label} weighted oit")),
+            layout: Some(&layout),
+            vertex: VertexState {
+                module,
+                entry_point: Some("vs_glass"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module,
+                entry_point: Some(entry_point),
+                targets: &[
+                    Some(ColorTargetState {
+                        format: TextureFormat::Rgba16Float,
+                        blend: additive,
+                        write_mask: ColorWrites::ALL,
+                    }),
+                    Some(ColorTargetState {
+                        format: TextureFormat::Rgba16Float,
+                        blend: reveal,
+                        write_mask: ColorWrites::ALL,
+                    }),
+                    Some(ColorTargetState {
+                        format: TextureFormat::Rgba16Float,
+                        blend: additive,
+                        write_mask: ColorWrites::ALL,
+                    }),
+                ],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState {
+                cull_mode: sg_cull_mode(state.cull),
+                ..Default::default()
+            },
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        }))
     }
 
     /// Glass-depth: same vertex module, writing only TransparentDepth.

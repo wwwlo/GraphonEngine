@@ -168,8 +168,10 @@ pub fn cull_graph_words_base(mesh_count: u64, instance_capacity: u64) -> u64 {
 }
 /// Максимум дро-бакетов (вариант × меш × значения параметров) граф-
 /// инстансов за кадр. SG8: бакет ключуется и значениями параметров
-/// (params_key), бакетов стало больше — 128.
-pub const MAX_GRAPH_DRAWS: usize = 128;
+/// (params_key). Transparent global sorting can consume one slot per
+/// refractive instance; reserve enough slots for dense overlapping glass.
+/// Exceeding the fixed GPU slot budget logs an explicit overflow warning.
+pub const MAX_GRAPH_DRAWS: usize = 2048;
 /// Максимум draw-слотов MaterialPass за кадр (переходы pass-list'а).
 pub const MAX_MATERIAL_PASS_DRAWS: usize = 128;
 /// Camera-visible geometry draw slots compacted by Two-Phase. Surface/forward/

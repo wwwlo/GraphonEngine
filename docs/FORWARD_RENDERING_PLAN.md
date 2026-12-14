@@ -8,7 +8,7 @@
 
 **Статус: код опубликован в master; интеграционная проверка заблокирована ограничением Desktop Commander.** Введены отдельные `OpaqueDepth` / `TransparentDepth` / `CompositeDepth`, `composite_depth` и `composite_depth_late`, `forward_transparent` / `forward_refraction` / `forward_transparency_resolve`, собственный HDR-буфер стекла, тестовая .ges и Shader Graph Alpha/Additive, статические тесты ресурсных конфликтов и скрипт полного GPU A/B. Подробнее в [FORWARD_P0_VALIDATION.md](FORWARD_P0_VALIDATION.md).
 
-**Пункты P0 не закрываются автоматически по наличию кода:** в отчёте ниже приведён исторический аудит **до** этих коммитов. Нужна повторная Debug/Release сборка, полный тестовый прогон, GPU validation и визуальное сравнение. Glass DepthOnly использует общую vertex-стадию, но пока не повторяет fragment alpha discard SG. Глобальный GPU-sort, multilayer OIT и полная Skinned/Morph/Cloth/Tear/LOD матрица остаются открытыми.
+**Пункты P0 не закрываются автоматически по наличию кода:** в отчёте ниже приведён исторический аудит **до** этих коммитов. Нужна повторная Debug-сборка, профильные/полные тесты, GPU validation и визуальное сравнение. Glass DepthOnly использует общую vertex-стадию, но пока не повторяет fragment alpha discard SG. Глобальная CPU back-to-front сортировка смешанных transparent-слоёв и Weighted Blended OIT для чистых Alpha/Additive реализованы; GPU sort, K-Buffer/layered OIT, multilayer refraction и полная Skinned/Morph/Cloth/Tear/LOD матрица остаются открытыми.
 
 ## 0. Статус реализации — аудит 14.12.2026
 
@@ -39,8 +39,8 @@
 | 10 — Material Pass Injection Points | Частично | Есть pre-light/post-light/post-fog; полный перечень injection points не внедрён по плану. |
 | 11 — Opaque/Transparent Depth | Не подтверждено | Сохраняется `glass_depth`/`depth_merged`; новый явный контракт всех пяти depth-ресурсов не подтверждён. |
 | 12 — Разделение Transparent | Не подтверждено | `passes/forward.rs` остаётся стекольным проходом; отдельные pre-refraction/refraction/alpha/OIT стадии не подтверждены. |
-| 13 — Глобальная сортировка | Частично | Есть transparent culling/indirect и CPU-бакеты; глобальная сортировка Back-to-front/queue не подтверждена. |
-| 14 — OIT | Не подтверждено | Полноценные Weighted Blended OIT, K-Buffer и overflow policy по данному плану не подтверждены. |
+| 13 — Глобальная сортировка | Код реализован, GPU-приёмка открыта | Смешанные Alpha/Additive/Replace кадры формируют единый per-instance stream и сортируются back-to-front по view depth; default PBR transparent больше не обходит сортировку через отдельный per-mesh indirect draw. |
+| 14 — OIT | Weighted Blended OIT реализован, расширенные режимы открыты | Чистые Alpha/Additive кадры используют RGBA16F accum/reveal/additive и fullscreen resolve. K-Buffer/layered refraction и отдельная overflow policy для bounded layered OIT не реализованы. |
 | 15 — Layered Refraction | Частично | Стекольные screen-space/refraction пробы есть; многослойная физическая композиция и RT fallback не приняты. |
 | 16 — Transparent Volumetric Fog | Частично | Volumetric Fog есть, но выборка по глубине каждого прозрачного слоя не подтверждена. |
 | 17 — Transparent Motion Vectors | Частично | Есть `deformable_gpu::draw_transparent_motion`; layer-aware композиция всех типов анимации не подтверждена. |
@@ -253,12 +253,14 @@ HDR Post Processing / Tone Mapping / UI / Present
 - Критерий: независимые режимы материалов, корректные HDR snapshots и blending.
 
 ### Этап 13. Сортировка (P1)
-- [ ] Глобальная Back-to-front по render queue, sort priority, глубине, стабильному tie-breaker, секциям; batching и GPU sort/indirect для больших наборов.
+- [x] Единый transparent draw stream для default PBR и Shader Graph; смешанные Alpha/Additive/Replace кадры разворачиваются до per-instance draw и глобально сортируются back-to-front по view depth со стабильным tie-breaker.
+- [ ] Render queue / sort priority и GPU sort/indirect для очень больших наборов; текущий sorted stream ограничен общей ёмкостью `MAX_GRAPH_DRAWS` и явно логирует переполнение.
 - Критерий: корректно сортируемые слои не зависят от регистрации мешей; пересечения используют OIT или явный fallback.
 
 ### Этап 14. Order-Independent Transparency (P1)
-- [ ] Sorted Alpha Blending; Weighted Blended OIT для волос/ткани/частиц; Layered OIT/K-Buffer с ограниченной памятью; специализированная layered refraction.
-- [ ] Определить формат accumulation/revealage, premultiplied alpha, overflow policy, MSAA/backend ограничения.
+- [x] Weighted Blended OIT для чистых Shader Graph Alpha/Additive кадров: RGBA16F accumulation/revealage/additive, order-independent resolve поверх frozen HDR scene color.
+- [x] Sorted Alpha fallback для любого кадра с Replace/refraction: все transparent материалы исполняются одним back-to-front stream, без фазового разрыва Alpha→Refraction.
+- [ ] Layered OIT/K-Buffer, специализированная layered refraction, MSAA/backend quality matrix и bounded-layer overflow policy.
 - Критерий: тесты порядка, пересекающихся слоёв и переполнения; документированная точность приближённых режимов.
 
 ### Этап 15. Многослойные преломления (P1)

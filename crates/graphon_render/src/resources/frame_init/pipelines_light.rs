@@ -305,8 +305,9 @@ impl LightPipelines {
             cache: None,
         });
 
-        // Копия fogged → scene_color для стекла: fs_blit, но в HDR-формате
-        // LightBuffer (blit_pipeline целится в свопчейн).
+        // HDR-копия fogged → scene_color для стекла: только linear passthrough.
+        // fs_blit здесь запрещён: он делает sRGB decode, clamp и UI composite
+        // для swapchain, из-за чего прозрачность затемняет весь HDR-фон.
         let scene_color_copy_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("scene color copy"),
             layout: Some(&pipeline_layout(
@@ -316,7 +317,7 @@ impl LightPipelines {
             vertex: fullscreen_vertex_state(&blit_shader),
             fragment: Some(FragmentState {
                 module: &blit_shader,
-                entry_point: Some("fs_blit"),
+                entry_point: Some("fs_blit_linear"),
                 targets: &[Some(ColorTargetState {
                     format: gbuffer_spec::light_buffer_format(),
                     blend: None,

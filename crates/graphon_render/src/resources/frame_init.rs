@@ -1456,6 +1456,7 @@ impl FrameResources {
             variant_hashes: HashMap::new(),
             graph_draws: Vec::new(),
             glass_graph_draws: Vec::new(),
+            frame_transparency_oit: false,
             forward_graph_draws: Vec::new(),
             shadow_graph_draws: Vec::new(),
             shadow_graph_volume_mask: Vec::new(),

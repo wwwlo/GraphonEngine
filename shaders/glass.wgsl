@@ -161,8 +161,7 @@ fn screen_probe(p_view: vec3f, dir_view: vec3f) -> vec2f {
     return vec2f(-1.0);
 }
 
-@fragment
-fn fs_glass(in: GlassVsOut, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
+fn shade_glass(in: GlassVsOut, ff: bool) -> vec4f {
     let object = instances[in.obj];
     let ior = max(object.params2.y, 1.01);
     let cam = frame.camera_pos.xyz;
@@ -218,4 +217,49 @@ fn fs_glass(in: GlassVsOut, @builtin(front_facing) ff: bool) -> @location(0) vec
     let sg_glass_alpha = 1.0;
     //%SG_END%
     return vec4f(sg_glass_color, sg_glass_alpha);
+}
+
+@fragment
+fn fs_glass(in: GlassVsOut, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
+    return shade_glass(in, ff);
+}
+
+struct GlassOitOut {
+    @location(0) accum: vec4f,
+    @location(1) reveal: vec4f,
+    @location(2) additive: vec4f,
+};
+
+fn oit_weight(alpha: f32, depth: f32) -> f32 {
+    let a = clamp(alpha, 0.0, 1.0);
+    let proximity = clamp(1.0 - clamp(depth, 0.0, 1.0) * 0.9, 0.1, 1.0);
+    return clamp((a * 8.0 + 0.01) * proximity * proximity * proximity, 0.01, 32.0);
+}
+
+@fragment
+fn fs_glass_oit_alpha(
+    in: GlassVsOut,
+    @builtin(front_facing) ff: bool,
+) -> GlassOitOut {
+    let shaded = shade_glass(in, ff);
+    let alpha = clamp(shaded.a, 0.0, 1.0);
+    let weight = oit_weight(alpha, in.pos.z);
+    var out: GlassOitOut;
+    out.accum = vec4f(shaded.rgb * alpha * weight, alpha * weight);
+    out.reveal = vec4f(alpha);
+    out.additive = vec4f(0.0);
+    return out;
+}
+
+@fragment
+fn fs_glass_oit_additive(
+    in: GlassVsOut,
+    @builtin(front_facing) ff: bool,
+) -> GlassOitOut {
+    let shaded = shade_glass(in, ff);
+    var out: GlassOitOut;
+    out.accum = vec4f(0.0);
+    out.reveal = vec4f(0.0);
+    out.additive = vec4f(shaded.rgb, 0.0);
+    return out;
 }

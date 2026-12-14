@@ -1,15 +1,14 @@
-//! Four-stage Forward Transparency contract:
-//! - `forward_scene_color_pyramid`: immutable mipmapped HDR background;
-//! - `forward_transparent`: ordinary SG Alpha/Additive into an offscreen HDR;
-//! - `forward_refraction`: glass Replace/default from that same frozen grab;
-//! - `forward_transparency_resolve`: completed HDR into fogged + weighted MV.
+//! Forward transparency with two execution modes:
+//! - globally sorted back-to-front when any Replace/refraction layer exists;
+//! - weighted blended OIT when the frame contains only Alpha/Additive glass.
 //!
-//! Transparent color stages only read OpaqueDepth, never write it. Multi-layer
-//! OIT/global sort remains separate from this structural decomposition.
-//! PathTrace and frames without transparent instances skip both stages.
+//! The scene-color pyramid is immutable during transparent drawing. Sorted
+//! mode preserves cross-material ordering, while OIT removes ordering
+//! dependence for multilayer Alpha/Additive surfaces. Both paths resolve into
+//! fogged before TAA and keep OpaqueDepth read-only.
 
 use crate::debug_view::DebugView;
-use crate::resources::{self, CullRegion};
+use crate::resources;
 use crate::stage::FrameContext;
 
 /// Transparent geometry can only originate in the snapshot's transparent
@@ -33,8 +32,6 @@ pub fn prepare_scene_color(ctx: &mut FrameContext) {
         ctx.note_skip("PathTrace, стекло выключено или нет прозрачной геометрии");
         return;
     }
-    // 1) Копия сцены (fogged уже готов) — вход сэмплирования стекла.
-    // Метки мип-копий идут без таймстампов: только сводка стадии.
     let stamp = ctx.gpu_stamp("scene color copy");
     ctx.note_pass("scene color mips");
     ctx.note_pass("gi applied mips");
@@ -43,8 +40,6 @@ pub fn prepare_scene_color(ctx: &mut FrameContext) {
         let mut copy = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene color copy"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                // attachment — строго single-mip вью: базовое rt.scene_color
-                // несёт всю цепочку (сэмплинг с LOD пробами стекла).
                 view: &rt.scene_color_mips[0],
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -64,10 +59,6 @@ pub fn prepare_scene_color(ctx: &mut FrameContext) {
         copy.draw(0..3, 0..1);
     }
 
-    // 1b) Мип-цепочки scene_color/gi_applied — LOD-размытие графовых проб
-    // по roughness (нода ScreenProbe): блит уровня l → l+1, билиней с
-    // тексельных центров = box 2×2. gi_applied к этому моменту дописан
-    // (gi_apply + частицы — обе стадии до стекла).
     for (views, groups) in [
         (&rt.scene_color_mips, ctx.resources.scene_color_mip_groups()),
         (&rt.gi_applied_mips, ctx.resources.gi_applied_mip_groups()),
@@ -97,8 +88,8 @@ pub fn prepare_scene_color(ctx: &mut FrameContext) {
     }
 }
 
-/// Initialize the offscreen transparent HDR layer and blend non-refractive
-/// Alpha/Additive Shader Graph materials over the frozen scene background.
+/// Seed the transparent HDR layer and execute either global sorted
+/// transparency or weighted blended OIT.
 pub fn run_transparent(ctx: &mut FrameContext) {
     if !transparent_enabled(ctx) {
         ctx.note_skip("нет прозрачной геометрии");
@@ -114,21 +105,30 @@ pub fn run_transparent(ctx: &mut FrameContext) {
             depth_or_array_layers: 1,
         },
     );
-    draw_phase(ctx, false);
+
+    if ctx.resources.frame_transparency_oit {
+        draw_weighted_oit(ctx);
+        ctx.note_pass("weighted blended OIT alpha/additive");
+    } else {
+        clear_oit_targets(ctx);
+        draw_globally_sorted(ctx);
+        ctx.note_pass("global transparent back-to-front");
+    }
 }
 
-/// Refraction and opaque-replacement glass run after ordinary alpha and
-/// sample only the immutable scene-color/indirect mips, never their target.
+/// Refraction is part of the same globally sorted stream as Alpha/Additive.
+/// Keeping this compatibility stage preserves the public stage contract while
+/// preventing the old phase split from reordering mixed transparent materials.
 pub fn run_refraction(ctx: &mut FrameContext) {
     if !transparent_enabled(ctx) {
         ctx.note_skip("нет стекольной геометрии");
         return;
     }
-    draw_phase(ctx, true);
+    ctx.note_skip("refraction already composed by global transparent stream");
 }
 
-/// Publish the completed transparent HDR layer and resolve weighted motion
-/// vectors once. No material/geometry draw happens in this final stage.
+/// Publish sorted/OIT transparent color into fogged and resolve transparent
+/// deformation motion vectors before TAA.
 pub fn run_resolve(ctx: &mut FrameContext) {
     if !transparent_enabled(ctx) {
         ctx.note_skip("нет прозрачной геометрии");
@@ -157,37 +157,84 @@ pub fn run_resolve(ctx: &mut FrameContext) {
     pass.draw(0..3, 0..1);
     drop(pass);
     crate::deformable_gpu::draw_transparent_motion(ctx);
-    ctx.note_pass("transparent HDR + weighted MV resolve");
+    ctx.note_pass("transparent HDR + OIT + weighted MV resolve");
 }
 
-/// Draw a single color phase into the offscreen transparency target. The
-/// captured opaque HDR background stays immutable while glass samples it.
-fn draw_phase(ctx: &mut FrameContext, refraction: bool) {
-    if !transparent_enabled(ctx) {
-        ctx.note_skip("PathTrace, стекло выключено или нет прозрачной геометрии");
-        return;
-    }
-    // 2) Стекло по trans-спискам куллинга (indirect на меш).
-    let stamp = ctx.gpu_stamp(if refraction {
-        "glass refraction"
-    } else {
-        "transparent alpha"
+fn clear_oit_targets(ctx: &mut FrameContext) {
+    let rt = &ctx.resources.rt;
+    let pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("clear weighted OIT"),
+        color_attachments: &[
+            Some(wgpu::RenderPassColorAttachment {
+                view: &rt.oit_accum,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            }),
+            Some(wgpu::RenderPassColorAttachment {
+                view: &rt.oit_reveal,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            }),
+            Some(wgpu::RenderPassColorAttachment {
+                view: &rt.oit_additive,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            }),
+        ],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
     });
+    drop(pass);
+}
+
+fn draw_weighted_oit(ctx: &mut FrameContext) {
+    let stamp = ctx.gpu_stamp("weighted OIT");
     let rt = &ctx.resources.rt;
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("transparent color phase"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &rt.transparency_color,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
-            },
-            depth_slice: None,
-        })],
-        // Read-only depth (depth_ops: None + depth_write_enabled=false в
-        // пайплайне): шейдер сэмплирует глубину (screen_probe), поэтому
-        // VIEW-usage совместим с attachment-ом.
+        label: Some("weighted blended OIT"),
+        color_attachments: &[
+            Some(wgpu::RenderPassColorAttachment {
+                view: &rt.oit_accum,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            }),
+            Some(wgpu::RenderPassColorAttachment {
+                view: &rt.oit_reveal,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            }),
+            Some(wgpu::RenderPassColorAttachment {
+                view: &rt.oit_additive,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            }),
+        ],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: &rt.depth,
             depth_ops: None,
@@ -197,120 +244,75 @@ fn draw_phase(ctx: &mut FrameContext, refraction: bool) {
         occlusion_query_set: None,
         multiview_mask: None,
     });
-    pass.set_pipeline(&ctx.resources.glass_pipeline);
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
-    if refraction {
-        // Built-in, GPU-driven glass has dielectric refraction by default.
-        for m in 0..ctx.snapshot.meshes.len() {
-            let gpu = ctx.resources.mesh(crate::mesh::MeshId(m as u32));
-            // Тесселяция (v2): слот 0 тесс-меша — effective-буферы активной
-            // стадии (trans-аргументы уже тессельные); уровни 1.. — база.
-            let tess = ctx.resources.tess_state(crate::mesh::MeshId(m as u32));
-            // Слоты (меш, уровень) (49d): уровни сверх lod_count пустые.
-            let lod_count = ctx
-                .snapshot
-                .meshes
-                .asset(crate::mesh::MeshId(m as u32))
-                .lod_count();
-            for l in 0..lod_count.min(crate::resources::CULL_LOD_MAX as usize) {
-                match (l, tess) {
-                    (0, Some(st)) => {
-                        let (vb, ib) = if st.stage2_active {
-                            (
-                                st.vertex_buffer2
-                                    .as_ref()
-                                    .expect("stage2_active — буферы есть"),
-                                st.index_buffer2
-                                    .as_ref()
-                                    .expect("stage2_active — буферы есть"),
-                            )
-                        } else {
-                            (&st.vertex_buffer, &st.index_buffer)
-                        };
-                        pass.set_vertex_buffer(0, vb.slice(..));
-                        pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                    }
-                    _ => {
-                        pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                        pass.set_index_buffer(
-                            gpu.index_buffer.slice(..),
-                            wgpu::IndexFormat::Uint32,
-                        );
-                    }
-                }
-                pass.set_bind_group(
-                    1,
-                    ctx.resources.glass_group(),
-                    &[ctx.resources.trans_geometry_offset(m, l)],
-                );
-                pass.draw_indexed_indirect(
-                    ctx.resources.cull_buffer(),
-                    ctx.resources
-                        .indirect_args_offset(m, l, CullRegion::Transparent),
-                );
-            }
-        }
-    }
-    // Шейдер-графы стекла (SG3) и прозрачные секции (41c): инстансы,
-    // которые кулл пропустил (из trans-списков) — рисуем по CPU-спискам;
-    // SG — вариантом графа, секции с дефолтным PBR — glass-пайплайном;
-    // обе рисуют только свой диапазон индексов, ошибка компиляции —
-    // дефолтный glass-пайплайн.
-    for gd in ctx.resources.glass_graph_draws() {
-        let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
-        let default_section = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
-        let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));
-        let v = variant.as_ref();
-        // Alpha/Additive graphs participate in ordinary transparency.
-        // Replace graphs and default material sections use refraction.
-        // Preserve the graph's own blend mode and vertex program unchanged.
-        let blended = v.is_some_and(|v| v.glass_blended);
-        if blended == refraction {
+
+    for gd in ctx.resources.glass_graph_draws().iter().copied() {
+        if gd.variant == resources::DEFAULT_PIPELINE_VARIANT {
             continue;
         }
-        let pipeline = if default_section {
-            &ctx.resources.glass_pipeline
-        } else {
-            let v = v.expect("у не-секционного бакета есть вариант");
-            match &v.glass {
-                Some(p) if v.error.is_none() => p,
-                _ => &ctx.resources.glass_pipeline,
-            }
+        let variant = ctx.resources.surface_variant(gd.variant);
+        let Some(pipeline) = variant
+            .glass_oit
+            .as_ref()
+            .filter(|_| variant.error.is_none() && variant.glass_blended)
+        else {
+            continue;
         };
         pass.set_pipeline(pipeline);
-        // Тесселяция: уровень 0 тесс-меша — effective-буферы (диапазон
-        // GraphDraw масштабирован под них), прочее — базовая геометрия.
-        let tess0 = gd.lod == 0;
-        let tess = tess0
-            .then(|| ctx.resources.tess_state(crate::mesh::MeshId(gd.mesh)))
-            .flatten();
-        match tess {
-            Some(st) => {
-                let (vb, ib) = if st.stage2_active {
-                    (
-                        st.vertex_buffer2
-                            .as_ref()
-                            .expect("stage2_active — буферы есть"),
-                        st.index_buffer2
-                            .as_ref()
-                            .expect("stage2_active — буферы есть"),
-                    )
-                } else {
-                    (&st.vertex_buffer, &st.index_buffer)
-                };
-                pass.set_vertex_buffer(0, vb.slice(..));
-                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-            }
-            None => {
-                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            }
-        }
-        // SG8: живой вариант — SG-группа со страницей параметров; фолбэк и
-        // секции 41c — дефолтная glass-группа (лейауты разные).
-        let live_sg = !default_section
-            && v.expect("вариант есть").error.is_none()
-            && v.expect("вариант есть").glass.is_some();
+        bind_graph_geometry(&mut pass, ctx.resources, &gd);
+        pass.set_bind_group(
+            1,
+            ctx.resources.glass_sg(),
+            &[
+                ctx.resources.camera_graph_offset(gd.byte_offset, false),
+                gd.params_offset,
+            ],
+        );
+        ctx.resources.draw_camera_graph(&mut pass, &gd, false);
+    }
+}
+
+fn draw_globally_sorted(ctx: &mut FrameContext) {
+    let stamp = ctx.gpu_stamp("global transparent sort");
+    let rt = &ctx.resources.rt;
+    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("global transparent back-to-front"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &rt.transparency_color,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &rt.depth,
+            depth_ops: None,
+            stencil_ops: None,
+        }),
+        timestamp_writes: stamp,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+
+    for gd in ctx.resources.glass_graph_draws().iter().copied() {
+        debug_assert_eq!(gd.count, 1, "sorted transparency must be per-instance");
+        let default_material = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
+        let variant = (!default_material).then(|| ctx.resources.surface_variant(gd.variant));
+        let pipeline = match variant {
+            Some(v) => v
+                .glass
+                .as_ref()
+                .filter(|_| v.error.is_none())
+                .unwrap_or(&ctx.resources.glass_pipeline),
+            None => &ctx.resources.glass_pipeline,
+        };
+        pass.set_pipeline(pipeline);
+        bind_graph_geometry(&mut pass, ctx.resources, &gd);
+
+        let live_sg = variant.is_some_and(|v| v.error.is_none() && v.glass.is_some());
         if live_sg {
             pass.set_bind_group(
                 1,
@@ -327,13 +329,39 @@ fn draw_phase(ctx: &mut FrameContext, refraction: bool) {
                 &[ctx.resources.camera_graph_offset(gd.byte_offset, false)],
             );
         }
-        // Диапазон (секция, уровень) посчитан в GraphDraw (49e).
-        ctx.resources.draw_camera_graph(&mut pass, gd, false);
+        ctx.resources.draw_camera_graph(&mut pass, &gd, false);
     }
-    drop(pass);
-    ctx.note_pass(if refraction {
-        "glass refractive layers"
-    } else {
-        "glass alpha/additive layers"
-    });
+}
+
+fn bind_graph_geometry<'a>(
+    pass: &mut wgpu::RenderPass<'a>,
+    frame: &'a crate::resources::FrameResources,
+    gd: &resources::GraphDraw,
+) {
+    let gpu = frame.mesh(crate::mesh::MeshId(gd.mesh));
+    let tess = (gd.lod == 0)
+        .then(|| frame.tess_state(crate::mesh::MeshId(gd.mesh)))
+        .flatten();
+    match tess {
+        Some(st) => {
+            let (vb, ib) = if st.stage2_active {
+                (
+                    st.vertex_buffer2
+                        .as_ref()
+                        .expect("stage2_active — буферы есть"),
+                    st.index_buffer2
+                        .as_ref()
+                        .expect("stage2_active — буферы есть"),
+                )
+            } else {
+                (&st.vertex_buffer, &st.index_buffer)
+            };
+            pass.set_vertex_buffer(0, vb.slice(..));
+            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+        }
+        None => {
+            pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+            pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        }
+    }
 }

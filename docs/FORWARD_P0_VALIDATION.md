@@ -1,6 +1,6 @@
 # Forward Rendering P0 — матрица реализации и проверок
 
-Обновлено: **14.12.2026**. Статус: **код опубликован, полная аппаратная приёмка НЕ выполнена**. Подтверждена проверка структуры удалённого Git; нет результатов сборки и GPU-кадров именно с новыми P0-коммитами.
+Обновлено: **14.12.2026**. Статус: **Sorted Transparency / Weighted Blended OIT работают в Debug GPU smoke, полная аппаратная и производственная приёмка ещё не выполнена**. Тесты, Vulkan GPU A/B и открытые ограничения приведены в §5; результаты до фиксации коммита относятся к рабочей копии `master`.
 
 ## 1. Контракт ресурсов
 
@@ -21,10 +21,10 @@
 | P0 | Сделано в коде | Что ещё необходимо доказать |
 |---|---|---|
 | 1 — Transparent Depth | Три разных D32F, fullscreen min-resolve, поздняя глубина частиц | Alpha-discard SG, корректность всех depth readers и отсутствие stale pixels при GPU-исполнении |
-| 2 — Forward Transparent | Разделены alpha/additive, refraction и отдельный HDR + weighted MV resolve | Правильное перекрытие смешанных Alpha/Replace слоёв; глобальный GPU-sort/OIT и multilayer refraction |
+| 2 — Forward Transparent | Единый global back-to-front stream для смешанных Alpha/Additive/Replace, Weighted Blended OIT для чистых Alpha/Additive, отдельный HDR + weighted MV resolve | GPU A/B перекрывающихся слоёв и multilayer physical refraction; аппаратная приёмка текущего кода |
 | 3 — Shader Graph | Same-vertex для Glass Depth/Color, Naga-контракт проверки .gsg, инспекция stage/resources, тестовая матрица PBR/SG | Неполная GPU матрица Skinned/Morph/Cloth/Tearing/Tessellation/Shadow/MV; не доказан alpha-depth parity |
 | 4 — Hazards | Статическая `Topology::concurrent_hazards`: RAW/WAR/WAW; тесты SameFrame и `FrameSchedule::canonical` для независимых AO/graphics; skip guards | Реальный barrier/ownership overlap, PrevFrame ping-pong и subresource alias, GPU validation и queue waits |
-| 5 — Интеграция | Комплексная сцена, GSG Alpha/Additive, тесты, PowerShell-валидатор, A/B-кадры и golden-check | **Не запускалось**: fmt, Debug/Release, все тесты, GPU A/B, визуальная проверка эталонов |
+| 5 — Интеграция | Комплексная сцена, GSG Alpha/Additive, golden-check, Debug smoke двух режимов | Остались полный workspace test, реальное GPU A/B в движении, визуальная приёмка эталонов и профилирование |
 
 ## 3. Сцена
 
@@ -40,7 +40,7 @@
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/forward_p0_validate.ps1 -Jobs 16
 ```
 
-Команды внутри: `cargo fmt --all -- --check`; `cargo build --locked --workspace --jobs 16`; `cargo build --locked --release --workspace --jobs 16`; `cargo test --locked --workspace --jobs 16`; `cargo test --locked --release --workspace --jobs 16`; GPU `ssr_temporal_smoke`, `gi_accum_smoke` (матрица `GRAPHON_GI_MATRIX=1`), `async_compute_smoke` (one queue и native Vulkan `GRAPHON_ASYNC_COMPUTE=1`), `screen_indirect_smoke`, `tess_smoke`, `simulation_mesh_lod_gpu_smoke`, `nla_smoke`, `hashed_alpha_smoke`, `sg_two_sided_smoke`, `cloth_two_sided_smoke`, `material_pass_smoke`, `depth_fade_smoke` и `vfx_smoke` (также `GRAPHON_PARTICLE_SG=2`); затем `screenshot` с `GRAPHON_VIEWS=0,2,4,5,6,9,47` и тремя A/B вариантами Glass/GlassDepth. Любой ненулевой exit code — отказ приёмки.
+Команды внутри (только Debug): `cargo fmt --all -- --check`; `cargo build --locked --workspace --jobs 16`; `cargo test --locked --workspace --jobs 16`; GPU `ssr_temporal_smoke`, `gi_accum_smoke` (матрица `GRAPHON_GI_MATRIX=1`), `async_compute_smoke` (one queue и native Vulkan `GRAPHON_ASYNC_COMPUTE=1`), `screen_indirect_smoke`, `tess_smoke`, `simulation_mesh_lod_gpu_smoke`, `nla_smoke`, `hashed_alpha_smoke`, `sg_two_sided_smoke`, `cloth_two_sided_smoke`, `material_pass_smoke`, `depth_fade_smoke` и `vfx_smoke` (также `GRAPHON_PARTICLE_SG=2`); затем `screenshot` с `GRAPHON_VIEWS=0,2,4,5,6,9,47` и тремя A/B вариантами Glass/GlassDepth. Любой ненулевой exit code — отказ приёмки.
 
 A/B инварианты: Glass On/Off **должны** различаться в Final, GlassDepth On/Off — в Depth, а opaque `LightBuffer` **не должен** зависеть от Glass toggle. Скрипт вычисляет sampled-pixel differences, исключает устаревшие снимки и сохраняет stderr/stdout, SHA и PNG в `artifacts/forward_p0_validation/<run_id>/`.
 
@@ -48,6 +48,6 @@ A/B инварианты: Glass On/Off **должны** различаться �
 
 ## 5. Отчёт и блокирующие пункты
 
-**Отчёт ещё пуст по аппаратным результатам.** Предыдущие пользовательские логи `master_2026-12-14_13-29-21-063_debug.log` и `master_2026-12-14_13-40-13-528_debug.log` подтверждали успешную Debug-сборку **предшествующего кода**, без зафиксированного SHA P0. В этой задаче через Desktop Commander выполнить новую сборку, тесты и аппаратную GPU A/B было невозможно из-за месячного лимита. Нельзя писать `P0=PASS` до новых успешных логов.
+**Частичная приёмка OIT (14.12.2026, текущий рабочий diff `master`):** `cargo check -p graphon_render` и `cargo fmt --all -- --check` завершились с кодом 0. `cargo test -p graphon_render --lib`: 974 passed, 0 failed, 11 ignored (включая регрессионный тест HDR-захвата); `cargo build --locked --workspace --jobs 16` и полный `cargo test --locked --workspace --jobs 16` завершились с кодом 0 после обновления устаревшего FP16 ABI-теста `graphon_deform`. Headless `screenshot` на Vulkan прошёл с кодом 0 на `forward_p0_integration.ges` и на отдельно выделенной сцене из нод 1, 2, 101, 106, 107 (`artifacts/forward_oit_alpha_only.ges`, только Alpha/Additive SG). OIT On/Off — оба с кодом 0, контроль Off/Off повторился побайтно. В выборке с шагом 8 пикселей после исправления HDR-копирования (`scene_color_copy_pipeline`: `fs_blit_linear`, не swapchain `fs_blit`) изменилось 1105 пикселей, а в контрольном углу 160×160 — 0. До исправления изменялось 14190 пикселей, включая фон. Файлы текущего прогона: `artifacts/forward_oit_on_fixed.png`, `forward_oit_off_fixed.png`, логи `forward_oit_fixed_*.log`. Полный workspace/GPU A/B, визуальная оценка динамических кадров, D3D12 и перформанс-метрики всё ещё не завершены; **production P0=PASS не заявляется**.
 
 Дополнительные критерии: Vulkan/D3D12 validation без ошибок, нет неинициализированных ресурсов или двойного GI, реальная GPU-производительность и VRAM с одинаковыми сценами/драйверами/масштабами, визуальное отсутствие шлейфов и ошибочной прозрачной глубины; целевой бюджет 60 FPS = 16,67 мс, **не измеренный результат**.

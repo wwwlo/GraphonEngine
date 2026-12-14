@@ -170,6 +170,11 @@ pub struct RenderTargets {
     /// The resolve copies this into fogged only after both draw phases.
     pub transparency_color: TextureView,
     pub transparency_color_tex: Texture,
+    /// Weighted blended OIT accum/reveal/additive targets. They are always
+    /// cleared each transparent frame; sorted transparency leaves them neutral.
+    pub oit_accum: TextureView,
+    pub oit_reveal: TextureView,
+    pub oit_additive: TextureView,
     pub(crate) transparency_resolve_pipeline: RenderPipeline,
     pub(crate) transparency_resolve_group: BindGroup,
     /// Сцена с SSR + GI (вход тумана). Мип-цепочка — источник LOD-размытия
@@ -897,6 +902,12 @@ impl RenderTargets {
             internal,
             TextureUsages::COPY_DST | TextureUsages::COPY_SRC,
         );
+        // Weighted blended OIT uses fixed RGBA16F targets even when the main
+        // HDR path selects R11G11B10: accumulation needs an alpha weight and
+        // revealage must remain blendable on all supported backends.
+        let oit_accum = make("oit accum", TextureFormat::Rgba16Float);
+        let oit_reveal = make("oit reveal", TextureFormat::Rgba16Float);
+        let oit_additive = make("oit additive", TextureFormat::Rgba16Float);
         let fog_mask = make("fog reactive mask", TextureFormat::R8Unorm);
         // Маска выделения редактора (контур Unity-стиля): заливка
         // выделенных инстансов, поверх — поиск края (passes/outline.rs).
@@ -1265,24 +1276,40 @@ impl RenderTargets {
         // sampling the same HDR attachment they overwrite.
         let transparency_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("transparency color resolve layout"),
-            entries: &[BindGroupLayoutEntry {
-                binding: 0,
-                visibility: ShaderStages::FRAGMENT,
-                ty: BindingType::Texture {
-                    sample_type: TextureSampleType::Float { filterable: false },
-                    view_dimension: TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            }],
+            entries: &(0..4)
+                .map(|binding| BindGroupLayoutEntry {
+                    binding,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: false },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                })
+                .collect::<Vec<_>>(),
         });
         let transparency_resolve_group = device.create_bind_group(&BindGroupDescriptor {
             label: Some("transparency color resolve group"),
             layout: &transparency_layout,
-            entries: &[BindGroupEntry {
-                binding: 0,
-                resource: BindingResource::TextureView(&transparency_color),
-            }],
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&transparency_color),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&oit_accum),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(&oit_reveal),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(&oit_additive),
+                },
+            ],
         });
         let transparency_shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("transparency_resolve.wgsl"),
@@ -1376,6 +1403,9 @@ impl RenderTargets {
             scene_color_tex,
             transparency_color,
             transparency_color_tex,
+            oit_accum,
+            oit_reveal,
+            oit_additive,
             transparency_resolve_pipeline,
             transparency_resolve_group,
             gi,

@@ -1079,6 +1079,7 @@ fn forward_pending_vis_scan() {
             shadow_point: None,
             shadow_point_skinned: None,
             glass: None,
+            glass_oit: None,
             glass_depth: None,
             glass_blended: false,
             forward: None,
@@ -1149,6 +1150,7 @@ fn planar_pending_vis_scan() {
             shadow_point: None,
             shadow_point_skinned: None,
             glass: None,
+            glass_oit: None,
             glass_depth: None,
             glass_blended: false,
             forward: None,
@@ -1363,5 +1365,27 @@ fn sky_group_resize_uses_same_env_binding_as_prepare() {
     assert!(
         ensure_body.contains("self.sky_env_binding()"),
         "ensure_sky_env биндит через тот же sky_env_binding — пути не расходятся"
+    );
+}
+
+/// Transparent compositing must capture fogged HDR without the LDR/sRGB swapchain transform.
+#[test]
+fn scene_color_capture_uses_linear_hdr_fragment() {
+    let source = include_str!("frame_init/pipelines_light.rs");
+    let begin = source
+        .find("let scene_color_copy_pipeline =")
+        .expect("HDR capture pipeline");
+    let end = source[begin..]
+        .find("let mip_blit_pipeline =")
+        .map(|offset| begin + offset)
+        .expect("capture pipeline precedes mip generator");
+    let capture = &source[begin..end];
+    assert!(
+        capture.contains("entry_point: Some(\"fs_blit_linear\")"),
+        "scene color must preserve linear HDR before OIT or refraction"
+    );
+    assert!(
+        !capture.contains("entry_point: Some(\"fs_blit\")"),
+        "fs_blit decodes sRGB and clamps HDR; do not use it for the scene grab"
     );
 }
