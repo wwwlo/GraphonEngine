@@ -293,6 +293,7 @@ fn main() {
                 mesh: Some(mesh_ref),
                 material: None, // автоподтягивание из источника (load.rs)
             }],
+            variant_weights: Vec::new(),
             density: 1.0,
             spacing: 0.5,
             slope_max_deg: 90.0,
