@@ -14,7 +14,7 @@ use crate::stage::FrameContext;
 /// Transparent geometry can only originate in the snapshot's transparent
 /// region; shader-graph and submesh draw buckets are derived from these same
 /// instances. Do not copy/mipmap HDR on the common opaque-only path.
-fn transparent_enabled(ctx: &FrameContext) -> bool {
+pub(super) fn transparent_enabled(ctx: &FrameContext) -> bool {
     ctx.snapshot.debug_view != DebugView::PathTrace
         && ctx.snapshot.glass_enabled
         && ctx.snapshot.instances.iter().any(|instance| instance.transparent)
@@ -90,7 +90,6 @@ pub fn prepare_scene_color(ctx: &mut FrameContext) {
             down.draw(0..3, 0..1);
         }
     }
-
 }
 
 /// Draw transparent surfaces using the HDR pyramid from the preceding stage.

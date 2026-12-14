@@ -39,8 +39,8 @@ pub fn run(ctx: &mut FrameContext) {
         );
     }
 
-    if !ctx.snapshot.glass_enabled || !ctx.snapshot.glass_depth_enabled {
-        ctx.note_skip("стекло или glass-depth выключено");
+    if !ctx.snapshot.glass_depth_enabled || !super::forward::transparent_enabled(ctx) {
+        ctx.note_skip("стекло выключено или нет прозрачной геометрии");
         return;
     }
 

@@ -2241,7 +2241,6 @@ mod tests {
             .contains(&(accumulator, delta, EdgeKind::SameFrame)));
     }
 
-    /// Screen-space opaque shading must trace the surface described by GBuffer.
     /// The scene-color grab must be a separate producer, ordered after fog
     /// and post-fog passes but before transparent draws and temporal resolve.
     #[test]
@@ -2268,6 +2267,7 @@ mod tests {
         assert!(topo.writes.contains(&(glass, fogged)));
     }
 
+    /// Screen-space opaque shading must trace the surface described by GBuffer.
     /// Glass-composited depth is reserved for its own transparent consumers.
     #[test]
     fn opaque_screen_space_stages_read_opaque_depth() {
