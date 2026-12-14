@@ -50,6 +50,9 @@ pub struct GrassSettings {
     /// Радиус кисти в пикселях экрана (мир — через дистанцию попадания,
     /// как у вершинной кисти).
     pub radius_px: f32,
+    /// Использовать фиксированный радиус в мировых метрах.
+    pub radius_in_meters: bool,
+    pub radius_m: f32,
     /// Режим: сажать / вырывать / масштаб / притяжение.
     pub mode: GrassMode,
     /// Плотность кисти 0..1 (UE Paint Density): доля целевой плотности
@@ -87,6 +90,8 @@ impl Default for GrassSettings {
     fn default() -> Self {
         Self {
             radius_px: 90.0,
+            radius_in_meters: false,
+            radius_m: 1.0,
             mode: GrassMode::Paint,
             paint: 1.0,
             erase: 1.0,
@@ -451,7 +456,12 @@ fn paint_dab(
         }
         let frac = (k as f32 + 0.5) / count as f32;
         let r = radius * frac.sqrt();
-        let a = k as f32 * GOLDEN_ANGLE;
+        // При выключенной остановке плотности следующий жест поворачивает
+        // кандидатов и может досеять свободные промежутки.
+        let phase = if settings.stop_at_density { 0.0 } else {
+            (drag.gesture as f32 * GOLDEN_ANGLE).rem_euclid(std::f32::consts::TAU)
+        };
+        let a = k as f32 * GOLDEN_ANGLE + phase;
         let off = tangent * (r * a.cos()) + bitangent * (r * a.sin());
         let probe_origin = center + off + n * radius.max(0.25);
         let Some((hit, hit_n)) = world.pick_surface(probe_origin, -n) else {
@@ -917,6 +927,9 @@ pub(crate) fn fill_layer(
 /// Мировой радиус кисти рассеивания: как у вершинной кисти — константа
 /// на экране, миру растёт с дистанцией попадания.
 fn dab_radius(world: &World, settings: GrassSettings, center: Vec3) -> f32 {
+    if settings.radius_in_meters {
+        return settings.radius_m.max(0.02);
+    }
     let (fov, _, _) = world.view_params();
     brush_world_radius(
         settings.radius_px,
@@ -1189,12 +1202,16 @@ pub(crate) fn cursor_ui(
     if !surface_allowed(&session.grass, surface_kind(world, hit_idx)) {
         return;
     }
-    let radius = brush_world_radius(
-        session.grass.radius_px,
-        ro.distance(hit),
-        fov,
-        size_px.1.max(1) as f32,
-    );
+    let radius = if session.grass.radius_in_meters {
+        session.grass.radius_m.max(0.02)
+    } else {
+        brush_world_radius(
+            session.grass.radius_px,
+            ro.distance(hit),
+            fov,
+            size_px.1.max(1) as f32,
+        )
+    };
     session.grass_world_radius_m = radius;
     let Some(screen) = ctx.input(|i| i.raw.screen_rect) else {
         return;
