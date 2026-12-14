@@ -39,7 +39,7 @@
 | 16 — Transparent Volumetric Fog | Частично | Volumetric Fog есть, но выборка по глубине каждого прозрачного слоя не подтверждена. |
 | 17 — Transparent Motion Vectors | Частично | Есть `deformable_gpu::draw_transparent_motion`; layer-aware композиция всех типов анимации не подтверждена. |
 | 18 — Temporal Transparency | Частично | TAA и отдельные temporal механизмы присутствуют; полный контракт reactive/transparency/confidence и history не принят. |
-| 19 — Автогенерация Shader Passes | Частично | В feature расширены ранний/поздний Forward-варианты и детектирование screen-GI/SSR-нód; полный список проходов не реализован по критериям. |
+| 19 — Автогенерация Shader Passes | Частично | В feature расширены ранний/поздний Forward-варианты и детектирование screen-GI/SSR-нод; полный список проходов не реализован по критериям. |
 | 20 — Material Inspector | Частично | Render Path/hashed alpha уже доступны; полный набор OIT, queue, shadow/GI/SSR и temporal настроек не подтверждён. |
 | 21 — Resource Scheduling | Частично | Есть статическая топология и encode schedule; автоматическая валидация всех hazards не принята. |
 | 22 — Async Compute | Частично | Существуют async инфраструктура и зависимости; полный безопасный overlap SSR/GI/VGSF/OIT не подтверждён. |
