@@ -415,6 +415,15 @@ fn main() {
         if std::env::var("GRAPHON_GLASS").as_deref() == Ok("0") {
             world.glass_enabled = false;
         }
+        // Headless A/B of the exact editor compositor preference.
+        if let Ok(mode) = std::env::var("GRAPHON_TRANSPARENCY_MODE") {
+            world.transparency_mode = match mode.as_str() {
+                "auto" => graphon_render::snapshot::TransparencyMode::Auto,
+                "weighted_oit" => graphon_render::snapshot::TransparencyMode::WeightedOit,
+                "sorted" => graphon_render::snapshot::TransparencyMode::Sorted,
+                _ => panic!("invalid GRAPHON_TRANSPARENCY_MODE: {mode}"),
+            };
+        }
         // GRAPHON_GLASS_DEPTH=0 — «стекло в глубине» выкл (A/B merged depth).
         if std::env::var("GRAPHON_GLASS_DEPTH").as_deref() == Ok("0") {
             world.glass_depth_enabled = false;

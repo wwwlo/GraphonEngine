@@ -1440,6 +1440,7 @@ impl World {
                 .collect(),
             probe_gi: self.gi_mode == GiMode::ProbeVolume,
             glass_enabled: self.glass_enabled,
+            transparency_mode: self.transparency_mode,
             glass_depth_enabled: self.glass_depth_enabled,
             z_prepass_enabled: self.z_prepass_enabled,
             pt_temporal_enabled: self.pt_temporal_enabled,

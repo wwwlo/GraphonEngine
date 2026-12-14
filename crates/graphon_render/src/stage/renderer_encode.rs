@@ -1423,7 +1423,12 @@ impl Renderer {
                             || surface.glass_oit.is_none()
                     })
         });
-        self.resources.frame_transparency_oit = !glass_buckets.is_empty() && !has_refractive_glass;
+        // Sorted always wins when explicitly requested. Weighted OIT (including
+        // the explicit preference) cannot blend Replace/refraction, so it
+        // falls back to global sorting instead of silently dropping glass.
+        self.resources.frame_transparency_oit = snapshot
+            .transparency_mode
+            .uses_weighted_oit(!glass_buckets.is_empty(), !has_refractive_glass);
         let transparency_oit = self.resources.frame_transparency_oit;
 
         let mut slot = 0usize;

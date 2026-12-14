@@ -513,6 +513,27 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
         ui.checkbox(&mut session.machine_window_open, WIN_MACHINE);
         ui.checkbox(&mut session.sequence_open, WIN_SEQUENCE);
     });
+    egui::CollapsingHeader::new("Прозрачность")
+        .id_salt("transparency_settings")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Transparency Mode");
+                egui::ComboBox::from_id_salt("transparency_mode_pick")
+                    .selected_text(world.transparency_mode.label())
+                    .show_ui(ui, |ui| {
+                        for mode in graphon_render::snapshot::TransparencyMode::ALL {
+                            ui.selectable_value(&mut world.transparency_mode, mode, mode.label());
+                        }
+                    });
+            })
+            .response
+            .on_hover_text(
+                "Auto: Weighted OIT для совместимых Alpha/Additive, иначе Sorted. \
+                 Weighted OIT: предпочитать OIT; Replace/Refraction безопасно \
+                 переключают кадр на Sorted. Sorted: всегда сортировать Back-to-Front.",
+            );
+        });
     // Сглаживание и денойз: вес истории TAA и фильтры трассировщика.
     // Без world.touch(): ручки не мутируют контент сцены, сброс
     // PT-накопителя им не нужен (в отличие от тумана/экспозиции ниже).

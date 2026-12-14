@@ -451,6 +451,9 @@ pub struct RenderPrefs {
     pub shadows_enabled: bool,
     #[serde(default = "default_true")]
     pub glass_enabled: bool,
+    /// Global transparent compositor; defaults to the previous automatic behavior.
+    #[serde(default)]
+    pub transparency_mode: graphon_render::snapshot::TransparencyMode,
     #[serde(default = "default_true")]
     pub ssr_enabled: bool,
     #[serde(default = "default_true")]
@@ -621,6 +624,7 @@ impl Default for RenderPrefs {
         Self {
             shadows_enabled: true,
             glass_enabled: true,
+            transparency_mode: Default::default(),
             ssr_enabled: true,
             ssr_temporal_enabled: true,
             ssr_roughness_threshold: default_ssr_roughness_threshold(),

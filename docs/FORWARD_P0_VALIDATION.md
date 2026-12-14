@@ -80,3 +80,32 @@ Copy-Item artifacts\phase1_final.png artifacts\weighted_oit_off.png
 ~~~
 
 **Первичная GPU-проверка 14.12.2026:** оба запуска завершились с кодом 0, ошибок валидации GPU/загрузки Shader Graph не было. При сравнении снимков OIT On/Off с шагом дискретизации 8 пикселей изменились **1012 из 14400** контрольных пикселей; пиксели вне стендов совпали. При переупорядочивании всех 15 прозрачных нод с изменением их ID изображение отличалось в **13 из 14400** контрольных пикселей (порог разности RGB >= 12); это диагностическая проверка приближённой независимости от порядка, а не утверждение о побитовом тождестве. Дополнительно проверен исходный орбитальный ракурс редактора. Логи и тестовые PNG локально в artifacts/weighted_oit_* (не входят в Git).
+
+
+## 7. Transparency Mode (Auto / Weighted OIT / Sorted)
+
+Настройка редактора: главное окно «GraphonEngine» -> секция «Прозрачность» -> **Transparency Mode**.
+
+Политика задаётся явно через enum graphon_render::snapshot::TransparencyMode, сохраняется как render.transparency_mode в %APPDATA%/graphon/editor_settings.yaml, восстанавливается после смены сцены и передаётся по цепочке World -> SceneSnapshot -> renderer_encode. Значение по умолчанию (auto) сохраняет прежнюю авто-логику.
+
+| Настройка | Поведение |
+|---|---|
+| auto | Weighted Blended OIT, если *все* прозрачные draw-варианты имеют совместимые Alpha/Additive-пайплайны; иначе Global Back-to-Front Sorted. |
+| weighted_oit | Предпочитать OIT, но при Replace/Refraction, неготовом пайплайне или некорректном Shader Graph безопасно переходить на Sorted всего прозрачного потока (иначе стекло исчезнет). |
+| sorted | Всегда Global Back-to-Front Sorted для прозрачного потока, даже когда материалы совместимы с OIT. |
+
+Принудительный Weighted OIT **не** поддерживает Replace/Refraction: при таких материалах результат может быть равен Sorted. Настройка применяется сразу, без перезапуска, и **не является** настройкой непрозрачного Forward/Deferred-пути. Она также **не** меняет флаг glass_enabled: отключение стекла — отдельное действие.
+
+Headless CLI для сравнения без изменения пользовательского YAML:
+
+~~~powershell
+$env:GRAPHON_SCENE = 'assets/scenes/weighted_blended_oit_test.ges'
+$env:GRAPHON_VIEWS = '0'
+$env:GRAPHON_TIME = '0'
+$env:GRAPHON_TAA = '0'
+$env:GRAPHON_GLASS = '1'
+$env:GRAPHON_TRANSPARENCY_MODE = 'weighted_oit' # auto | weighted_oit | sorted
+.	arget\debug\screenshot.exe
+~~~
+
+**Debug Vulkan A/B, 14.12.2026:** на weighted_blended_oit_test.ges Auto и Weighted OIT выдали идентичные SHA-256 PNG. Weighted OIT против Sorted изменил **505 пикселей** контрольной сетки с шагом 8 пикселей (порог суммарной разности RGB >= 12). На forward_p0_integration.ges с Refraction принудительные Weighted OIT и Sorted выдали одинаковые SHA-256 PNG (проверен fallback). Все пять GPU-запусков выполнились без ошибок wgpu validation и загрузчика Shader Graph. Файлы результатов и логов — локальные artifacts/transparency_*.png и artifacts/transparency_*.err.log (не коммитятся).

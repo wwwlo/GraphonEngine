@@ -409,6 +409,7 @@ mod pt_scene_tests {
             probe_gi: false,
             indirect_enabled: true,
             glass_enabled: true,
+            transparency_mode: Default::default(),
             glass_depth_enabled: true,
             z_prepass_enabled: true,
             has_opaque: true,

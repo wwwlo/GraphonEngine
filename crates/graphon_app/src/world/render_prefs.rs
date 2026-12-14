@@ -16,6 +16,7 @@ impl World {
         RenderPrefs {
             shadows_enabled: self.shadows_enabled,
             glass_enabled: self.glass_enabled,
+            transparency_mode: self.transparency_mode,
             ssr_enabled: self.ssr_enabled,
             ssr_temporal_enabled: self.ssr_temporal_enabled,
             ssr_roughness_threshold: self.ssr_roughness_threshold,
@@ -69,6 +70,7 @@ impl World {
     pub fn apply_render_prefs(&mut self, prefs: &RenderPrefs) {
         self.shadows_enabled = prefs.shadows_enabled;
         self.glass_enabled = prefs.glass_enabled;
+        self.transparency_mode = prefs.transparency_mode;
         self.ssr_enabled = prefs.ssr_enabled;
         self.ssr_temporal_enabled = prefs.ssr_temporal_enabled;
         self.ssr_roughness_threshold = if prefs.ssr_roughness_threshold.is_finite() {

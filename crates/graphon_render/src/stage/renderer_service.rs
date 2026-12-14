@@ -1366,6 +1366,7 @@ impl Renderer {
             probe_gi: false,
             indirect_enabled: false,
             glass_enabled: false,
+            transparency_mode: Default::default(),
             glass_depth_enabled: false,
             z_prepass_enabled: false,
             has_opaque: false,

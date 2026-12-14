@@ -7349,3 +7349,34 @@ fn cinematic_button_asset_full_cycle() {
         world.stop_play();
     }
 }
+
+#[test]
+fn transparency_mode_editor_prefs_survive_scene_and_snapshot() {
+    use graphon_render::snapshot::TransparencyMode;
+
+    for mode in TransparencyMode::ALL {
+        let mut world = World::new();
+        world.transparency_mode = mode;
+        let yaml = serde_yaml_ng::to_string(&world.render_prefs()).unwrap();
+        let prefs: crate::editor_settings::RenderPrefs = serde_yaml_ng::from_str(&yaml).unwrap();
+        assert_eq!(prefs.transparency_mode, mode);
+        let mut restored = World::new();
+        restored.apply_render_prefs(&prefs);
+        assert_eq!(restored.transparency_mode, mode);
+        assert_eq!(
+            restored
+                .extract(16.0 / 9.0, 60.0, 0.1, 200.0)
+                .transparency_mode,
+            mode,
+        );
+        let saved = restored.render_prefs();
+        restored.replace_with_scene(&SceneData::empty());
+        restored.apply_render_prefs(&saved);
+        assert_eq!(restored.transparency_mode, mode);
+    }
+    let old: crate::editor_settings::RenderPrefs = serde_yaml_ng::from_str("{}").unwrap();
+    assert_eq!(old.transparency_mode, TransparencyMode::Auto);
+    let unknown: crate::editor_settings::RenderPrefs =
+        serde_yaml_ng::from_str("transparency_mode: future_mode").unwrap();
+    assert_eq!(unknown.transparency_mode, TransparencyMode::Auto);
+}

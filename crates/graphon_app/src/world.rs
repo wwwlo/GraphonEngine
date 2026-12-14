@@ -2061,6 +2061,8 @@ pub struct World {
     pub ray_backend: graphon_render::raytracing::RayTracingBackend,
     /// Реалтайм-стекло (forward-пасс прозрачных).
     pub glass_enabled: bool,
+    /// Render preference for transparent surfaces (Auto / Weighted OIT / Sorted).
+    pub transparency_mode: graphon_render::snapshot::TransparencyMode,
     /// «Стекло в глубине» (glass-depth): прозрачные пишут глубину в
     /// depth_merged — SSR/GI/GTAO/пирамида/DOF/debug Depth видят стекло
     /// поверхностью; пробы стекла читают чистую глубину (self-hit нет).

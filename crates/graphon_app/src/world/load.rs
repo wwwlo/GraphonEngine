@@ -778,6 +778,7 @@ impl World {
             directional_gi: Default::default(),
             ray_backend: Default::default(),
             glass_enabled: true,
+            transparency_mode: Default::default(),
             glass_depth_enabled: true,
             z_prepass_enabled: true,
             mesh_blend_enabled: true,

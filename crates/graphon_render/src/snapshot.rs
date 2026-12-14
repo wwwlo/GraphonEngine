@@ -11,6 +11,37 @@ use crate::mesh::{MeshId, MeshLibrary};
 use crate::shader_graph::ShaderGraph;
 use crate::textures::TextureLibrary;
 
+/// Transparent compositing policy selected in the editor render preferences.
+/// Replace/refraction requires sorted rendering even when OIT is requested.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransparencyMode {
+    WeightedOit,
+    Sorted,
+    #[default]
+    #[serde(other)]
+    Auto,
+}
+
+impl TransparencyMode {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::WeightedOit, Self::Sorted];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::WeightedOit => "Weighted OIT",
+            Self::Sorted => "Sorted",
+        }
+    }
+
+    pub const fn uses_weighted_oit(self, has_transparent: bool, all_compatible: bool) -> bool {
+        match self {
+            Self::Sorted => false,
+            Self::Auto | Self::WeightedOit => has_transparent && all_compatible,
+        }
+    }
+}
+
 /// Камера на момент кадра (все матрицы предвычислены — рендер не считает).
 pub struct CameraSnapshot {
     pub position: Vec3,
@@ -1740,6 +1771,8 @@ pub struct RenderSnapshot {
     pub probe_gi: bool,
     /// Реалтайм-стекло (forward-пасс прозрачных, webray-диэлектрик).
     pub glass_enabled: bool,
+    /// Global transparent compositor policy; effective per-frame mode is resolved from materials.
+    pub transparency_mode: TransparencyMode,
     /// «Стекло в глубине» (glass-depth): прозрачные пишут глубину в
     /// rt.depth_merged поверх копии opaque для DOF, outline и debug Depth.
     /// SSR/GI/GTAO/opaque HiZ используют rt.depth: глубина и GBuffer
@@ -2384,5 +2417,33 @@ mod strict_camera_policy_tests {
         let explicit = format!("{old}dithering:\n  camera_two_frame: false\n");
         let migrated: ShadowSettings = serde_yaml_ng::from_str(&explicit).unwrap();
         assert_eq!(migrated.dithering, DitheringSettings::default());
+    }
+}
+
+#[cfg(test)]
+mod transparency_mode_tests {
+    use super::TransparencyMode;
+
+    #[test]
+    fn auto_sorted_and_weighted_policy_and_serialization() {
+        let modes = [
+            (TransparencyMode::Auto, "auto"),
+            (TransparencyMode::WeightedOit, "weighted_oit"),
+            (TransparencyMode::Sorted, "sorted"),
+        ];
+        for (mode, key) in modes {
+            let serialized = serde_yaml_ng::to_string(&mode).unwrap();
+            assert!(serialized.contains(key), "{serialized}");
+            let decoded: TransparencyMode = serde_yaml_ng::from_str(&serialized).unwrap();
+            assert_eq!(decoded, mode);
+            assert!(!mode.uses_weighted_oit(false, true));
+            assert!(!mode.uses_weighted_oit(true, false));
+        }
+        assert!(TransparencyMode::Auto.uses_weighted_oit(true, true));
+        assert!(TransparencyMode::WeightedOit.uses_weighted_oit(true, true));
+        assert!(!TransparencyMode::Sorted.uses_weighted_oit(true, true));
+        let unknown: TransparencyMode = serde_yaml_ng::from_str("new_future_mode").unwrap();
+        assert_eq!(unknown, TransparencyMode::Auto);
+        assert_eq!(TransparencyMode::default(), TransparencyMode::Auto);
     }
 }
