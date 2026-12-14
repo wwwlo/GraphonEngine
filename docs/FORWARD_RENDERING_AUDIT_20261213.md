@@ -87,6 +87,26 @@ gbuffer / forward geometry fill
 - Повторный физический GPU smoke (`logs/forward_stage4_ssr_r2_invariant_gpu_20261213.log`) — `СМОК OK`, **exit 0**, предупреждение wgpu про `CompareFunction::Equal` / отсутствие `@invariant` больше не возникает.
 - Это устранение конкретной регрессии не означает выполнение всего этапа 2: Skinning/Morph/Cloth/Tessellation/Vertex Displacement/Alpha Test требуют проверки визуального совпадения покрытия и motion-vector parity в комплексной сцене.
 
+## 14.12.2026 — SSRTGI, контрольные GPU-проверки
+
+Исходный `gi_accum_smoke` (включены независимые SSR/TAA) завершался неуспешно: разница соседних кадров `0.993 → 0.848`. Это измерение смешивало истории разных подсистем и не изолировало дисперсию GI. Базовые `gi_scene_key` и copy `gi → gi_hist` проверены по коду: для статичной камеры/сцены ключ сохраняется, а история копируется после `gi_trace`.
+
+В `crates/graphon_app/src/bin/gi_accum_smoke.rs`:
+- Выделена конфигурация `configure_gi_only`: отключены SSR, SSR temporal, TAA, bloom, auto exposure; SSRTGI остаётся включённым, физические материалы и освещение сцены не заменены.
+- Прогрев сокращён до 40 кадров (при лимите истории 32), измерение до 12 кадров. GPU `cargo run -p graphon_app --bin gi_accum_smoke`: **без накопления 1.787, с накоплением 0.040 (97.8% меньше), `СМОК OK`, exit 0**. Лог: `logs/forward_stage5_gi_convergence_gpu_final_20261214.log`.
+- Добавлен opt-in GPU режим `GRAPHON_GI_MATRIX=1` — четыре реальные комбинации render path источника (куба) и приёмника (пола), A/B `GiMode::Ssrtgi` против `GiMode::Off`, одинаковая камера, освещение и материалы. История TAA/SSR выключена. Сохраняются PNG `artifacts/gi_matrix_<receiver>_<source>_{on,off}.png`.
+
+| GI-приёмник | GI-источник | GI ON | GI OFF | Δ яркости |
+|---|---|---:|---:|---:|
+| Deferred | Deferred | 142.546 | 125.076 | 17.470 |
+| Deferred | Forward | 140.818 | 125.075 | 15.743 |
+| Forward | Deferred | 142.366 | 124.948 | 17.418 |
+| Forward | Forward | 141.729 | 124.947 | 16.782 |
+
+GPU лог: `logs/forward_stage5_gi_matrix_gpu_20261214.log`, результат **`GI_MATRIX OK`, `GI_MATRIX_GPU_EXIT=0`**. Принцип проверки: ненулевой вклад и отсутствие расхождения более чем вдвое относительно Deferred→Deferred; это smoke, не pixel-perfect image diff. Код проверен `cargo check -p graphon_app --bin gi_accum_smoke` (exit 0) и `rustfmt`.
+
+Ограничение: проверены только экранный RGB SSRTGI и 12-кадровый A/B на одной сцене. Directional SH, APV, RT GI, emissive, GI+SSR+TAA в совместной композиции, динамические объекты, performance baseline и полная PBR-матрица по-прежнему требуют независимых GPU-тестов. **Этап 5 полностью не закрыт.**
+
 ## Порядок продолжения
 
 Сначала устранить непрозрачные P0-регрессии Forward fill/base/SSR/GI/resolve (этапы 2–6) и подтвердить A/B на одной сцене. Затем унификация освещения (7–10); раздельный контракт глубины/прозрачности (11–16); temporal (17–18); Shader Graph/editor (19–20); планировщик и профилирование (21–26); полная тестовая матрица и production readiness (27–30).
