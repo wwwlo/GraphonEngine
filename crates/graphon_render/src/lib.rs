@@ -33,6 +33,7 @@ pub mod passes {
     pub mod bloom;
     pub mod cull;
     pub mod custom_indirect;
+    pub mod composite_depth;
     pub mod decals;
     pub mod depth_pyramid;
     pub mod dlaa;
@@ -154,6 +155,7 @@ mod tests {
                 "material_passes_pre_light",
                 "decals",
                 "glass_depth",
+                "composite_depth",
                 "depth_pyramid",
                 "debug_wireframe",
                 "debug_overdraw",

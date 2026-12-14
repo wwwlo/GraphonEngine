@@ -450,14 +450,17 @@ pub fn default_stages() -> Vec<Stage> {
             name: "decals",
             run: crate::passes::decals::run,
         },
-        // Glass-depth сохраняет CompositeDepth (opaque + стекло) для
-        // прозрачности, DOF и диагностического просмотра. Opaque HiZ/AO,
-        // SSR и GI читают только rt.depth: глубина и GBuffer должны
-        // описывать одну поверхность. Пробы стекла также читают rt.depth,
-        // чтобы не сэмплировать собственную глубину.
+        // TransparentDepth is independent of opaque RT depth. A subsequent
+        // fullscreen min-depth resolve produces CompositeDepth for DoF,
+        // outlines and transparent consumers. Opaque HiZ/AO/SSR/GI keep
+        // reading only the GBuffer-matched OpaqueDepth.
         Stage {
             name: "glass_depth",
             run: crate::passes::glass_depth::run,
+        },
+        Stage {
+            name: "composite_depth",
+            run: crate::passes::composite_depth::run,
         },
         // Пирамида глубины (этап 34b, debug DepthPyramid): сид + max-даунсемпл.
         Stage {

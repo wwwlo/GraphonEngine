@@ -1,18 +1,13 @@
-//! `glass_depth` — хвост «стекло в depth» плана отражений.
+//! `glass_depth` rasterizes transparent geometry into TransparentDepth.
+//! It never writes OpaqueDepth or CompositeDepth. After it completes,
+//! `composite_depth` resolves min(opaque, transparent) once per pixel.
+//! This separation prevents transparent geometry from contaminating the
+//! GBuffer-matched opaque depth used by AO, GI and SSR.
 //!
-//! Два шага за одну стадию (до depth_pyramid/ssr/gtao — см. default_stages):
-//!   1) копия rt.depth → rt.depth_merged (всегда: выключенный тоггл ≡
-//!      merged = depth, потребители ветвления не требуют);
-//!   2) прозрачные пишут глубину в merged теми же вершинными пайплайнами,
-//!      что и forward-пасс стекла (vs_glass без фрагмента — волны графа
-//!      консистентны), depth compare LessEqual: стекло ближе opaque
-//!      перекрывает его глубину, дальше отсекается.
-//!
-//! Пробы стекла (glass.wgsl screen_probe) продолжают читать ЧИСТУЮ rt.depth
-//! — self-hit исключён архитектурно. Бакеты стекольных графов отсортированы
-//! back-to-front (renderer_encode) — корректный бленд слоёв и детерминированный
-//! победитель LessEqual. Дефолтные trans-списки (GPU-indirect) идут в порядке
-//! куллинга — как у цветового пасса (ограничение зафиксировано).
+//! Transparent depth uses the same vertex pipelines as color glass;
+//! default trans indirect and Shader Graph/section draws are included.
+//! This depth-only path cannot reproduce fragment alpha discard yet. The
+//! separate composite target keeps opaque consumers safe regardless.
 
 use crate::debug_view::DebugView;
 use crate::resources::{self, CullRegion};
@@ -23,38 +18,19 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("PathTrace — glass-depth не нужен");
         return;
     }
-    // 1) Копия opaque → merged (всегда: выключенный тоггл ≡ merged = depth,
-    //    потребители ветвления не требуют).
-    ctx.note_pass("depth merge copy");
-    {
-        let rt = &ctx.resources.rt;
-        ctx.encoder.copy_texture_to_texture(
-            rt.depth_tex.as_image_copy(),
-            rt.depth_merged_tex.as_image_copy(),
-            wgpu::Extent3d {
-                width: rt.size.0.max(1),
-                height: rt.size.1.max(1),
-                depth_or_array_layers: 1,
-            },
-        );
-    }
-
-    if !ctx.snapshot.glass_depth_enabled || !super::forward::transparent_enabled(ctx) {
-        ctx.note_skip("стекло выключено или нет прозрачной геометрии");
-        return;
-    }
-
-    // 2) Прозрачные в merged-глубину (Load = opaque глубина, LessEqual:
-    //    стекло ближе перекрывает, дальше отсекается).
-    let stamp = ctx.gpu_stamp("glass depth");
+    // The target must be initialized even when glass is disabled, so the
+    // composite resolve can always run without a stale previous-frame layer.
+    let enabled = ctx.snapshot.glass_depth_enabled
+        && super::forward::transparent_enabled(ctx);
+    let stamp = enabled.then(|| ctx.gpu_stamp("transparent depth")).flatten();
     let rt = &ctx.resources.rt;
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("glass depth"),
+        label: Some("transparent depth"),
         color_attachments: &[],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: &rt.depth_merged,
+            view: &rt.depth_transparent,
             depth_ops: Some(wgpu::Operations {
-                load: wgpu::LoadOp::Load,
+                load: wgpu::LoadOp::Clear(1.0),
                 store: wgpu::StoreOp::Store,
             }),
             stencil_ops: None,
@@ -63,6 +39,12 @@ pub fn run(ctx: &mut FrameContext) {
         occlusion_query_set: None,
         multiview_mask: None,
     });
+    if !enabled {
+        drop(pass);
+        ctx.note_skip("стекло выключено или нет прозрачной геометрии");
+        return;
+    }
+
     // Дефолтный glass по trans-спискам куллинга (indirect на меш) — зеркало
     // цветового пасса (passes/forward.rs): без shader-графа инстансы
     // прозрачного региона — его клиенты.

@@ -1044,7 +1044,10 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         "fade_depth_copy" => flag(ui, &mut world.mesh_blend_enabled, "Mesh blend"),
         // Glass-depth: копия depth → merged + стекло пишет глубину —
         // тоггл на стадии, чекбокс «Стекло» живёт у forward_transparent.
-        "glass_depth" => flag(ui, &mut world.glass_depth_enabled, "Стекло в глубине"),
+        "glass_depth" => flag(ui, &mut world.glass_depth_enabled, "TransparentDepth"),
+        "composite_depth" => {
+            ui.weak("CompositeDepth = min(OpaqueDepth, TransparentDepth)");
+        },
         // The HDR pyramid is a required producer of the transparent pass:
         // exposing an independent toggle would leave its consumers sampling
         // stale frame data. Both stages share the same world-level switch.

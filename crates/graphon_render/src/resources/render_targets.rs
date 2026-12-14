@@ -81,13 +81,19 @@ pub struct RenderTargets {
     pub depth: TextureView,
     /// Текстура главной глубины (диагностика: CPU-реплей SSAO).
     pub depth_tex: Texture,
-    /// Глубина «со стеклом» (glass-depth): копия rt.depth, в которую
-    /// glass_depth-пасс пишет глубину прозрачных (LessEqual). Читают
-    /// SSR/GI/GTAO/SAO/DOF/outline/пирамида/debug Depth — стекло видно
-    /// поверхностью; пробы стекла читают чистую rt.depth (self-hit нет).
+    /// TransparentDepth: only transparent geometry, cleared to far depth=1
+    /// before its raster pass. Opaque samples are never written here.
+    pub depth_transparent: TextureView,
+    pub depth_transparent_tex: Texture,
+    /// CompositeDepth: min(OpaqueDepth, TransparentDepth), assembled by a
+    /// fullscreen fragment-depth resolve. SSR/GI/AO retain pure rt.depth
+    /// while composite consumers can include nearer glass.
     pub depth_merged: TextureView,
-    /// Текстура merged-глубины (приёмник копии rt.depth → rt.depth_merged).
     pub depth_merged_tex: Texture,
+    /// Fullscreen depth-only composition reads two independent textures,
+    /// writes the third. Pipelines/groups are rebuilt on every resize.
+    pub(crate) composite_depth_pipeline: RenderPipeline,
+    pub(crate) composite_depth_group: BindGroup,
     /// Копия main-camera depth. После раннего depth_prepass содержит
     /// scene-z без mesh-blend инстансов: её читают mesh fade и Particle
     /// ShadowCaster DepthFade до CSM/point-shadow. Перед color particles
@@ -734,14 +740,31 @@ impl RenderTargets {
             gbuffer_spec::DEPTH_FORMAT,
             internal,
         ));
-        // Глубина со стеклом (glass-depth): копия opaque-глубины (приёмник
-        // COPY_DST) — glass_depth-пасс дорисовывает стекло LessEqual.
+        // Independent transparent depth. It is never initialized by copying
+        // the opaque depth: glass-depth rasterizes into far-cleared depth.
+        let (depth_transparent_tex, depth_transparent) = rt_texture_with_sharing(
+            device,
+            "depth transparent",
+            gbuffer_spec::DEPTH_FORMAT,
+            internal,
+            TextureUsages::COPY_SRC,
+            async_shared,
+        );
+        readback_cell.borrow_mut().push((
+            "depth transparent".into(),
+            depth_transparent_tex.clone(),
+            gbuffer_spec::DEPTH_FORMAT,
+            internal,
+        ));
+        // Composite depth is a third, independently allocated depth target.
+        // Unlike the previous implementation it is never used as an
+        // attachment during the transparent geometry draw.
         let (depth_merged_tex, depth_merged) = rt_texture_with_sharing(
             device,
             "depth merged",
             gbuffer_spec::DEPTH_FORMAT,
             internal,
-            TextureUsages::COPY_DST | TextureUsages::COPY_SRC,
+            TextureUsages::COPY_SRC,
             async_shared,
         );
         readback_cell.borrow_mut().push((
@@ -1144,6 +1167,71 @@ impl RenderTargets {
         ));
         let ssr_bounds = super::depth_bounds::DepthBounds::new(device, internal);
         let occlusion_hiz = super::occlusion_hiz::OcclusionHiZ::new(device, internal, &depth);
+        let composite_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("opaque transparent depth merge layout"),
+            entries: &[0, 1].map(|binding| BindGroupLayoutEntry {
+                binding,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Depth,
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }),
+        });
+        let composite_depth_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("opaque transparent depth merge group"),
+            layout: &composite_layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&depth),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&depth_transparent),
+                },
+            ],
+        });
+        let composite_shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("composite_depth.wgsl"),
+            source: ShaderSource::Wgsl(
+                include_str!("../../../../shaders/composite_depth.wgsl").into(),
+            ),
+        });
+        let composite_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("opaque transparent depth merge pipeline layout"),
+            bind_group_layouts: &[Some(&composite_layout)],
+            immediate_size: 0,
+        });
+        let composite_depth_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("opaque transparent depth merge"),
+            layout: Some(&composite_pipeline_layout),
+            vertex: VertexState {
+                module: &composite_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &composite_shader,
+                entry_point: Some("fs_main"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let this = Self {
             size: internal,
             full_size: full,
@@ -1168,8 +1256,12 @@ impl RenderTargets {
             decal_copies,
             depth,
             depth_tex,
+            depth_transparent,
+            depth_transparent_tex,
             depth_merged,
             depth_merged_tex,
+            composite_depth_pipeline,
+            composite_depth_group,
             depth_fade,
             depth_fade_tex,
             ssao,

@@ -987,10 +987,9 @@ impl GeometryPipelines {
             cache: None,
         });
 
-        // Glass-depth (хвост «стекло в depth»): тот же vs_glass без фрагмента,
-        // пишет глубину в rt.depth_merged (копия opaque + LessEqual — стекло
-        // ближе перекрывает, дальше отсекается). Сортировка дро — back-to-front
-        // по дистанции (пробы стекла читают чистую rt.depth, self-hit нет).
+        // Transparent depth-only geometry: vs_glass parity with color, but
+        // writes exclusively to rt.depth_transparent. A separate fullscreen
+        // pass resolves min(opaque, transparent) into rt.depth_merged.
         let glass_depth_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("glass depth"),
             layout: Some(&pipeline_layout(

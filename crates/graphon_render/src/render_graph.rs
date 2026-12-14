@@ -260,7 +260,8 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         }
         "material_passes_post_fog" => ("Material passes (после тумана)", PassCategory::Transparent),
         "decals" => ("Декали", PassCategory::Geometry),
-        "glass_depth" => ("Стекло в глубине", PassCategory::Occlusion),
+        "glass_depth" => ("TransparentDepth (стекло)", PassCategory::Occlusion),
+        "composite_depth" => ("CompositeDepth resolve", PassCategory::Occlusion),
         "depth_pyramid" => ("Пирамида глубины", PassCategory::Debug),
         "debug_wireframe" => ("Wireframe", PassCategory::Debug),
         "debug_overdraw" => ("Overdraw", PassCategory::Debug),
@@ -419,6 +420,13 @@ fn build_topology() -> Topology {
         ResourceNode {
             id: "depth",
             title: "Глубина",
+            format: "D32F",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "depth_transparent",
+            title: "TransparentDepth (только стекло)",
             format: "D32F",
             size_hint: "внутр",
             internal: false,
@@ -1104,12 +1112,19 @@ fn build_topology() -> Topology {
         "cull_list",
         EdgeKind::SameFrame,
     );
-    // Glass-depth (хвост «стекло в depth»): копия depth → depth_merged,
-    // прозрачные дорисовывают глубину (LessEqual). Пробы стекла читают
-    // чистую depth — self-hit исключён архитектурно.
-    r(&mut topo, "glass_depth", "depth", EdgeKind::SameFrame);
+    // Three physical depth targets: transparent raster is isolated from
+    // opaque/GBuffer coverage; composite fragment-depth resolve samples
+    // both depths and publishes min(opaque, transparent).
     r(&mut topo, "glass_depth", "cull_list", EdgeKind::SameFrame);
-    w(&mut topo, "glass_depth", "depth_merged");
+    w(&mut topo, "glass_depth", "depth_transparent");
+    r(&mut topo, "composite_depth", "depth", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "composite_depth",
+        "depth_transparent",
+        EdgeKind::SameFrame,
+    );
+    w(&mut topo, "composite_depth", "depth_merged");
     r(&mut topo, "depth_pyramid", "depth", EdgeKind::SameFrame);
     w(&mut topo, "depth_pyramid", "depth_pyramid");
     w(&mut topo, "depth_pyramid", "occlusion_hiz");
@@ -2400,7 +2415,22 @@ mod tests {
                 "{stage} must not combine transparent depth and opaque GBuffer"
             );
         }
-        assert!(topo.writes.contains(&(topo.pass("glass_depth"), merged)));
+        let transparent = topo.resource("depth_transparent");
+        assert_ne!(transparent, depth);
+        assert_ne!(transparent, merged);
+        assert!(topo.writes.contains(&(topo.pass("glass_depth"), transparent)));
+        assert!(topo.reads.contains(&(
+            topo.pass("composite_depth"),
+            depth,
+            EdgeKind::SameFrame,
+        )));
+        assert!(topo.reads.contains(&(
+            topo.pass("composite_depth"),
+            transparent,
+            EdgeKind::SameFrame,
+        )));
+        assert!(topo.writes.contains(&(topo.pass("composite_depth"), merged)));
+        assert!(!topo.writes.contains(&(topo.pass("glass_depth"), merged)));
 
         let groups = include_str!("resources/groups.rs");
         let opaque_start = groups.find("let depth_pyramid_seed =").unwrap();
