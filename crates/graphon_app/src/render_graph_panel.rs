@@ -1055,7 +1055,11 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
             flag(ui, &mut world.glass_enabled, "Стекло");
             ui.weak("HDR-снимок сцены и mip-цепочки перед прозрачностью");
         }
-        "forward_transparent" => flag(ui, &mut world.glass_enabled, "Стекло"),
+        "forward_transparent" => flag(ui, &mut world.glass_enabled, "Прозрачность"),
+        "forward_refraction" => flag(ui, &mut world.glass_enabled, "Преломление"),
+        "forward_transparency_resolve" => {
+            flag(ui, &mut world.glass_enabled, "Resolve прозрачности");
+        },
         "forward_opaque_base" => {
             ui.weak("Непрозрачный Forward — до SSR/GI (по материалам)");
         }

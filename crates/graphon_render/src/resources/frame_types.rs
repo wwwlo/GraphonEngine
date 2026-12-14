@@ -286,6 +286,9 @@ pub(crate) struct SurfaceVariant {
     /// writes rt.depth_transparent, never opaque or composite depth.
     /// None — класс без стекольной стадии (собирается только у Glass).
     pub glass_depth: Option<RenderPipeline>,
+    /// Glass graphs with Alpha/Additive are rendered in the ordinary
+    /// transparency phase. Replace graphs use the refractive phase.
+    pub glass_blended: bool,
     /// Forward-путь непрозрачного материала (render_path=Forward): собран
     /// из MESH_FORWARD_WGSL с блоком графа (графовые ресурсы — группа 2).
     /// Сборка ЛЕНИВАЯ (Э5 v2): не здесь, а в encode по списку forward-

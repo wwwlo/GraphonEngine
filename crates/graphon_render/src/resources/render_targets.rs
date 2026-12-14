@@ -137,6 +137,9 @@ pub struct RenderTargets {
     /// scene_color). Даунсэмпл-фильтр — билинейный блит с тексельных
     /// центров (ровно box 2×2 на уровень).
     pub scene_color_mips: Vec<TextureView>,
+    /// Retained handle for the immutable mip-0 HDR capture; used to seed
+    /// the transparent composite target with the exact current background.
+    pub scene_color_tex: Texture,
     /// Косинус-иррадианс SSRTGI (¼ полного размера свопчейна — развязано
     /// от internal/SSAA-масштаба).
     pub gi: TextureView,
@@ -159,6 +162,12 @@ pub struct RenderTargets {
     sg_forward_vgsf_neutral: Option<BindGroup>,
     sg_vgsf_directional: bool,
     vgsf_neutral: TextureView,
+    /// Offscreen HDR owner of all transparent color (ordinary + refractive).
+    /// The resolve copies this into fogged only after both draw phases.
+    pub transparency_color: TextureView,
+    pub transparency_color_tex: Texture,
+    pub(crate) transparency_resolve_pipeline: RenderPipeline,
+    pub(crate) transparency_resolve_group: BindGroup,
     /// Сцена с SSR + GI (вход тумана). Мип-цепочка — источник LOD-размытия
     /// отражённой графовой пробы по roughness (см. scene_color_mips).
     pub gi_applied: TextureView,
@@ -867,6 +876,16 @@ impl RenderTargets {
             internal,
         ));
         let fogged = make("fogged", gbuffer_spec::light_buffer_format());
+        // Offscreen transparent composite uses the exact same HDR format as
+        // existing SG glass pipelines (including packed R11G11B10 fallback).
+        // COPY_DST seeds it from the frozen scene-color capture each frame.
+        let (transparency_color_tex, transparency_color) = rt_texture(
+            device,
+            "transparency color",
+            gbuffer_spec::light_buffer_format(),
+            internal,
+            TextureUsages::COPY_DST | TextureUsages::COPY_SRC,
+        );
         let fog_mask = make("fog reactive mask", TextureFormat::R8Unorm);
         // Маска выделения редактора (контур Unity-стиля): заливка
         // выделенных инстансов, поверх — поиск края (passes/outline.rs).
@@ -1021,7 +1040,6 @@ impl RenderTargets {
             gbuffer_spec::light_buffer_format(),
             internal,
         ));
-        keep_alive.push(scene_color_tex);
         // GI: ¼ от ПОЛНОГО размера (замыкание make уже неактивно) — не от
         // internal: при SSAA-масштабе 2 трассировщик платил scale² за
         // низкочастотный иррадианс (gi_trace 6.7 из 21 мс GPU), качество
@@ -1232,6 +1250,66 @@ impl RenderTargets {
             multiview_mask: None,
             cache: None,
         });
+        // A separate color resolve prevents refraction/alpha surfaces from
+        // sampling the same HDR attachment they overwrite.
+        let transparency_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("transparency color resolve layout"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: false },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let transparency_resolve_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("transparency color resolve group"),
+            layout: &transparency_layout,
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::TextureView(&transparency_color),
+            }],
+        });
+        let transparency_shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("transparency_resolve.wgsl"),
+            source: ShaderSource::Wgsl(
+                include_str!("../../../../shaders/transparency_resolve.wgsl").into(),
+            ),
+        });
+        let transparency_pipeline_layout =
+            device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("transparency color resolve pipeline layout"),
+                bind_group_layouts: &[Some(&transparency_layout)],
+                immediate_size: 0,
+            });
+        let transparency_resolve_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("transparency color resolve"),
+            layout: Some(&transparency_pipeline_layout),
+            vertex: VertexState {
+                module: &transparency_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &transparency_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::light_buffer_format(),
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let this = Self {
             size: internal,
             full_size: full,
@@ -1281,6 +1359,11 @@ impl RenderTargets {
             reflect,
             scene_color,
             scene_color_mips,
+            scene_color_tex,
+            transparency_color,
+            transparency_color_tex,
+            transparency_resolve_pipeline,
+            transparency_resolve_group,
             gi,
             gi_tex,
             gi_hist,

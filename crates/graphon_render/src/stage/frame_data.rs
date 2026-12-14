@@ -610,7 +610,15 @@ pub fn default_stages() -> Vec<Stage> {
         },
         Stage {
             name: "forward_transparent",
-            run: crate::passes::forward::run,
+            run: crate::passes::forward::run_transparent,
+        },
+        Stage {
+            name: "forward_refraction",
+            run: crate::passes::forward::run_refraction,
+        },
+        Stage {
+            name: "forward_transparency_resolve",
+            run: crate::passes::forward::run_resolve,
         },
         // Оверлеи редактора: вспышка полигонов поверхности (клик в
         // «Поверхностях»), сетка земли (24a), затем силуэт выделенного

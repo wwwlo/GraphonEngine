@@ -183,6 +183,8 @@ mod tests {
                 "material_passes_post_fog",
                 "forward_scene_color_pyramid",
                 "forward_transparent",
+                "forward_refraction",
+                "forward_transparency_resolve",
                 "surface_flash",
                 "editor_grid",
                 "editor_outline",

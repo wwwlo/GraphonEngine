@@ -287,7 +287,9 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "forward_opaque_base" => ("Forward Opaque Base", PassCategory::Lighting),
         "forward_opaque_resolve" => ("Forward Opaque Resolve", PassCategory::Lighting),
         "forward_scene_color_pyramid" => ("HDR-пирамида стекла", PassCategory::Transparent),
-        "forward_transparent" => ("Стекло (forward)", PassCategory::Transparent),
+        "forward_transparent" => ("Обычная прозрачность", PassCategory::Transparent),
+        "forward_refraction" => ("Преломление стекла", PassCategory::Transparent),
+        "forward_transparency_resolve" => ("Resolve прозрачности", PassCategory::Transparent),
         "surface_flash" => ("Вспышка поверхности", PassCategory::Editor),
         "editor_grid" => ("Сетка редактора", PassCategory::Editor),
         "editor_outline" => ("Контур выделения", PassCategory::Editor),
@@ -421,6 +423,13 @@ fn build_topology() -> Topology {
             id: "depth",
             title: "Глубина",
             format: "D32F",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "transparency_color",
+            title: "Прозрачный HDR-слой",
+            format: "RGBA16F",
             size_hint: "внутр",
             internal: false,
         },
@@ -1541,36 +1550,24 @@ fn build_topology() -> Topology {
     );
     w(&mut topo, "forward_scene_color_pyramid", "scene_color");
     w(&mut topo, "forward_scene_color_pyramid", "gi_applied");
+    for stage in ["forward_transparent", "forward_refraction"] {
+        r(&mut topo, stage, "cull_list", EdgeKind::SameFrame);
+        r(&mut topo, stage, "scene_color", EdgeKind::SameFrame);
+        r(&mut topo, stage, "gi_applied", EdgeKind::SameFrame);
+        r(&mut topo, stage, "depth", EdgeKind::SameFrame);
+        w(&mut topo, stage, "transparency_color");
+    }
+    // Ordinary alpha/color and refraction never write fogged. The terminal
+    // fullscreen resolve copies the finished HDR layer and composites
+    // alpha-weighted transparent deformation velocity before TAA.
     r(
         &mut topo,
-        "forward_transparent",
-        "cull_list",
+        "forward_transparency_resolve",
+        "transparency_color",
         EdgeKind::SameFrame,
     );
-    r(
-        &mut topo,
-        "forward_transparent",
-        "scene_color",
-        EdgeKind::SameFrame,
-    );
-    // gi_applied — отражённая проба стекла (план отражений Этап 4):
-    // в зеркале стекла видны SSR-отражения и GI мира (псевдо-рекурсия).
-    r(
-        &mut topo,
-        "forward_transparent",
-        "gi_applied",
-        EdgeKind::SameFrame,
-    );
-    r(
-        &mut topo,
-        "forward_transparent",
-        "depth",
-        EdgeKind::SameFrame,
-    );
-    w(&mut topo, "forward_transparent", "fogged");
-    // Stage 22: transparent deformables render velocity after the glass
-    // color pass, before TAA consumes the motion-vector target.
-    w(&mut topo, "forward_transparent", "velocity");
+    w(&mut topo, "forward_transparency_resolve", "fogged");
+    w(&mut topo, "forward_transparency_resolve", "velocity");
 
     // --- Оверлеи редактора ------------------------------------------------------
     r(&mut topo, "surface_flash", "depth", EdgeKind::SameFrame);
@@ -2375,7 +2372,9 @@ mod tests {
         assert!(index("particles_distortion") < index("forward_scene_color_pyramid"));
         assert!(index("material_passes_post_fog") < index("forward_scene_color_pyramid"));
         assert!(index("forward_scene_color_pyramid") < index("forward_transparent"));
-        assert!(index("forward_transparent") < index("taa"));
+        assert!(index("forward_transparent") < index("forward_refraction"));
+        assert!(index("forward_refraction") < index("forward_transparency_resolve"));
+        assert!(index("forward_transparency_resolve") < index("taa"));
 
         let pyramid = topo.pass("forward_scene_color_pyramid");
         let glass = topo.pass("forward_transparent");
@@ -2387,7 +2386,16 @@ mod tests {
         assert!(topo.writes.contains(&(pyramid, scene)));
         assert!(topo.reads.contains(&(glass, scene, EdgeKind::SameFrame)));
         assert!(!topo.writes.contains(&(glass, scene)));
-        assert!(topo.writes.contains(&(glass, fogged)));
+        let trans = topo.resource("transparency_color");
+        let refraction = topo.pass("forward_refraction");
+        let resolve = topo.pass("forward_transparency_resolve");
+        assert!(topo.writes.contains(&(glass, trans)));
+        assert!(topo.reads.contains(&(refraction, scene, EdgeKind::SameFrame)));
+        assert!(topo.writes.contains(&(refraction, trans)));
+        assert!(topo.reads.contains(&(resolve, trans, EdgeKind::SameFrame)));
+        assert!(topo.writes.contains(&(resolve, fogged)));
+        assert!(!topo.writes.contains(&(glass, fogged)));
+        assert!(!topo.writes.contains(&(refraction, fogged)));
     }
 
     /// Screen-space opaque shading must trace the surface described by GBuffer.

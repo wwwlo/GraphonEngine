@@ -92,21 +92,87 @@ pub fn prepare_scene_color(ctx: &mut FrameContext) {
     }
 }
 
-/// Draw transparent surfaces using the HDR pyramid from the preceding stage.
-/// The source is not modified here; color and per-layer velocity are written
-/// only after the snapshot is fully ready.
-pub fn run(ctx: &mut FrameContext) {
+/// Initialize the offscreen transparent HDR layer and blend non-refractive
+/// Alpha/Additive Shader Graph materials over the frozen scene background.
+pub fn run_transparent(ctx: &mut FrameContext) {
+    if !transparent_enabled(ctx) {
+        ctx.note_skip("нет прозрачной геометрии");
+        return;
+    }
+    let rt = &ctx.resources.rt;
+    ctx.encoder.copy_texture_to_texture(
+        rt.scene_color_tex.as_image_copy(),
+        rt.transparency_color_tex.as_image_copy(),
+        wgpu::Extent3d {
+            width: rt.size.0.max(1),
+            height: rt.size.1.max(1),
+            depth_or_array_layers: 1,
+        },
+    );
+    draw_phase(ctx, false);
+}
+
+/// Refraction and opaque-replacement glass run after ordinary alpha and
+/// sample only the immutable scene-color/indirect mips, never their target.
+pub fn run_refraction(ctx: &mut FrameContext) {
+    if !transparent_enabled(ctx) {
+        ctx.note_skip("нет стекольной геометрии");
+        return;
+    }
+    draw_phase(ctx, true);
+}
+
+/// Publish the completed transparent HDR layer and resolve weighted motion
+/// vectors once. No material/geometry draw happens in this final stage.
+pub fn run_resolve(ctx: &mut FrameContext) {
+    if !transparent_enabled(ctx) {
+        ctx.note_skip("нет прозрачной геометрии");
+        return;
+    }
+    let stamp = ctx.gpu_stamp("transparency resolve");
+    let rt = &ctx.resources.rt;
+    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("forward transparency HDR resolve"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &rt.fogged,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: stamp,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(&rt.transparency_resolve_pipeline);
+    pass.set_bind_group(0, &rt.transparency_resolve_group, &[]);
+    pass.draw(0..3, 0..1);
+    drop(pass);
+    crate::deformable_gpu::draw_transparent_motion(ctx);
+    ctx.note_pass("transparent HDR + weighted MV resolve");
+}
+
+/// Draw a single color phase into the offscreen transparency target. The
+/// captured opaque HDR background stays immutable while glass samples it.
+fn draw_phase(ctx: &mut FrameContext, refraction: bool) {
     if !transparent_enabled(ctx) {
         ctx.note_skip("PathTrace, стекло выключено или нет прозрачной геометрии");
         return;
     }
     // 2) Стекло по trans-спискам куллинга (indirect на меш).
-    let stamp = ctx.gpu_stamp("glass forward");
+    let stamp = ctx.gpu_stamp(if refraction {
+        "glass refraction"
+    } else {
+        "transparent alpha"
+    });
     let rt = &ctx.resources.rt;
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("glass forward"),
+        label: Some("transparent color phase"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &rt.fogged,
+            view: &rt.transparency_color,
             resolve_target: None,
             ops: wgpu::Operations {
                 load: wgpu::LoadOp::Load,
@@ -128,7 +194,9 @@ pub fn run(ctx: &mut FrameContext) {
     });
     pass.set_pipeline(&ctx.resources.glass_pipeline);
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
-    for m in 0..ctx.snapshot.meshes.len() {
+    if refraction {
+        // Built-in, GPU-driven glass has dielectric refraction by default.
+        for m in 0..ctx.snapshot.meshes.len() {
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(m as u32));
         // Тесселяция (v2): слот 0 тесс-меша — effective-буферы активной
         // стадии (trans-аргументы уже тессельные); уровни 1.. — база.
@@ -175,6 +243,7 @@ pub fn run(ctx: &mut FrameContext) {
         }
     }
 
+    }
     // Шейдер-графы стекла (SG3) и прозрачные секции (41c): инстансы,
     // которые кулл пропустил (из trans-списков) — рисуем по CPU-спискам;
     // SG — вариантом графа, секции с дефолтным PBR — glass-пайплайном;
@@ -185,6 +254,13 @@ pub fn run(ctx: &mut FrameContext) {
         let default_section = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
         let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));
         let v = variant.as_ref();
+        // Alpha/Additive graphs participate in ordinary transparency.
+        // Replace graphs and default material sections use refraction.
+        // Preserve the graph's own blend mode and vertex program unchanged.
+        let blended = v.is_some_and(|v| v.glass_blended);
+        if blended == refraction {
+            continue;
+        }
         let pipeline = if default_section {
             &ctx.resources.glass_pipeline
         } else {
@@ -247,9 +323,10 @@ pub fn run(ctx: &mut FrameContext) {
         // Диапазон (секция, уровень) посчитан в GraphDraw (49e).
         ctx.resources.draw_camera_graph(&mut pass, gd, false);
     }
-    // Glass is rendered before TAA but does not write depth/velocity.
-    // Overlay final per-vertex deformation velocity only where the glass is
-    // in front of opaque depth. The depth buffer stays read-only.
     drop(pass);
-    crate::deformable_gpu::draw_transparent_motion(ctx);
+    ctx.note_pass(if refraction {
+        "glass refractive layers"
+    } else {
+        "glass alpha/additive layers"
+    });
 }

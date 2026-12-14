@@ -3665,6 +3665,7 @@ impl FrameResources {
             shadow_point_skinned: None,
             glass: None,
             glass_depth: None,
+            glass_blended: false,
             forward: None,
             forward_attempted: false,
             planar: None,
@@ -3752,6 +3753,7 @@ impl FrameResources {
                     shadow_point_skinned: shadow_quad.3,
                     glass: None,
                     glass_depth: None,
+            glass_blended: false,
                     forward: None,
                     forward_attempted: false,
                     planar: None,
@@ -3764,8 +3766,8 @@ impl FrameResources {
             }
             SgKind::Glass => {
                 let glass = self.build_glass_pipeline(device, module, label, state);
-                // Glass-depth: depth-only копия (vs_glass без фрагмента) —
-                // та же вершинная стадия (волны графа!), пишет rt.depth_merged.
+                // TransparentDepth uses the same glass vertex graph as
+                // color, but writes only the independent transparent layer.
                 let glass_depth = self.build_glass_depth_pipeline(device, module, label, state);
                 SurfaceVariant {
                     uid,
@@ -3780,6 +3782,7 @@ impl FrameResources {
                     shadow_point_skinned: None,
                     glass: Some(glass),
                     glass_depth: Some(glass_depth),
+                    glass_blended: state.blend != crate::shader_graph::SgBlend::Replace,
                     forward: None,
                     forward_attempted: false,
                     planar: None,
@@ -3805,6 +3808,7 @@ impl FrameResources {
                     shadow_point_skinned: None,
                     glass: None,
                     glass_depth: None,
+            glass_blended: false,
                     forward: None,
                     forward_attempted: false,
                     planar: None,
@@ -3830,6 +3834,7 @@ impl FrameResources {
                     shadow_point_skinned: None,
                     glass: None,
                     glass_depth: None,
+            glass_blended: false,
                     forward: None,
                     forward_attempted: false,
                     planar: None,
@@ -3855,6 +3860,7 @@ impl FrameResources {
                     shadow_point_skinned: None,
                     glass: None,
                     glass_depth: None,
+            glass_blended: false,
                     forward: None,
                     forward_attempted: false,
                     planar: None,

@@ -642,11 +642,29 @@ fn enforce_forward_transparency_dependencies(
     let draw = stage_names
         .iter()
         .position(|stage| *stage == "forward_transparent");
+    for name in [
+        "forward_transparent",
+        "forward_refraction",
+        "forward_transparency_resolve",
+    ] {
+        if let Some(consumer) = stage_names.iter().position(|stage| *stage == name) {
+            if source.is_none_or(|source| {
+                source >= consumer || skips.get(source).is_some_and(Option::is_some)
+            }) {
+                skips[consumer] = Some("нет готовой HDR-пирамиды прозрачности");
+            }
+        }
+    }
+    // The alpha pass seeds the offscreen buffer with the frozen HDR
+    // background, even for scenes containing refraction but no alpha SG.
+    // Refraction/resolve must never sample an uninitialized target.
     if let Some(draw) = draw {
-        if source.is_none_or(|source| {
-            source >= draw || skips.get(source).is_some_and(Option::is_some)
-        }) {
-            skips[draw] = Some("нет готовой HDR-пирамиды прозрачности");
+        for name in ["forward_refraction", "forward_transparency_resolve"] {
+            if let Some(consumer) = stage_names.iter().position(|stage| *stage == name) {
+                if draw >= consumer || skips[draw].is_some() {
+                    skips[consumer] = Some("нет инициализированного HDR-слоя");
+                }
+            }
         }
     }
 }
@@ -777,6 +795,8 @@ mod tests {
             "forward_opaque_resolve",
             "forward_scene_color_pyramid",
             "forward_transparent",
+            "forward_refraction",
+            "forward_transparency_resolve",
         ] {
             assert_eq!(
                 stage_skip(DebugView::LightComplexity, None, name),
