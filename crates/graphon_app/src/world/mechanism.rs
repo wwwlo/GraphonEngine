@@ -1,7 +1,16 @@
 //! Data-driven activation of scene mechanisms; timeline playback uses the
 //! existing sequence transport and gameplay state persists with the scene.
-use super::{graph_rel_key, World};
+use super::{graph_rel_key, PlaySoundRequest, World};
 use crate::scene::{GameplayFields, GameplayValue, GesRef, InteractionKind};
+
+struct MechanismSound {
+    target: u64,
+    buffer: String,
+    bus: String,
+    gain: f32,
+    pitch: f32,
+    decoded: Option<graphon_audio::buffer::AudioAsset>,
+}
 
 struct MechanismAnimation {
     instance: usize,
@@ -14,6 +23,7 @@ pub(crate) struct MechanismActivation {
     entity: u64,
     sequence: Option<String>,
     animation: Option<MechanismAnimation>,
+    sound: Option<MechanismSound>,
     event: String,
     next_state: String,
 }
@@ -176,6 +186,83 @@ impl World {
         Ok(path.to_owned())
     }
 
+    /// Validate and stage the optional one-shot sound before consuming any
+    /// inventory or one-shot interaction. Decode once if the buffer is not
+    /// already in the scene audio library; never silently accept missing audio.
+    fn prepare_mechanism_sound(
+        &self,
+        target: u64,
+        fields: &GameplayFields,
+    ) -> Result<Option<MechanismSound>, String> {
+        let sound = match fields.get("sound") {
+            Some(GameplayValue::Asset(asset)) => asset,
+            None => return Ok(None),
+            _ => return Err("Mechanism.sound must be an Asset reference".into()),
+        };
+        if sound.uid == 0 && sound.path.trim().is_empty() {
+            return Ok(None);
+        }
+        if !self.playing {
+            return Err("Mechanism sound can only play in Play mode".into());
+        }
+        let path = self
+            .assets
+            .path_of(sound.uid)
+            .filter(|_| sound.uid != 0)
+            .unwrap_or(&sound.path)
+            .trim();
+        if path.is_empty() {
+            return Err(format!("Mechanism.sound UID {} has no path", sound.uid));
+        }
+        let buffer =
+            super::load::normalize_audio_buffer_key(path).unwrap_or_else(|| path.to_owned());
+        let gain = match fields.get("sound_gain") {
+            Some(GameplayValue::Float(value))
+                if value.is_finite() && (0.0..=4.0).contains(value) =>
+            {
+                *value
+            }
+            None => 1.0,
+            _ => return Err("Mechanism.sound_gain must be between 0 and 4".into()),
+        };
+        let pitch = match fields.get("sound_pitch") {
+            Some(GameplayValue::Float(value))
+                if value.is_finite() && (0.1..=4.0).contains(value) =>
+            {
+                *value
+            }
+            None => 1.0,
+            _ => return Err("Mechanism.sound_pitch must be between 0.1 and 4".into()),
+        };
+        let bus = match fields.get("sound_bus") {
+            Some(GameplayValue::String(value)) => value.clone(),
+            None => String::new(),
+            _ => return Err("Mechanism.sound_bus must be a string".into()),
+        };
+        if self.bg_self_pos(target).is_none() {
+            return Err(format!("Mechanism sound target #{target} has no position"));
+        }
+        let decoded = if self.audio_buffers.id_of(&buffer).is_some() {
+            None
+        } else if buffer.starts_with("procedural:") {
+            return Err(format!("Mechanism.sound '{buffer}' has no audio buffer"));
+        } else {
+            let path = super::ui::on_disk(&buffer);
+            Some(
+                graphon_audio::buffer::load_audio(&path)
+                    .map_err(|error| format!("Mechanism.sound '{buffer}': {error}"))?,
+            )
+        };
+        Ok(Some(MechanismSound {
+            target,
+            buffer,
+            bus,
+            gain,
+            pitch,
+            decoded,
+        }))
+    }
+
     /// Validate every authored reference before the interaction can consume
     /// inventory, one-shot input, or change persistent gameplay state.
     pub(crate) fn prepare_mechanism_interaction(
@@ -260,10 +347,12 @@ impl World {
             _ => return Err("Mechanism.timeline must be an Asset reference".into()),
         };
         let animation = self.prepare_mechanism_animation(controlled, fields)?;
+        let sound = self.prepare_mechanism_sound(controlled, fields)?;
         Ok(Some(MechanismActivation {
             entity,
             sequence,
             animation,
+            sound,
             event,
             next_state,
         }))
@@ -274,6 +363,19 @@ impl World {
         &mut self,
         activation: MechanismActivation,
     ) -> Result<Option<String>, String> {
+        if !self.instances.iter().any(|object| {
+            object.id == activation.entity && object.gameplay.contains_key("Mechanism")
+        }) {
+            return Err("Mechanism component disappeared during activation".into());
+        }
+        let sound_pos = activation
+            .sound
+            .as_ref()
+            .map(|sound| {
+                self.bg_self_pos(sound.target)
+                    .ok_or_else(|| format!("Mechanism sound target #{} disappeared", sound.target))
+            })
+            .transpose()?;
         // Recheck the plan before starting a Timeline: a removed or replaced
         // Animator must not leave the sequence playing without committing state.
         if let Some(animation) = &activation.animation {
@@ -310,6 +412,30 @@ impl World {
             .ok_or_else(|| "Mechanism component disappeared during activation".to_string())?;
         fields.insert("activated".into(), GameplayValue::Bool(true));
         fields.insert("state".into(), GameplayValue::String(activation.next_state));
+        if let (Some(sound), Some(pos)) = (activation.sound, sound_pos) {
+            if let Some(decoded) = sound.decoded {
+                // The validation stage decoded the asset once. Install it
+                // under the same canonical key consumed by AudioSystem.
+                if self.audio_buffers.id_of(&sound.buffer).is_none() {
+                    std::sync::Arc::make_mut(&mut self.audio_buffers).push(
+                        sound.buffer.clone(),
+                        decoded.samples,
+                        decoded.freq,
+                        decoded.channels,
+                    );
+                }
+                self.missing_audio_buffers.remove(&sound.buffer);
+            }
+            self.play_sound_requests.push(PlaySoundRequest {
+                buffer: sound.buffer,
+                bus: sound.bus,
+                pos,
+                gain: sound.gain,
+                pitch: sound.pitch,
+                trim: (0.0, 0.0),
+                options: graphon_audio::OneShotOptions::default(),
+            });
+        }
         Ok(Some(activation.event))
     }
 }
@@ -409,6 +535,180 @@ mod tests {
         });
         world.playing = true;
         (world, entity)
+    }
+
+    #[test]
+    fn escape_mechanism_sound_dispatches_authored_one_shot_after_activation() {
+        let (scene, entity) = test_scene();
+        let mut world = World::from_scene(&scene);
+        world.playing = true;
+        let fields = world.instances[0].gameplay.get_mut("Mechanism").unwrap();
+        fields.insert(
+            "sound".into(),
+            GameplayValue::Asset(GesRef {
+                uid: 0,
+                path: "procedural:ping".into(),
+            }),
+        );
+        fields.insert("sound_bus".into(), GameplayValue::String("Effects".into()));
+        fields.insert("sound_gain".into(), GameplayValue::Float(0.75));
+        fields.insert("sound_pitch".into(), GameplayValue::Float(1.25));
+
+        let plan = world
+            .prepare_mechanism_interaction(entity, InteractionKind::Press)
+            .unwrap()
+            .unwrap();
+        assert!(plan.sound.as_ref().unwrap().decoded.is_none());
+        assert!(world.play_sound_requests.is_empty());
+        world.activate_mechanism(plan).unwrap();
+        assert_eq!(world.play_sound_requests.len(), 1);
+        let request = &world.play_sound_requests[0];
+        assert_eq!(request.buffer, "procedural:ping");
+        assert_eq!(request.bus, "Effects");
+        assert_eq!(request.gain, 0.75);
+        assert_eq!(request.pitch, 1.25);
+        assert_eq!(
+            request.pos,
+            world.instances[0].instance.transform.w_axis.truncate()
+        );
+        assert_eq!(
+            world.instances[0].gameplay["Mechanism"]["activated"],
+            GameplayValue::Bool(true)
+        );
+        assert!(world
+            .prepare_mechanism_interaction(entity, InteractionKind::Press)
+            .is_err());
+        assert_eq!(world.play_sound_requests.len(), 1);
+    }
+
+    #[test]
+    fn escape_mechanism_sound_decodes_unloaded_asset_once_and_registers_buffer() {
+        struct TemporaryAsset(std::path::PathBuf);
+        impl Drop for TemporaryAsset {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let file_name = format!(
+            "escape_mechanism_sound_{}_{}.wav",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let file = root.join(&file_name);
+        let _cleanup = TemporaryAsset(file.clone());
+        // Valid mono PCM16 WAV, 16 samples at 8 kHz.
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&68u32.to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&8000u32.to_le_bytes());
+        wav.extend_from_slice(&16000u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&32u32.to_le_bytes());
+        for i in 0..16i16 {
+            wav.extend_from_slice(&(i * 600).to_le_bytes());
+        }
+        std::fs::write(&file, wav).unwrap();
+
+        let (scene, entity) = test_scene();
+        let mut world = World::from_scene(&scene);
+        world.playing = true;
+        let key = format!("assets/{file_name}");
+        assert!(world.audio_buffers.id_of(&key).is_none());
+        world.instances[0]
+            .gameplay
+            .get_mut("Mechanism")
+            .unwrap()
+            .insert(
+                "sound".into(),
+                GameplayValue::Asset(GesRef {
+                    uid: 0,
+                    path: key.clone(),
+                }),
+            );
+        let plan = world
+            .prepare_mechanism_interaction(entity, InteractionKind::Press)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            plan.sound
+                .as_ref()
+                .unwrap()
+                .decoded
+                .as_ref()
+                .unwrap()
+                .channels,
+            1
+        );
+        assert!(world.audio_buffers.id_of(&key).is_none());
+        world.activate_mechanism(plan).unwrap();
+        assert!(world.audio_buffers.id_of(&key).is_some());
+        assert_eq!(world.play_sound_requests[0].buffer, key);
+    }
+
+    #[test]
+    fn escape_mechanism_sound_invalid_configuration_is_transactional() {
+        let (scene, entity) = test_scene();
+        let mut world = World::from_scene(&scene);
+        world.playing = true;
+        let fields = world.instances[0].gameplay.get_mut("Mechanism").unwrap();
+        fields.insert(
+            "sound".into(),
+            GameplayValue::Asset(GesRef {
+                uid: 0,
+                path: "assets/missing/escape-mechanism.wav".into(),
+            }),
+        );
+        assert!(world
+            .prepare_mechanism_interaction(entity, InteractionKind::Press)
+            .is_err());
+        let fields = world.instances[0].gameplay.get_mut("Mechanism").unwrap();
+        fields.insert(
+            "sound".into(),
+            GameplayValue::Asset(GesRef {
+                uid: 0,
+                path: "procedural:missing-escape-mechanism".into(),
+            }),
+        );
+        assert!(world
+            .prepare_mechanism_interaction(entity, InteractionKind::Press)
+            .is_err());
+        let fields = world.instances[0].gameplay.get_mut("Mechanism").unwrap();
+        fields.insert(
+            "sound".into(),
+            GameplayValue::Asset(GesRef {
+                uid: 0,
+                path: "procedural:ping".into(),
+            }),
+        );
+        fields.insert("sound_pitch".into(), GameplayValue::Float(f32::NAN));
+        assert!(world
+            .prepare_mechanism_interaction(entity, InteractionKind::Press)
+            .is_err());
+        let fields = world.instances[0].gameplay.get_mut("Mechanism").unwrap();
+        fields.insert("sound_pitch".into(), GameplayValue::Float(1.0));
+        fields.insert("sound_gain".into(), GameplayValue::Float(-1.0));
+        assert!(world
+            .prepare_mechanism_interaction(entity, InteractionKind::Press)
+            .is_err());
+        assert!(world.play_sound_requests.is_empty());
+        assert_eq!(
+            world.instances[0].gameplay["Mechanism"]["activated"],
+            GameplayValue::Bool(false)
+        );
+        assert_eq!(
+            world.instances[0].gameplay["Mechanism"]["state"],
+            GameplayValue::String(String::new())
+        );
     }
 
     #[test]

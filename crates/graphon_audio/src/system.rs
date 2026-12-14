@@ -679,6 +679,15 @@ impl AudioSystem {
         self.device.as_ref()
     }
 
+    /// Bind the latest World audio library before creating one-shot voices.
+    /// A newly decoded asset would otherwise be absent from `self.library`
+    /// until `update`, which runs after PlaySoundRequest dispatch in App.
+    pub fn sync_library(&mut self, library: &Arc<AudioLibrary>) {
+        if !Arc::ptr_eq(library, &self.library) {
+            self.library = Arc::clone(library);
+        }
+    }
+
     /// Кадр: слушатель + общие параметры + эмиттеры. Главный поток, раз в
     /// кадр, после обновления камеры/мира.
     pub fn update(&mut self, frame: &AudioFrame) {
@@ -695,9 +704,7 @@ impl AudioSystem {
         // Библиотека мира поменялась (загрузка сцены, импорт) — подменяем;
         // буферы пересоздаются по поколению (buffer_for), а играющие
         // источники перепривязываются в sync_emitters (buffer_gen).
-        if !Arc::ptr_eq(&frame.library, &self.library) {
-            self.library = Arc::clone(&frame.library);
-        }
+        self.sync_library(&frame.library);
         // Transient event voices use the same clocks, leases and allocation
         // ranking as scene emitters. No second source pool can exceed the cap.
         let retained: Vec<_> = self
@@ -2212,6 +2219,33 @@ mod tests {
             .import_voice_checkpoints(&checkpoints, &frame.library)
             .is_err());
         assert!(restored.voices.is_empty());
+    }
+
+    #[test]
+    fn synced_library_admits_first_frame_one_shot_before_update() {
+        let mut audio = AudioSystem::from_device(None);
+        audio.play_oneshot("procedural:ping", glam::Vec3::ZERO, 1.0, 1.0, (0.0, 0.0));
+        assert_eq!(
+            audio.active_oneshots(OneShotGroup::Behavior),
+            0,
+            "a missing buffer cannot create a logical voice"
+        );
+
+        let library = std::sync::Arc::new(crate::tone::procedural_library());
+        audio.sync_library(&library);
+        audio.play_oneshot("procedural:ping", glam::Vec3::ZERO, 1.0, 1.0, (0.0, 0.0));
+        assert_eq!(audio.active_oneshots(OneShotGroup::Behavior), 1);
+
+        let frame = AudioFrame {
+            library,
+            ..AudioFrame::default()
+        };
+        audio.update_with_delta(&frame, 0.01);
+        assert_eq!(
+            audio.active_oneshots(OneShotGroup::Behavior),
+            1,
+            "the first-frame sound must survive the audio update"
+        );
     }
 
     #[test]

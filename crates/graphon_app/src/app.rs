@@ -1059,6 +1059,10 @@ impl App {
         // Громкость × шина микшера (mute/неизвестная — через gain_of).
         self.world.simulation_process_audio(&mut self.audio);
         let audio_frame = self.world.audio_frame();
+        // Requests may use a sound decoded during this very frame (e.g.
+        // Mechanism activation). `play_oneshot_ex` builds its logical voice
+        // immediately, before `update`, so bind the new library first.
+        self.audio.sync_library(&audio_frame.library);
         for req in self.world.play_sound_requests.drain(..) {
             let gain = req.gain * self.world.project.audio.gain_of(&req.bus);
             let mut options = req.options;

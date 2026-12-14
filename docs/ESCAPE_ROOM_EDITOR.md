@@ -55,3 +55,12 @@
 - Три проверки новых взаимодействий: `interaction_kind_events_and_condition_gate_keep_one_shot_atomic`, `interactable_component_round_trips`, `interactable_respects_occlusion_range_and_press_edge` — все прошли.
 - Геймплейные свойства из Behavior Graph: `gameplay_properties_are_typed_and_persistent_without_ui`, `gameplay_nodes_are_registered_with_serial_world_access`; поля списков/ассетов остаются отдельным этапом.
 - Полное прохождение игровой квест-комнаты с сохранением между запусками ещё не подтверждено и не должно обозначаться «готово».
+
+## Актуализация 14.12.2026: звук универсальных механизмов
+
+- Добавлены редактируемые поля схемы `Mechanism.gcs`: `sound` (Asset reference), `sound_bus` (шина микшера), `sound_gain` (0–4) и `sound_pitch` (0,1–4). Конкретные файлы звука, коды и Entity ID задаются проектом.
+- `world/mechanism.rs` до изменения состояния проверяет Asset UID/путь, корректность параметров и доступность буфера. Если файла нет в библиотеке мира, он декодируется в подготовленном плане; при отказе не расходуется one-shot взаимодействия и не изменяются `state/activated`. После успешного commit буфер регистрируется один раз, а одноразовый звук в позиции `Mechanism.target` направляется в существующую очередь `PlaySoundRequest`.
+- `AudioSystem::sync_library` и вызов из `app.rs` перед обработкой `PlaySoundRequest` устраняют потерю первого звука: до этого новый файл добавлялся в `World.audio_buffers`, но логический голос создавался ещё по предыдущей аудиобиблиотеке.
+- Проверки через Local/Desktop Commander: `rustfmt --edition 2021 --check` — без отклонений; `cargo test --locked -p graphon_audio --lib` — **51 пройден, 1 аппаратный тест пропущен**; `cargo test --locked -p graphon_app --lib escape_mechanism_` — **11/11**; `escape_inventory_` — **5/5**. Все три команды вернули код 0.
+- `cargo build --locked -p graphon_app --jobs 4` — **BUILD_EXIT:0**; `cargo clippy --locked -p graphon_audio --lib` и `cargo clippy --locked -p graphon_app --lib` — **CLIPPY_EXIT:0**. Существующие предупреждения несвязанных модулей не изменялись. Логи сборки и Clippy: `logs/escape-room-mechanism-sound-build.log`, `logs/escape-room-mechanism-sound-clippy.log`.
+- Аппаратное воспроизведение на реальном аудиоустройстве этим изменением не подтверждено. Параллельные Timeline, физические петли/ограничения и визуальное прохождение квест-комнаты остаются отдельными задачами.
