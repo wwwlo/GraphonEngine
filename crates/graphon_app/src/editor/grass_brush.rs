@@ -800,71 +800,70 @@ pub(crate) fn fill_layer(
     layer: usize,
 ) -> bool {
     let ty = target_type(world, idx, BrushTarget::Layer(layer));
+    let noise = session.scatter_noise(world, idx, BrushTarget::Layer(layer));
     let Some(o) = world.instances.get(idx) else {
         return false;
     };
     let object_id = o.id;
+    let field = o.instance.transform;
     let mesh_id = o.instance.mesh;
-    let before = world.instances[idx]
-        .scatter
-        .as_ref()
-        .and_then(|h| h.layers.get(layer))
-        .map(|l| l.points.clone())
-        .unwrap_or_default();
-    // Треугольники меша хоста (local space) + кумулятивные площади.
+    let before = o.scatter.as_ref().and_then(|h| h.layers.get(layer))
+        .map(|l| l.points.clone()).unwrap_or_default();
     let asset = world.meshes.asset(mesh_id);
     let pos = |v: &[f32; 16]| Vec3::new(v[0], v[1], v[2]);
-    let mut cum: Vec<f32> = Vec::with_capacity(asset.cpu.indices.len() / 6 + 1);
-    cum.push(0.0);
-    for t3 in asset.cpu.indices.chunks_exact(3) {
-        let a = pos(&asset.cpu.vertices[t3[0] as usize]);
-        let b = pos(&asset.cpu.vertices[t3[1] as usize]);
-        let c = pos(&asset.cpu.vertices[t3[2] as usize]);
-        // Грани площади 0 (вырожденные) пропускаются весом — сэмплировать
-        // их бессмысленно (ловушка из плана ScatterHost).
-        cum.push(cum.last().unwrap_or(&0.0) + (b - a).cross(c - a).length() * 0.5);
+    // Распределение по мировой площади: масштаб хоста не должен менять
+    // фактическую плотность в экземплярах/м².
+    let mut cum = Vec::with_capacity(asset.cpu.indices.len() / 3 + 1);
+    cum.push(0.0f32);
+    for tri in asset.cpu.indices.chunks_exact(3) {
+        let a = field.transform_point3(pos(&asset.cpu.vertices[tri[0] as usize]));
+        let b = field.transform_point3(pos(&asset.cpu.vertices[tri[1] as usize]));
+        let c = field.transform_point3(pos(&asset.cpu.vertices[tri[2] as usize]));
+        cum.push(cum.last().copied().unwrap_or(0.0) + (b - a).cross(c - a).length() * 0.5);
     }
-    let total_area = *cum.last().unwrap_or(&0.0);
-    if total_area <= 0.0 {
+    let total_area = cum.last().copied().unwrap_or(0.0);
+    if total_area <= 0.0 || !total_area.is_finite() {
         return false;
     }
-    // Цель заливки: площадь × плотность типа (UE Fill — полная плотность).
     let want = (total_area * ty.density.max(0.0)).round() as usize;
-    if want == 0 {
+    let count = want.min(session.grass.fill_limit);
+    if count == 0 {
         return false;
     }
-    let count = want.min(FILL_MAX_POINTS);
-    let spacing2 = (ty.spacing.max(0.02)).powi(2);
-    let slope_max = ty.slope_max_deg;
-    // Детерминированный RNG (splitmix64): тот же сид — та же рассадка.
-    let mut state = crate::scene::splitmix64(object_id ^ ((layer as u64) << 32) ^ 0x5CA7_7E12);
+    let mut grid = scatter_spacing_grid(
+        world, idx, BrushTarget::Layer(layer), session.grass.keep_apart_layers, false,
+    );
+    let spacing = ty.spacing.max(0.02);
+    let mut state = crate::scene::splitmix64(
+        object_id ^ ((layer as u64) << 32) ^ session.grass.fill_seed ^ 0x5CA7_7E12,
+    );
     let mut f01 = || {
         state = crate::scene::splitmix64(state);
         (state >> 40) as f32 * (1.0 / 16_777_216.0)
     };
     let mut accepted: Vec<GesGrassPoint> = Vec::with_capacity(count);
-    // Попытки с запасом: отсев по спейсингу/наклону съедает часть.
-    for _ in 0..count * 4 {
+    for _ in 0..count.saturating_mul(4) {
         if accepted.len() >= count {
             break;
         }
-        // area-weighted выбор треугольника по кумулятивной площади.
         let r = f01() * total_area;
-        let ti = match cum.binary_search_by(|v| v.partial_cmp(&r).unwrap()) {
-            Ok(i) => i.max(1),
-            Err(i) => i.max(1),
-        }
-        .min(cum.len() - 1);
-        let t3 = &asset.cpu.indices[(ti - 1) * 3..ti * 3];
-        let a = pos(&asset.cpu.vertices[t3[0] as usize]);
-        let b = pos(&asset.cpu.vertices[t3[1] as usize]);
-        let c = pos(&asset.cpu.vertices[t3[2] as usize]);
-        let n = (b - a).cross(c - a);
-        if n.length_squared() < 1e-12 {
+        let ti = cum.partition_point(|&area| area < r).max(1).min(cum.len() - 1);
+        let tri = &asset.cpu.indices[(ti - 1) * 3..ti * 3];
+        let a = pos(&asset.cpu.vertices[tri[0] as usize]);
+        let b = pos(&asset.cpu.vertices[tri[1] as usize]);
+        let c = pos(&asset.cpu.vertices[tri[2] as usize]);
+        let local_normal = (b - a).cross(c - a).normalize_or_zero();
+        if local_normal.length_squared() < 1e-8 {
             continue;
         }
-        let n = n.normalize();
-        // Равномерные барицентрики (отражение треугольника (u, v)).
+        let wa = field.transform_point3(a);
+        let wb = field.transform_point3(b);
+        let wc = field.transform_point3(c);
+        let world_normal = (wb - wa).cross(wc - wa).normalize_or_zero();
+        let slope = world_normal.dot(Vec3::Y).clamp(-1.0, 1.0).acos().to_degrees();
+        if slope < ty.slope_min_deg || slope > ty.slope_max_deg {
+            continue;
+        }
         let mut u = f01();
         let mut v = f01();
         if u + v > 1.0 {
@@ -872,37 +871,40 @@ pub(crate) fn fill_layer(
             v = 1.0 - v;
         }
         let p = a * (1.0 - u - v) + b * u + c * v;
-        // Фильтр наклона в local space (см. shortcut в доке функции).
-        let slope_deg = n.dot(Vec3::Y).clamp(-1.0, 1.0).acos().to_degrees();
-        if slope_deg > slope_max {
+        let hit = field.transform_point3(p);
+        if grid.conflicts(hit, spacing) {
             continue;
         }
-        // Жадный спейсинг к принятым (локальные дистанции).
-        if accepted
-            .iter()
-            .any(|q| (Vec3::from_array(q.pos) - p).length_squared() < spacing2)
-        {
+        let factor = noise.as_deref()
+            .map(|m| m.factor(hit, world_normal, ty.noise_min, ty.noise_max, ty.noise_tile))
+            .unwrap_or(1.0);
+        if session.grass.mask_controls_density && f01() > factor.clamp(0.0, 1.0) {
             continue;
         }
+        let mut scale = ty.scale_min + (ty.scale_max - ty.scale_min) * f01();
+        if ty.rand_scale_offset > 0.0 {
+            scale += (f01() * 2.0 - 1.0) * ty.rand_scale_offset;
+        }
+        scale = (scale * factor).max(0.05);
+        let n_variants = ty.variants.len().max(1);
+        let variant = ((f01() * n_variants as f32).floor() as usize)
+            .min(n_variants - 1) as u16;
         accepted.push(GesGrassPoint {
             pos: trim_zero3(p.to_array()),
-            normal: trim_zero3(n.to_array()),
-            // Заливка не печёт масштаб/вариант: точки пойдут через
-            // легаси-хэш extract (variant 0 = первый вариант типа).
-            scale: 0.0,
-            variant: 0,
+            normal: trim_zero3(local_normal.to_array()),
+            scale,
+            variant,
         });
+        grid.insert(hit, spacing);
     }
-    if accepted.is_empty() {
+    if accepted == before {
         return false;
     }
     let after = accepted.clone();
-    // Запись + undo (снимки целиком).
-    if let Some(host) = world.instances[idx].scatter.as_mut() {
-        if host.layers.len() <= layer {
-            host.layers.resize_with(layer + 1, Default::default);
-        }
-        host.layers[layer].points = accepted;
+    if let Some(target) = world.instances[idx].scatter.as_mut()
+        .and_then(|h| h.layers.get_mut(layer))
+    {
+        target.points = accepted;
     } else {
         return false;
     }
@@ -910,10 +912,6 @@ pub(crate) fn fill_layer(
     world.touch();
     true
 }
-
-/// Ограничение количества точек за одну операцию заполнения для управления
-/// стоимостью авторинга. Общий GPU-пул инстансов теперь растёт динамически.
-const FILL_MAX_POINTS: usize = 12_000;
 
 /// Мировой радиус кисти рассеивания: как у вершинной кисти — константа
 /// на экране, миру растёт с дистанцией попадания.
