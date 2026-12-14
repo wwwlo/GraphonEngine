@@ -55,6 +55,16 @@ impl FrameSchedule {
     /// отсутствующая/переставленная опорная стадия): вызывающий обязан
     /// откатиться на legacy `render_batched`.
     pub fn canonical(stage_names: &[&'static str]) -> Option<Self> {
+        // Anchor checks alone accept reordered/inserted stages within a
+        // segment. Native compute and multi-CB execution require the exact
+        // resource contract, not just intact segment boundaries.
+        if !stage_names
+            .iter()
+            .copied()
+            .eq(super::default_stages().iter().map(|stage| stage.name))
+        {
+            return None;
+        }
         fn at(names: &[&'static str], name: &str) -> Option<usize> {
             names.iter().position(|n| *n == name)
         }
@@ -558,6 +568,7 @@ impl EncodePlan {
         for name in stage_names {
             skips.push(stage_skip(debug_view, sg_skip.as_deref(), name));
         }
+        enforce_forward_transparency_dependencies(stage_names, &mut skips);
         let parallel = parallel && ranges.len() > 1;
         EncodePlan {
             ranges,
@@ -575,6 +586,28 @@ impl EncodePlan {
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.ranges.is_empty()
+    }
+}
+
+/// A transparent draw must never sample an HDR pyramid whose producer was
+/// skipped (e.g. through GRAPHON_SG_SKIP). This check applies to both
+/// legacy and split schedulers, independent of the command-buffer boundary.
+fn enforce_forward_transparency_dependencies(
+    stage_names: &[&str],
+    skips: &mut [Option<&'static str>],
+) {
+    let source = stage_names
+        .iter()
+        .position(|stage| *stage == "forward_scene_color_pyramid");
+    let draw = stage_names
+        .iter()
+        .position(|stage| *stage == "forward_transparent");
+    if let Some(draw) = draw {
+        if source.is_none_or(|source| {
+            source >= draw || skips.get(source).is_some_and(Option::is_some)
+        }) {
+            skips[draw] = Some("нет готовой HDR-пирамиды прозрачности");
+        }
     }
 }
 
@@ -783,6 +816,61 @@ mod tests {
         let i = reordered.iter().position(|n| *n == "ssao").expect("ssao");
         reordered.swap(i, i + 1);
         assert!(FrameSchedule::canonical(&reordered).is_none());
+
+        // These swaps preserve every D0/C0/D1/D2 anchor, but violate
+        // current-frame radiance and transparency resource dependencies.
+        let mut opaque = all.clone();
+        let base = opaque.iter().position(|n| *n == "forward_opaque_base").unwrap();
+        let ssr = opaque.iter().position(|n| *n == "ssr").unwrap();
+        opaque.swap(base, ssr);
+        assert!(FrameSchedule::canonical(&opaque).is_none());
+
+        let mut transparent = all.clone();
+        let pyramid = transparent
+            .iter()
+            .position(|n| *n == "forward_scene_color_pyramid")
+            .unwrap();
+        let draw = transparent
+            .iter()
+            .position(|n| *n == "forward_transparent")
+            .unwrap();
+        transparent.swap(pyramid, draw);
+        assert!(FrameSchedule::canonical(&transparent).is_none());
+
+        let mut inserted = all.clone();
+        inserted.insert(draw, "custom_transparency");
+        assert!(FrameSchedule::canonical(&inserted).is_none());
+    }
+
+    #[test]
+    fn skipping_pyramid_also_skips_transparent_draw() {
+        let names = [
+            "material_passes_post_fog",
+            "forward_scene_color_pyramid",
+            "forward_transparent",
+            "taa",
+        ];
+        let mut skips = vec![None; names.len()];
+        enforce_forward_transparency_dependencies(&names, &mut skips);
+        assert!(skips.iter().all(Option::is_none));
+
+        skips[1] = Some("41c: стадия отключена вручную");
+        enforce_forward_transparency_dependencies(&names, &mut skips);
+        assert_eq!(skips[2], Some("нет готовой HDR-пирамиды прозрачности"));
+
+        let mut missing = vec![None; 2];
+        enforce_forward_transparency_dependencies(
+            &["forward_transparent", "taa"],
+            &mut missing,
+        );
+        assert_eq!(missing[0], Some("нет готовой HDR-пирамиды прозрачности"));
+
+        let mut backward = vec![None; 2];
+        enforce_forward_transparency_dependencies(
+            &["forward_transparent", "forward_scene_color_pyramid"],
+            &mut backward,
+        );
+        assert_eq!(backward[0], Some("нет готовой HDR-пирамиды прозрачности"));
     }
 
     /// Отчёты сегментов сливаются по абсолютным индексам стадий: каждая
