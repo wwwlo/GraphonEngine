@@ -339,9 +339,10 @@ pub(crate) struct GraphDraw {
     pub index_count: u32,
     /// Уровень дро (49e): 0 — тесселированный слот (тесс-меши) / LOD0.
     pub lod: u8,
-    /// Квадрат дистанции до камеры первого инстанса чанка (glass-depth):
-    /// back-to-front сортировка стекольных бакетов — корректный бленд
-    /// наложенных слоёв и победитель LessEqual на merged-глубине.
+    /// Transparent: farthest view-space depth of this draw chunk, used for
+    /// approximate back-to-front bucket sorting. Other paths preserve their
+    /// distance-squared key. Multi-bucket overlap still requires global sort
+    /// or OIT; a chunk key alone does not guarantee per-fragment layering.
     pub depth: f32,
 }
 

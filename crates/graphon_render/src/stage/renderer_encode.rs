@@ -1388,6 +1388,30 @@ impl Renderer {
                 true,
             )
         });
+        // Graph/section transparent draws use CPU instance order. Sort each
+        // bucket *before* chunking, otherwise a first-element bucket key can
+        // misorder unrelated depths and even report the wrong chunk depth.
+        // Camera-space z (rather than radial distance) preserves projected
+        // back-to-front ordering for off-axis geometry.
+        let camera_depth = |index: u32| {
+            snapshot
+                .instances
+                .get(index as usize)
+                .map(|instance| {
+                    let center = instance.model.w_axis.truncate();
+                    let depth = -snapshot.camera.view.transform_point3(center).z;
+                    if depth.is_finite() {
+                        depth
+                    } else {
+                        f32::NEG_INFINITY
+                    }
+                })
+                .unwrap_or(f32::NEG_INFINITY)
+        };
+        for bucket in &mut glass_buckets {
+            crate::draw_list::sort_transparent_indices(&mut bucket.5, camera_depth);
+        }
+
         let mut slot = 0usize;
         // Бакет эмитится ЧАНКАМИ по GRAPH_SLOT_ENTRIES инстансов: слот региона
         // вмещает 256 записей, и прежний .min(256) молча отрезал хвост бакета
@@ -1462,16 +1486,21 @@ impl Renderer {
                     region[slot * resources::GRAPH_SLOT_ENTRIES as usize
                         ..slot * resources::GRAPH_SLOT_ENTRIES as usize + chunk.len()]
                         .copy_from_slice(chunk);
-                    // Ключ сортировки: дистанция² первого инстанса чанка
-                    // (для glass-бакетов — back-to-front, см. sort ниже).
-                    let depth = indices
-                        .first()
-                        .and_then(|&i| snapshot.instances.get(i as usize))
-                        .map(|inst| {
-                            (inst.model.w_axis.truncate() - snapshot.camera.position)
-                                .length_squared()
-                        })
-                        .unwrap_or(0.0);
+                    // Transparent chunks have already been sorted by view z;
+                    // the first member is their farthest surviving candidate.
+                    // Opaque/Forward bucket keys keep their previous meaning.
+                    let depth = if li == 1 {
+                        chunk.first().map(|&i| camera_depth(i)).unwrap_or(0.0)
+                    } else {
+                        chunk
+                            .first()
+                            .and_then(|&i| snapshot.instances.get(i as usize))
+                            .map(|inst| {
+                                (inst.model.w_axis.truncate() - snapshot.camera.position)
+                                    .length_squared()
+                            })
+                            .unwrap_or(0.0)
+                    };
                     let gd = resources::GraphDraw {
                         variant: *vi,
                         mesh: *mesh,
@@ -1492,13 +1521,23 @@ impl Renderer {
                     // список с ключом от зеркальной камеры.
                     if li == 1 {
                         if let Some(cam) = &planar_cam {
-                            let mirror_depth = indices
-                                .first()
-                                .and_then(|&i| snapshot.instances.get(i as usize))
+                            // A mirrored camera has a different depth
+                            // ordering. Use the farthest member of THIS chunk
+                            // for its draw key, not the first member of the
+                            // original bucket.
+                            let mirror_depth = chunk
+                                .iter()
+                                .filter_map(|&i| snapshot.instances.get(i as usize))
                                 .map(|inst| {
-                                    (inst.model.w_axis.truncate() - cam.position).length_squared()
+                                    let center = inst.model.w_axis.truncate();
+                                    let z = -cam.view.transform_point3(center).z;
+                                    if z.is_finite() {
+                                        z
+                                    } else {
+                                        f32::NEG_INFINITY
+                                    }
                                 })
-                                .unwrap_or(0.0);
+                                .fold(f32::NEG_INFINITY, f32::max);
                             self.resources
                                 .planar_glass_draws
                                 .push(resources::GraphDraw {

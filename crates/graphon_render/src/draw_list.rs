@@ -26,9 +26,23 @@ pub fn sort_transparent(calls: &mut [DrawCall]) {
     calls.sort_by(|a, b| b.depth.total_cmp(&a.depth).then(b.mesh.cmp(&a.mesh)));
 }
 
-/// Прозрачные стекольные бакеты шейдер-графов (glass-depth): back-to-front
-/// по ключу GraphDraw::depth (дистанция² до камеры первого инстанса чанка).
-/// Tie-break по mesh — детерминированный порядок при равной дистанции.
+/// Sort transparent instances within each Shader Graph / section bucket by
+/// view-space depth, far to near. A stable instance-index tie breaker makes
+/// the result deterministic even when positions coincide.
+pub(crate) fn sort_transparent_indices(
+    indices: &mut [u32],
+    depth: impl Fn(u32) -> f32,
+) {
+    indices.sort_unstable_by(|a, b| {
+        depth(*b)
+            .total_cmp(&depth(*a))
+            .then_with(|| a.cmp(b))
+    });
+}
+
+/// Прозрачные стекольные бакеты Shader Graph: back-to-front по дальнему
+/// инстансу *данного чанка* (глубина вдоль взгляда, не расстояние²).
+/// Tie-break по mesh — детерминированный порядок при равной глубине.
 pub(crate) fn sort_transparent_glass(calls: &mut [crate::resources::GraphDraw]) {
     calls.sort_by(|a, b| b.depth.total_cmp(&a.depth).then(b.mesh.cmp(&a.mesh)));
 }
@@ -93,6 +107,18 @@ mod tests {
         let mut v = calls(&[(1, 0, 10.0), (2, 0, 1.0), (3, 0, 5.0)]);
         sort_opaque(&mut v);
         assert_eq!(v.iter().map(|c| c.mesh).collect::<Vec<_>>(), vec![2, 3, 1]);
+    }
+
+    #[test]
+    fn transparent_bucket_indices_sort_by_view_depth() {
+        let depths = [3.0f32, 12.0, 7.0, 12.0];
+        let mut instances = [2u32, 0, 3, 1];
+        sort_transparent_indices(&mut instances, |i| depths[i as usize]);
+        assert_eq!(instances, [1, 3, 2, 0]);
+        // A reordering of the input must not affect equal-depth ties.
+        instances.reverse();
+        sort_transparent_indices(&mut instances, |i| depths[i as usize]);
+        assert_eq!(instances, [1, 3, 2, 0]);
     }
 
     #[test]
