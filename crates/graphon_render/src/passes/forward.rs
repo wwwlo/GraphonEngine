@@ -197,52 +197,51 @@ fn draw_phase(ctx: &mut FrameContext, refraction: bool) {
     if refraction {
         // Built-in, GPU-driven glass has dielectric refraction by default.
         for m in 0..ctx.snapshot.meshes.len() {
-        let gpu = ctx.resources.mesh(crate::mesh::MeshId(m as u32));
-        // Тесселяция (v2): слот 0 тесс-меша — effective-буферы активной
-        // стадии (trans-аргументы уже тессельные); уровни 1.. — база.
-        let tess = ctx.resources.tess_state(crate::mesh::MeshId(m as u32));
-        // Слоты (меш, уровень) (49d): уровни сверх lod_count пустые.
-        let lod_count = ctx
-            .snapshot
-            .meshes
-            .asset(crate::mesh::MeshId(m as u32))
-            .lod_count();
-        for l in 0..lod_count.min(crate::resources::CULL_LOD_MAX as usize) {
-            match (l, tess) {
-                (0, Some(st)) => {
-                    let (vb, ib) = if st.stage2_active {
-                        (
-                            st.vertex_buffer2
-                                .as_ref()
-                                .expect("stage2_active — буферы есть"),
-                            st.index_buffer2
-                                .as_ref()
-                                .expect("stage2_active — буферы есть"),
-                        )
-                    } else {
-                        (&st.vertex_buffer, &st.index_buffer)
-                    };
-                    pass.set_vertex_buffer(0, vb.slice(..));
-                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            let gpu = ctx.resources.mesh(crate::mesh::MeshId(m as u32));
+            // Тесселяция (v2): слот 0 тесс-меша — effective-буферы активной
+            // стадии (trans-аргументы уже тессельные); уровни 1.. — база.
+            let tess = ctx.resources.tess_state(crate::mesh::MeshId(m as u32));
+            // Слоты (меш, уровень) (49d): уровни сверх lod_count пустые.
+            let lod_count = ctx
+                .snapshot
+                .meshes
+                .asset(crate::mesh::MeshId(m as u32))
+                .lod_count();
+            for l in 0..lod_count.min(crate::resources::CULL_LOD_MAX as usize) {
+                match (l, tess) {
+                    (0, Some(st)) => {
+                        let (vb, ib) = if st.stage2_active {
+                            (
+                                st.vertex_buffer2
+                                    .as_ref()
+                                    .expect("stage2_active — буферы есть"),
+                                st.index_buffer2
+                                    .as_ref()
+                                    .expect("stage2_active — буферы есть"),
+                            )
+                        } else {
+                            (&st.vertex_buffer, &st.index_buffer)
+                        };
+                        pass.set_vertex_buffer(0, vb.slice(..));
+                        pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    }
+                    _ => {
+                        pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                        pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    }
                 }
-                _ => {
-                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                    pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                }
+                pass.set_bind_group(
+                    1,
+                    ctx.resources.glass_group(),
+                    &[ctx.resources.trans_geometry_offset(m, l)],
+                );
+                pass.draw_indexed_indirect(
+                    ctx.resources.cull_buffer(),
+                    ctx.resources
+                        .indirect_args_offset(m, l, CullRegion::Transparent),
+                );
             }
-            pass.set_bind_group(
-                1,
-                ctx.resources.glass_group(),
-                &[ctx.resources.trans_geometry_offset(m, l)],
-            );
-            pass.draw_indexed_indirect(
-                ctx.resources.cull_buffer(),
-                ctx.resources
-                    .indirect_args_offset(m, l, CullRegion::Transparent),
-            );
         }
-    }
-
     }
     // Шейдер-графы стекла (SG3) и прозрачные секции (41c): инстансы,
     // которые кулл пропустил (из trans-списков) — рисуем по CPU-спискам;

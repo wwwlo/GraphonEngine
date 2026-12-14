@@ -90,6 +90,7 @@ $env:GRAPHON_PT_FRAMES = '2'
 function Capture-Case([string]$Name, [string]$Glass, [string]$GlassDepth) {
     $env:GRAPHON_GLASS = $Glass
     $env:GRAPHON_GLASS_DEPTH = $GlassDepth
+    $started = (Get-Date).ToUniversalTime()
     Invoke-Verified ("screenshot_" + $Name) @('run','--locked','--release','-p','graphon_app','--bin','screenshot')
     $dest = Join-Path $logs $Name
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
@@ -100,6 +101,9 @@ function Capture-Case([string]$Name, [string]$Glass, [string]$GlassDepth) {
         $src = Join-Path (Join-Path $repo 'artifacts') $filename
         if (!(Test-Path -LiteralPath $src)) {
             throw "$Name missing requested diagnostic screenshot: $filename"
+        }
+        if ((Get-Item -LiteralPath $src).LastWriteTimeUtc -lt $started.AddSeconds(-1)) {
+            throw "$Name reused a stale diagnostic image: $filename"
         }
         Copy-Item -LiteralPath $src -Destination (Join-Path $dest $filename)
     }
