@@ -1,0 +1,379 @@
+scene:
+  version: 1
+  name: Forward P0 integration - Opaque/Transparent/Refraction/SG/SSR/GI
+settings:
+  camera:
+    orbit_radius: 9.5
+    height: 4.4
+    target:
+    - 0.0
+    - 0.9
+    - 0.0
+  sun:
+    dir:
+    - -0.6
+    - 0.5
+    - -0.62
+    color:
+    - 1.0
+    - 0.94
+    - 0.86
+    intensity: 8.0
+  ambient:
+    sky:
+    - 0.34
+    - 0.46
+    - 0.66
+    sky_gain: 0.12
+    ground:
+    - 0.32
+    - 0.26
+    - 0.2
+    ground_gain: 0.08
+nodes:
+- id: 1
+  name: Пол
+  kind: mesh
+  transform:
+    scale:
+    - 40.0
+    - 1.0
+    - 40.0
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: false
+    material:
+      albedo:
+      - 0.7
+      - 0.7
+      - 0.7
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 2
+  name: Металл-сфера
+  kind: mesh
+  transform:
+    pos:
+    - -2.4
+    - 1.0
+    - 0.9
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 0.95
+      - 0.93
+      - 0.9
+      roughness: 0.05
+      metalness: 1.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 3
+  name: Красный куб за камерой
+  kind: mesh
+  transform:
+    pos:
+    - 14.0
+    - 4.0
+    - 14.0
+    scale:
+    - 8.0
+    - 8.0
+    - 8.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.9
+      - 0.06
+      - 0.05
+      roughness: 0.5
+      metalness: 0.0
+      emissive: 4.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+
+- id: 100
+  name: 'Forward metal receiver'
+  kind: mesh
+  transform:
+    pos:
+    - -0.2
+    - 0.55
+    - -0.4
+    scale:
+    - 1.25
+    - 1.25
+    - 1.25
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo:
+      - 0.85
+      - 0.78
+      - 0.62
+      roughness: 0.14
+      metalness: 0.85
+      emissive: 0
+      checker: false
+      transmission: 0
+      ior: 1.5
+      forward: true
+
+- id: 101
+  name: 'Deferred rough receiver'
+  kind: mesh
+  transform:
+    pos:
+    - 2.7
+    - 0.6
+    - 0.1
+    scale:
+    - 1.1
+    - 1.1
+    - 1.1
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo:
+      - 0.22
+      - 0.7
+      - 0.37
+      roughness: 0.6
+      metalness: 0.05
+      emissive: 0
+      checker: false
+      transmission: 0
+      ior: 1.5
+
+- id: 102
+  name: 'Forward bright emissive'
+  kind: mesh
+  transform:
+    pos:
+    - -2.2
+    - 0.4
+    - -2.5
+    scale:
+    - 1
+    - 1
+    - 1
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo:
+      - 0.96
+      - 0.16
+      - 0.1
+      roughness: 0.38
+      metalness: 0
+      emissive: 6
+      checker: false
+      transmission: 0
+      ior: 1.5
+      forward: true
+
+- id: 103
+  name: 'Forward alpha coverage'
+  kind: mesh
+  transform:
+    pos:
+    - 2.3
+    - 1
+    - -2.1
+    scale:
+    - 1
+    - 1.8
+    - 0.7
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    cast_shadows: true
+    material:
+      albedo:
+      - 0.16
+      - 0.56
+      - 0.92
+      roughness: 0.4
+      metalness: 0.2
+      emissive: 0
+      checker: false
+      transmission: 0
+      ior: 1.5
+      forward: true
+      alpha_hashed: true
+      alpha_cutoff: 0.4
+
+- id: 104
+  name: 'Refractive front layer'
+  kind: mesh
+  transform:
+    pos:
+    - -0.9
+    - 0.85
+    - 2.2
+    scale:
+    - 1.4
+    - 1.4
+    - 1.4
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: true
+    cast_shadows: true
+    material:
+      albedo:
+      - 0.96
+      - 0.98
+      - 1
+      roughness: 0.04
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 1
+      ior: 1.55
+
+- id: 105
+  name: 'Refractive rear layer'
+  kind: mesh
+  transform:
+    pos:
+    - -0.8
+    - 0.8
+    - 1.35
+    scale:
+    - 1.1
+    - 1.1
+    - 1.1
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: true
+    cast_shadows: true
+    material:
+      albedo:
+      - 0.72
+      - 0.86
+      - 1
+      roughness: 0.1
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 1
+      ior: 1.32
+
+- id: 106
+  name: 'Alpha Shader Graph surface'
+  kind: mesh
+  transform:
+    pos:
+    - 1.45
+    - 0.95
+    - 2.1
+    scale:
+    - 1.2
+    - 1.6
+    - 0.6
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: true
+    cast_shadows: true
+    material:
+      albedo:
+      - 0.22
+      - 0.7
+      - 0.9
+      roughness: 0.55
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0
+      ior: 1.5
+      shader:
+        path: shader_graphs/forward_p0_alpha.gsg
+
+- id: 107
+  name: 'Additive Shader Graph surface'
+  kind: mesh
+  transform:
+    pos:
+    - 2
+    - 0.6
+    - 2.8
+    scale:
+    - 0.65
+    - 0.65
+    - 0.65
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: true
+    cast_shadows: true
+    material:
+      albedo:
+      - 0.8
+      - 0.42
+      - 0.1
+      roughness: 0.32
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0
+      ior: 1.5
+      shader:
+        path: shader_graphs/forward_p0_additive.gsg
+
+- id: 108
+  name: 'Shader Graph refraction'
+  kind: mesh
+  transform:
+    pos:
+    - -2.25
+    - 0.8
+    - 2.2
+    scale:
+    - 0.9
+    - 1.5
+    - 0.7
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: true
+    cast_shadows: true
+    material:
+      albedo:
+      - 0.95
+      - 0.97
+      - 1
+      roughness: 0.08
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 1
+      ior: 1.48
+      shader:
+        path: shader_graphs/demo_glass.gsg
+
