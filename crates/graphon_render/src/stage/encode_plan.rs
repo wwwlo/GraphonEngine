@@ -620,7 +620,9 @@ fn stage_skip(
             | "particles"
             | "volumetric_fog"
             | "particles_distortion"
-            | "forward_lit"
+            | "forward_opaque_base"
+            | "forward_opaque_resolve"
+            | "forward_scene_color_pyramid"
             | "forward_transparent"
             | "editor_grid"
             | "editor_outline"
@@ -674,6 +676,31 @@ mod tests {
 
     fn canonical_names() -> Vec<&'static str> {
         default_stages().iter().map(|s| s.name).collect()
+    }
+
+    /// Opaque Forward and transparent HDR capture must be absent in raw
+    /// GBuffer/light diagnostic views. The previous legacy "forward_lit"
+    /// skip never matched actual stage names.
+    #[test]
+    fn forward_stages_are_gated_in_diagnostic_views() {
+        for name in [
+            "forward_opaque_base",
+            "forward_opaque_resolve",
+            "forward_scene_color_pyramid",
+            "forward_transparent",
+        ] {
+            assert_eq!(
+                stage_skip(DebugView::LightComplexity, None, name),
+                Some("debug-режим: стадия не участвует"),
+                "{name} must not modify debug radiance",
+            );
+            assert_eq!(
+                stage_skip(DebugView::WorldPos, None, name),
+                Some("debug-режим: стадия не участвует"),
+                "{name} must not shade world position",
+            );
+            assert_eq!(stage_skip(DebugView::Final, None, name), None);
+        }
     }
 
     /// Split-расписание покрывает каждую каноническую стадию ровно один раз
