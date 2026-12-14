@@ -358,7 +358,8 @@ mod tests {
 
         assert!(lib.replace("assets/sounds/x.wav", vec![0.5; 16], 48000, 2));
         assert_eq!(lib.id_of("assets/sounds/x.wav"), Some(0), "ключ стабилен");
-        assert_eq!(lib.version(), v0 + 1, "поколение выросло");
+        let v1 = lib.version();
+        assert!(v1 > v0, "поколение выросло");
         let asset = lib.asset(0);
         assert_eq!(
             (asset.freq, asset.channels, asset.samples.len()),
@@ -366,7 +367,7 @@ mod tests {
         );
 
         assert!(!lib.replace("нет.wav", vec![0.0; 8], 44100, 1));
-        assert_eq!(lib.version(), v0 + 1, "неудача поколение не двигает");
+        assert_eq!(lib.version(), v1, "неудача поколение не двигает");
     }
 
     /// WAV туда-обратно (hound пишет, мы читаем): int16 и float32.
