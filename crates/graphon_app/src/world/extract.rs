@@ -904,33 +904,33 @@ impl World {
                             let sm_asset = (sm.material_asset != 0)
                                 .then(|| self.resolve_material_asset(sm.material_asset))
                                 .flatten();
-                            let (mut material, sm_sg, sm_mat_params, transparent) =
-                                match &sm_asset {
-                                    Some(a) => {
-                                        let mut sg = a.sg_params.clone();
-                                        for (k, v) in &sm.sg_params {
-                                            sg.insert(k.clone(), v.clone());
-                                        }
-                                        let mut mp = a.material_params.clone();
-                                        for (k, v) in &sm.material_params {
-                                            mp.insert(k.clone(), *v);
-                                        }
-                                        (a.snapshot(), sg, mp, a.transparent)
+                            let (mut material, sm_sg, sm_mat_params, transparent) = match &sm_asset
+                            {
+                                Some(a) => {
+                                    let mut sg = a.sg_params.clone();
+                                    for (k, v) in &sm.sg_params {
+                                        sg.insert(k.clone(), v.clone());
                                     }
-                                    // Потерянный ассет: маджента (как у объекта).
-                                    None if sm.material_asset != 0 => (
-                                        graphon_render::snapshot::MaterialSnapshot::missing_asset(),
-                                        Default::default(),
-                                        Default::default(),
-                                        sm.transparent,
-                                    ),
-                                    None => (
-                                        sm.material,
-                                        sm.sg_params.clone(),
-                                        sm.material_params.clone(),
-                                        sm.transparent,
-                                    ),
-                                };
+                                    let mut mp = a.material_params.clone();
+                                    for (k, v) in &sm.material_params {
+                                        mp.insert(k.clone(), *v);
+                                    }
+                                    (a.snapshot(), sg, mp, a.transparent)
+                                }
+                                // Потерянный ассет: маджента (как у объекта).
+                                None if sm.material_asset != 0 => (
+                                    graphon_render::snapshot::MaterialSnapshot::missing_asset(),
+                                    Default::default(),
+                                    Default::default(),
+                                    sm.transparent,
+                                ),
+                                None => (
+                                    sm.material,
+                                    sm.sg_params.clone(),
+                                    sm.material_params.clone(),
+                                    sm.transparent,
+                                ),
+                            };
                             resolve_shader(&mut material, &sm_sg, transparent);
                             // Все секции кастуют (пер-section тени): каждая
                             // рисует свой диапазон со своими материалами.

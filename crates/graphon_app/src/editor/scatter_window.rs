@@ -390,8 +390,11 @@ pub fn panel_body(
             let grass = &mut session.grass;
             ui.checkbox(&mut grass.radius_in_meters, "Фиксированный размер в метрах");
             if grass.radius_in_meters {
-                ui.add(egui::Slider::new(&mut grass.radius_m, 0.02..=100.0)
-                    .logarithmic(true).text("Радиус, м"));
+                ui.add(
+                    egui::Slider::new(&mut grass.radius_m, 0.02..=100.0)
+                        .logarithmic(true)
+                        .text("Радиус, м"),
+                );
             } else {
                 ui.add(
                     egui::Slider::new(&mut grass.radius_px, 8.0..=512.0)
@@ -412,9 +415,15 @@ pub fn panel_body(
             ui.add(egui::Slider::new(&mut grass.paint, 0.0..=1.0).text("Плотность нанесения"));
             ui.add(egui::Slider::new(&mut grass.erase, 0.0..=1.0).text("Плотность стирания"));
             ui.add(egui::Slider::new(&mut grass.soft_edge, 0.0..=1.0).text("Мягкий край"));
-            ui.checkbox(&mut grass.stop_at_density, "Останавливаться при достижении плотности");
-            ui.checkbox(&mut grass.keep_apart_layers, "Keep Apart — учитывать соседние слои")
-                .on_hover_text("Не сажать растения ближе максимального шага соседних слоёв");
+            ui.checkbox(
+                &mut grass.stop_at_density,
+                "Останавливаться при достижении плотности",
+            );
+            ui.checkbox(
+                &mut grass.keep_apart_layers,
+                "Keep Apart — учитывать соседние слои",
+            )
+            .on_hover_text("Не сажать растения ближе максимального шага соседних слоёв");
             ui.label(
                 egui::RichText::new("Ctrl+колесо над вьюпортом — радиус кисти")
                     .weak()
@@ -580,15 +589,29 @@ pub fn panel_body(
                 ui.horizontal(|ui| {
                     ui.label(format!("{}.", vi + 1));
                     ui.label(type_label(world, *mesh));
-                    let mut weight = type_index.and_then(|ti| {
-                        world.instances[sel].scatter.as_ref().and_then(|h| h.types.get(ti))
-                    }).and_then(|t| t.variant_weights.get(vi).copied()).unwrap_or(1.0);
-                    if ui.add(
-                        egui::DragValue::new(&mut weight).speed(0.1)
-                            .range(0.0..=100.0).prefix("Вес "),
-                    ).changed() {
+                    let mut weight = type_index
+                        .and_then(|ti| {
+                            world.instances[sel]
+                                .scatter
+                                .as_ref()
+                                .and_then(|h| h.types.get(ti))
+                        })
+                        .and_then(|t| t.variant_weights.get(vi).copied())
+                        .unwrap_or(1.0);
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut weight)
+                                .speed(0.1)
+                                .range(0.0..=100.0)
+                                .prefix("Вес "),
+                        )
+                        .changed()
+                    {
                         if let Some(t) = type_index.and_then(|ti| {
-                            world.instances[sel].scatter.as_mut().and_then(|h| h.types.get_mut(ti))
+                            world.instances[sel]
+                                .scatter
+                                .as_mut()
+                                .and_then(|h| h.types.get_mut(ti))
                         }) {
                             t.variant_weights.resize(t.variants.len(), 1.0);
                             t.variant_weights[vi] = weight;

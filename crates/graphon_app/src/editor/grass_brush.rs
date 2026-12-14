@@ -238,7 +238,11 @@ fn weighted_scatter_variant(ty: &crate::world::ScatterType, unit: f32) -> Option
     }
     let weight = |i: usize| {
         let w = ty.variant_weights.get(i).copied().unwrap_or(1.0);
-        if w.is_finite() { w.max(0.0) } else { 0.0 }
+        if w.is_finite() {
+            w.max(0.0)
+        } else {
+            0.0
+        }
     };
     let total: f32 = (0..count).map(weight).sum();
     if total <= 0.0 {
@@ -252,7 +256,10 @@ fn weighted_scatter_variant(ty: &crate::world::ScatterType, unit: f32) -> Option
             return Some(i.min(u16::MAX as usize) as u16);
         }
     }
-    (0..count).rev().find(|&i| weight(i) > 0.0).map(|i| i.min(u16::MAX as usize) as u16)
+    (0..count)
+        .rev()
+        .find(|&i| weight(i) > 0.0)
+        .map(|i| i.min(u16::MAX as usize) as u16)
 }
 
 /// Spatial hash с cell >= max spacing: локальная проверка только 27 ячеек.
@@ -276,7 +283,10 @@ impl ScatterSpacingGrid {
 
     fn insert(&mut self, p: Vec3, spacing: f32) {
         let key = self.key(p);
-        self.cells.entry(key).or_default().push((p, spacing.max(0.02)));
+        self.cells
+            .entry(key)
+            .or_default()
+            .push((p, spacing.max(0.02)));
     }
 
     fn conflicts(&self, p: Vec3, spacing: f32) -> bool {
@@ -285,9 +295,10 @@ impl ScatterSpacingGrid {
             for dy in -1..=1 {
                 for dz in -1..=1 {
                     if let Some(points) = self.cells.get(&(x + dx, y + dy, z + dz)) {
-                        if points.iter().any(|(q, other)| {
-                            p.distance_squared(*q) < spacing.max(*other).powi(2)
-                        }) {
+                        if points
+                            .iter()
+                            .any(|(q, other)| p.distance_squared(*q) < spacing.max(*other).powi(2))
+                        {
                             return true;
                         }
                     }
@@ -316,7 +327,10 @@ fn scatter_spacing_grid(
         if (target == BrushTarget::Grass && include_target)
             || (cross_layer && target != BrushTarget::Grass)
         {
-            sources.push((&grass.points, crate::world::default_grass_type().spacing.max(0.02)));
+            sources.push((
+                &grass.points,
+                crate::world::default_grass_type().spacing.max(0.02),
+            ));
         }
     }
     if let Some(host) = &o.scatter {
@@ -324,9 +338,12 @@ fn scatter_spacing_grid(
             if (target == BrushTarget::Layer(i) && include_target)
                 || (cross_layer && target != BrushTarget::Layer(i))
             {
-                let s = host.types.get(layer.type_index)
+                let s = host
+                    .types
+                    .get(layer.type_index)
                     .map(|t| t.spacing)
-                    .unwrap_or(spacing).max(0.02);
+                    .unwrap_or(spacing)
+                    .max(0.02);
                 sources.push((&layer.points, s));
             }
         }
@@ -335,7 +352,12 @@ fn scatter_spacing_grid(
     let mut grid = ScatterSpacingGrid::new(cell);
     for (points, s) in sources {
         for p in points {
-            grid.insert(o.instance.transform.transform_point3(Vec3::from_array(p.pos)), s);
+            grid.insert(
+                o.instance
+                    .transform
+                    .transform_point3(Vec3::from_array(p.pos)),
+                s,
+            );
         }
     }
     grid
@@ -448,18 +470,29 @@ fn paint_dab(
     let field = world.instances[drag.field_index].instance.transform;
     let field_inv = field.inverse();
     let n = drag.last_normal.normalize_or_zero();
-    let n = if n.length_squared() > 1e-8 { n } else { Vec3::Y };
+    let n = if n.length_squared() > 1e-8 {
+        n
+    } else {
+        Vec3::Y
+    };
     let tangent = n.any_orthonormal_vector();
     let bitangent = n.cross(tangent);
     let spacing = ty.spacing.max(0.02);
     let target_f = std::f32::consts::PI
-        * radius * radius * ty.density.max(0.0) * settings.paint.clamp(0.0, 1.0);
+        * radius
+        * radius
+        * ty.density.max(0.0)
+        * settings.paint.clamp(0.0, 1.0);
     // Уже посаженные при этом жесте точки содержатся в target_points,
     // поэтому отдельно drag.points здесь считать нельзя.
     let existing = target_points(world, drag.field_index, drag.target)
         .iter()
-        .filter(|q| field.transform_point3(Vec3::from_array(q.pos))
-            .distance_squared(center) < radius * radius)
+        .filter(|q| {
+            field
+                .transform_point3(Vec3::from_array(q.pos))
+                .distance_squared(center)
+                < radius * radius
+        })
         .count();
     let budget = target_f.round() as usize;
     let deficit = if settings.stop_at_density {
@@ -471,10 +504,14 @@ fn paint_dab(
         return;
     }
     let mut grid = scatter_spacing_grid(
-        world, drag.field_index, drag.target, settings.keep_apart_layers, true,
+        world,
+        drag.field_index,
+        drag.target,
+        settings.keep_apart_layers,
+        true,
     );
-    let count = ((std::f32::consts::PI * radius * radius / (spacing * spacing)).ceil() as usize)
-        .max(1);
+    let count =
+        ((std::f32::consts::PI * radius * radius / (spacing * spacing)).ceil() as usize).max(1);
     let mut added = 0usize;
     for k in 0..count {
         if added >= deficit {
@@ -484,7 +521,9 @@ fn paint_dab(
         let r = radius * frac.sqrt();
         // При выключенной остановке плотности следующий жест поворачивает
         // кандидатов и может досеять свободные промежутки.
-        let phase = if settings.stop_at_density { 0.0 } else {
+        let phase = if settings.stop_at_density {
+            0.0
+        } else {
             (drag.gesture as f32 * GOLDEN_ANGLE).rem_euclid(std::f32::consts::TAU)
         };
         let a = k as f32 * GOLDEN_ANGLE + phase;
@@ -528,9 +567,9 @@ fn paint_dab(
         scale *= mask_factor;
         let b01 = ((kh >> 8) & 0xFF) as f32 / 255.0;
         scale *= ty.scale_min + (ty.scale_max - ty.scale_min) * b01;
-        let Some(variant) = weighted_scatter_variant(
-            &ty, ((kh >> 16) & 0xFF_FFFF) as f32 / 16_777_216.0,
-        ) else {
+        let Some(variant) =
+            weighted_scatter_variant(&ty, ((kh >> 16) & 0xFF_FFFF) as f32 / 16_777_216.0)
+        else {
             continue;
         };
         let p = localize(&field_inv, hit, hit_n, scale.max(0.05), variant);
@@ -560,8 +599,14 @@ fn single_dab(
     }
     let spacing = ty.spacing.max(0.02);
     if scatter_spacing_grid(
-        world, drag.field_index, drag.target, settings.keep_apart_layers, true,
-    ).conflicts(center, spacing) {
+        world,
+        drag.field_index,
+        drag.target,
+        settings.keep_apart_layers,
+        true,
+    )
+    .conflicts(center, spacing)
+    {
         return;
     }
     let kh = crate::scene::splitmix64(
@@ -570,19 +615,20 @@ fn single_dab(
     let factor = noise
         .map(|m| m.factor(center, n, ty.noise_min, ty.noise_max, ty.noise_tile))
         .unwrap_or(1.0);
-    if settings.mask_controls_density
-        && ((kh >> 48) as f32 / 65535.0) > factor.clamp(0.0, 1.0)
-    {
+    if settings.mask_controls_density && ((kh >> 48) as f32 / 65535.0) > factor.clamp(0.0, 1.0) {
         return;
     }
     let u = (kh & 0xFFFF) as f32 / 65535.0;
     let scale = ((ty.scale_min + (ty.scale_max - ty.scale_min) * u) * factor).max(0.05);
-    let Some(variant) = weighted_scatter_variant(
-        &ty, ((kh >> 16) & 0xFF_FFFF) as f32 / 16_777_216.0,
-    ) else {
+    let Some(variant) =
+        weighted_scatter_variant(&ty, ((kh >> 16) & 0xFF_FFFF) as f32 / 16_777_216.0)
+    else {
         return;
     };
-    let inv = world.instances[drag.field_index].instance.transform.inverse();
+    let inv = world.instances[drag.field_index]
+        .instance
+        .transform
+        .inverse();
     let p = localize(&inv, center, n, scale, variant);
     push_point(world, drag.field_index, drag.target, p);
     drag.points.push(p);
@@ -852,8 +898,12 @@ pub(crate) fn fill_layer(
     let object_id = o.id;
     let field = o.instance.transform;
     let mesh_id = o.instance.mesh;
-    let before = o.scatter.as_ref().and_then(|h| h.layers.get(layer))
-        .map(|l| l.points.clone()).unwrap_or_default();
+    let before = o
+        .scatter
+        .as_ref()
+        .and_then(|h| h.layers.get(layer))
+        .map(|l| l.points.clone())
+        .unwrap_or_default();
     let asset = world.meshes.asset(mesh_id);
     let pos = |v: &[f32; 16]| Vec3::new(v[0], v[1], v[2]);
     // Распределение по мировой площади: масштаб хоста не должен менять
@@ -876,7 +926,11 @@ pub(crate) fn fill_layer(
         return false;
     }
     let mut grid = scatter_spacing_grid(
-        world, idx, BrushTarget::Layer(layer), session.grass.keep_apart_layers, false,
+        world,
+        idx,
+        BrushTarget::Layer(layer),
+        session.grass.keep_apart_layers,
+        false,
     );
     let spacing = ty.spacing.max(0.02);
     let mut state = crate::scene::splitmix64(
@@ -892,7 +946,10 @@ pub(crate) fn fill_layer(
             break;
         }
         let r = f01() * total_area;
-        let ti = cum.partition_point(|&area| area < r).max(1).min(cum.len() - 1);
+        let ti = cum
+            .partition_point(|&area| area < r)
+            .max(1)
+            .min(cum.len() - 1);
         let tri = &asset.cpu.indices[(ti - 1) * 3..ti * 3];
         let a = pos(&asset.cpu.vertices[tri[0] as usize]);
         let b = pos(&asset.cpu.vertices[tri[1] as usize]);
@@ -905,7 +962,11 @@ pub(crate) fn fill_layer(
         let wb = field.transform_point3(b);
         let wc = field.transform_point3(c);
         let world_normal = (wb - wa).cross(wc - wa).normalize_or_zero();
-        let slope = world_normal.dot(Vec3::Y).clamp(-1.0, 1.0).acos().to_degrees();
+        let slope = world_normal
+            .dot(Vec3::Y)
+            .clamp(-1.0, 1.0)
+            .acos()
+            .to_degrees();
         if slope < ty.slope_min_deg || slope > ty.slope_max_deg {
             continue;
         }
@@ -920,7 +981,8 @@ pub(crate) fn fill_layer(
         if grid.conflicts(hit, spacing) {
             continue;
         }
-        let factor = noise.as_deref()
+        let factor = noise
+            .as_deref()
             .map(|m| m.factor(hit, world_normal, ty.noise_min, ty.noise_max, ty.noise_tile))
             .unwrap_or(1.0);
         if session.grass.mask_controls_density && f01() > factor.clamp(0.0, 1.0) {
@@ -946,7 +1008,9 @@ pub(crate) fn fill_layer(
         return true; // Детерминированный повтор без лишней Undo-команды.
     }
     let after = accepted.clone();
-    if let Some(target) = world.instances[idx].scatter.as_mut()
+    if let Some(target) = world.instances[idx]
+        .scatter
+        .as_mut()
         .and_then(|h| h.layers.get_mut(layer))
     {
         target.points = accepted;
@@ -1882,7 +1946,6 @@ mod tests {
         );
     }
 
- 
     #[test]
     fn weighted_palette_respects_zero_and_missing_weights() {
         let mut ty = crate::world::default_grass_type();
@@ -1931,7 +1994,9 @@ mod tests {
             layers: vec![Default::default()],
         });
         assert!(fill_layer(&mut session, &mut world, 0, 0));
-        let a = world.instances[0].scatter.as_ref().unwrap().layers[0].points.clone();
+        let a = world.instances[0].scatter.as_ref().unwrap().layers[0]
+            .points
+            .clone();
         assert!(a.len() > 5);
         assert!(a.iter().all(|p| p.scale > 0.0 && p.variant < 2));
         assert!(a.iter().any(|p| p.variant == 0));
