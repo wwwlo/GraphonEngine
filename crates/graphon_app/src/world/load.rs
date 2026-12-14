@@ -819,6 +819,7 @@ impl World {
             sequence_rel: None,
             sequence_layers: Vec::new(),
             sequence_play: None,
+            mechanism_sequence_plays: Vec::new(),
             sequence_accum: 0.0,
             sequence_record: None,
             sequence_record_accum: 0.0,

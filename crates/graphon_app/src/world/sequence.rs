@@ -31,7 +31,18 @@ pub struct SequencePlayback {
     selection: SequenceSelection,
 }
 
-/// Один транспорт: автозапускаемая композиция либо выбранный файл сцены.
+/// Independent Play transport for a single gameplay mechanism. The normal
+/// cinematic timeline and other mechanisms keep their own fixed-step clocks.
+/// Runtime-only: Stop Play discards these jobs, scene authoring is untouched.
+#[derive(Clone, Debug)]
+pub(crate) struct MechanismSequencePlayback {
+    pub owner: u64,
+    pub rel: String,
+    pub time: f32,
+    pub accum: f32,
+}
+
+/// One transport: the autoplay composition or the scene-selected file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum SequenceSelection {
     #[default]
@@ -1131,6 +1142,7 @@ impl World {
     /// Вход в Play: только слои с разрешённым автозапуском.
     pub(crate) fn start_sequence_play(&mut self) {
         self.sequence_play = None;
+        self.mechanism_sequence_plays.clear();
         self.sequence_accum = 0.0;
         if let Some(asset) = self.sequence_asset.as_ref() {
             self.sequence_take = self.sequence_take.min(asset.take_count().saturating_sub(1));
@@ -1147,6 +1159,188 @@ impl World {
         if has_auto {
             self.start_selected_sequence(SequenceSelection::Auto);
         }
+    }
+
+    /// Resolve a scene-assigned sequence by its canonical asset path.
+    /// This does not change the active take or the editor's open document.
+    fn mechanism_sequence_asset(&self, rel: &str) -> Option<(&SequenceAsset, usize)> {
+        let key = super::graph_rel_key(rel);
+        if !self.sequence_layers.is_empty() {
+            self.sequence_layers
+                .iter()
+                .find(|layer| super::graph_rel_key(&layer.rel) == key)
+                .map(|layer| (&layer.asset, layer.take))
+        } else if self
+            .sequence_rel
+            .as_deref()
+            .is_some_and(|path| super::graph_rel_key(path) == key)
+        {
+            self.sequence_asset
+                .as_ref()
+                .map(|asset| (asset, self.sequence_take))
+        } else {
+            None
+        }
+    }
+
+    /// Mechanism tracks run independently of the cinematic transport.
+    /// Camera and camera-cut tracks must use the exclusive cinematic player:
+    /// parallel mechanisms must never steal the player's camera.
+    pub(crate) fn validate_mechanism_sequence(&self, rel: &str) -> Result<(), String> {
+        if !self.playing {
+            return Err("Mechanism.timeline requires Play mode".into());
+        }
+        let (asset, take) = self
+            .mechanism_sequence_asset(rel)
+            .ok_or_else(|| format!("Mechanism.timeline '{}' is not loaded", rel))?;
+        if asset.take_tracks(take).iter().any(|track| match track {
+            SeqTrack::Camera { .. } | SeqTrack::CameraCut { .. } | SeqTrack::CameraShake { .. } => {
+                true
+            }
+            SeqTrack::Transform { entity, .. } | SeqTrack::Anim { entity, .. } => {
+                let target = self.resolve_sequence_entity(asset, *entity);
+                self.cameras.iter().any(|camera| camera.id == target)
+            }
+            SeqTrack::Property { entity, path, .. } => {
+                let target = self.resolve_sequence_entity(asset, *entity);
+                path.starts_with("camera.") || self.cameras.iter().any(|camera| camera.id == target)
+            }
+            _ => false,
+        }) {
+            return Err(format!(
+                "Mechanism.timeline '{}' contains camera tracks; use cinematic playback instead",
+                rel
+            ));
+        }
+        Ok(())
+    }
+
+    /// Start or restart one mechanism timeline. All other mechanisms and the
+    /// scene cinematic timeline keep their own clocks and current poses.
+    pub(crate) fn play_mechanism_sequence(&mut self, owner: u64, rel: &str) -> Result<(), String> {
+        self.validate_mechanism_sequence(rel)?;
+        let key = super::graph_rel_key(rel);
+        self.mechanism_sequence_plays
+            .retain(|playback| playback.owner != owner);
+        self.mechanism_sequence_plays
+            .push(MechanismSequencePlayback {
+                owner,
+                rel: key.clone(),
+                time: 0.0,
+                accum: 0.0,
+            });
+        self.apply_mechanism_sequence_frame(&key, 0.0);
+        self.emit_mechanism_sequence_lifecycle(owner, &key, "sequence-started", 0.0);
+        self.fire_mechanism_sequence_events(&key, -1e-4, 0.0);
+        Ok(())
+    }
+
+    fn emit_mechanism_sequence_lifecycle(&mut self, owner: u64, rel: &str, event: &str, time: f32) {
+        let name = format!("{event}:{rel}");
+        let position = self.sequence_frame_camera_pos().to_array();
+        let camera = self.play_source_camera_id().unwrap_or(0);
+        self.post_event(&name, owner, time, false, position, camera);
+    }
+
+    /// Apply exactly one assigned non-camera sequence using the established
+    /// transform/property batch, without touching editor authoring state.
+    fn apply_mechanism_sequence_frame(&mut self, rel: &str, time: f32) {
+        let layers = std::mem::take(&mut self.sequence_layers);
+        if !layers.is_empty() {
+            if let Some(layer) = layers
+                .iter()
+                .find(|layer| super::graph_rel_key(&layer.rel) == rel)
+            {
+                self.apply_sequence_frame(&layer.asset, layer.take, time);
+            }
+            self.sequence_layers = layers;
+        } else if let Some(asset) = self.sequence_asset.take() {
+            if self
+                .sequence_rel
+                .as_deref()
+                .is_some_and(|path| super::graph_rel_key(path) == rel)
+            {
+                self.apply_sequence_frame(&asset, self.sequence_take, time);
+            }
+            self.sequence_asset = Some(asset);
+        }
+    }
+
+    /// Existing event and Animator-cue dispatch, restricted to this timeline.
+    fn fire_mechanism_sequence_events(&mut self, rel: &str, from: f32, to: f32) {
+        let mut events: Vec<SeqEvent> = Vec::new();
+        let mut cues: Vec<(f32, u64, String, f32, u32)> = Vec::new();
+        if let Some((asset, take)) = self.mechanism_sequence_asset(rel) {
+            for track in asset.take_tracks(take) {
+                match track {
+                    SeqTrack::Event { events: list } => {
+                        events.extend(
+                            events_between(list, from, to)
+                                .into_iter()
+                                .map(|event| self.resolve_sequence_event(asset, event)),
+                        );
+                    }
+                    SeqTrack::Anim { entity, keys } => {
+                        let entity = self.resolve_sequence_entity(asset, *entity);
+                        cues.extend(
+                            anim_cues_between(keys, from, to)
+                                .into_iter()
+                                .map(|cue| (cue.t, entity, cue.clip.clone(), cue.fade, cue.layer)),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        events.sort_by(|a, b| a.t.total_cmp(&b.t));
+        cues.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for event in events {
+            self.play_sequence_event(&event);
+        }
+        for (_, entity, clip, fade, layer) in cues {
+            self.play_sequence_clip(entity, &clip, fade, layer);
+        }
+    }
+
+    /// Run all mechanism clocks after the cinematic sequence has applied its
+    /// frame, so independently authored mechanism transforms stay authoritative.
+    fn update_mechanism_sequence_plays(&mut self, dt: f32) {
+        let mut survivors = Vec::new();
+        for mut playback in std::mem::take(&mut self.mechanism_sequence_plays) {
+            let Some((asset, take)) = self.mechanism_sequence_asset(&playback.rel) else {
+                self.emit_mechanism_sequence_lifecycle(
+                    playback.owner,
+                    &playback.rel,
+                    "sequence-stopped",
+                    playback.time,
+                );
+                continue;
+            };
+            let duration = asset.take_duration(take);
+            playback.accum = (playback.accum + dt.max(0.0)).min(PLAY_FIXED_DT * 4.0);
+            while playback.accum >= PLAY_FIXED_DT && playback.time < duration {
+                let next = (playback.time + PLAY_FIXED_DT).min(duration);
+                if next <= playback.time {
+                    playback.time = duration;
+                    break;
+                }
+                self.fire_mechanism_sequence_events(&playback.rel, playback.time, next);
+                playback.time = next;
+                playback.accum -= PLAY_FIXED_DT;
+            }
+            self.apply_mechanism_sequence_frame(&playback.rel, playback.time);
+            if playback.time >= duration {
+                self.emit_mechanism_sequence_lifecycle(
+                    playback.owner,
+                    &playback.rel,
+                    "sequence-finished",
+                    playback.time,
+                );
+            } else {
+                survivors.push(playback);
+            }
+        }
+        self.mechanism_sequence_plays = survivors;
     }
 
     /// Запуск назначенного сцене файла по rel-пути, независимо от autoplay.
@@ -1319,6 +1513,7 @@ impl World {
     pub(crate) fn stop_sequence_play(&mut self) {
         self.finish_sequence_record();
         self.sequence_play = None;
+        self.mechanism_sequence_plays.clear();
         self.sequence_accum = 0.0;
     }
 
@@ -1326,13 +1521,16 @@ impl World {
     pub(crate) fn sequence_update(&mut self, dt: f32) {
         self.sequence_record_update(dt);
         let Some(playback) = self.sequence_play else {
+            self.update_mechanism_sequence_plays(dt);
             return;
         };
         if playback.finished {
+            self.update_mechanism_sequence_plays(dt);
             return;
         }
         if !playback.playing {
             self.apply_play_sequence_time(playback.time);
+            self.update_mechanism_sequence_plays(dt);
             return;
         }
         let duration = self.play_sequence_duration(playback.selection);
@@ -1361,6 +1559,7 @@ impl World {
             self.finish_sequence_record();
             self.sequence_accum = 0.0;
         }
+        self.update_mechanism_sequence_plays(dt);
     }
 
     /// Применить секвенцию в момент `t` (Play или превью редактора).
@@ -3020,6 +3219,176 @@ mod tests {
             keys.first().map(|k| k.roll)
         );
         world.stop_play();
+    }
+
+    #[test]
+    fn mechanism_timelines_advance_independently_without_replacing_cinematic_playback() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        assert!(world.instances.len() >= 2);
+        let first = world.instances[0].id;
+        let second = world.instances[1].id;
+        let make_mechanism = |name: &str, target: u64, distance: f32, event: &str| {
+            let mut asset = SequenceAsset::new_empty(name);
+            asset.autoplay = false;
+            asset.duration = 0.5;
+            asset.tracks = vec![
+                SeqTrack::Transform {
+                    entity: target,
+                    keys: vec![
+                        TransformKey {
+                            t: 0.0,
+                            pos: [0.0; 3],
+                            rot: [0.0; 3],
+                            scale: [1.0; 3],
+                            ease: SeqEase::Linear,
+                        },
+                        TransformKey {
+                            t: 0.5,
+                            pos: [distance, 0.0, 0.0],
+                            rot: [0.0; 3],
+                            scale: [1.0; 3],
+                            ease: SeqEase::Linear,
+                        },
+                    ],
+                },
+                SeqTrack::Event {
+                    events: vec![SeqEvent {
+                        t: 0.2,
+                        name: event.into(),
+                        sound: None,
+                        at: target,
+                    }],
+                },
+            ];
+            asset
+        };
+        let mut cinematic = SequenceAsset::new_empty("cinematic");
+        cinematic.autoplay = true;
+        cinematic.duration = 2.0;
+        world.sequence_layers = vec![
+            SequenceLayer {
+                rel: "sequences/cinematic.geseq".into(),
+                take: 0,
+                asset: cinematic,
+            },
+            SequenceLayer {
+                rel: "sequences/first.geseq".into(),
+                take: 0,
+                asset: make_mechanism("first", first, 5.0, "door-one"),
+            },
+            SequenceLayer {
+                rel: "sequences/second.geseq".into(),
+                take: 0,
+                asset: make_mechanism("second", second, -7.0, "door-two"),
+            },
+        ];
+        world.playing = true;
+        world.start_sequence_play();
+        assert_eq!(world.sequence_playback(), Some((0.0, true, false)));
+        world
+            .play_mechanism_sequence(first, "assets/sequences/first.geseq")
+            .unwrap();
+        for _ in 0..4 {
+            world.sequence_update(PLAY_FIXED_DT);
+        }
+        let first_time = world.mechanism_sequence_plays[0].time;
+        assert!(first_time > 0.0);
+        world
+            .play_mechanism_sequence(second, "sequences/second.geseq")
+            .unwrap();
+        assert_eq!(world.mechanism_sequence_plays.len(), 2);
+        assert_eq!(world.mechanism_sequence_plays[1].time, 0.0);
+        assert!(world.sequence_playback().unwrap().1);
+        for _ in 0..16 {
+            world.sequence_update(PLAY_FIXED_DT);
+        }
+        assert!(world.mechanism_sequence_plays[0].time > world.mechanism_sequence_plays[1].time);
+        let first_x = world.instances[0].instance.transform.w_axis.x;
+        let second_x = world.instances[1].instance.transform.w_axis.x;
+        assert!(
+            first_x > 0.0 && second_x < 0.0,
+            "first={first_x}, second={second_x}"
+        );
+        assert!(
+            world.stop_current_sequence(),
+            "cinematic Stop must remain independent"
+        );
+        assert_eq!(world.sequence_playback(), None);
+        assert_eq!(world.mechanism_sequence_plays.len(), 2);
+        for _ in 0..40 {
+            world.sequence_update(PLAY_FIXED_DT);
+        }
+        assert!(world.mechanism_sequence_plays.is_empty());
+        assert!((world.instances[0].instance.transform.w_axis.x - 5.0).abs() < 1e-4);
+        assert!((world.instances[1].instance.transform.w_axis.x + 7.0).abs() < 1e-4);
+        let events = world.drain_game_events();
+        for name in [
+            "door-one",
+            "door-two",
+            "sequence-finished:sequences/first.geseq",
+            "sequence-finished:sequences/second.geseq",
+        ] {
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| matches!(
+                        event, GameEvent::Custom { name: actual, .. } if actual == name
+                    ))
+                    .count(),
+                1,
+                "{name} must fire exactly once"
+            );
+        }
+        world.stop_sequence_play();
+        assert!(world.mechanism_sequence_plays.is_empty());
+    }
+
+    #[test]
+    fn mechanism_timelines_reject_camera_tracks_before_start_and_restart_only_owner() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let first = world.instances[0].id;
+        let second = world.instances[1].id;
+        let mut plain = SequenceAsset::new_empty("plain");
+        plain.duration = 0.4;
+        plain.autoplay = false;
+        let mut cinematic = asset();
+        cinematic.autoplay = false;
+        world.sequence_layers = vec![
+            SequenceLayer {
+                rel: "sequences/plain.geseq".into(),
+                take: 0,
+                asset: plain,
+            },
+            SequenceLayer {
+                rel: "sequences/camera.geseq".into(),
+                take: 0,
+                asset: cinematic,
+            },
+        ];
+        world.playing = true;
+        assert!(world
+            .validate_mechanism_sequence("sequences/camera.geseq")
+            .is_err());
+        assert!(world
+            .play_mechanism_sequence(first, "sequences/camera.geseq")
+            .is_err());
+        assert!(world.mechanism_sequence_plays.is_empty());
+        assert!(world
+            .play_mechanism_sequence(first, "sequences/plain.geseq")
+            .is_ok());
+        world.sequence_update(PLAY_FIXED_DT);
+        world
+            .play_mechanism_sequence(second, "sequences/plain.geseq")
+            .unwrap();
+        let other_time = world.mechanism_sequence_plays[1].time;
+        world
+            .play_mechanism_sequence(first, "sequences/plain.geseq")
+            .unwrap();
+        assert_eq!(world.mechanism_sequence_plays.len(), 2);
+        assert_eq!(world.mechanism_sequence_plays[0].owner, second);
+        assert_eq!(world.mechanism_sequence_plays[0].time, other_time);
+        assert_eq!(world.mechanism_sequence_plays[1].owner, first);
+        assert_eq!(world.mechanism_sequence_plays[1].time, 0.0);
     }
 
     #[test]

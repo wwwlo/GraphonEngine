@@ -341,6 +341,7 @@ impl World {
                         "Mechanism.timeline '{rel}' is not an active scene sequence"
                     ));
                 }
+                self.validate_mechanism_sequence(&rel)?;
                 Some(rel)
             }
             Some(GameplayValue::Asset(_)) | None => None,
@@ -397,9 +398,7 @@ impl World {
             }
         }
         if let Some(sequence) = &activation.sequence {
-            if !self.play_named_sequence(sequence) {
-                return Err(format!("Mechanism.timeline '{sequence}' could not start"));
-            }
+            self.play_mechanism_sequence(activation.entity, sequence)?;
         }
         if let Some(animation) = &activation.animation {
             self.play_clip(animation.instance, animation.clip, animation.fade);
@@ -989,7 +988,14 @@ mod tests {
             world.activate_mechanism(plan).unwrap(),
             Some("door-opened".into())
         );
-        assert!(world.sequence_play.as_ref().is_some_and(|p| p.playing));
+        assert!(
+            world.sequence_play.is_none(),
+            "mechanism must not replace cinematic playback"
+        );
+        assert!(world
+            .mechanism_sequence_plays
+            .iter()
+            .any(|p| p.owner == entity && p.rel == rel));
         assert_eq!(
             world
                 .instances

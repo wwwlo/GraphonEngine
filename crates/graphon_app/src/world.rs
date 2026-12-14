@@ -2156,6 +2156,9 @@ pub struct World {
     /// Рантайм-плеер Play (время/аккумулятор); вне Play — None.
     /// В снимок мира не входит: Stop восстанавливает контент, плеер снят.
     pub(crate) sequence_play: Option<crate::world::sequence::SequencePlayback>,
+    /// Independent, non-camera mechanism timelines. Runtime-only; never
+    /// replaces or pauses the primary cinematic sequence transport.
+    pub(crate) mechanism_sequence_plays: Vec<crate::world::sequence::MechanismSequencePlayback>,
     /// Аккумулятор fixed-шага секвенции, секунды.
     pub(crate) sequence_accum: f32,
     /// Live-record из Play (этап Э7): активная запись поз. Runtime-only,
