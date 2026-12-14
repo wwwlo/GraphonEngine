@@ -415,46 +415,35 @@ fn paint_dab(
     let ty = target_type(world, drag.field_index, drag.target);
     let field = world.instances[drag.field_index].instance.transform;
     let field_inv = field.inverse();
-    let n = drag.last_normal;
-    let n = if n.length_squared() > 1e-8 {
-        n.normalize()
-    } else {
-        Vec3::Y
-    };
+    let n = drag.last_normal.normalize_or_zero();
+    let n = if n.length_squared() > 1e-8 { n } else { Vec3::Y };
     let tangent = n.any_orthonormal_vector();
     let bitangent = n.cross(tangent);
     let spacing = ty.spacing.max(0.02);
     let n_variants = ty.variants.len().max(1) as u64;
-    // Целевое число точек в круге: площадь (м²) × плотность типа × краска.
     let target_f = std::f32::consts::PI
-        * radius
-        * radius
-        * ty.density.max(0.0)
-        * settings.paint.clamp(0.0, 1.0);
-    // Уже стоящие в круге (слой + этот жест) — досыпаем только недобор:
-    // повторный проход по тому же месту больше не переуплотняет.
-    let r2 = radius * radius;
-    let in_brush = |pts: &[GesGrassPoint]| {
-        pts.iter()
-            .filter(|q| {
-                field
-                    .transform_point3(Vec3::from_array(q.pos))
-                    .distance_squared(center)
-                    < r2
-            })
-            .count()
+        * radius * radius * ty.density.max(0.0) * settings.paint.clamp(0.0, 1.0);
+    // Уже посаженные при этом жесте точки содержатся в target_points,
+    // поэтому отдельно drag.points здесь считать нельзя.
+    let existing = target_points(world, drag.field_index, drag.target)
+        .iter()
+        .filter(|q| field.transform_point3(Vec3::from_array(q.pos))
+            .distance_squared(center) < radius * radius)
+        .count();
+    let budget = target_f.round() as usize;
+    let deficit = if settings.stop_at_density {
+        budget.saturating_sub(existing)
+    } else {
+        budget
     };
-    let existing =
-        in_brush(target_points(world, drag.field_index, drag.target)) + in_brush(&drag.points);
-    let deficit = (target_f.round() as usize).saturating_sub(existing);
     if deficit == 0 {
         return;
     }
-    // Ёмкость диска по спейсингу — раскладка кандидатов ЗАВИСИТ только от
-    // (радиус, спейсинг), не от дефицита: повторный мазок по тому же месту
-    // семплирует те же позиции и не пересеивает дыры.
-    let count =
-        ((std::f32::consts::PI * radius * radius / (spacing * spacing)).ceil() as usize).max(1);
+    let mut grid = scatter_spacing_grid(
+        world, drag.field_index, drag.target, settings.keep_apart_layers, true,
+    );
+    let count = ((std::f32::consts::PI * radius * radius / (spacing * spacing)).ceil() as usize)
+        .max(1);
     let mut added = 0usize;
     for k in 0..count {
         if added >= deficit {
@@ -468,54 +457,91 @@ fn paint_dab(
         let Some((hit, hit_n)) = world.pick_surface(probe_origin, -n) else {
             continue;
         };
-        // Страховка от провала на дальнюю геометрию под плоскостью касания.
         if hit.distance(center + off) > radius * 2.0 {
             continue;
         }
-        // Фильтр наклона (UE Ground Slope Angle + порт minPaintAngle):
-        // кандидаты круче максимума и плоские минимума отвергаются.
         let hit_n = hit_n.normalize_or_zero();
         let slope_deg = hit_n.dot(Vec3::Y).clamp(-1.0, 1.0).acos().to_degrees();
         if slope_deg > ty.slope_max_deg || slope_deg < ty.slope_min_deg {
             continue;
         }
-        // Спейсинг: мировые дистанции к точкам слоя и этого же жеста.
-        // Проверка — независимый блок, мутация ниже (борьба с borrow-checker).
-        let crowded = {
-            let near = |pts: &[GesGrassPoint]| {
-                pts.iter().any(|q| {
-                    field
-                        .transform_point3(Vec3::from_array(q.pos))
-                        .distance_squared(hit)
-                        < spacing * spacing
-                })
-            };
-            near(target_points(world, drag.field_index, drag.target)) || near(&drag.points)
-        };
-        if crowded {
+        if grid.conflicts(hit, spacing) {
             continue;
         }
-        // Масштаб: базовый рандом диапазона типа × фоллофф × маска.
-        // Хэши от позиции/индекса кандидата — детерминизм без RNG.
         let kh = crate::scene::splitmix64(drag.gesture ^ (k as u64).wrapping_mul(0x9E37_79B9));
         let d_frac = (r / radius).clamp(0.0, 1.0);
+        let edge = (1.0 - d_frac * d_frac).clamp(0.0, 1.0);
+        let smooth_edge = edge * edge * (3.0 - 2.0 * edge);
+        let acceptance = 1.0 - settings.soft_edge.clamp(0.0, 1.0) * (1.0 - smooth_edge);
+        let random01 = ((kh >> 48) & 0xFFFF) as f32 / 65535.0;
+        if random01 > acceptance {
+            continue;
+        }
+        let mask_factor = noise
+            .map(|m| m.factor(hit, hit_n, ty.noise_min, ty.noise_max, ty.noise_tile))
+            .unwrap_or(1.0);
+        if settings.mask_controls_density && random01 > mask_factor.clamp(0.0, 1.0) {
+            continue;
+        }
         let t = d_frac.powf(ty.brush_scale_exp.max(1e-3));
         let mut scale = ty.brush_center_scale + (ty.brush_edge_scale - ty.brush_center_scale) * t;
         if ty.rand_scale_offset > 0.0 {
-            let j01 = (kh & 0xFF) as f32 * (1.0 / 255.0);
+            let j01 = (kh & 0xFF) as f32 / 255.0;
             scale += (j01 * 2.0 - 1.0) * ty.rand_scale_offset;
         }
-        if let Some(m) = noise {
-            scale *= m.factor(hit, hit_n, ty.noise_min, ty.noise_max, ty.noise_tile);
-        }
-        let b01 = ((kh >> 8) & 0xFF) as f32 * (1.0 / 255.0);
+        scale *= mask_factor;
+        let b01 = ((kh >> 8) & 0xFF) as f32 / 255.0;
         scale *= ty.scale_min + (ty.scale_max - ty.scale_min) * b01;
         let variant = ((kh >> 16) % n_variants) as u16;
         let p = localize(&field_inv, hit, hit_n, scale.max(0.05), variant);
         push_point(world, drag.field_index, drag.target, p);
         drag.points.push(p);
+        grid.insert(hit, spacing);
         added += 1;
     }
+}
+
+/// Режим Single размещает один экземпляр по клику в центре курсора.
+fn single_dab(
+    world: &mut World,
+    drag: &mut GrassDrag,
+    settings: GrassSettings,
+    center: Vec3,
+    noise: Option<&crate::scatter_noise::NoiseMask>,
+) {
+    let ty = target_type(world, drag.field_index, drag.target);
+    let n = drag.last_normal.normalize_or_zero();
+    if n.length_squared() < 1e-8 {
+        return;
+    }
+    let slope_deg = n.dot(Vec3::Y).clamp(-1.0, 1.0).acos().to_degrees();
+    if !(ty.slope_min_deg..=ty.slope_max_deg).contains(&slope_deg) {
+        return;
+    }
+    let spacing = ty.spacing.max(0.02);
+    if scatter_spacing_grid(
+        world, drag.field_index, drag.target, settings.keep_apart_layers, true,
+    ).conflicts(center, spacing) {
+        return;
+    }
+    let kh = crate::scene::splitmix64(
+        drag.gesture ^ center.x.to_bits() as u64 ^ ((center.z.to_bits() as u64) << 32),
+    );
+    let factor = noise
+        .map(|m| m.factor(center, n, ty.noise_min, ty.noise_max, ty.noise_tile))
+        .unwrap_or(1.0);
+    if settings.mask_controls_density
+        && ((kh >> 48) as f32 / 65535.0) > factor.clamp(0.0, 1.0)
+    {
+        return;
+    }
+    let u = (kh & 0xFFFF) as f32 / 65535.0;
+    let scale = ((ty.scale_min + (ty.scale_max - ty.scale_min) * u) * factor).max(0.05);
+    let variant = ((kh >> 16) % ty.variants.len().max(1) as u64) as u16;
+    let inv = world.instances[drag.field_index].instance.transform.inverse();
+    let p = localize(&inv, center, n, scale, variant);
+    push_point(world, drag.field_index, drag.target, p);
+    drag.points.push(p);
 }
 
 /// Потолок/пол масштаба инстанса (порт MAX/MIN_OBJECT_SCALE референса):
