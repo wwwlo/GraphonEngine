@@ -1638,16 +1638,17 @@ pub struct RenderSnapshot {
     /// Локальные туманные объёмы (кап MAX_FOG_VOLUMES).
     pub fog_volumes: Vec<FogVolumeSnapshot>,
     pub debug_view: DebugView,
-    /// Сцена содержит инстансы render_path=Forward (Э3 v2): гейт пасса
-    /// forward_lit и fill-циклов gbuffer — иначе каждый кадр N×LOD пустых
-    /// indirect-дро по пустым спискам региона Forward.
+    /// Contains at least one base-pass, non-transparent Forward instance.
+    /// Gates Forward fill and lighting: transparent instances have separate
+    /// glass stages, even if their material has render_path=Forward.
     pub has_forward: bool,
-    /// Сцена содержит не-forward инстансы: гейт стадии depth_prepass —
-    /// без opaque-пула пасс не тратим (gbuffer чистит глубину как раньше).
+    /// Contains at least one base-pass, non-transparent Deferred instance.
+    /// Gates the opaque depth prepass; transparent-only scenes must not
+    /// trigger empty opaque indirect draws.
     pub has_opaque: bool,
-    /// Сцена содержит deferred-инстансы с mesh blend (fade_distance > 0):
-    /// гейт стадии fade_depth_copy и форс Z-prepass (источник глубины fade
-    /// — копия prepass-глубины; см. MaterialSnapshot.fade_distance).
+    /// Contains at least one base-pass, non-transparent Deferred instance
+    /// with positive mesh-blend fade_distance. Enables fade_depth_copy and
+    /// forces the opaque depth prepass.
     pub has_fade: bool,
     /// Z-prepass (depth_prepass): depth-only проход по Opaque-региону
     /// перед gbuffer (ранний z-reject по overdraw gbuffer). Выключено →

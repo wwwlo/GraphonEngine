@@ -1181,24 +1181,30 @@ impl World {
             cache.snapshots.previous = snapshot_stats.batches;
         }
         debug_assert_eq!(camera_visibility.len(), instance_snaps.len());
-        let has_forward = instance_snaps.iter().any(|i| i.material.forward);
-        // Mesh blend: мастер-выключатель зануляет fade_distance ДО подсчёта
-        // has_fade и пакинга — выкл ≡ фичи нет (бит-в-бит), кэши резолва
-        // материалов не трогаем (флаг живёт только здесь).
-
-        // Z-prepass: гейт «в сцене есть deferred-opaque» (пустой пул — пасс
-        // не тратим). Прозрачные с forward=false дают ложный positives —
-        // безвредно: в Opaque-списки они не компактятся (cull.wgsl), пасс
-        // просто отработает по пустым спискам. SG-инстансы из стандартных
-        // списков исключены — гейт по кастомной поверхности не нужен.
-        let has_opaque = instance_snaps
-            .iter()
-            .any(|i| i.material.base_pass && !i.material.forward);
-        // Mesh blend: есть fade-материалы — рендер обязан снять копию
-        // prepass-глубины (fade_depth_copy) и форсировать сам prepass.
-        let has_fade = instance_snaps
-            .iter()
-            .any(|i| i.material.base_pass && !i.material.forward && i.material.fade_distance > 0.0);
+        // The Forward and Opaque regions contain *base-pass, non-transparent*
+        // geometry only. Glass has its own depth/forward stages. Counting glass
+        // as Forward or Opaque needlessly starts empty N×LOD indirect passes.
+        // Derive all geometry-presence flags together, once per snapshot.
+        let mut has_forward = false;
+        let mut has_opaque = false;
+        let mut has_fade = false;
+        for instance in &instance_snaps {
+            if !instance.material.base_pass || instance.transparent {
+                continue;
+            }
+            if instance.material.forward {
+                has_forward = true;
+            } else {
+                has_opaque = true;
+                // Mesh blend: the master switch has already zeroed fade
+                // distance before extraction. A faded opaque receiver needs
+                // depth_prepass plus fade_depth_copy even without Forward.
+                has_fade |= instance.material.fade_distance > 0.0;
+            }
+            if has_forward && has_opaque && has_fade {
+                break;
+            }
+        }
         // Многопроходные материалы: pass-графы идут в те же surface_graphs
         // (варианты компилирует отдельный ensure), pass-chain — в снапшот.
         let (material_pipelines, pass_entries) = self.material_pipeline_snapshots(&instance_snaps);
