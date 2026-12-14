@@ -205,6 +205,7 @@ fn add_layer_from_pick(world: &mut World, session: &mut EditorSession, sel: usiz
             material,
             material_asset,
         }],
+        variant_weights: Vec::new(),
         // Мешам — реже дефолта травы: штуки крупнее.
         density: 10.0,
         spacing: 0.5,
@@ -579,6 +580,21 @@ pub fn panel_body(
                 ui.horizontal(|ui| {
                     ui.label(format!("{}.", vi + 1));
                     ui.label(type_label(world, *mesh));
+                    let mut weight = type_index.and_then(|ti| {
+                        world.instances[sel].scatter.as_ref().and_then(|h| h.types.get(ti))
+                    }).and_then(|t| t.variant_weights.get(vi).copied()).unwrap_or(1.0);
+                    if ui.add(
+                        egui::DragValue::new(&mut weight).speed(0.1)
+                            .range(0.0..=100.0).prefix("Вес "),
+                    ).changed() {
+                        if let Some(t) = type_index.and_then(|ti| {
+                            world.instances[sel].scatter.as_mut().and_then(|h| h.types.get_mut(ti))
+                        }) {
+                            t.variant_weights.resize(t.variants.len(), 1.0);
+                            t.variant_weights[vi] = weight;
+                            world.touch();
+                        }
+                    }
                     if ui
                         .add_enabled(n > 1, egui::Button::new("－"))
                         .on_hover_text("Убрать вариант (последний не убирается)")
@@ -596,6 +612,9 @@ pub fn panel_body(
                 {
                     if t.variants.len() > 1 {
                         t.variants.remove(vi);
+                        if vi < t.variant_weights.len() {
+                            t.variant_weights.remove(vi);
+                        }
                         world.touch();
                     }
                 }
@@ -626,6 +645,9 @@ pub fn panel_body(
                         material,
                         material_asset,
                     });
+                    if !t.variant_weights.is_empty() {
+                        t.variant_weights.push(1.0);
+                    }
                     world.touch();
                 }
             }
