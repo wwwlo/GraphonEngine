@@ -121,6 +121,7 @@ impl SceneData {
                                         material_asset: 0,
                                     })
                                     .collect(),
+                                variant_weights: t.variant_weights.clone(),
                                 density: t.density,
                                 spacing: t.spacing,
                                 slope_max_deg: t.slope_max_deg,
@@ -1648,6 +1649,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                             },
                         })
                         .collect(),
+                    variant_weights: t.variant_weights.clone(),
                     density: t.density,
                     spacing: t.spacing,
                     slope_max_deg: t.slope_max_deg,

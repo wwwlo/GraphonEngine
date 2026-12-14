@@ -2085,6 +2085,8 @@ pub struct SceneScatterType {
     /// Мультимеш: 1..N мешей со своими материалами. Кисть тянет вариант
     /// на точку; первая запись — легаси-одномешный тип.
     pub variants: Vec<SceneScatterVariant>,
+    /// Неотрицательные вероятностные веса, 0 исключает вариант.
+    pub variant_weights: Vec<f32>,
     /// Целевая плотность кисти/заливки, шт/м².
     pub density: f32,
     /// Минимальная дистанция между точками, м.
@@ -2150,6 +2152,8 @@ pub struct GesScatterType {
     pub material: Option<GesMaterial>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<GesScatterVariant>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variant_weights: Vec<f32>,
     #[serde(default = "default_scatter_density")]
     pub density: f32,
     #[serde(default = "default_scatter_spacing")]

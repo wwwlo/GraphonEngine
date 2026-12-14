@@ -32,6 +32,8 @@ use crate::scene::{trim_zero3, GesGrassPoint};
 pub enum GrassMode {
     /// Сажать инстансы в радиусе даба.
     Paint,
+    /// Один экземпляр в точке клика, без мазка при движении.
+    Single,
     /// Вырвать инстансы в радиусе даба.
     Erase,
     /// Умножить масштаб стоящих инстансов на множитель кисти.
@@ -48,6 +50,9 @@ pub struct GrassSettings {
     /// Радиус кисти в пикселях экрана (мир — через дистанцию попадания,
     /// как у вершинной кисти).
     pub radius_px: f32,
+    /// Использовать фиксированный радиус в мировых метрах.
+    pub radius_in_meters: bool,
+    pub radius_m: f32,
     /// Режим: сажать / вырывать / масштаб / притяжение.
     pub mode: GrassMode,
     /// Плотность кисти 0..1 (UE Paint Density): доля целевой плотности
@@ -59,6 +64,18 @@ pub struct GrassSettings {
     /// Множитель масштаба режима Scale (порт scaleMultiplier): >1 —
     /// укрупнять, <1 — уменьшать.
     pub scale_mul: f32,
+    /// Учитывать соседние слои при проверке расстояний.
+    pub keep_apart_layers: bool,
+    /// Прекращать посадку после достижения заданной плотности.
+    pub stop_at_density: bool,
+    /// Мягкость края кисти по вероятности размещения (0..1).
+    pub soft_edge: f32,
+    /// Применять текстуру шума также к вероятности размещения.
+    pub mask_controls_density: bool,
+    /// Seed для повторной заливки с другим распределением.
+    pub fill_seed: u64,
+    /// Настраиваемый максимум точек за одну заливку.
+    pub fill_limit: usize,
     /// Фильтры поверхностей (UE Foliage «Фильтры»): какими классами
     /// объектов можно красить. Ближайший хит отфильтрованного класса —
     /// мазка нет (без проскока луча). Session-only.
@@ -73,10 +90,18 @@ impl Default for GrassSettings {
     fn default() -> Self {
         Self {
             radius_px: 90.0,
+            radius_in_meters: false,
+            radius_m: 1.0,
             mode: GrassMode::Paint,
             paint: 1.0,
             erase: 1.0,
             scale_mul: 1.1,
+            keep_apart_layers: false,
+            stop_at_density: true,
+            soft_edge: 0.0,
+            mask_controls_density: false,
+            fill_seed: 0,
+            fill_limit: 12_000,
             filter_static: true,
             filter_foliage: true,
             filter_transparent: false,
@@ -203,6 +228,119 @@ fn target_points(world: &World, idx: usize, target: BrushTarget) -> &[GesGrassPo
     }
 }
 
+/// Взвешенная палитра 1..N вариантов: невалидные/отрицательные веса
+/// игнорируются, пустой массив означает равные доли (совместимость сцен).
+/// Если все веса нулевые, размещение блокируется.
+fn weighted_scatter_variant(ty: &crate::world::ScatterType, unit: f32) -> Option<u16> {
+    let count = ty.variants.len();
+    if count == 0 {
+        return None;
+    }
+    let weight = |i: usize| {
+        let w = ty.variant_weights.get(i).copied().unwrap_or(1.0);
+        if w.is_finite() { w.max(0.0) } else { 0.0 }
+    };
+    let total: f32 = (0..count).map(weight).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    let sample = unit.clamp(0.0, 0.999_999_94) * total;
+    let mut cumulative = 0.0;
+    for i in 0..count {
+        cumulative += weight(i);
+        if sample < cumulative {
+            return Some(i.min(u16::MAX as usize) as u16);
+        }
+    }
+    (0..count).rev().find(|&i| weight(i) > 0.0).map(|i| i.min(u16::MAX as usize) as u16)
+}
+
+/// Spatial hash с cell >= max spacing: локальная проверка только 27 ячеек.
+struct ScatterSpacingGrid {
+    inv_cell: f32,
+    cells: std::collections::HashMap<(i32, i32, i32), Vec<(Vec3, f32)>>,
+}
+
+impl ScatterSpacingGrid {
+    fn new(max_spacing: f32) -> Self {
+        Self {
+            inv_cell: 1.0 / max_spacing.max(0.02),
+            cells: std::collections::HashMap::new(),
+        }
+    }
+
+    fn key(&self, p: Vec3) -> (i32, i32, i32) {
+        let q = p * self.inv_cell;
+        (q.x.floor() as i32, q.y.floor() as i32, q.z.floor() as i32)
+    }
+
+    fn insert(&mut self, p: Vec3, spacing: f32) {
+        let key = self.key(p);
+        self.cells.entry(key).or_default().push((p, spacing.max(0.02)));
+    }
+
+    fn conflicts(&self, p: Vec3, spacing: f32) -> bool {
+        let (x, y, z) = self.key(p);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(points) = self.cells.get(&(x + dx, y + dy, z + dz)) {
+                        if points.iter().any(|(q, other)| {
+                            p.distance_squared(*q) < spacing.max(*other).powi(2)
+                        }) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Индекс текущего слоя и опционально других слоёв того же хоста.
+/// include_target=false при Fill: старые точки целевого слоя заменяются.
+fn scatter_spacing_grid(
+    world: &World,
+    idx: usize,
+    target: BrushTarget,
+    cross_layer: bool,
+    include_target: bool,
+) -> ScatterSpacingGrid {
+    let spacing = target_type(world, idx, target).spacing.max(0.02);
+    let Some(o) = world.instances.get(idx) else {
+        return ScatterSpacingGrid::new(spacing);
+    };
+    let mut sources: Vec<(&[GesGrassPoint], f32)> = Vec::new();
+    if let Some(grass) = &o.grass {
+        if (target == BrushTarget::Grass && include_target)
+            || (cross_layer && target != BrushTarget::Grass)
+        {
+            sources.push((&grass.points, crate::world::default_grass_type().spacing.max(0.02)));
+        }
+    }
+    if let Some(host) = &o.scatter {
+        for (i, layer) in host.layers.iter().enumerate() {
+            if (target == BrushTarget::Layer(i) && include_target)
+                || (cross_layer && target != BrushTarget::Layer(i))
+            {
+                let s = host.types.get(layer.type_index)
+                    .map(|t| t.spacing)
+                    .unwrap_or(spacing).max(0.02);
+                sources.push((&layer.points, s));
+            }
+        }
+    }
+    let cell = sources.iter().fold(spacing, |max, (_, s)| max.max(*s));
+    let mut grid = ScatterSpacingGrid::new(cell);
+    for (points, s) in sources {
+        for p in points {
+            grid.insert(o.instance.transform.transform_point3(Vec3::from_array(p.pos)), s);
+        }
+    }
+    grid
+}
+
 /// Посадка точки в цель: компонент (поле/хост/слой) создаётся на месте.
 fn push_point(world: &mut World, idx: usize, target: BrushTarget, p: GesGrassPoint) {
     let o = &mut world.instances[idx];
@@ -309,46 +447,34 @@ fn paint_dab(
     let ty = target_type(world, drag.field_index, drag.target);
     let field = world.instances[drag.field_index].instance.transform;
     let field_inv = field.inverse();
-    let n = drag.last_normal;
-    let n = if n.length_squared() > 1e-8 {
-        n.normalize()
-    } else {
-        Vec3::Y
-    };
+    let n = drag.last_normal.normalize_or_zero();
+    let n = if n.length_squared() > 1e-8 { n } else { Vec3::Y };
     let tangent = n.any_orthonormal_vector();
     let bitangent = n.cross(tangent);
     let spacing = ty.spacing.max(0.02);
-    let n_variants = ty.variants.len().max(1) as u64;
-    // Целевое число точек в круге: площадь (м²) × плотность типа × краска.
     let target_f = std::f32::consts::PI
-        * radius
-        * radius
-        * ty.density.max(0.0)
-        * settings.paint.clamp(0.0, 1.0);
-    // Уже стоящие в круге (слой + этот жест) — досыпаем только недобор:
-    // повторный проход по тому же месту больше не переуплотняет.
-    let r2 = radius * radius;
-    let in_brush = |pts: &[GesGrassPoint]| {
-        pts.iter()
-            .filter(|q| {
-                field
-                    .transform_point3(Vec3::from_array(q.pos))
-                    .distance_squared(center)
-                    < r2
-            })
-            .count()
+        * radius * radius * ty.density.max(0.0) * settings.paint.clamp(0.0, 1.0);
+    // Уже посаженные при этом жесте точки содержатся в target_points,
+    // поэтому отдельно drag.points здесь считать нельзя.
+    let existing = target_points(world, drag.field_index, drag.target)
+        .iter()
+        .filter(|q| field.transform_point3(Vec3::from_array(q.pos))
+            .distance_squared(center) < radius * radius)
+        .count();
+    let budget = target_f.round() as usize;
+    let deficit = if settings.stop_at_density {
+        budget.saturating_sub(existing)
+    } else {
+        budget
     };
-    let existing =
-        in_brush(target_points(world, drag.field_index, drag.target)) + in_brush(&drag.points);
-    let deficit = (target_f.round() as usize).saturating_sub(existing);
     if deficit == 0 {
         return;
     }
-    // Ёмкость диска по спейсингу — раскладка кандидатов ЗАВИСИТ только от
-    // (радиус, спейсинг), не от дефицита: повторный мазок по тому же месту
-    // семплирует те же позиции и не пересеивает дыры.
-    let count =
-        ((std::f32::consts::PI * radius * radius / (spacing * spacing)).ceil() as usize).max(1);
+    let mut grid = scatter_spacing_grid(
+        world, drag.field_index, drag.target, settings.keep_apart_layers, true,
+    );
+    let count = ((std::f32::consts::PI * radius * radius / (spacing * spacing)).ceil() as usize)
+        .max(1);
     let mut added = 0usize;
     for k in 0..count {
         if added >= deficit {
@@ -356,60 +482,110 @@ fn paint_dab(
         }
         let frac = (k as f32 + 0.5) / count as f32;
         let r = radius * frac.sqrt();
-        let a = k as f32 * GOLDEN_ANGLE;
+        // При выключенной остановке плотности следующий жест поворачивает
+        // кандидатов и может досеять свободные промежутки.
+        let phase = if settings.stop_at_density { 0.0 } else {
+            (drag.gesture as f32 * GOLDEN_ANGLE).rem_euclid(std::f32::consts::TAU)
+        };
+        let a = k as f32 * GOLDEN_ANGLE + phase;
         let off = tangent * (r * a.cos()) + bitangent * (r * a.sin());
         let probe_origin = center + off + n * radius.max(0.25);
         let Some((hit, hit_n)) = world.pick_surface(probe_origin, -n) else {
             continue;
         };
-        // Страховка от провала на дальнюю геометрию под плоскостью касания.
         if hit.distance(center + off) > radius * 2.0 {
             continue;
         }
-        // Фильтр наклона (UE Ground Slope Angle + порт minPaintAngle):
-        // кандидаты круче максимума и плоские минимума отвергаются.
         let hit_n = hit_n.normalize_or_zero();
         let slope_deg = hit_n.dot(Vec3::Y).clamp(-1.0, 1.0).acos().to_degrees();
         if slope_deg > ty.slope_max_deg || slope_deg < ty.slope_min_deg {
             continue;
         }
-        // Спейсинг: мировые дистанции к точкам слоя и этого же жеста.
-        // Проверка — независимый блок, мутация ниже (борьба с borrow-checker).
-        let crowded = {
-            let near = |pts: &[GesGrassPoint]| {
-                pts.iter().any(|q| {
-                    field
-                        .transform_point3(Vec3::from_array(q.pos))
-                        .distance_squared(hit)
-                        < spacing * spacing
-                })
-            };
-            near(target_points(world, drag.field_index, drag.target)) || near(&drag.points)
-        };
-        if crowded {
+        if grid.conflicts(hit, spacing) {
             continue;
         }
-        // Масштаб: базовый рандом диапазона типа × фоллофф × маска.
-        // Хэши от позиции/индекса кандидата — детерминизм без RNG.
         let kh = crate::scene::splitmix64(drag.gesture ^ (k as u64).wrapping_mul(0x9E37_79B9));
         let d_frac = (r / radius).clamp(0.0, 1.0);
+        let edge = (1.0 - d_frac * d_frac).clamp(0.0, 1.0);
+        let smooth_edge = edge * edge * (3.0 - 2.0 * edge);
+        let acceptance = 1.0 - settings.soft_edge.clamp(0.0, 1.0) * (1.0 - smooth_edge);
+        let random01 = ((kh >> 48) & 0xFFFF) as f32 / 65535.0;
+        if random01 > acceptance {
+            continue;
+        }
+        let mask_factor = noise
+            .map(|m| m.factor(hit, hit_n, ty.noise_min, ty.noise_max, ty.noise_tile))
+            .unwrap_or(1.0);
+        if settings.mask_controls_density && random01 > mask_factor.clamp(0.0, 1.0) {
+            continue;
+        }
         let t = d_frac.powf(ty.brush_scale_exp.max(1e-3));
         let mut scale = ty.brush_center_scale + (ty.brush_edge_scale - ty.brush_center_scale) * t;
         if ty.rand_scale_offset > 0.0 {
-            let j01 = (kh & 0xFF) as f32 * (1.0 / 255.0);
+            let j01 = (kh & 0xFF) as f32 / 255.0;
             scale += (j01 * 2.0 - 1.0) * ty.rand_scale_offset;
         }
-        if let Some(m) = noise {
-            scale *= m.factor(hit, hit_n, ty.noise_min, ty.noise_max, ty.noise_tile);
-        }
-        let b01 = ((kh >> 8) & 0xFF) as f32 * (1.0 / 255.0);
+        scale *= mask_factor;
+        let b01 = ((kh >> 8) & 0xFF) as f32 / 255.0;
         scale *= ty.scale_min + (ty.scale_max - ty.scale_min) * b01;
-        let variant = ((kh >> 16) % n_variants) as u16;
+        let Some(variant) = weighted_scatter_variant(
+            &ty, ((kh >> 16) & 0xFF_FFFF) as f32 / 16_777_216.0,
+        ) else {
+            continue;
+        };
         let p = localize(&field_inv, hit, hit_n, scale.max(0.05), variant);
         push_point(world, drag.field_index, drag.target, p);
         drag.points.push(p);
+        grid.insert(hit, spacing);
         added += 1;
     }
+}
+
+/// Режим Single размещает один экземпляр по клику в центре курсора.
+fn single_dab(
+    world: &mut World,
+    drag: &mut GrassDrag,
+    settings: GrassSettings,
+    center: Vec3,
+    noise: Option<&crate::scatter_noise::NoiseMask>,
+) {
+    let ty = target_type(world, drag.field_index, drag.target);
+    let n = drag.last_normal.normalize_or_zero();
+    if n.length_squared() < 1e-8 {
+        return;
+    }
+    let slope_deg = n.dot(Vec3::Y).clamp(-1.0, 1.0).acos().to_degrees();
+    if !(ty.slope_min_deg..=ty.slope_max_deg).contains(&slope_deg) {
+        return;
+    }
+    let spacing = ty.spacing.max(0.02);
+    if scatter_spacing_grid(
+        world, drag.field_index, drag.target, settings.keep_apart_layers, true,
+    ).conflicts(center, spacing) {
+        return;
+    }
+    let kh = crate::scene::splitmix64(
+        drag.gesture ^ center.x.to_bits() as u64 ^ ((center.z.to_bits() as u64) << 32),
+    );
+    let factor = noise
+        .map(|m| m.factor(center, n, ty.noise_min, ty.noise_max, ty.noise_tile))
+        .unwrap_or(1.0);
+    if settings.mask_controls_density
+        && ((kh >> 48) as f32 / 65535.0) > factor.clamp(0.0, 1.0)
+    {
+        return;
+    }
+    let u = (kh & 0xFFFF) as f32 / 65535.0;
+    let scale = ((ty.scale_min + (ty.scale_max - ty.scale_min) * u) * factor).max(0.05);
+    let Some(variant) = weighted_scatter_variant(
+        &ty, ((kh >> 16) & 0xFF_FFFF) as f32 / 16_777_216.0,
+    ) else {
+        return;
+    };
+    let inv = world.instances[drag.field_index].instance.transform.inverse();
+    let p = localize(&inv, center, n, scale, variant);
+    push_point(world, drag.field_index, drag.target, p);
+    drag.points.push(p);
 }
 
 /// Потолок/пол масштаба инстанса (порт MAX/MIN_OBJECT_SCALE референса):
@@ -648,6 +824,7 @@ fn dab(
 ) {
     match settings.mode {
         GrassMode::Paint => paint_dab(world, drag, settings, center, noise),
+        GrassMode::Single => single_dab(world, drag, settings, center, noise),
         GrassMode::Erase => erase_dab(world, drag, settings, center),
         GrassMode::Scale => scale_dab(world, drag, settings, center),
         GrassMode::Attract => attract_dab(world, drag, settings, center),
@@ -668,71 +845,70 @@ pub(crate) fn fill_layer(
     layer: usize,
 ) -> bool {
     let ty = target_type(world, idx, BrushTarget::Layer(layer));
+    let noise = session.scatter_noise(world, idx, BrushTarget::Layer(layer));
     let Some(o) = world.instances.get(idx) else {
         return false;
     };
     let object_id = o.id;
+    let field = o.instance.transform;
     let mesh_id = o.instance.mesh;
-    let before = world.instances[idx]
-        .scatter
-        .as_ref()
-        .and_then(|h| h.layers.get(layer))
-        .map(|l| l.points.clone())
-        .unwrap_or_default();
-    // Треугольники меша хоста (local space) + кумулятивные площади.
+    let before = o.scatter.as_ref().and_then(|h| h.layers.get(layer))
+        .map(|l| l.points.clone()).unwrap_or_default();
     let asset = world.meshes.asset(mesh_id);
     let pos = |v: &[f32; 16]| Vec3::new(v[0], v[1], v[2]);
-    let mut cum: Vec<f32> = Vec::with_capacity(asset.cpu.indices.len() / 6 + 1);
-    cum.push(0.0);
-    for t3 in asset.cpu.indices.chunks_exact(3) {
-        let a = pos(&asset.cpu.vertices[t3[0] as usize]);
-        let b = pos(&asset.cpu.vertices[t3[1] as usize]);
-        let c = pos(&asset.cpu.vertices[t3[2] as usize]);
-        // Грани площади 0 (вырожденные) пропускаются весом — сэмплировать
-        // их бессмысленно (ловушка из плана ScatterHost).
-        cum.push(cum.last().unwrap_or(&0.0) + (b - a).cross(c - a).length() * 0.5);
+    // Распределение по мировой площади: масштаб хоста не должен менять
+    // фактическую плотность в экземплярах/м².
+    let mut cum = Vec::with_capacity(asset.cpu.indices.len() / 3 + 1);
+    cum.push(0.0f32);
+    for tri in asset.cpu.indices.chunks_exact(3) {
+        let a = field.transform_point3(pos(&asset.cpu.vertices[tri[0] as usize]));
+        let b = field.transform_point3(pos(&asset.cpu.vertices[tri[1] as usize]));
+        let c = field.transform_point3(pos(&asset.cpu.vertices[tri[2] as usize]));
+        cum.push(cum.last().copied().unwrap_or(0.0) + (b - a).cross(c - a).length() * 0.5);
     }
-    let total_area = *cum.last().unwrap_or(&0.0);
-    if total_area <= 0.0 {
+    let total_area = cum.last().copied().unwrap_or(0.0);
+    if total_area <= 0.0 || !total_area.is_finite() {
         return false;
     }
-    // Цель заливки: площадь × плотность типа (UE Fill — полная плотность).
     let want = (total_area * ty.density.max(0.0)).round() as usize;
-    if want == 0 {
+    let count = want.min(session.grass.fill_limit);
+    if count == 0 {
         return false;
     }
-    let count = want.min(FILL_MAX_POINTS);
-    let spacing2 = (ty.spacing.max(0.02)).powi(2);
-    let slope_max = ty.slope_max_deg;
-    // Детерминированный RNG (splitmix64): тот же сид — та же рассадка.
-    let mut state = crate::scene::splitmix64(object_id ^ ((layer as u64) << 32) ^ 0x5CA7_7E12);
+    let mut grid = scatter_spacing_grid(
+        world, idx, BrushTarget::Layer(layer), session.grass.keep_apart_layers, false,
+    );
+    let spacing = ty.spacing.max(0.02);
+    let mut state = crate::scene::splitmix64(
+        object_id ^ ((layer as u64) << 32) ^ session.grass.fill_seed ^ 0x5CA7_7E12,
+    );
     let mut f01 = || {
         state = crate::scene::splitmix64(state);
         (state >> 40) as f32 * (1.0 / 16_777_216.0)
     };
     let mut accepted: Vec<GesGrassPoint> = Vec::with_capacity(count);
-    // Попытки с запасом: отсев по спейсингу/наклону съедает часть.
-    for _ in 0..count * 4 {
+    for _ in 0..count.saturating_mul(4) {
         if accepted.len() >= count {
             break;
         }
-        // area-weighted выбор треугольника по кумулятивной площади.
         let r = f01() * total_area;
-        let ti = match cum.binary_search_by(|v| v.partial_cmp(&r).unwrap()) {
-            Ok(i) => i.max(1),
-            Err(i) => i.max(1),
-        }
-        .min(cum.len() - 1);
-        let t3 = &asset.cpu.indices[(ti - 1) * 3..ti * 3];
-        let a = pos(&asset.cpu.vertices[t3[0] as usize]);
-        let b = pos(&asset.cpu.vertices[t3[1] as usize]);
-        let c = pos(&asset.cpu.vertices[t3[2] as usize]);
-        let n = (b - a).cross(c - a);
-        if n.length_squared() < 1e-12 {
+        let ti = cum.partition_point(|&area| area < r).max(1).min(cum.len() - 1);
+        let tri = &asset.cpu.indices[(ti - 1) * 3..ti * 3];
+        let a = pos(&asset.cpu.vertices[tri[0] as usize]);
+        let b = pos(&asset.cpu.vertices[tri[1] as usize]);
+        let c = pos(&asset.cpu.vertices[tri[2] as usize]);
+        let local_normal = (b - a).cross(c - a).normalize_or_zero();
+        if local_normal.length_squared() < 1e-8 {
             continue;
         }
-        let n = n.normalize();
-        // Равномерные барицентрики (отражение треугольника (u, v)).
+        let wa = field.transform_point3(a);
+        let wb = field.transform_point3(b);
+        let wc = field.transform_point3(c);
+        let world_normal = (wb - wa).cross(wc - wa).normalize_or_zero();
+        let slope = world_normal.dot(Vec3::Y).clamp(-1.0, 1.0).acos().to_degrees();
+        if slope < ty.slope_min_deg || slope > ty.slope_max_deg {
+            continue;
+        }
         let mut u = f01();
         let mut v = f01();
         if u + v > 1.0 {
@@ -740,37 +916,40 @@ pub(crate) fn fill_layer(
             v = 1.0 - v;
         }
         let p = a * (1.0 - u - v) + b * u + c * v;
-        // Фильтр наклона в local space (см. shortcut в доке функции).
-        let slope_deg = n.dot(Vec3::Y).clamp(-1.0, 1.0).acos().to_degrees();
-        if slope_deg > slope_max {
+        let hit = field.transform_point3(p);
+        if grid.conflicts(hit, spacing) {
             continue;
         }
-        // Жадный спейсинг к принятым (локальные дистанции).
-        if accepted
-            .iter()
-            .any(|q| (Vec3::from_array(q.pos) - p).length_squared() < spacing2)
-        {
+        let factor = noise.as_deref()
+            .map(|m| m.factor(hit, world_normal, ty.noise_min, ty.noise_max, ty.noise_tile))
+            .unwrap_or(1.0);
+        if session.grass.mask_controls_density && f01() > factor.clamp(0.0, 1.0) {
             continue;
         }
+        let mut scale = ty.scale_min + (ty.scale_max - ty.scale_min) * f01();
+        if ty.rand_scale_offset > 0.0 {
+            scale += (f01() * 2.0 - 1.0) * ty.rand_scale_offset;
+        }
+        scale = (scale * factor).max(0.05);
+        let Some(variant) = weighted_scatter_variant(&ty, f01()) else {
+            continue;
+        };
         accepted.push(GesGrassPoint {
             pos: trim_zero3(p.to_array()),
-            normal: trim_zero3(n.to_array()),
-            // Заливка не печёт масштаб/вариант: точки пойдут через
-            // легаси-хэш extract (variant 0 = первый вариант типа).
-            scale: 0.0,
-            variant: 0,
+            normal: trim_zero3(local_normal.to_array()),
+            scale,
+            variant,
         });
+        grid.insert(hit, spacing);
     }
-    if accepted.is_empty() {
-        return false;
+    if accepted == before {
+        return true; // Детерминированный повтор без лишней Undo-команды.
     }
     let after = accepted.clone();
-    // Запись + undo (снимки целиком).
-    if let Some(host) = world.instances[idx].scatter.as_mut() {
-        if host.layers.len() <= layer {
-            host.layers.resize_with(layer + 1, Default::default);
-        }
-        host.layers[layer].points = accepted;
+    if let Some(target) = world.instances[idx].scatter.as_mut()
+        .and_then(|h| h.layers.get_mut(layer))
+    {
+        target.points = accepted;
     } else {
         return false;
     }
@@ -779,13 +958,12 @@ pub(crate) fn fill_layer(
     true
 }
 
-/// Ограничение количества точек за одну операцию заполнения для управления
-/// стоимостью авторинга. Общий GPU-пул инстансов теперь растёт динамически.
-const FILL_MAX_POINTS: usize = 12_000;
-
 /// Мировой радиус кисти рассеивания: как у вершинной кисти — константа
 /// на экране, миру растёт с дистанцией попадания.
 fn dab_radius(world: &World, settings: GrassSettings, center: Vec3) -> f32 {
+    if settings.radius_in_meters {
+        return settings.radius_m.max(0.02);
+    }
     let (fov, _, _) = world.view_params();
     brush_world_radius(
         settings.radius_px,
@@ -872,7 +1050,7 @@ impl EditorSession {
                 last_normal: normal,
             };
             // Маска шума посадки — своя на цель (типы слоёв различаются).
-            let noise = if settings.mode == GrassMode::Paint {
+            let noise = if matches!(settings.mode, GrassMode::Paint | GrassMode::Single) {
                 self.scatter_noise(world, field_index, target)
             } else {
                 None
@@ -891,6 +1069,9 @@ impl EditorSession {
         if self.grass_drags.is_empty() {
             return;
         }
+        if self.grass.mode == GrassMode::Single {
+            return;
+        }
         let (fov, near, far) = world.view_params();
         let (ro, rd) = world.screen_ray(click, size, fov, near, far);
         let settings = self.grass;
@@ -905,7 +1086,7 @@ impl EditorSession {
         };
         // Маски шума посадки — до заема drags (self мутируется в кэше);
         // своя маска на цель.
-        let paint = settings.mode == GrassMode::Paint;
+        let paint = matches!(settings.mode, GrassMode::Paint | GrassMode::Single);
         let targets: Vec<(usize, BrushTarget)> = self
             .grass_drags
             .iter()
@@ -967,7 +1148,7 @@ impl EditorSession {
                     self.push_scatter_modify(drag.field_index, k, drag.gesture, before, after);
                 }
                 mode => {
-                    let paint = mode == GrassMode::Paint;
+                    let paint = matches!(mode, GrassMode::Paint | GrassMode::Single);
                     match drag.target {
                         BrushTarget::Grass => self.push_grass_stroke(
                             drag.field_index,
@@ -1055,12 +1236,16 @@ pub(crate) fn cursor_ui(
     if !surface_allowed(&session.grass, surface_kind(world, hit_idx)) {
         return;
     }
-    let radius = brush_world_radius(
-        session.grass.radius_px,
-        ro.distance(hit),
-        fov,
-        size_px.1.max(1) as f32,
-    );
+    let radius = if session.grass.radius_in_meters {
+        session.grass.radius_m.max(0.02)
+    } else {
+        brush_world_radius(
+            session.grass.radius_px,
+            ro.distance(hit),
+            fov,
+            size_px.1.max(1) as f32,
+        )
+    };
     session.grass_world_radius_m = radius;
     let Some(screen) = ctx.input(|i| i.raw.screen_rect) else {
         return;
@@ -1090,7 +1275,7 @@ pub(crate) fn cursor_ui(
         ));
     }
     let color = match session.grass.mode {
-        GrassMode::Paint => crate::theme::ACCENT,
+        GrassMode::Paint | GrassMode::Single => crate::theme::ACCENT,
         GrassMode::Erase => crate::theme::STATUS_WARN,
         GrassMode::Scale => crate::theme::HIGHLIGHT,
         GrassMode::Attract => crate::theme::STOP_FILL,
@@ -1695,6 +1880,115 @@ mod tests {
             host.layers[0].points.is_empty() && host.layers[1].points.is_empty(),
             "undo откатил оба слоя"
         );
+    }
+
+ 
+    #[test]
+    fn weighted_palette_respects_zero_and_missing_weights() {
+        let mut ty = crate::world::default_grass_type();
+        ty.variants.push(crate::world::ScatterVariant {
+            mesh: graphon_render::mesh::MeshId::CUBE,
+            material: None,
+            material_asset: 0,
+        });
+        // Пустой список — обратно совместимая равномерная вероятность.
+        assert_eq!(weighted_scatter_variant(&ty, 0.1), Some(0));
+        assert_eq!(weighted_scatter_variant(&ty, 0.9), Some(1));
+        ty.variant_weights = vec![0.0, 10.0];
+        assert_eq!(weighted_scatter_variant(&ty, 0.0), Some(1));
+        assert_eq!(weighted_scatter_variant(&ty, 0.5), Some(1));
+        ty.variant_weights = vec![10.0, 0.0];
+        assert_eq!(weighted_scatter_variant(&ty, 0.9), Some(0));
+        ty.variant_weights = vec![0.0, 0.0];
+        assert_eq!(weighted_scatter_variant(&ty, 0.5), None);
+        ty.variant_weights = vec![f32::NAN, 1.0];
+        assert_eq!(weighted_scatter_variant(&ty, 0.5), Some(1));
+    }
+
+    #[test]
+    fn spacing_grid_uses_larger_radius_and_neighbouring_cells() {
+        let mut grid = ScatterSpacingGrid::new(1.0);
+        grid.insert(vec3(0.9, 0.0, 0.0), 0.8);
+        assert!(grid.conflicts(vec3(1.2, 0.0, 0.0), 0.1));
+        assert!(grid.conflicts(vec3(0.2, 0.0, 0.0), 0.1));
+        assert!(!grid.conflicts(vec3(1.8, 0.0, 0.0), 0.1));
+    }
+
+    #[test]
+    fn fill_samples_all_variants_and_reseed_changes_positions() {
+        let mut world = demo_world();
+        let mut session = test_session();
+        session.selected = Some(0);
+        let mut ty = crate::world::default_grass_type();
+        ty.variants.push(crate::world::ScatterVariant {
+            mesh: graphon_render::mesh::MeshId::CUBE,
+            material: None,
+            material_asset: 0,
+        });
+        ty.density = 80.0;
+        world.instances[0].scatter = Some(crate::world::ScatterHost {
+            types: vec![ty],
+            layers: vec![Default::default()],
+        });
+        assert!(fill_layer(&mut session, &mut world, 0, 0));
+        let a = world.instances[0].scatter.as_ref().unwrap().layers[0].points.clone();
+        assert!(a.len() > 5);
+        assert!(a.iter().all(|p| p.scale > 0.0 && p.variant < 2));
+        assert!(a.iter().any(|p| p.variant == 0));
+        assert!(a.iter().any(|p| p.variant == 1));
+        session.grass.fill_seed += 1;
+        assert!(fill_layer(&mut session, &mut world, 0, 0));
+        let b = &world.instances[0].scatter.as_ref().unwrap().layers[0].points;
+        assert_ne!(&a, b);
+    }
+
+    #[test]
+    fn keep_apart_rejects_points_from_other_layers() {
+        let mut world = demo_world();
+        let mut session = test_session();
+        session.selected = Some(0);
+        session.grass.keep_apart_layers = true;
+        let mut ty = crate::world::default_grass_type();
+        ty.density = 30.0;
+        ty.spacing = 2.0;
+        world.instances[0].scatter = Some(crate::world::ScatterHost {
+            types: vec![ty.clone(), ty],
+            layers: vec![
+                Default::default(),
+                crate::scene::GesScatterLayer {
+                    type_index: 1,
+                    points: Vec::new(),
+                },
+            ],
+        });
+        assert!(fill_layer(&mut session, &mut world, 0, 0));
+        // Тот же хост, но второй слой не должен насаживаться поверх первого.
+        let _ = fill_layer(&mut session, &mut world, 0, 1);
+        let host = world.instances[0].scatter.as_ref().unwrap();
+        for p in &host.layers[0].points {
+            for q in &host.layers[1].points {
+                assert!(
+                    Vec3::from_array(p.pos).distance(Vec3::from_array(q.pos)) >= 2.0 - 1e-4,
+                    "проверка Keep Apart между слоями"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn single_places_exactly_one_and_undo_removes_it() {
+        let mut world = demo_world();
+        let mut session = test_session();
+        session.selected = Some(0);
+        session.grass.mode = GrassMode::Single;
+        world.instances[0].grass = Some(Default::default());
+        session.grass_press(&mut world, CENTER, SIZE);
+        session.grass_move(&mut world, (CENTER.0 + 80.0, CENTER.1), SIZE);
+        session.grass_release(&mut world);
+        assert_eq!(world.instances[0].grass.as_ref().unwrap().points.len(), 1);
+        let cmd = session.undo.last().cloned().expect("Single undo");
+        crate::editor::undo::apply_command(&mut world, &cmd, true).expect("undo");
+        assert!(world.instances[0].grass.as_ref().unwrap().points.is_empty());
     }
 
     /// Фильтры поверхностей (UE Foliage «Фильтры»): «Прозрачный» выкл —
