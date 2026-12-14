@@ -1,5 +1,0 @@
-﻿started
-billboard_unit=0 log=logs\simulation_lod_billboard_fix_billboard_unit.log
-billboard_smoke=101 log=logs\simulation_lod_billboard_fix_billboard_smoke.log
-app_check=101 log=logs\simulation_lod_billboard_fix_app_check.log
-failed=2

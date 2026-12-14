@@ -1,4 +1,0 @@
-ALIFE_YAML_ROUNDTRIP tick=150 bytes=4110007
-ALIFE_EXECUTOR workers=1 adaptive=false
-ALIFE_YAML_PARITY PASS fingerprint=77226b6371e97887
-ALIFE_RESULT seed=42 agents=10000 ticks=300 fingerprint=77226b6371e97887 wall_p50_us=2 wall_p95_us=4 wall_p99_us=2383 core_p50_us=0 core_p95_us=0 core_p99_us=2114 max_deferred=5904 max_due_age=2 elapsed_ms=478 roundtrip=true

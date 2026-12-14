@@ -1,9 +1,0 @@
-[2026-12-13T05:02:48Z WARN  wgpu_hal::vulkan::instance] GENERAL [Loader Message (0x0)]
-    	windows_read_data_files_in_registry: Registry lookup failed to get layer manifest files.
-[2026-12-13T05:02:48Z WARN  wgpu_hal::vulkan::instance] 	objects: (type: INSTANCE, hndl: 0x513d00, name: ?)
-Adapter: AdapterInfo { name: "NVIDIA GeForce RTX 4070 Ti", vendor: 4318, device: 10114, device_type: DiscreteGpu, device_pci_bus_id: "0000:05:00.0", driver: "NVIDIA", driver_info: "581.80", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None }
-[2026-12-13T05:02:49Z WARN  wgpu_core::validation] Vertex shader with entry point vs_main outputs a @builtin(position) without the @invariant attribute and is used in a pipeline with Equal. On some machines, this can cause bad artifacting as Equal assumes the values output from the vertex shader exactly match the value in the depth buffer. The @invariant attribute on the @builtin(position) vertex output ensures that the exact same pixel depths are used every render.
-Raster coverage: full=4842 reduced=2421 abstract=1156
-SIMULATION_MESH_LOD_GPU PASS
-Billboard coverage: opaque=12100 cutout=6050
-SIMULATION_BILLBOARD_GPU PASS

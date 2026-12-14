@@ -1,2 +1,0 @@
-ALIFE_RESULT seed=42 agents=1000 ticks=3300 fingerprint=969eccb18b7544f8 wall_p50_us=2 wall_p95_us=2 wall_p99_us=3 core_p50_us=0 core_p95_us=0 core_p99_us=0 max_deferred=0 max_due_age=0 elapsed_ms=26 roundtrip=false
-ALIFE_GATE status=NOT_MEASURED reason=synthetic fixture has no materialized Play agents; core_us excludes strategic and rendering/physics costs

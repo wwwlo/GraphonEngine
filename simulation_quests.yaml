@@ -1,5 +1,0 @@
-# Required story actor cannot die to offline combat.
-leases:
-  - { quest: 9901, owner: 105, constraint: !Protect 105, strength: Hard, priority: 100, ttl_ticks: 100000 }
-  - { quest: 9901, owner: 105, constraint: !NoCombat 105, strength: Hard, priority: 100, ttl_ticks: 100000 }
-authorized_players: []
