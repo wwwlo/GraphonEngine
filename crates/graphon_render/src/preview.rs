@@ -297,11 +297,50 @@ impl Preview {
         center: [f32; 3],
         radius: f32,
     ) -> PreviewReadback {
-        // Орбит-камера: возвышение 28°, азимут 40°, дистанция 2.6 радиуса —
-        // модель целиком в кадре при FOV 45°.
+        self.render_orbit_async(
+            device,
+            queue,
+            mesh,
+            center,
+            radius,
+            40f32.to_radians(),
+            28f32.to_radians(),
+            2.6,
+        )
+    }
+
+    /// Camera-controlled offscreen preview, used by the interactive asset
+    /// inspector. Angles are in radians; distance is measured in mesh radii.
+    /// Input clamps keep the camera away from poles and geometry, even when
+    /// a serialized/UI request contains invalid values.
+    pub fn render_orbit_async(
+        &self,
+        device: &Device,
+        queue: &Queue,
+        mesh: &GpuMesh,
+        center: [f32; 3],
+        radius: f32,
+        yaw: f32,
+        pitch: f32,
+        distance: f32,
+    ) -> PreviewReadback {
         let radius = radius.max(1e-3);
-        let dist = radius * 2.6;
-        let (yaw, pitch) = (40f32.to_radians(), 28f32.to_radians());
+        let yaw = if yaw.is_finite() {
+            yaw
+        } else {
+            40f32.to_radians()
+        };
+        let pitch = if pitch.is_finite() {
+            pitch.clamp(-1.35, 1.35)
+        } else {
+            28f32.to_radians()
+        };
+        let distance = if distance.is_finite() {
+            distance.clamp(1.7, 8.0)
+        } else {
+            2.6
+        };
+        let dist = radius * distance;
         let dir = Vec3::new(
             pitch.cos() * yaw.sin(),
             pitch.sin(),

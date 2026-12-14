@@ -519,17 +519,44 @@ pub(crate) fn indexed_entry_tile(
     let meta = (entry.size, entry.modified);
     match mesh_name {
         None => {
-            let key = format!("file:{}", entry.rel);
-            mesh_tile(
-                ui,
-                world,
-                session,
-                previews,
-                &key,
-                &entry.name,
-                &entry.rel,
-                meta,
-            );
+            // The flattened catalog is intentionally built without touching
+            // unopened model files. Resolve only this visible cell, and
+            // publish its submesh descriptors on the next frame.
+            let names = session.browser.mesh_names(&entry.rel);
+            if let Some(first) = names.iter().find(|name| {
+                mesh_line_visible(&names, &entry.rel, name, &session.browser.lod_expanded)
+            }) {
+                let key = format!("file:{}#{}", entry.rel, first);
+                let response =
+                    mesh_tile(ui, world, session, previews, &key, first, &entry.rel, meta);
+                if let Some(base) = lod_group_head(&names, first) {
+                    let levels = names
+                        .iter()
+                        .filter(|name| {
+                            crate::world::parse_lod_suffix(name).is_some_and(|(b, _)| b == base)
+                        })
+                        .count();
+                    lod_collapse_arrow(
+                        ui,
+                        session,
+                        &format!("{}#{}", entry.rel, base),
+                        levels,
+                        &response,
+                    );
+                }
+            } else {
+                let key = format!("file:{}", entry.rel);
+                mesh_tile(
+                    ui,
+                    world,
+                    session,
+                    previews,
+                    &key,
+                    &entry.name,
+                    &entry.rel,
+                    meta,
+                );
+            }
         }
         Some(name) => {
             let key = format!("file:{}#{}", entry.rel, name);

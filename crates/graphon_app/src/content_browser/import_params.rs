@@ -162,17 +162,9 @@ pub(crate) fn params_ui(
         }
     }
 
-    // Larger passive preview reuses the already rendered GPU thumbnail.
     if kind == AssetKind::Mesh {
         if let Some(key) = session.browser.selected.clone() {
-            if let Some((image, width, height)) =
-                mesh_thumb_resolve(ui, world, session, previews, &key)
-            {
-                ui.strong("Предпросмотр модели");
-                let side = ui.available_width().clamp(128.0, 256.0);
-                let (rect, _) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
-                paint_image(ui.painter(), rect, image, width, height);
-            }
+            orbit_model_preview(ui, world, session, previews, &key);
         }
     }
 
@@ -481,7 +473,147 @@ pub(crate) fn params_ui(
                 }
             });
     }
-    let _ = previews; // 3D-превью меша уже видно в тайле сетки
+}
+
+/// Draggable orbit preview: the camera is baked on the existing async GPU
+/// preview path and never modifies the main editor camera.
+fn orbit_model_preview(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &PreviewStore,
+    mesh_key: &str,
+) {
+    if session.browser.orbit_asset.as_deref() != Some(mesh_key) {
+        session.browser.orbit_asset = Some(mesh_key.to_string());
+        session.browser.orbit_yaw = 40f32.to_radians();
+        session.browser.orbit_pitch = 28f32.to_radians();
+        session.browser.orbit_distance = 2.6;
+        session.browser.orbit_requested_key = None;
+        session.browser.orbit_texture = None;
+        session.browser.orbit_last_request_time = f64::NEG_INFINITY;
+    }
+
+    ui.add_space(6.0);
+    ui.strong("3D-предпросмотр");
+    let side = ui.available_width().clamp(128.0, 256.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(side, side), egui::Sense::click_and_drag());
+    let mut camera_changed = false;
+    if response.dragged() {
+        let delta = ui.input(|input| input.pointer.delta());
+        if delta.length_sq() > 0.0 {
+            session.browser.orbit_yaw += delta.x * 0.012;
+            session.browser.orbit_pitch =
+                (session.browser.orbit_pitch - delta.y * 0.012).clamp(-1.35, 1.35);
+            camera_changed = true;
+        }
+    }
+    if response.hovered() {
+        let wheel = ui.input(|input| input.smooth_scroll_delta.y);
+        if wheel.abs() > 0.01 {
+            let zoom_factor = (-wheel * 0.003).exp();
+            session.browser.orbit_distance =
+                (session.browser.orbit_distance * zoom_factor).clamp(1.7, 8.0);
+            camera_changed = true;
+        }
+    }
+    if response.double_clicked() {
+        session.browser.orbit_yaw = 40f32.to_radians();
+        session.browser.orbit_pitch = 28f32.to_radians();
+        session.browser.orbit_distance = 2.6;
+        camera_changed = true;
+    }
+
+    let yaw = session.browser.orbit_yaw;
+    let pitch = session.browser.orbit_pitch;
+    let distance = session.browser.orbit_distance;
+    let request_key = format!("orbit:{yaw:.3}:{pitch:.3}:{distance:.2}:{mesh_key}");
+
+    // Drop stale readbacks and keep only the current camera texture.
+    let pending_image = {
+        let mut store = previews_lock(previews);
+        let image = store.remove(&request_key);
+        store.retain(|key, _| !key.starts_with("orbit:"));
+        image
+    };
+    if let Some(image) = pending_image {
+        let texture = ui.ctx().load_texture(
+            format!("asset-orbit:{mesh_key}"),
+            image,
+            egui::TextureOptions::LINEAR,
+        );
+        session.browser.orbit_texture = Some((request_key.clone(), texture));
+    }
+
+    let mut displayed = false;
+    if let Some((_, texture)) = session.browser.orbit_texture.as_ref() {
+        paint_image(
+            ui.painter(),
+            rect,
+            texture.id(),
+            texture.size()[0] as f32,
+            texture.size()[1] as f32,
+        );
+        displayed = true;
+    }
+    if !displayed {
+        if let Some((image, width, height)) =
+            mesh_thumb_resolve(ui, world, session, previews, mesh_key)
+        {
+            paint_image(ui.painter(), rect, image, width, height);
+            displayed = true;
+        }
+    }
+    if !displayed {
+        ui.painter()
+            .rect_filled(rect, 4.0, Color32::from_rgb(34, 36, 40));
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Подготовка модели",
+            FontId::proportional(12.0),
+            GHOST,
+        );
+    }
+
+    let now = ui.input(|input| input.time);
+    let last_request_age = now - session.browser.orbit_last_request_time;
+    let was_requested =
+        session.browser.orbit_requested_key.as_deref() == Some(request_key.as_str());
+    let is_ready = session
+        .browser
+        .orbit_texture
+        .as_ref()
+        .is_some_and(|(key, _)| key == &request_key);
+    // Retry requests lost to frame coalescing, and throttle camera drag to
+    // <= 8 GPU previews per second. After mouse release, request the
+    // exact final orbit even if the last drag update was recent.
+    let interacting = response.dragged() || camera_changed;
+    let request_due = !interacting || last_request_age >= 0.12;
+    if !is_ready && (!was_requested || last_request_age >= 0.5) && request_due {
+        if world.meshes.id_of(mesh_key).is_none() {
+            crate::world::ensure_file_mesh(std::sync::Arc::make_mut(&mut world.meshes), mesh_key);
+        }
+        if let Some(id) = world.meshes.id_of(mesh_key) {
+            session
+                .browser
+                .preview_requests
+                .push((id.0, request_key.clone()));
+            session.browser.orbit_requested_key = Some(request_key);
+            session.browser.orbit_last_request_time = now;
+        }
+    }
+
+    response.on_hover_text("ЛКМ + движение — вращение, колесо — масштаб, двойной клик — сброс");
+    ui.horizontal_wrapped(|ui| {
+        ui.small("ЛКМ: вращение · колесо: масштаб");
+        if ui.small_button("Сброс").clicked() {
+            session.browser.orbit_yaw = 40f32.to_radians();
+            session.browser.orbit_pitch = 28f32.to_radians();
+            session.browser.orbit_distance = 2.6;
+            session.browser.orbit_requested_key = None;
+        }
+    });
 }
 
 /// Таблицы настроек импорта текстур: значение в .meta → подпись в UI.

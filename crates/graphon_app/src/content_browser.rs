@@ -919,6 +919,14 @@ pub struct Browser {
     pub tex_channels: [bool; 4],
     /// Кэш превью параметров: (rel, маска, GPU-текстура).
     params_tex: Option<(String, [bool; 4], egui::TextureHandle)>,
+    /// Editor-only interactive asset preview, separate from cached tile images.
+    orbit_asset: Option<String>,
+    orbit_yaw: f32,
+    orbit_pitch: f32,
+    orbit_distance: f32,
+    orbit_last_request_time: f64,
+    orbit_requested_key: Option<String>,
+    orbit_texture: Option<(String, egui::TextureHandle)>,
     /// Папка-цель переноса при драге из сетки (rel; строки дерева и тайлы
     /// папок выставляют её, пока над ними висит груз).
     drop_folder: Option<String>,
@@ -1338,6 +1346,9 @@ impl Browser {
                 read_mesh_names(&path)
             };
             self.mesh_names.insert(rel.to_string(), names);
+            // A visible model was opened: refresh the flattened tile index
+            // next frame to expose its glTF submeshes and LOD levels.
+            self.render_dirty = true;
         }
         self.mesh_names.get(rel).cloned().unwrap_or_default()
     }
@@ -1504,7 +1515,9 @@ impl Browser {
                         key: entry.rel.clone(),
                     });
                 } else {
-                    let names = self.mesh_names(&entry.rel);
+                    // Never open every glTF/GEM file merely to rebuild the
+                    // view. Decode mesh names only when the file is visible.
+                    let names = self.mesh_names.get(&entry.rel).cloned().unwrap_or_default();
                     if names.is_empty() {
                         tiles.push(BrowserTile {
                             entry_index: index,

@@ -274,6 +274,21 @@ const PREVIEWS_PER_FRAME: usize = 2;
 /// GPU-работы не растёт.
 const PREVIEW_INFLIGHT_MAX: usize = 2;
 
+/// Decodes the camera parameters from a distinct request key.
+/// Fixed thumbnails keep their original keys and rendering path.
+fn parse_orbit_preview_key(key: &str) -> Option<(f32, f32, f32)> {
+    let source = key.strip_prefix("orbit:")?;
+    let mut fields = source.splitn(4, ':');
+    let yaw: f32 = fields.next()?.parse().ok()?;
+    let pitch: f32 = fields.next()?.parse().ok()?;
+    let distance: f32 = fields.next()?.parse().ok()?;
+    let base_key = fields.next()?;
+    if !base_key.starts_with("file:") || ![yaw, pitch, distance].into_iter().all(f32::is_finite) {
+        return None;
+    }
+    Some((yaw, pitch.clamp(-1.35, 1.35), distance.clamp(1.7, 8.0)))
+}
+
 /// Carry-over очередь запросов превью. `VecDeque`, а не `Vec`: прежний
 /// обход `iter().take(2)` терял третью и далее цель SG/compute до прихода
 /// следующего кадра, а при непрерывном потоке запросов — навсегда.
@@ -1413,13 +1428,25 @@ fn run(
         start_previews(
             &mut mesh_previews.queue,
             &mut mesh_previews.inflight,
-            |(id, _)| {
-                renderer.render_preview_async(
-                    &gfx.device,
-                    &gfx.queue,
-                    &snapshot.meshes,
-                    MeshId(*id),
-                )
+            |(id, key)| {
+                if let Some((yaw, pitch, distance)) = parse_orbit_preview_key(key) {
+                    renderer.render_preview_orbit_async(
+                        &gfx.device,
+                        &gfx.queue,
+                        &snapshot.meshes,
+                        MeshId(*id),
+                        yaw,
+                        pitch,
+                        distance,
+                    )
+                } else {
+                    renderer.render_preview_async(
+                        &gfx.device,
+                        &gfx.queue,
+                        &snapshot.meshes,
+                        MeshId(*id),
+                    )
+                }
             },
         );
 
@@ -2043,5 +2070,19 @@ mod tests {
         q.push("sgpreview:3".into(), (3, "b"), |_| false);
         assert_eq!(q.pop(), Some(("sgpreview:7".to_string(), (7, "a"))));
         assert_eq!(q.pop(), Some(("sgpreview:3".to_string(), (3, "b"))));
+    }
+}
+
+#[cfg(test)]
+mod orbit_preview_key_tests {
+    use super::*;
+    #[test]
+    fn camera_parameters_are_decoded_and_clamped() {
+        let values = parse_orbit_preview_key("orbit:1.5:0.4:3.2:file:meshes/a.gem").unwrap();
+        assert_eq!(values, (1.5, 0.4, 3.2));
+        let clamped = parse_orbit_preview_key("orbit:1:99:999:file:meshes/a.gem").unwrap();
+        assert_eq!(clamped, (1.0, 1.35, 8.0));
+        assert!(parse_orbit_preview_key("file:meshes/a.gem").is_none());
+        assert!(parse_orbit_preview_key("orbit:NaN:0:2.6:file:meshes/a.gem").is_none());
     }
 }

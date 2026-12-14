@@ -2546,3 +2546,26 @@ fn asset_tag_search_and_rename() {
     assert!(settings.remove_asset_tag("meshes/Oak.gem", "vegetation"));
     assert!(!settings.asset_tags.contains_key("meshes/Oak.gem"));
 }
+
+#[test]
+fn offscreen_meshes_do_not_trigger_file_scans_when_building_tile_index() {
+    let mut browser = Browser::default();
+    browser.listing = Some(std::sync::Arc::new(vec![AssetEntry::new(
+        "x.gltf".into(),
+        "meshes/x.gltf".into(),
+        AssetKind::Mesh,
+        None,
+    )]));
+    browser.rebuild_order();
+    assert!(browser.mesh_names.is_empty());
+    assert_eq!(browser.order, vec!["file:meshes/x.gltf"]);
+    browser
+        .mesh_names
+        .insert("meshes/x.gltf".into(), vec!["PartA".into(), "PartB".into()]);
+    browser.render_dirty = true;
+    browser.rebuild_order();
+    assert_eq!(
+        browser.order,
+        vec!["file:meshes/x.gltf#PartA", "file:meshes/x.gltf#PartB"]
+    );
+}
