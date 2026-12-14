@@ -1,24 +1,31 @@
-//! `forward_transparent` — реалтайм-стекло (webray-диэлектрик, 2026-09-24).
+//! Forward transparency is split into two resource-contract stages:
+//! `forward_scene_color_pyramid` prepares an immutable, mipmapped HDR
+//! background; `forward_transparent` refracts/reflects that snapshot into
+//! `fogged`. The latter must not read the texture it renders into.
 //!
-//! Прозрачные инстансы (cull-буфер, trans-списки — см. cull.wgsl) рисуются
-//! forward-проходом ПОВЕРХ готового кадра: в этот момент `fogged` уже
-//! содержит сцену с туманом (вход TAA). Два дро:
-//!   1) blit `fogged → scene_color` — копия-исходник (сэмплировать
-//!      attachment нельзя);
-//!   2) glass-дро по trans-спискам indirect: честный Снелл + экранные
-//!      пробы отражения/преломления по scene_color, Шлик-смесь — пишет
-//!      в `fogged` (replace: фон уже внутри преломлённого сэмпла).
-//! Depth read-only, без записи velocity — TAA держит стекло общими клампами.
-//!
-//! Ветка PathTrace (mode 14) пасс пропускает — там кадр рисует трассировщик.
+//! The depth attachment stays read-only and always represents opaque geometry.
+//! Transparent deformable motion is composited after the color pass.
+//! PathTrace and frames without transparent instances skip both stages.
 
 use crate::debug_view::DebugView;
 use crate::resources::{self, CullRegion};
 use crate::stage::FrameContext;
 
-pub fn run(ctx: &mut FrameContext) {
-    if ctx.snapshot.debug_view == DebugView::PathTrace || !ctx.snapshot.glass_enabled {
-        ctx.note_skip("PathTrace или стекло выключено");
+/// Transparent geometry can only originate in the snapshot's transparent
+/// region; shader-graph and submesh draw buckets are derived from these same
+/// instances. Do not copy/mipmap HDR on the common opaque-only path.
+fn transparent_enabled(ctx: &FrameContext) -> bool {
+    ctx.snapshot.debug_view != DebugView::PathTrace
+        && ctx.snapshot.glass_enabled
+        && ctx.snapshot.instances.iter().any(|instance| instance.transparent)
+}
+
+/// Capture the fogged background and generate mipmaps used by transparent
+/// refraction and rough screen-space reflection. No transparent drawing here;
+/// this stage has a distinct producer/consumer edge in the render graph.
+pub fn prepare_scene_color(ctx: &mut FrameContext) {
+    if !transparent_enabled(ctx) {
+        ctx.note_skip("PathTrace, стекло выключено или нет прозрачной геометрии");
         return;
     }
     // 1) Копия сцены (fogged уже готов) — вход сэмплирования стекла.
@@ -84,6 +91,16 @@ pub fn run(ctx: &mut FrameContext) {
         }
     }
 
+}
+
+/// Draw transparent surfaces using the HDR pyramid from the preceding stage.
+/// The source is not modified here; color and per-layer velocity are written
+/// only after the snapshot is fully ready.
+pub fn run(ctx: &mut FrameContext) {
+    if !transparent_enabled(ctx) {
+        ctx.note_skip("PathTrace, стекло выключено или нет прозрачной геометрии");
+        return;
+    }
     // 2) Стекло по trans-спискам куллинга (indirect на меш).
     let stamp = ctx.gpu_stamp("glass forward");
     let rt = &ctx.resources.rt;

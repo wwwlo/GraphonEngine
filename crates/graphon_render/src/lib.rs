@@ -179,6 +179,7 @@ mod tests {
                 "volumetric_fog",
                 "particles_distortion",
                 "material_passes_post_fog",
+                "forward_scene_color_pyramid",
                 "forward_transparent",
                 "surface_flash",
                 "editor_grid",

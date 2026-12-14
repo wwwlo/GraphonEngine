@@ -217,6 +217,7 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "particles_distortion" => ("Частицы: hot-air", PassCategory::Transparent),
         "forward_opaque_base" => ("Forward Opaque Base", PassCategory::Lighting),
         "forward_opaque_resolve" => ("Forward Opaque Resolve", PassCategory::Lighting),
+        "forward_scene_color_pyramid" => ("HDR-пирамида стекла", PassCategory::Transparent),
         "forward_transparent" => ("Стекло (forward)", PassCategory::Transparent),
         "surface_flash" => ("Вспышка поверхности", PassCategory::Editor),
         "editor_grid" => ("Сетка редактора", PassCategory::Editor),
@@ -1440,19 +1441,29 @@ fn build_topology() -> Topology {
     w(&mut topo, "material_passes_post_light", "depth");
 
     // --- Стекло -------------------------------------------------------------
+    // HDR grab and mip updates happen before transparent color. The pyramid
+    // writes scene_color and the non-base mip levels of gi_applied, never the
+    // texture currently bound as a transparent color attachment.
     r(
         &mut topo,
-        "forward_transparent",
+        "forward_scene_color_pyramid",
         "fogged",
         EdgeKind::SameFrame,
     );
+    r(
+        &mut topo,
+        "forward_scene_color_pyramid",
+        "gi_applied",
+        EdgeKind::SameFrame,
+    );
+    w(&mut topo, "forward_scene_color_pyramid", "scene_color");
+    w(&mut topo, "forward_scene_color_pyramid", "gi_applied");
     r(
         &mut topo,
         "forward_transparent",
         "cull_list",
         EdgeKind::SameFrame,
     );
-    w(&mut topo, "forward_transparent", "scene_color");
     r(
         &mut topo,
         "forward_transparent",
@@ -2231,6 +2242,32 @@ mod tests {
     }
 
     /// Screen-space opaque shading must trace the surface described by GBuffer.
+    /// The scene-color grab must be a separate producer, ordered after fog
+    /// and post-fog passes but before transparent draws and temporal resolve.
+    #[test]
+    fn forward_transparency_reads_completed_scene_pyramid() {
+        let topo = topology();
+        let passes = crate::default_stages();
+        let index = |name| passes.iter().position(|stage| stage.name == name).unwrap();
+        assert!(index("volumetric_fog") < index("forward_scene_color_pyramid"));
+        assert!(index("particles_distortion") < index("forward_scene_color_pyramid"));
+        assert!(index("material_passes_post_fog") < index("forward_scene_color_pyramid"));
+        assert!(index("forward_scene_color_pyramid") < index("forward_transparent"));
+        assert!(index("forward_transparent") < index("taa"));
+
+        let pyramid = topo.pass("forward_scene_color_pyramid");
+        let glass = topo.pass("forward_transparent");
+        let scene = topo.resource("scene_color");
+        let fogged = topo.resource("fogged");
+        let gi = topo.resource("gi_applied");
+        assert!(topo.reads.contains(&(pyramid, fogged, EdgeKind::SameFrame)));
+        assert!(topo.reads.contains(&(pyramid, gi, EdgeKind::SameFrame)));
+        assert!(topo.writes.contains(&(pyramid, scene)));
+        assert!(topo.reads.contains(&(glass, scene, EdgeKind::SameFrame)));
+        assert!(!topo.writes.contains(&(glass, scene)));
+        assert!(topo.writes.contains(&(glass, fogged)));
+    }
+
     /// Glass-composited depth is reserved for its own transparent consumers.
     #[test]
     fn opaque_screen_space_stages_read_opaque_depth() {

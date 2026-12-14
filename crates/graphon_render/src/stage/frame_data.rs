@@ -598,6 +598,13 @@ pub fn default_stages() -> Vec<Stage> {
             name: "material_passes_post_fog",
             run: crate::passes::material_passes::run_post_fog,
         },
+        // Immutable HDR grab + mips: after all fog/distortion/post-fog
+        // writers, before refractive transparent draw. This resource producer
+        // is independently visible to scheduling and GPU profiling.
+        Stage {
+            name: "forward_scene_color_pyramid",
+            run: crate::passes::forward::prepare_scene_color,
+        },
         Stage {
             name: "forward_transparent",
             run: crate::passes::forward::run,
