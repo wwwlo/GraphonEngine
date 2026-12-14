@@ -899,7 +899,7 @@ pub(crate) fn fill_layer(
         grid.insert(hit, spacing);
     }
     if accepted == before {
-        return false;
+        return true; // Детерминированный повтор без лишней Undo-команды.
     }
     let after = accepted.clone();
     if let Some(target) = world.instances[idx].scatter.as_mut()
@@ -1829,6 +1829,93 @@ mod tests {
             host.layers[0].points.is_empty() && host.layers[1].points.is_empty(),
             "undo откатил оба слоя"
         );
+    }
+
+ 
+    #[test]
+    fn spacing_grid_uses_larger_radius_and_neighbouring_cells() {
+        let mut grid = ScatterSpacingGrid::new(1.0);
+        grid.insert(vec3(0.9, 0.0, 0.0), 0.8);
+        assert!(grid.conflicts(vec3(1.2, 0.0, 0.0), 0.1));
+        assert!(grid.conflicts(vec3(0.2, 0.0, 0.0), 0.1));
+        assert!(!grid.conflicts(vec3(1.8, 0.0, 0.0), 0.1));
+    }
+
+    #[test]
+    fn fill_samples_all_variants_and_reseed_changes_positions() {
+        let mut world = demo_world();
+        let mut session = test_session();
+        session.selected = Some(0);
+        let mut ty = crate::world::default_grass_type();
+        ty.variants.push(crate::world::ScatterVariant {
+            mesh: graphon_render::mesh::MeshId::CUBE,
+            material: None,
+            material_asset: 0,
+        });
+        ty.density = 80.0;
+        world.instances[0].scatter = Some(crate::world::ScatterHost {
+            types: vec![ty],
+            layers: vec![Default::default()],
+        });
+        assert!(fill_layer(&mut session, &mut world, 0, 0));
+        let a = world.instances[0].scatter.as_ref().unwrap().layers[0].points.clone();
+        assert!(a.len() > 5);
+        assert!(a.iter().all(|p| p.scale > 0.0 && p.variant < 2));
+        assert!(a.iter().any(|p| p.variant == 0));
+        assert!(a.iter().any(|p| p.variant == 1));
+        session.grass.fill_seed += 1;
+        assert!(fill_layer(&mut session, &mut world, 0, 0));
+        let b = &world.instances[0].scatter.as_ref().unwrap().layers[0].points;
+        assert_ne!(&a, b);
+    }
+
+    #[test]
+    fn keep_apart_rejects_points_from_other_layers() {
+        let mut world = demo_world();
+        let mut session = test_session();
+        session.selected = Some(0);
+        session.grass.keep_apart_layers = true;
+        let mut ty = crate::world::default_grass_type();
+        ty.density = 30.0;
+        ty.spacing = 2.0;
+        world.instances[0].scatter = Some(crate::world::ScatterHost {
+            types: vec![ty.clone(), ty],
+            layers: vec![
+                Default::default(),
+                crate::scene::GesScatterLayer {
+                    type_index: 1,
+                    points: Vec::new(),
+                },
+            ],
+        });
+        assert!(fill_layer(&mut session, &mut world, 0, 0));
+        // Тот же хост, но второй слой не должен насаживаться поверх первого.
+        let _ = fill_layer(&mut session, &mut world, 0, 1);
+        let host = world.instances[0].scatter.as_ref().unwrap();
+        for p in &host.layers[0].points {
+            for q in &host.layers[1].points {
+                assert!(
+                    Vec3::from_array(p.pos).distance(Vec3::from_array(q.pos)) >= 2.0 - 1e-4,
+                    "проверка Keep Apart между слоями"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn single_places_exactly_one_and_undo_removes_it() {
+        let mut world = demo_world();
+        let mut session = test_session();
+        session.selected = Some(0);
+        session.grass.mode = GrassMode::Single;
+        world.instances[0].grass = Some(Default::default());
+        session.grass_press(&mut world, CENTER, SIZE);
+        session.grass_move(&mut world, (CENTER.0 + 80.0, CENTER.1), SIZE);
+        session.grass_release(&mut world);
+        assert_eq!(world.instances[0].grass.as_ref().unwrap().points.len(), 1);
+        let cmd = session.undo.last().cloned().expect("Single undo");
+        crate::editor::undo::apply_command(&mut world, &cmd, true).expect("undo");
+        assert!(world.instances[0].grass.as_ref().unwrap().points.is_empty());
     }
 
     /// Фильтры поверхностей (UE Foliage «Фильтры»): «Прозрачный» выкл —
