@@ -4,6 +4,12 @@
 Связанная спецификация: [RENDER_PIPELINE.md](RENDER_PIPELINE.md).
 Базовый снимок для планирования: `aacb8fe61d7fd23634da7a75c706f34b546495d4` (HEAD при подготовке документа).
 
+## P0 обновление 14.12.2026 — новая архитектура глубины, стекла и проверок
+
+**Статус: код опубликован в master; интеграционная проверка заблокирована ограничением Desktop Commander.** Введены отдельные `OpaqueDepth` / `TransparentDepth` / `CompositeDepth`, `composite_depth` и `composite_depth_late`, `forward_transparent` / `forward_refraction` / `forward_transparency_resolve`, собственный HDR-буфер стекла, тестовая .ges и Shader Graph Alpha/Additive, статические тесты ресурсных конфликтов и скрипт полного GPU A/B. Подробнее в [FORWARD_P0_VALIDATION.md](FORWARD_P0_VALIDATION.md).
+
+**Пункты P0 не закрываются автоматически по наличию кода:** в отчёте ниже приведён исторический аудит **до** этих коммитов. Нужна повторная Debug/Release сборка, полный тестовый прогон, GPU validation и визуальное сравнение. Glass DepthOnly использует общую vertex-стадию, но пока не повторяет fragment alpha discard SG. Глобальный GPU-sort, multilayer OIT и полная Skinned/Morph/Cloth/Tear/LOD матрица остаются открытыми.
+
 ## 0. Статус реализации — аудит 14.12.2026
 
 **Важно:** это статус исходников на дату аудита, а не утверждение о полном завершении этапов.
