@@ -1595,20 +1595,26 @@ fn default_material_asset(world: &mut World) -> u64 {
             return 0;
         }
     }
-    let Some(uid) = crate::asset_ids::ensure_uid(&file, crate::asset_ids::MetaKind::Material)
-    else {
+    if crate::asset_ids::ensure_uid(&file, crate::asset_ids::MetaKind::Material).is_none() {
         log::warn!("Default.gmat: .meta не записан");
         return 0;
-    };
+    }
     let rel = file
         .strip_prefix(crate::asset_ids::ASSETS_ROOT)
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_default();
-    // Прогрузка в мир: extract резолвит по uid, инспектор показывает имя.
-    if world.material_asset_uid_of(&rel).is_none() {
-        world.load_material_asset(&rel).unwrap_or(uid);
+    // Монтирование модов может перенаправить rel на другой физический ассет
+    // с другим uid. Объект обязан ссылаться на uid, зарегистрированный в World.
+    if let Some(loaded_uid) = world.material_asset_uid_of(&rel) {
+        return loaded_uid;
     }
-    uid
+    match world.load_material_asset(&rel) {
+        Ok(loaded_uid) => loaded_uid,
+        Err(e) => {
+            log::warn!("Default.gmat: загрузка: {e}");
+            0
+        }
+    }
 }
 
 /// Трансформ спавна с посадкой на поверхность: пивот ТОЧНО в точке касания
