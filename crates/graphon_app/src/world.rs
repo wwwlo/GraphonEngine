@@ -551,6 +551,8 @@ pub struct ScatterType {
     /// Мультимеш-слой: 1..N вариантов; пустой вектор недопустим (рантайм
     /// всегда держит ≥1, загрузчик нормализует легаси в один вариант).
     pub variants: Vec<ScatterVariant>,
+    /// Неотрицательные веса вариантов; пустой список — равные доли.
+    pub variant_weights: Vec<f32>,
     /// Целевая плотность кисти/заливки, шт/м².
     pub density: f32,
     /// Минимальная дистанция между точками, м.
@@ -595,6 +597,7 @@ pub fn default_grass_type() -> ScatterType {
             material: None,
             material_asset: 0,
         }],
+        variant_weights: Vec::new(),
         density: 50.0,
         spacing: 0.15,
         slope_max_deg: 90.0,
