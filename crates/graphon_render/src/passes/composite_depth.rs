@@ -36,9 +36,12 @@ pub fn run(ctx: &mut FrameContext) {
 /// early composite. Re-resolve once immediately after their color pass.
 pub fn run_late(ctx: &mut FrameContext) {
     if !ctx.snapshot.particles_enabled
-        || !ctx.snapshot.particles.draws.iter().any(|draw| {
-            draw.visible && draw.count > 0 && draw.depth_write
-        })
+        || !ctx
+            .snapshot
+            .particles
+            .draws
+            .iter()
+            .any(|draw| draw.visible && draw.count > 0 && draw.depth_write)
     {
         ctx.note_skip("нет частиц, изменяющих TransparentDepth");
         return;

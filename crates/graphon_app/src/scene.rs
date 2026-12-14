@@ -3075,50 +3075,63 @@ nodes:
         let scene = SceneData::load(path.to_str().unwrap(), &registry)
             .expect("P0 Forward integration scene");
         assert!(
-            scene.objects.iter().any(|object| {
-                !object.transparent && object.material.forward
-            }),
+            scene
+                .objects
+                .iter()
+                .any(|object| { !object.transparent && object.material.forward }),
             "missing opaque Forward raster coverage",
         );
         assert!(
-            scene.objects.iter().any(|object| {
-                !object.transparent && !object.material.forward
-            }),
+            scene
+                .objects
+                .iter()
+                .any(|object| { !object.transparent && !object.material.forward }),
             "missing Deferred opaque geometry",
         );
         assert!(
-            scene.objects.iter().any(|object| {
-                object.transparent && object.material.transmission > 0.0
-            }),
+            scene
+                .objects
+                .iter()
+                .any(|object| { object.transparent && object.material.transmission > 0.0 }),
             "missing physically refractive geometry",
         );
         assert!(
-            scene.objects.iter().any(|object| object.transparent
-                && object.material.shader.is_some()),
+            scene
+                .objects
+                .iter()
+                .any(|object| object.transparent && object.material.shader.is_some()),
             "missing Shader Graph transparent geometry",
         );
         assert!(
-            scene.objects.iter().any(|object| {
-                object.material.forward && object.material.alpha_hashed
-            }),
+            scene
+                .objects
+                .iter()
+                .any(|object| { object.material.forward && object.material.alpha_hashed }),
             "missing Forward hashed-alpha coverage",
         );
         assert!(
-            scene.objects.iter().any(|object| object.material.emissive > 0.0),
+            scene
+                .objects
+                .iter()
+                .any(|object| object.material.emissive > 0.0),
             "missing SSR/GI emitter",
         );
         assert!(
             scene.objects.iter().any(|object| {
                 object.animation.is_some()
                     && object.material.forward
-                    && object.surfaces.iter().all(|surface| surface.material.forward)
+                    && object
+                        .surfaces
+                        .iter()
+                        .all(|surface| surface.material.forward)
             }),
             "missing skinned animation with Forward material on every surface",
         );
         assert!(
-            scene.objects.iter().any(|object| {
-                object.transparent && object.material.tess.is_some()
-            }),
+            scene
+                .objects
+                .iter()
+                .any(|object| { object.transparent && object.material.tess.is_some() }),
             "missing transparent tessellated geometry",
         );
     }

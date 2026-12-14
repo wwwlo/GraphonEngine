@@ -31,9 +31,9 @@ pub mod vertex_composition;
 pub mod passes {
     pub mod blit;
     pub mod bloom;
+    pub mod composite_depth;
     pub mod cull;
     pub mod custom_indirect;
-    pub mod composite_depth;
     pub mod decals;
     pub mod depth_pyramid;
     pub mod dlaa;

@@ -19,8 +19,7 @@ fn forward_p0_glass_alpha_and_additive_assets_compile() {
         let graph = ShaderGraph::from_gsg_str(yaml).expect("P0 Glass .gsg");
         assert_eq!(graph.kind, SgKind::Glass);
         assert_eq!(graph.render_state.blend, expected_blend);
-        let source = fragment_source(GLASS_WGSL, Some(&graph))
-            .expect("Glass source composition");
+        let source = fragment_source(GLASS_WGSL, Some(&graph)).expect("Glass source composition");
         validate_wgsl(&source).expect("Glass WGSL must validate");
         assert!(source.contains("let sg_glass_alpha = "));
         assert!(source.contains("return vec4f(sg_glass_color, sg_glass_alpha);"));

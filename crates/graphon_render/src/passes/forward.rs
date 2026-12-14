@@ -18,7 +18,11 @@ use crate::stage::FrameContext;
 pub(super) fn transparent_enabled(ctx: &FrameContext) -> bool {
     ctx.snapshot.debug_view != DebugView::PathTrace
         && ctx.snapshot.glass_enabled
-        && ctx.snapshot.instances.iter().any(|instance| instance.transparent)
+        && ctx
+            .snapshot
+            .instances
+            .iter()
+            .any(|instance| instance.transparent)
 }
 
 /// Capture the fogged background and generate mipmaps used by transparent
@@ -228,7 +232,10 @@ fn draw_phase(ctx: &mut FrameContext, refraction: bool) {
                     }
                     _ => {
                         pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                        pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.set_index_buffer(
+                            gpu.index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
                     }
                 }
                 pass.set_bind_group(

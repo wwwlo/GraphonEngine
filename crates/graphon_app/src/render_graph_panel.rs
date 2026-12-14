@@ -1049,7 +1049,7 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         "glass_depth" => flag(ui, &mut world.glass_depth_enabled, "TransparentDepth"),
         "composite_depth" | "composite_depth_late" => {
             ui.weak("CompositeDepth = min(OpaqueDepth, TransparentDepth)");
-        },
+        }
         // The HDR pyramid is a required producer of the transparent pass:
         // exposing an independent toggle would leave its consumers sampling
         // stale frame data. Both stages share the same world-level switch.
@@ -1061,13 +1061,13 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         "forward_refraction" => flag(ui, &mut world.glass_enabled, "Преломление"),
         "forward_transparency_resolve" => {
             flag(ui, &mut world.glass_enabled, "Resolve прозрачности");
-        },
+        }
         "forward_opaque_base" => {
             ui.weak("Непрозрачный Forward — до SSR/GI (по материалам)");
         }
         "forward_opaque_resolve" => {
             ui.weak("Поздние экранные ноды Forward — после SSR/GI");
-        },
+        }
         "taa" => flag(ui, &mut world.taa_enabled, "TAA"),
         "cas_sharpen" => flag(ui, &mut world.cas_enabled, "CAS"),
         "dlaa_edge" | "dlaa_fuse" => {

@@ -5170,7 +5170,10 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
     }
 
     /// Мутабельное состояние тесселяции (стадия tessellate помечает заполненным).
-    pub(crate) fn tess_state_mut(&mut self, id: MeshId) -> Option<&mut super::frame_types::TessGpuState> {
+    pub(crate) fn tess_state_mut(
+        &mut self,
+        id: MeshId,
+    ) -> Option<&mut super::frame_types::TessGpuState> {
         self.tess_states.get_mut(&id)
     }
 

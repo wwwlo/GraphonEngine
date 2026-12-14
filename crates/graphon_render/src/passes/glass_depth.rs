@@ -20,9 +20,10 @@ pub fn run(ctx: &mut FrameContext) {
     }
     // The target must be initialized even when glass is disabled, so the
     // composite resolve can always run without a stale previous-frame layer.
-    let enabled = ctx.snapshot.glass_depth_enabled
-        && super::forward::transparent_enabled(ctx);
-    let stamp = enabled.then(|| ctx.gpu_stamp("transparent depth")).flatten();
+    let enabled = ctx.snapshot.glass_depth_enabled && super::forward::transparent_enabled(ctx);
+    let stamp = enabled
+        .then(|| ctx.gpu_stamp("transparent depth"))
+        .flatten();
     let rt = &ctx.resources.rt;
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("transparent depth"),

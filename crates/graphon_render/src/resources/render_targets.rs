@@ -1296,31 +1296,32 @@ impl RenderTargets {
                 bind_group_layouts: &[Some(&transparency_layout)],
                 immediate_size: 0,
             });
-        let transparency_resolve_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("transparency color resolve"),
-            layout: Some(&transparency_pipeline_layout),
-            vertex: VertexState {
-                module: &transparency_shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(FragmentState {
-                module: &transparency_shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::light_buffer_format(),
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let transparency_resolve_pipeline =
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("transparency color resolve"),
+                layout: Some(&transparency_pipeline_layout),
+                vertex: VertexState {
+                    module: &transparency_shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &transparency_shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(ColorTargetState {
+                        format: gbuffer_spec::light_buffer_format(),
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
         let this = Self {
             size: internal,
             full_size: full,

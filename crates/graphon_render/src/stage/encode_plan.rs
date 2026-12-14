@@ -607,12 +607,11 @@ impl EncodePlan {
 /// CompositeDepth must not read an uninitialized TransparentDepth when a
 /// user explicitly disables the depth producer through GRAPHON_SG_SKIP.
 /// The opaque-only fallback would otherwise sample previous-frame glass.
-fn enforce_composite_depth_dependencies(
-    stage_names: &[&str],
-    skips: &mut [Option<&'static str>],
-) {
+fn enforce_composite_depth_dependencies(stage_names: &[&str], skips: &mut [Option<&'static str>]) {
     let source = stage_names.iter().position(|name| *name == "glass_depth");
-    let resolve = stage_names.iter().position(|name| *name == "composite_depth");
+    let resolve = stage_names
+        .iter()
+        .position(|name| *name == "composite_depth");
     if let Some(resolve) = resolve {
         if let Some(source) = source {
             // Always initialize transparent depth if the composite resolve
@@ -629,7 +628,10 @@ fn enforce_composite_depth_dependencies(
     }
     // A later composite pass reads the same transparent surface after the
     // particles pass has optionally written cutout depth into it.
-    if let Some(late) = stage_names.iter().position(|name| *name == "composite_depth_late") {
+    if let Some(late) = stage_names
+        .iter()
+        .position(|name| *name == "composite_depth_late")
+    {
         if let Some(source) = source {
             if source >= late || skips[source].is_some() {
                 skips[late] = Some("нет валидной прозрачной глубины");
@@ -791,10 +793,7 @@ mod tests {
         assert!(skips[1].is_none());
 
         let mut reversed = vec![None; 2];
-        enforce_composite_depth_dependencies(
-            &["composite_depth", "glass_depth"],
-            &mut reversed,
-        );
+        enforce_composite_depth_dependencies(&["composite_depth", "glass_depth"], &mut reversed);
         assert_eq!(reversed[0], Some("нет валидной прозрачной глубины"));
     }
 
@@ -925,7 +924,10 @@ mod tests {
         // These swaps preserve every D0/C0/D1/D2 anchor, but violate
         // current-frame radiance and transparency resource dependencies.
         let mut opaque = all.clone();
-        let base = opaque.iter().position(|n| *n == "forward_opaque_base").unwrap();
+        let base = opaque
+            .iter()
+            .position(|n| *n == "forward_opaque_base")
+            .unwrap();
         let ssr = opaque.iter().position(|n| *n == "ssr").unwrap();
         opaque.swap(base, ssr);
         assert!(FrameSchedule::canonical(&opaque).is_none());
@@ -964,10 +966,7 @@ mod tests {
         assert_eq!(skips[2], Some("нет готовой HDR-пирамиды прозрачности"));
 
         let mut missing = vec![None; 2];
-        enforce_forward_transparency_dependencies(
-            &["forward_transparent", "taa"],
-            &mut missing,
-        );
+        enforce_forward_transparency_dependencies(&["forward_transparent", "taa"], &mut missing);
         assert_eq!(missing[0], Some("нет готовой HDR-пирамиды прозрачности"));
 
         let mut backward = vec![None; 2];

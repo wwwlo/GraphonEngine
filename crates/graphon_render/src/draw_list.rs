@@ -29,15 +29,8 @@ pub fn sort_transparent(calls: &mut [DrawCall]) {
 /// Sort transparent instances within each Shader Graph / section bucket by
 /// view-space depth, far to near. A stable instance-index tie breaker makes
 /// the result deterministic even when positions coincide.
-pub(crate) fn sort_transparent_indices(
-    indices: &mut [u32],
-    depth: impl Fn(u32) -> f32,
-) {
-    indices.sort_unstable_by(|a, b| {
-        depth(*b)
-            .total_cmp(&depth(*a))
-            .then_with(|| a.cmp(b))
-    });
+pub(crate) fn sort_transparent_indices(indices: &mut [u32], depth: impl Fn(u32) -> f32) {
+    indices.sort_unstable_by(|a, b| depth(*b).total_cmp(&depth(*a)).then_with(|| a.cmp(b)));
 }
 
 /// Прозрачные стекольные бакеты Shader Graph: back-to-front по дальнему

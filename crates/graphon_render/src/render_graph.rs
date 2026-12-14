@@ -1409,7 +1409,12 @@ fn build_topology() -> Topology {
     // --- Прозрачное и атмосфера ------------------------------------------------
     r(&mut topo, "particles", "depth", EdgeKind::SameFrame);
     r(&mut topo, "particles", "depth_fade", EdgeKind::SameFrame);
-    r(&mut topo, "particles", "depth_transparent", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "particles",
+        "depth_transparent",
+        EdgeKind::SameFrame,
+    );
     r(&mut topo, "particles", "velocity", EdgeKind::SameFrame);
     r(&mut topo, "particles", "mask", EdgeKind::SameFrame);
     r(&mut topo, "particles", "gi_applied", EdgeKind::SameFrame);
@@ -2309,10 +2314,7 @@ mod tests {
         }));
 
         let buffer = topo.resource("light_buffer");
-        let war = topo.concurrent_hazards(
-            alone("ssr"),
-            alone("forward_opaque_resolve"),
-        );
+        let war = topo.concurrent_hazards(alone("ssr"), alone("forward_opaque_resolve"));
         // A later resource writer cannot race with an earlier reader; the
         // merged-HDR Late Resolve path does not write light_buffer.
         assert!(!war.contains(&ConcurrentHazard {
@@ -2320,10 +2322,7 @@ mod tests {
             kind: ConcurrentHazardKind::WriteAfterRead,
         }));
 
-        let war = topo.concurrent_hazards(
-            alone("ssr"),
-            alone("post_composite"),
-        );
+        let war = topo.concurrent_hazards(alone("ssr"), alone("post_composite"));
         assert!(!war.iter().any(|hazard| hazard.resource == buffer
             && hazard.kind == ConcurrentHazardKind::WriteAfterRead));
 
@@ -2407,7 +2406,9 @@ mod tests {
         let refraction = topo.pass("forward_refraction");
         let resolve = topo.pass("forward_transparency_resolve");
         assert!(topo.writes.contains(&(glass, trans)));
-        assert!(topo.reads.contains(&(refraction, scene, EdgeKind::SameFrame)));
+        assert!(topo
+            .reads
+            .contains(&(refraction, scene, EdgeKind::SameFrame)));
         assert!(topo.writes.contains(&(refraction, trans)));
         assert!(topo.reads.contains(&(resolve, trans, EdgeKind::SameFrame)));
         assert!(topo.writes.contains(&(resolve, fogged)));
@@ -2529,26 +2530,26 @@ mod tests {
         let transparent = topo.resource("depth_transparent");
         assert_ne!(transparent, depth);
         assert_ne!(transparent, merged);
-        assert!(topo.writes.contains(&(topo.pass("glass_depth"), transparent)));
-        assert!(topo.reads.contains(&(
-            topo.pass("composite_depth"),
-            depth,
-            EdgeKind::SameFrame,
-        )));
+        assert!(topo
+            .writes
+            .contains(&(topo.pass("glass_depth"), transparent)));
+        assert!(topo
+            .reads
+            .contains(&(topo.pass("composite_depth"), depth, EdgeKind::SameFrame,)));
         assert!(topo.reads.contains(&(
             topo.pass("composite_depth"),
             transparent,
             EdgeKind::SameFrame,
         )));
-        assert!(topo.writes.contains(&(topo.pass("composite_depth"), merged)));
+        assert!(topo
+            .writes
+            .contains(&(topo.pass("composite_depth"), merged)));
         assert!(!topo.writes.contains(&(topo.pass("glass_depth"), merged)));
         let particles = topo.pass("particles");
         let late = topo.pass("composite_depth_late");
-        assert!(topo.reads.contains(&(
-            late,
-            transparent,
-            EdgeKind::SameFrame,
-        )));
+        assert!(topo
+            .reads
+            .contains(&(late, transparent, EdgeKind::SameFrame,)));
         assert!(topo.writes.contains(&(particles, transparent)));
         assert!(topo.writes.contains(&(late, merged)));
         assert!(!topo.writes.contains(&(particles, depth)));
