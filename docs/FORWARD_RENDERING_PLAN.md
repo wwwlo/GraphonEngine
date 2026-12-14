@@ -1,7 +1,7 @@
 # GraphonEngine — план исправления Forward Rendering
 
 Исходный план: 2026-12-11, база `master`. Текущая рабочая ветка: `feature/forward-pass-ordering`.
-Статус на 2026-12-13: частичная реализация Forward Opaque в коммитах `40ab5ca1`–`de064004`; проведён аудит зависимостей и исправлено смешение стеклянной глубины с opaque-GBuffer в SSR/GI/AO. Все 30 этапов ещё не завершены и не проверены.
+Статус на 2026-12-14: частичная реализация Forward Opaque в коммитах `40ab5ca1`–`de064004`; проведён аудит зависимостей и исправлено смешение стеклянной глубины с opaque-GBuffer в SSR/GI/AO. Все 30 этапов ещё не завершены и не проверены.
 Проверки: `cargo test -p graphon_render --lib` на ревизии исправления глубины — 958 passed, 9 ignored. Baseline `ssr_temporal_smoke` на RTX 4070 Ti — **FAILED** (E64/E1 0,46; неверная прямоугольная sky-mask дала 14,77). После исправления маски и перехода SSR на R2-джиттер GPU smoke — **OK** (E1 0,705; E64 0,353; sky diff 0,77; логи в `logs/forward_stage4_ssr_r2_gpu_20261213.log`). Дополнительно устранено предупреждение wgpu об отсутствии `@invariant` на clip-позиции motion overlay с `CompareFunction::Equal`: `cargo test -p graphon_render --lib` — **959 passed, 9 ignored**, повторный `ssr_temporal_smoke` — **exit 0**, предупреждение отсутствует. Реальная SSR-матрица Deferred/Forward (4 комбинации источника/приёмника) — `SSR_MATRIX OK`, exit 0, относительный разброс вклада 2,8% на тестовой сцене; `logs/forward_stage4_ssr_matrix_gpu_20261213.log`. 14.12.2026: изолированный `gi_accum_smoke` после исключения чужих SSR/TAA-историй — **OK** (1,787 → 0,040, exit 0); отдельная `GRAPHON_GI_MATRIX=1` — **4/4 OK**, вклад GI 15,743–17,470 на RTX 4070 Ti, exit 0 (см. [аудит](FORWARD_RENDERING_AUDIT_20261213.md) и `logs/forward_stage5_gi_*_20261214.log`). Полный GPU A/B комплексной Forward сцены ещё не проведён; все 30 этапов по полным критериям не закрыты.
 Аудит: [FORWARD_RENDERING_AUDIT_20261213.md](FORWARD_RENDERING_AUDIT_20261213.md).
 Связанная спецификация: [RENDER_PIPELINE.md](RENDER_PIPELINE.md).
@@ -68,8 +68,9 @@ HDR Post Processing / Tone Mapping / UI / Present
 ## 4. Фаза I — Forward Opaque (этапы 1–6, P0)
 
 ### Этап 1. Аудит зависимостей конвейера
-- [ ] Инвентаризировать чтения/записи light_buffer, gi_applied, ssr_acc, ssr_delta, depth_merged, G-Buffer и history. Проверить bind groups, форматы, usage, async queue/split schedule и debug/pathtrace gates.
-- [ ] Классифицировать графы, требующие текущие SSR/GI; фиксировать исходные GPU-замеры, изображения и настройки.
+- [x] Инвентаризировать чтения/записи light_buffer, gi_applied, ssr_acc, ssr_delta, depth_merged, G-Buffer и history. Проверить bind groups, форматы, usage, async queue/split schedule и debug/pathtrace gates.
+- [x] Классифицировать графы, требующие текущие SSR/GI; фиксировать исходные GPU-замеры, изображения и настройки.
+- 14.12.2026 — [карта и замер](FORWARD_RENDERING_AUDIT_20261213.md) на RTX 4070 Ti, четыре варианта SSRTGI по 120 кадров, лог `logs/forward_profile_20261214.log`. Резидентная VRAM и полная сцена остаются для этапов 26 и 29.
 - Критерий: карта зависимостей, список циклов/рисков и воспроизводимый baseline (либо явно зарегистрированный blocker).
 
 ### Этап 2. Forward Geometry Prepass

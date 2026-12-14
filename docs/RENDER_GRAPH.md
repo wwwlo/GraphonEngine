@@ -49,6 +49,10 @@ feedback-петли предыдущего кадра пунктирными д�
   `FrameReport`/`ReportSlot`. Рёбра SameFrame образуют строгий DAG
   (тест на ацикличность); аддитивные аккумуляторы с `LoadOp::Load`
   (light_buffer) зависимостью не считаются — порядок задаёт список стадий.
+  У Forward Opaque Base и Resolve общие входы освещения (теневая история,
+  локальные и контактные тени, AO, пробы). Resolve получает также те же
+  экранные ресурсы, что custom_indirect, включая SH, mask и GBuffer1.
+  Чтение gi_applied в этой паре обозначает Load целевого mip.
   Hot-air выделен в `particles_distortion`: читает/пишет `fogged` и grab
   `scene_color` после `volumetric_fog`, а `forward_transparent` ниже повторно
   копирует обновлённый `fogged` для стекла — feedback-петли внутри pass нет.

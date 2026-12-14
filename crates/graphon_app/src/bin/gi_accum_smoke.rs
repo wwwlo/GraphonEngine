@@ -217,6 +217,78 @@ fn write_png(path: &std::path::Path, bgra: &[u8]) {
     writer.write_image_data(&flat).expect("png data");
 }
 
+fn percentile(sorted: &[f64], percent: usize) -> f64 {
+    sorted[(sorted.len() * percent).div_ceil(100) - 1]
+}
+
+#[test]
+fn nearest_rank_includes_tail_samples() {
+    let samples: Vec<_> = (1..=120).map(f64::from).collect();
+    assert_eq!(percentile(&samples, 95), 114.0);
+    assert_eq!(percentile(&samples, 99), 119.0);
+}
+
+/// Serial offscreen latency, excluding extract, screenshots and report processing.
+/// GPU timestamps cover instrumented passes only, not queue idle time.
+fn profile_variant(
+    world: &mut World,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    view: &wgpu::TextureView,
+    has_forward: bool,
+) {
+    const SAMPLES: usize = 120;
+    let mut wall = Vec::with_capacity(SAMPLES);
+    let mut passes = std::collections::BTreeMap::<String, f64>::new();
+    for i in 0..WARMUP + SAMPLES {
+        world.time_s += 1.0 / 60.0;
+        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        let start = std::time::Instant::now();
+        queue.submit([renderer.render(device, queue, &snapshot, view, (WIDTH, HEIGHT), false)]);
+        renderer.service_gpu_timer(device);
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("GPU completion");
+        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+        renderer.service_gpu_timer(device);
+        let report = renderer.take_frame_report().expect("frame report");
+        if i < WARMUP {
+            continue;
+        }
+        wall.push(elapsed);
+        let mut timed = false;
+        for stage in report.stages {
+            for (name, ms) in stage.sub_passes.into_iter().zip(stage.pass_gpu_ms) {
+                assert!(ms.is_finite() && ms >= 0.0);
+                timed |= ms > 0.0;
+                *passes.entry(name).or_default() += f64::from(ms);
+            }
+        }
+        assert!(timed, "missing GPU timestamps");
+    }
+    assert_eq!(passes.contains_key("forward lit"), has_forward);
+    assert!(
+        !passes.contains_key("forward opaque resolve"),
+        "standard materials must not redraw"
+    );
+    wall.sort_by(f64::total_cmp);
+    let mean = wall.iter().sum::<f64>() / SAMPLES as f64;
+    println!("PROFILE samples={SAMPLES} warmup={WARMUP} mean_ms={mean:.3} p95_ms={:.3} p99_ms={:.3} serial_fps={:.2} timed_gpu_ms={:.3}",
+        percentile(&wall,95), percentile(&wall,99), 1000.0/mean, passes.values().sum::<f64>() / SAMPLES as f64);
+    if let Some(memory) = device.generate_allocator_report() {
+        println!(
+            "WGPU allocated_bytes={} reserved_bytes={}",
+            memory.total_allocated_bytes, memory.total_reserved_bytes
+        );
+    } else {
+        println!("WGPU allocator report unavailable");
+    }
+    for (name, total) in passes {
+        println!("GPU {name} mean_ms={:.5}", total / SAMPLES as f64);
+    }
+}
+
 /// GPU smoke для всех сочетаний render path на источнике и приёмнике GI.
 /// A/B сравнивается при одинаковой геометрии, камере и свете; меняются
 /// только флаг forward и режим SSRTGI. Отдельная команда:
@@ -283,6 +355,17 @@ fn run_gi_matrix(
             target_view,
             bufs,
         );
+        if device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            println!("PROFILE receiver_forward={receiver_forward} source_forward={source_forward}");
+            profile_variant(
+                &mut trial,
+                device,
+                queue,
+                renderer,
+                target_view,
+                receiver_forward || source_forward,
+            );
+        }
         let off_luma = mean_luma(&off);
         let on_luma = mean_luma(&on);
         deltas[index] = on_luma - off_luma;
@@ -332,8 +415,24 @@ fn main() {
         ..Default::default()
     }))
     .expect("нет GPU-адаптера");
+    let profile = std::env::var("GRAPHON_GI_PROFILE").as_deref() == Ok("1");
+    let mut required_features = wgpu::Features::empty();
+    if profile {
+        let info = adapter.get_info();
+        println!(
+            "PROFILE {} {:?} {WIDTH}x{HEIGHT} SSRTGI",
+            info.name, info.backend
+        );
+        assert!(
+            adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY),
+            "profiling requires GPU timestamps"
+        );
+        required_features |= wgpu::Features::TIMESTAMP_QUERY;
+        graphon_render::gpu_timer::set_gpu_timing(true);
+    }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("gi accum smoke"),
+        required_features,
         required_limits: graphon_gfx::desktop_limits(&adapter),
         ..Default::default()
     }))
@@ -368,7 +467,7 @@ fn main() {
 
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
     let scene = SceneData::from_ges_str(SCENE_YAML, &reg).expect("встроенная сцена");
-    if std::env::var("GRAPHON_GI_MATRIX").as_deref() == Ok("1") {
+    if profile || std::env::var("GRAPHON_GI_MATRIX").as_deref() == Ok("1") {
         let ok = run_gi_matrix(
             &scene,
             &reg,

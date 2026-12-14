@@ -110,3 +110,29 @@ GPU лог: `logs/forward_stage5_gi_matrix_gpu_20261214.log`, результат
 ## Порядок продолжения
 
 Сначала устранить непрозрачные P0-регрессии Forward fill/base/SSR/GI/resolve (этапы 2–6) и подтвердить A/B на одной сцене. Затем унификация освещения (7–10); раздельный контракт глубины/прозрачности (11–16); temporal (17–18); Shader Graph/editor (19–20); планировщик и профилирование (21–26); полная тестовая матрица и production readiness (27–30).
+
+## 14.12.2026 — контрольный замер перед исправлением покрытия Forward SG
+
+Рендер ревизии `8a8ef43b`, Debug, Vulkan, RTX 4070 Ti. В PowerShell из корня worker-05:
+
+```powershell
+$env:GRAPHON_GI_PROFILE="1"
+cargo run -p graphon_app --bin gi_accum_smoke
+```
+
+Встроенная сцена 1280×720, камера и материалы из `gi_accum_smoke`, SSRTGI с накоплением, без SSR, TAA, bloom и автоэкспозиции. В каждой паре сначала снимаются PNG on/off в `artifacts/gi_matrix_*.png`, затем идут 40 кадров прогрева и 120 измерений. Замер включает encode, submit и синхронное ожидание GPU. Extract, чтение изображения и present не входят. GPU — сумма измеренных пассов. Память — выделения аллокатора wgpu, резидентность в VRAM отдельно не измерялась.
+
+| Приёмник / источник | Среднее, мс | p95 | p99 | Кадр/с | GPU, мс | Выделено, байт |
+|---|---:|---:|---:|---:|---:|---:|
+| Deferred / Deferred | 2,535 | 2,653 | 3,126 | 394,42 | 1,034 | 812944368 |
+| Deferred / Forward | 2,562 | 2,674 | 2,768 | 390,31 | 1,025 | 812944368 |
+| Forward / Deferred | 2,587 | 2,684 | 2,779 | 386,55 | 1,045 | 812944368 |
+| Forward / Forward | 2,575 | 2,667 | 2,738 | 388,30 | 1,042 | 815041488 |
+
+Лог `logs/forward_profile_20261214.log`, GI_MATRIX OK, exit 0. Во всех четырёх случаях обычные материалы обошлись без late redraw. Сравнение старого и нового конвейеров на полной сцене остаётся этапом 29.
+
+### Уточнение карты ресурсов
+
+- Оба late-прохода используют одну экранную группу. Помимо GI и SSR её входы включают направленные коэффициенты SH, историю геометрии, mask, GBuffer1 и контактные тени. Forward resolve повторно привязывает группу света с тенями, AO и пробами. Для стандартного Forward base нужен также depth_fade после fade_depth_copy.
+- `light_buffer`, `ssr_hist_a/b` (логический ssr_acc) и mip-цепочка `gi_applied` используют light_buffer_format(). У ssr_delta_a/b всегда RGBA16Float для счётчика в alpha. GI_FORMAT используется для gi и gi_hist с COPY_SRC и COPY_DST соответственно. У depth_merged оба флага копирования и DEPTH_FORMAT. При native async совместное использование задано выборочно в render_targets.rs. Замер выше выполнен с обычным submit.
+- `graph_requires_forward_late_resolve` учитывает достижимые GI/SSR и Directional GI через функции. Отдельные VGSF/contact и неподключённые ноды не требуют позднего draw. PathTrace и material override пропускают оба Forward-прохода. Замыкать зависимость через чтение записываемого mip gi_applied нельзя, сохранение прежних пикселей обеспечивает Load.

@@ -1292,33 +1292,29 @@ fn build_topology() -> Topology {
     // Читает готовые экранные данные кадра: gi (gi_trace), ssr_delta
     // (ssr_accumulate), главную глубину (Equal-redraw) и gi_applied (Load);
     // replace только location 0 — остальной GBuffer не трогается.
-    for res in ["gi", "ssr_delta", "depth", "gi_applied", "cull_list"] {
-        r(&mut topo, "custom_indirect", res, EdgeKind::SameFrame);
+    // Both late layouts sample the same current-frame screen group.
+    // gi_applied is preserved by Load, never sampled from its writable mip.
+    for pass in ["custom_indirect", "forward_opaque_resolve"] {
+        for res in [
+            "gi",
+            "ssr_delta",
+            "depth",
+            "gi_applied",
+            "cull_list",
+            "gi_sh_filtered_0",
+            "gi_sh_filtered_y",
+            "gi_sh_filtered_z",
+            "gi_sh_filtered_x",
+            "gi_sh_geometry_history",
+            "gbuffer1",
+            "mask",
+            "contact_sun",
+            "contact_local",
+        ] {
+            r(&mut topo, pass, res, EdgeKind::SameFrame);
+        }
+        w(&mut topo, pass, "gi_applied");
     }
-    for res in [
-        "gi_sh_filtered_0",
-        "gi_sh_filtered_y",
-        "gi_sh_filtered_z",
-        "gi_sh_filtered_x",
-        "gi_sh_geometry_history",
-        "gbuffer1",
-        "mask",
-    ] {
-        r(&mut topo, "custom_indirect", res, EdgeKind::SameFrame);
-    }
-    for res in ["contact_sun", "contact_local"] {
-        r(&mut topo, "custom_indirect", res, EdgeKind::SameFrame);
-    }
-    w(&mut topo, "custom_indirect", "gi_applied");
-    // Only Forward graphs with current-frame GI/SSR inputs need this
-    // extra draw. It replaces gi_applied after the ordinary fullscreen
-    // resolve and never feeds back into the tracing inputs.
-    r(&mut topo, "forward_opaque_resolve", "gi_applied", EdgeKind::SameFrame);
-    r(&mut topo, "forward_opaque_resolve", "gi", EdgeKind::SameFrame);
-    r(&mut topo, "forward_opaque_resolve", "ssr_delta", EdgeKind::SameFrame);
-    r(&mut topo, "forward_opaque_resolve", "depth", EdgeKind::SameFrame);
-    r(&mut topo, "forward_opaque_resolve", "cull_list", EdgeKind::SameFrame);
-    w(&mut topo, "forward_opaque_resolve", "gi_applied");
 
     // --- Прозрачное и атмосфера ------------------------------------------------
     r(&mut topo, "particles", "depth", EdgeKind::SameFrame);
@@ -1408,22 +1404,14 @@ fn build_topology() -> Topology {
     r(&mut topo, "forward_opaque_base", "light_buffer", EdgeKind::SameFrame);
     r(&mut topo, "forward_opaque_base", "cull_list", EdgeKind::SameFrame);
     r(&mut topo, "forward_opaque_base", "depth", EdgeKind::SameFrame);
-    r(&mut topo, "forward_opaque_base", "shadow_hist", EdgeKind::SameFrame);
-    r(
-        &mut topo,
-        "forward_opaque_base",
-        "local_shadow_mask",
-        EdgeKind::SameFrame,
-    );
-    r(
-        &mut topo,
-        "forward_opaque_base",
-        "contact_local",
-        EdgeKind::SameFrame,
-    );
-    r(&mut topo, "forward_opaque_base", "contact_sun", EdgeKind::SameFrame);
-    r(&mut topo, "forward_opaque_base", "ssao", EdgeKind::SameFrame);
-    r(&mut topo, "forward_opaque_base", "probe_cubes", EdgeKind::SameFrame);
+    for pass in ["forward_opaque_base", "forward_opaque_resolve"] {
+        for res in ["shadow_hist", "local_shadow_mask", "ssao", "probe_cubes"] {
+            r(&mut topo, pass, res, EdgeKind::SameFrame);
+        }
+    }
+    for res in ["contact_sun", "contact_local", "depth_fade"] {
+        r(&mut topo, "forward_opaque_base", res, EdgeKind::SameFrame);
+    }
     w(&mut topo, "forward_opaque_base", "light_buffer");
     // MaterialPass post-light: overlay поверх готового gi_applied.
     r(
@@ -2200,6 +2188,11 @@ mod tests {
     fn forward_screen_space_resources_follow_producers() {
         let topo = topology();
         let chain = [
+            ("fade_depth_copy", "depth_fade", "forward_opaque_base"),
+            ("shadow_taa", "shadow_hist", "forward_opaque_resolve"),
+            ("shadow_taa", "contact_sun", "forward_opaque_resolve"),
+            ("ssr_accumulate", "ssr_delta", "forward_opaque_resolve"),
+            ("gi_trace", "gi", "forward_opaque_resolve"),
             ("forward_opaque_base", "light_buffer", "ssr"),
             ("forward_opaque_base", "light_buffer", "ssr_accumulate"),
             ("indirect_apply", "light_buffer", "gi_trace"),
