@@ -32,6 +32,8 @@ use crate::scene::{trim_zero3, GesGrassPoint};
 pub enum GrassMode {
     /// Сажать инстансы в радиусе даба.
     Paint,
+    /// Один экземпляр в точке клика, без мазка при движении.
+    Single,
     /// Вырвать инстансы в радиусе даба.
     Erase,
     /// Умножить масштаб стоящих инстансов на множитель кисти.
@@ -59,6 +61,18 @@ pub struct GrassSettings {
     /// Множитель масштаба режима Scale (порт scaleMultiplier): >1 —
     /// укрупнять, <1 — уменьшать.
     pub scale_mul: f32,
+    /// Учитывать соседние слои при проверке расстояний.
+    pub keep_apart_layers: bool,
+    /// Прекращать посадку после достижения заданной плотности.
+    pub stop_at_density: bool,
+    /// Мягкость края кисти по вероятности размещения (0..1).
+    pub soft_edge: f32,
+    /// Применять текстуру шума также к вероятности размещения.
+    pub mask_controls_density: bool,
+    /// Seed для повторной заливки с другим распределением.
+    pub fill_seed: u64,
+    /// Настраиваемый максимум точек за одну заливку.
+    pub fill_limit: usize,
     /// Фильтры поверхностей (UE Foliage «Фильтры»): какими классами
     /// объектов можно красить. Ближайший хит отфильтрованного класса —
     /// мазка нет (без проскока луча). Session-only.
@@ -77,6 +91,12 @@ impl Default for GrassSettings {
             paint: 1.0,
             erase: 1.0,
             scale_mul: 1.1,
+            keep_apart_layers: false,
+            stop_at_density: true,
+            soft_edge: 0.0,
+            mask_controls_density: false,
+            fill_seed: 0,
+            fill_limit: 12_000,
             filter_static: true,
             filter_foliage: true,
             filter_transparent: false,
@@ -201,6 +221,92 @@ fn target_points(world: &World, idx: usize, target: BrushTarget) -> &[GesGrassPo
             .map(|l| l.points.as_slice())
             .unwrap_or(&[]),
     }
+}
+
+/// Spatial hash с cell >= max spacing: локальная проверка только 27 ячеек.
+struct ScatterSpacingGrid {
+    inv_cell: f32,
+    cells: std::collections::HashMap<(i32, i32, i32), Vec<(Vec3, f32)>>,
+}
+
+impl ScatterSpacingGrid {
+    fn new(max_spacing: f32) -> Self {
+        Self {
+            inv_cell: 1.0 / max_spacing.max(0.02),
+            cells: std::collections::HashMap::new(),
+        }
+    }
+
+    fn key(&self, p: Vec3) -> (i32, i32, i32) {
+        let q = p * self.inv_cell;
+        (q.x.floor() as i32, q.y.floor() as i32, q.z.floor() as i32)
+    }
+
+    fn insert(&mut self, p: Vec3, spacing: f32) {
+        let key = self.key(p);
+        self.cells.entry(key).or_default().push((p, spacing.max(0.02)));
+    }
+
+    fn conflicts(&self, p: Vec3, spacing: f32) -> bool {
+        let (x, y, z) = self.key(p);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(points) = self.cells.get(&(x + dx, y + dy, z + dz)) {
+                        if points.iter().any(|(q, other)| {
+                            p.distance_squared(*q) < spacing.max(*other).powi(2)
+                        }) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Индекс текущего слоя и опционально других слоёв того же хоста.
+/// include_target=false при Fill: старые точки целевого слоя заменяются.
+fn scatter_spacing_grid(
+    world: &World,
+    idx: usize,
+    target: BrushTarget,
+    cross_layer: bool,
+    include_target: bool,
+) -> ScatterSpacingGrid {
+    let spacing = target_type(world, idx, target).spacing.max(0.02);
+    let Some(o) = world.instances.get(idx) else {
+        return ScatterSpacingGrid::new(spacing);
+    };
+    let mut sources: Vec<(&[GesGrassPoint], f32)> = Vec::new();
+    if let Some(grass) = &o.grass {
+        if (target == BrushTarget::Grass && include_target)
+            || (cross_layer && target != BrushTarget::Grass)
+        {
+            sources.push((&grass.points, crate::world::default_grass_type().spacing.max(0.02)));
+        }
+    }
+    if let Some(host) = &o.scatter {
+        for (i, layer) in host.layers.iter().enumerate() {
+            if (target == BrushTarget::Layer(i) && include_target)
+                || (cross_layer && target != BrushTarget::Layer(i))
+            {
+                let s = host.types.get(layer.type_index)
+                    .map(|t| t.spacing)
+                    .unwrap_or(spacing).max(0.02);
+                sources.push((&layer.points, s));
+            }
+        }
+    }
+    let cell = sources.iter().fold(spacing, |max, (_, s)| max.max(*s));
+    let mut grid = ScatterSpacingGrid::new(cell);
+    for (points, s) in sources {
+        for p in points {
+            grid.insert(o.instance.transform.transform_point3(Vec3::from_array(p.pos)), s);
+        }
+    }
+    grid
 }
 
 /// Посадка точки в цель: компонент (поле/хост/слой) создаётся на месте.
