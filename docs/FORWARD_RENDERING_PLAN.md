@@ -1,12 +1,75 @@
 # GraphonEngine — план исправления Forward Rendering
 
-Дата: 2026-12-11. Ветка: `master`. Статус: план, не реализация.
+Дата первоначального плана: 2026-12-11. Обновление реализации: 2026-12-14. Статус: **реализация частично подготовлена в feature-ветке, в master не интегрирована** (см. §0).
 Связанная спецификация: [RENDER_PIPELINE.md](RENDER_PIPELINE.md).
 Базовый снимок для планирования: `aacb8fe61d7fd23634da7a75c706f34b546495d4` (HEAD при подготовке документа).
+
+## 0. Статус реализации — аудит 14.12.2026
+
+**Важно:** это статус исходников на дату аудита, а не утверждение о полном завершении этапов.
+Документальный baseline: `master@20080af08bc4bb063f7d6424196532b9b375ed32`.
+Реализация порядка Forward: `feature/forward-pass-ordering@de0640047fc459f740cee01135f40edb4fc272eb`.
+По сравнению с `master` feature-ветка **впереди на 4 коммита, позади на 57** (на момент аудита); изменения **не слиты**.
+[Исходники feature](https://github.com/wwwlo/GraphonEngine/tree/feature/forward-pass-ordering) ·
+[Сравнение с master](https://github.com/wwwlo/GraphonEngine/compare/master...feature/forward-pass-ordering).
+
+Статусы:
+- **Код в feature** — обнаружена реализация основного механизма в отдельной ветке, *без признания тестовой приёмки*.
+- **Частично** — есть существующий функционал или отдельные доработки, но критерий полного этапа не доказан.
+- **Не подтверждено** — нет достаточного доказательства реализации нового требования в проверенном коде; это не утверждение о полном отсутствии функционала.
+- Все чекбоксы основного плана остаются незакрытыми до сборки, автоматических тестов, GPU-проверки и принятия изменений в целевую ветку.
+
+| Этап | Статус на 14.12.2026 | Подтверждение и остающееся требование |
+|---|---|---|
+| 1 — Аудит зависимостей | Частично | Топология обновлена в `render_graph.rs`; полного протокола RAW/WAR/WAW и GPU-baseline нет. |
+| 2 — Forward Geometry Prepass | Код в feature | `mesh_forward_fill.wgsl`: добавлены albedo/F0, metallic/shading model и прочие MRT-каналы; ещё нужны GPU parity для деформаций и всех материалов. |
+| 3 — Forward Opaque Base | Код в feature | `stage/frame_data.rs`: `forward_opaque_base` до SSR; `passes/forward_lit.rs` пишет `light_buffer`. Нужны компиляция и GPU-подтверждение. |
+| 4 — SSR | Частично | SSR читает общий HDR, в feature Forward Base формируется раньше. Не подтверждена полная матрица Deferred/Forward отражений и fallback. |
+| 5 — GI | Частично | `shaders/gi_apply.wgsl` и полный GBuffer-contract расширены; не подтверждены все GI-режимы и отсутствие повторного вклада. |
+| 6 — Forward Opaque Resolve | Код в feature | `forward_opaque_resolve` после `custom_indirect`; redraw только для screen-GI/SSR-зависимых Shader Graph. Нужна GPU-приёмка и проверка композиции. |
+| 7 — Shared Lighting | Частично | Общие lighting/shading ресурсы присутствовали; полный паритет Deferred/Forward/Transparent не подтверждён. |
+| 8 — Тени/VGSF | Частично | Forward и Shader Graph уже используют часть общей инфраструктуры теней/VGSF; прозрачные и все режимы не приняты. |
+| 9 — SSS/спецматериалы | Частично | Есть отдельные модели/параметры, но полный набор SSS/clear coat/anisotropy и паритет не подтверждены. |
+| 10 — Material Pass Injection Points | Частично | Есть pre-light/post-light/post-fog; полный перечень injection points не внедрён по плану. |
+| 11 — Opaque/Transparent Depth | Не подтверждено | Сохраняется `glass_depth`/`depth_merged`; новый явный контракт всех пяти depth-ресурсов не подтверждён. |
+| 12 — Разделение Transparent | Не подтверждено | `passes/forward.rs` остаётся стекольным проходом; отдельные pre-refraction/refraction/alpha/OIT стадии не подтверждены. |
+| 13 — Глобальная сортировка | Частично | Есть transparent culling/indirect и CPU-бакеты; глобальная сортировка Back-to-front/queue не подтверждена. |
+| 14 — OIT | Не подтверждено | Полноценные Weighted Blended OIT, K-Buffer и overflow policy по данному плану не подтверждены. |
+| 15 — Layered Refraction | Частично | Стекольные screen-space/refraction пробы есть; многослойная физическая композиция и RT fallback не приняты. |
+| 16 — Transparent Volumetric Fog | Частично | Volumetric Fog есть, но выборка по глубине каждого прозрачного слоя не подтверждена. |
+| 17 — Transparent Motion Vectors | Частично | Есть `deformable_gpu::draw_transparent_motion`; layer-aware композиция всех типов анимации не подтверждена. |
+| 18 — Temporal Transparency | Частично | TAA и отдельные temporal механизмы присутствуют; полный контракт reactive/transparency/confidence и history не принят. |
+| 19 — Автогенерация Shader Passes | Частично | В feature расширены ранний/поздний Forward-варианты и детектирование screen-GI/SSR-нód; полный список проходов не реализован по критериям. |
+| 20 — Material Inspector | Частично | Render Path/hashed alpha уже доступны; полный набор OIT, queue, shadow/GI/SSR и temporal настроек не подтверждён. |
+| 21 — Resource Scheduling | Частично | Есть статическая топология и encode schedule; автоматическая валидация всех hazards не принята. |
+| 22 — Async Compute | Частично | Существуют async инфраструктура и зависимости; полный безопасный overlap SSR/GI/VGSF/OIT не подтверждён. |
+| 23 — GPU-driven Forward | Частично | GPU culling и indirect Forward уже есть; глобальная GPU-сортировка/полный batching не подтверждены. |
+| 24 — Memory Optimization | Частично | Есть переиспользование ресурсов; полноценный transient aliasing и метрики VRAM не подтверждены. |
+| 25 — Adaptive Quality | Частично | Отдельные адаптивные механизмы имеются; системная A/B-приёмка всех перечисленных эффектов отсутствует. |
+| 26 — Profiling | Частично | GPU timestamps/profiler присутствуют; полная разбивка Base/Resolve/OIT, queue waits и critical path не подтверждена. |
+| 27 — Test Scene | Не подтверждено | `forward_rendering_test.ges` в проверенной ветке не обнаружена; нужна комплексная сцена из этапа. |
+| 28 — Automated Tests | Частично | В feature изменены `resources/tests.rs`, `shader_graph/tests/lighting.rs`; тестовый исходник не равен доказательству успешного запуска. |
+| 29 — GPU A/B | Не подтверждено | Нет подтверждённых в этом аудите свежих A/B-замеров новой feature-архитектуры. Цель 60 FPS не считается достигнутой. |
+| 30 — Production Readiness | Не подтверждено | Нет подтверждённой полной Debug/Release, fmt/test и GPU-smoke приёмки feature-ветки. |
+
+### Ближайшие обязательные действия
+
+1. **Не считать фазу I закрытой** по наличию `forward_opaque_base` и `forward_opaque_resolve` в исходниках.
+2. Согласовать изменения feature с текущим master (ветка расходится); выполнить проверку конфликтов и ресурсных контрактов. До отдельного разрешения **не изменять master**.
+3. Через Desktop Commander на разрешённом, свободном рабочем каталоге выполнить `cargo fmt --check`, `cargo test`, Debug/Release сборки; затем GPU smoke и A/B для Deferred↔Forward SSR/GI, экранных SG нод и PathTrace.
+4. Проверить, что `indirect_apply` после Base не вызывает двойного indirect, `gi_apply` работает с GBuffer Forward, а selective late redraw не стирает итоговый SSR/GI.
+5. Только после подтверждения проверки отмечать чекбоксы этапов 1–6 и обновлять SHA/логи; далее начать P0 глубины/прозрачности (этапы 11–12), сохраняя зависимости этапов 7–10.
+6. Не использовать `Workspaces/worker-05` без проверки его назначения: во время аудита он связан с `feature/forward-pass-ordering`. Этот отчёт **не меняет его файлы**.
+
+**Выполненная проверка:** удалённое чтение GitHub исходников и сравнение веток; Desktop Commander использован только для чтения статуса локального master и списка рабочих деревьев. Функциональные/визуальные тесты и GPU-бенчмарки в рамках обновления документа не запускались.
+
+---
 
 ## 1. Цель и исходное состояние
 
 Hybrid Clustered Deferred + Forward Rendering: общий HDR-радианс, освещение, тени, SSR/GI и корректная композиция прозрачности без обязательного повторного шейдинга всей Forward-геометрии.
+
+**Историческая архитектура master при первоначальном аудите 11.12.2026; отдельная feature-ветка уже меняет порядок (§0).**
 
 По статическому аудиту: `stage/frame_data.rs::default_stages()` задаёт фиксированный порядок. `render_graph.rs` отражает топологию для диагностики, но не является самостоятельным планировщиком.
 Текущий существенный порядок:
