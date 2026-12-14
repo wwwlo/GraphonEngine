@@ -188,6 +188,7 @@ pub fn fragment_source(base: &str, graph: Option<&ShaderGraph>) -> Result<String
             1,
             false,
             None,
+            false,
         ),
     }
 }
@@ -203,7 +204,7 @@ pub fn fragment_source_with(
     custom: &SgCustomParams,
 ) -> Result<String, SgError> {
     generate_fragment(
-        base, graph, statics, false, fns, custom, false, 1, false, None,
+        base, graph, statics, false, fns, custom, false, 1, false, None, false,
     )
 }
 
@@ -219,7 +220,7 @@ pub fn fragment_source_with_group(
     group: u32,
 ) -> Result<String, SgError> {
     generate_fragment(
-        base, graph, statics, false, fns, custom, false, group, false, None,
+        base, graph, statics, false, fns, custom, false, group, false, None, false,
     )
 }
 
@@ -242,9 +243,33 @@ pub fn forward_fragment_source_with(
         2,
         true,
         None,
+        false,
     )
 }
 
+/// Late Forward surface specialization: only material graphs that actually
+/// sample current-frame GI/SSR need this extra geometry draw. Reuse the
+/// full screen-indirect group (including the VGSF resources) at group 3.
+pub fn forward_fragment_late_source_with(
+    graph: &ShaderGraph,
+    statics: &BTreeMap<String, SgParamValue>,
+    fns: &dyn SgFnSource,
+    custom: &SgCustomParams,
+) -> Result<String, SgError> {
+    generate_fragment(
+        MESH_FORWARD_WGSL,
+        graph,
+        statics,
+        false,
+        fns,
+        custom,
+        false,
+        2,
+        true,
+        None,
+        true,
+    )
+}
 /// Исходник прохода многопроходного материала: шаблон material_pass.wgsl,
 /// динамический fragment output по color targets и group(2) для чтения
 /// целей pass-list'а.
@@ -267,6 +292,7 @@ pub fn material_pass_fragment_source(
         1,
         false,
         Some(layout),
+        false,
     )
 }
 
@@ -282,7 +308,7 @@ pub fn late_fragment_source_with(
     custom: &SgCustomParams,
 ) -> Result<String, SgError> {
     generate_fragment(
-        base, graph, statics, false, fns, custom, false, 1, true, None,
+        base, graph, statics, false, fns, custom, false, 1, true, None, false,
     )
 }
 
@@ -329,8 +355,27 @@ fn output_reachable(flat: &ShaderGraph) -> HashSet<u64> {
 /// каждом шаге (как visit_graph у кодогена). `reachable_only`: true —
 /// только ноды, достижимые от выхода (болтающиеся не считаются); false —
 /// все ноды и все вызовы (для инжектов: тела fn_defs эмитятся все).
-fn screen_indirect_scan(graph: &ShaderGraph, fns: &dyn SgFnSource, reachable_only: bool) -> bool {
-    let is_screen = |n: &SgNode| n.kind.late_indirect_only();
+fn screen_indirect_scan(
+    graph: &ShaderGraph,
+    fns: &dyn SgFnSource,
+    reachable_only: bool,
+    forward_resolve_only: bool,
+) -> bool {
+    let is_screen = |n: &SgNode| {
+        if forward_resolve_only {
+            matches!(
+                &n.kind,
+                SgNodeKind::SampleScreenGi
+                    | SgNodeKind::SampleSsr
+                    | SgNodeKind::SampleDirectionalGi
+                    | SgNodeKind::GiDominantDirection
+                    | SgNodeKind::GiDirectionality
+                    | SgNodeKind::GiConfidence
+            )
+        } else {
+            n.kind.late_indirect_only()
+        }
+    };
     let Ok(flat) = crate::shader_graph::prepare_graph(graph) else {
         return false;
     };
@@ -383,7 +428,14 @@ fn screen_indirect_scan(graph: &ShaderGraph, fns: &dyn SgFnSource, reachable_onl
 /// заменяет цвет целиком, а сами SSR/GI служат источниками для нод.
 /// Болтающаяся (неподключённая) нода сюда не входит — материал не меняется.
 pub fn graph_uses_screen_indirect(graph: &ShaderGraph, fns: &dyn SgFnSource) -> bool {
-    screen_indirect_scan(graph, fns, true)
+    screen_indirect_scan(graph, fns, true, false)
+}
+
+/// Only GI/SSR/Directional GI consumers need the optional second Forward
+/// draw. VGSF/contact-shadow nodes are available in the early Forward
+/// shader and must not trigger the additional geometry pass.
+pub fn graph_requires_forward_late_resolve(graph: &ShaderGraph, fns: &dyn SgFnSource) -> bool {
+    screen_indirect_scan(graph, fns, true, true)
 }
 
 /// Широкий детект для инжектов decls/stubs: любое вхождение ноды в граф
@@ -391,7 +443,7 @@ pub fn graph_uses_screen_indirect(graph: &ShaderGraph, fns: &dyn SgFnSource) -> 
 /// вызовы — им тоже нужны объявления функций). Для force shading model и
 /// late-варианта использовать узкий [`graph_uses_screen_indirect`].
 pub(crate) fn graph_has_screen_indirect_decls(graph: &ShaderGraph, fns: &dyn SgFnSource) -> bool {
-    screen_indirect_scan(graph, fns, false)
+    screen_indirect_scan(graph, fns, false, false)
 }
 
 /// Теневой вариант фрагмента (per-графный срез альфы в тенях): тот же
@@ -411,7 +463,7 @@ pub fn shadow_fragment_source(
     custom: &SgCustomParams,
 ) -> Result<String, SgError> {
     generate_fragment(
-        base, graph, statics, false, fns, custom, true, 1, false, None,
+        base, graph, statics, false, fns, custom, true, 1, false, None, false,
     )
 }
 
@@ -436,6 +488,7 @@ pub fn fragment_source_export(
         1,
         false,
         None,
+        false,
     )
 }
 
@@ -919,6 +972,7 @@ fn generate_fragment(
     // MaterialPass: цели/форматы/чтения конкретного прохода. None — обычные
     // классы; Some — шаблон material_pass.wgsl и динамический output.
     material_pass_layout: Option<&crate::material_pass::MaterialPassLayout>,
+    forward_screen_late: bool,
 ) -> Result<String, SgError> {
     if graph.kind == SgKind::Decal {
         let function = decal_graph_function(graph, statics, fns, 1, inline_consts)?;
@@ -972,7 +1026,8 @@ fn generate_fragment(
     // (тела fn_defs эмитятся все), а принудительный custom direct и late-
     // вариант — только по достижимым от выхода (болтающаяся нода материал
     // не меняет). Ранний deferred-вариант — direct-only (ноды = 0).
-    let forward_vgsf = !shadow && screen_indirect_late && base == MESH_FORWARD_WGSL;
+    let forward_vgsf =
+        !shadow && screen_indirect_late && base == MESH_FORWARD_WGSL && !forward_screen_late;
     let screen_indirect_late = screen_indirect_late && !forward_vgsf;
     let has_screen_indirect = graph_has_screen_indirect_decls(graph, fns);
     let early_screen_indirect = graph_uses_screen_indirect(graph, fns) && !screen_indirect_late;
@@ -1491,6 +1546,15 @@ vs_nrm = sg_shared.normal;
             reason: format!("raw vertex WGSL: {error}"),
         })?;
         out = composed.source.clone();
+    }
+    // The full late-screen group uses b0 for GI. Keep the dormant
+    // mesh-blend resource at b17; the selected fs_forward_planar entry
+    // never samples it, so no additional bind-group slot is required.
+    if forward_screen_late {
+        out = out.replace(
+            "@group(3) @binding(0) var fade_depth: texture_depth_2d;",
+            "@group(3) @binding(17) var fade_depth: texture_depth_2d;",
+        );
     }
     Ok(out)
 }

@@ -63,7 +63,7 @@ fn prev_skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
 
 // varying'и — как у mesh_forward.wgsl (общий vertex_layout).
 struct VsOutForward {
-    @builtin(position) pos: vec4f,
+    @invariant @builtin(position) pos: vec4f,
     @location(0) world: vec3f,
     @location(1) normal: vec3f,
     @location(2) clip_now: vec4f,
@@ -168,9 +168,9 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(vert
     return out;
 }
 
-// Velocity + mask + gbuffer1 (нормаль листвы, Э2 v2): цели 0/1/3 у
-// fill-пайплайна с write_mask empty, gbuffer1 (2) writable — WebGPU требует
-// output на каждый writable attachment.
+// Complete Forward geometry data: target 0 (emissive light) is masked off;
+// targets 1/2/3 are albedo, normal/roughness, metallic/shading model; the
+// remaining targets hold velocity, identity and SSS for SSR/GI/TAA.
 struct ForwardFillOut {
     // g0 пишется только в режимах RG16/RGB10A2: там шероховатость живёт в
     // g0.a (у GBuffer1 нет своего канала — см. common.wgsl pack_gbuffer1), и
@@ -178,6 +178,7 @@ struct ForwardFillOut {
     // writable attachment — таргет 1 writable только в этих режимах.
     @location(1) gbuffer0: vec4f,
     @location(2) gbuffer1: vec4f,
+    @location(3) gbuffer2: vec4f,
     @location(4) velocity: vec4f,
     @location(6) sss_profile: vec4u,
     @location(5) mask: vec4u,
@@ -278,6 +279,7 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
     let sg_n = select(geom_n, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));
     let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;
     let sg_translucency = object.params2.x;
+    let sg_shading_model = 0.0;
     let sg_subsurface_weight = sg_translucency;
     let sg_subsurface_color = vec3f(1.0);
     let sg_subsurface_radius = 0.035;
@@ -308,6 +310,13 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
     var out: ForwardFillOut;
     out.gbuffer0 = vec4f(sg_albedo, select(1.0, rough, frame.normals.x > 0.5));
     out.gbuffer1 = pack_gbuffer1(dither_guide_normal(n_view), rough, in.pos.xy);
+    // Keep Forward PBR and shading metadata in sync with mesh.wgsl. Without
+    // this SSR and GI would read the hidden deferred surface behind Forward.
+    out.gbuffer2 = vec4f(
+        clamp(sg_metal, 0.0, 1.0), 0.04,
+        clamp(sg_shading_model * 0.5, 0.0, 1.0),
+        clamp(sg_translucency, 0.0, 1.0),
+    );
     out.velocity = vec4f(ndc_now - ndc_prev, 0.0, 1.0);
     // Паритет с mesh.wgsl fs_gbuffer: бит 30 — hashed alpha (релаксация
     // TAA-валидации), бит 31 — forward-проход, id — биты 1..29 (>> 1u).
@@ -318,6 +327,10 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
         mask_val |= MASK_BIT_ALPHA_HASH;
     }
     out.mask = vec4u(dither_guide_mask(mask_val, sg_alpha, in.world));
-    out.sss_profile = vec4u(0u);
+    out.sss_profile = pack_sss_profile(
+        sg_subsurface_weight, sg_subsurface_color,
+        sg_subsurface_radius, sg_thickness,
+        select(vec3f(0.0), sg_custom_diffuse, sg_shading_model >= 0.25),
+    );
     return out;
 }

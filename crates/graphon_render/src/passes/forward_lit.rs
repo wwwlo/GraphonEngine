@@ -1,24 +1,22 @@
-//! `forward_lit` — непрозрачный forward-пасс (2026-11-11): shading
-//! forward-материалов (render_path=Forward) тем же кодом, что deferred
-//! (shading.wgsl), поверх готового кадра. Стоит между `gi_apply` и
-//! `volumetric_fog`: вход у него `gi_applied` (deferred-свет + GI + SSR),
-//! выход — туда же (Load + replace): deferred под forward-пикселями
-//! посчитал мусор из фонового gbuffer (gbuffer рисовал эти инстансы
-//! masked-заливкой — depth/velocity/mask только), forward его перекрывает.
-//! Туман и TAA достаются штатно; velocity/id валидации истории уже в
-//! таргетах (заливка gbuffer).
+//! Opaque Forward base. The GBuffer fill has already written depth and
+//! material metadata; this pass shades the same visible surface into the
+//! shared HDR light_buffer after deferred_light/sky and before indirect/SSR/GI.
+//! SSR sees the actual forward color as an emitter/reflector, while GI Apply
+//! resolves indirect and reflection-probe contributions without a mandatory
+//! second Forward geometry draw.
 //!
-//! Глубина read-only LessEqual: заливка уже записала точную глубину
-//! forward-инстансов — тест пропускает ровно их пиксели. Скип в debug-
-//! override режимах (gbuffer рисует debug-пайплайном, заливки нет — глубины
-//! forward-объектов в кадре нет) и в PathTrace.
-
+//! Depth is read-only LessEqual to match the fill surface. The pass is
+//! disabled in material-override diagnostics and PathTrace.
 use crate::resources::CullRegion;
 use crate::stage::FrameContext;
 
 pub fn run(ctx: &mut FrameContext) {
     if ctx.snapshot.debug_view == crate::debug_view::DebugView::PathTrace {
         ctx.note_skip("PathTrace");
+        return;
+    }
+    if super::gbuffer::override_mode(ctx.snapshot.debug_view.mode()) {
+        ctx.note_skip("material override");
         return;
     }
     // Гейт пустого прохода (Э3 v2): нет forward-инстансов — нет ни
@@ -34,8 +32,8 @@ pub fn run(ctx: &mut FrameContext) {
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("forward lit"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            // gi_applied с мип-цепочкой — attachment строго single-mip.
-            view: &rt.gi_applied_mips[0],
+            // Shared HDR opaque radiance: SSR and GI sample this later.
+            view: &rt.light_buffer,
             resolve_target: None,
             ops: wgpu::Operations {
                 load: wgpu::LoadOp::Load,
@@ -175,6 +173,112 @@ pub fn run(ctx: &mut FrameContext) {
     }
 }
 
+/// Late geometry resolve for Forward Shader Graphs that sample current-frame
+/// GI/SSR. Only these rare variants are redrawn; ordinary Forward opaque
+/// surfaces use the fullscreen GI/SSR resolve with no additional geometry.
+pub fn run_resolve(ctx: &mut FrameContext) {
+    if ctx.snapshot.debug_view == crate::debug_view::DebugView::PathTrace
+        || super::gbuffer::override_mode(ctx.snapshot.debug_view.mode())
+        || !ctx.snapshot.has_forward
+    {
+        ctx.note_skip("no Forward late shading");
+        return;
+    }
+    let needed = ctx.resources.forward_graph_draws().iter().any(|gd| {
+        gd.variant != crate::resources::DEFAULT_PIPELINE_VARIANT
+            && ctx
+                .resources
+                .surface_variant(gd.variant)
+                .forward
+                .as_ref()
+                .and_then(|pipes| pipes.late.as_ref())
+                .is_some()
+    });
+    if !needed {
+        ctx.note_skip("no screen-dependent Forward graphs");
+        return;
+    }
+
+    let stamp = ctx.gpu_stamp("forward opaque resolve");
+    let parity = (ctx.frame_index % 2) as u32;
+    let rt = &ctx.resources.rt;
+    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("forward opaque resolve"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &rt.gi_applied_mips[0],
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &rt.depth,
+            depth_ops: None,
+            stencil_ops: None,
+        }),
+        timestamp_writes: stamp,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+    pass.set_bind_group(1, ctx.resources.fwd_light_group(parity), &[]);
+    pass.set_bind_group(3, ctx.resources.sg_screen_indirect_group(parity), &[]);
+    for gd in ctx.resources.forward_graph_draws() {
+        if gd.variant == crate::resources::DEFAULT_PIPELINE_VARIANT {
+            continue;
+        }
+        let Some(late) = ctx
+            .resources
+            .surface_variant(gd.variant)
+            .forward
+            .as_ref()
+            .and_then(|pipes| pipes.late.as_ref())
+        else {
+            continue;
+        };
+        let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
+        let tess = (gd.lod == 0)
+            .then(|| ctx.resources.tess_state(crate::mesh::MeshId(gd.mesh)))
+            .flatten();
+        match (&gpu.skin_buffer, tess) {
+            (Some(skin), _) => {
+                pass.set_pipeline(&late.pipe_skinned);
+                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                pass.set_vertex_buffer(1, skin.slice(..));
+                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            }
+            (None, Some(st)) => {
+                pass.set_pipeline(&late.pipe);
+                let (vb, ib) = if st.stage2_active {
+                    (
+                        st.vertex_buffer2.as_ref().expect("stage2 active vertex"),
+                        st.index_buffer2.as_ref().expect("stage2 active index"),
+                    )
+                } else {
+                    (&st.vertex_buffer, &st.index_buffer)
+                };
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            }
+            (None, None) => {
+                pass.set_pipeline(&late.pipe);
+                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            }
+        }
+        pass.set_bind_group(
+            2,
+            ctx.resources.geometry_sg(),
+            &[
+                ctx.resources.camera_graph_offset(gd.byte_offset, false),
+                gd.params_offset,
+            ],
+        );
+        ctx.resources.draw_camera_graph(&mut pass, gd, false);
+    }
+}
 /// Установка vertex/index-буферов слота (общая логика с gbuffer-пассом;
 /// дубль set_mesh_buffers в passes/gbuffer.rs — вынести в общее место при
 /// третьем потребителе).

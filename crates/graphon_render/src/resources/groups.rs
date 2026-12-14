@@ -689,7 +689,7 @@ impl FrameResources {
             entries: &[
                 BindGroupEntry {
                     binding: 0,
-                    resource: tex(&rt.depth_merged),
+                    resource: tex(&rt.depth),
                 },
                 BindGroupEntry {
                     binding: 1,
@@ -839,7 +839,7 @@ impl FrameResources {
             entries: &[
                 BindGroupEntry {
                     binding: 0,
-                    resource: tex(&rt.depth_merged),
+                    resource: tex(&rt.depth),
                 },
                 BindGroupEntry {
                     binding: 1,
@@ -865,7 +865,7 @@ impl FrameResources {
             entries: &[
                 BindGroupEntry {
                     binding: 0,
-                    resource: tex(&rt.depth_merged),
+                    resource: tex(&rt.depth),
                 },
                 BindGroupEntry {
                     binding: 4,
@@ -883,7 +883,7 @@ impl FrameResources {
             entries: &[
                 BindGroupEntry {
                     binding: 0,
-                    resource: tex(&rt.depth_merged),
+                    resource: tex(&rt.depth),
                 },
                 BindGroupEntry {
                     binding: 4,
@@ -903,7 +903,7 @@ impl FrameResources {
             layout: sao,
             entries: &[BindGroupEntry {
                 binding: 0,
-                resource: tex(&rt.depth_merged),
+                resource: tex(&rt.depth),
             }],
         });
         let sao_blur_v = device.create_bind_group(&BindGroupDescriptor {
@@ -912,7 +912,7 @@ impl FrameResources {
             entries: &[
                 BindGroupEntry {
                     binding: 0,
-                    resource: tex(&rt.depth_merged),
+                    resource: tex(&rt.depth),
                 },
                 BindGroupEntry {
                     binding: 1,
@@ -930,7 +930,7 @@ impl FrameResources {
             entries: &[
                 BindGroupEntry {
                     binding: 0,
-                    resource: tex(&rt.depth_merged),
+                    resource: tex(&rt.depth),
                 },
                 BindGroupEntry {
                     binding: 1,
@@ -1101,7 +1101,7 @@ impl FrameResources {
                 },
                 BindGroupEntry {
                     binding: 1,
-                    resource: tex(&rt.depth_merged),
+                    resource: tex(&rt.depth),
                 },
                 BindGroupEntry {
                     binding: 2,
@@ -1280,7 +1280,7 @@ impl FrameResources {
                 },
                 BindGroupEntry {
                     binding: 3,
-                    resource: tex(&rt.depth_merged),
+                    resource: tex(&rt.depth),
                 },
                 BindGroupEntry {
                     binding: 4,
@@ -1884,7 +1884,7 @@ impl FrameResources {
                 },
                 BindGroupEntry {
                     binding: 3,
-                    resource: tex(&rt.depth_merged),
+                    resource: tex(&rt.depth),
                 },
                 BindGroupEntry {
                     binding: 4,

@@ -363,7 +363,7 @@ impl ContactShadows {
         let classifier = TileClassifier::new(device);
         let filter = ContactFilter::new(device, frame, frame_compute);
         let combine = combine_groups(device, rt, &combine_layout);
-        let ssr_bounds = bounds_pipelines.groups(device, &rt.ssr_bounds, &rt.depth_merged);
+        let ssr_bounds = bounds_pipelines.groups(device, &rt.ssr_bounds, &rt.depth);
         Self {
             params,
             excluded_casters,
@@ -469,7 +469,7 @@ impl ContactShadows {
         self.combine = combine_groups(device, rt, &self.combine_layout);
         self.ssr_bounds = self
             .bounds_pipelines
-            .groups(device, &rt.ssr_bounds, &rt.depth_merged);
+            .groups(device, &rt.ssr_bounds, &rt.depth);
     }
 
     pub(crate) fn ensure_active(

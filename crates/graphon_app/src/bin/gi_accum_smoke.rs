@@ -25,10 +25,11 @@ const EYE: [f32; 3] = [-4.5, 2.6, 4.2];
 const LOOK: [f32; 3] = [0.0, 0.6, -0.3];
 /// Проба GI (доля кадра): пол перед кубом — красный отлив + мерцание 1-spp.
 const PROBE: (f32, f32, f32, f32) = (0.40, 0.60, 0.14, 0.12);
-/// Прогрев накопителя до замера сходимости (сброс 1/n: 60 кадров ≈ √60).
-const WARMUP: usize = 60;
-/// Замер разницы соседних кадров.
-const MEASURE: usize = 30;
+/// История SSRTGI ограничена 32 кадрами: 40 достаточно для заполнения
+/// накопителя и прогрева, без избыточных GPU-кадров в smoke.
+const WARMUP: usize = 40;
+/// Замер разницы соседних кадров после заполнения истории.
+const MEASURE: usize = 12;
 
 const SCENE_YAML: &str = r#"
 scene:
@@ -84,6 +85,20 @@ nodes:
     intensity: 12.0
     radius: 9.0
 "#;
+
+/// Конфигурация проверки одного SSRTGI: история SSR/TAA, bloom и auto exposure
+/// не должны добавлять несвязанный шум к измеряемой дисперсии GI.
+fn configure_gi_only(world: &mut World) {
+    world.sun.intensity = 0.0;
+    world.shadows_enabled = false;
+    world.gi_mode = GiMode::Ssrtgi;
+    world.ssr_enabled = false;
+    world.ssr_temporal_enabled = false;
+    world.taa_enabled = false;
+    world.bloom_enabled = false;
+    world.auto_exposure_enabled = false;
+    world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
+}
 
 fn luma(bgra: &[u8], i: usize) -> f64 {
     0.2126 * bgra[i + 2] as f64 + 0.7152 * bgra[i + 1] as f64 + 0.0722 * bgra[i] as f64
@@ -202,6 +217,195 @@ fn write_png(path: &std::path::Path, bgra: &[u8]) {
     writer.write_image_data(&flat).expect("png data");
 }
 
+fn percentile(sorted: &[f64], percent: usize) -> f64 {
+    sorted[(sorted.len() * percent).div_ceil(100) - 1]
+}
+
+#[test]
+fn nearest_rank_includes_tail_samples() {
+    let samples: Vec<_> = (1..=120).map(f64::from).collect();
+    assert_eq!(percentile(&samples, 95), 114.0);
+    assert_eq!(percentile(&samples, 99), 119.0);
+}
+
+/// Serial offscreen latency, excluding extract, screenshots and report processing.
+/// GPU timestamps cover instrumented passes only, not queue idle time.
+fn profile_variant(
+    world: &mut World,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    view: &wgpu::TextureView,
+    has_forward: bool,
+) {
+    const SAMPLES: usize = 120;
+    let mut wall = Vec::with_capacity(SAMPLES);
+    let mut passes = std::collections::BTreeMap::<String, f64>::new();
+    for i in 0..WARMUP + SAMPLES {
+        world.time_s += 1.0 / 60.0;
+        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        let start = std::time::Instant::now();
+        queue.submit([renderer.render(device, queue, &snapshot, view, (WIDTH, HEIGHT), false)]);
+        renderer.service_gpu_timer(device);
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("GPU completion");
+        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+        renderer.service_gpu_timer(device);
+        let report = renderer.take_frame_report().expect("frame report");
+        if i < WARMUP {
+            continue;
+        }
+        wall.push(elapsed);
+        let mut timed = false;
+        for stage in report.stages {
+            for (name, ms) in stage.sub_passes.into_iter().zip(stage.pass_gpu_ms) {
+                assert!(ms.is_finite() && ms >= 0.0);
+                timed |= ms > 0.0;
+                *passes.entry(name).or_default() += f64::from(ms);
+            }
+        }
+        assert!(timed, "missing GPU timestamps");
+    }
+    assert_eq!(passes.contains_key("forward lit"), has_forward);
+    assert!(
+        !passes.contains_key("forward opaque resolve"),
+        "standard materials must not redraw"
+    );
+    wall.sort_by(f64::total_cmp);
+    let mean = wall.iter().sum::<f64>() / SAMPLES as f64;
+    println!("PROFILE samples={SAMPLES} warmup={WARMUP} mean_ms={mean:.3} p95_ms={:.3} p99_ms={:.3} serial_fps={:.2} timed_gpu_ms={:.3}",
+        percentile(&wall,95), percentile(&wall,99), 1000.0/mean, passes.values().sum::<f64>() / SAMPLES as f64);
+    if let Some(memory) = device.generate_allocator_report() {
+        println!(
+            "WGPU allocated_bytes={} reserved_bytes={}",
+            memory.total_allocated_bytes, memory.total_reserved_bytes
+        );
+    } else {
+        println!("WGPU allocator report unavailable");
+    }
+    for (name, total) in passes {
+        println!("GPU {name} mean_ms={:.5}", total / SAMPLES as f64);
+    }
+}
+
+/// GPU smoke для всех сочетаний render path на источнике и приёмнике GI.
+/// A/B сравнивается при одинаковой геометрии, камере и свете; меняются
+/// только флаг forward и режим SSRTGI. Отдельная команда:
+/// GRAPHON_GI_MATRIX=1 cargo run -p graphon_app --bin gi_accum_smoke
+fn run_gi_matrix(
+    scene: &SceneData,
+    reg: &AssetRegistry,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    target: &wgpu::Texture,
+    target_view: &wgpu::TextureView,
+    bufs: &[wgpu::Buffer; 2],
+) -> bool {
+    let out = std::path::Path::new("artifacts");
+    std::fs::create_dir_all(out).expect("artifacts/");
+    let mut deltas = [0.0_f64; 4];
+    for (index, (receiver_forward, source_forward)) in
+        [(false, false), (false, true), (true, false), (true, true)]
+            .into_iter()
+            .enumerate()
+    {
+        let mut variant = scene.clone();
+        variant
+            .objects
+            .iter_mut()
+            .find(|obj| obj.name == "Пол")
+            .expect("GI receiver in scene")
+            .material
+            .forward = receiver_forward;
+        variant
+            .objects
+            .iter_mut()
+            .find(|obj| obj.name == "Куб")
+            .expect("GI source in scene")
+            .material
+            .forward = source_forward;
+        let mut trial = World::from_scene_in(&variant, reg);
+        configure_gi_only(&mut trial);
+
+        // A/B: один реальный кадр после прогрева базового освещения без GI.
+        trial.gi_mode = GiMode::Off;
+        trial.gi_accum_enabled = false;
+        let [_, off] = render_last_two(
+            &mut trial,
+            2,
+            device,
+            queue,
+            renderer,
+            target,
+            target_view,
+            bufs,
+        );
+
+        trial.gi_mode = GiMode::Ssrtgi;
+        trial.gi_accum_enabled = true;
+        let [_, on] = render_last_two(
+            &mut trial,
+            12,
+            device,
+            queue,
+            renderer,
+            target,
+            target_view,
+            bufs,
+        );
+        if device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            println!("PROFILE receiver_forward={receiver_forward} source_forward={source_forward}");
+            profile_variant(
+                &mut trial,
+                device,
+                queue,
+                renderer,
+                target_view,
+                receiver_forward || source_forward,
+            );
+        }
+        let off_luma = mean_luma(&off);
+        let on_luma = mean_luma(&on);
+        deltas[index] = on_luma - off_luma;
+        println!(
+            "GI_MATRIX receiver={} source={} luma_on={on_luma:.3} luma_off={off_luma:.3} delta={:.3}",
+            if receiver_forward { "Forward" } else { "Deferred" },
+            if source_forward { "Forward" } else { "Deferred" },
+            deltas[index],
+        );
+        let receiver = if receiver_forward {
+            "forward"
+        } else {
+            "deferred"
+        };
+        let source = if source_forward {
+            "forward"
+        } else {
+            "deferred"
+        };
+        write_png(
+            &out.join(format!("gi_matrix_{receiver}_{source}_on.png")),
+            &on,
+        );
+        write_png(
+            &out.join(format!("gi_matrix_{receiver}_{source}_off.png")),
+            &off,
+        );
+    }
+    let baseline = deltas[0].abs();
+    let ok = baseline > 0.5
+        && deltas.iter().all(|&delta| {
+            delta.is_finite()
+                && delta.signum() == deltas[0].signum()
+                && delta.abs() >= baseline * 0.5
+                && delta.abs() <= baseline * 2.0
+        });
+    println!("GI_MATRIX {}", if ok { "OK" } else { "FAILED" });
+    ok
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
@@ -211,8 +415,24 @@ fn main() {
         ..Default::default()
     }))
     .expect("нет GPU-адаптера");
+    let profile = std::env::var("GRAPHON_GI_PROFILE").as_deref() == Ok("1");
+    let mut required_features = wgpu::Features::empty();
+    if profile {
+        let info = adapter.get_info();
+        println!(
+            "PROFILE {} {:?} {WIDTH}x{HEIGHT} SSRTGI",
+            info.name, info.backend
+        );
+        assert!(
+            adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY),
+            "profiling requires GPU timestamps"
+        );
+        required_features |= wgpu::Features::TIMESTAMP_QUERY;
+        graphon_render::gpu_timer::set_gpu_timing(true);
+    }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("gi accum smoke"),
+        required_features,
         required_limits: graphon_gfx::desktop_limits(&adapter),
         ..Default::default()
     }))
@@ -247,11 +467,21 @@ fn main() {
 
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
     let scene = SceneData::from_ges_str(SCENE_YAML, &reg).expect("встроенная сцена");
+    if profile || std::env::var("GRAPHON_GI_MATRIX").as_deref() == Ok("1") {
+        let ok = run_gi_matrix(
+            &scene,
+            &reg,
+            &device,
+            &queue,
+            &mut renderer,
+            &target,
+            &target_view,
+            &bufs,
+        );
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     let mut world = World::from_scene_in(&scene, &reg);
-    world.sun.intensity = 0.0;
-    world.shadows_enabled = false;
-    world.gi_mode = GiMode::Ssrtgi;
-    world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
+    configure_gi_only(&mut world);
 
     // Без накопления: соседние кадры мерцают (направление луча вращается).
     world.gi_accum_enabled = false;

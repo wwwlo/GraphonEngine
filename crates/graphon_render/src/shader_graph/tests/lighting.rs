@@ -496,6 +496,7 @@ fn screen_indirect_nodes_early_and_late() {
     ];
     g.edges = vec![e(1, 0, 3, 0), e(2, 0, 3, 1), e(3, 0, 4, 3), e(5, 0, 4, 5)];
     assert!(graph_uses_screen_indirect(&g, &NoFnSource));
+    assert!(graph_requires_forward_late_resolve(&g, &NoFnSource));
 
     let early = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&early).unwrap();
@@ -543,6 +544,20 @@ fn screen_indirect_nodes_early_and_late() {
     validate_wgsl(&forward).unwrap();
     assert!(forward.contains("Экранные GI/SSR: ранняя фаза"));
     assert!(!forward.contains("var sg_gi_tex"));
+    // Forward graphs sampling GI/SSR need a second, selective resolve.
+    // The early geometry draw must keep its zero-valued screen stubs.
+    let forward_late = forward_fragment_late_source_with(
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&forward_late).unwrap();
+    assert!(forward_late.contains("@group(3) @binding(0) var sg_gi_tex"));
+    assert!(forward_late.contains("@group(3) @binding(1) var sg_ssr_delta"));
+    assert!(forward_late.contains("@group(3) @binding(17) var fade_depth"));
+    assert!(!forward_late.contains("Экранные GI/SSR: ранняя фаза"));
 
     let shadow = shadow_fragment_source(
         SG_SHADOW_WGSL,
@@ -1137,6 +1152,10 @@ fn vgsf_nodes_use_current_late_bindings() {
         ];
         g.edges = vec![e(1, 0, 2, 3)];
         assert!(graph_uses_screen_indirect(&g, &NoFnSource));
+        assert!(
+            !graph_requires_forward_late_resolve(&g, &NoFnSource),
+            "VGSF data is available in the early Forward pass"
+        );
         let early = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&early).unwrap();
         assert!(!early.contains("var sg_vgsf_moments"));

@@ -1740,10 +1740,11 @@ pub struct RenderSnapshot {
     /// Реалтайм-стекло (forward-пасс прозрачных, webray-диэлектрик).
     pub glass_enabled: bool,
     /// «Стекло в глубине» (glass-depth): прозрачные пишут глубину в
-    /// rt.depth_merged (копия opaque) — SSR/GI/GTAO/пирамида/DOF/outline/
-    /// debug Depth видят стекло поверхностью; пробы стекла читают чистую
-    /// rt.depth (self-hit исключён архитектурно). Копия depth → merged
-    /// идёт всегда — выключенный тоггл ≡ merged = depth.
+    /// rt.depth_merged поверх копии opaque для DOF, outline и debug Depth.
+    /// SSR/GI/GTAO/opaque HiZ используют rt.depth: глубина и GBuffer
+    /// обязаны соответствовать одной непрозрачной поверхности.
+    /// Пробы стекла также читают rt.depth (без self-hit). Копия depth →
+    /// merged идёт всегда — выключенный тоггл ≡ merged = depth.
     pub glass_depth_enabled: bool,
     /// Temporal-накопление webray (структура Unigine: эффект → свой
     /// накопитель с репроекцией). Выключено → история сбрасывается при

@@ -450,12 +450,11 @@ pub fn default_stages() -> Vec<Stage> {
             name: "decals",
             run: crate::passes::decals::run,
         },
-        // Glass-depth (хвост «стекло в depth»): копия rt.depth →
-        // rt.depth_merged + прозрачные пишут глубину (LessEqual). До
-        // пирамиды — она сидится из merged (стекло окклюдирует hi-z
-        // кулл/GTAO-дальние-сэмплы); до SSR/GI — марч по merged видит
-        // стекло поверхностью. Пробы стекла читают чистую rt.depth
-        // (self-hit исключён архитектурно).
+        // Glass-depth сохраняет CompositeDepth (opaque + стекло) для
+        // прозрачности, DOF и диагностического просмотра. Opaque HiZ/AO,
+        // SSR и GI читают только rt.depth: глубина и GBuffer должны
+        // описывать одну поверхность. Пробы стекла также читают rt.depth,
+        // чтобы не сэмплировать собственную глубину.
         Stage {
             name: "glass_depth",
             run: crate::passes::glass_depth::run,
@@ -516,16 +515,25 @@ pub fn default_stages() -> Vec<Stage> {
             run: crate::passes::light::run,
         },
         Stage {
-            name: "indirect_apply",
-            run: crate::passes::indirect::run,
-        },
-        Stage {
             name: "sky_bake",
             run: crate::passes::sky::run_bake,
         },
         Stage {
             name: "sky",
             run: crate::passes::sky::run,
+        },
+        // Forward's current-frame HDR radiance is ready before the screen
+        // space ray traversal. The GBuffer fill supplied material metadata,
+        // depth, velocity and identity; no duplicated opaque geometry draw.
+        Stage {
+            name: "forward_opaque_base",
+            run: crate::passes::forward_lit::run,
+        },
+        // Accumulated indirect lighting must be added after Forward's base
+        // shading, or the Forward surface would overwrite its contribution.
+        Stage {
+            name: "indirect_apply",
+            run: crate::passes::indirect::run,
         },
         Stage {
             name: "ssr",
@@ -559,12 +567,9 @@ pub fn default_stages() -> Vec<Stage> {
             name: "custom_indirect",
             run: crate::passes::custom_indirect::run,
         },
-        // Forward-непрозрачное (2026-11-11): shading поверх gi_applied ДО
-        // частиц — частицы остаются поверх опаки (инвариант deferred), туман
-        // и TAA достаются штатно. См. passes/forward_lit.rs.
         Stage {
-            name: "forward_lit",
-            run: crate::passes::forward_lit::run,
+            name: "forward_opaque_resolve",
+            run: crate::passes::forward_lit::run_resolve,
         },
         // Многопроходные материалы: post-lighting pass-list поверх готового
         // света/GI/SSR (gi_applied), до частиц и тумана.

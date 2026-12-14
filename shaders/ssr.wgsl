@@ -41,12 +41,13 @@ const SSR_VNDF: bool = true;
 // (окраска F0 отражения, паритет с shading.wgsl).
 @group(1) @binding(5) var g_albedo_ao: texture_2d<f32>;
 // Blue-noise тайл 64² (R8, Repeat) — джиттер луча. Спатиотемпоральная
-// пара (u,v) — два тапа (второй — пол-плитки в сторону) + золотая фаза
-// по кадру из frame.shadows.y (идиома shadow.wgsl, Wolfe 2021): паттерн
-// эволюционирует на месте, а не скользит по экрану — целочисленный сдвиг
-// тайла давал когерентный дрейф шума в верхний левый угол.
+// пара (u,v) — два тапа (второй — пол-плитки в сторону) + фаза
+// по кадру из frame.shadows.y: двумерная последовательность R2 (plastic
+// constant), независимые координаты 1/g и 1/g². В отличие от прежних
+// комплементарных 0.618/0.382, обе координаты не лежат на одной
+// антидиагонали. Шум эволюционирует на месте, не сдвигая тайл.
 @group(1) @binding(6) var blue_noise: texture_2d<f32>;
-// MIN/MAX depth bounds (RG32Float, seed depth_merged): Hi-Z мapч. Читается
+// MIN/MAX depth bounds (RG32Float, seed opaque depth): Hi-Z мapч. Читается
 // textureLoad'ом по мипам — базовое вью несёт всю цепочку.
 @group(1) @binding(7) var depth_pyramid: texture_2d<f32>;
 
@@ -147,17 +148,17 @@ fn fs_ssr(in: VsOut) -> SsOut {
     // Микрофасетное отражение вокруг идеального: джиттер ∝ roughness.
     // a2 = rough⁴ — та же кривая, что у IBL-префильтра (lod=rough*7).
     let a2 = pow(max(rough, 0.045), 4.0);
-    // Спатиотемпоральный джиттер: blue-noise по пространству + золотая
-    // фаза по кадрам. Фазы ξx/ξy — разные иррациональные шаги, пара
-    // декоррелирована и в пространстве (пол-плитки), и во времени.
+    // Спатиотемпоральный джиттер: blue-noise + R2 low-discrepancy phase.
+    // Шаги 1/g и 1/g² для пластической константы g исключают
+    // искусственную анти-корреляцию комплементарной золотой пары.
     let bn_uv = in.pos.xy / 64.0;
     let bn = vec2f(
         textureSampleLevel(blue_noise, linear_sampler, bn_uv, 0.0).r,
         textureSampleLevel(blue_noise, linear_sampler, bn_uv + vec2f(0.5, 0.31), 0.0).r,
     );
     let xi = vec2f(
-        fract(bn.x + frame.shadows.y * 0.61803398875),
-        fract(bn.y + frame.shadows.y * 0.38196601125),
+        fract(bn.x + frame.shadows.y * 0.7548776662466927),
+        fract(bn.y + frame.shadows.y * 0.5698402909980532),
     );
     var r_dir: vec3f;
     if (SSR_VNDF) {

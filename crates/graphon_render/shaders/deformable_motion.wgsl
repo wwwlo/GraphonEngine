@@ -11,7 +11,7 @@ struct Frame {
 @group(0) @binding(0) var<uniform> matrices: Frame;
 
 struct VertexOut {
-    @builtin(position) clip: vec4<f32>,
+    @invariant @builtin(position) clip: vec4<f32>,
     @location(0) current_clip: vec4<f32>,
     @location(1) previous_clip: vec4<f32>,
     @location(2) @interpolate(linear) alpha: f32,

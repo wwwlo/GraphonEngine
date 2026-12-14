@@ -561,11 +561,10 @@ pub(crate) fn gbuffer_fill_target_states_normals(
     mode: gbuffer_spec::NormalsMode,
 ) -> [Option<ColorTargetState>; 7] {
     let mut targets = gbuffer_fill_target_states(mode);
-    if let Some(t) = &mut targets[2] {
-        t.write_mask = ColorWrites::ALL;
-    }
-    if mode != gbuffer_spec::NormalsMode::Rgba8Oct {
-        if let Some(t) = &mut targets[1] {
+    // Forward fills material albedo, normal/roughness and metallic/shading
+    // model before SSR and GI. Do not retain the deferred background GBuffer.
+    for i in [1usize, 2, 3] {
+        if let Some(t) = &mut targets[i] {
             t.write_mask = ColorWrites::ALL;
         }
     }

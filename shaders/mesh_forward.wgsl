@@ -90,7 +90,7 @@ fn prev_skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
 // varying'и — те же, что у mesh.wgsl (общий vertex_layout и SG-маркеры
 // %SG_VSOUT_EXTRA%/%SG_VSOUT_INIT% для будущего forward-класса графов).
 struct VsOutForward {
-    @builtin(position) pos: vec4f,
+    @invariant @builtin(position) pos: vec4f,
     @location(0) world: vec3f,
     @location(1) normal: vec3f,
     @location(2) clip_now: vec4f,
@@ -343,6 +343,10 @@ fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {
         result += sun_lighting(n, l, v, f0, rough, sg_albedo, metal, sg_translucency, in.world, view_dist, screen_uv);
     }
     result += clustered_contact_points(screen_uv, view_dist, in.world, n, v, f0, rough, sg_albedo, metal, sg_translucency);
-    result += ambient_lighting(in.world, n, v, sg_albedo, rough, f0, ao);
+    // Keep Forward parity with deferred_ambient_lighting in the main view.
+    // Directional SH GI replaces diffuse ambient only when frame.output.w
+    // marks the main-camera SH resolve. Probe/planar camera uniforms carry
+    // output.w = 0 and retain their original hemi/probe lighting.
+    result += deferred_ambient_lighting(in.world, n, v, sg_albedo, rough, f0, ao);
     return vec4f(result, 1.0);
 }

@@ -122,6 +122,24 @@ nodes:
     radius: 12.0
 "#;
 
+/// Only SSR is active; keeps every A/B path on the same lighting baseline.
+/// The scene contains actual shaded geometry, not a synthetic reflection.
+fn configure_ssr_only(world: &mut World) {
+    world.sun.intensity = 0.0;
+    world.shadows_enabled = false;
+    world.gi_mode = GiMode::Off;
+    world.gi_accum_enabled = false;
+    world.fog_enabled = false;
+    world.env_spec_enabled = false;
+    world.ssr_roughness_threshold = 1.0;
+    world.glass_enabled = false;
+    world.bloom_enabled = false;
+    world.dof_enabled = false;
+    world.dlaa_enabled = false;
+    world.flares_enabled = false;
+    world.auto_exposure_enabled = false;
+}
+
 fn luma(bgra: &[u8], i: usize) -> f64 {
     0.2126 * bgra[i + 2] as f64 + 0.7152 * bgra[i + 1] as f64 + 0.0722 * bgra[i] as f64
 }
@@ -434,21 +452,7 @@ fn main() {
     let mut world = World::from_scene_in(&scene, &reg);
     // Только SSR: весь прочий шум/накопления выключены, дифfs — чисто
     // отражательные. TAA обязан остаться вкл — он усредняет джиттер.
-    world.sun.intensity = 0.0;
-    world.shadows_enabled = false;
-    world.gi_mode = GiMode::Off;
-    world.gi_accum_enabled = false;
-    world.fog_enabled = false;
-    world.env_spec_enabled = false;
-    // Смоук специально проверяет stochastic SSR на roughness 0.85: порог
-    // пользователя здесь снят, иначе дефолт 0.5 отключил бы сам тест.
-    world.ssr_roughness_threshold = 1.0;
-    world.glass_enabled = false;
-    world.bloom_enabled = false;
-    world.dof_enabled = false;
-    world.dlaa_enabled = false;
-    world.flares_enabled = false;
-    world.auto_exposure_enabled = false;
+    configure_ssr_only(&mut world);
     // 0 — однокадровый 3×3-денойз без истории (A/B temporal vs single-frame).
     // До фазы 1: дрейф-метрики E1/E64 должны видеть выбранный режим.
     if std::env::var("GRAPHON_SSR_TEMPORAL").as_deref() == Ok("0") {
@@ -667,27 +671,22 @@ fn main() {
     // историю ~10 кадров). Фикс: накапливается только дельта отражения
     // (на небе ≡ 0). A/B: один и тот же пан с накопителем вкл/выкл —
     // небо обязано совпасть (расхождение = шлейф накопителя в небе).
-    let sky_mask = || {
-        let (x0, x1) = (
-            (0.02 * WIDTH as f32) as usize,
-            (0.98 * WIDTH as f32) as usize,
-        );
-        let (y0, y1) = (0usize, (0.45 * HEIGHT as f32) as usize);
-        let mut m = vec![false; (WIDTH * HEIGHT) as usize];
-        for y in y0..y1 {
-            for x in x0..x1 {
-                m[y * WIDTH as usize + x] = true;
-            }
-        }
-        m
-    };
+    // Нельзя называть верхние 45% изображения небом: при повороте камеры
+    // яркий куб пересекает эту область, и его законные SSR-изменения дают
+    // ложноположительный результат. Маску строим из DebugView::Depth на
+    // ТОЙ ЖЕ позе, где захвачены A/B-кадры, с отступом от границ геометрии.
+
     // Максимум по блокам 8×8: шлейф локален, средний rmse его размывает.
     let max_block_diff = |mask: &[bool], a: &[u8], b: &[u8]| {
         let w = WIDTH as usize;
         let mut worst = 0.0f64;
         for by in 0..(HEIGHT as usize / 8) {
             for bx in 0..w / 8 {
-                if !mask[(by * 8) * w + bx * 8] {
+                // Ни один пиксель блока не должен принадлежать геометрии:
+                // иначе SSR на ярком кубе принимается за шлейф в небе.
+                let all_sky =
+                    (0..8).all(|dy| (0..8).all(|dx| mask[(by * 8 + dy) * w + bx * 8 + dx]));
+                if !all_sky {
                     continue;
                 }
                 let (mut sum, mut n) = (0.0f64, 0usize);
@@ -735,9 +734,58 @@ fn main() {
     };
     let pan_on = pan_run(&mut world, true, 18);
     let pan_off = pan_run(&mut world, false, 18);
+
+    // Маска измеряется по реальной depth-поверхности после A/B-захвата,
+    // поэтому диагностический кадр не влияет на сравниваемые истории.
+    let eye_v = Vec3::from(EYE);
+    let base_dir = (Vec3::from(LOOK) - eye_v).normalize();
+    let capture_dir = Mat3::from_rotation_y(18.0_f32.to_radians()) * base_dir;
+    world.set_free_camera(eye_v, eye_v + capture_dir * 10.0);
+    world.debug_view = graphon_render::DebugView::Depth;
+    let depth_debug = render_one(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &one,
+    );
+    world.debug_view = graphon_render::DebugView::Final;
+    write_png(&out.join("ssr_sky_depth_capture.png"), &depth_debug);
+
+    let width = WIDTH as usize;
+    let height = HEIGHT as usize;
+    // Depth debug: фон d=1 → чёрный; непрозрачная поверхность → >0.
+    // Держим 8px отступ от силуэтов, чтобы TAA edge pixels не загрязняли
+    // измерение настоящего неба при движении светлого куба.
+    let is_background = |x: usize, y: usize| luma(&depth_debug, (y * width + x) * 4) <= 2.0;
+    let mut sky_mask = vec![false; width * height];
+    let x0 = (0.02 * WIDTH as f32) as usize + 8;
+    let x1 = (0.98 * WIDTH as f32) as usize - 8;
+    let y1 = (0.45 * HEIGHT as f32) as usize;
+    for y in 16..y1.saturating_sub(8) {
+        for x in x0..x1 {
+            if is_background(x, y)
+                && is_background(x - 8, y)
+                && is_background(x + 8, y)
+                && is_background(x, y - 8)
+                && is_background(x, y + 8)
+            {
+                sky_mask[y * width + x] = true;
+            }
+        }
+    }
+    let sky_pixels = sky_mask.iter().filter(|pixel| **pixel).count();
+    println!("панорама: реальных пикселей неба {sky_pixels}");
+    assert!(
+        sky_pixels > width * height / 100,
+        "Depth debug did not produce a usable sky mask"
+    );
+
     write_png(&out.join("ssr_sky_pan_on.png"), &pan_on);
     write_png(&out.join("ssr_sky_pan_off.png"), &pan_off);
-    let sky_diff = max_block_diff(&sky_mask(), &pan_on, &pan_off);
+    let sky_diff = max_block_diff(&sky_mask, &pan_on, &pan_off);
     println!("панорама: небо on/off max-блок {sky_diff:.2}");
     // Небо обязано совпасть: накопитель на небе пишет текущий кадр
     // (дельта ≡ 0), расхождение — только фаза джиттера TAA (< 1).
@@ -752,7 +800,118 @@ fn main() {
         }
     );
 
-    let ok = drift_ok && !trail_bad && !sky_bad;
+    // ── Фаза 5: реальные четыре комбинации источника/приёмника SSR ─────
+    // Пол — приёмник; освещённый куб — отражаемый источник. Меняем только
+    // render_path, а не физические свойства/материалы/свет. Отключаем TAA
+    // и temporal SSR, чтобы предыдущее содержимое истории не создавало
+    // ложное отражение при последовательных сравнениях A/B.
+    let mut matrix_deltas = [0.0_f64; 4];
+    for (index, (receiver_forward, source_forward)) in
+        [(false, false), (false, true), (true, false), (true, true)]
+            .into_iter()
+            .enumerate()
+    {
+        let mut variant = scene.clone();
+        let receiver = variant
+            .objects
+            .iter_mut()
+            .find(|obj| obj.name == "Пол")
+            .expect("SSR receiver in test scene");
+        receiver.material.forward = receiver_forward;
+        let source = variant
+            .objects
+            .iter_mut()
+            .find(|obj| obj.name == "Куб")
+            .expect("SSR source in test scene");
+        source.material.forward = source_forward;
+        let mut trial = World::from_scene_in(&variant, &reg);
+        configure_ssr_only(&mut trial);
+        trial.taa_enabled = false;
+        trial.ssr_temporal_enabled = false;
+        trial.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
+        trial.ssr_enabled = true;
+        skip_frames(&mut trial, 3, &device, &queue, &mut renderer, &target_view);
+        let on = render_one(
+            &mut trial,
+            &device,
+            &queue,
+            &mut renderer,
+            &target_view,
+            &target,
+            &one,
+        );
+        trial.ssr_enabled = false;
+        skip_frames(&mut trial, 3, &device, &queue, &mut renderer, &target_view);
+        let off = render_one(
+            &mut trial,
+            &device,
+            &queue,
+            &mut renderer,
+            &target_view,
+            &target,
+            &one,
+        );
+        let luma_on = mean_luma(&on);
+        let luma_off = mean_luma(&off);
+        let delta = (luma_on - luma_off).abs();
+        matrix_deltas[index] = delta;
+        println!(
+            "SSR_MATRIX receiver={} source={} luma_on={:.3} luma_off={:.3} delta={:.3}",
+            if receiver_forward {
+                "Forward"
+            } else {
+                "Deferred"
+            },
+            if source_forward {
+                "Forward"
+            } else {
+                "Deferred"
+            },
+            luma_on,
+            luma_off,
+            delta,
+        );
+        write_png(
+            &out.join(format!(
+                "ssr_matrix_{}_{}_on.png",
+                if receiver_forward {
+                    "forward"
+                } else {
+                    "deferred"
+                },
+                if source_forward {
+                    "forward"
+                } else {
+                    "deferred"
+                },
+            )),
+            &on,
+        );
+        write_png(
+            &out.join(format!(
+                "ssr_matrix_{}_{}_off.png",
+                if receiver_forward {
+                    "forward"
+                } else {
+                    "deferred"
+                },
+                if source_forward {
+                    "forward"
+                } else {
+                    "deferred"
+                },
+            )),
+            &off,
+        );
+    }
+    let baseline_delta = matrix_deltas[0];
+    let matrix_ok = baseline_delta > 2.0
+        && matrix_deltas.iter().all(|&delta| {
+            delta > 2.0 && delta >= baseline_delta * 0.5 && delta <= baseline_delta * 2.0
+        });
+    println!("SSR_MATRIX {}", if matrix_ok { "OK" } else { "FAILED" });
+
+    let ok = drift_ok && !trail_bad && !sky_bad && matrix_ok;
     println!(
         "{}",
         if ok {

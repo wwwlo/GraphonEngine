@@ -159,14 +159,7 @@ impl SignalSpatial {
             let params = params(stride);
             let mut entries = vec![
                 binding(0, BindingResource::TextureView(input)),
-                binding(
-                    1,
-                    BindingResource::TextureView(if mode == AO {
-                        &rt.depth_merged
-                    } else {
-                        &rt.depth
-                    }),
-                ),
+                binding(1, BindingResource::TextureView(&rt.depth)),
                 binding(2, BindingResource::TextureView(&rt.gbuffer1)),
                 binding(3, BindingResource::TextureView(&rt.mask)),
                 binding(

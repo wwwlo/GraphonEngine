@@ -11,6 +11,15 @@
 Документ фиксирует результаты аудита, целевой порядок проходов и критерии
 приёмки. Новые стадии из плана не считаются реализованными до проверки.
 
+**Контракт глубины (ветка `feature/forward-pass-ordering`, 2026-12-13):**
+`rt.depth` — OpaqueDepth и исходный слой OpaqueHiZ; его используют SSAO/SAO,
+SSR и fallback, GI trace/apply, temporal и denoise, считывающие opaque-GBuffer.
+`rt.depth_merged` — CompositeDepth: копия opaque + optional glass depth для
+преломления/постобработки, DOF, flares и debug Depth; не смешивать её с
+непрозрачными normal/roughness/albedo из GBuffer. Отдельная многослойная
+TransparentDepth/HiZ ещё не реализована. Подробности и проверки —
+[аудит зависимостей](FORWARD_RENDERING_AUDIT_20261213.md).
+
 ---
 
 ## 1. Цели и не-цели

@@ -26,7 +26,6 @@ fn sg_directional_gather(uv: vec2f) -> SgGiSample {
     let n = g1_normal_world(textureLoad(sg_gi_normal, p, 0));
     if !(all(abs(n) <= vec3f(1.01)) && dot(n,n) > 0.5) { return empty; }
     let mask = textureLoad(sg_gi_mask, p, 0).x;
-    if (mask & MASK_BIT_FORWARD) != 0u { return empty; }
     return SgGiSample(gi_sh_gather(uv, linear_depth(depth), n, mask, false), n);
 }
 
