@@ -2030,11 +2030,21 @@ mod tests {
         // Тот же хост, но второй слой не должен насаживаться поверх первого.
         let _ = fill_layer(&mut session, &mut world, 0, 1);
         let host = world.instances[0].scatter.as_ref().unwrap();
+        assert!(
+            !host.layers[0].points.is_empty() && !host.layers[1].points.is_empty(),
+            "Keep Apart: оба слоя должны содержать точки"
+        );
+        // Точки scatter сохраняются в локальной системе хоста, а spacing
+        // проверяется в мировых метрах (см. scatter_spacing_grid/fill_layer).
+        let field = world.instances[0].instance.transform;
         for p in &host.layers[0].points {
             for q in &host.layers[1].points {
+                let p_world = field.transform_point3(Vec3::from_array(p.pos));
+                let q_world = field.transform_point3(Vec3::from_array(q.pos));
+                let distance = p_world.distance(q_world);
                 assert!(
-                    Vec3::from_array(p.pos).distance(Vec3::from_array(q.pos)) >= 2.0 - 1e-4,
-                    "проверка Keep Apart между слоями"
+                    distance >= 2.0 - 1e-4,
+                    "проверка Keep Apart между слоями: {distance} м"
                 );
             }
         }

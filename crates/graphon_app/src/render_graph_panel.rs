@@ -1675,8 +1675,9 @@ mod tests {
     }
 
     /// Строка тоггла glass_depth в панели (egui-layout-guard): чекбокс
-    /// «Стекло в глубине» обязан быть в кадре — merged-глубина для
-    /// SSR/GTAO/DOF/outline; гейт кадра — snapshot.glass_depth_enabled.
+    /// «TransparentDepth» обязан быть в кадре — независимая прозрачная
+    /// глубина объединяется CompositeDepth для SSR/GTAO/DOF/outline;
+    /// гейт кадра — snapshot.glass_depth_enabled.
     #[test]
     fn glass_depth_pass_toggles_row_renders() {
         let ctx = egui::Context::default();
@@ -1697,8 +1698,8 @@ mod tests {
             })
             .collect();
         assert!(
-            texts.iter().any(|t| t.contains("Стекло в глубине")),
-            "строка glass_depth без чекбокса: {texts:?}"
+            texts.iter().any(|t| t.contains("TransparentDepth")),
+            "строка glass_depth без чекбокса TransparentDepth: {texts:?}"
         );
     }
 
