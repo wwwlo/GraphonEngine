@@ -271,6 +271,33 @@ impl World {
         ));
     }
 
+    /// Update only a changed folder and its descendants. The database is
+    /// authoritative for UID mappings; the shared AssetRegistry receives the
+    /// resulting path changes without a full rescan.
+    pub fn reconcile_asset_subtree(
+        &mut self,
+        rel: &str,
+    ) -> Result<crate::asset_db::SubtreeChanges, String> {
+        self.reconcile_asset_subtree_in(std::path::Path::new(crate::content_browser::ROOT), rel)
+    }
+
+    pub fn reconcile_asset_subtree_in(
+        &mut self,
+        root: &std::path::Path,
+        rel: &str,
+    ) -> Result<crate::asset_db::SubtreeChanges, String> {
+        let changes = self.asset_db.reconcile_subtree(root, rel)?;
+        for removed in &changes.removed {
+            self.assets.remove_record(removed);
+        }
+        for added in &changes.upserted {
+            if let Some(uid) = self.asset_db.by_rel.get(added).copied() {
+                self.assets.upsert_record(root, added, uid);
+            }
+        }
+        Ok(changes)
+    }
+
     /// Обновление записи ассета в базе (вотчер: изменился один файл) —
     /// без полного рескана.
     pub fn refresh_asset_record(&mut self, rel: &str) -> Option<bool> {

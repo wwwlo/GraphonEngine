@@ -10,14 +10,22 @@ use serde::{Deserialize, Serialize};
 
 use super::{AssetDatabase, AssetEntry};
 
+/// Journal batches were introduced without changing the snapshot record layout.
+const JOURNAL_SCHEMA: u32 = 3;
 const MAX_MUTATION_BYTES: usize = 4 * 1024 * 1024;
+const COMPACT_AFTER_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", content = "value")]
 pub(super) enum IndexMutation {
     Upsert(AssetEntry),
     Remove(String),
-    Move { from: String, entry: AssetEntry },
+    Move {
+        from: String,
+        entry: AssetEntry,
+    },
+    /// A subtree update is replayed atomically as one checksummed journal entry.
+    Batch(Vec<IndexMutation>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -37,7 +45,7 @@ pub(super) fn append(root: &Path, mutation: &IndexMutation) -> Result<(), String
         .ok_or_else(|| format!("invalid journal path: {}", path.display()))?;
     std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     let payload = serde_yaml_ng::to_string(&JournalRecord {
-        schema: super::INDEX_SCHEMA,
+        schema: JOURNAL_SCHEMA,
         mutation: mutation.clone(),
     })
     .map_err(|error| error.to_string())?;
@@ -119,25 +127,15 @@ pub(super) fn replay(root: &Path, db: &mut AssetDatabase) -> Result<(), String> 
             recovered = true;
             break;
         };
-        if record.schema != super::INDEX_SCHEMA {
+        // Accept v2 single-mutation journals during an upgrade, and v3
+        // checksummed batch journals created by this version.
+        if record.schema != super::INDEX_SCHEMA && record.schema != JOURNAL_SCHEMA {
             return Err(format!(
-                "asset index journal schema {} != {}",
-                record.schema,
-                super::INDEX_SCHEMA
+                "unsupported asset index journal schema {}",
+                record.schema
             ));
         }
-        match record.mutation {
-            IndexMutation::Upsert(entry) => {
-                db.records.insert(entry.rel.clone(), entry);
-            }
-            IndexMutation::Remove(rel) => {
-                db.records.remove(&rel);
-            }
-            IndexMutation::Move { from, entry } => {
-                db.records.remove(&from);
-                db.records.insert(entry.rel.clone(), entry);
-            }
-        }
+        apply_mutation(db, record.mutation);
         offset = end + 1;
     }
     if recovered {
@@ -156,6 +154,33 @@ pub(super) fn replay(root: &Path, db: &mut AssetDatabase) -> Result<(), String> 
         }
     }
     Ok(())
+}
+
+fn apply_mutation(db: &mut AssetDatabase, mutation: IndexMutation) {
+    match mutation {
+        IndexMutation::Upsert(entry) => {
+            db.records.insert(entry.rel.clone(), entry);
+        }
+        IndexMutation::Remove(rel) => {
+            db.records.remove(&rel);
+        }
+        IndexMutation::Move { from, entry } => {
+            db.records.remove(&from);
+            db.records.insert(entry.rel.clone(), entry);
+        }
+        IndexMutation::Batch(mutations) => {
+            for mutation in mutations {
+                apply_mutation(db, mutation);
+            }
+        }
+    }
+}
+
+/// Keep incremental startup bounded by compacting large journals into the
+/// already atomic snapshot path. This is intentionally a size limit, not a
+/// periodic full rescan or a per-asset snapshot rewrite.
+pub(super) fn needs_compaction(root: &Path) -> bool {
+    std::fs::metadata(journal_path(root)).is_ok_and(|metadata| metadata.len() > COMPACT_AFTER_BYTES)
 }
 
 pub(super) fn clear(root: &Path) -> Result<(), String> {

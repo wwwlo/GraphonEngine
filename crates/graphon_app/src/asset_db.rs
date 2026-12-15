@@ -26,6 +26,14 @@ fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Permission-denied and transient I/O errors are not deletion evidence.
+fn asset_file_gone(path: &Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(metadata) => !metadata.is_file(),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 fn system_time_secs(value: std::io::Result<SystemTime>) -> Option<u64> {
     value
         .ok()
@@ -42,7 +50,7 @@ pub enum AssetImportStatus {
     Error,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AssetEntry {
     pub uid: u64,
     /// Path relative to the assets root, always using '/'.
@@ -114,6 +122,13 @@ struct PersistentAssetIndex {
     records: Vec<AssetEntry>,
 }
 
+/// Incremental result used to synchronize the shared UID registry.
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct SubtreeChanges {
+    pub upserted: Vec<String>,
+    pub removed: Vec<String>,
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct AssetDatabase {
     /// Canonical first record for each UID.  Kept for existing runtime users.
@@ -172,21 +187,11 @@ impl AssetDatabase {
     /// complete rebuild.
     pub fn load_or_scan(root: &Path) -> Self {
         match Self::load_persistent(root) {
-            Ok(mut db) => {
-                // Prune files that vanished while the editor was closed.
-                // This is O(index records), not a recursive filesystem walk.
-                let missing: Vec<String> = db
-                    .records
-                    .keys()
-                    .filter(|rel| !root.join(rel).is_file())
-                    .cloned()
-                    .collect();
-                for rel in missing {
-                    db.remove_and_persist(root, &rel);
-                }
-                db.rebuild_compat_maps();
-                db
-            }
+            // Keep missing paths until background reconciliation discovers
+            // moved files. Deleting these eagerly loses UID-backed tags and
+            // discovery timestamps for assets renamed while the editor was
+            // closed. The watcher processes new paths before removals.
+            Ok(db) => db,
             Err(error) => {
                 log::info!("asset index rebuild: {error}");
                 Self::scan(root)
@@ -441,7 +446,9 @@ impl AssetDatabase {
         self.by_uid.clear();
         self.by_rel.clear();
         self.uid_conflicts.clear();
-        let mut records: Vec<AssetEntry> = self.records.values().cloned().collect();
+        // Sort borrowed entries: avoid cloning the whole index twice on each
+        // rebuild. Only the canonical UID projections own a cloned record.
+        let mut records: Vec<&AssetEntry> = self.records.values().collect();
         records.sort_by(|a, b| a.rel.cmp(&b.rel));
         for entry in records {
             self.by_rel.insert(entry.rel.clone(), entry.uid);
@@ -457,7 +464,7 @@ impl AssetDatabase {
                     continue;
                 }
             }
-            self.by_uid.insert(entry.uid, entry);
+            self.by_uid.insert(entry.uid, (*entry).clone());
         }
         for paths in self.uid_conflicts.values_mut() {
             paths.sort();
@@ -632,6 +639,95 @@ impl AssetDatabase {
         Some(refreshed.hash_changed)
     }
 
+    /// Reconcile one changed directory without walking unrelated asset
+    /// folders or rebuilding the entire persistent snapshot. Renamed
+    /// directories retain metadata by UID, including tags and discovery time.
+    /// A vanished directory only removes records from that path prefix.
+    pub fn reconcile_subtree(&mut self, root: &Path, rel: &str) -> Result<SubtreeChanges, String> {
+        use std::path::Component;
+
+        if rel.is_empty()
+            || Path::new(rel)
+                .components()
+                .any(|component| !matches!(component, Component::Normal(_)))
+            || rel.contains('\\')
+        {
+            return Err(format!("invalid asset directory: {rel}"));
+        }
+        let dir = root.join(rel);
+        let mut scanned = Self::default();
+        match std::fs::metadata(&dir) {
+            Ok(metadata) if metadata.is_dir() => {
+                // Inaccessible directories must not be interpreted as deletions.
+                std::fs::read_dir(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+                scanned.walk(root, &dir, Some(self));
+            }
+            Ok(_) => return Err(format!("{} is not an asset directory", dir.display())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        }
+
+        let mut changes = SubtreeChanges::default();
+        let mut mutations = Vec::new();
+        let mut refreshed: Vec<AssetEntry> = scanned.records.into_values().collect();
+        refreshed.sort_by(|a, b| a.rel.cmp(&b.rel));
+        for entry in refreshed {
+            // The new directory's event can arrive before the old directory
+            // removal. The previous UID record is still available here.
+            if let Some(old_rel) = self
+                .by_uid
+                .get(&entry.uid)
+                .map(|old| old.rel.clone())
+                .filter(|old_rel| old_rel != &entry.rel && asset_file_gone(&root.join(old_rel)))
+            {
+                if self.records.remove(&old_rel).is_some() {
+                    changes.removed.push(old_rel.clone());
+                    mutations.push(IndexMutation::Remove(old_rel));
+                }
+            }
+            if self.records.get(&entry.rel) != Some(&entry) {
+                changes.upserted.push(entry.rel.clone());
+                self.records.insert(entry.rel.clone(), entry.clone());
+                mutations.push(IndexMutation::Upsert(entry));
+            }
+        }
+
+        let prefix = format!("{rel}/");
+        let vanished: Vec<String> = self
+            .records
+            .keys()
+            .filter(|path| path.starts_with(&prefix) && asset_file_gone(&root.join(path)))
+            .cloned()
+            .collect();
+        for old_rel in vanished {
+            if self.records.remove(&old_rel).is_some() {
+                changes.removed.push(old_rel.clone());
+                mutations.push(IndexMutation::Remove(old_rel));
+            }
+        }
+
+        if !mutations.is_empty() {
+            self.rebuild_compat_maps();
+            self.revision = self.revision.wrapping_add(1).max(1);
+            // Do not retain stale UIDs of deleted entries.
+            self.stale.retain(|uid| self.by_uid.contains_key(uid));
+            for uid in scanned.stale {
+                if !self.stale.contains(&uid) {
+                    self.stale.push(uid);
+                }
+            }
+            // One durable journal record per small group, not one fsync per
+            // asset. A group is checksum-validated as a unit during replay.
+            for chunk in mutations.chunks(32) {
+                self.persist_mutation(root, IndexMutation::Batch(chunk.to_vec()));
+            }
+        }
+        changes.upserted.sort();
+        changes.removed.sort();
+        changes.removed.dedup();
+        Ok(changes)
+    }
+
     fn persist_mutation(&self, root: &Path, mutation: IndexMutation) {
         let saved = if Self::index_path(root).is_file() {
             journal::append(root, &mutation)
@@ -642,6 +738,10 @@ impl AssetDatabase {
             log::warn!("incremental asset index persistence failed: {error}");
             if let Err(fallback) = self.save_persistent(root) {
                 log::warn!("asset index snapshot recovery failed: {fallback}");
+            }
+        } else if journal::needs_compaction(root) {
+            if let Err(error) = self.save_persistent(root) {
+                log::warn!("asset index journal compaction failed: {error}");
             }
         }
     }
@@ -861,6 +961,81 @@ mod tests {
         std::fs::rename(&index, &backup).unwrap();
         let restored = AssetDatabase::load_persistent(&t.0).unwrap();
         assert_eq!(restored.by_rel["a.png"], db.by_rel["a.png"]);
+    }
+
+    #[test]
+    fn reconcile_directory_rename_preserves_uid_tags_and_persistent_journal() {
+        let t = TempDir::new("incremental_folder_rename");
+        let before = t.0.join("original/nested");
+        let after = t.0.join("renamed/nested");
+        std::fs::create_dir_all(&before).unwrap();
+        std::fs::write(before.join("crate.png"), b"a").unwrap();
+        std::fs::write(before.join("another.png"), b"b").unwrap();
+        std::fs::write(t.0.join("unrelated.png"), b"untouched").unwrap();
+        let mut db = AssetDatabase::scan(&t.0);
+        let old_rel = "original/nested/crate.png";
+        let uid = db.by_rel[old_rel];
+        let discovery = db.records[old_rel].discovered;
+        db.set_tags(&t.0, old_rel, &["Props".to_string()]);
+        let unrelated = db.records["unrelated.png"].clone();
+
+        std::fs::rename(t.0.join("original"), t.0.join("renamed")).unwrap();
+        let moved = db.reconcile_subtree(&t.0, "renamed").unwrap();
+        assert_eq!(moved.upserted.len(), 2);
+        assert!(moved.removed.iter().any(|rel| rel == old_rel));
+        let current = &db.records["renamed/nested/crate.png"];
+        assert_eq!(current.uid, uid);
+        assert_eq!(current.discovered, discovery);
+        assert_eq!(current.tags, vec!["Props"]);
+        assert_eq!(db.records["unrelated.png"], unrelated);
+        assert!(!db.records.contains_key(old_rel));
+
+        let old = db.reconcile_subtree(&t.0, "original").unwrap();
+        assert!(old.upserted.is_empty() && old.removed.is_empty());
+        let restored = AssetDatabase::load_persistent(&t.0).unwrap();
+        assert_eq!(restored.records["renamed/nested/crate.png"].uid, uid);
+        assert_eq!(
+            restored.records["renamed/nested/crate.png"].tags,
+            vec!["Props"]
+        );
+        assert_eq!(restored.records["unrelated.png"], unrelated);
+        assert!(!restored.records.contains_key(old_rel));
+        assert!(after.join("another.png").is_file());
+    }
+
+    #[test]
+    fn reconcile_directory_add_and_delete_only_changes_its_prefix() {
+        let t = TempDir::new("incremental_folder_changes");
+        std::fs::create_dir_all(t.0.join("untouched")).unwrap();
+        std::fs::write(t.0.join("untouched/stay.png"), b"safe").unwrap();
+        let mut db = AssetDatabase::scan(&t.0);
+        let stable = db.records["untouched/stay.png"].clone();
+
+        std::fs::create_dir_all(t.0.join("incoming/sub")).unwrap();
+        std::fs::write(t.0.join("incoming/sub/new.png"), b"new").unwrap();
+        let created = db.reconcile_subtree(&t.0, "incoming").unwrap();
+        assert_eq!(created.upserted, vec!["incoming/sub/new.png"]);
+        assert!(created.removed.is_empty());
+        assert_eq!(db.records["untouched/stay.png"], stable);
+
+        std::fs::remove_dir_all(t.0.join("incoming")).unwrap();
+        let removed = db.reconcile_subtree(&t.0, "incoming").unwrap();
+        assert_eq!(removed.removed, vec!["incoming/sub/new.png"]);
+        assert!(db.records.get("incoming/sub/new.png").is_none());
+        assert_eq!(db.records["untouched/stay.png"], stable);
+        let restored = AssetDatabase::load_persistent(&t.0).unwrap();
+        assert_eq!(restored.records["untouched/stay.png"], stable);
+        assert!(!restored.records.contains_key("incoming/sub/new.png"));
+    }
+
+    #[test]
+    fn reconcile_subtree_rejects_escape_paths() {
+        let t = TempDir::new("incremental_subtree_safety");
+        let mut db = AssetDatabase::default();
+        for path in ["", ".", "..", "../outside", "/absolute", "folder\\.."] {
+            assert!(db.reconcile_subtree(&t.0, path).is_err(), "{path}");
+        }
+        assert!(db.records.is_empty());
     }
 
     #[test]

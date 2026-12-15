@@ -938,18 +938,26 @@ impl App {
         // изменившихся ассетов на месте / структурный рескан, до сборки UI —
         // браузер и панели видят свежие библиотеки уже этим кадром.
         let mut watcher_events = self.watcher.as_mut().map(|w| w.drain()).unwrap_or_default();
-        // On a rename the new file must be indexed before the old UID
-        // mapping is removed, so its discovery time and tags can migrate.
+        // Process a rename's existing destination before its vanished
+        // source so UID, discovery time and tags follow the new path.
         watcher_events.sort_by_key(|event| match event {
+            crate::watcher::AssetEvent::TreeChanged(rel)
+                if std::path::Path::new(crate::content_browser::ROOT)
+                    .join(rel)
+                    .is_dir() =>
+            {
+                0
+            }
             crate::watcher::AssetEvent::Changed(rel)
                 if std::path::Path::new(crate::content_browser::ROOT)
                     .join(rel)
                     .is_file() =>
             {
-                0
+                1
             }
-            crate::watcher::AssetEvent::Changed(_) => 1,
-            crate::watcher::AssetEvent::Structural => 2,
+            crate::watcher::AssetEvent::Changed(_) => 2,
+            crate::watcher::AssetEvent::TreeChanged(_) => 3,
+            crate::watcher::AssetEvent::Structural => 4,
         });
         if !watcher_events.is_empty() {
             let mut structural = false;
@@ -999,6 +1007,23 @@ impl App {
                                 editor.session.browser.pending_previews.remove(&key);
                                 crate::content_browser::previews_lock(&editor.previews)
                                     .remove(&key);
+                            }
+                        }
+                    }
+                    crate::watcher::AssetEvent::TreeChanged(rel) => {
+                        match self.world.reconcile_asset_subtree(&rel) {
+                            Ok(changes) => {
+                                if let Some(editor) = &mut self.editor {
+                                    editor.session.browser.invalidate();
+                                    for path in changes.removed.iter().chain(&changes.upserted) {
+                                        editor.session.browser.invalidate_asset(path);
+                                    }
+                                    editor.session.refs_dirty = true;
+                                }
+                            }
+                            Err(error) => {
+                                log::warn!("incremental subtree reconciliation {rel}: {error}");
+                                structural = true;
                             }
                         }
                     }
