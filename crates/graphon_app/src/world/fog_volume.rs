@@ -39,6 +39,10 @@ pub struct FogVolumeNode {
     pub texture: Option<String>,
     pub atlas: [u32; 2],
     pub steps: u32,
+    /// Number of bounded Beer-Lambert self-shadow samples (0 disables it).
+    pub shadow_steps: u32,
+    /// Maximum distance in metres for secondary self-shadow integration.
+    pub shadow_distance: f32,
 }
 
 impl Default for FogVolumeNode {
@@ -60,6 +64,8 @@ impl Default for FogVolumeNode {
             texture: None,
             atlas: [8, 8],
             steps: 48,
+            shadow_steps: 0,
+            shadow_distance: 8.0,
         }
     }
 }
@@ -85,6 +91,8 @@ impl FogVolumeNode {
             texture_layer: self.texture.as_deref().and_then(|n| textures.id_of(n)),
             atlas: [self.atlas[0].max(1), self.atlas[1].max(1)],
             steps: self.steps.clamp(4, 64),
+            shadow_steps: self.shadow_steps.min(8),
+            shadow_distance: self.shadow_distance.clamp(0.1, 100.0),
             world_to_local,
             shape: self.shape,
         }

@@ -673,6 +673,8 @@ impl SceneData {
                 texture: v.texture.clone(),
                 atlas: v.atlas,
                 steps: v.steps,
+                shadow_steps: v.shadow_steps,
+                shadow_distance: v.shadow_distance,
             })
             .collect()
     }
@@ -1160,6 +1162,8 @@ impl SceneData {
                         texture: v.texture.clone(),
                         atlas: v.atlas,
                         steps: v.steps,
+                        shadow_steps: v.shadow_steps,
+                        shadow_distance: v.shadow_distance,
                     }
                 })
                 .collect(),
@@ -2014,6 +2018,8 @@ pub(crate) fn author_fog_volume(world: &World, idx: usize) -> Option<SceneFogVol
         texture: v.texture.clone(),
         atlas: v.atlas,
         steps: v.steps,
+        shadow_steps: v.shadow_steps,
+        shadow_distance: v.shadow_distance,
     })
 }
 

@@ -1156,6 +1156,8 @@ nodes: []
             texture: Some("assets/textures/cloud_atlas.png".into()),
             atlas: [8, 4],
             steps: 64,
+            shadow_steps: 4,
+            shadow_distance: 12.0,
         });
 
         let text = scene.to_ges_string(None).unwrap();
@@ -1166,6 +1168,8 @@ nodes: []
         assert!(text.contains("cloud_atlas.png"), "{text}");
         assert!(text.contains("atlas:"), "{text}");
         assert!(text.contains("steps: 64"), "{text}");
+        assert!(text.contains("shadow_steps: 4"), "{text}");
+        assert!(text.contains("shadow_distance: 12"), "{text}");
 
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         let v = back
@@ -1177,6 +1181,8 @@ nodes: []
         assert_eq!(v.box_half_extents, [4.0, 1.5, 3.0]);
         assert_eq!(v.atlas, [8, 4]);
         assert_eq!(v.steps, 64);
+        assert_eq!(v.shadow_steps, 4);
+        assert_eq!(v.shadow_distance, 12.0);
         assert_eq!(v.tint, [0.8, 0.9, 1.0]);
         assert!((v.density - 0.35).abs() < 1e-6);
         assert!(

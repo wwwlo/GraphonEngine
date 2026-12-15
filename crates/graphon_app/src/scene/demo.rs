@@ -636,6 +636,8 @@ impl SceneData {
                     texture: None,
                     atlas: [8, 8],
                     steps: 48,
+                    shadow_steps: 0,
+                    shadow_distance: default_volume_shadow_distance(),
                 },
                 SceneFogVolume {
                     id: 0,
@@ -655,6 +657,8 @@ impl SceneData {
                     texture: None,
                     atlas: [8, 8],
                     steps: 48,
+                    shadow_steps: 0,
+                    shadow_distance: default_volume_shadow_distance(),
                 },
                 SceneFogVolume {
                     id: 0,
@@ -674,6 +678,8 @@ impl SceneData {
                     texture: None,
                     atlas: [8, 8],
                     steps: 48,
+                    shadow_steps: 0,
+                    shadow_distance: default_volume_shadow_distance(),
                 },
             ],
             exposure: 1.0,

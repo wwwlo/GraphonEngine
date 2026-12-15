@@ -3,7 +3,7 @@
 struct VolumeParams {
     world_to_local: mat4x4f,
     tint_density: vec4f,
-    settings: vec4f, // x steps, y shape: 0 sphere / 1 box, z/w atlas info (reserved)
+    settings: vec4f, // x camera-ray steps, y shape (0 sphere / 1 box), z self-shadow samples, w self-shadow metres
 }
 struct VolumeIn { pos: vec4f, uv: vec2f, world: vec3f, local: vec3f, normal: vec3f, }
 struct VolumeSample { density: f32, albedo: vec3f, emission: vec3f, anisotropy: f32, }
@@ -27,7 +27,7 @@ fn volume_graph(in: VolumeIn) -> VolumeSample {
     let sg_emission = vec3f(0.0);
     let sg_anisotropy = 0.0;
     //%SG_END%
-    return VolumeSample(max(sg_density, 0.0), max(sg_albedo, vec3f(0.0)), max(sg_emission, vec3f(0.0)), clamp(sg_anisotropy, -0.9, 0.9));
+    return VolumeSample(max(sg_density, 0.0), clamp(sg_albedo, vec3f(0.0), vec3f(1.0)), max(sg_emission, vec3f(0.0)), clamp(sg_anisotropy, -0.9, 0.9));
 }
 
 fn volume_ray_sphere_local(ro: vec3f, rd: vec3f) -> vec2f {
@@ -54,6 +54,35 @@ fn volume_ray_box_local(ro: vec3f, rd: vec3f) -> vec2f {
     let lo = min(a, b);
     let hi = max(a, b);
     return vec2f(max(max(lo.x, lo.y), lo.z), min(min(hi.x, hi.y), hi.z));
+}
+
+// Secondary Beer-Lambert integration over the SAME volume graph and bounds.
+// A fixed small sample budget avoids a full light-ray march for every light.
+fn volume_light_transmittance(
+    world: vec3f, to_light: vec3f, max_distance: f32, samples: i32,
+    frag_pos: vec4f, frag_uv: vec2f
+) -> f32 {
+    if (samples <= 0 || max_distance <= 0.0) { return 1.0; }
+    let ro_local = (volume_params.world_to_local * vec4f(world, 1.0)).xyz;
+    let rd_local = (volume_params.world_to_local * vec4f(to_light, 0.0)).xyz;
+    var hit = volume_ray_sphere_local(ro_local, rd_local);
+    if (volume_params.settings.y > 0.5) {
+        hit = volume_ray_box_local(ro_local, rd_local);
+    }
+    let start = max(hit.x, 0.0);
+    let finish = min(hit.y, max_distance);
+    if (finish <= start) { return 1.0; }
+    let steps = clamp(samples, 1, 8);
+    let ds = (finish - start) / f32(steps);
+    var optical_depth = 0.0;
+    for (var j = 0; j < 8; j++) {
+        if (j >= steps || optical_depth >= 7.0) { break; }
+        let p = world + to_light * (start + (f32(j) + 0.5) * ds);
+        let local = (volume_params.world_to_local * vec4f(p, 1.0)).xyz;
+        let v = volume_graph(VolumeIn(frag_pos, frag_uv, p, local, -to_light));
+        optical_depth += max(v.density * volume_params.tint_density.w, 0.0) * ds;
+    }
+    return exp(-optical_depth);
 }
 
 fn volume_hash(p: vec2f) -> f32 { return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))); }
@@ -89,16 +118,20 @@ fn volume_sun_shadow(world: vec3f) -> f32 {
 
 // Common PointLight, attenuation, spot cone and point-shadow helpers come from
 // common.wgsl; use the same physical-light inputs as fog_scatter.wgsl.
-fn volume_lighting(world: vec3f, rd: vec3f, g: f32) -> vec3f {
+fn volume_lighting(world: vec3f, rd: vec3f, g: f32, frag_pos: vec4f, frag_uv: vec2f) -> vec3f {
     var lighting = 0.5 * (
         max(frame.ambient_sky.rgb, vec3f(0.0)) +
         max(frame.ambient_ground.rgb, vec3f(0.0))
     );
     if (frame.sun_dir.w > 0.0) {
         let l = normalize(frame.sun_dir.xyz);
+        let self_shadow = volume_light_transmittance(
+            world, l, volume_params.settings.w,
+            i32(volume_params.settings.z + 0.5), frag_pos, frag_uv
+        );
         lighting += max(frame.sun_color.rgb, vec3f(0.0))
             * frame.sun_dir.w * hg_phase(dot(-rd, l), g)
-            * volume_sun_shadow(world);
+            * volume_sun_shadow(world) * self_shadow;
     }
     let count = clamp(i32(frame.params.w + 0.5), 0, 32);
     for (var i = 0; i < count; i++) {
@@ -113,8 +146,14 @@ fn volume_lighting(world: vec3f, rd: vec3f, g: f32) -> vec3f {
         let shadow = point_shadow_factor(
             world, vec3f(0.0), pl, point_shadow_atlas, volume_shadow_sampler
         );
+        // Local lights use at most two secondary samples, independently of
+        // the sun budget, to bound work for clustered/multiple light sources.
+        let self_shadow = volume_light_transmittance(
+            world, l, min(dist, volume_params.settings.w),
+            min(i32(volume_params.settings.z + 0.5), 2), frag_pos, frag_uv
+        );
         lighting += max(pl.color.rgb, vec3f(0.0))
-            * attenuation * hg_phase(dot(-rd, l), g) * shadow;
+            * attenuation * hg_phase(dot(-rd, l), g) * shadow * self_shadow;
     }
     return lighting;
 }
@@ -167,7 +206,7 @@ fn fs_volume(in: VsOut) -> VolumeOut {
         // limit is step_len; emission remains visible in a non-absorbing medium.
         let integral=(1.0-step_trans)/max(extinction,1e-6);
         let weight=select(step_len,integral,extinction>1e-6);
-        let lighting=volume_lighting(p, rd, v.anisotropy);
+        let lighting=volume_lighting(p, rd, v.anisotropy, in.pos, in.uv);
         let scattering=extinction*v.albedo*volume_params.tint_density.rgb*lighting;
         radiance += trans*(scattering+v.emission)*weight;
         trans *= step_trans;

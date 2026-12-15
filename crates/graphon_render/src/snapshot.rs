@@ -2087,6 +2087,8 @@ pub struct FogVolumeSnapshot {
     pub texture_layer: Option<u32>,
     pub atlas: [u32; 2],
     pub steps: u32,
+    pub shadow_steps: u32,
+    pub shadow_distance: f32,
     /// Для Shader Graph Volume: канонический bounds [-1,1]^3.
     /// Для legacy froxel игнорируется.
     pub world_to_local: Mat4,

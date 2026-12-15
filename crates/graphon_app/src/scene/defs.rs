@@ -1274,6 +1274,13 @@ pub struct SceneFogVolume {
         skip_serializing_if = "is_default_volume_steps"
     )]
     pub steps: u32,
+    #[serde(default, skip_serializing_if = "is_default_volume_shadow_steps")]
+    pub shadow_steps: u32,
+    #[serde(
+        default = "default_volume_shadow_distance",
+        skip_serializing_if = "is_default_volume_shadow_distance"
+    )]
+    pub shadow_distance: f32,
 }
 
 /// Легаси-формат локальных туманных объёмов в `settings.fog_volumes`
@@ -1842,6 +1849,13 @@ pub struct GesFogVolume {
         skip_serializing_if = "is_default_volume_steps"
     )]
     pub steps: u32,
+    #[serde(default, skip_serializing_if = "is_default_volume_shadow_steps")]
+    pub shadow_steps: u32,
+    #[serde(
+        default = "default_volume_shadow_distance",
+        skip_serializing_if = "is_default_volume_shadow_distance"
+    )]
+    pub shadow_distance: f32,
 }
 
 pub(crate) fn default_volume_shape() -> String {
@@ -1867,6 +1881,15 @@ pub(crate) fn default_volume_steps() -> u32 {
 }
 pub(crate) fn is_default_volume_steps(v: &u32) -> bool {
     *v == 48
+}
+pub(crate) fn is_default_volume_shadow_steps(v: &u32) -> bool {
+    *v == 0
+}
+pub(crate) fn default_volume_shadow_distance() -> f32 {
+    8.0
+}
+pub(crate) fn is_default_volume_shadow_distance(v: &f32) -> bool {
+    *v == 8.0
 }
 
 pub(crate) fn default_fog_volume_radius() -> f32 {

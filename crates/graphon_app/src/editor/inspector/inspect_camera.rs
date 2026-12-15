@@ -618,6 +618,8 @@ pub(crate) fn inspect_fog_volume(
     let mut density = before.density;
     let mut atlas = before.atlas;
     let mut steps = before.steps;
+    let mut shadow_steps = before.shadow_steps;
+    let mut shadow_distance = before.shadow_distance;
 
     let mut dirty_name = false;
     let mut dirty_transform = false;
@@ -665,27 +667,32 @@ pub(crate) fn inspect_fog_volume(
         }
     }
 
-    section_ui(ui, "fogvol_sphere", "Сфера", |ui| {
-        dirty_sphere |= ui
-            .add(
-                egui::DragValue::new(&mut radius)
-                    .speed(0.05)
-                    .range(0.1..=100.0)
-                    .prefix("Радиус, м "),
-            )
-            .changed();
+    section_ui(ui, "fogvol_sphere", "Оптические свойства", |ui| {
+        // Box shader volumes use half_extents, not radius. Legacy volumes are spheres.
+        if before.shader == 0 || shape == graphon_render::snapshot::VolumeShape::Sphere {
+            dirty_sphere |= ui
+                .add(
+                    egui::DragValue::new(&mut radius)
+                        .speed(0.05)
+                        .range(0.1..=100.0)
+                        .prefix("Радиус, м "),
+                )
+                .changed();
+        }
         ui.horizontal(|ui| {
             ui.label("Цвет");
             if ui.color_edit_button_srgb(&mut tint).changed() {
                 dirty_sphere = true;
             }
         });
+        // The renderer accepts optical densities above 1/m; the old UI
+        // artificially prevented dense smoke even though runtime did not.
         dirty_sphere |= ui
             .add(
                 egui::DragValue::new(&mut density)
-                    .speed(0.005)
-                    .range(0.0..=1.0)
-                    .prefix("Плотность "),
+                    .speed(0.02)
+                    .range(0.0..=50.0)
+                    .prefix("Плотность, 1/м "),
             )
             .changed();
     });
@@ -699,11 +706,11 @@ pub(crate) fn inspect_fog_volume(
                 Some(path) => format!("Shader Graph: {path}"),
                 None => "Shader Graph: legacy froxel (перетащите Volume .gsg)".to_string(),
             });
-            ui.label(match &before.texture {
-                Some(path) => format!("Density atlas: {path}"),
-                None => "Density atlas: белый (перетащите PNG)".to_string(),
-            });
             if before.shader != 0 {
+                ui.label(match &before.texture {
+                    Some(path) => format!("Volume Texture (RGBA): {path}"),
+                    None => "Volume Texture: белый (перетащите PNG atlas)".to_string(),
+                });
                 ui.horizontal(|ui| {
                     ui.label("Форма");
                     dirty_volume |= ui
@@ -731,27 +738,48 @@ pub(crate) fn inspect_fog_volume(
                     );
                     half_extents = half_extents.max(Vec3::splat(0.01));
                 }
-            }
-            ui.horizontal(|ui| {
-                ui.label("Atlas X×Y");
+                // The atlas layout only influences the 2D->3D compatibility path;
+                // procedural graph volumes do not consume these dimensions.
+                if before.texture.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.label("Atlas X×Y");
+                        dirty_volume |= ui
+                            .add(egui::DragValue::new(&mut atlas[0]).range(1..=64))
+                            .changed();
+                        ui.label("×");
+                        dirty_volume |= ui
+                            .add(egui::DragValue::new(&mut atlas[1]).range(1..=64))
+                            .changed();
+                    });
+                }
                 dirty_volume |= ui
-                    .add(egui::DragValue::new(&mut atlas[0]).range(1..=64))
+                    .add(
+                        egui::DragValue::new(&mut steps)
+                            .range(4..=64)
+                            .prefix("Raymarch шагов "),
+                    )
                     .changed();
-                ui.label("×");
                 dirty_volume |= ui
-                    .add(egui::DragValue::new(&mut atlas[1]).range(1..=64))
+                    .add(
+                        egui::DragValue::new(&mut shadow_steps)
+                            .range(0..=8)
+                            .prefix("Self-shadow samples (0 = off) "),
+                    )
                     .changed();
-            });
-            dirty_volume |= ui
-                .add(
-                    egui::DragValue::new(&mut steps)
-                        .range(4..=64)
-                        .prefix("Raymarch шагов "),
-                )
-                .changed();
-            if before.shader != 0 && ui.button("Сбросить на legacy froxel").clicked() {
-                reset_volume = true;
-                dirty_volume = true;
+                if shadow_steps > 0 {
+                    dirty_volume |= ui
+                        .add(
+                            egui::DragValue::new(&mut shadow_distance)
+                                .speed(0.2)
+                                .range(0.1..=100.0)
+                                .prefix("Self-shadow distance, м "),
+                        )
+                        .changed();
+                }
+                if ui.button("Сбросить на legacy froxel").clicked() {
+                    reset_volume = true;
+                    dirty_volume = true;
+                }
             }
         },
     );
@@ -788,6 +816,8 @@ pub(crate) fn inspect_fog_volume(
         after.half_extents = half_extents.max(Vec3::splat(0.01));
         after.atlas = [atlas[0].max(1), atlas[1].max(1)];
         after.steps = steps.clamp(4, 64);
+        after.shadow_steps = shadow_steps.min(8);
+        after.shadow_distance = shadow_distance.clamp(0.1, 100.0);
         if reset_volume {
             after.shader = 0;
             after.shader_rel = None;

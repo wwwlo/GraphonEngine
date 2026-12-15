@@ -415,8 +415,8 @@ impl VolumeRuntime {
                     crate::snapshot::VolumeShape::Sphere => 0.0,
                     crate::snapshot::VolumeShape::Box => 1.0,
                 },
-                atlas[0] as f32,
-                atlas[1] as f32,
+                volume.shadow_steps.min(8) as f32,
+                volume.shadow_distance.clamp(0.1, 100.0),
             ]);
             queue.write_buffer(&params, 0, &f32_bytes(&words));
             queue.write_buffer(sg_params, 0, &f32_bytes(&graph.params_page));

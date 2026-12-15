@@ -793,6 +793,8 @@ impl SceneData {
                 texture: v.texture.clone(),
                 atlas: v.atlas,
                 steps: v.steps,
+                shadow_steps: v.shadow_steps,
+                shadow_distance: v.shadow_distance,
             });
             let mut node = Some(node);
             if let Some(pid) = v.parent.filter(|p| *p != v.id) {
@@ -1295,6 +1297,8 @@ impl SceneData {
                     texture: None,
                     atlas: default_volume_atlas(),
                     steps: default_volume_steps(),
+                    shadow_steps: 0,
+                    shadow_distance: default_volume_shadow_distance(),
                 })
                 .collect(),
             exposure: doc.settings.exposure,
@@ -2131,6 +2135,8 @@ pub(crate) fn walk_nodes(
                         texture: None,
                         atlas: default_volume_atlas(),
                         steps: default_volume_steps(),
+                        shadow_steps: 0,
+                        shadow_distance: default_volume_shadow_distance(),
                     }
                 });
                 out.fog_volumes.push(SceneFogVolume {
@@ -2151,6 +2157,8 @@ pub(crate) fn walk_nodes(
                     texture: g.texture,
                     atlas: g.atlas,
                     steps: g.steps,
+                    shadow_steps: g.shadow_steps,
+                    shadow_distance: g.shadow_distance,
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);
             }
