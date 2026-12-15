@@ -1428,6 +1428,10 @@ impl FrameResources {
                     binding: 10,
                     resource: tex(&rt.fog_mask),
                 },
+                BindGroupEntry {
+                    binding: 11,
+                    resource: tex(&rt.transparent_motion.view),
+                },
             ],
         });
         let taa_b = device.create_bind_group(&BindGroupDescriptor {
@@ -1477,6 +1481,10 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 10,
                     resource: tex(&rt.fog_mask),
+                },
+                BindGroupEntry {
+                    binding: 11,
+                    resource: tex(&rt.transparent_motion.view),
                 },
             ],
         });

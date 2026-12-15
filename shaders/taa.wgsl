@@ -31,6 +31,8 @@ struct FogMotionParams {
 }
 @group(1) @binding(9) var<uniform> fog_motion: FogMotionParams;
 @group(1) @binding(10) var fog_mask: texture_2d<f32>;
+// Transparent layers store premultiplied NDC motion (xy) and union alpha.
+@group(1) @binding(11) var transparent_motion_tex: texture_2d<f32>;
 
 // Относительный допуск глубины (× (1+vel_px)) и минимальный cos нормалей —
 // те же числа, что в pathtrace.wgsl.
@@ -55,6 +57,7 @@ fn fs_taa(in: VsOut) -> @location(0) vec4f {
     let dims_f = vec2f(dims);
     let pix = vec2i(in.uv * dims_f);
     let depth = textureLoad(g_depth, pix, 0);
+    let transparent_motion = textureLoad(transparent_motion_tex, pix, 0);
 
     var prev_uv: vec2f;
     if (depth < 1.0) {
@@ -67,10 +70,16 @@ fn fs_taa(in: VsOut) -> @location(0) vec4f {
         // Небо: реконструкция дальней точки луча.
         let world = world_pos(in.uv, 1.0);
         let prev_clip = frame.prev_view_proj * vec4f(world, 1.0);
-        prev_uv = vec2f(
+        let sky_prev_uv = vec2f(
             prev_clip.x / prev_clip.w * 0.5 + 0.5,
             0.5 - prev_clip.y / prev_clip.w * 0.5,
         );
+        // On sky pixels the RG16F velocity cannot describe motion of the
+        // uncovered sky. Blend camera reprojection with the transparent
+        // premultiplied velocity: a=0 retains sky; a=1 uses only glass.
+        let coverage = clamp(transparent_motion.a, 0.0, 1.0);
+        prev_uv = mix(sky_prev_uv, in.uv, coverage) -
+                  transparent_motion.xy * vec2f(0.5, -0.5);
     }
 
     // История валидна только внутри экрана и при включённом TAA.

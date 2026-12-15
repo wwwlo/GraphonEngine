@@ -93,6 +93,10 @@ pub fn prepare_scene_color(ctx: &mut FrameContext) {
 /// applicable. In sorted mode the draws belong to run_refraction, which
 /// owns all layered copies and preserves global mixed-material ordering.
 pub fn run_transparent(ctx: &mut FrameContext) {
+    // Clear on *every* frame, including when the last transparent object
+    // disappears. TAA samples coverage even over sky and must never see
+    // stale velocity from an earlier frame.
+    reset_transparent_motion(ctx);
     if !transparent_enabled(ctx) {
         ctx.note_skip("нет прозрачной геометрии");
         return;
@@ -108,9 +112,8 @@ pub fn run_transparent(ctx: &mut FrameContext) {
         },
     );
 
-    // Start the velocity layers independently from opaque motion; their final
-    // alpha-over resolve is performed only after all transparent color passes.
-    reset_transparent_motion(ctx);
+    // Velocity layers were cleared before the empty-scene early return;
+    // their alpha-over resolve follows all transparent color passes.
     if ctx.resources.frame_transparency_oit {
         draw_weighted_oit(ctx);
         // OIT is only enabled for screen-independent alpha/additive graphs;
@@ -292,7 +295,6 @@ fn accumulate_transparent_motion(ctx: &mut FrameContext, range: std::ops::Range<
             ctx.resources.draw_camera_graph(&mut pass, &gd, false);
         }
     }
-
 }
 
 /// Publish the fully accumulated transparent velocity only once, immediately
@@ -510,12 +512,10 @@ fn draw_sorted_layered(ctx: &mut FrameContext) {
         .glass_graph_draws()
         .iter()
         .map(|gd| {
-            gd.variant == resources::DEFAULT_PIPELINE_VARIANT
-                || ctx
-                    .resources
-                    .surface_variant(gd.variant)
-                    .glass_oit
-                    .is_none()
+            gd.variant == resources::DEFAULT_PIPELINE_VARIANT || {
+                let variant = ctx.resources.surface_variant(gd.variant);
+                variant.error.is_some() || !variant.glass_blended || variant.glass_oit.is_none()
+            }
         })
         .collect();
     for (range, needs_snapshot) in sorted_layer_batches(&refractive) {

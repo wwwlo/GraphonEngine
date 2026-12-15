@@ -1038,8 +1038,7 @@ impl GeometryPipelines {
         };
         let glass_motion_pipeline = make_glass_motion("vs_glass");
         let glass_deform_motion_pipeline = make_glass_motion("vs_glass_deform_motion");
-        let glass_deform_motion_reset_pipeline =
-            make_glass_motion("vs_glass_deform_motion_reset");
+        let glass_deform_motion_reset_pipeline = make_glass_motion("vs_glass_deform_motion_reset");
 
         // Transparent depth uses the same vertex and fragment evaluation as
         // glass color (including Shader Graph discard), but writes exclusively

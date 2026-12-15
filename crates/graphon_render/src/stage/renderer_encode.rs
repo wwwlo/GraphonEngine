@@ -1429,7 +1429,7 @@ impl Renderer {
         self.resources.frame_transparency_oit = snapshot
             .transparency_mode
             .uses_weighted_oit(!glass_buckets.is_empty(), !has_refractive_glass);
-        let transparency_oit = self.resources.frame_transparency_oit;
+        // Glass color may use weighted OIT, but motion uses ordered alpha-over.
 
         let mut slot = 0usize;
         // Бакет эмитится ЧАНКАМИ по GRAPH_SLOT_ENTRIES инстансов: слот региона
@@ -1494,7 +1494,9 @@ impl Renderer {
                 } else {
                     None
                 };
-                let chunk_size = if li == 1 && !transparency_oit {
+                // Always isolate transparent instances. Motion accumulation requires
+                // deterministic per-instance ordering even in weighted OIT color.
+                let chunk_size = if li == 1 {
                     1
                 } else {
                     resources::GRAPH_SLOT_ENTRIES as usize

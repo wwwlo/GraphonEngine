@@ -1007,6 +1007,56 @@ fn probe_code_mask_bits_plumbed() {
 /// Регресс-ловушки: релаксация без hashed_prev; потеря строгого пути для
 /// непрозрачной геометрии (гостинг при реальной дисокклюзии).
 #[test]
+fn transparent_motion_sky_reprojection_contract() {
+    let source = include_str!("../../../../shaders/taa.wgsl");
+    let forward = include_str!("../passes/forward.rs");
+    let groups = include_str!("groups.rs");
+    let draw_lists = include_str!("../stage/renderer_encode.rs");
+    assert!(draw_lists.contains("let chunk_size = if li == 1 {"));
+    assert!(!draw_lists.contains("li == 1 && !transparency_oit"));
+    assert!(source.contains("@group(1) @binding(11) var transparent_motion_tex"));
+    assert!(source.contains("textureLoad(transparent_motion_tex, pix, 0)"));
+    assert!(source.contains("mix(sky_prev_uv, in.uv, coverage)"));
+    assert!(source.contains("transparent_motion.xy * vec2f(0.5, -0.5)"));
+    assert!(crate::resources::bgl_specs::bgl_taa_entries()
+        .iter()
+        .any(|entry| entry.binding == 11));
+    assert_eq!(
+        groups
+            .matches("resource: tex(&rt.transparent_motion.view)")
+            .count(),
+        2,
+        "both TAA history parities must sample the current transparent coverage"
+    );
+    let run = forward
+        .split("pub fn run_transparent(ctx: &mut FrameContext)")
+        .nth(1)
+        .expect("transparent stage");
+    assert!(
+        run.find("reset_transparent_motion(ctx);").unwrap()
+            < run.find("if !transparent_enabled(ctx)").unwrap(),
+        "coverage must be cleared even when all transparent objects disappear"
+    );
+
+    // NDC delta is premultiplied; transparency must not erase the sky's
+    // own camera reprojection in the uncovered fraction.
+    let reprojection = |sky: [f32; 2], uv: [f32; 2], motion: [f32; 2], a: f32| {
+        [
+            sky[0] * (1.0 - a) + uv[0] * a - motion[0] * 0.5,
+            sky[1] * (1.0 - a) + uv[1] * a + motion[1] * 0.5,
+        ]
+    };
+    let sky = [0.2, 0.7];
+    let uv = [0.6, 0.4];
+    assert_eq!(reprojection(sky, uv, [0.0, 0.0], 0.0), sky);
+    let full = reprojection(sky, uv, [0.3, -0.1], 1.0);
+    assert!((full[0] - 0.45).abs() < 1e-6);
+    assert!((full[1] - 0.35).abs() < 1e-6);
+    let half = reprojection(sky, uv, [0.15, -0.05], 0.5);
+    assert!((half[0] - 0.325).abs() < 1e-6);
+    assert!((half[1] - 0.525).abs() < 1e-6);
+}
+#[test]
 fn taa_validation_relaxed_for_alpha_hash() {
     let src = include_str!("../../../../shaders/taa.wgsl");
     for marker in ["hashed_here", "hashed_prev"] {

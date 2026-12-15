@@ -428,6 +428,13 @@ fn build_topology() -> Topology {
             internal: false,
         },
         ResourceNode {
+            id: "transparent_motion",
+            title: "Transparent Motion + Coverage",
+            format: "RGBA16F",
+            size_hint: "internal",
+            internal: true,
+        },
+        ResourceNode {
             id: "transparency_color",
             title: "Прозрачный HDR-слой",
             format: "HDR",
@@ -1661,6 +1668,8 @@ fn build_topology() -> Topology {
     r(&mut topo, "taa", "fogged", EdgeKind::SameFrame);
     r(&mut topo, "taa", "fog_mask", EdgeKind::SameFrame);
     r(&mut topo, "taa", "velocity", EdgeKind::SameFrame);
+    // TAA samples transparent coverage on sky pixels.
+    r(&mut topo, "taa", "transparent_motion", EdgeKind::SameFrame);
     r(&mut topo, "taa", "taa_hist", EdgeKind::PrevFrame);
     w(&mut topo, "taa", "taa_hist");
     w(&mut topo, "taa", "taa_out");
