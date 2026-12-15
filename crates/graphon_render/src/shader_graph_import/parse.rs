@@ -71,9 +71,9 @@ pub(crate) struct BlockParse {
     pub(crate) named_consts: BTreeMap<String, SgParamType>,
     /// Локальные let-переменные рукописного кода: имя → синтетический id.
     pub(crate) locals: BTreeMap<String, u64>,
-    /// Отложенные пробы экрана (SG52): узел → (режим, выражение луча) —
+    /// Отложенные пробы экрана (SG52): узел → выражение луча —
     /// uv-строка кэширует, color-строка сверяет и завершает ноду.
-    pub(crate) pending_probes: BTreeMap<u64, (crate::shader_graph::SgProbeMode, Rhs)>,
+    pub(crate) pending_probes: BTreeMap<u64, Rhs>,
     /// Планарное отражение (Этап 5): id ноды → число принятых строк
     /// прелюдии (p → 1, uv → 2, ok → 3); нода встаёт на строке sgN_0.
     pub(crate) pending_planar: BTreeMap<u64, u8>,
@@ -361,6 +361,8 @@ impl BlockParse {
                 // тоже не финалы — их забирает parse_let до parse_sg_ref.
                 if parse_sg_ref(lhs).is_none()
                     && !crate::shader_graph_import::planar_prelude_lhs(lhs)
+                    && !(lhs.starts_with("sg")
+                        && (lhs.ends_with("_view_ray") || lhs.ends_with("_hit")))
                 {
                     let want = final_names.get(final_idx).copied().unwrap_or("<лишний>");
                     if lhs != want {
@@ -638,6 +640,35 @@ impl BlockParse {
 
     /// let sg{id}_{порт} = rhs; — мерж нод с несколькими выходами по id.
     pub(crate) fn parse_let(&mut self, lhs: &str, rhs_src: &str) -> Result<(), SgImportError> {
+        // A ScreenProbe's current WGSL emitter produces a view-space ray
+        // and a hit before its two output ports. These belong to one graph
+        // node and must not be interpreted as handwritten helper nodes.
+        if let Some(id) = lhs
+            .strip_prefix("sg")
+            .and_then(|s| s.strip_suffix("_view_ray"))
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            let ray = parse_rhs(rhs_src).map_err(|e| SgImportError::UnsupportedConstruct {
+                line: self.line,
+                text: format!("{rhs_src} — {e}"),
+            })?;
+            if self.pending_probes.insert(id, ray).is_some() {
+                return self.err(format!("duplicate ScreenProbe view ray for node {id}"));
+            }
+            return Ok(());
+        }
+        if let Some(id) = lhs
+            .strip_prefix("sg")
+            .and_then(|s| s.strip_suffix("_hit"))
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            if !self.pending_probes.contains_key(&id)
+                || rhs_src != format!("screen_probe(p_view, sg{id}_view_ray)")
+            {
+                return self.err(format!("invalid ScreenProbe hit for node {id}: {rhs_src}"));
+            }
+            return Ok(());
+        }
         // Temp-вызов функции (SG19): `let sg{ID}_c = sg_fn_x(args);` —
         // запоминается, узел строится первым чтением `sg{ID}_c.{pin}`.
         if lhs.starts_with("sg") && lhs.ends_with("_c") {
@@ -659,10 +690,42 @@ impl BlockParse {
         // Голое имя let (рукописный код, SG19c) → синтетический sg-узел.
         // RHS сперва (SG23): переприсваивание `let x = x + e` должно
         // прочитать СТАРУЮ привязку (SSA-цепочка), а не саму себя.
-        let rhs_raw = parse_rhs(rhs_src).map_err(|e| SgImportError::UnsupportedConstruct {
-            line: self.line,
-            text: format!("{rhs_src} — {e}"),
-        })?;
+        // Convert the emitted background-UV fallback to the historical
+        // screen_probe expression that match_probe_let recognizes. Validate
+        // the complete shape and mode before collapsing the helper steps.
+        let ray = lhs
+            .strip_prefix("sg")
+            .and_then(|s| s.strip_suffix("_1"))
+            .and_then(|s| s.parse::<u64>().ok())
+            .and_then(|id| self.pending_probes.get(&id).cloned().map(|ray| (id, ray)));
+        let recovered_probe = if let Some((id, ray)) = ray {
+            let refract = rhs_src == format!(
+                "select(refracted_background_uv(p_view, sg{id}_view_ray), sg{id}_hit, sg{id}_hit.x >= 0.0)"
+            );
+            let reflect = rhs_src == format!("sg{id}_hit");
+            if !refract && !reflect {
+                return self.err(format!("invalid ScreenProbe UV for node {id}: {rhs_src}"));
+            }
+            if refract != ray.render().contains("dielectric_refract(") {
+                return self.err(format!(
+                    "ScreenProbe ray and UV mode disagree for node {id}"
+                ));
+            }
+            Some(Rhs::Call(
+                "screen_probe".to_string(),
+                vec![Rhs::Raw("p_view".to_string()), ray],
+            ))
+        } else {
+            None
+        };
+        let rhs_raw = if let Some(probe) = recovered_probe {
+            probe
+        } else {
+            parse_rhs(rhs_src).map_err(|e| SgImportError::UnsupportedConstruct {
+                line: self.line,
+                text: format!("{rhs_src} — {e}"),
+            })?
+        };
         let mut rhs = self.resolve_locals(&rhs_raw);
         // Планарное отражение (Этап 5 плана отражений): 4-строчная эмиссия
         // ноды; промежуточные let'ы (sgN_p/uv/ok) — не sg-ссылки, матчим
