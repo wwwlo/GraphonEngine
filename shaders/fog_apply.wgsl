@@ -98,8 +98,19 @@ fn fs_fog_apply(in: VsOut) -> FogApplyOut {
             0.0,
         );
         let seg_meters = seg_nd * (fog_far - near);
-        inscatter += transmittance * froxel.rgb * seg_meters;
-        transmittance *= exp(-froxel.a * seg_meters);
+        let extinction = max(froxel.a, 0.0);
+        let step_trans = exp(-extinction * seg_meters);
+        // Analytic integration of constant coefficients within a froxel:
+        // L += T * J * (1 - exp(-sigma_t * ds)) / sigma_t.
+        // Euler's J * ds over-brightened dense media and violated the
+        // Beer-Lambert contract already used by local Shader Graph Volume.
+        let integrated_distance = select(
+            seg_meters,
+            (1.0 - step_trans) / max(extinction, 1e-6),
+            extinction > 1e-6,
+        );
+        inscatter += transmittance * max(froxel.rgb, vec3f(0.0)) * integrated_distance;
+        transmittance *= step_trans;
     }
 
     let raw = textureSampleLevel(scene, vol_sampler, in.uv, 0).rgb;

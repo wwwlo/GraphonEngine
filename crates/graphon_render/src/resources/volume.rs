@@ -87,6 +87,32 @@ impl VolumeRuntime {
                     },
                     count: None,
                 },
+                BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Depth,
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Comparison),
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Depth,
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let sampler = device.create_sampler(&SamplerDescriptor {
@@ -193,7 +219,7 @@ impl VolumeRuntime {
                                 Some(ColorTargetState {
                                     format: TextureFormat::R8Unorm,
                                     blend: Some(mask_blend),
-                                    write_mask: ColorWrites::ALL,
+                                    write_mask: ColorWrites::RED,
                                 }),
                             ],
                             compilation_options: Default::default(),
@@ -216,14 +242,23 @@ impl VolumeRuntime {
         if let Some(e) = &error {
             log::warn!("{label}: {e}");
         }
-        self.variants.push(VolumeVariant {
+        let variant = VolumeVariant {
             uid: entry.uid,
             static_key,
             identity_hash: entry.identity_hash,
             pipeline,
             error,
-        });
-        self.variants.len() - 1
+        };
+        // One active identity per graph UID. Replace the stale pipeline when
+        // graph structure/statics change rather than growing an unbounded
+        // history of pipelines on each edit in the Shader Graph editor.
+        if let Some(i) = self.variants.iter().position(|v| v.uid == entry.uid) {
+            self.variants[i] = variant;
+            i
+        } else {
+            self.variants.push(variant);
+            self.variants.len() - 1
+        }
     }
 
     fn ensure_texture<'a>(
@@ -311,6 +346,9 @@ impl VolumeRuntime {
         queue: &Queue,
         frame_layout: &BindGroupLayout,
         depth: &TextureView,
+        sun_shadow_atlas: &TextureView,
+        point_shadow_atlas: &TextureView,
+        shadow_sampler: &Sampler,
         snapshot: &crate::snapshot::RenderSnapshot,
     ) {
         self.draws.clear();
@@ -402,6 +440,18 @@ impl VolumeRuntime {
                         binding: 4,
                         resource: sg_params.as_entire_binding(),
                     },
+                    BindGroupEntry {
+                        binding: 5,
+                        resource: BindingResource::TextureView(sun_shadow_atlas),
+                    },
+                    BindGroupEntry {
+                        binding: 6,
+                        resource: BindingResource::Sampler(shadow_sampler),
+                    },
+                    BindGroupEntry {
+                        binding: 7,
+                        resource: BindingResource::TextureView(point_shadow_atlas),
+                    },
                 ],
             });
             self.draws.push(VolumeDraw { variant, group });
@@ -491,7 +541,19 @@ pub(crate) fn prepare_volume_runtime(
         volume_runtime,
         bgl_frame,
         rt,
+        shadow_atlas_view,
+        point_shadow_atlas_view,
+        comparison_sampler,
         ..
     } = resources;
-    volume_runtime.prepare(device, queue, bgl_frame, &rt.depth, snapshot);
+    volume_runtime.prepare(
+        device,
+        queue,
+        bgl_frame,
+        &rt.depth,
+        shadow_atlas_view,
+        point_shadow_atlas_view,
+        comparison_sampler,
+        snapshot,
+    );
 }

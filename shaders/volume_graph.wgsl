@@ -13,6 +13,12 @@ struct VolumeOut { @location(0) color: vec4f, @location(1) mask: f32, }
 @group(1) @binding(1) var volume_tex: texture_3d<f32>;
 @group(1) @binding(2) var volume_sampler: sampler;
 @group(1) @binding(3) var<uniform> volume_params: VolumeParams;
+// Share the exact light buffer, CSM atlas and point/spot shadow atlas used by
+// the global froxel fog. These are not volume-specific copies of the lights.
+@group(0) @binding(1) var<uniform> point_lights: array<PointLight, 32>;
+@group(1) @binding(5) var sun_shadow_atlas: texture_depth_2d;
+@group(1) @binding(6) var volume_shadow_sampler: sampler_comparison;
+@group(1) @binding(7) var point_shadow_atlas: texture_depth_2d;
 
 fn volume_graph(in: VolumeIn) -> VolumeSample {
     //%SG_BEGIN%
@@ -35,6 +41,12 @@ fn volume_ray_sphere_local(ro: vec3f, rd: vec3f) -> vec2f {
 }
 
 fn volume_ray_box_local(ro: vec3f, rd: vec3f) -> vec2f {
+    // A ray parallel to a slab outside that slab can never intersect the box.
+    if ((abs(rd.x) < 1e-6 && abs(ro.x) > 1.0) ||
+        (abs(rd.y) < 1e-6 && abs(ro.y) > 1.0) ||
+        (abs(rd.z) < 1e-6 && abs(ro.z) > 1.0)) {
+        return vec2f(1.0, -1.0);
+    }
     let safe = select(select(vec3f(-1e-6), vec3f(1e-6), rd >= vec3f(0.0)), rd, abs(rd) >= vec3f(1e-6));
     let inv = vec3f(1.0) / safe;
     let a = (vec3f(-1.0) - ro) * inv;
@@ -48,6 +60,63 @@ fn volume_hash(p: vec2f) -> f32 { return fract(52.9829189 * fract(dot(p, vec2f(0
 fn hg_phase(ct: f32, g: f32) -> f32 {
     let gg=g*g; let d=max(1.0+gg-2.0*g*ct,1e-3);
     return (1.0-gg)/(12.5663706*d*sqrt(d));
+}
+
+// Small, bounded CSM PCF for raymarched local media. Clamp taps inside the
+// selected cascade tile to avoid leaking depth from an adjacent cascade.
+fn volume_sun_shadow(world: vec3f) -> f32 {
+    if (frame.shadows.x < 0.5) { return 1.0; }
+    let view_dist = max(-(frame.view * vec4f(world, 1.0)).z, 0.0);
+    let idx = cascade_index(view_dist);
+    let pos = frame.csm[idx] * vec4f(world, 1.0);
+    let tile = cascade_tile(idx);
+    let uv = vec2f(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5) * 0.5 + tile;
+    let texel = 1.0 / vec2f(textureDimensions(sun_shadow_atlas));
+    let lo = tile + 0.5 * texel;
+    let hi = tile + vec2f(0.5) - 0.5 * texel;
+    var visibility = 0.0;
+    for (var y = 0; y < 2; y++) {
+        for (var x = 0; x < 2; x++) {
+            let offset = (vec2f(f32(x), f32(y)) - vec2f(0.5)) * texel;
+            visibility += textureSampleCompareLevel(
+                sun_shadow_atlas, volume_shadow_sampler,
+                clamp(uv + offset, lo, hi), pos.z + 0.0015,
+            );
+        }
+    }
+    return visibility * 0.25;
+}
+
+// Common PointLight, attenuation, spot cone and point-shadow helpers come from
+// common.wgsl; use the same physical-light inputs as fog_scatter.wgsl.
+fn volume_lighting(world: vec3f, rd: vec3f, g: f32) -> vec3f {
+    var lighting = 0.5 * (
+        max(frame.ambient_sky.rgb, vec3f(0.0)) +
+        max(frame.ambient_ground.rgb, vec3f(0.0))
+    );
+    if (frame.sun_dir.w > 0.0) {
+        let l = normalize(frame.sun_dir.xyz);
+        lighting += max(frame.sun_color.rgb, vec3f(0.0))
+            * frame.sun_dir.w * hg_phase(dot(-rd, l), g)
+            * volume_sun_shadow(world);
+    }
+    let count = clamp(i32(frame.params.w + 0.5), 0, 32);
+    for (var i = 0; i < count; i++) {
+        let pl = point_lights[i];
+        let to_light = pl.pos_radius.xyz - world;
+        let dist = length(to_light);
+        if (dist >= pl.pos_radius.w || dist <= 1e-4) { continue; }
+        let l = to_light / dist;
+        let attenuation = point_light_falloff(dist, pl.pos_radius.w)
+            * spot_factor(pl, l) / (3.14159265 * dist * dist);
+        if (attenuation <= 1e-7) { continue; }
+        let shadow = point_shadow_factor(
+            world, vec3f(0.0), pl, point_shadow_atlas, volume_shadow_sampler
+        );
+        lighting += max(pl.color.rgb, vec3f(0.0))
+            * attenuation * hg_phase(dot(-rd, l), g) * shadow;
+    }
+    return lighting;
 }
 
 @fragment
@@ -85,9 +154,6 @@ fn fs_volume(in: VsOut) -> VolumeOut {
     let jitter=volume_hash(vec2f(pix));
     var trans=1.0;
     var radiance=vec3f(0.0);
-    // Frame.sun_dir is the direction TO the sun, as in the global froxel shader.
-    let l=normalize(frame.sun_dir.xyz);
-    let ct=dot(-rd,l);
     for (var i=0; i<64; i++) {
         if (i>=steps || trans<0.01) { break; }
         let t=t0+(f32(i)+jitter)*step_len;
@@ -95,13 +161,13 @@ fn fs_volume(in: VsOut) -> VolumeOut {
         let local=(volume_params.world_to_local*vec4f(p,1.0)).xyz;
         let v=volume_graph(VolumeIn(in.pos,in.uv,p,local,-rd));
         let extinction=max(v.density*volume_params.tint_density.w,0.0);
+        if (extinction <= 1e-6 && all(v.emission <= vec3f(1e-6))) { continue; }
         let step_trans=exp(-extinction*step_len);
         // Integral of transmittance over this segment. The zero-extinction
         // limit is step_len; emission remains visible in a non-absorbing medium.
         let integral=(1.0-step_trans)/max(extinction,1e-6);
         let weight=select(step_len,integral,extinction>1e-6);
-        let ambient=0.5*(max(frame.ambient_sky.rgb,vec3f(0.0))+max(frame.ambient_ground.rgb,vec3f(0.0)));
-        let lighting=ambient+max(frame.sun_color.rgb,vec3f(0.0))*max(frame.sun_dir.w,0.0)*hg_phase(ct,v.anisotropy);
+        let lighting=volume_lighting(p, rd, v.anisotropy);
         let scattering=extinction*v.albedo*volume_params.tint_density.rgb*lighting;
         radiance += trans*(scattering+v.emission)*weight;
         trans *= step_trans;

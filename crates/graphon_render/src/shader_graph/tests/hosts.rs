@@ -146,6 +146,11 @@ fn volume_graph_codegen_validates() {
     assert!(src.contains("frustum_origin_view(in.uv)"));
     assert!(src.contains("linear_depth(depth)*ray_scale"));
     assert!(src.contains("trans*(scattering+v.emission)*weight"));
+    assert!(src.contains("volume_sun_shadow(world)"));
+    assert!(src.contains("point_shadow_factor("));
+    assert!(src.contains("@group(0) @binding(1) var<uniform> point_lights"));
+    assert!(src.contains("@group(1) @binding(5) var sun_shadow_atlas"));
+    assert!(src.contains("@group(1) @binding(7) var point_shadow_atlas"));
 }
 
 #[test]

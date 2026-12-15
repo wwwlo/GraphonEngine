@@ -1463,18 +1463,11 @@ fn build_topology() -> Topology {
     w(&mut topo, "particles", "gi_applied");
     // Мировой канвас (Этап 4.10): бейк → текстура → квад (паритет частиц:
     // пишет в gi_applied, читает depth).
-    r(
-        &mut topo,
-        "volumetric_fog",
-        "shadow_atlas",
-        EdgeKind::SameFrame,
-    );
-    r(
-        &mut topo,
-        "volumetric_fog",
-        "gi_applied",
-        EdgeKind::SameFrame,
-    );
+    // Both froxel fog and Shader Graph Volume sample opaque depth, CSM and
+    // point/spot shadow atlases; keep their read dependencies explicit.
+    for resource in ["depth", "shadow_atlas", "point_shadow_atlas", "gi_applied"] {
+        r(&mut topo, "volumetric_fog", resource, EdgeKind::SameFrame);
+    }
     r(&mut topo, "volumetric_fog", "reflect", EdgeKind::SameFrame);
     w(&mut topo, "volumetric_fog", "fog_volume");
     r(
