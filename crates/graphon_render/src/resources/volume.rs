@@ -393,7 +393,11 @@ impl VolumeRuntime {
             if self.buffer_pool.len() == slot {
                 self.buffer_pool.push((
                     uniform_buffer(device, "sg volume params", 96),
-                    uniform_buffer(device, "sg volume graph params", SG_PARAMS_PAGE_BYTES as u64),
+                    uniform_buffer(
+                        device,
+                        "sg volume graph params",
+                        SG_PARAMS_PAGE_BYTES as u64,
+                    ),
                 ));
             }
             let (params, sg_params) = &self.buffer_pool[slot];
@@ -499,8 +503,12 @@ mod volume_atlas_tests {
         for y in 0..side {
             for x in 0..side {
                 let at = ((y * side + x) * 4) as usize;
-                atlas[at..at + 4]
-                    .copy_from_slice(&[x as u8, y as u8, (x ^ y) as u8, 255 - (x + y) as u8]);
+                atlas[at..at + 4].copy_from_slice(&[
+                    x as u8,
+                    y as u8,
+                    (x ^ y) as u8,
+                    255 - (x + y) as u8,
+                ]);
             }
         }
 
@@ -513,9 +521,8 @@ mod volume_atlas_tests {
                     let source_x = (z % cols) * tile + x;
                     let source_y = (z / cols) * tile + y;
                     let src = ((source_y * side + source_x) * 4) as usize;
-                    let dst = z as usize * stride * tile as usize
-                        + y as usize * stride
-                        + x as usize * 4;
+                    let dst =
+                        z as usize * stride * tile as usize + y as usize * stride + x as usize * 4;
                     assert_eq!(&packed[dst..dst + 4], &atlas[src..src + 4]);
                 }
             }
