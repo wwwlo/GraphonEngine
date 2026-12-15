@@ -1262,10 +1262,23 @@ pub(crate) fn import_copy(
     // «#» ломает разбор ссылки «file:путь#имя» — заменяем при копировании.
     let file_name = raw_name.replace('#', "_");
     let dir_rel = dest_dir.unwrap_or(subdir_of(kind));
+    if let Err(e) = check_asset_rel(dir_rel, true) {
+        log::warn!("импорт {raw_name}: {e}");
+        return None;
+    }
     let dest_dir_abs = root.join(dir_rel);
-    std::fs::create_dir_all(&dest_dir_abs).ok(); // папки может не быть на диске
-    let dest = unique_dest(&dest_dir_abs, &file_name);
-    if let Err(e) = std::fs::copy(src, &dest) {
+    if let Err(e) = std::fs::create_dir_all(&dest_dir_abs) {
+        log::warn!("импорт {raw_name}: не удалось создать каталог: {e}");
+        return None;
+    }
+    let dest = match unique_copy_dest(&dest_dir_abs, &file_name) {
+        Ok(dest) => dest,
+        Err(e) => {
+            log::warn!("импорт {raw_name}: {e}");
+            return None;
+        }
+    };
+    if let Err(e) = copy_file_new(src, &dest) {
         log::warn!("импорт {raw_name}: копирование не удалось: {e}");
         return None;
     }
@@ -1282,7 +1295,11 @@ pub(crate) fn import_copy(
     // источник истины для ссылок «uid + путь» в сценах .ges.
     if let Some(meta_kind) = crate::asset_ids::meta_kind_of(&name) {
         if crate::asset_ids::ensure_uid(&dest, meta_kind).is_none() {
-            log::warn!("импорт {rel}: .meta не записан — ассет без uid (ссылки по пути)");
+            // Нельзя возвращать успешный импорт с отсутствующим UID.
+            let _ = std::fs::remove_file(crate::asset_ids::meta_path_of(&dest));
+            let _ = std::fs::remove_file(&dest);
+            log::warn!("импорт {rel}: .meta не записан — импорт отменён");
+            return None;
         }
     }
     Some((dest, rel, kind))

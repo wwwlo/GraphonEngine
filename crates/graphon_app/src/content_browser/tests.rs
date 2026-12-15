@@ -1598,12 +1598,12 @@ fn downsample_fits_and_preserves_aspect() {
 fn unique_dest_avoids_clobber() {
     let t = TempDir::new("dest");
     let dir = t.0.clone();
-    assert_eq!(unique_dest(&dir, "a.png"), dir.join("a.png"));
+    assert_eq!(unique_dest(&dir, "a.png").unwrap(), dir.join("a.png"));
     std::fs::write(dir.join("a.png"), b"x").unwrap();
-    assert_eq!(unique_dest(&dir, "a.png"), dir.join("a_1.png"));
+    assert_eq!(unique_dest(&dir, "a.png").unwrap(), dir.join("a_1.png"));
     std::fs::write(dir.join("a_1.png"), b"x").unwrap();
-    assert_eq!(unique_dest(&dir, "a.png"), dir.join("a_2.png"));
-    assert_eq!(unique_dest(&dir, "b.ges"), dir.join("b.ges"));
+    assert_eq!(unique_dest(&dir, "a.png").unwrap(), dir.join("a_2.png"));
+    assert_eq!(unique_dest(&dir, "b.ges").unwrap(), dir.join("b.ges"));
 }
 
 /// Фильтр типов (этап 15e): default пропускает всё, выключение типа
