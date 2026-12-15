@@ -184,35 +184,66 @@ impl AdvancedFilters {
         use query::{CompareOp as Op, QueryExpr as Expr, QueryField as Field, QueryTerm as Term};
         let mut and = Vec::new();
         let ors = |field, values: &[String]| {
-            Expr::Or(values.iter().map(|value| Expr::Term(Term {
-                field,
-                op: Op::Contains,
-                value: value.clone(),
-            })).collect())
+            Expr::Or(
+                values
+                    .iter()
+                    .map(|value| {
+                        Expr::Term(Term {
+                            field,
+                            op: Op::Contains,
+                            value: value.clone(),
+                        })
+                    })
+                    .collect(),
+            )
         };
         if !self.kinds.is_empty() {
             and.push(ors(Field::Type, &self.kinds));
         }
         for tag in &self.tags {
-            and.push(Expr::Term(Term { field: Field::Tag, op: Op::Contains, value: tag.clone() }));
+            and.push(Expr::Term(Term {
+                field: Field::Tag,
+                op: Op::Contains,
+                value: tag.clone(),
+            }));
         }
         if !self.extensions.is_empty() {
             and.push(ors(Field::Ext, &self.extensions));
         }
         if let Some(size) = self.min_size {
-            and.push(Expr::Term(Term { field: Field::Size, op: Op::Gt, value: size.to_string() }));
+            and.push(Expr::Term(Term {
+                field: Field::Size,
+                op: Op::Gt,
+                value: size.to_string(),
+            }));
         }
         if let Some(size) = self.max_size {
-            and.push(Expr::Term(Term { field: Field::Size, op: Op::Lt, value: size.to_string() }));
+            and.push(Expr::Term(Term {
+                field: Field::Size,
+                op: Op::Lt,
+                value: size.to_string(),
+            }));
         }
         if let Some(days) = self.modified_days {
-            and.push(Expr::Term(Term { field: Field::Modified, op: Op::Lt, value: format!("{days}d") }));
+            and.push(Expr::Term(Term {
+                field: Field::Modified,
+                op: Op::Lt,
+                value: format!("{days}d"),
+            }));
         }
         if let Some(days) = self.created_days {
-            and.push(Expr::Term(Term { field: Field::Created, op: Op::Lt, value: format!("{days}d") }));
+            and.push(Expr::Term(Term {
+                field: Field::Created,
+                op: Op::Lt,
+                value: format!("{days}d"),
+            }));
         }
         if let Some(status) = &self.import_status {
-            and.push(Expr::Term(Term { field: Field::ImportStatus, op: Op::Eq, value: status.clone() }));
+            and.push(Expr::Term(Term {
+                field: Field::ImportStatus,
+                op: Op::Eq,
+                value: status.clone(),
+            }));
         }
         for (field, value) in [
             (Field::Used, self.used),
@@ -220,7 +251,11 @@ impl AdvancedFilters {
             (Field::Duplicate, self.duplicate),
         ] {
             if let Some(value) = value {
-                and.push(Expr::Term(Term { field, op: Op::Eq, value: value.to_string() }));
+                and.push(Expr::Term(Term {
+                    field,
+                    op: Op::Eq,
+                    value: value.to_string(),
+                }));
             }
         }
         match and.len() {
@@ -1363,9 +1398,8 @@ impl Browser {
             return None;
         }
         let kind = classify(&entry.file_name)?;
-        let modified = (entry.mtime != 0).then(|| {
-            std::time::UNIX_EPOCH + std::time::Duration::from_secs(entry.mtime)
-        });
+        let modified = (entry.mtime != 0)
+            .then(|| std::time::UNIX_EPOCH + std::time::Duration::from_secs(entry.mtime));
         Some(AssetEntry {
             name: entry.file_name.clone(),
             rel: entry.rel.clone(),
@@ -1373,6 +1407,21 @@ impl Browser {
             size: entry.size,
             modified,
         })
+    }
+
+    /// Update the query snapshot when a tag changes in EditorSettings.
+    /// The settings own user tags; stale indexed copies must not affect
+    /// tag: queries until a filesystem event happens.
+    fn refresh_cached_tags(&mut self, rel: &str) {
+        if let Some(record) = self.indexed_records.get_mut(rel) {
+            record.tags = self
+                .settings
+                .asset_tags
+                .get(rel)
+                .cloned()
+                .unwrap_or_default();
+        }
+        self.listing = None;
     }
 
     /// Refresh the in-memory browser view only when the authoritative
@@ -1393,6 +1442,11 @@ impl Browser {
 
         if self.index_revision != world.asset_db.revision || self.catalog.is_none() {
             self.indexed_records = world.asset_db.records.clone();
+            for (rel, tags) in &self.settings.asset_tags {
+                if let Some(record) = self.indexed_records.get_mut(rel) {
+                    record.tags = tags.clone();
+                }
+            }
             let mut catalog: Vec<AssetEntry> = world
                 .asset_db
                 .all_entries()
@@ -1448,11 +1502,20 @@ impl Browser {
         let mut out = Vec::new();
         if let Some(dirs) = self.folder_subdirs.get(rel) {
             out.extend(dirs.iter().map(|dir| {
-                AssetEntry::new(last_seg(dir).to_string(), dir.clone(), AssetKind::Folder, None)
+                AssetEntry::new(
+                    last_seg(dir).to_string(),
+                    dir.clone(),
+                    AssetKind::Folder,
+                    None,
+                )
             }));
         }
         if let (Some(catalog), Some(indices)) = (&self.catalog, self.folder_files.get(rel)) {
-            out.extend(indices.iter().filter_map(|&index| catalog.get(index).cloned()));
+            out.extend(
+                indices
+                    .iter()
+                    .filter_map(|&index| catalog.get(index).cloned()),
+            );
         }
         out
     }
@@ -1554,8 +1617,11 @@ impl Browser {
 
         if search_active || !self.advanced_filters.is_empty() {
             let expr = self.combined_query();
-            let runtime =
-                query::QueryRuntime::new(&self.refs_snapshot, &self.duplicate_hashes, &self.missing_targets);
+            let runtime = query::QueryRuntime::new(
+                &self.refs_snapshot,
+                &self.duplicate_hashes,
+                &self.missing_targets,
+            );
             entries.retain(|entry| {
                 self.indexed_records
                     .get(&entry.rel)
@@ -1579,13 +1645,15 @@ impl Browser {
         } else if self.cwd == RECENTLY_ADDED_REL && !search_active {
             entries.sort_by(|a, b| {
                 let timestamp = |entry: &AssetEntry| {
-                    self.indexed_records
-                        .get(&entry.rel)
-                        .map_or(0, |record| record.imported.max(record.created).max(record.discovered))
+                    self.indexed_records.get(&entry.rel).map_or(0, |record| {
+                        record.imported.max(record.created).max(record.discovered)
+                    })
                 };
-                timestamp(b)
-                    .cmp(&timestamp(a))
-                    .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+                timestamp(b).cmp(&timestamp(a)).then_with(|| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                })
             });
         } else {
             sort_asset_entries(&mut entries, self.sort_by, self.sort_desc);
@@ -2575,7 +2643,11 @@ fn tree_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                     .desired_width(88.0)
                     .hint_text("Название"),
             );
-            if ui.small_button("+").on_hover_text("Создать коллекцию").clicked() {
+            if ui
+                .small_button("+")
+                .on_hover_text("Создать коллекцию")
+                .clicked()
+            {
                 let name = session.browser.new_collection_name.trim().to_string();
                 if session.browser.settings.create_asset_collection(&name) {
                     session.browser.settings.save();
@@ -2602,11 +2674,15 @@ fn tree_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                         egui::TextEdit::singleline(&mut session.browser.collection_edit_buffer)
                             .desired_width(105.0),
                     );
-                    let accept = edit.lost_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    let accept =
+                        edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     if accept || ui.small_button("✓").clicked() {
                         let new_name = session.browser.collection_edit_buffer.trim().to_string();
-                        if session.browser.settings.rename_asset_collection(&name, &new_name) {
+                        if session
+                            .browser
+                            .settings
+                            .rename_asset_collection(&name, &new_name)
+                        {
                             if session.browser.cwd == rel {
                                 session.browser.cwd = format!("{COLLECTION_PREFIX}{new_name}");
                             }
@@ -2623,7 +2699,11 @@ fn tree_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                 if ui.selectable_label(cwd == rel, &name).clicked() {
                     session.browser.navigate(&rel);
                 }
-                if ui.small_button("✎").on_hover_text("Переименовать").clicked() {
+                if ui
+                    .small_button("✎")
+                    .on_hover_text("Переименовать")
+                    .clicked()
+                {
                     session.browser.collection_editing = Some(name.clone());
                     session.browser.collection_edit_buffer = name.clone();
                 }
@@ -2632,7 +2712,10 @@ fn tree_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                     let base = format!("{name} Copy");
                     let mut duplicate = base.clone();
                     let mut suffix = 2usize;
-                    while existing.iter().any(|value| value.eq_ignore_ascii_case(&duplicate)) {
+                    while existing
+                        .iter()
+                        .any(|value| value.eq_ignore_ascii_case(&duplicate))
+                    {
                         duplicate = format!("{base} {suffix}");
                         suffix += 1;
                     }

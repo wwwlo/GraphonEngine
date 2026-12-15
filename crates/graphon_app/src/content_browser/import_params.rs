@@ -64,8 +64,16 @@ pub(crate) fn params_ui(
                 .clicked()
             {
                 if session.browser.settings.remove_asset_tag(&rel, &tag) {
+                    let updated = session
+                        .browser
+                        .settings
+                        .asset_tags
+                        .get(&rel)
+                        .cloned()
+                        .unwrap_or_default();
+                    world.asset_db.set_tags(Path::new(ROOT), &rel, &updated);
                     session.browser.settings.save();
-                    session.browser.listing = None;
+                    session.browser.refresh_cached_tags(&rel);
                 }
             }
         }
@@ -87,11 +95,21 @@ pub(crate) fn params_ui(
                 .collect::<std::collections::HashSet<_>>();
             let mut changed = false;
             for target in targets {
-                changed |= session.browser.settings.add_asset_tag(&target, &tag);
+                if session.browser.settings.add_asset_tag(&target, &tag) {
+                    let updated = session
+                        .browser
+                        .settings
+                        .asset_tags
+                        .get(&target)
+                        .cloned()
+                        .unwrap_or_default();
+                    world.asset_db.set_tags(Path::new(ROOT), &target, &updated);
+                    session.browser.refresh_cached_tags(&target);
+                    changed = true;
+                }
             }
             if changed {
                 session.browser.settings.save();
-                session.browser.listing = None;
                 session.browser.tag_input.clear();
             }
         }

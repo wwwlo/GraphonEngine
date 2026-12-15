@@ -1145,6 +1145,51 @@ impl AssetRegistry {
         self.walk(root, root, true);
     }
 
+    /// Keep the runtime UID resolver synchronized with an incremental
+    /// AssetDatabase update. A surviving old path indicates a duplicate UID:
+    /// keep the existing canonical resolution and leave diagnostics to the DB.
+    pub fn upsert_record(&mut self, root: &Path, rel: &str, uid: u64) {
+        if uid == 0 {
+            return;
+        }
+        if let Some(old_uid) = self.by_path.get(rel).copied() {
+            if old_uid != uid && self.by_uid.get(&old_uid).is_some_and(|p| p == rel) {
+                self.by_uid.remove(&old_uid);
+            }
+        }
+        match self.by_uid.get(&uid).cloned() {
+            Some(old_rel) if old_rel != rel => {
+                if root.join(&old_rel).is_file() {
+                    log::warn!("duplicate asset UID {uid}: {old_rel} and {rel}");
+                    self.by_path.insert(rel.to_string(), uid);
+                    return;
+                }
+                self.by_path.remove(&old_rel);
+            }
+            _ => {}
+        }
+        self.by_uid.insert(uid, rel.to_string());
+        self.by_path.insert(rel.to_string(), uid);
+    }
+
+    /// Remove a deleted asset without rescanning the entire asset tree.
+    pub fn remove_record(&mut self, rel: &str) {
+        let Some(uid) = self.by_path.remove(rel) else {
+            return;
+        };
+        if self.by_uid.get(&uid).is_some_and(|p| p == rel) {
+            self.by_uid.remove(&uid);
+            // Only a duplicate-UID project can have another path for this UID.
+            if let Some(other) = self
+                .by_path
+                .iter()
+                .find_map(|(path, &candidate)| (candidate == uid).then(|| path.clone()))
+            {
+                self.by_uid.insert(uid, other);
+            }
+        }
+    }
+
     /// Build a diagnostic index from existing metadata without importing or repairing assets.
     pub fn scan_read_only(root: &Path) -> Self {
         let mut registry = Self::default();
@@ -1355,6 +1400,25 @@ mod tests {
         assert_eq!(a, b, "второй вызов читает тот же uid");
         assert_ne!(a, 0);
         assert!(meta_path_of(&file).is_file(), ".meta записан рядом");
+    }
+
+    #[test]
+    fn registry_incremental_move_and_delete_preserve_uid() {
+        let t = TempDir::new("registry_move");
+        let old = t.0.join("old.png");
+        let new = t.0.join("new.png");
+        std::fs::write(&old, b"content").unwrap();
+        let mut registry = AssetRegistry::scan(&t.0);
+        let uid = registry.uid_of("old.png").unwrap();
+
+        std::fs::rename(&old, &new).unwrap();
+        std::fs::rename(meta_path_of(&old), meta_path_of(&new)).unwrap();
+        registry.upsert_record(&t.0, "new.png", uid);
+        assert_eq!(registry.path_of(uid), Some("new.png"));
+        assert_eq!(registry.uid_of("old.png"), None);
+        registry.remove_record("new.png");
+        assert_eq!(registry.path_of(uid), None);
+        assert_eq!(registry.uid_of("new.png"), None);
     }
 
     /// Битый .meta не роняет ensure_uid — генерируется новый.

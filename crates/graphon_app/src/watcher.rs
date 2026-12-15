@@ -5,10 +5,10 @@
 //! на месте ([`crate::world::World::reimport_asset`]), структурные события
 //! (папки, переименования) дают полный рескан.
 //!
-//! Фильтрация шума: служебные пути (`.runtimes`, `.meta`-сайдкары,
-//! неизвестные расширения вроде `.blend1`) игнорируются — иначе правка
-//! .blend в Blender пила бы цикл «правка → реимпорт → событие от записи
-//! .meta → реимпорт».
+//! Фильтрация шума: `.runtimes` и неизвестные расширения игнорируются.
+//! Изменение `.meta` направляется к исходному ассету: импортные настройки
+//! и UID могут измениться извне. Самостоятельная запись `.meta` не вызывает
+//! цикл, потому что refresh_meta записывает файл лишь при изменении полей.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
@@ -114,12 +114,17 @@ fn map_event(event: &notify::Event, root: &Path) -> Vec<AssetEvent> {
         {
             continue;
         }
-        if path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map_or(false, |n| n.ends_with(".meta"))
-        {
-            continue;
+        if let Some(rel) = root_rel(path, root) {
+            if let Some(source) = rel.strip_suffix(".meta") {
+                let name = Path::new(source)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default();
+                if crate::asset_ids::meta_kind_of(name).is_some() {
+                    out.push(AssetEvent::Changed(source.to_string()));
+                }
+                continue;
+            }
         }
         if let Some(rel) = root_rel(path, root) {
             let name = Path::new(&rel)
@@ -223,15 +228,17 @@ mod tests {
         );
         assert_eq!(out, vec![AssetEvent::Changed("textures/grid.png".into())]);
 
-        // Сайдкар .meta пишем сами — цикл реимпорта запрещён.
-        assert!(map_event(
-            &ev(
-                notify::EventKind::Create(CreateKind::File),
-                r"assets\textures\grid.png.meta",
+        // An external sidecar edit must invalidate UID/import metadata.
+        assert_eq!(
+            map_event(
+                &ev(
+                    notify::EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+                    r"assets\textures\grid.png.meta",
+                ),
+                root,
             ),
-            root
-        )
-        .is_empty());
+            vec![AssetEvent::Changed("textures/grid.png".into())],
+        );
 
         // Runtime-папка — служебная.
         assert!(map_event(

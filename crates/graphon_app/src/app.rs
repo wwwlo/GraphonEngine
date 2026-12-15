@@ -668,8 +668,18 @@ impl App {
         current.saved_searches = editor.session.browser.settings.saved_searches.clone();
         current.recent_assets = editor.session.browser.settings.recent_assets.clone();
         current.asset_collections = editor.session.browser.settings.asset_collections.clone();
-        current.asset_collections_uid = editor.session.browser.settings.asset_collections_uid.clone();
-        current.asset_collection_order = editor.session.browser.settings.asset_collection_order.clone();
+        current.asset_collections_uid = editor
+            .session
+            .browser
+            .settings
+            .asset_collections_uid
+            .clone();
+        current.asset_collection_order = editor
+            .session
+            .browser
+            .settings
+            .asset_collection_order
+            .clone();
         current.asset_tags = editor.session.browser.settings.asset_tags.clone();
         current.ui = editor.session.ui_snapshot();
         current.viewport = editor.session.viewport_snapshot();
@@ -927,7 +937,20 @@ impl App {
         // Вотчер ассетов (этап 15d): пачка затихших событий → реимпорт
         // изменившихся ассетов на месте / структурный рескан, до сборки UI —
         // браузер и панели видят свежие библиотеки уже этим кадром.
-        let watcher_events = self.watcher.as_mut().map(|w| w.drain()).unwrap_or_default();
+        let mut watcher_events = self.watcher.as_mut().map(|w| w.drain()).unwrap_or_default();
+        // On a rename the new file must be indexed before the old UID
+        // mapping is removed, so its discovery time and tags can migrate.
+        watcher_events.sort_by_key(|event| match event {
+            crate::watcher::AssetEvent::Changed(rel)
+                if std::path::Path::new(crate::content_browser::ROOT)
+                    .join(rel)
+                    .is_file() =>
+            {
+                0
+            }
+            crate::watcher::AssetEvent::Changed(_) => 1,
+            crate::watcher::AssetEvent::Structural => 2,
+        });
         if !watcher_events.is_empty() {
             let mut structural = false;
             for event in watcher_events {
@@ -944,9 +967,17 @@ impl App {
                             .join(&rel)
                             .is_file();
                         let mut reimport_ok = !gone;
-                        if !gone {
+                        if gone {
+                            self.world.remove_asset_record(&rel);
+                        } else {
                             if let Err(e) = self.world.reimport_asset(&rel) {
                                 log::warn!("{e}");
+                                reimport_ok = false;
+                            }
+                            // Every supported asset must reach the database,
+                            // including kinds whose reimport only updates a
+                            // runtime library and types that failed to parse.
+                            if self.world.refresh_asset_record(&rel).is_none() {
                                 reimport_ok = false;
                             }
                         }

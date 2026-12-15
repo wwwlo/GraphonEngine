@@ -279,7 +279,22 @@ impl World {
 
     /// Вариант с явным корнем (тесты используют временный каталог).
     pub fn refresh_asset_record_in(&mut self, root: &std::path::Path, rel: &str) -> Option<bool> {
-        self.asset_db.refresh_one(root, rel)
+        let changed = self.asset_db.refresh_one(root, rel)?;
+        if let Some(uid) = self.asset_db.by_rel.get(rel).copied() {
+            self.assets.upsert_record(root, rel, uid);
+        }
+        Some(changed)
+    }
+
+    /// Keep the UID resolver and search index consistent after an external
+    /// deletion. File watchers can report a remove without a structural event.
+    pub fn remove_asset_record(&mut self, rel: &str) {
+        self.remove_asset_record_in(std::path::Path::new(crate::content_browser::ROOT), rel);
+    }
+
+    pub fn remove_asset_record_in(&mut self, root: &std::path::Path, rel: &str) {
+        self.asset_db.remove_and_persist(root, rel);
+        self.assets.remove_record(rel);
     }
 
     /// Реимпорт ассета (этап 15c, Unigine-стиль): свежий контент с диска
