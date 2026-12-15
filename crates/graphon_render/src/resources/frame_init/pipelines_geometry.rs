@@ -987,9 +987,9 @@ impl GeometryPipelines {
             cache: None,
         });
 
-        // Transparent depth-only geometry: vs_glass parity with color, but
-        // writes exclusively to rt.depth_transparent. A separate fullscreen
-        // pass resolves min(opaque, transparent) into rt.depth_merged.
+        // Transparent depth uses the same vertex and fragment evaluation as
+        // glass color (including Shader Graph discard), but writes exclusively
+        // to rt.depth_transparent. CompositeDepth resolves the merged depth.
         let glass_depth_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("glass depth"),
             layout: Some(&pipeline_layout(
@@ -1002,7 +1002,12 @@ impl GeometryPipelines {
                 buffers: &[Some(vertex_layout())],
                 compilation_options: Default::default(),
             },
-            fragment: None,
+            fragment: Some(FragmentState {
+                module: &glass_shader,
+                entry_point: Some("fs_glass_depth"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
             primitive: PrimitiveState::default(),
             depth_stencil: Some(DepthStencilState {
                 format: gbuffer_spec::DEPTH_FORMAT,

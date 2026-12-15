@@ -5014,7 +5014,12 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 buffers: &[Some(vertex_layout())],
                 compilation_options: Default::default(),
             },
-            fragment: None,
+            fragment: Some(FragmentState {
+                module,
+                entry_point: Some("fs_glass_depth"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
             primitive: PrimitiveState {
                 cull_mode: sg_cull_mode(state.cull),
                 ..Default::default()

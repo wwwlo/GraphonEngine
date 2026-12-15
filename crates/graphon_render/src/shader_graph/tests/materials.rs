@@ -2,8 +2,8 @@ use super::*;
 
 /// Integration assets must remain valid Glass programs and retain their
 /// author-selected Alpha/Additive blend mode and nontrivial alpha output.
-/// A color-pass-only probe: depth alpha-discard parity requires a separate
-/// GPU comparison and cannot be inferred from Naga codegen alone.
+/// Both color and depth variants must evaluate the same fragment graph so
+/// a graph-generated discard rejects the pixel in both passes.
 #[test]
 fn forward_p0_glass_alpha_and_additive_assets_compile() {
     for (yaml, expected_blend) in [
@@ -25,6 +25,11 @@ fn forward_p0_glass_alpha_and_additive_assets_compile() {
         assert!(source.contains("return vec4f(sg_glass_color, sg_glass_alpha);"));
         assert!(source.contains("fn fs_glass_oit_alpha("));
         assert!(source.contains("fn fs_glass_oit_additive("));
+        // Both fragment entry points call the same generated shade_glass
+        // function, which is where graph-side discard executes.
+        assert!(source.contains("return shade_glass(in, ff);"));
+        assert!(source.contains("fn fs_glass_depth("));
+        assert!(source.contains("_ = shade_glass(in, ff);"));
     }
 }
 

@@ -3,8 +3,8 @@
 //! instance, including ordinary PBR glass, so this pass shares exactly the
 //! same instance membership as sorted/OIT color rendering.
 //!
-//! The depth-only path still cannot reproduce fragment alpha discard; the
-//! separate CompositeDepth target keeps opaque AO/SSR/GI consumers isolated.
+//! The depth-only fragment reuses glass color evaluation and its Shader Graph
+//! discard decisions. CompositeDepth keeps opaque AO/SSR/GI consumers isolated.
 
 use crate::debug_view::DebugView;
 use crate::resources;

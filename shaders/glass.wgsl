@@ -224,6 +224,14 @@ fn fs_glass(in: GlassVsOut, @builtin(front_facing) ff: bool) -> @location(0) vec
     return shade_glass(in, ff);
 }
 
+// TransparentDepth uses the exact same fragment evaluation as the color pass.
+// Discard nodes in a Shader Graph must reject depth just as they reject color;
+// unlike a vertex-only depth pipeline, this entry point executes those nodes.
+@fragment
+fn fs_glass_depth(in: GlassVsOut, @builtin(front_facing) ff: bool) {
+    _ = shade_glass(in, ff);
+}
+
 struct GlassOitOut {
     @location(0) accum: vec4f,
     @location(1) reveal: vec4f,
