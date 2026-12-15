@@ -17,8 +17,6 @@ pub(crate) struct VolumeVariant {
 pub(crate) struct VolumeDraw {
     pub(crate) variant: usize,
     pub(crate) group: BindGroup,
-    _params: Buffer,
-    _sg_params: Buffer,
 }
 
 struct VolumeTextureGpu {
@@ -30,6 +28,9 @@ struct VolumeTextureGpu {
 pub(crate) struct VolumeRuntime {
     pub(crate) variants: Vec<VolumeVariant>,
     pub(crate) draws: Vec<VolumeDraw>,
+    // Draw slots retain their uniform buffers across frames; ordinary parameter
+    // changes must not allocate new GPU buffers on every volume draw.
+    buffer_pool: Vec<(Buffer, Buffer)>,
     layout: BindGroupLayout,
     sampler: Sampler,
     textures: HashMap<(u32, u32, u32), VolumeTextureGpu>,
@@ -101,6 +102,7 @@ impl VolumeRuntime {
         Self {
             variants: Vec::new(),
             draws: Vec::new(),
+            buffer_pool: Vec::new(),
             layout,
             sampler,
             textures: HashMap::new(),
@@ -189,7 +191,7 @@ impl VolumeRuntime {
                                     write_mask: ColorWrites::ALL,
                                 }),
                                 Some(ColorTargetState {
-                                    format: TextureFormat::Rgba8Unorm,
+                                    format: TextureFormat::R8Unorm,
                                     blend: Some(mask_blend),
                                     write_mask: ColorWrites::ALL,
                                 }),
@@ -252,20 +254,10 @@ impl VolumeRuntime {
             let tile_w = crate::textures::TEXTURE_SIZE / cols;
             let tile_h = crate::textures::TEXTURE_SIZE / rows;
             let depth = cols * rows;
-            let row_bytes = tile_w as usize * 4;
-            let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
-            let stride = row_bytes.div_ceil(align) * align;
-            let image_stride = stride * tile_h as usize;
-            let mut packed = vec![0u8; image_stride * depth as usize];
-            for z in 0..depth {
-                let sx = (z % cols) * tile_w;
-                let sy = (z / cols) * tile_h;
-                for y in 0..tile_h {
-                    let src = (((sy + y) * crate::textures::TEXTURE_SIZE + sx) * 4) as usize;
-                    let dst = z as usize * image_stride + y as usize * stride;
-                    packed[dst..dst + row_bytes].copy_from_slice(&asset.rgba[src..src + row_bytes]);
-                }
-            }
+            // Keep every RGBA channel: VolumeTexture exposes R, G, B and A
+            // independently in Shader Graph, not just the density R channel.
+            let (packed, stride) =
+                pack_rgba_volume_atlas(&asset.rgba, crate::textures::TEXTURE_SIZE, cols, rows);
             let size = Extent3d {
                 width: tile_w,
                 height: tile_h,
@@ -277,7 +269,7 @@ impl VolumeRuntime {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: TextureDimension::D3,
-                format: TextureFormat::R8Unorm,
+                format: TextureFormat::Rgba8Unorm,
                 usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
                 view_formats: &[],
             });
@@ -359,7 +351,14 @@ impl VolumeRuntime {
                 layer,
                 atlas,
             );
-            let params = uniform_buffer(device, "sg volume params", 96);
+            let slot = self.draws.len();
+            if self.buffer_pool.len() == slot {
+                self.buffer_pool.push((
+                    uniform_buffer(device, "sg volume params", 96),
+                    uniform_buffer(device, "sg volume graph params", SG_PARAMS_PAGE_BYTES as u64),
+                ));
+            }
+            let (params, sg_params) = &self.buffer_pool[slot];
             let mut words = [0.0f32; 24];
             words[0..16].copy_from_slice(&volume.world_to_local.to_cols_array());
             words[16..20].copy_from_slice(&[
@@ -378,12 +377,7 @@ impl VolumeRuntime {
                 atlas[1] as f32,
             ]);
             queue.write_buffer(&params, 0, &f32_bytes(&words));
-            let sg_params = uniform_buffer(
-                device,
-                "sg volume graph params",
-                SG_PARAMS_PAGE_BYTES as u64,
-            );
-            queue.write_buffer(&sg_params, 0, &f32_bytes(&graph.params_page));
+            queue.write_buffer(sg_params, 0, &f32_bytes(&graph.params_page));
             let group = device.create_bind_group(&BindGroupDescriptor {
                 label: Some("sg volume draw"),
                 layout: &self.layout,
@@ -410,12 +404,71 @@ impl VolumeRuntime {
                     },
                 ],
             });
-            self.draws.push(VolumeDraw {
-                variant,
-                group,
-                _params: params,
-                _sg_params: sg_params,
-            });
+            self.draws.push(VolumeDraw { variant, group });
+        }
+    }
+}
+
+// Row-major RGBA atlas to row-padded Texture3D upload. Each 2D tile becomes
+// one Z slice, with the original four channels preserved byte-for-byte.
+fn pack_rgba_volume_atlas(
+    source: &[u8],
+    atlas_side: u32,
+    cols: u32,
+    rows: u32,
+) -> (Vec<u8>, usize) {
+    let tile_w = atlas_side / cols;
+    let tile_h = atlas_side / rows;
+    let row_bytes = tile_w as usize * 4;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
+    let stride = row_bytes.div_ceil(align) * align;
+    let image_stride = stride * tile_h as usize;
+    let mut packed = vec![0u8; image_stride * (cols * rows) as usize];
+    for z in 0..cols * rows {
+        let sx = (z % cols) * tile_w;
+        let sy = (z / cols) * tile_h;
+        for y in 0..tile_h {
+            let src = (((sy + y) * atlas_side + sx) * 4) as usize;
+            let dst = z as usize * image_stride + y as usize * stride;
+            packed[dst..dst + row_bytes].copy_from_slice(&source[src..src + row_bytes]);
+        }
+    }
+    (packed, stride)
+}
+
+#[cfg(test)]
+mod volume_atlas_tests {
+    use super::pack_rgba_volume_atlas;
+
+    #[test]
+    fn rgba_atlas_to_3d_preserves_all_channels_and_slice_order() {
+        let side = 4u32;
+        let cols = 2u32;
+        let rows = 2u32;
+        let mut atlas = vec![0u8; (side * side * 4) as usize];
+        for y in 0..side {
+            for x in 0..side {
+                let at = ((y * side + x) * 4) as usize;
+                atlas[at..at + 4]
+                    .copy_from_slice(&[x as u8, y as u8, (x ^ y) as u8, 255 - (x + y) as u8]);
+            }
+        }
+
+        let (packed, stride) = pack_rgba_volume_atlas(&atlas, side, cols, rows);
+        assert_eq!(stride, 256);
+        let tile = side / cols;
+        for z in 0..cols * rows {
+            for y in 0..tile {
+                for x in 0..tile {
+                    let source_x = (z % cols) * tile + x;
+                    let source_y = (z / cols) * tile + y;
+                    let src = ((source_y * side + source_x) * 4) as usize;
+                    let dst = z as usize * stride * tile as usize
+                        + y as usize * stride
+                        + x as usize * 4;
+                    assert_eq!(&packed[dst..dst + 4], &atlas[src..src + 4]);
+                }
+            }
         }
     }
 }

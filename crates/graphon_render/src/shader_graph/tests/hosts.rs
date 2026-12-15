@@ -143,6 +143,9 @@ fn volume_graph_codegen_validates() {
     assert!(src.contains("volume_ray_sphere_local"));
     assert!(src.contains("volume_ray_box_local"));
     assert!(src.contains("volume_params.world_to_local"));
+    assert!(src.contains("frustum_origin_view(in.uv)"));
+    assert!(src.contains("linear_depth(depth)*ray_scale"));
+    assert!(src.contains("trans*(scattering+v.emission)*weight"));
 }
 
 #[test]

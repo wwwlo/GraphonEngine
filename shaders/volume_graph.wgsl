@@ -55,8 +55,13 @@ fn fs_volume(in: VsOut) -> VolumeOut {
     let dims=textureDimensions(g_depth);
     let pix=vec2i(clamp(in.uv*vec2f(dims),vec2f(0.0),vec2f(dims)-vec2f(1.0)));
     let depth=textureLoad(g_depth,pix,0);
-    let ro=frame.camera_pos.xyz;
-    let rd=normalize(world_pos(in.uv,1.0)-ro);
+    // Reconstruct the pixel ray from the projection contract. In orthographic
+    // mode each pixel has a different origin; the camera position is NOT the ray origin.
+    let ray_view=frustum_ray_view(in.uv);
+    let ro=frame.camera_pos.xyz+(frame.inv_view*vec4f(frustum_origin_view(in.uv),0.0)).xyz;
+    let world_ray=(frame.inv_view*vec4f(ray_view,0.0)).xyz;
+    let ray_scale=length(world_ray);
+    let rd=world_ray/max(ray_scale,1e-8);
 
     let ro_local=(volume_params.world_to_local*vec4f(ro,1.0)).xyz;
     let rd_local=(volume_params.world_to_local*vec4f(rd,0.0)).xyz;
@@ -65,33 +70,41 @@ fn fs_volume(in: VsOut) -> VolumeOut {
         hit=volume_ray_box_local(ro_local,rd_local);
     }
 
-    var t0=max(hit.x,0.0); var t1=hit.y;
+    // Linear depth is view-space Z distance, not length along a perspective ray.
+    // Convert by the ray's (unnormalized) view-space length for both camera types.
+    var t0=max(hit.x,max(frame.misc.x*ray_scale,0.0));
+    var t1=min(hit.y,frame.misc.y*ray_scale);
     if (depth < 1.0) {
-        let scene_p=world_pos(in.uv,depth);
-        t1=min(t1,max(dot(scene_p-ro,rd),0.0));
+        t1=min(t1,linear_depth(depth)*ray_scale);
     }
     if (t1 <= t0) { return VolumeOut(vec4f(0.0),0.0); }
 
     let steps=clamp(i32(volume_params.settings.x+0.5),4,64);
     let step_len=(t1-t0)/f32(steps);
-    t0 += volume_hash(vec2f(pix))*step_len;
+    // Keep the jitter deterministic until local-volume motion-aware history is in place.
+    let jitter=volume_hash(vec2f(pix));
     var trans=1.0;
     var radiance=vec3f(0.0);
-    let l=normalize(-frame.sun_dir.xyz);
+    // Frame.sun_dir is the direction TO the sun, as in the global froxel shader.
+    let l=normalize(frame.sun_dir.xyz);
     let ct=dot(-rd,l);
     for (var i=0; i<64; i++) {
         if (i>=steps || trans<0.01) { break; }
-        let t=min(t0+(f32(i)+0.5)*step_len,t1);
+        let t=t0+(f32(i)+jitter)*step_len;
         let p=ro+rd*t;
         let local=(volume_params.world_to_local*vec4f(p,1.0)).xyz;
         let v=volume_graph(VolumeIn(in.pos,in.uv,p,local,-rd));
         let extinction=max(v.density*volume_params.tint_density.w,0.0);
-        if (extinction<=1e-6) { continue; }
-        let alpha=1.0-exp(-extinction*step_len);
+        let step_trans=exp(-extinction*step_len);
+        // Integral of transmittance over this segment. The zero-extinction
+        // limit is step_len; emission remains visible in a non-absorbing medium.
+        let integral=(1.0-step_trans)/max(extinction,1e-6);
+        let weight=select(step_len,integral,extinction>1e-6);
         let ambient=0.5*(max(frame.ambient_sky.rgb,vec3f(0.0))+max(frame.ambient_ground.rgb,vec3f(0.0)));
         let lighting=ambient+max(frame.sun_color.rgb,vec3f(0.0))*max(frame.sun_dir.w,0.0)*hg_phase(ct,v.anisotropy);
-        radiance += trans*(v.albedo*volume_params.tint_density.rgb*lighting+v.emission)*alpha;
-        trans *= 1.0-alpha;
+        let scattering=extinction*v.albedo*volume_params.tint_density.rgb*lighting;
+        radiance += trans*(scattering+v.emission)*weight;
+        trans *= step_trans;
     }
     let opacity=clamp(1.0-trans,0.0,1.0);
     return VolumeOut(vec4f(radiance,opacity),opacity);
