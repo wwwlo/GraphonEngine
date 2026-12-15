@@ -3,22 +3,54 @@
 Рабочая ветка: `feature/escape-room-editor-20261213`.
 Все игровые предметы и правила должны настраиваться данными проекта, без идентификаторов сцен и кодов замков в исходниках.
 
-## Матрица реализации
+## Состояние на 15 декабря 2026 года
 
-| Этап | Результат аудита | Точки интеграции |
-| --- | --- | --- |
-| 1. Аудит | Частично: проверены взаимодействия, схемы компонентов, инвентарь, события графов; комплексный аудит анимации и Timeline не завершён | `world/interaction.rs`, `scene/gameplay_components.rs`, `behavior_graph/interaction_nodes.rs` |
-| 2. Схемы компонентов | Базовая регистрация `.gcs`, типизированные свойства и генерация Inspector существуют; проверка пользовательских компонентов и Undo/Redo остаётся отдельной задачей | `editor/inspector/gameplay.rs`, `scene/gameplay_components.rs` |
-| 3. Взаимодействия | Типы Press/Pickup/Use/Inspect, Action Map, луч, условие, события; интегрированы Pickup и ключевой Lock | `world/interaction.rs`, `world/inventory.rs` |
-| 4. Головоломки | Есть события Interaction и узлы чтения/записи игровых свойств; полный визуальный редактор последовательностей и проверки комбинаций не подтверждён | `behavior_graph/gameplay_nodes.rs`, `behavior_graph/interaction_nodes.rs` |
-| 5. Инвентарь | World-owned состояние, транзакционные Add/Remove/Has/Use/Select/Transfer/Combine/Pickup/Unlock, проекция Typed ViewModel и девять соответствующих операций Behavior Graph; двусторонний выбор из UI обновляет World с проверкой принадлежности предмета. Сквозная проверка пользовательского виджета UI Editor ещё не выполнена | `scene/inventory.rs`, `world/inventory.rs`, `world/ui.rs` |
-| 6. Осмотр предметов | Реализован Play-only Inspect Mode: камера вокруг объекта, zoom, yaw/pitch/roll, авторские ограничения, выбор/активация hotspots, события графа, Input Action Map, безопасный выход/Stop Play. Inspector генерируется из `Inspect.gcs`; UI-подсказки/визуальный E2E без GPU ещё не подтверждены | `world/inspect.rs`, `world/interaction.rs`, `world/play.rs`, `assets/gameplay_components/Inspect.gcs` |
-| 7. Механизмы | Частично: универсальный `Mechanism` запускает `.geseq` по Asset UID, воспроизводит клип существующего Animator по имени/тегу либо из `.gean`, управляет плавным переходом, событиями, состоянием и повторяемостью; ошибки конфигурации отклоняются до изменения игрового состояния. Звук, физические ограничения, параллельные Timeline и полноценная дверь ещё не реализованы | `world/mechanism.rs`, `world/interaction.rs`, `world/play.rs`, `assets/gameplay_components/Mechanism.gcs` |
-| 8. Игровой UI | Поддержка Typed ViewModel имеется; редактор всех видов интерфейса квестов не подтверждён | `graphon_ui`, `UI Editor` |
-| 9. Сохранение | Есть `.gesave` и поддержка Typed ViewModel; требуется сквозная проверка с закрытием и повторным запуском приложения | `world/save_data.rs`, `world/tests.rs` |
-| 10. Диагностика | Есть диагностика Interaction и типизированных схем; глобальная валидация всех ссылок и граф зависимостей не подтверждены | Inspector, Behavior Graph |
-| 11. Prefab | Сериализация игровых компонентов и remap вложенных Entity references предусмотрены; набор настраиваемых шаблонов не проверен | `scene/gameplay_components.rs` |
-| 12. Тестовая сцена | Добавлены интеграционные модульные тесты инвентаря/сохранения/ключевого замка; отдельная пользовательская `.ges` квест-комната ещё не подтверждена | `world/tests.rs` |
+Рабочий пример и команды приёмки описаны в [Релейной](ESCAPE_ROOM.md).
+Записи за 13–14 декабря ниже сохраняют ход разработки. Ограничения в этих
+записях относятся к дате соответствующей проверки.
+
+| Этап | Результат | Проверка или точка входа |
+|---|---|---|
+| 1. Аудит | Сопоставлены Inspector, Play, физика, анимация, UI, сохранения и Prefab | [Исходный аудит](ESCAPE_ROOM_EDITOR.md), world/mechanism.rs, world/sequence.rs |
+| 2. Схемы | Пользовательские компоненты, вложенные ссылки, Undo/Redo | schema_round_trip_maintains_user_components_and_typed_references, gameplay_schema_component_edit_is_undoable |
+| 3. Взаимодействия | Action Map, луч, заслонение, условия, отказ, одноразовые действия и экранная подсказка | world/interaction.rs, input/vehicle_test.geim |
+| 4. Головоломки | Визуальный Behavior Graph задаёт порядок ввода, сброс, сравнение и объединение флагов | escape_exit.geb, ошибочный и правильный ввод в Play |
+| 5. Инвентарь | Транзакции предметов и выбор карты через GridView | escape_inventory_*, escape_bag.gui |
+| 6. Осмотр | Плавный вход, вращение, масштаб, точки интереса, заметка и выход по действию | escape_inspect_*, Inspect.gcs |
+| 7. Механизмы | Animator, звук, независимые Timeline, динамическая створка с Revolute и кинематический шлюз | escape_mechanism_*, world/sequence.rs, луч через открытый проём |
+| 8. Игровой UI | Canvas, привязки, экранный ввод, фокус Tab, словари ru и en | escape_status.gui, escape_bag.gui, ui/loc |
+| 9. Сохранения | Прогресс комнаты, курсор панели, восстановление коллекции и движения двери | escape_room_asset_playthrough, validate_escape_room.ps1 |
+| 10. Диагностика | Проверка схем и ссылок, граф Mermaid, трасса событий, защита операций инвентаря и записи игровых свойств в Edit | gameplay_audit, фильтры Outliner, RUST_LOG=gameplay=trace |
+| 11. Prefab | 11 шаблонов. Локальные изменения отдельных свойств переживают обновление исходного шаблона | escape_room_templates_round_trip_with_registered_schemas, gameplay_component_ges_world_prefab_patch_round_trip |
+| 12. Приёмка | Релейная с картой доступа, кодом, двумя реле и подъёмным шлюзом | assets/scenes/escape_room.ges, сценарий приёмки |
+
+## Приёмка 15.12.2026
+
+Этап 9 закрыт. В каталоге `artifacts/escape-room-20261215-144923`
+сохранены четыре кадра 1280×720, файлы .gesave, граф зависимостей room.mmd
+и логи двух запусков Debug player.exe (окно 960×540, Vulkan, RTX 4070 Ti).
+Для повторения запустите `pwsh -File scripts/validate_escape_room.ps1`.
+Каждый прогон создаёт свой каталог.
+
+- Четыре процесса теста прошли комнату. После загрузки открытой панели
+  курсор свободен, заголовок и выбранная карта восстановлены. Проверены
+  смена языка, фокус Tab и клики при 960×540. Повреждённые часы Timeline
+  отклоняются. После открытия физическое тело шлюза поднято и луч проходит.
+- В первом запуске player.exe загружен opening.gesave с незавершённой
+  Timeline. После штатного закрытия окна в autosave.gesave установлен
+  флаг complete. Второй процесс загрузил autosave.gesave. Оба результата
+  содержат complete=true и не содержат активного движения двери.
+- Ранее сохранённая панель с материализованными строками GridView также
+  загружена в player_smoke. Строки теперь создаются один раз из коллекции.
+- gameplay_audit завершился с кодом 0 на комнате и кодом 1 на копии с
+  повреждёнными ссылками и действиями. Выдано 11 диагностик.
+- Прошли 175 выбранных тестов graphon_app, 172 теста graphon_ui, 199
+  graphon_behavior, 51 graphon_audio и проверка шарнира graphon_physics.
+  По одному тесту в behavior и audio помечены ignored. Сборка Debug
+  и Clippy библиотек app/ui и двух проверочных bin завершились с предупреждениями.
+- Ввод подан программно. Не проверялись физический геймпад, прослушивание
+  звука, создание комнаты с нуля мышью и поставка через упаковщик игры.
+  Полный запуск всех тестов workspace не выполнялся.
 
 ## Контракт текущей интеграции
 
@@ -31,7 +63,7 @@
 - `Interactable.kind = Inspect` + `Inspect.gcs` активирует инспекцию в Play; камера и начальная дистанция могут задаваться Entity-ссылкой `camera` либо текущей камерой. Hotspots задаются списком Entity references. При ошибке конфигурации состояние не меняется, а действия и события успеха не исполняются. Без `Inspect` сохраняется прежнее событие `interaction-inspect` для авторского Behavior Graph.
 - Сессионная камера Inspect не переписывает активный CameraNode/`.ges`, на выходе/Stop восстанавливается исходная камера. В игровую Input Action Map добавлены переопределяемые `inspect_*` actions, события `inspect-begin`/`inspect-hotspot`/`inspect-end` и проектные дополнительные события.
 
-## Проверенный прогресс — 13.12.2026
+## Архив проверок за 13–14 декабря 2026 года
 
 - Реализован общий контракт `BgHost` для `inventory_pickup_component`, `inventory_combine_component`, `inventory_unlock_component` с недеструктивным выходом ошибки при неподдерживаемом host.
 - В реестре `Behavior Graph` зарегистрированы `inventory-add`, `inventory-remove`, `inventory-has`, `inventory-select`, `inventory-use`, `inventory-transfer`, `inventory-pickup`, `inventory-combine`, `inventory-unlock`. Источник предмета задаётся `Pickup.item`/`Pickup.quantity` и `InventoryItem.max_stack`; операция не меняет `Pickup.picked`, если это не `inventory-pickup`. Порты owner/target/destination — Entity references. Выполнение — main thread с барьером; ошибки направляются в отдельный exec-порт, `inventory-has` дополнительно различает «Есть» и «Нет».
@@ -88,6 +120,15 @@
 - `cargo build --locked -p graphon_app --jobs 4` — **Debug-сборка всех целей, BUILD_EXIT:0**; лог `logs/escape-room-mechanism-animation-build.log`.
 - `cargo clippy --locked -p graphon_app --lib --jobs 4` — **CLIPPY_EXIT:0**; оставлены существующие предупреждения несвязанных модулей, лог `logs/escape-room-mechanism-animation-clippy.log`.
 - Ещё не подтверждены звук механизма, физические петли/ограничения, несколько независимых параллельных Timeline, визуальный GPU E2E и полный сценарий квест-комнаты с сохранением после перезапуска.
+
+### Этап 9: дисковый round-trip квестовой комнаты — 13.12.2026
+
+- `World::capture_save` теперь возвращает ошибку, если игровой UI-документ не сериализован. Раньше в этом случае сохранение продолжалось без UI, что могло незаметно потерять прогресс игрока.
+- Интеграционный тест `escape_room_disk_save_restores_pickup_lock_and_mechanism` проверяет полный цикл: подобранный ключ, открытый замок, завершённый механизм и время прохождения записываются в настоящий файл `.gesave`, читаются `SaveFile::load` и применяются к новому `World`. Повторный подбор/активация отклоняются; некорректный заголовок сейва не меняет текущее состояние.
+- `cargo test --locked -p graphon_app --lib escape_room_disk_save_restores_pickup_lock_and_mechanism --jobs 4 -- --test-threads=1` — **1/1 тест, exit code 0** (13.12.2026). Перед запуском применён `rustfmt --edition 2021` к `save_data.rs`.
+- Регрессии: `escape_inventory_` — **5/5**, `escape_mechanism_` — **8/8**, `save_preserves_typed_inventory_and_legacy_compatibility` и `save_round_trip_preserves_state` — **2/2**; все exit code 0.
+- `rustfmt --edition 2021 --check crates/graphon_app/src/world/save_data.rs` — exit 0. `cargo build --locked -p graphon_app --jobs 4` — **BUILD_EXIT=0**; `cargo clippy --locked -p graphon_app --lib --jobs 4` — **CLIPPY_EXIT=0**. После вывода обоих успешных кодов процессов Cargo уже не было, но Local Commander сохранил фиктивное состояние running; задание было освобождено через отмену служебной операции. Предупреждения в существующих модулях остались.
+- Это проверка игровой модели без GPU. Сквозной тест настоящего пользовательского UI, перезапуск самостоятельного процесса игры и визуальный end-to-end всё ещё требуются; весь этап 9 пока не закрыт.
 
 ## Проверки
 

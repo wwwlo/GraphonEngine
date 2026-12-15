@@ -1517,6 +1517,15 @@ impl World {
     /// Событие попадает в покадровую и fixed-очереди один раз. Каждый
     /// потребитель дренирует свою копию независимо.
     pub(crate) fn queue_play_event(&mut self, event: GameEvent) {
+        if let GameEvent::Custom {
+            name,
+            sender,
+            target,
+            ..
+        } = &event
+        {
+            log::trace!(target: "gameplay", "{:.3} #{sender} -> #{target} {name}", self.play_time_s);
+        }
         self.queue_fixed_bg_event(bg_event_of(&event));
         self.play_events.push(event);
     }
@@ -2674,6 +2683,8 @@ impl World {
 
     /// Выход из Play: мир восстановит редактор из снимка ([`World::restore`]).
     pub fn stop_play(&mut self) {
+        self.graph_cursor_capture = None;
+        self.cursor_capture_request = None;
         if !self.playing {
             return;
         }
@@ -5313,7 +5324,7 @@ impl World {
             self.play_input_state = input.clone();
             self.play_input_state.release_all();
             self.play_fixed_input_state.release_all();
-            self.update_inspection(input);
+            self.update_inspection(input, dt);
             return;
         }
         if self.update_vehicle_advanced(input) {

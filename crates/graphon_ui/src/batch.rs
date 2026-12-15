@@ -138,11 +138,19 @@ impl BatchBuilder {
     }
 
     pub fn build(self, deltas: Vec<crate::AtlasDelta>) -> RenderFrame {
+        self.finish(deltas, true)
+    }
+
+    /// Retained UI uses document order. An opaque tint on a glyph says
+    /// nothing about atlas coverage or the opacity of its parent panel.
+    pub(crate) fn build_ordered(self, deltas: Vec<crate::AtlasDelta>) -> RenderFrame {
+        self.finish(deltas, false)
+    }
+
+    fn finish(self, deltas: Vec<crate::AtlasDelta>, opaque_first: bool) -> RenderFrame {
         let mut quads = self.quads;
         let has_glass = quads.iter().any(|q| q.extra[0] > 1.5);
-        // Стекло замещает фон: preserve painter order для всей сцены UI,
-        // иначе opaque-first поместит подписи под стеклянную подложку.
-        if !has_glass {
+        if opaque_first && !has_glass {
             quads.sort_by_key(|q| !q.opaque);
         }
 

@@ -2332,13 +2332,27 @@ impl World {
     /// Пакет мировых трансформов с учётом иерархии: `set_world_transform_batch`
     /// переводит world→local по ТЕКУЩЕМУ миру родителя, поэтому предок и
     /// потомок в одной пачке дали бы потомку ошибку на дельту предка.
+    fn apply_sequence_transforms(&mut self, batch: &[(EntitySlot, Mat4)]) {
+        self.set_world_transform_batch(batch);
+        if let Some(physics) = &mut self.play_physics {
+            for &(slot, _) in batch {
+                if let EntitySlot::Object(index) = slot {
+                    let object = &self.instances[index];
+                    if physics.body_kind(object.id) == Some(graphon_physics::BodyKind::Kinematic) {
+                        physics.set_kinematic_pose(object.id, object.instance.transform);
+                    }
+                }
+            }
+        }
+    }
+
     /// Пачка применяется по уровням глубины с recompute между уровнями.
     fn apply_transform_batch_ordered(&mut self, batch: Vec<(EntitySlot, Mat4)>) {
         if batch.is_empty() {
             return;
         }
         if batch.len() == 1 {
-            self.set_world_transform_batch(&batch);
+            self.apply_sequence_transforms(&batch);
             return;
         }
         let mut levels: std::collections::BTreeMap<usize, Vec<(EntitySlot, Mat4)>> =
@@ -2350,7 +2364,7 @@ impl World {
                 .push(item);
         }
         for (_, chunk) in levels {
-            self.set_world_transform_batch(&chunk);
+            self.apply_sequence_transforms(&chunk);
         }
     }
 

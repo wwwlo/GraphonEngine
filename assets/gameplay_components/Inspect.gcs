@@ -5,6 +5,11 @@ properties:
   camera:
     label: Камера начальной точки осмотра (0 — текущая)
     default: {kind: entity, data: 0}
+  transition:
+    label: Время входа в осмотр (сек.)
+    default: {kind: float, data: 0.0}
+    min: 0
+    max: 5
   zoom_min:
     label: Минимальная дистанция
     default: {kind: float, data: 0.5}

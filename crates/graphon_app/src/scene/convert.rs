@@ -2417,6 +2417,14 @@ impl SceneData {
                         Err(e) => log::warn!("патч interactable: {e}"),
                     }
                 }
+                "gameplay.overrides" => {
+                    match serde_yaml_ng::from_value::<super::patch::GameplayOverrides>(
+                        value.clone(),
+                    ) {
+                        Ok(edits) => edits.apply(&mut o.gameplay),
+                        Err(e) => log::warn!("патч gameplay.overrides: {e}"),
+                    }
+                }
                 "gameplay" => {
                     match serde_yaml_ng::from_value::<GameplayComponents>(value.clone()) {
                         Ok(v) => o.gameplay = v,

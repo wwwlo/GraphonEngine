@@ -159,6 +159,9 @@ impl World {
             .ok_or_else(|| format!("инвентарь: у #{owner} нет ItemContainer"))
     }
     fn inventory_fields_mut(&mut self, owner: u64) -> Result<&mut GameplayFields, String> {
+        if !self.playing {
+            return Err("Инвентарь можно изменять только в Play".into());
+        }
         self.instances
             .iter_mut()
             .find(|instance| instance.id == owner)

@@ -7052,6 +7052,15 @@ fn gameplay_properties_are_typed_and_persistent_without_ui() {
         BgHost::gameplay_property_get(&world, actor, "CustomPuzzle", "solved"),
         Some(BgValue::Bool(false))
     );
+    assert!(BgHost::gameplay_property_set(
+        &mut world,
+        actor,
+        "CustomPuzzle",
+        "solved",
+        BgValue::Bool(true)
+    )
+    .is_err());
+    world.start_play();
     BgHost::gameplay_property_set(
         &mut world,
         actor,
@@ -7185,6 +7194,21 @@ fn escape_inventory_pickup_and_unlock_survive_scene_and_ui_roundtrip() {
     scene.objects.push(door);
 
     let mut world = World::from_scene(&scene);
+    let before = world
+        .instances
+        .iter()
+        .map(|o| o.gameplay.clone())
+        .collect::<Vec<_>>();
+    assert!(world
+        .inventory_pickup(player, pickup_id)
+        .unwrap_err()
+        .contains("Play"));
+    assert!(world
+        .instances
+        .iter()
+        .map(|o| &o.gameplay)
+        .eq(before.iter()));
+    world.start_play();
     let doc: UiDocument = serde_yaml_ng::from_str("version: 1\nelements: []\n").unwrap();
     *world.ui.borrow_mut() = Some(UiRuntime::new(doc, CosmicFonts::new()));
     assert!(!world.inventory_has(player, &key, 1));
@@ -7233,6 +7257,7 @@ fn escape_inventory_pickup_and_unlock_survive_scene_and_ui_roundtrip() {
     let loaded =
         SceneData::from_ges_str(&ges, &crate::asset_ids::AssetRegistry::default()).unwrap();
     let mut restarted = World::from_scene(&loaded);
+    restarted.start_play();
     assert!(restarted.inventory_has(player, &key, 1));
     assert_eq!(
         restarted.inventory_state(player).unwrap().selected,
@@ -7278,6 +7303,7 @@ fn escape_inventory_ui_selection_updates_world_and_rejects_unknown_items() {
         .gameplay
         .insert("ItemContainer".into(), inventory);
     let mut world = World::from_scene(&scene);
+    world.start_play();
     let doc: UiDocument = serde_yaml_ng::from_str("version: 1\nelements: []\n").unwrap();
     *world.ui.borrow_mut() = Some(UiRuntime::new(doc, CosmicFonts::new()));
 
@@ -7352,6 +7378,7 @@ fn escape_inventory_failed_pickup_and_transfer_do_not_mutate_scene() {
     pickup.interactable = Some(Interactable::default());
     scene.objects.extend([target, pickup]);
     let mut world = World::from_scene(&scene);
+    world.start_play();
     assert!(world.inventory_pickup(owner, pickup_id).is_err());
     assert_eq!(
         world
@@ -7448,6 +7475,7 @@ fn escape_inventory_graph_commands_share_transactional_world_state() {
     scene.objects.extend([target, item_source]);
 
     let mut world = World::from_scene(&scene);
+    world.start_play();
     assert!(!BgHost::inventory_has_component(&world, owner, source).unwrap());
     assert!(BgHost::inventory_remove_component(&mut world, owner, source).is_err());
     BgHost::inventory_add_component(&mut world, owner, source).unwrap();
@@ -7561,6 +7589,7 @@ fn escape_inventory_interaction_uses_component_settings_and_rejects_bad_keys() {
     scene.objects.extend([pickup, lock, code]);
 
     let mut world = World::from_scene(&scene);
+    world.start_play();
     // A code lock is graph-driven; the inventory handler cannot open it.
     assert_eq!(
         world
@@ -7996,6 +8025,11 @@ fn escape_room_asset_playthrough() {
                 .status()
                 .unwrap();
             assert!(status.success(), "phase {phase}");
+            if let Some(dir) = std::env::var_os("GRAPHON_ROOM_ARTIFACTS") {
+                let dir = std::path::PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::copy(&path, dir.join(format!("{phase}.gesave"))).unwrap();
+            }
         }
         std::fs::remove_file(path).unwrap();
         return;
@@ -8011,6 +8045,22 @@ fn escape_room_asset_playthrough() {
     let mut world = World::from_scene_in(&scene, &assets);
     world.start_play();
     let phase = std::env::var("GRAPHON_TEST_ROOM_PHASE").unwrap();
+    if phase == "start" {
+        let panel = world.find_by_tag("code.panel", false)[0];
+        world.ui_lang = "en".into();
+        world.rebuild_ui();
+        assert_eq!(
+            world
+                .ui
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .get_property(&format!("#{panel}/title.text.value")),
+            Ok(graphon_ui::UiValue::Str("Airlock code".into()))
+        );
+        world.ui_lang = scene.ui_lang.clone();
+        world.rebuild_ui();
+    }
     if phase != "start" {
         world
             .apply_save(&super::SaveFile::load(&path).unwrap())
@@ -8046,7 +8096,25 @@ fn escape_room_asset_playthrough() {
         assert_eq!(flag(&world, "ready"), BgValue::Bool(false));
         interact(&mut world, "hint");
         assert!(world.inspection_focus().is_some());
-        assert!(world.finish_inspection());
+        let note_visible = |world: &World| {
+            world
+                .ui
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .get_property(&format!("#{door}/note.visible"))
+                .unwrap()
+        };
+        for _ in 0..15 {
+            idle(&mut world);
+        }
+        assert_eq!(note_visible(&world), graphon_ui::UiValue::Bool(true));
+        let mut exit = InputState::with_actions(vec!["inspect_exit".into()]);
+        exit.set_action("inspect_exit", true);
+        world.play_update(&exit, DT);
+        idle(&mut world);
+        assert!(world.inspection_focus().is_none());
+        assert_eq!(note_visible(&world), graphon_ui::UiValue::Bool(false));
         interact(&mut world, "access.card");
         assert_eq!(world.inventory_state(player).unwrap().stacks.len(), 1);
         world.inventory_select(player, None).unwrap();
@@ -8096,6 +8164,30 @@ fn escape_room_asset_playthrough() {
                 idle(w);
             }
         };
+        assert_eq!(world.cursor_capture_request.take(), Some(false));
+        world.save_to_file(&path, "panel").unwrap();
+        world
+            .apply_save(&super::SaveFile::load(&path).unwrap())
+            .unwrap();
+        assert_eq!(world.cursor_capture_request.take(), Some(false));
+        {
+            let mut ui = world.ui.borrow_mut();
+            let ui = ui.as_mut().unwrap();
+            ui.set_viewport([960.0, 540.0]);
+            assert_eq!(
+                ui.get_property(&format!("#{panel}/title.text.value")),
+                Ok(graphon_ui::UiValue::Str("Код шлюза".into()))
+            );
+            assert!(ui.on_key(graphon_ui::UiNavKey::Tab));
+            assert!(ui.has_focus());
+        }
+        if let Some(dir) = std::env::var_os("GRAPHON_ROOM_ARTIFACTS") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            world
+                .save_to_file(&dir.join("panel.gesave"), "panel")
+                .unwrap();
+        }
         click(&mut world, 400.0, 250.0);
         click(&mut world, 480.0, 325.0);
         assert_eq!(
@@ -8177,6 +8269,15 @@ fn escape_room_asset_playthrough() {
     let exit = world.instances.iter().find(|o| o.id == door).unwrap();
     assert_eq!(exit.gameplay["Lock"]["locked"], GameplayValue::Bool(false));
     assert!(world.world_transform_of(door).unwrap().w_axis.y > 4.0);
+    assert!(world.physics_body_position(door).unwrap().y > 4.0);
+    let hit = world.play_physics.as_mut().unwrap().cast_ray_masked_ex(
+        Vec3::new(0.0, 1.5, -1.0),
+        -Vec3::Z,
+        2.0,
+        u16::MAX,
+        Some(player),
+    );
+    assert!(hit.is_none(), "passage blocked: {hit:?}");
 }
 
 #[test]

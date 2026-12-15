@@ -6,6 +6,59 @@
 use super::*;
 use serde_yaml_ng::Value;
 
+// Only store local edits, so a prefab refresh can inherit untouched properties.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+pub(super) struct GameplayOverrides {
+    removed: Vec<String>,
+    cleared: Vec<(String, String)>,
+    changed: GameplayComponents,
+}
+
+impl GameplayOverrides {
+    fn between(base: &GameplayComponents, local: &GameplayComponents) -> Self {
+        let mut edits = Self::default();
+        for (name, fields) in base {
+            if let Some(current) = local.get(name) {
+                for key in fields.keys().filter(|key| !current.contains_key(*key)) {
+                    edits.cleared.push((name.clone(), key.clone()));
+                }
+            } else {
+                edits.removed.push(name.clone());
+            }
+        }
+        for (name, fields) in local {
+            let Some(original) = base.get(name) else {
+                edits.changed.insert(name.clone(), fields.clone());
+                continue;
+            };
+            for (key, value) in fields {
+                if original.get(key) != Some(value) {
+                    edits
+                        .changed
+                        .entry(name.clone())
+                        .or_default()
+                        .insert(key.clone(), value.clone());
+                }
+            }
+        }
+        edits
+    }
+
+    pub(super) fn apply(self, target: &mut GameplayComponents) {
+        for name in self.removed {
+            target.remove(&name);
+        }
+        for (name, key) in self.cleared {
+            if let Some(fields) = target.get_mut(&name) {
+                fields.remove(&key);
+            }
+        }
+        for (name, fields) in self.changed {
+            target.entry(name).or_default().extend(fields);
+        }
+    }
+}
+
 /// Diff объекта с шаблонным: список отличий (prop, текущее значение).
 pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(String, Value)> {
     let mut d = Vec::new();
@@ -66,8 +119,9 @@ pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(String, Valu
     }
     if t.gameplay != c.gameplay {
         d.push((
-            "gameplay".to_string(),
-            serde_yaml_ng::to_value(&c.gameplay).unwrap_or(Value::Null),
+            "gameplay.overrides".to_string(),
+            serde_yaml_ng::to_value(GameplayOverrides::between(&t.gameplay, &c.gameplay))
+                .expect("typed gameplay overrides"),
         ));
     }
     let (tm, cm) = (&t.material, &c.material);

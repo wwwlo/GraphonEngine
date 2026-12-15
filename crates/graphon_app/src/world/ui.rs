@@ -394,7 +394,26 @@ impl World {
             }
         }
         for (owner, name) in sources {
-            let Some(value) = self.bg_var(owner, &name) else {
+            let source = match name.as_str() {
+                "@inspect_active" => Some(crate::behavior_graph::BgValue::Bool(
+                    self.inspect_session.is_some(),
+                )),
+                "@interaction_prompt" => {
+                    let prompt = self
+                        .interaction_focus
+                        .filter(|_| self.inspect_session.is_none())
+                        .and_then(|focus| {
+                            self.instances
+                                .iter()
+                                .find(|object| object.id == focus.target)
+                        })
+                        .and_then(|object| object.interactable.as_ref())
+                        .map_or("", |component| component.prompt.as_str());
+                    Some(crate::behavior_graph::BgValue::Str(prompt.into()))
+                }
+                _ => self.bg_var(owner, &name),
+            };
+            let Some(value) = source else {
                 continue;
             };
             let declared_type = {

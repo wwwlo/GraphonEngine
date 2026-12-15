@@ -152,9 +152,9 @@ mod inspect;
 mod interaction;
 mod inventory;
 mod load;
-mod mechanism;
 mod machine;
 mod material_pass;
+mod mechanism;
 mod multiscene;
 pub mod navmesh;
 mod nla;
@@ -1534,6 +1534,8 @@ pub struct World {
     /// захватить обратно. Авто-возврат бесплатен: вход в Play захватывает,
     /// выход отпускает (app.rs).
     pub cursor_capture_request: Option<bool>,
+    /// Last explicit UI graph policy survives the window consuming the request.
+    graph_cursor_capture: Option<bool>,
     /// Партикл-системы (этап 17): авторские ноды; пулы симуляции — в
     /// `particle_sim` (кадр снапшота — `particle_frame`). Симуляция и
     /// рендер гасятся флагом (A/B-фототесты GRAPHON_PARTICLES=0).
@@ -3078,6 +3080,9 @@ impl crate::behavior_graph::BgHost for World {
     }
 
     fn set_interactable_enabled(&mut self, entity: u64, enabled: bool) -> bool {
+        if !self.playing {
+            return false;
+        }
         let Some(component) = self
             .instances
             .iter_mut()
@@ -3127,6 +3132,9 @@ impl crate::behavior_graph::BgHost for World {
         property: &str,
         value: crate::behavior_graph::BgValue,
     ) -> Result<(), String> {
+        if !self.playing {
+            return Err("Изменение игровых свойств доступно только в Play".into());
+        }
         use crate::behavior_graph::BgValue;
         use crate::scene::GameplayValue;
         let fields = self
@@ -3363,6 +3371,7 @@ impl crate::behavior_graph::BgHost for World {
     /// false — меню с кликабельным UI (курсор отпущен и виден),
     /// true — вернуть захват (FPS-режим).
     fn ui_set_cursor_captured(&mut self, captured: bool) -> Result<(), String> {
+        self.graph_cursor_capture = Some(captured);
         self.cursor_capture_request = Some(captured);
         Ok(())
     }

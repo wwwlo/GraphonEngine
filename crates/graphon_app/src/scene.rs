@@ -4693,7 +4693,9 @@ fn gameplay_component_ges_world_prefab_patch_round_trip() {
     let mut template = SceneData::demo();
     let node_id = template.objects[0].id;
     let patches = diff_object(&template.objects[0], &scene.objects[0]);
-    assert!(patches.iter().any(|(field, _)| field == "gameplay"));
+    assert!(patches
+        .iter()
+        .any(|(field, _)| field == "gameplay.overrides"));
     for (prop, value) in patches {
         template.apply_patch(
             &GesPatch::Set {
@@ -4704,6 +4706,41 @@ fn gameplay_component_ges_world_prefab_patch_round_trip() {
             &registry,
         );
     }
+    assert_eq!(template.objects[0].gameplay, scene.objects[0].gameplay);
+    let mut local = template.clone();
+    local.objects[0]
+        .gameplay
+        .get_mut("Lock")
+        .unwrap()
+        .insert("locked".into(), GameplayValue::Bool(false));
+    let mut overrides = Vec::new();
+    upsert_set_patches(
+        &mut overrides,
+        node_id,
+        diff_object(&template.objects[0], &local.objects[0]),
+    );
+    let serialized = serde_yaml_ng::to_string(&overrides).unwrap();
+    template.objects[0]
+        .gameplay
+        .get_mut("Lock")
+        .unwrap()
+        .insert("code".into(), GameplayValue::String("new".into()));
+    template.apply_patches(
+        &serde_yaml_ng::from_str::<Vec<GesPatch>>(&serialized).unwrap(),
+        &registry,
+    );
+    let lock = &template.objects[0].gameplay["Lock"];
+    assert_eq!(lock["locked"], GameplayValue::Bool(false));
+    assert_eq!(lock["code"], GameplayValue::String("new".into()));
+    // Legacy files replaced the whole component map.
+    template.apply_patch(
+        &GesPatch::Set {
+            node: node_id,
+            prop: "gameplay".into(),
+            value: serde_yaml_ng::to_value(&scene.objects[0].gameplay).unwrap(),
+        },
+        &registry,
+    );
     assert_eq!(template.objects[0].gameplay, scene.objects[0].gameplay);
     let revert = diff_object(&scene.objects[0], &SceneData::demo().objects[0]);
     for (prop, value) in revert {

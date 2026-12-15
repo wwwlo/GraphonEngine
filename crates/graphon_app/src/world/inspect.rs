@@ -8,7 +8,9 @@ use super::*;
 pub(super) struct InspectSession {
     pub target: u64,
     actor: u64,
-    original_camera: PlayCamera,
+    pub(super) original_camera: PlayCamera,
+    transition: f32,
+    elapsed: f32,
     original_manual: bool,
     yaw_origin: f32,
     pitch_origin: f32,
@@ -204,6 +206,8 @@ impl World {
             target,
             actor,
             original_camera: self.play_cam,
+            transition: positive_number(fields, "transition", 0.0, true)?,
+            elapsed: 0.0,
             original_manual: self.play_cam_manual,
             yaw_origin: yaw,
             pitch_origin: pitch,
@@ -314,6 +318,16 @@ impl World {
             pitch: session.pitch,
             roll: session.roll,
         };
+        if session.elapsed < session.transition {
+            let t = session.elapsed / session.transition;
+            let weight = t * t * (3.0 - 2.0 * t);
+            let start = session.original_camera;
+            let delta = self.play_cam.yaw - start.yaw;
+            self.play_cam.pos = start.pos.lerp(self.play_cam.pos, weight);
+            self.play_cam.yaw = start.yaw + delta.sin().atan2(delta.cos()) * weight;
+            self.play_cam.pitch = start.pitch + (self.play_cam.pitch - start.pitch) * weight;
+            self.play_cam.roll = start.roll + (self.play_cam.roll - start.roll) * weight;
+        }
         self.play_cam_manual = true;
     }
 
@@ -364,7 +378,7 @@ impl World {
 
     /// Consumes the authorable inspect actions, never sends ordinary player
     /// commands or camera flight to Behavior Graph while this mode is active.
-    pub(crate) fn update_inspection(&mut self, input: &crate::input::InputState) {
+    pub(crate) fn update_inspection(&mut self, input: &crate::input::InputState, dt: f32) {
         let should_close = {
             let Some(session) = self.inspect_session.as_ref() else {
                 return;
@@ -383,6 +397,7 @@ impl World {
 
         let mut triggered = false;
         if let Some(session) = self.inspect_session.as_mut() {
+            session.elapsed += dt.max(0.0);
             let (dx, dy) = input.look;
             if dx.is_finite() && dy.is_finite() {
                 session.yaw = (session.yaw + dx * session.sensitivity).clamp(

@@ -16,6 +16,9 @@ properties:
     default: {kind: float, data: 0.12}
     min: 0
     max: 10
+  hinge_impulse:
+    label: Угловой импульс шарнира (Н·м·с)
+    default: {kind: float, data: 0.0}
   timeline:
     label: Timeline
     default: {"kind":"asset","data":{"uid":0,"path":""}}

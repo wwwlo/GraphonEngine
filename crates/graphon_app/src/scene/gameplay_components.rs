@@ -22,6 +22,17 @@ pub enum GameplayValue {
 }
 
 impl GameplayValue {
+    pub fn visit_references(&self, visit: &mut impl FnMut(&Self)) {
+        match self {
+            Self::Entity(_) | Self::Asset(_) => visit(self),
+            Self::List(items) => items.iter().for_each(|item| item.visit_references(visit)),
+            Self::Object(fields) => fields
+                .values()
+                .for_each(|item| item.visit_references(visit)),
+            _ => {}
+        }
+    }
+
     pub fn compatible(&self, other: &Self) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
     }

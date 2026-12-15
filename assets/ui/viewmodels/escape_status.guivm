@@ -13,3 +13,6 @@ properties:
   complete:
     type: bool
     default: false
+
+  "@inspect_active": {type: bool, default: false}
+  "@interaction_prompt": {type: string, default: ""}

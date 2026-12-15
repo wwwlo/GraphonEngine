@@ -375,6 +375,14 @@ impl UiItemPresenter {
         (!field.trim().is_empty()).then_some(field.as_str())
     }
 
+    pub(crate) fn reset_instances(&mut self) {
+        self.instances.clear();
+        self.recycled.clear();
+        self.revision = None;
+        self.visible_range = Default::default();
+        self.next_pool_slot = 0;
+    }
+
     pub fn host_name(&self) -> &str {
         &self.host
     }
@@ -1140,6 +1148,25 @@ mod tests {
             })
             .unwrap();
         assert_eq!(selection, vec![8]);
+    }
+
+    #[test]
+    fn saved_collection_rebuilds_rows_once_even_from_legacy_document() {
+        let mut runtime = native_runtime(
+            "version: 1\nelements:\n  - name: inventory\n    transform: {offsets: [0, 0, 240, 100]}\n    components:\n      - list_view: {items_source: items, item_template: inventory_slot, row_height: 30}\n",
+            3,
+        );
+        let legacy = runtime.doc().clone();
+        let persistent = runtime.persistent_document();
+        assert_eq!(persistent.elements.len(), 1);
+        let count = legacy.elements.len();
+        assert!(count > 1);
+        for doc in [legacy, persistent] {
+            runtime.restore_document(doc);
+            assert!(runtime.sync_item_templates().0.is_empty());
+            assert_eq!(runtime.doc().elements.len(), count);
+            assert!(runtime.item_context_for_path("inventory/@1/root").is_some());
+        }
     }
 
     #[test]

@@ -659,6 +659,7 @@ impl World {
             quit_request: false,
             cursor_request: None,
             cursor_capture_request: None,
+            graph_cursor_capture: None,
             particles_enabled: true,
             particles: scene.to_particles(),
             particle_sim: crate::particles::ParticleSimulator::default(),

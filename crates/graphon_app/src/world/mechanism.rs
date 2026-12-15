@@ -24,6 +24,7 @@ pub(crate) struct MechanismActivation {
     sequence: Option<String>,
     animation: Option<MechanismAnimation>,
     sound: Option<MechanismSound>,
+    hinge: Option<(u64, glam::Vec3)>,
     event: String,
     next_state: String,
 }
@@ -307,6 +308,45 @@ impl World {
 
     /// Validate every authored reference before the interaction can consume
     /// inventory, one-shot input, or change persistent gameplay state.
+    fn mechanism_hinge(
+        &self,
+        target: u64,
+        fields: &GameplayFields,
+    ) -> Result<Option<(u64, glam::Vec3)>, String> {
+        let strength = match fields.get("hinge_impulse") {
+            None | Some(GameplayValue::Float(0.0)) => return Ok(None),
+            Some(GameplayValue::Float(value)) if value.is_finite() => *value,
+            _ => return Err("Mechanism.hinge_impulse must be finite".into()),
+        };
+        let physics = self
+            .play_physics
+            .as_ref()
+            .ok_or("hinge requires Play physics")?;
+        if physics.body_kind(target) != Some(graphon_physics::BodyKind::Dynamic) {
+            return Err("hinge target must be dynamic".into());
+        }
+        let mut hinges = self.physics_joints.iter().filter_map(|joint| {
+            if let graphon_physics::JointKind::Revolute { axis, .. } = &joint.kind {
+                if joint.a == target || joint.b == target {
+                    return Some((joint, *axis));
+                }
+            }
+            None
+        });
+        let (joint, axis) = hinges.next().ok_or("missing revolute joint")?;
+        if hinges.next().is_some() || joint.a == joint.b || physics.body_kind(joint.b).is_none() {
+            return Err("expected one valid revolute joint".into());
+        }
+        let pose = physics
+            .body_transform(joint.a)
+            .ok_or("missing hinge anchor")?;
+        let (_, rotation, _) = pose.to_scale_rotation_translation();
+        let direction = (rotation * axis)
+            .try_normalize()
+            .ok_or("invalid hinge axis")?;
+        Ok(Some((target, direction * strength)))
+    }
+
     pub(crate) fn prepare_mechanism_interaction(
         &self,
         entity: u64,
@@ -356,12 +396,17 @@ impl World {
         };
         let sequence = self.mechanism_timeline(fields)?;
         let animation = self.prepare_mechanism_animation(controlled, fields)?;
+        let hinge = self.mechanism_hinge(controlled, fields)?;
+        if hinge.is_some() && sequence.is_some() {
+            return Err("choose either a physics hinge or a Timeline".into());
+        }
         let sound = self.prepare_mechanism_sound(controlled, fields)?;
         Ok(Some(MechanismActivation {
             entity,
             sequence,
             animation,
             sound,
+            hinge,
             event,
             next_state,
         }))
@@ -403,6 +448,15 @@ impl World {
                     .is_some_and(|skin| skin.clips.get(animation.clip).is_some());
             if !valid {
                 return Err("Mechanism animation target changed before activation".into());
+            }
+        }
+        if let Some((id, impulse)) = activation.hinge {
+            if !self
+                .play_physics
+                .as_mut()
+                .is_some_and(|physics| physics.apply_angular_impulse(id, impulse))
+            {
+                return Err("hinge impulse rejected".into());
             }
         }
         if let Some(sequence) = &activation.sequence {
@@ -480,6 +534,61 @@ mod tests {
             ..Default::default()
         });
         (scene, entity)
+    }
+
+    #[test]
+    fn escape_mechanism_hinge_requires_a_joint_and_turns_dynamic_leaf() {
+        use crate::scene::{GesBodyKind, GesJoint, GesJointKind, GesPhysics};
+        let (mut scene, id) = test_scene();
+        scene.objects.truncate(2);
+        let frame = scene.objects[1].id;
+        for (index, object) in scene.objects.iter_mut().enumerate() {
+            object.mesh = "cube".into();
+            object.pos = [index as f32, 2.0, 0.0];
+            object.scale = [0.6; 3];
+            object.physics = Some(GesPhysics {
+                body: if index == 0 {
+                    GesBodyKind::Dynamic
+                } else {
+                    GesBodyKind::Static
+                },
+                ..Default::default()
+            });
+        }
+        scene.objects[0]
+            .gameplay
+            .get_mut("Mechanism")
+            .unwrap()
+            .insert("hinge_impulse".into(), GameplayValue::Float(0.12));
+        let mut world = World::from_scene(&scene);
+        world.start_play();
+        assert!(world
+            .prepare_mechanism_interaction(id, InteractionKind::Press)
+            .is_err());
+        scene.physics.joints.push(GesJoint {
+            a: frame,
+            b: id,
+            kind: GesJointKind::Revolute,
+            axis: [0., 1., 0.],
+            limits: Some([-0.6, 0.6]),
+            anchor_a: [-0.5, 0., 0.],
+            anchor_b: [0.5, 0., 0.],
+        });
+        let mut world = World::from_scene(&scene);
+        world.start_play();
+        let activation = world
+            .prepare_mechanism_interaction(id, InteractionKind::Press)
+            .unwrap()
+            .unwrap();
+        world.activate_mechanism(activation).unwrap();
+        for _ in 0..15 {
+            world.update(1.0 / 60.0);
+        }
+        let physics = world.play_physics.as_ref().unwrap();
+        assert_eq!(physics.joint_count(), 1);
+        let pose = physics.body_transform(id).unwrap();
+        assert!(pose.x_axis.z.abs() > 0.001);
+        assert!((pose.w_axis.y - 2.0).abs() < 0.05);
     }
 
     fn skinned_test_world() -> (World, u64) {

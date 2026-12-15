@@ -81,6 +81,8 @@ pub struct RuntimeSave {
     /// None — UI отсутствует или не мутировался осмысленно.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph_cursor_capture: Option<bool>,
     /// Typed ViewModel state and observable collection identities; independent
     /// of the rendered UI document. Older .gesave files default to empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -679,7 +681,12 @@ impl World {
             runtime: RuntimeSave {
                 alife: self.alife_capture()?,
                 play_time_s: self.play_time_s,
-                play_cam: Some(self.play_cam.into()),
+                play_cam: Some(
+                    self.inspect_session
+                        .as_ref()
+                        .map_or(self.play_cam, |s| s.original_camera)
+                        .into(),
+                ),
                 machine_fade_scale: self.machine_fade_scale,
                 mechanism_sequences: self.mechanism_sequence_plays.clone(),
                 bg,
@@ -687,7 +694,8 @@ impl World {
                 ragdolls: self.capture_ragdolls(),
                 particles: self.particle_sim.save_states(),
                 animators: self.capture_animators(),
-                ui: self.capture_ui(),
+                ui: self.capture_ui()?,
+                graph_cursor_capture: self.graph_cursor_capture,
                 ui_view_models: self.capture_ui_view_models()?,
                 bg_group_vars: self
                     .bg_group_vars
@@ -826,17 +834,16 @@ impl World {
             .collect()
     }
 
-    /// Мутированный мега-документ UI (все правки ui-set-*/ввода уже в нём).
-    /// Ошибка сериализации — warn и потеря мутаций, не фейл сейва.
-    fn capture_ui(&self) -> Option<String> {
-        let rt = self.ui.borrow().as_ref()?.doc().clone();
-        match serde_yaml_ng::to_string(&rt) {
-            Ok(text) => Some(text),
-            Err(e) => {
-                log::warn!("сейв: UI-документ не сериализован — мутации потеряны: {e}");
-                None
-            }
-        }
+    /// Persist the complete mutated UI document, or reject the save instead
+    /// of silently dropping player-visible state when serialization fails.
+    fn capture_ui(&self) -> Result<Option<String>, String> {
+        let ui = self.ui.borrow();
+        let Some(runtime) = ui.as_ref() else {
+            return Ok(None);
+        };
+        serde_yaml_ng::to_string(&runtime.persistent_document())
+            .map(Some)
+            .map_err(|error| format!("UI document save: {error}"))
     }
 
     /// Persist committed ViewModel values and flush any same-frame Behavior
@@ -994,6 +1001,8 @@ impl World {
         // Мутации UI-документа: и в Play (правки ui-set-*), и в редакторе
         // (док пересобран из тех же ui_src — замена эквивалентна).
         world.apply_save_ui(save)?;
+        world.graph_cursor_capture = save.runtime.graph_cursor_capture;
+        world.cursor_capture_request = world.graph_cursor_capture;
         // start_play ставит время/камеру по умолчанию — кладём сейв-поверх.
         world.play_time_s = save.runtime.play_time_s;
         world.machine_fade_scale = save.runtime.machine_fade_scale;
@@ -1411,8 +1420,7 @@ impl World {
         rt.view_models_mut()
             .restore_snapshots(&save.runtime.ui_view_models)?;
         if let Some(doc) = doc {
-            *rt.doc_mut() = doc;
-            rt.invalidate();
+            rt.restore_document(doc);
         }
         for error in rt.sync_view_model_bindings() {
             log::warn!("saved UI binding: {error}");
@@ -1491,6 +1499,143 @@ mod tests {
         // Рантайм.
         assert_eq!(w2.play_time_s, 42.5);
         assert_eq!(w2.play_cam, w1.play_cam);
+    }
+
+    /// Disk-backed escape-room progress must survive a fresh World and keep
+    /// authoritative inventory, pickup, lock and mechanism state in sync.
+    #[test]
+    fn escape_room_disk_save_restores_pickup_lock_and_mechanism() {
+        use crate::scene::{
+            GameplaySchemaRegistry, GameplayValue, GesRef, Interactable, InteractionKind,
+        };
+
+        let schemas = GameplaySchemaRegistry::load_dir(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/gameplay_components"),
+        )
+        .unwrap();
+        let mut scene = SceneData::demo();
+        let player = scene.objects[0].id;
+        let pickup_id = 9_970_101;
+        let door_id = 9_970_102;
+        let key = GesRef {
+            uid: 9_970_103,
+            path: "assets/items/test-escape-key.gprefab".into(),
+        };
+
+        scene.objects[0].gameplay.insert(
+            "ItemContainer".into(),
+            schemas.instantiate("ItemContainer").unwrap(),
+        );
+        let mut pickup = scene.objects[0].clone();
+        pickup.id = pickup_id;
+        pickup.name = "Pickup".into();
+        pickup.gameplay.clear();
+        let mut pickup_fields = schemas.instantiate("Pickup").unwrap();
+        pickup_fields.insert("item".into(), GameplayValue::Asset(key.clone()));
+        pickup.gameplay.insert("Pickup".into(), pickup_fields);
+        pickup.gameplay.insert(
+            "InventoryItem".into(),
+            schemas.instantiate("InventoryItem").unwrap(),
+        );
+        pickup.interactable = Some(Interactable::default());
+
+        let mut door = scene.objects[0].clone();
+        door.id = door_id;
+        door.name = "Door".into();
+        door.gameplay.clear();
+        let mut lock = schemas.instantiate("Lock").unwrap();
+        lock.insert("key_item".into(), GameplayValue::Asset(key.clone()));
+        door.gameplay.insert("Lock".into(), lock);
+        let mut mechanism = schemas.instantiate("Mechanism").unwrap();
+        mechanism.insert(
+            "initial_state".into(),
+            GameplayValue::String("closed".into()),
+        );
+        mechanism.insert(
+            "active_state".into(),
+            GameplayValue::String("opened".into()),
+        );
+        door.gameplay.insert("Mechanism".into(), mechanism);
+        door.interactable = Some(Interactable {
+            kind: InteractionKind::Press,
+            ..Default::default()
+        });
+        scene.objects.push(pickup);
+        scene.objects.push(door);
+
+        let mut playing = World::from_scene(&scene);
+        playing.start_play();
+        playing.inventory_pickup(player, pickup_id).unwrap();
+        playing.inventory_select(player, Some(key.clone())).unwrap();
+        playing.inventory_unlock(player, door_id, false).unwrap();
+        let activation = playing
+            .prepare_mechanism_interaction(door_id, InteractionKind::Press)
+            .unwrap()
+            .unwrap();
+        playing.activate_mechanism(activation).unwrap();
+        playing.play_time_s = 83.5;
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "graphon_escape_room_{}_{}.gesave",
+            std::process::id(),
+            nonce
+        ));
+        playing.save_to_file(&path, "escape-room").unwrap();
+        let reopened = SaveFile::load(&path);
+        std::fs::remove_file(&path).unwrap();
+        let reopened = reopened.unwrap();
+        let mut restored = World::from_scene(&scene);
+        restored.apply_save(&reopened).unwrap();
+
+        assert_eq!(restored.play_time_s, 83.5);
+        assert!(restored.inventory_has(player, &key, 1));
+        assert_eq!(
+            restored.inventory_state(player).unwrap().selected,
+            Some(key)
+        );
+        let picked = restored
+            .instances
+            .iter()
+            .find(|o| o.id == pickup_id)
+            .unwrap();
+        assert_eq!(
+            picked.gameplay["Pickup"]["picked"],
+            GameplayValue::Bool(true)
+        );
+        assert!(!picked.interactable.as_ref().unwrap().enabled);
+        let door = restored.instances.iter().find(|o| o.id == door_id).unwrap();
+        assert_eq!(door.gameplay["Lock"]["locked"], GameplayValue::Bool(false));
+        assert_eq!(
+            door.gameplay["Mechanism"]["state"],
+            GameplayValue::String("opened".into())
+        );
+        assert_eq!(
+            door.gameplay["Mechanism"]["activated"],
+            GameplayValue::Bool(true)
+        );
+        assert!(restored.inventory_pickup(player, pickup_id).is_err());
+        assert!(restored
+            .prepare_mechanism_interaction(door_id, InteractionKind::Press)
+            .is_err());
+
+        // Corrupt runtime data must not replace the current, valid World.
+        let mut corrupt = reopened;
+        corrupt.runtime.play_time_s = f32::NAN;
+        assert!(restored.apply_save(&corrupt).is_err());
+        assert!(restored.inventory_has(
+            player,
+            &GesRef {
+                uid: 9_970_103,
+                path: String::new(),
+            },
+            1
+        ));
+        assert_eq!(restored.play_time_s, 83.5);
     }
 
     /// Сейв без поля roll (старый формат) читается с креном 0; нулевой roll
