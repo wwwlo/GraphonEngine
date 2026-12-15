@@ -33,6 +33,50 @@ fn forward_p0_glass_alpha_and_additive_assets_compile() {
     }
 }
 
+#[test]
+fn glass_screen_dependencies_select_layered_sorted_rendering() {
+    let fns = super::functions::fn_map(vec![]);
+    let graph = ShaderGraph::from_gsg_str(include_str!(
+        "../../../../../assets/shader_graphs/forward_p0_alpha.gsg"
+    ))
+    .unwrap();
+    // Ordinary color/alpha glass remains eligible for weighted OIT.
+    assert!(!graph_requires_layered_refraction(&graph, &fns));
+
+    let mut unreachable = graph.clone();
+    unreachable.nodes.push(n(
+        90,
+        0.0,
+        0.0,
+        SgNodeKind::ScreenProbe {
+            mode: SgProbeMode::Refract,
+        },
+    ));
+    assert!(
+        !graph_requires_layered_refraction(&unreachable, &fns),
+        "disconnected screen nodes must not disable OIT"
+    );
+
+    let mut connected = unreachable;
+    connected
+        .edges
+        .retain(|edge| edge.to_node != 3 || edge.to_port != 0);
+    connected.edges.push(e(90, 0, 3, 0));
+    assert!(
+        graph_requires_layered_refraction(&connected, &fns),
+        "screen-dependent Alpha must be globally sorted"
+    );
+
+    let mut default_tint = graph;
+    default_tint
+        .edges
+        .retain(|edge| edge.to_node != 3 || edge.to_port != 0);
+    assert!(
+        graph_requires_layered_refraction(&default_tint, &fns),
+        "default GlassOutput tint samples refraction"
+    );
+}
+
 /// Стекло (SG3): пустой glass-граф валиден на шаблоне glass.wgsl,
 /// дефолт — чистая смесь (sg_glass_color = mix(...) без tint).
 #[test]
@@ -220,7 +264,9 @@ fn screen_probe_node_emits_and_gated() {
     );
     let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("let sg1_1 = screen_probe(p_view, normalize((frame.view * vec4f(dielectric_refract(unit_rd, geom_n, 1.0 / ior), 0.0)).xyz));"));
+    assert!(src.contains("let sg1_view_ray = normalize((frame.view * vec4f(dielectric_refract(unit_rd, geom_n, 1.0 / ior), 0.0)).xyz);"));
+    assert!(src.contains("let sg1_hit = screen_probe(p_view, sg1_view_ray);"));
+    assert!(src.contains("let sg1_1 = select(refracted_background_uv(p_view, sg1_view_ray), sg1_hit, sg1_hit.x >= 0.0);"));
     assert!(src.contains("let sg1_0 = select(textureSampleLevel(scene_color, linear_sampler, sg1_1, 0.0).rgb, miss_radiance(dielectric_refract(unit_rd, geom_n, 1.0 / ior)), sg1_1.x < 0.0);"));
     let g2 = glass_graph_for(
         vec![
@@ -385,8 +431,8 @@ fn water_gsg_asset_codegen_validates() {
     // Две экранные пробы со волновой нормалью (refract с ior 1.33, reflect)
     // и фолбэк промаха; Френель Шлика смешивает преломление (затонированное
     // WATER_DEEP) с отражением; альфа из константы графа.
-    assert!(src.contains("let sg66_1 = screen_probe"));
-    assert!(src.contains("let sg67_1 = screen_probe"));
+    assert!(src.contains("let sg66_hit = screen_probe"));
+    assert!(src.contains("let sg67_hit = screen_probe"));
     assert!(src.contains("dielectric_refract(unit_rd, sg60_0, 1.0 / sg_params.data[46].x)"));
     assert!(src.contains("reflect(unit_rd, sg60_0)"));
     assert!(src.contains("miss_radiance(dielectric_refract"));
@@ -436,7 +482,7 @@ fn water_gsg_asset_codegen_validates() {
     assert!(!src.contains("refl_color"));
     assert!(!src.contains("let f = schlick_reflectance"));
     assert!(!src.contains("//%SG_FIXED_PROBE_BEGIN%"));
-    assert!(src.contains("let sg66_1 = screen_probe(p_view,"));
+    assert!(src.contains("let sg66_hit = screen_probe(p_view,"));
     assert!(src.contains("let p_view = (frame.view * vec4f(in.world, 1.0)).xyz;"));
     // Волнистая вершина: смещение позиции/нормали прибавляются к vs_*.
     assert!(src.contains("vs_pos = vs_pos + sg30_0;"));

@@ -157,6 +157,24 @@ fn screen_probe(p_view: vec3f, dir_view: vec3f) -> vec2f {
     return vec2f(-1.0);
 }
 
+// Screen-space refraction may miss opaque depth even though another glass
+// layer was already drawn at this pixel (for example windows against sky).
+// Project a short segment behind this surface and sample the composited
+// HDR background. Out-of-screen rays still use the environment fallback.
+// This is a screen-space approximation, not a second geometry ray query.
+fn refracted_background_uv(p_view: vec3f, dir_view: vec3f) -> vec2f {
+    let travel = clamp(-p_view.z * 0.06, 0.12, 0.85);
+    let sample_point = p_view + dir_view * travel;
+    if (sample_point.z >= -0.02) {
+        return vec2f(-1.0);
+    }
+    let uv = project_to_uv(sample_point);
+    if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) {
+        return vec2f(-1.0);
+    }
+    return uv;
+}
+
 fn shade_glass(in: GlassVsOut, ff: bool) -> vec4f {
     let object = instances[in.obj];
     let ior = max(object.params2.y, 1.01);

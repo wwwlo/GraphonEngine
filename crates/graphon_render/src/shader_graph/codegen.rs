@@ -438,6 +438,74 @@ pub fn graph_requires_forward_late_resolve(graph: &ShaderGraph, fns: &dyn SgFnSo
     screen_indirect_scan(graph, fns, true, true)
 }
 
+/// Glass color can use the current screen background via a ScreenProbe,
+/// SceneColor node, a nested .gsf function, or the default GlassOutput tint.
+/// Such Alpha/Additive variants must opt out of weighted OIT and participate
+/// in sorted layered refraction; a simultaneous OIT accumulation cannot
+/// see the transparent layers already composited behind the current draw.
+pub fn graph_requires_layered_refraction(graph: &ShaderGraph, fns: &dyn SgFnSource) -> bool {
+    let Ok(flat) = crate::shader_graph::prepare_graph(graph) else {
+        return true; // Invalid graphs safely take the sorted fallback.
+    };
+    let reachable = output_reachable(&flat);
+    if flat.nodes.iter().any(|node| {
+        reachable.contains(&node.id)
+            && matches!(
+                &node.kind,
+                SgNodeKind::ScreenProbe { .. } | SgNodeKind::SceneColor
+            )
+    }) {
+        return true;
+    }
+    // With no tint input the GlassOutput uses the template's default
+    // refraction/reflection mixture, which samples scene_color.
+    if flat.nodes.iter().any(|node| {
+        matches!(&node.kind, SgNodeKind::GlassOutput)
+            && !flat
+                .edges
+                .iter()
+                .any(|edge| edge.to_node == node.id && edge.to_port == 0)
+    }) {
+        return true;
+    }
+    let mut todo: Vec<(u64, String)> = flat
+        .nodes
+        .iter()
+        .filter(|node| reachable.contains(&node.id))
+        .filter_map(|node| match &node.kind {
+            SgNodeKind::FunctionCall { uid, path, .. } => Some((*uid, path.clone())),
+            _ => None,
+        })
+        .collect();
+    let mut seen = BTreeSet::new();
+    while let Some((uid, path)) = todo.pop() {
+        if !seen.insert((uid, path.clone())) {
+            continue;
+        }
+        let Some(function) = fns.resolve_fn(uid, &path) else {
+            // Unknown function: preserve glass via the sorted fallback.
+            return true;
+        };
+        let Ok(flat_function) = crate::shader_graph::prepare_graph(&function) else {
+            return true;
+        };
+        let function_reachable = output_reachable(&flat_function);
+        for node in &flat_function.nodes {
+            if !function_reachable.contains(&node.id) {
+                continue;
+            }
+            match &node.kind {
+                SgNodeKind::ScreenProbe { .. } | SgNodeKind::SceneColor => return true,
+                SgNodeKind::FunctionCall { uid, path, .. } => {
+                    todo.push((*uid, path.clone()));
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
 /// Широкий детект для инжектов decls/stubs: любое вхождение ноды в граф
 /// или в вызываемые .gsf (тела fn_defs эмитятся все, включая недостижимые
 /// вызовы — им тоже нужны объявления функций). Для force shading model и
@@ -5331,14 +5399,22 @@ impl<'g> Codegen<'g> {
             SgProbeMode::Refract => format!("dielectric_refract(unit_rd, {n}, 1.0 / {ior})"),
             SgProbeMode::Reflect => format!("reflect(unit_rd, {n})"),
         };
-        Ok(vec![
+        let mut lines = vec![
             format!(
-                "{indent}let sg{id}_1 = screen_probe(p_view, normalize((frame.view * vec4f({dir}, 0.0)).xyz));"
+                "{indent}let sg{id}_view_ray = normalize((frame.view * vec4f({dir}, 0.0)).xyz);"
             ),
-            format!(
-                "{indent}let sg{id}_0 = select(textureSampleLevel(scene_color, linear_sampler, sg{id}_1, {lod}).rgb, miss_radiance({dir}), sg{id}_1.x < 0.0);"
+            format!("{indent}let sg{id}_hit = screen_probe(p_view, sg{id}_view_ray);"),
+        ];
+        lines.push(match mode {
+            SgProbeMode::Refract => format!(
+                "{indent}let sg{id}_1 = select(refracted_background_uv(p_view, sg{id}_view_ray), sg{id}_hit, sg{id}_hit.x >= 0.0);"
             ),
-        ])
+            SgProbeMode::Reflect => format!("{indent}let sg{id}_1 = sg{id}_hit;"),
+        });
+        lines.push(format!(
+            "{indent}let sg{id}_0 = select(textureSampleLevel(scene_color, linear_sampler, sg{id}_1, {lod}).rgb, miss_radiance({dir}), sg{id}_1.x < 0.0);"
+        ));
+        Ok(lines)
     }
 
     /// Эмиссия узла Loop (SG12; каналы/prev/cont — SG25): var-аккумуляторы

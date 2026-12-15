@@ -3089,6 +3089,15 @@ impl FrameResources {
             shadow_module.as_ref(),
             graph.render_state,
         );
+        // OIT is inappropriate when a Glass graph (including .gsf calls
+        // and default unconnected tint) samples the already-composited scene.
+        // Keep its Alpha/Additive blend but render it in the layered sorted
+        // stream alongside Replace and ordinary PBR refraction.
+        if graph.kind == SgKind::Glass
+            && shader_graph::graph_requires_layered_refraction(graph, fns)
+        {
+            variant.glass_oit = None;
+        }
         if graph.kind == SgKind::Surface && variant.error.is_none() {
             let depth_src = Self::alpha_only_surface_graph(graph).and_then(|depth_graph| {
                 shader_graph::fragment_source_with(template, &depth_graph, statics, fns, custom)

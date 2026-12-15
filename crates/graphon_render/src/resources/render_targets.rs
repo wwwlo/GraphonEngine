@@ -133,16 +133,17 @@ pub struct RenderTargets {
     /// Сцена с SSR (вход тумана).
     pub reflect: TextureView,
     /// HDR grab окончательного fogged до стекла (forward_scene_color_pyramid).
-    /// Снимок и mip-цепочка готовы до forward_transparent: стекольный pass
-    /// сэмплирует только эту копию, не свой собственный fogged attachment.
+    /// В Sorted-режиме снимок обновляется из transparency_color перед
+    /// каждым последующим рефракционным слоем; копирование и draw идут
+    /// отдельными GPU-командами (без read/write одного attachment).
     /// Mip-chain обеспечивает roughness LOD для Shader Graph screen probes.
     pub scene_color: TextureView,
     /// Мип-вью scene_color, индекс = уровень (0 = база, совпадает с
     /// scene_color). Даунсэмпл-фильтр — билинейный блит с тексельных
     /// центров (ровно box 2×2 на уровень).
     pub scene_color_mips: Vec<TextureView>,
-    /// Retained handle for the immutable mip-0 HDR capture; used to seed
-    /// the transparent composite target with the exact current background.
+    /// Retained scene-color texture: initial fogged capture seeds transparency;
+    /// sorted refraction then uses COPY_DST to snapshot already composited layers.
     pub scene_color_tex: Texture,
     /// Косинус-иррадианс SSRTGI (¼ полного размера свопчейна — развязано
     /// от internal/SSAA-масштаба).
@@ -1054,7 +1055,7 @@ impl RenderTargets {
             "scene color",
             gbuffer_spec::light_buffer_format(),
             internal,
-            TextureUsages::COPY_SRC,
+            TextureUsages::COPY_SRC | TextureUsages::COPY_DST,
         );
         readback_cell.borrow_mut().push((
             "scene color".into(),

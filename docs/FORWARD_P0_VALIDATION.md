@@ -109,3 +109,13 @@ $env:GRAPHON_TRANSPARENCY_MODE = 'weighted_oit' # auto | weighted_oit | sorted
 ~~~
 
 **Debug Vulkan A/B, 14.12.2026:** на weighted_blended_oit_test.ges Auto и Weighted OIT выдали идентичные SHA-256 PNG. Weighted OIT против Sorted изменил **505 пикселей** контрольной сетки с шагом 8 пикселей (порог суммарной разности RGB >= 12). На forward_p0_integration.ges с Refraction принудительные Weighted OIT и Sorted выдали одинаковые SHA-256 PNG (проверен fallback). Все пять GPU-запусков выполнились без ошибок wgpu validation и загрузчика Shader Graph. Файлы результатов и логов — локальные artifacts/transparency_*.png и artifacts/transparency_*.err.log (не коммитятся).
+
+## 8. Layered Refraction — реализация 15.12.2026
+
+В `master` добавлен реальный draw в `forward_refraction`: последовательные глобально отсортированные Alpha/Additive/Replace слои; копирование `transparency_color → scene_color` и обновление mip-цепочки перед каждым следующим рефракционным слоем; объединение соседних не зависящих от scene-color draw. Чистый Weighted OIT не выполняет дополнительных копий. Слой, выполняемый первым, использует исходный HDR-снимок из `forward_scene_color_pyramid`.
+
+Рефракционные ноды Shader Graph (включая вызовы функций и дефолтный `GlassOutput`) автоматически переводят несовместимые с OIT материалы в Sorted. При промахе screen-depth ray march преломлённый луч может сэмплировать короткую проекцию из уже скомпозированного HDR; для вышедшего за экран луча сохраняется environment fallback.
+
+Проверки исходников: тесты группировки sorted-сегментов, обнаружения экранных зависимостей SG, контракта ресурсов Render Graph, обновлённый WGSL golden. **Сборка, CPU-тесты и Vulkan/D3D12 GPU A/B этой конкретной ревизии не подтверждены**: Remote Desktop Commander был offline при внесении изменений. Предыдущие результаты из §5–7 не являются проверкой нового пути.
+
+Приёмочные сцены: `assets/scenes/forward_p0_integration.ges` (обычная PBR рефракция и Shader Graph) и `assets/scenes/weighted_blended_oit_test.ges` (регрессия OIT). Проверить перекрытие двух и более стеклянных поверхностей на фоне opaque/sky, режимы `auto`, `weighted_oit`, `sorted`, различие заднего и переднего слоя, GPU validation, частоту кадров, стоимость `scene_color` mip rebuild и temporal-стабильность при движении камеры.

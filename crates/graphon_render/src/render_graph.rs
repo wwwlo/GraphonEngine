@@ -1600,6 +1600,11 @@ fn build_topology() -> Topology {
         r(&mut topo, stage, "depth", EdgeKind::SameFrame);
         w(&mut topo, stage, "transparency_color");
     }
+    // Sorted layered refraction snapshots the previous transparency_color
+    // into scene_color (mip 0), then rebuilds its mip chain before the next
+    // refractive draw. Commands are sequential inside forward_refraction:
+    // copying and sampling never overlap with a writable color attachment.
+    w(&mut topo, "forward_refraction", "scene_color");
     // forward_transparent owns both mutually exclusive implementations:
     // sorted HDR writes transparency_color, weighted OIT writes these three
     // accumulators. Neutral clears make the terminal resolve mode-agnostic.
@@ -2434,6 +2439,10 @@ mod tests {
         assert!(!topo.writes.contains(&(glass, scene)));
         let trans = topo.resource("transparency_color");
         let refraction = topo.pass("forward_refraction");
+        assert!(
+            topo.writes.contains(&(refraction, scene)),
+            "each refractive layer refreshes its screen-color source"
+        );
         let resolve = topo.pass("forward_transparency_resolve");
         assert!(topo.writes.contains(&(glass, trans)));
         assert!(topo

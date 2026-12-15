@@ -2,10 +2,11 @@
 //! - globally sorted back-to-front when any Replace/refraction layer exists;
 //! - weighted blended OIT when the frame contains only Alpha/Additive glass.
 //!
-//! The scene-color pyramid is immutable during transparent drawing. Sorted
-//! mode preserves cross-material ordering, while OIT removes ordering
-//! dependence for multilayer Alpha/Additive surfaces. Both paths resolve into
-//! fogged before TAA and keep OpaqueDepth read-only.
+//! The scene-color pyramid is sampled read-only by each draw. In sorted mode
+//! it is refreshed BETWEEN draws from the already-composited transparency HDR
+//! when the next layer is refractive. OIT remains a separate fast path for
+//! screen-independent Alpha/Additive surfaces. Both resolve into fogged
+//! before TAA and keep OpaqueDepth read-only.
 
 use crate::debug_view::DebugView;
 use crate::resources;
@@ -88,8 +89,9 @@ pub fn prepare_scene_color(ctx: &mut FrameContext) {
     }
 }
 
-/// Seed the transparent HDR layer and execute either global sorted
-/// transparency or weighted blended OIT.
+/// Seed the transparent HDR layer and execute weighted blended OIT when
+/// applicable. In sorted mode the draws belong to run_refraction, which
+/// owns all layered copies and preserves global mixed-material ordering.
 pub fn run_transparent(ctx: &mut FrameContext) {
     if !transparent_enabled(ctx) {
         ctx.note_skip("нет прозрачной геометрии");
@@ -110,21 +112,25 @@ pub fn run_transparent(ctx: &mut FrameContext) {
         draw_weighted_oit(ctx);
         ctx.note_pass("weighted blended OIT alpha/additive");
     } else {
+        // Sorting is executed by forward_refraction. Keep Alpha/Additive in
+        // the SAME back-to-front stream as Replace/refraction; drawing them
+        // here would prevent later glass layers from seeing their color.
         clear_oit_targets(ctx);
-        draw_globally_sorted(ctx);
-        ctx.note_pass("global transparent back-to-front");
+        ctx.note_pass("sorted transparency HDR seed");
     }
 }
 
-/// Refraction is part of the same globally sorted stream as Alpha/Additive.
-/// Keeping this compatibility stage preserves the public stage contract while
-/// preventing the old phase split from reordering mixed transparent materials.
+/// In sorted mode, every refractive layer sees the already-composited layers
+/// behind it. The scene-color mip chain is refreshed between draw passes,
+/// never while it is simultaneously bound as a render attachment. Pure
+/// Alpha/Additive OIT needs no layered refraction and skips this stage.
 pub fn run_refraction(ctx: &mut FrameContext) {
-    if !transparent_enabled(ctx) {
-        ctx.note_skip("нет стекольной геометрии");
+    if !transparent_enabled(ctx) || ctx.resources.frame_transparency_oit {
+        ctx.note_skip("нет sorted/layered refraction");
         return;
     }
-    ctx.note_skip("refraction already composed by global transparent stream");
+    draw_sorted_layered(ctx);
+    ctx.note_pass("global sorted transparency + layered refraction");
 }
 
 /// Publish sorted/OIT transparent color into fogged and resolve transparent
@@ -272,7 +278,95 @@ fn draw_weighted_oit(ctx: &mut FrameContext) {
     }
 }
 
-fn draw_globally_sorted(ctx: &mut FrameContext) {
+/// Group consecutive non-refractive draws into a single render pass.
+/// A refractive draw must be isolated so the preceding attachment can be
+/// copied into the shader-readable scene-color texture before it executes.
+/// Each range retains the original global back-to-front instance ordering.
+fn sorted_layer_batches(refractive: &[bool]) -> Vec<(std::ops::Range<usize>, bool)> {
+    let mut batches = Vec::new();
+    let mut index = 0;
+    while index < refractive.len() {
+        let start = index;
+        if refractive[index] {
+            index += 1;
+            batches.push((start..index, start > 0));
+        } else {
+            while index < refractive.len() && !refractive[index] {
+                index += 1;
+            }
+            batches.push((start..index, false));
+        }
+    }
+    batches
+}
+
+/// Copy all previously composited transparent color into the next layer's
+/// immutable-for-this-draw sampling texture. The mip chain is regenerated
+/// so rough screen probes see the same layered background as mip level zero.
+/// This must only run BETWEEN render passes (never while sampling a writable
+/// attachment). Both images have the same internal size and HDR format.
+fn snapshot_previous_transparent_layers(ctx: &mut FrameContext) {
+    let rt = &ctx.resources.rt;
+    ctx.encoder.copy_texture_to_texture(
+        rt.transparency_color_tex.as_image_copy(),
+        rt.scene_color_tex.as_image_copy(),
+        wgpu::Extent3d {
+            width: rt.size.0.max(1),
+            height: rt.size.1.max(1),
+            depth_or_array_layers: 1,
+        },
+    );
+    for (level, group) in ctx.resources.scene_color_mip_groups().iter().enumerate() {
+        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("layered refraction scene-color mip"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &rt.scene_color_mips[level + 1],
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&ctx.resources.mip_blit_pipeline);
+        pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+        pass.set_bind_group(1, group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+fn draw_sorted_layered(ctx: &mut FrameContext) {
+    // Replace and default PBR glass are always refractive. Glass Shader
+    // Graphs that sample screen color deliberately have no OIT pipeline;
+    // their Alpha/Additive variants are refractive here as well. A malformed
+    // variant safely falls back to default glass.
+    let refractive: Vec<bool> = ctx
+        .resources
+        .glass_graph_draws()
+        .iter()
+        .map(|gd| {
+            gd.variant == resources::DEFAULT_PIPELINE_VARIANT
+                || ctx
+                    .resources
+                    .surface_variant(gd.variant)
+                    .glass_oit
+                    .is_none()
+        })
+        .collect();
+    for (range, needs_snapshot) in sorted_layer_batches(&refractive) {
+        if needs_snapshot {
+            snapshot_previous_transparent_layers(ctx);
+        }
+        draw_globally_sorted(ctx, range);
+    }
+}
+
+fn draw_globally_sorted(ctx: &mut FrameContext, range: std::ops::Range<usize>) {
     let stamp = ctx.gpu_stamp("global transparent sort");
     let rt = &ctx.resources.rt;
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -297,7 +391,7 @@ fn draw_globally_sorted(ctx: &mut FrameContext) {
     });
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
 
-    for gd in ctx.resources.glass_graph_draws().iter().copied() {
+    for gd in ctx.resources.glass_graph_draws()[range].iter().copied() {
         debug_assert_eq!(gd.count, 1, "sorted transparency must be per-instance");
         let default_material = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
         let variant = (!default_material).then(|| ctx.resources.surface_variant(gd.variant));
@@ -330,6 +424,37 @@ fn draw_globally_sorted(ctx: &mut FrameContext) {
             );
         }
         ctx.resources.draw_camera_graph(&mut pass, &gd, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sorted_layer_batches;
+
+    #[test]
+    fn layered_refraction_preserves_sorted_interleaving_and_captures() {
+        // Alpha/Additive are batched, each refractive layer is isolated,
+        // and no copy is needed before the very first layer.
+        assert_eq!(
+            sorted_layer_batches(&[false, false, true, true, false, false, true]),
+            vec![
+                (0..2, false),
+                (2..3, true),
+                (3..4, true),
+                (4..6, false),
+                (6..7, true)
+            ]
+        );
+        assert_eq!(sorted_layer_batches(&[true]), vec![(0..1, false)]);
+        assert_eq!(
+            sorted_layer_batches(&[true, true]),
+            vec![(0..1, false), (1..2, true)]
+        );
+        assert_eq!(
+            sorted_layer_batches(&[false, false, false]),
+            vec![(0..3, false)]
+        );
+        assert!(sorted_layer_batches(&[]).is_empty());
     }
 }
 
