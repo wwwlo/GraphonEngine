@@ -30,6 +30,13 @@ fn forward_p0_glass_alpha_and_additive_assets_compile() {
         assert!(source.contains("return shade_glass(in, ff);"));
         assert!(source.contains("fn fs_glass_depth("));
         assert!(source.contains("_ = shade_glass(in, ff);"));
+        // Transparent motion must use the exact same alpha/discard graph
+        // as HDR color and TransparentDepth (including for OIT surfaces).
+        assert!(source.contains("fn fs_glass_motion("));
+        assert!(source.contains("shade_glass(in, ff).a"));
+        assert!(source.contains("fn vs_glass_deform_motion("));
+        assert!(source.contains("fn vs_glass_deform_motion_reset("));
+        assert!(source.contains("out.clip_prev = out.clip_now;"));
     }
 }
 

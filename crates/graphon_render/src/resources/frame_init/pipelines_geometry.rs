@@ -34,6 +34,9 @@ pub(crate) struct GeometryPipelines {
     pub(crate) debug_overdraw_skinned_pipeline: RenderPipeline,
     pub(crate) decal_pipeline: RenderPipeline,
     pub(crate) glass_pipeline: RenderPipeline,
+    pub(crate) glass_motion_pipeline: RenderPipeline,
+    pub(crate) glass_deform_motion_pipeline: RenderPipeline,
+    pub(crate) glass_deform_motion_reset_pipeline: RenderPipeline,
     /// Depth-only стекла (glass-depth): vs_glass без фрагмента, пишет
     /// rt.depth_merged (стекло в depth для SSR/GTAO/DOF/outline).
     pub(crate) glass_depth_pipeline: RenderPipeline,
@@ -987,6 +990,57 @@ impl GeometryPipelines {
             cache: None,
         });
 
+        // Transparent velocity keeps its own premultiplied RGBA16F surface:
+        // the final resolve composites it over opaque motion before TAA.
+        let make_glass_motion = |vs: &'static str| {
+            let buffers = if vs == "vs_glass" {
+                vec![Some(vertex_layout())]
+            } else {
+                vec![
+                    Some(vertex_layout()),
+                    Some(crate::deformable_gpu::previous_position_vertex_layout()),
+                ]
+            };
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("default glass transparent motion"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_glass)],
+                )),
+                vertex: VertexState {
+                    module: &glass_shader,
+                    entry_point: Some(vs),
+                    buffers: &buffers,
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &glass_shader,
+                    entry_point: Some("fs_glass_motion"),
+                    targets: &[Some(ColorTargetState {
+                        format: TextureFormat::Rgba16Float,
+                        blend: Some(BlendState::ALPHA_BLENDING),
+                        write_mask: ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let glass_motion_pipeline = make_glass_motion("vs_glass");
+        let glass_deform_motion_pipeline = make_glass_motion("vs_glass_deform_motion");
+        let glass_deform_motion_reset_pipeline =
+            make_glass_motion("vs_glass_deform_motion_reset");
+
         // Transparent depth uses the same vertex and fragment evaluation as
         // glass color (including Shader Graph discard), but writes exclusively
         // to rt.depth_transparent. CompositeDepth resolves the merged depth.
@@ -1144,6 +1198,9 @@ impl GeometryPipelines {
             debug_overdraw_skinned_pipeline,
             decal_pipeline,
             glass_pipeline,
+            glass_motion_pipeline,
+            glass_deform_motion_pipeline,
+            glass_deform_motion_reset_pipeline,
             glass_depth_pipeline,
             particle_pipeline,
             particle_depth_pipeline,

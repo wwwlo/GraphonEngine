@@ -1605,6 +1605,18 @@ fn build_topology() -> Topology {
     // refractive draw. Commands are sequential inside forward_refraction:
     // copying and sampling never overlap with a writable color attachment.
     w(&mut topo, "forward_refraction", "scene_color");
+    // Transparent velocity is cleared during forward_transparent and updated
+    // immediately after each sorted HDR batch. The terminal resolve samples
+    // it and composites over opaque velocity before TAA.
+    for stage in ["forward_transparent", "forward_refraction"] {
+        w(&mut topo, stage, "transparent_motion");
+    }
+    r(
+        &mut topo,
+        "forward_transparency_resolve",
+        "transparent_motion",
+        EdgeKind::SameFrame,
+    );
     // forward_transparent owns both mutually exclusive implementations:
     // sorted HDR writes transparency_color, weighted OIT writes these three
     // accumulators. Neutral clears make the terminal resolve mode-agnostic.

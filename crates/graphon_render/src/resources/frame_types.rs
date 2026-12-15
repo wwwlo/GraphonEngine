@@ -285,6 +285,10 @@ pub(crate) struct SurfaceVariant {
     /// Weighted blended OIT pipeline for Alpha/Additive glass graphs.
     /// Replace/refraction variants keep this None and use globally sorted draws.
     pub glass_oit: Option<RenderPipeline>,
+    /// Glass material motion pass; fragment discard and alpha match glass color.
+    pub glass_motion: Option<RenderPipeline>,
+    pub glass_deform_motion: Option<RenderPipeline>,
+    pub glass_deform_motion_reset: Option<RenderPipeline>,
     /// Depth-only Shader Graph glass pipeline: same vertex displacement,
     /// writes rt.depth_transparent, never opaque or composite depth.
     /// None — класс без стекольной стадии (собирается только у Glass).
@@ -684,6 +688,9 @@ pub struct FrameResources {
     /// Непрямое освещение (фаза 5e): аддитивное применение к LightBuffer.
     pub indirect_apply_pipeline: RenderPipeline,
     pub glass_pipeline: RenderPipeline,
+    pub glass_motion_pipeline: RenderPipeline,
+    pub glass_deform_motion_pipeline: RenderPipeline,
+    pub glass_deform_motion_reset_pipeline: RenderPipeline,
     pub glass_depth_pipeline: RenderPipeline,
     pub scene_color_copy_pipeline: RenderPipeline,
     /// Даунсэмпл мип-цепочек scene_color/gi_applied (размытие проб стекла).
@@ -1424,6 +1431,9 @@ pub(crate) struct FramePipelines {
     pub(crate) scene_color_copy_pipeline: RenderPipeline,
     pub(crate) mip_blit_pipeline: RenderPipeline,
     pub(crate) glass_pipeline: RenderPipeline,
+    pub(crate) glass_motion_pipeline: RenderPipeline,
+    pub(crate) glass_deform_motion_pipeline: RenderPipeline,
+    pub(crate) glass_deform_motion_reset_pipeline: RenderPipeline,
     pub(crate) glass_depth_pipeline: RenderPipeline,
     pub(crate) particle_pipeline: RenderPipeline,
     pub(crate) particle_depth_pipeline: RenderPipeline,

@@ -129,6 +129,21 @@ impl TransparentMotionTarget {
 
 pub const VERTEX_STRIDE: u64 = 64;
 pub const POSITION_STRIDE: u64 = 16;
+
+/// Shared vertex-buffer layout for final-local previous positions. The
+/// transparent Shader Graph motion pass consumes the same history stream as
+/// the deformation-only velocity path.
+pub(crate) fn previous_position_vertex_layout() -> VertexBufferLayout<'static> {
+    VertexBufferLayout {
+        array_stride: POSITION_STRIDE,
+        step_mode: VertexStepMode::Vertex,
+        attributes: &[VertexAttribute {
+            shader_location: 7,
+            offset: 0,
+            format: VertexFormat::Float32x4,
+        }],
+    }
+}
 pub const COMPUTE_SHADER: &str = include_str!("../shaders/deformable_vertex_bake.wgsl");
 
 /// Solver-owned GPU streams. They are never mapped by the render thread.

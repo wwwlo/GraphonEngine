@@ -108,8 +108,15 @@ pub fn run_transparent(ctx: &mut FrameContext) {
         },
     );
 
+    // Start the velocity layers independently from opaque motion; their final
+    // alpha-over resolve is performed only after all transparent color passes.
+    reset_transparent_motion(ctx);
     if ctx.resources.frame_transparency_oit {
         draw_weighted_oit(ctx);
+        // OIT is only enabled for screen-independent alpha/additive graphs;
+        // the deterministic per-instance stream supplies their motion.
+        let count = ctx.resources.glass_graph_draws().len();
+        accumulate_transparent_motion(ctx, 0..count);
         ctx.note_pass("weighted blended OIT alpha/additive");
     } else {
         // Sorting is executed by forward_refraction. Keep Alpha/Additive in
@@ -162,8 +169,161 @@ pub fn run_resolve(ctx: &mut FrameContext) {
     pass.set_bind_group(0, &rt.transparency_resolve_group, &[]);
     pass.draw(0..3, 0..1);
     drop(pass);
-    crate::deformable_gpu::draw_transparent_motion(ctx);
+    publish_transparent_motion(ctx);
     ctx.note_pass("transparent HDR + OIT + weighted MV resolve");
+}
+
+/// Accumulate **all** transparent materials into one alpha-over velocity
+/// layer before TAA. This is separate from the HDR/OIT color attachments:
+/// OIT may be order-independent in color while velocity needs a deterministic
+/// nearest-visible weighting. The existing per-instance depth sort is used
+/// for both the refractive and OIT paths; opaque depth remains read-only.
+///
+/// Deformables use the solver-published previous vertex buffer and the exact
+/// Glass Shader Graph fragment alpha/discard, rather than a second overlay
+/// that would lose ordering against rigid glass. Topology resets emit zero
+/// motion for the affected mesh for that frame.
+fn reset_transparent_motion(ctx: &mut FrameContext) {
+    let rt = &ctx.resources.rt;
+    {
+        let _pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("transparent velocity clear"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &rt.transparent_motion.view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+    }
+}
+
+/// Must execute immediately after the matching transparent HDR draws, before
+/// any layered scene-color snapshot changes. Shader Graph alpha/discard may
+/// depend on those already-composited HDR layers.
+fn accumulate_transparent_motion(ctx: &mut FrameContext, range: std::ops::Range<usize>) {
+    let rt = &ctx.resources.rt;
+    {
+        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("transparent motion over current scene-color layers"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &rt.transparent_motion.view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &rt.depth,
+                depth_ops: None,
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+
+        for gd in ctx.resources.glass_graph_draws()[range].iter().copied() {
+            debug_assert_eq!(gd.count, 1, "transparent motion must be per-instance");
+            let mesh = crate::mesh::MeshId(gd.mesh);
+            // Tessellation may replace the vertex topology; its LOD0 raster
+            // stream cannot safely index the untessellated history buffer.
+            let previous = if gd.lod == 0 && ctx.resources.tess_state(mesh).is_none() {
+                ctx.resources.deformable_gpu.previous_positions(mesh)
+            } else {
+                None
+            };
+            let reset = previous.is_some()
+                && ctx
+                    .resources
+                    .deformable_gpu
+                    .vertex_composition_state(mesh)
+                    .is_some_and(|(_, reset)| reset);
+
+            let is_default = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
+            let variant = (!is_default).then(|| ctx.resources.surface_variant(gd.variant));
+            let live_sg = variant.is_some_and(|v| v.error.is_none() && v.glass_motion.is_some());
+            let pipeline = if live_sg {
+                let v = variant.expect("live glass material variant");
+                match (previous.is_some(), reset) {
+                    (false, _) => v.glass_motion.as_ref(),
+                    (true, false) => v.glass_deform_motion.as_ref(),
+                    (true, true) => v.glass_deform_motion_reset.as_ref(),
+                }
+                .expect("live glass variant has all motion pipelines")
+            } else {
+                match (previous.is_some(), reset) {
+                    (false, _) => &ctx.resources.glass_motion_pipeline,
+                    (true, false) => &ctx.resources.glass_deform_motion_pipeline,
+                    (true, true) => &ctx.resources.glass_deform_motion_reset_pipeline,
+                }
+            };
+            pass.set_pipeline(pipeline);
+            bind_graph_geometry(&mut pass, ctx.resources, &gd);
+            if let Some(previous) = previous {
+                pass.set_vertex_buffer(1, previous.slice(..));
+            }
+            if live_sg {
+                pass.set_bind_group(
+                    1,
+                    ctx.resources.glass_sg(),
+                    &[
+                        ctx.resources.camera_graph_offset(gd.byte_offset, false),
+                        gd.params_offset,
+                    ],
+                );
+            } else {
+                pass.set_bind_group(
+                    1,
+                    ctx.resources.glass_group(),
+                    &[ctx.resources.camera_graph_offset(gd.byte_offset, false)],
+                );
+            }
+            ctx.resources.draw_camera_graph(&mut pass, &gd, false);
+        }
+    }
+
+}
+
+/// Publish the fully accumulated transparent velocity only once, immediately
+/// before TAA. No velocity write is performed in the color/refraction stages.
+fn publish_transparent_motion(ctx: &mut FrameContext) {
+    let rt = &ctx.resources.rt;
+    // The accumulation stores premultiplied motion in XY and union coverage
+    // in A. The existing fullscreen resolve divides by coverage and blends
+    // it over the original opaque RG16F velocity in the uncovered fraction.
+    {
+        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("glass + deformable transparent velocity resolve"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &rt.velocity,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&rt.transparent_motion.resolve_pipeline);
+        pass.set_bind_group(0, &rt.transparent_motion.group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    ctx.note_pass("all transparent material velocity accumulated before TAA");
 }
 
 fn clear_oit_targets(ctx: &mut FrameContext) {
@@ -362,7 +522,10 @@ fn draw_sorted_layered(ctx: &mut FrameContext) {
         if needs_snapshot {
             snapshot_previous_transparent_layers(ctx);
         }
-        draw_globally_sorted(ctx, range);
+        draw_globally_sorted(ctx, range.clone());
+        // Re-evaluate the exact SG alpha/discard with this layer's HDR snapshot,
+        // before refraction refreshes scene_color for the next draw.
+        accumulate_transparent_motion(ctx, range);
     }
 }
 

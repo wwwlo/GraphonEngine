@@ -9,8 +9,8 @@
 //     промах — процедурное небо;
 //   • смесь — Шлик по cosθ (тот же schlick_reflectance, что в pathtrace.wgsl).
 // Пишет color replace (фон уже внутри refracted-сэмпла), depth read-only —
-// прозрачные глубину и velocity не пишут (фиксируем как ограничение: TAA
-// на стекле держится на общих клампах).
+// TransparentDepth пишется независимо; прозрачная скорость объединяется
+// с opaque velocity после послойной композиции, непосредственно перед TAA.
 //
 // Границы (2026-11-22, Этап 4): gi_applied — буфер ДО тумана: отражённые
 // стеклом объекты рисуются БЕЗ тумана (принято: отражения обычно близкие;
@@ -59,10 +59,13 @@ struct GlassVsOut {
     @location(1) normal: vec3f,
     @location(2) @interpolate(flat) obj: u32,
     @location(3) uv: vec2f,
+    @location(4) clip_now: vec4f,
+    @location(5) clip_prev: vec4f,
 };
 
-@vertex
-fn vs_glass(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi: u32) -> GlassVsOut {
+// Both the color and motion pipelines use the same Shader Graph vertex
+// displacement, so their coverage and pixel positions agree.
+fn glass_vertex(in: VsIn, ii: u32, vi: u32, previous_local: vec3f) -> GlassVsOut {
     let oi = cull[ii];
     let object = instances[oi];
     // Vertex-стадия графа (SG18b для стекла): смещения прибавляются к
@@ -75,10 +78,41 @@ fn vs_glass(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index) v
     let world = object.model * vec4f(vs_pos, 1.0);
     var out: GlassVsOut;
     out.pos = frame.view_proj * world;
+    out.clip_now = out.pos;
+    // Deformable previous_local is GPU-published final geometry. For rigid
+    // meshes it is in.pos; reapply the current SG vertex displacement to
+    // both so a static vertex graph does not generate spurious motion.
+    let previous_position = previous_local + (vs_pos - in.pos);
+    out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(previous_position, 1.0);
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
     out.obj = oi;
     out.uv = in.uv;
+    return out;
+}
+
+@vertex
+fn vs_glass(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi: u32) -> GlassVsOut {
+    return glass_vertex(in, ii, vi, in.pos);
+}
+
+struct GlassMotionVsIn {
+    @location(0) pos: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    @location(7) previous: vec4f,
+};
+
+@vertex
+fn vs_glass_deform_motion(in: GlassMotionVsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi: u32) -> GlassVsOut {
+    return glass_vertex(VsIn(in.pos, in.normal, in.uv), ii, vi, in.previous.xyz);
+}
+
+// The first frame after a topology rebuild must not reproject stale vertices.
+@vertex
+fn vs_glass_deform_motion_reset(in: GlassMotionVsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi: u32) -> GlassVsOut {
+    var out = glass_vertex(VsIn(in.pos, in.normal, in.uv), ii, vi, in.previous.xyz);
+    out.clip_prev = out.clip_now;
     return out;
 }
 
@@ -214,6 +248,18 @@ fn shade_glass(in: GlassVsOut, ff: bool) -> vec4f {
 @fragment
 fn fs_glass(in: GlassVsOut, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
     return shade_glass(in, ff);
+}
+
+// Transparent motion uses the identical Shader Graph evaluation (including
+// discard) as the color/depth passes. Alpha-over accumulates premultiplied
+// NDC motion into RGBA16F; the final resolve blends it over opaque velocity.
+@fragment
+fn fs_glass_motion(in: GlassVsOut, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
+    let alpha = clamp(shade_glass(in, ff).a, 0.0, 1.0);
+    let now = in.clip_now;
+    let prev = in.clip_prev;
+    let motion = select(vec2f(0.0), clamp(now.xy / max(now.w, 0.000001) - prev.xy / max(prev.w, 0.000001), vec2f(-2.0), vec2f(2.0)), now.w > 0.0 && prev.w > 0.0);
+    return vec4f(motion, 0.0, alpha);
 }
 
 // TransparentDepth uses the exact same fragment evaluation as the color pass.

@@ -288,6 +288,11 @@ HDR Post Processing / Tone Mapping / UI / Present
 ## 7. Фаза IV — временная реконструкция (этапы 17–18)
 
 ### Этап 17. Transparent Motion Vectors (P0)
+
+**Реализация в текущем рабочем master (15.12.2026; без подтверждённого Debug/GPU-прогона):** единый прозрачный RGBA16F motion accumulator, прозрачные rigid-объекты и GPU-deformable геометрия получают скорость из current/previous ViewProjection, model и GPU-истории вершин. Слои накапливаются alpha-over в том же порядке и с тем же HDR snapshot, что и цвет; при OIT используется детерминированный отсортированный поток. Точное Shader Graph alpha/discard выполняется повторно на motion fragment. Топологический reset обнуляет скорость повреждённой геометрии, после чего выполняется один RG16F velocity resolve поверх opaque перед TAA.
+
+**Границы контракта:** ветки Glass для skin/morph пока не реализуют самостоятельные skin/morph vertex transforms (их нельзя корректно учитывать только в velocity); при tessellation/LOD с несовместимой топологией предыдущая GPU-вершина не читается. Полноценные reactive mask, velocity confidence и temporal rejection относятся к этапу 18. Наличие кода не равно GPU-acceptance; Stage 17 нельзя считать полностью закрытым без этих проверок.
+
 - [ ] Rigid, Skinned, Morph, Cloth, Vertex Displacement; alpha-weighted/layer-aware velocity, обработка разрыва ткани и смены топологии.
 - [ ] Velocity confidence или отдельная история при неоднозначном движении; не считать усреднённую скорость точной для всех слоёв.
 - Критерий: корректные motion vectors и rejection на динамических прозрачных объектах.

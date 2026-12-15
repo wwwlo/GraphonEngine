@@ -3674,6 +3674,9 @@ impl FrameResources {
             shadow_point_skinned: None,
             glass: None,
             glass_oit: None,
+            glass_motion: None,
+            glass_deform_motion: None,
+            glass_deform_motion_reset: None,
             glass_depth: None,
             glass_blended: false,
             forward: None,
@@ -3763,6 +3766,9 @@ impl FrameResources {
                     shadow_point_skinned: shadow_quad.3,
                     glass: None,
                     glass_oit: None,
+                    glass_motion: None,
+                    glass_deform_motion: None,
+                    glass_deform_motion_reset: None,
                     glass_depth: None,
                     glass_blended: false,
                     forward: None,
@@ -3778,6 +3784,12 @@ impl FrameResources {
             SgKind::Glass => {
                 let glass = self.build_glass_pipeline(device, module, label, state);
                 let glass_oit = self.build_glass_oit_pipeline(device, module, label, state);
+                let glass_motion =
+                    self.build_glass_motion_pipeline(device, module, label, state, false, false);
+                let glass_deform_motion =
+                    self.build_glass_motion_pipeline(device, module, label, state, true, false);
+                let glass_deform_motion_reset =
+                    self.build_glass_motion_pipeline(device, module, label, state, true, true);
                 // TransparentDepth uses the same glass vertex graph as
                 // color, but writes only the independent transparent layer.
                 let glass_depth = self.build_glass_depth_pipeline(device, module, label, state);
@@ -3794,6 +3806,9 @@ impl FrameResources {
                     shadow_point_skinned: None,
                     glass: Some(glass),
                     glass_oit,
+                    glass_motion: Some(glass_motion),
+                    glass_deform_motion: Some(glass_deform_motion),
+                    glass_deform_motion_reset: Some(glass_deform_motion_reset),
                     glass_depth: Some(glass_depth),
                     glass_blended: state.blend != crate::shader_graph::SgBlend::Replace,
                     forward: None,
@@ -3821,6 +3836,9 @@ impl FrameResources {
                     shadow_point_skinned: None,
                     glass: None,
                     glass_oit: None,
+                    glass_motion: None,
+                    glass_deform_motion: None,
+                    glass_deform_motion_reset: None,
                     glass_depth: None,
                     glass_blended: false,
                     forward: None,
@@ -3848,6 +3866,9 @@ impl FrameResources {
                     shadow_point_skinned: None,
                     glass: None,
                     glass_oit: None,
+                    glass_motion: None,
+                    glass_deform_motion: None,
+                    glass_deform_motion_reset: None,
                     glass_depth: None,
                     glass_blended: false,
                     forward: None,
@@ -3875,6 +3896,9 @@ impl FrameResources {
                     shadow_point_skinned: None,
                     glass: None,
                     glass_oit: None,
+                    glass_motion: None,
+                    glass_deform_motion: None,
+                    glass_deform_motion_reset: None,
                     glass_depth: None,
                     glass_blended: false,
                     forward: None,
@@ -4896,6 +4920,72 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 format: gbuffer_spec::DEPTH_FORMAT,
                 // Запись глубины glass-вариантов исторически выключена
                 // (SG27f: state.zwrite применяется только gbuffer-пасу).
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// Transparent velocity is re-rasterized using the exact same Glass Shader
+    /// Graph alpha/discard and vertex displacement as the color pass. Separate
+    /// vertex entry points supply per-vertex deformation history when available.
+    pub(crate) fn build_glass_motion_pipeline(
+        &self,
+        device: &Device,
+        module: &wgpu::ShaderModule,
+        label: &str,
+        state: crate::shader_graph::SgRenderState,
+        deformed: bool,
+        reset: bool,
+    ) -> RenderPipeline {
+        let vs = match (deformed, reset) {
+            (false, _) => "vs_glass",
+            (true, false) => "vs_glass_deform_motion",
+            (true, true) => "vs_glass_deform_motion_reset",
+        };
+        let buffers = if deformed {
+            vec![
+                Some(vertex_layout()),
+                Some(crate::deformable_gpu::previous_position_vertex_layout()),
+            ]
+        } else {
+            vec![Some(vertex_layout())]
+        };
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_glass_sg)],
+            immediate_size: 0,
+        });
+        device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some(&format!("{label} transparent motion {vs}")),
+            layout: Some(&layout),
+            vertex: VertexState {
+                module,
+                entry_point: Some(vs),
+                buffers: &buffers,
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module,
+                entry_point: Some("fs_glass_motion"),
+                targets: &[Some(ColorTargetState {
+                    format: TextureFormat::Rgba16Float,
+                    blend: Some(BlendState::ALPHA_BLENDING),
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState {
+                cull_mode: sg_cull_mode(state.cull),
+                ..Default::default()
+            },
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
                 depth_write_enabled: Some(false),
                 depth_compare: Some(CompareFunction::Less),
                 stencil: Default::default(),
