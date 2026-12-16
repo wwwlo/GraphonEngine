@@ -29,6 +29,11 @@ pub fn run<E: ComputeEncoder>(ctx: &mut FrameContext<'_, E>) {
             .map(|p| p.pipeline.clone())
             .collect();
         if steps.len() == ctx.snapshot.free_compute.len() {
+            // Custom compute can overwrite the cached neutral AO output.
+            ctx.resources
+                .rt
+                .ssao_neutralized
+                .store(false, Ordering::Relaxed);
             let (w, h) = ctx.target_size;
             for (i, pipeline) in steps.iter().enumerate() {
                 let (group1, wg) = {
@@ -63,6 +68,10 @@ pub fn run<E: ComputeEncoder>(ctx: &mut FrameContext<'_, E>) {
         return;
     };
     FALLBACK_WARNED.store(false, Ordering::Relaxed);
+    ctx.resources
+        .rt
+        .ssao_neutralized
+        .store(false, Ordering::Relaxed);
 
     let (w, h) = ctx.target_size;
     let (gw, gh) = (w.div_ceil(WORKGROUP), h.div_ceil(WORKGROUP));

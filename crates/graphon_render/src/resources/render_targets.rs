@@ -109,6 +109,9 @@ pub struct RenderTargets {
     /// SSAO/GTAO-выход (денойзенный AO, 1 = открыто); пишется compute-пассом
     /// gtao (storage), читается deferred_light/композитом/gi_apply.
     pub ssao: TextureView,
+    /// The output remains neutral (AO = 1) while built-in GTAO is disabled.
+    /// Reset on RT recreation and whenever an AO producer writes this view.
+    pub(crate) ssao_neutralized: std::sync::atomic::AtomicBool,
     /// SAO (второй AO, порт GShade AO_SAO): расчёт → ping-pong блюра →
     /// sao (фрагментные фуллскрин-пассы, читается deferred_light).
     pub sao_a: TextureView,
@@ -1385,6 +1388,7 @@ impl RenderTargets {
             depth_fade,
             depth_fade_tex,
             ssao,
+            ssao_neutralized: std::sync::atomic::AtomicBool::new(false),
             sao_a,
             sao_b,
             sao,
