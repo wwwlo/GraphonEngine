@@ -670,6 +670,11 @@ impl Renderer {
         snapshot: &RenderSnapshot,
         csm: &[crate::csm::Cascade],
     ) {
+        static TRACE_CULL_PARTS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let trace_cull = *TRACE_CULL_PARTS
+            .get_or_init(|| std::env::var("GRAPHON_CULL_PROFILE_DETAIL").as_deref() == Ok("1"));
+        let mut trace_mark = Instant::now();
+        let mut trace_parts: Vec<(&'static str, f32)> = Vec::new();
         // Cull-буфер: заголовок (mesh_count) + indirect-аргументы каждый
         // кадр — indexCount статичен, instanceCount = 0 (обнуление счётчиков
         // компакции; cs_zero упразднён). Раскладка динамическая — при росте
@@ -709,7 +714,20 @@ impl Renderer {
         // Match Object.params2.z, info.z, params6.x and params4.y in WGSL.
         let slots = mesh_count * resources::CULL_LOD_MAX as usize;
         let mut counts = vec![0u32; slots * 3];
-        let gpu_lod = two_phase
+        // GPU LOD does not require a valid depth pyramid or two-phase
+        // occlusion for canonical PBR-only scenes. Their visibility is entirely
+        // consumed by indirect draws; no CPU Shader Graph/section buckets can
+        // disagree with the per-instance LOD selected in cs_cull_early.
+        // Mixed SG/MaterialPass scenes retain the existing two-phase path.
+        let canonical_pbr_only = !gpu_scatter_has_graphs
+            && snapshot.material_pipelines.is_empty()
+            && snapshot.instances.iter().all(|instance| {
+                instance.material.shader == 0
+                    && !instance.sectioned
+                    && !instance.transparent
+                    && instance.material.base_pass
+            });
+        let gpu_lod = (two_phase || canonical_pbr_only)
             && snapshot.lod_enabled
             && !snapshot.planar.enabled
             && self.resources.probe_capture_slot < 0;
@@ -944,7 +962,7 @@ impl Renderer {
             || self.prev_cam_near != Some(snapshot.camera.near)
             || self.prev_cam_far != Some(snapshot.camera.far);
         let occl_on = (!occl.two_phase || two_phase)
-            && occl.active(snapshot.instances.len())
+            && occl.active(crate::procedural_scatter::total_instance_slots(snapshot))
             && self.pyramid_valid
             && self.prev_view_proj.is_some()
             && !camera_cut;
@@ -964,7 +982,12 @@ impl Renderer {
                 if gpu_lod { 1.0 } else { 0.0 },
                 snapshot.lod_bias,
                 super::frame_data::LOD_HYSTERESIS,
-                0.0,
+                // First GPU-generated procedural object. Eligibility for
+                // CPU objects is uploaded above; generated canonical PBR
+                // records derive validity from their GPU Object ABI instead.
+                // The storage binding limit keeps this index exactly
+                // representable as f32 (well below 2^24 objects).
+                snapshot.instances.len() as f32,
             ]),
         );
         uploads.write_buffer(self.resources.occl_stats_buffer(), 0, &[0u8; 24]);
@@ -1045,6 +1068,13 @@ impl Renderer {
             0,
             f32_bytes(&filter),
         );
+        if trace_cull {
+            trace_parts.push((
+                "args_and_frame",
+                trace_mark.elapsed().as_secs_f32() * 1000.0,
+            ));
+            trace_mark = Instant::now();
+        }
         self.resources.ensure_surface_variants(
             device,
             &graph_variants,
@@ -1262,6 +1292,10 @@ impl Renderer {
                     * 4,
                 cluster_bytes(&eligibility),
             );
+        }
+        if trace_cull {
+            trace_parts.push(("shader_setup", trace_mark.elapsed().as_secs_f32() * 1000.0));
+            trace_mark = Instant::now();
         }
         let bucket_start = Instant::now();
         // MaterialPass variants depend on material/graph definitions, not on
@@ -1491,6 +1525,10 @@ impl Renderer {
             expand_gpu_lod_buckets(&mut glass_buckets);
             expand_gpu_lod_buckets(&mut fwd_buckets);
             expand_gpu_lod_buckets(&mut mp_buckets);
+        }
+        if trace_cull {
+            trace_parts.push(("graph_buckets", trace_mark.elapsed().as_secs_f32() * 1000.0));
+            trace_mark = Instant::now();
         }
         self.last_prep_breakdown.graph_bucket_ms = bucket_start.elapsed().as_secs_f32() * 1000.0;
         if buckets.len() + glass_buckets.len() + fwd_buckets.len() > resources::MAX_GRAPH_DRAWS {
@@ -1941,6 +1979,13 @@ impl Renderer {
         // draws — источник истины «вариант реально рисуется forward»;
         // пассы (gbuffer masked fill, forward_lit) читают variant.forward
         // ниже по prepare.
+        if trace_cull {
+            trace_parts.push((
+                "graph_draw_prep",
+                trace_mark.elapsed().as_secs_f32() * 1000.0,
+            ));
+            trace_mark = Instant::now();
+        }
         self.resources.ensure_forward_pipes(
             device,
             &graph_variants,
@@ -2602,6 +2647,13 @@ impl Renderer {
         }
         let (slot_prefix, max_binding_words) = resources::shadow_list_prefix(&slot_counts);
         let volume_list_words = u64::from(*slot_prefix.last().unwrap_or(&0));
+        if trace_cull {
+            trace_parts.push((
+                "forward_shadow_plan",
+                trace_mark.elapsed().as_secs_f32() * 1000.0,
+            ));
+            trace_mark = Instant::now();
+        }
         self.resources.ensure_shadow_cull_capacity(
             device,
             mesh_count as u64,
@@ -2673,13 +2725,17 @@ impl Renderer {
             self.last_prep_breakdown.foliage.resident_bytes =
                 self.resources.foliage_gpu.resident_bytes();
         }
+        // Only active shadow volumes consume indirect slots this frame.
+        // The GPU allocation and list-base ABI still reserve MAX_VOLUMES;
+        // writing the inactive tail every frame needlessly allocates/zeros
+        // and uploads many slots (especially scenes with few point lights).
+        // Header volume_count is updated first and guards all GPU reads.
         let mut shadow_args = vec![
             0u32;
             resources::shadow_args_base(mesh_count as u64, total_slots as u64)
                 as usize
-                + (resources::MAX_SHADOW_VOLUMES
-                    * total_slots.max(1) as u64
-                    * resources::CULL_ARGS_STRIDE) as usize
+                + (volumes.max(1) as u64 * total_slots.max(1) as u64 * resources::CULL_ARGS_STRIDE)
+                    as usize
         ];
         shadow_args[0] = volumes as u32;
         shadow_args[1] = crate::procedural_scatter::total_instance_slots(snapshot)
@@ -2710,7 +2766,32 @@ impl Renderer {
             .ok()
             .and_then(|value| value.parse().ok())
             .unwrap_or(2);
+        // Each point-shadow cubemap face uses the same base mesh ranges and
+        // LOD policy. Only GPU visibility differs per face. Build the first
+        // face's indirect slot geometry once, then copy its template for the
+        // other faces rather than repeating mesh/section/LOD lookups (up to
+        // 36 faces). Camera cascades still compute their own per-split LOD.
+        let first_point_face = csm.len().min(volumes);
+        let shadow_row_words = total_slots as usize * resources::CULL_ARGS_STRIDE as usize;
         for v in 0..volumes {
+            if v > first_point_face {
+                let from = resources::shadow_args_slot(
+                    first_point_face as u64,
+                    0,
+                    mesh_count as u64,
+                    total_slots as u64,
+                ) as usize;
+                let to =
+                    resources::shadow_args_slot(v as u64, 0, mesh_count as u64, total_slots as u64)
+                        as usize;
+                shadow_args.copy_within(from..from + shadow_row_words, to);
+                let lod_from = first_point_face * total_slots as usize;
+                slot_lod.copy_within(
+                    lod_from..lod_from + total_slots as usize,
+                    v * total_slots as usize,
+                );
+                continue;
+            }
             let is_cascade = csm.get(v).is_some();
             let split_far = csm.get(v).map(|c| c.split_far);
             for m in 0..mesh_count {
@@ -2860,6 +2941,20 @@ impl Renderer {
                         panic!("GPU procedural Shader Graph draw-list preparation failed: {error}")
                     });
             });
+        }
+        if trace_cull {
+            trace_parts.push((
+                "shadow_gpu_setup",
+                trace_mark.elapsed().as_secs_f32() * 1000.0,
+            ));
+            eprintln!(
+                "CULL_PARTS {}",
+                trace_parts
+                    .iter()
+                    .map(|(label, ms)| format!("{label}={ms:.3}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
         }
     }
 

@@ -32,7 +32,7 @@
 // Окклюзионный куллинг: settings = x вкл (0/1), y порог кадров в окклюзии,
 // z глубинный запас (NDC z ∈ [0,1]), w сдвиг выбора mip (−2..2);
 // prev_cam_pos — позиция камеры кадра N−1 (w = MAX Hi-Z cell budget).
-// lod = enabled, bias, hysteresis, reserved.
+// lod = enabled, bias, hysteresis, first GPU-procedural Object slot.
 struct OcclParams {
     settings: vec4f,
     prev_cam_pos: vec4f,
@@ -179,13 +179,18 @@ fn begin_visibility(i: u32, phase: u32, capacity: u32) {
     let id = bitcast<u32>(instances[i].params4.w);
     let epoch = atomicLoad(&cull[phase + 7u]);
     var previous = 0u;
-    if (occl_params.settings.x > 0.5 &&
+    let same_object_previous_frame =
         atomicLoad(&occl_counters[base]) == id &&
-        atomicLoad(&occl_counters[base + 3u]) + 1u == epoch) {
+        atomicLoad(&occl_counters[base + 3u]) + 1u == epoch;
+    if (occl_params.settings.x > 0.5 && same_object_previous_frame) {
         previous = atomicLoad(&occl_counters[base + 2u]);
     } else {
         atomicStore(&occl_counters[base], id);
         atomicStore(&occl_counters[base + 1u], 0u);
+    }
+    // LOD history is independent of Hi-Z validity. Camera cuts and resize
+    // must disable occlusion, but must not reset LOD hysteresis each frame.
+    if (!same_object_previous_frame) {
         atomicStore(
             &occl_counters[base + 4u],
             min(u32(instances[i].params4.y + 0.5), LOD_MAX - 1u),
@@ -309,7 +314,17 @@ fn cs_cull_early(@builtin(global_invocation_id) gid: vec3u) {
         record_visibility(i, phase, capacity, OUTSIDE);
         return;
     }
-    let safe = atomicLoad(&cull[phase + PHASE_HEADER + 5u * capacity + i]) != 0u;
+    // The CPU eligibility table contains only extracted objects. Procedural
+    // scatter slots are generated directly on the GPU and have no CPU row.
+    // Canonical base-PBR scatter has static mesh bounds produced together
+    // with its Object record, so it is safe to frustum/Hi-Z cull. Shader
+    // Graph, sectioned and disabled candidates remain fail-open: a graph's
+    // vertex deformation could otherwise extend beyond the base bounds.
+    // lod.w carries the first procedural Object index (exact below 2^24).
+    let procedural_pbr = i >= u32(occl_params.lod.w) &&
+        instances[i].params2.z < 0.5;
+    let safe = procedural_pbr ||
+        atomicLoad(&cull[phase + PHASE_HEADER + 5u * capacity + i]) != 0u;
     let bounds = instances[i].bounds;
     let center = bounds.xyz;
     let radius = bounds.w;
