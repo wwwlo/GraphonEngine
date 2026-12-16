@@ -26,6 +26,7 @@ pub mod pose_mod;
 pub mod preview;
 pub mod probe;
 pub mod procedural_scatter;
+pub mod procedural_geometry;
 pub mod simulation_billboard;
 pub mod simulation_mesh_lod;
 pub mod vertex_composition;

@@ -151,6 +151,11 @@ pub struct Gfx {
     /// `GRAPHON_ASYNC_COMPUTE=1` был запрошен, но адаптер не дал отдельную
     /// compute-семью — вызывающий один раз предупреждает и работает sync.
     pub async_compute_unavailable: bool,
+    /// Real adapter capability, not a claim that a native pipeline is bound.
+    pub mesh_shader_adapter_supported: bool,
+    /// Remains false until a validated native mesh pipeline is actually used.
+    pub mesh_shader_path_active: bool,
+    pub mesh_shader_fallback_reason: &'static str,
 }
 
 /// Включён ли opt-in async compute (`GRAPHON_ASYNC_COMPUTE=1`, default off).
@@ -441,6 +446,31 @@ impl Gfx {
         .expect("не удалось создать логическое устройство");
         let compute_queue = device.compute_queue();
         let async_compute_unavailable = async_requested && compute_queue.is_none();
+        // Mesh shaders in vendored wgpu 30.0.1 are experimental. A feature
+        // advertised by a Vulkan/DX12 adapter is NOT equivalent to a working
+        // renderer backend: all pass pipelines and device feature opt-in
+        // must be verified before reporting the native path as active.
+        let mesh_shader_adapter_supported = matches!(
+            adapter_info.backend,
+            wgpu::Backend::Vulkan | wgpu::Backend::Dx12
+        ) && adapter.features().contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER);
+        let mesh_shader_fallback_reason = if !matches!(
+            adapter_info.backend,
+            wgpu::Backend::Vulkan | wgpu::Backend::Dx12
+        ) {
+            "backend_not_supported"
+        } else if !mesh_shader_adapter_supported {
+            "adapter_mesh_shader_feature_missing"
+        } else if !device.features().contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER) {
+            "experimental_feature_not_enabled_on_device"
+        } else {
+            "native_pipeline_not_validated"
+        };
+        eprintln!(
+            "mesh_shader_path_active=false mesh_shader_adapter_supported={} mesh_shader_fallback_reason={}",
+            mesh_shader_adapter_supported,
+            mesh_shader_fallback_reason,
+        );
 
         let caps = surface.get_capabilities(&adapter);
         let format = pick_output_format(output_depth, &caps.formats);
@@ -470,6 +500,9 @@ impl Gfx {
             light_buffer_format: pick_light_buffer_format(&adapter),
             compute_queue,
             async_compute_unavailable,
+            mesh_shader_adapter_supported,
+            mesh_shader_path_active: false,
+            mesh_shader_fallback_reason,
         }
     }
 
