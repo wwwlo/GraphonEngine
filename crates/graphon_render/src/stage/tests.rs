@@ -611,6 +611,8 @@ mod pt_scene_tests {
                 texture_layer: None,
                 atlas: [8, 8],
                 steps: 48,
+                shadow_steps: 8,
+                shadow_distance: 10.0,
                 world_to_local: glam::Mat4::IDENTITY,
                 shape: crate::snapshot::VolumeShape::Sphere,
             }]
@@ -2168,6 +2170,60 @@ mod tests_41c {
             if inputs[1].moved { 1.0 } else { 0.0 },
             "the reused GPU record must clear camera rejection next frame"
         );
+        // Identical immutable instances bypass normal-matrix recomputation.
+        let generation = library.asset(instances[1].mesh).generation;
+        let mut optimized = records.clone();
+        let mut optimized_bounds = Vec::new();
+        let mut optimized_dirty = Vec::new();
+        let repacked = write_instance_records_incremental(
+            &instances[1..2],
+            &library,
+            &inputs[1..2],
+            &[true],
+            &instances[1..2],
+            &inputs[1..2],
+            &[generation],
+            &mut optimized,
+            &mut optimized_bounds,
+            &mut optimized_dirty,
+        );
+        assert_eq!(repacked, 0);
+        assert!(optimized
+            .iter()
+            .zip(&records)
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
+
+        // Camera visibility, mesh generation, and transform invalidate records.
+        let mut rejected = inputs[1];
+        rejected.camera_rejected = true;
+        let repacked = write_instance_records_incremental(
+            &instances[1..2],
+            &library,
+            &[rejected],
+            &[true],
+            &instances[1..2],
+            &inputs[1..2],
+            &[generation],
+            &mut optimized,
+            &mut optimized_bounds,
+            &mut optimized_dirty,
+        );
+        assert_eq!(repacked, 1);
+        assert_eq!(optimized[3 * 16 + 7 * 4], -1.0);
+
+        let repacked = write_instance_records_incremental(
+            &instances[1..2],
+            &library,
+            &inputs[1..2],
+            &[true],
+            &instances[1..2],
+            &inputs[1..2],
+            &[generation.wrapping_add(1)],
+            &mut optimized,
+            &mut optimized_bounds,
+            &mut optimized_dirty,
+        );
+        assert_eq!(repacked, 1);
     }
 }
 

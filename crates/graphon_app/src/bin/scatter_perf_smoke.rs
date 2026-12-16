@@ -100,6 +100,19 @@ struct Sample {
     gi_upload_ms: f32,
     instance_records_ms: f32,
     instance_pack_ms: f32,
+    instance_cached_records: u32,
+    instance_repacked_records: u32,
+    graph_upload_bytes: u64,
+    graph_upload_ranges: u32,
+    instance_upload_bytes: u64,
+    instance_upload_ranges: u32,
+    instance_resident_bytes: u64,
+    foliage_resident_instances: u32,
+    foliage_resident_bytes: u64,
+    foliage_uploaded_bytes: u64,
+    foliage_upload_ranges: u32,
+    foliage_gpu_cull_input_bytes: u64,
+    foliage_gpu_cull_dispatches: u32,
     custom_params_ms: f32,
     direct_writes: u32,
     direct_bytes: u64,
@@ -417,6 +430,19 @@ fn render_frame(
         gi_upload_ms: prep.gi_upload_ms,
         instance_records_ms: prep.instance_records_ms,
         instance_pack_ms: prep.instance_pack_ms,
+        instance_cached_records: prep.instance_cached_records,
+        instance_repacked_records: prep.instance_repacked_records,
+        graph_upload_bytes: prep.graph_upload_bytes,
+        graph_upload_ranges: prep.graph_upload_ranges,
+        instance_upload_bytes: prep.instance_upload_bytes,
+        instance_upload_ranges: prep.instance_upload_ranges,
+        instance_resident_bytes: prep.instance_resident_bytes,
+        foliage_resident_instances: prep.foliage.counts.instances,
+        foliage_resident_bytes: prep.foliage.resident_bytes,
+        foliage_uploaded_bytes: prep.foliage.uploaded_bytes,
+        foliage_upload_ranges: prep.foliage.upload_ranges,
+        foliage_gpu_cull_input_bytes: prep.foliage.gpu_cull_input_bytes,
+        foliage_gpu_cull_dispatches: prep.foliage.gpu_cull_dispatches,
         custom_params_ms: prep.custom_params_ms,
         direct_writes: report.upload_direct_writes,
         direct_bytes: report.upload_direct_bytes,
@@ -703,7 +729,7 @@ fn main() {
     let tag = std::env::var("GRAPHON_SCATTER_PERF_TAG").unwrap_or_else(|_| "latest".into());
     let csv_path = out.join(format!("scatter_perf_{tag}.csv"));
     let mut csv = String::from(
-        "variant;camera;frame;instances;grass;update_ms;extract_ms;encode_ms;prep_ms;submit_ms;gpu_ms;gi_key_ms;gi_build_ms;gi_upload_ms;instance_records_ms;instance_pack_ms;custom_params_ms;direct_writes;direct_bytes;gi_proxy_count;gi_proxy_bytes;gi_proxy_needed;gi_proxy_rebuilt;graph_frustum_culled;graph_instances;shadow_graph_instances;graph_bucket_ms;shadow_cpu_ms;shadow_gpu_ms;gbuffer_cpu_ms;gbuffer_gpu_ms;poll_ms;encode_user_q_ms;encode_kernel_q_ms;encode_offcpu_coarse_ms;encode_cycles;submit_cpu_q_ms;submit_offcpu_coarse_ms;poll_cpu_q_ms;poll_offcpu_coarse_ms;cpu_supported;os_diagnostics;os_supported;os_timestamp_ms;system_busy_pct;graphon_cores;brave_cores;brave_processes;thread_wall_ms;thread_user_ms;thread_kernel_ms;thread_offcpu_ms;encode_setup_ms;csm_ms;prepare_uniforms_ms;upload_finish_ms;stages_wall_ms;encode_tail_ms;frame_uniforms_ms;scene_assets_ms;cull_data_ms;belt_writes;belt_bytes;direct_large_writes\n",
+        "variant;camera;frame;instances;grass;update_ms;extract_ms;encode_ms;prep_ms;submit_ms;gpu_ms;gi_key_ms;gi_build_ms;gi_upload_ms;instance_records_ms;instance_pack_ms;custom_params_ms;direct_writes;direct_bytes;gi_proxy_count;gi_proxy_bytes;gi_proxy_needed;gi_proxy_rebuilt;graph_frustum_culled;graph_instances;shadow_graph_instances;graph_bucket_ms;shadow_cpu_ms;shadow_gpu_ms;gbuffer_cpu_ms;gbuffer_gpu_ms;poll_ms;encode_user_q_ms;encode_kernel_q_ms;encode_offcpu_coarse_ms;encode_cycles;submit_cpu_q_ms;submit_offcpu_coarse_ms;poll_cpu_q_ms;poll_offcpu_coarse_ms;cpu_supported;os_diagnostics;os_supported;os_timestamp_ms;system_busy_pct;graphon_cores;brave_cores;brave_processes;thread_wall_ms;thread_user_ms;thread_kernel_ms;thread_offcpu_ms;encode_setup_ms;csm_ms;prepare_uniforms_ms;upload_finish_ms;stages_wall_ms;encode_tail_ms;frame_uniforms_ms;scene_assets_ms;cull_data_ms;belt_writes;belt_bytes;direct_large_writes;instance_cached_records;instance_repacked_records;graph_upload_bytes;graph_upload_ranges;instance_upload_bytes;instance_upload_ranges;instance_resident_bytes;foliage_resident_instances;foliage_resident_bytes;foliage_uploaded_bytes;foliage_upload_ranges;foliage_gpu_cull_input_bytes;foliage_gpu_cull_dispatches\n",
     );
     for run in &runs {
         for (frame, sample) in run.samples.iter().enumerate() {
@@ -752,7 +778,7 @@ fn main() {
                 .os
                 .map(|os| os.timestamp_ms.to_string())
                 .unwrap_or_default();
-            writeln!(
+            write!(
                 csv,
                 ";{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}",
                 sample.poll_ms,
@@ -788,6 +814,24 @@ fn main() {
                 sample.belt_writes,
                 sample.belt_bytes,
                 sample.direct_large_writes,
+            )
+            .unwrap();
+            writeln!(
+                csv,
+                ";{};{};{};{};{};{};{};{};{};{};{};{};{}",
+                sample.instance_cached_records,
+                sample.instance_repacked_records,
+                sample.graph_upload_bytes,
+                sample.graph_upload_ranges,
+                sample.instance_upload_bytes,
+                sample.instance_upload_ranges,
+                sample.instance_resident_bytes,
+                sample.foliage_resident_instances,
+                sample.foliage_resident_bytes,
+                sample.foliage_uploaded_bytes,
+                sample.foliage_upload_ranges,
+                sample.foliage_gpu_cull_input_bytes,
+                sample.foliage_gpu_cull_dispatches,
             )
             .unwrap();
         }

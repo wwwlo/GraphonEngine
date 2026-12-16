@@ -1577,7 +1577,7 @@ mod conservative_scale_tests {
 
 /// Все покадровые решения для записи инстанса вычислены заранее на потоке-
 /// владельце Renderer. Сама упаковка не читает и не меняет историю кадра.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct InstanceRecordInput {
     pub lod: u8,
     pub forced: bool,
@@ -1636,6 +1636,71 @@ pub(crate) fn write_instance_records(
 /// (render_path/alpha_mode — проброс настроек материала). Границы —
 /// из библиотеки мешей (этап 7): сфера границ вокруг ЛОКАЛЬНОГО центра
 /// описывающей сферы меша, радиус × максимальный масштаб модели.
+/// Reuse immutable Object records when the complete snapshot, per-frame
+/// record flags and mesh generation are unchanged. Dynamic/deformable objects
+/// always go through the full writer to preserve motion and temporal history.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_instance_records_incremental(
+    instances: &[InstanceSnapshot],
+    library: &MeshLibrary,
+    inputs: &[InstanceRecordInput],
+    static_eligible: &[bool],
+    previous_instances: &[InstanceSnapshot],
+    previous_inputs: &[InstanceRecordInput],
+    previous_mesh_generations: &[u64],
+    out: &mut Vec<f32>,
+    bounds_out: &mut Vec<[f32; 4]>,
+    dirty_out: &mut Vec<bool>,
+) -> usize {
+    assert_eq!(instances.len(), inputs.len());
+    assert_eq!(instances.len(), static_eligible.len());
+    let stride = crate::resources::INSTANCE_RECORD_SIZE as usize / 4;
+    let valid_cache = previous_instances.len() == instances.len()
+        && previous_inputs.len() == instances.len()
+        && previous_mesh_generations.len() == instances.len()
+        && out.len() == instances.len() * stride;
+    out.resize(instances.len() * stride, 0.0);
+    bounds_out.resize(instances.len(), [0.0; 4]);
+    dirty_out.resize(instances.len(), false);
+    let mut repacked = 0;
+    for (index, ((instance, input), record)) in instances
+        .iter()
+        .zip(inputs)
+        .zip(out.chunks_exact_mut(stride))
+        .enumerate()
+    {
+        let asset_generation = library.asset(instance.mesh).generation;
+        let unchanged = valid_cache
+            && static_eligible[index]
+            && !input.moved
+            && previous_instances[index] == *instance
+            && previous_inputs[index] == *input
+            && previous_mesh_generations[index] == asset_generation;
+        dirty_out[index] = !unchanged;
+        if unchanged {
+            // In-place persistent record: no memcpy, no normal-matrix rebuild.
+            bounds_out[index].copy_from_slice(&record[60..64]);
+            continue;
+        }
+        repacked += 1;
+        bounds_out[index] = write_instance_record(
+            instance,
+            library,
+            input.lod,
+            input.forced,
+            input.moved,
+            input.bounds_inflate,
+            input.tess_stage2,
+            record,
+        );
+        if input.camera_rejected {
+            const PARAMS5_X: usize = 3 * 16 + 7 * 4;
+            record[PARAMS5_X] = -1.0;
+        }
+    }
+    repacked
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_instance_record(
     instance: &InstanceSnapshot,

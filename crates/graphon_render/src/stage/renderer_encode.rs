@@ -1,6 +1,96 @@
 //! Renderer: cull-данные графов, энкод стадий, геттеры таргетов (этап R6: механический вынос из stage.rs без изменения логики).
 use super::*;
 
+// Compare complete GPU pages so uploads never split a slot or material page.
+// Bitwise comparison is required: shader parameters may contain encoded u32.
+fn dirty_graph_pages<T>(
+    previous: &[T],
+    current: &[T],
+    words_per_page: usize,
+    equal: impl Fn(&T, &T) -> bool,
+) -> Vec<std::ops::Range<usize>> {
+    assert!(words_per_page > 0);
+    if current.is_empty() {
+        return Vec::new();
+    }
+    if previous.len() != current.len() {
+        return vec![0..current.len()];
+    }
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut changed_words = 0usize;
+    for (page, values) in current.chunks(words_per_page).enumerate() {
+        let start = page * words_per_page;
+        let old = &previous[start..start + values.len()];
+        if values.iter().zip(old).all(|(a, b)| equal(a, b)) {
+            continue;
+        }
+        changed_words += values.len();
+        if let Some(last) = ranges.last_mut() {
+            if last.end == start {
+                last.end += values.len();
+                continue;
+            }
+        }
+        ranges.push(start..start + values.len());
+    }
+    // Avoid hundreds of queue operations for heavily modified scenes.
+    if ranges.len() > 64 || changed_words * 2 >= current.len() {
+        vec![0..current.len()]
+    } else {
+        ranges
+    }
+}
+
+#[cfg(test)]
+mod graph_dirty_page_tests {
+    use super::dirty_graph_pages;
+
+    #[test]
+    fn unchanged_pages_with_nan_payloads_are_not_uploaded() {
+        let words = vec![f32::from_bits(0x7fc0_0001); 256];
+        assert!(
+            dirty_graph_pages(&words, &words, 16, |a, b| { a.to_bits() == b.to_bits() }).is_empty()
+        );
+    }
+
+    #[test]
+    fn changed_pages_are_coalesced_and_zeroed_slots_are_uploaded() {
+        let old = vec![0u32; 256];
+        let mut current = old.clone();
+        current[1] = 3;
+        current[16] = 9;
+        current[160] = 2;
+        assert_eq!(
+            dirty_graph_pages(&old, &current, 16, |a, b| a == b),
+            vec![0..32, 160..176],
+        );
+        current[160] = 0;
+        assert_eq!(
+            dirty_graph_pages(&old, &current, 16, |a, b| a == b),
+            vec![0..32],
+        );
+        assert_eq!(
+            dirty_graph_pages(&current, &old, 16, |a, b| a == b),
+            vec![0..32],
+        );
+    }
+
+    #[test]
+    fn bitwise_float_changes_are_detected() {
+        let old = vec![0.0f32; 256];
+        let mut new = old.clone();
+        new[18] = -0.0;
+        assert_eq!(
+            dirty_graph_pages(&old, &new, 16, |a, b| a.to_bits() == b.to_bits()),
+            vec![16..32],
+        );
+        assert_eq!(
+            dirty_graph_pages(&[], &new, 16, |a, b| a.to_bits() == b.to_bits()),
+            vec![0..256],
+        );
+    }
+}
+
 type MaterialPassInstance = (usize, u32, u32, u64, u8, u32, f32);
 
 /// Conservative sphere covering all SG instances in a draw group. A graph
@@ -1130,12 +1220,51 @@ impl Renderer {
             );
         }
         let bucket_start = Instant::now();
+        // MaterialPass variants depend on material/graph definitions, not on
+        // individual instances. Resolve lookup, hashes and pass ordering once.
+        let material_variant_indices: Vec<Vec<Option<usize>>> = snapshot
+            .material_pipelines
+            .iter()
+            .map(|pipeline| {
+                pipeline
+                    .passes
+                    .iter()
+                    .map(|pass| {
+                        if pass.error.is_some() || pass.shader == 0 {
+                            return None;
+                        }
+                        let graph = snapshot.surface_graphs.iter().find(|graph| {
+                            graph.uid == pass.shader && graph.identity_hash == pass.identity_hash
+                        })?;
+                        let key = (
+                            pass.shader,
+                            pass.statics_key,
+                            pass.layout.hash(),
+                            graph.identity_hash ^ crate::hash::fnv1a(pass.name.as_bytes()),
+                            pipeline.uid ^ crate::hash::fnv1a(pass.after.join("\u{1f}").as_bytes()),
+                        );
+                        self.resources.material_pass_variant_of.get(&key).copied()
+                    })
+                    .collect()
+            })
+            .collect();
         for (i, inst) in snapshot
             .instances
             .iter()
             .enumerate()
             .take(self.resources.instance_capacity as usize)
         {
+            // Opaque PBR without sections or a custom MaterialPass is drawn
+            // by the GPU indirect path, including its shadow membership.
+            // Avoid a redundant CPU frustum/LOD/material walk for every
+            // grass blade when no graph bucket can reference this instance.
+            if inst.material.shader == 0
+                && !inst.sectioned
+                && !inst.transparent
+                && !material_pipeline_of.contains_key(&inst.material.material_asset)
+            {
+                continue;
+            }
             let safe_bounds = eligibility.get(i).copied() == Some(1);
             let dynamic_mesh = self.resources.deformable_gpu.is_registered(inst.mesh)
                 || snapshot.meshes.skin_of(inst.mesh).is_some()
@@ -1230,25 +1359,8 @@ impl Renderer {
             // отключает на extract-стороне).
             if let Some(&mpi) = material_pipeline_of.get(&inst.material.material_asset) {
                 let pipeline = &snapshot.material_pipelines[mpi];
-                for p in &pipeline.passes {
-                    if p.error.is_some() || p.shader == 0 {
-                        continue;
-                    }
-                    let Some(entry) = snapshot
-                        .surface_graphs
-                        .iter()
-                        .find(|g| g.uid == p.shader && g.identity_hash == p.identity_hash)
-                    else {
-                        continue;
-                    };
-                    let key = (
-                        p.shader,
-                        p.statics_key,
-                        p.layout.hash(),
-                        entry.identity_hash ^ crate::hash::fnv1a(p.name.as_bytes()),
-                        pipeline.uid ^ crate::hash::fnv1a(p.after.join("\u{1f}").as_bytes()),
-                    );
-                    let Some(&vi) = self.resources.material_pass_variant_of.get(&key) else {
+                for (pass_index, p) in pipeline.passes.iter().enumerate() {
+                    let Some(vi) = material_variant_indices[mpi][pass_index] else {
                         continue;
                     };
                     if p.layout.execution == crate::material_pass::PassExecution::Fullscreen {
@@ -1345,8 +1457,15 @@ impl Renderer {
         }
         // Страницы параметров (SG8): слот k рисует страницу k; страницы
         // пост-цепочки — после слотов. Заполняются из снапшота по (uid, key).
+        // Profiling switch: restore unconditional graph uploads to compare
+        // driver/synchronization cost against the incremental path.
+        let graph_dirty_upload = std::env::var("GRAPHON_GRAPH_DIRTY_UPLOAD").as_deref() != Ok("0");
         let page_floats = crate::shader_graph::SG_PARAMS_PAGE_FLOATS;
-        let mut pages = vec![0.0f32; resources::SG_PARAMS_PAGES * page_floats];
+        let mut pages = std::mem::take(&mut self.graph_pages_scratch);
+        pages.resize(resources::SG_PARAMS_PAGES * page_floats, 0.0);
+        if !graph_dirty_upload || self.graph_pages_scratch_had_content {
+            pages.fill(0.0);
+        }
         let page_of_entry: HashMap<(u64, u64), &[f32]> = snapshot
             .surface_graphs
             .iter()
@@ -1362,13 +1481,17 @@ impl Renderer {
             .iter()
             .map(|(id, st)| (id.0, st.effective_n2))
             .collect();
-        let mut region = vec![
-            0u32;
+        let mut region = std::mem::take(&mut self.graph_region_scratch);
+        region.resize(
             (resources::MAX_GRAPH_DRAWS
                 + resources::MAX_SHADOW_GRAPH_DRAWS
                 + resources::MAX_MATERIAL_PASS_DRAWS)
-                * resources::GRAPH_SLOT_ENTRIES as usize
-        ];
+                * resources::GRAPH_SLOT_ENTRIES as usize,
+            0,
+        );
+        if !graph_dirty_upload || self.graph_region_scratch_had_draws {
+            region.fill(0);
+        }
         self.resources.graph_draws.clear();
         self.resources.glass_graph_draws.clear();
         self.resources.planar_glass_draws.clear();
@@ -2060,13 +2183,85 @@ impl Renderer {
             let p = resources::MAX_GRAPH_DRAWS + resources::SG_POST_PARAM_PAGES + i;
             pages[p * page_floats..p * page_floats + page_floats].copy_from_slice(&g.params_page);
         }
-        uploads.write_buffer(self.resources.graph_params_buffer(), 0, f32_bytes(&pages));
-        uploads.write_buffer(
-            self.resources.cull_buffer(),
-            (resources::cull_graph_words_base(mesh_count as u64, self.resources.instance_capacity)
-                * 4) as u64,
-            cluster_bytes(&region),
-        );
+        let graph_pages_have_content = !self.resources.graph_draws.is_empty()
+            || !self.resources.glass_graph_draws.is_empty()
+            || !self.resources.planar_glass_draws.is_empty()
+            || !self.resources.forward_graph_draws.is_empty()
+            || !self.resources.shadow_graph_draws.is_empty()
+            || !self.resources.material_pass_draws.is_empty()
+            || !snapshot.post_graphs.is_empty()
+            || snapshot.sky_graph.is_some()
+            || !snapshot.compute_graphs.is_empty()
+            || !snapshot.particles.draws.is_empty();
+        // An empty page table has no consumers. Skip its multi-megabyte
+        // comparison while empty; zero previously populated pages only when
+        // a graph disappears, and invalidate them on reappearance.
+        if !graph_dirty_upload || graph_pages_have_content || self.graph_pages_had_content {
+            let previous_pages = if graph_dirty_upload {
+                self.graph_pages_cache.as_slice()
+            } else {
+                &[]
+            };
+            for range in dirty_graph_pages(previous_pages, &pages, page_floats, |a, b| {
+                a.to_bits() == b.to_bits()
+            }) {
+                uploads.write_buffer(
+                    self.resources.graph_params_buffer(),
+                    (range.start * std::mem::size_of::<f32>()) as u64,
+                    f32_bytes(&pages[range.clone()]),
+                );
+                self.last_prep_breakdown.graph_upload_bytes += (range.len() * 4) as u64;
+                self.last_prep_breakdown.graph_upload_ranges += 1;
+            }
+        }
+        self.graph_pages_scratch_had_content = self.graph_pages_had_content;
+        self.graph_pages_had_content = graph_pages_have_content;
+        self.graph_pages_scratch = std::mem::replace(&mut self.graph_pages_cache, pages);
+
+        // A cull buffer reallocation invalidates its GPU mirror even if all
+        // membership indices are unchanged.
+        let layout = (mesh_count as u64, self.resources.instance_capacity);
+        if self.graph_region_layout != layout {
+            self.graph_region_cache.clear();
+            self.graph_region_layout = layout;
+        }
+        let graph_offset =
+            resources::cull_graph_words_base(mesh_count as u64, self.resources.instance_capacity)
+                * 4;
+        let region_has_draws = !self.resources.graph_draws.is_empty()
+            || !self.resources.forward_graph_draws.is_empty()
+            || !self.resources.glass_graph_draws.is_empty()
+            || !self.resources.planar_glass_draws.is_empty()
+            || !self.resources.shadow_graph_draws.is_empty()
+            || !self.resources.material_pass_draws.is_empty();
+        // On scenes without graph draws this region is never consumed by a
+        // shader. Skip scanning the entire GPU membership table every frame.
+        // On the transition from occupied to empty, clear prior slots once.
+        if !graph_dirty_upload || region_has_draws || self.graph_region_had_draws {
+            let previous_region = if graph_dirty_upload {
+                self.graph_region_cache.as_slice()
+            } else {
+                &[]
+            };
+            for range in dirty_graph_pages(
+                previous_region,
+                &region,
+                resources::GRAPH_SLOT_ENTRIES as usize,
+                |a, b| a == b,
+            ) {
+                uploads.write_buffer(
+                    self.resources.cull_buffer(),
+                    graph_offset + range.start as u64 * 4,
+                    cluster_bytes(&region[range.clone()]),
+                );
+                self.last_prep_breakdown.graph_upload_bytes += (range.len() * 4) as u64;
+                self.last_prep_breakdown.graph_upload_ranges += 1;
+            }
+        }
+        // After the later cache/scratch swap, scratch receives the previous
+        // frame's region and may need clearing when reused two frames later.
+        self.graph_region_scratch_had_draws = self.graph_region_had_draws;
+        self.graph_region_had_draws = region_has_draws;
         // Слоты фильтра vs_shadow: слот m = mesh m (identity), по 64 слова —
         // пишутся один раз на размер библиотеки.
         if self.shadow_ids_written < mesh_count {
@@ -2372,6 +2567,7 @@ impl Renderer {
             0,
             cluster_bytes(&shadow_args),
         );
+        self.graph_region_scratch = std::mem::replace(&mut self.graph_region_cache, region);
         self.resources.set_frame_shadow_slots(
             section_base,
             total_slots as u64,

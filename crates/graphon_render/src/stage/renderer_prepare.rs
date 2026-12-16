@@ -1394,7 +1394,8 @@ impl Renderer {
             &mut self.prev_morph_weights,
             max_morph_matrices,
         );
-        let mut instance_data = std::mem::take(&mut self.scratch_instance_pack);
+        // Keep a single authoritative CPU mirror; static records remain in place.
+        let mut instance_data = std::mem::take(&mut self.scratch_instance_data);
         let mut record_inputs = std::mem::take(&mut self.scratch_record_inputs);
         record_inputs.clear();
         record_inputs.reserve(instance_count);
@@ -1486,12 +1487,47 @@ impl Renderer {
             });
         }
         self.resources.foliage_gpu.set_shadow_static(&shadow_static);
-        write_instance_records(
+        let repacked = write_instance_records_incremental(
             &snapshot.instances[..instance_count],
             &snapshot.meshes,
             &record_inputs,
+            &shadow_static,
+            &self.cached_instance_snapshots,
+            &self.cached_record_inputs,
+            &self.cached_mesh_generations,
             &mut instance_data,
             &mut self.frame_bounds,
+            &mut self.scratch_instance_changed,
+        );
+        self.last_prep_breakdown.instance_repacked_records = repacked as u32;
+        self.last_prep_breakdown.instance_cached_records = (instance_count - repacked) as u32;
+        // Keep a separate CPU copy: retaining a strong Arc reference to
+        // the extracted snapshot would force full copy-on-write extraction.
+        if self.cached_instance_snapshots.len() != instance_count {
+            self.cached_instance_snapshots.clear();
+            self.cached_instance_snapshots
+                .extend_from_slice(&snapshot.instances[..instance_count]);
+        } else {
+            for (i, (cached, current)) in self
+                .cached_instance_snapshots
+                .iter_mut()
+                .zip(snapshot.instances.iter().take(instance_count))
+                .enumerate()
+            {
+                if self.scratch_instance_changed[i] {
+                    cached.clone_from(current);
+                }
+            }
+        }
+        self.cached_record_inputs.clear();
+        self.cached_record_inputs.extend_from_slice(&record_inputs);
+        self.cached_mesh_generations.clear();
+        self.cached_mesh_generations.extend(
+            snapshot
+                .instances
+                .iter()
+                .take(instance_count)
+                .map(|instance| snapshot.meshes.asset(instance.mesh).generation),
         );
         let stride = crate::resources::INSTANCE_RECORD_SIZE as usize / 4;
         // Object.bounds follows 3 matrices and 3 vec4 material fields.
@@ -1601,10 +1637,9 @@ impl Renderer {
                                                     // is required: some floating-point lanes carry packed integer bits.
         let force_full = std::env::var("GRAPHON_INSTANCE_DIRTY_UPLOAD").as_deref() == Ok("0")
             || restore_gpu_markers;
-        let ranges = dirty_instance_ranges(
-            &self.scratch_instance_data,
-            &instance_data,
-            stride,
+        let ranges = dirty_instance_flag_ranges(
+            instance_count,
+            &self.scratch_instance_changed,
             &self.instance_gpu_dirty,
             force_full,
         );
@@ -1626,8 +1661,7 @@ impl Renderer {
         }
         self.last_prep_breakdown.instance_records_ms =
             instance_start.elapsed().as_secs_f32() * 1000.0;
-        self.scratch_instance_pack =
-            std::mem::replace(&mut self.scratch_instance_data, instance_data);
+        self.scratch_instance_data = instance_data;
 
         // Кастомные параметры поверхностей (42a): блок на инстанс-снапшот —
         // built-in (object_id, surface_index, instance, material_slot) +
@@ -2384,6 +2418,45 @@ fn dirty_instance_ranges(
     ranges
 }
 
+/// Coalesces changed Object slots without scanning the entire 336-byte CPU
+/// mirror on every frame. The writer marks a slot before modifying it;
+/// GPU-only bounds modifications are tracked separately.
+fn dirty_instance_flag_ranges(
+    count: usize,
+    changed: &[bool],
+    gpu_dirty: &[bool],
+    force_full: bool,
+) -> Vec<std::ops::Range<usize>> {
+    const PAGE: usize = 64;
+    const MAX_RANGES: usize = 128;
+    if count == 0 {
+        return Vec::new();
+    }
+    if force_full || changed.len() != count {
+        return vec![0..count];
+    }
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    for start in (0..count).step_by(PAGE) {
+        let end = (start + PAGE).min(count);
+        if !changed[start..end].contains(&true)
+            && !gpu_dirty
+                .get(start..end.min(gpu_dirty.len()))
+                .is_some_and(|page| page.contains(&true))
+        {
+            continue;
+        }
+        if let Some(last) = ranges.last_mut().filter(|last| last.end == start) {
+            last.end = end;
+        } else {
+            ranges.push(start..end);
+            if ranges.len() > MAX_RANGES {
+                return vec![0..count];
+            }
+        }
+    }
+    ranges
+}
+
 /// RT refit jobs encode the destination Object slot in word 2. Refresh those
 /// records on the next CPU upload even if their CPU-side bits did not change.
 fn mark_gpu_instance_bounds_dirty(dirty: &mut [bool], jobs: &[[u32; 4]]) {
@@ -2397,6 +2470,32 @@ fn mark_gpu_instance_bounds_dirty(dirty: &mut [bool], jobs: &[[u32; 4]]) {
 #[cfg(test)]
 mod foliage_upload_tests {
     use super::*;
+
+    #[test]
+    fn in_place_instance_dirty_flags_preserve_page_coalescing_and_gpu_invalidations() {
+        let mut changed = vec![false; 256];
+        let mut gpu_dirty = vec![false; 256];
+        assert!(dirty_instance_flag_ranges(256, &changed, &gpu_dirty, false).is_empty());
+        changed[1] = true;
+        changed[130] = true;
+        assert_eq!(
+            dirty_instance_flag_ranges(256, &changed, &gpu_dirty, false),
+            vec![0..64, 128..192],
+        );
+        gpu_dirty[90] = true;
+        assert_eq!(
+            dirty_instance_flag_ranges(256, &changed, &gpu_dirty, false),
+            vec![0..192],
+        );
+        assert_eq!(
+            dirty_instance_flag_ranges(256, &changed, &gpu_dirty, true),
+            vec![0..256],
+        );
+        assert_eq!(
+            dirty_instance_flag_ranges(256, &changed[..128], &gpu_dirty, false),
+            vec![0..256],
+        );
+    }
 
     #[test]
     fn dirty_instance_pages_are_bit_exact_and_reuse_static_storage() {

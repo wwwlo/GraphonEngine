@@ -47,6 +47,8 @@ pub struct PrepBreakdown {
     pub instance_pack_ms: f32,
     pub instance_upload_bytes: u64,
     pub instance_upload_ranges: u32,
+    pub instance_cached_records: u32,
+    pub instance_repacked_records: u32,
     pub instance_resident_bytes: u64,
     pub foliage: crate::foliage::FoliageUploadStats,
     pub custom_params_ms: f32,
@@ -58,6 +60,8 @@ pub struct PrepBreakdown {
     pub graph_instances: u32,
     pub shadow_graph_instances: u32,
     pub graph_bucket_ms: f32,
+    pub graph_upload_bytes: u64,
+    pub graph_upload_ranges: u32,
 }
 
 /// Внешние интервалы encode последнего кадра для performance-smoke. В отличие
@@ -200,11 +204,29 @@ pub struct Renderer {
     /// и без повторного выделения всего массива в установившемся кадре.
     pub(crate) scratch_instance_data: Vec<f32>,
     // Previous CPU records mirror the persistent GPU instance pool.
-    pub(crate) scratch_instance_pack: Vec<f32>,
+    pub(crate) scratch_instance_changed: Vec<bool>,
     // Slots whose bounds were overwritten by GPU RT refits last frame.
     pub(crate) instance_gpu_dirty: Vec<bool>,
     pub(crate) gpu_cluster_cull_last_frame: bool,
     pub(crate) scratch_record_inputs: Vec<super::frame_data::InstanceRecordInput>,
+    pub(crate) cached_instance_snapshots: Vec<InstanceSnapshot>,
+    pub(crate) cached_record_inputs: Vec<super::frame_data::InstanceRecordInput>,
+    pub(crate) cached_mesh_generations: Vec<u64>,
+    // CPU mirrors for incremental graph parameter and graph membership uploads.
+    pub(crate) graph_pages_cache: Vec<f32>,
+    pub(crate) graph_pages_scratch: Vec<f32>,
+    pub(crate) graph_pages_had_content: bool,
+    pub(crate) graph_pages_scratch_had_content: bool,
+    pub(crate) graph_region_cache: Vec<u32>,
+    pub(crate) graph_region_scratch: Vec<u32>,
+    // The cull buffer is recreated when either capacity grows.
+    pub(crate) graph_region_layout: (u64, u64),
+    /// A blank region cannot be referenced by any draw; skip the full
+    /// multi-megabyte dirty-page comparison until graph buckets reappear.
+    pub(crate) graph_region_had_draws: bool,
+    // Scratch and cache swap each frame; track whether the scratch allocation
+    // contains live indices from two frames ago before reusing its contents.
+    pub(crate) graph_region_scratch_had_draws: bool,
     pub(crate) scratch_surface_params: Vec<u32>,
     pub(crate) scratch_material_params: Vec<u32>,
     /// Readback флагов окклюзии: staging буфер в полёте + флаг готовности
@@ -453,10 +475,22 @@ impl Renderer {
             last_instance_ids: Vec::new(),
 
             scratch_instance_data: Vec::new(),
-            scratch_instance_pack: Vec::new(),
+            scratch_instance_changed: Vec::new(),
             instance_gpu_dirty: Vec::new(),
             gpu_cluster_cull_last_frame: false,
             scratch_record_inputs: Vec::new(),
+            cached_instance_snapshots: Vec::new(),
+            cached_record_inputs: Vec::new(),
+            cached_mesh_generations: Vec::new(),
+            graph_pages_cache: Vec::new(),
+            graph_pages_scratch: Vec::new(),
+            graph_pages_had_content: false,
+            graph_pages_scratch_had_content: false,
+            graph_region_cache: Vec::new(),
+            graph_region_scratch: Vec::new(),
+            graph_region_layout: (0, 0),
+            graph_region_had_draws: false,
+            graph_region_scratch_had_draws: false,
             scratch_surface_params: Vec::new(),
             scratch_material_params: Vec::new(),
             occl_flags_inflight: None,
