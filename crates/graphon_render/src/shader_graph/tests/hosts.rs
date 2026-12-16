@@ -147,6 +147,7 @@ fn volume_graph_codegen_validates() {
     assert!(src.contains("linear_depth(depth)*ray_scale"));
     assert!(src.contains("trans*(scattering+v.emission)*weight"));
     assert!(src.contains("volume_sun_shadow(world)"));
+    assert_eq!(src.matches("hg_phase(dot(rd, l), g)").count(), 2);
     assert!(src.contains("volume_light_transmittance("));
     assert!(src.contains("i32(volume_params.settings.z + 0.5)"));
     assert!(src.contains("point_shadow_factor("));

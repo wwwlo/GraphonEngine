@@ -1,5 +1,12 @@
 //! Тесты stage: pt_scene_tests (ключи сцен) + tests_41c (блоки кастомных параметров) (этап R6: механический вынос без изменения логики).
 
+#[test]
+fn fog_integrates_view_slices_along_pixel_ray() {
+    let shader = include_str!("../../../../shaders/fog_apply.wgsl");
+    assert!(shader.contains("let ray_scale = length(frustum_ray_view(in.uv))"));
+    assert!(shader.contains("seg_nd * (fog_far - near) * ray_scale"));
+}
+
 #[cfg(test)]
 mod telemetry_tests {
     #[test]

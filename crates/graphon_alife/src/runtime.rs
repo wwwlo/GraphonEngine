@@ -1,7 +1,8 @@
 use crate::{
     deterministic_random, AgentId, AgentRecord, AlifeError, AssetUid, ClaimKey, ClockCheckpoint,
-    FactionId, NpcDomain, RegionId, RegistryCheckpoint, RegistryError, ScheduledJob, Scheduler,
-    SelectionScratch, SimulationConfig, SimulationTick, SquadId, TaskId, WorldClock,
+    FactionId, RegionId, RegistryCheckpoint, RegistryError, ScheduledJob, Scheduler,
+    SelectionScratch, SimulationConfig, SimulationRegistry, SimulationTick, SquadId, TaskId,
+    WorldClock,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -203,7 +204,7 @@ pub struct RuntimeCheckpoint {
 /// committed in the selected order. No wall-clock time enters game decisions.
 pub struct SimulationRuntime {
     config: SimulationConfig,
-    registry: NpcDomain,
+    registry: SimulationRegistry,
     clock: WorldClock,
     scheduler: Scheduler,
     paused: bool,
@@ -230,7 +231,7 @@ impl graphon_simulation::SimulationEntities for SimulationRuntime {
 }
 
 impl SimulationRuntime {
-    pub fn new(config: SimulationConfig, registry: NpcDomain) -> Self {
+    pub fn new(config: SimulationConfig, registry: SimulationRegistry) -> Self {
         Self {
             config,
             registry,
@@ -250,13 +251,13 @@ impl SimulationRuntime {
         }
     }
 
-    pub fn registry(&self) -> &NpcDomain {
+    pub fn registry(&self) -> &SimulationRegistry {
         &self.registry
     }
     pub fn config(&self) -> SimulationConfig {
         self.config
     }
-    pub(crate) fn registry_mut(&mut self) -> &mut NpcDomain {
+    pub(crate) fn registry_mut(&mut self) -> &mut SimulationRegistry {
         &mut self.registry
     }
     pub fn clock(&self) -> &WorldClock {
@@ -341,7 +342,7 @@ impl SimulationRuntime {
         {
             return Err(RuntimeError::InvalidCheckpoint);
         }
-        let mut runtime = Self::new(saved.config, NpcDomain::restore(saved.registry)?);
+        let mut runtime = Self::new(saved.config, SimulationRegistry::restore(saved.registry)?);
         runtime.clock = WorldClock::restore(&saved.config, saved.clock)?;
         runtime.paused = saved.paused;
         runtime.scale_ppm = saved.scale_ppm;

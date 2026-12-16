@@ -459,11 +459,22 @@ impl LivingWorld {
     pub fn scene_only() -> Self {
         Self::new(SimulationRuntime::new(
             SimulationConfig::default(),
-            NpcDomain::default(),
+            SimulationRegistry::default(),
         ))
     }
 
     pub fn new(runtime: SimulationRuntime) -> Self {
+        Self::from_system(graphon_simulation::SimulationSystem::new(runtime))
+    }
+
+    pub fn from_system(
+        system: graphon_simulation::SimulationSystem<
+            SimulationRuntime,
+            OnlineBridge,
+            NavigationSystem,
+        >,
+    ) -> Self {
+        let runtime = &system.runtime;
         let enabled = runtime.config().is_enabled();
         let day_ticks = (86_400_000_000u64 / runtime.clock().tick_micros()).max(1);
         let mut spatial = AgentSpatialIndex::default();
@@ -472,7 +483,7 @@ impl LivingWorld {
         }
         let max_work = runtime.config().settings().max_work_per_tick as usize;
         Self {
-            system: graphon_simulation::SimulationSystem::new(runtime),
+            system,
             lod: LodController::default(),
             channel_plans: Vec::new(),
             spatial,

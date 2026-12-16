@@ -1464,6 +1464,8 @@ pub struct World {
     /// Путь, откуда загружена сцена (дефолт сохранения Ctrl+S); пусто,
     /// если мир собран from_scene напрямую (тесты).
     pub scene_path: String,
+    // A Play transition keeps the editor path intact for Stop and Ctrl+S.
+    play_scene_path: Option<String>,
     /// Ошибка загрузки начальной сцены (битый файл/капы) — редактор
     /// показывает её окном. None — старт штатный.
     pub scene_load_error: Option<String>,

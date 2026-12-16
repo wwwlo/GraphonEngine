@@ -50,6 +50,25 @@ pub struct SimulationSystem<
 }
 
 impl<R: SimulationEntities, B: Default, N: Default> SimulationSystem<R, B, N> {
+    /// Publish a single, fully resident scene or discard the entire partial load.
+    pub fn for_scene(
+        runtime: R,
+        navigation: N,
+        region: RegionId,
+        scene: crate::AssetUid,
+        nodes: &[u64],
+    ) -> Result<Self, crate::ResidencyError> {
+        let mut system = Self::new(runtime);
+        system.navigation = navigation;
+        system.residency.register(region, scene)?;
+        let token = system
+            .residency
+            .begin(region, crate::ResidencyState::Loading)?;
+        system.residency.finish_load(token, nodes)?;
+        system.residency.pin(region, crate::Pin::Session)?;
+        Ok(system)
+    }
+
     pub fn new(runtime: R) -> Self {
         let residency = ResidencyRegistry::default();
         Self {
@@ -219,6 +238,18 @@ mod tests {
         AssetUid, EntityBinding, ResidencyState, SimulationChannel, SimulationEntityKind,
         SimulationObjectState, SimulationProfile,
     };
+
+    #[test]
+    fn standalone_scene_owns_nodes_without_a_gameplay_runtime() {
+        let region = RegionId::new(1).unwrap();
+        let scene = AssetUid::new(3).unwrap();
+        let system: SimulationSystem =
+            SimulationSystem::for_scene(SimulationEntityStore::default(), (), region, scene, &[41])
+                .unwrap();
+        assert_eq!(system.residency.owner(41), Some(region));
+        assert_eq!(system.residency.scene(region), Some(scene));
+        assert!(system.residency.has_pin(region, crate::Pin::Session));
+    }
 
     fn scene() -> (SimulationSystem, SubsystemKey, u64) {
         let mut system: SimulationSystem = SimulationSystem::new(SimulationEntityStore::default());

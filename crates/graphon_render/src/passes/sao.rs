@@ -63,7 +63,7 @@ mod tests {
         const TURNS: f32 = 5.0;
         const RADIUS: f32 = 0.5;
         const BIAS: f32 = 0.05;
-        const TAU: f32 = 6.2831853;
+        use std::f32::consts::TAU;
         const NEAR: f32 = 0.1;
         const FAR: f32 = 100.0;
 

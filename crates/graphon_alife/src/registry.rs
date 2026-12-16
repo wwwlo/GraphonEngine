@@ -93,11 +93,19 @@ struct AgentRegistry {
     loot_items: BTreeMap<ItemInstanceId, AgentId>,
 }
 
-/// NPC state is keyed by persistent identity. Its read views share immutable
-/// headers with the simulation store. Only this owner publishes mutations.
+/// One persistent store for every Play session. The first registered NPC
+/// attaches the domain data. Object-only scenes never allocate these tables.
 #[derive(Clone, Debug, Default)]
-pub struct NpcDomain {
+pub struct SimulationRegistry {
     entities: SimulationEntityStore<Header>,
+    domain: Option<Box<NpcTables>>,
+}
+
+/// Compatibility name for clients constructing an NPC simulation.
+pub type NpcDomain = SimulationRegistry;
+
+#[derive(Clone, Debug, Default)]
+struct NpcTables {
     npcs: BTreeMap<AgentId, AgentRecord>,
     indices: AgentRegistry,
     dirty: BTreeSet<AgentId>,
@@ -105,7 +113,15 @@ pub struct NpcDomain {
     loot: BTreeMap<AgentId, LootRecord>,
 }
 
-impl NpcDomain {
+impl SimulationRegistry {
+    pub fn has_npc_domain(&self) -> bool {
+        self.domain.is_some()
+    }
+
+    fn domain_mut(&mut self) -> &mut NpcTables {
+        self.domain.get_or_insert_with(Default::default)
+    }
+
     pub(crate) fn scene_objects_mut(&mut self) -> graphon_simulation::SceneObjectsMut<'_, Header> {
         graphon_simulation::SceneObjectsMut::new(&mut self.entities)
     }
@@ -118,15 +134,18 @@ impl NpcDomain {
         self.entities
             .replace_domain(record.shared_header())
             .expect("validated NPC identity");
-        self.npcs.insert(record.id, record);
+        self.domain_mut().npcs.insert(record.id, record);
     }
 
     pub fn get(&self, id: AgentId) -> Option<&AgentRecord> {
-        self.npcs.get(&id)
+        self.domain.as_ref()?.npcs.get(&id)
     }
 
     pub(crate) fn take_dirty(&mut self) -> BTreeSet<AgentId> {
-        std::mem::take(&mut self.dirty)
+        self.domain
+            .as_mut()
+            .map(|d| std::mem::take(&mut d.dirty))
+            .unwrap_or_default()
     }
 
     /// Synchronize a canonical, sorted immutable snapshot without cloning the
@@ -140,10 +159,14 @@ impl NpcDomain {
         records: &mut Vec<AgentRecord>,
         force_full: bool,
     ) -> usize {
-        let changed = std::mem::take(&mut self.snapshot_dirty);
-        if force_full || (records.is_empty() && !self.npcs.is_empty()) {
+        let Some(domain) = self.domain.as_mut() else {
             records.clear();
-            records.extend(self.records().cloned());
+            return 0;
+        };
+        let changed = std::mem::take(&mut domain.snapshot_dirty);
+        if force_full || (records.is_empty() && !domain.npcs.is_empty()) {
+            records.clear();
+            records.extend(domain.npcs.values().cloned());
             return records.len();
         }
 
@@ -153,9 +176,9 @@ impl NpcDomain {
         if changed.len() >= 64 && changed.len() > records.len() / 8 {
             let old = std::mem::take(records);
             let mut previous = old.into_iter().peekable();
-            let mut merged = Vec::with_capacity(self.npcs.len());
+            let mut merged = Vec::with_capacity(domain.npcs.len());
             let mut copied = 0usize;
-            for (id, actual) in &self.npcs {
+            for (id, actual) in &domain.npcs {
                 while previous.peek().is_some_and(|p| p.id < *id) {
                     previous.next();
                 }
@@ -176,7 +199,7 @@ impl NpcDomain {
         }
         let mut copied = 0usize;
         for id in changed {
-            let Some(record) = self.npcs.get(&id) else {
+            let Some(record) = domain.npcs.get(&id) else {
                 continue;
             };
             match records.binary_search_by_key(&id, |r| r.id) {
@@ -188,24 +211,24 @@ impl NpcDomain {
 
         // Defensive recovery if a future registry operation introduces a
         // physical erase without teaching the incremental snapshot path.
-        if records.len() != self.npcs.len() {
+        if records.len() != domain.npcs.len() {
             records.clear();
-            records.extend(self.records().cloned());
+            records.extend(domain.npcs.values().cloned());
             return records.len();
         }
         copied
     }
 
     pub fn records(&self) -> impl Iterator<Item = &AgentRecord> {
-        self.npcs.values()
+        self.domain.iter().flat_map(|d| d.npcs.values())
     }
 
     pub fn len(&self) -> usize {
-        self.npcs.len()
+        self.domain.as_ref().map_or(0, |d| d.npcs.len())
     }
 
     pub fn is_empty(&self) -> bool {
-        self.npcs.is_empty()
+        self.len() == 0
     }
 
     /// All persistent records share the allocator. NPC-specific indices and
@@ -292,40 +315,49 @@ impl NpcDomain {
         self.entities.destroy_object(id).map_err(Into::into)
     }
     pub fn channel_preferred(&self) -> impl Iterator<Item = AgentId> + '_ {
-        self.indices.channel_preferences.iter().copied()
+        self.domain
+            .iter()
+            .flat_map(|d| d.indices.channel_preferences.iter().copied())
     }
     pub fn by_region(&self, id: RegionId) -> impl Iterator<Item = AgentId> + '_ {
-        self.indices.regions.get(&id).into_iter().flatten().copied()
+        self.domain
+            .iter()
+            .filter_map(move |d| d.indices.regions.get(&id))
+            .flatten()
+            .copied()
     }
 
     pub fn by_faction(&self, id: FactionId) -> impl Iterator<Item = AgentId> + '_ {
-        self.indices
-            .factions
-            .get(&id)
-            .into_iter()
+        self.domain
+            .iter()
+            .filter_map(move |d| d.indices.factions.get(&id))
             .flatten()
             .copied()
     }
 
     pub fn by_squad(&self, id: SquadId) -> impl Iterator<Item = AgentId> + '_ {
-        self.indices.squads.get(&id).into_iter().flatten().copied()
+        self.domain
+            .iter()
+            .filter_map(move |d| d.indices.squads.get(&id))
+            .flatten()
+            .copied()
     }
 
     pub fn item_owner(&self, id: ItemInstanceId) -> Option<AgentId> {
-        self.indices.items.get(&id).copied()
+        self.domain.as_ref()?.indices.items.get(&id).copied()
     }
 
     pub fn loot(&self, source: AgentId) -> Option<&LootRecord> {
-        self.loot.get(&source)
+        self.domain.as_ref()?.loot.get(&source)
     }
     pub fn loot_records(&self) -> impl Iterator<Item = &LootRecord> {
-        self.loot.values()
+        self.domain.iter().flat_map(|d| d.loot.values())
     }
     pub fn loot_owner(&self, item: ItemInstanceId) -> Option<AgentId> {
-        self.indices.loot_items.get(&item).copied()
+        self.domain.as_ref()?.indices.loot_items.get(&item).copied()
     }
     fn insert_loot(&mut self, loot: LootRecord) -> Result<(), RegistryError> {
-        if self.loot.contains_key(&loot.source)
+        if self.loot(loot.source).is_some()
             || !self.get(loot.source).is_some_and(|r| !r.is_alive())
             || loot.position.iter().any(|v| !v.is_finite())
         {
@@ -335,15 +367,18 @@ impl NpcDomain {
         if loot.items.iter().any(|i| {
             i.quantity == 0
                 || !ids.insert(i.id)
-                || self.indices.items.contains_key(&i.id)
-                || self.indices.loot_items.contains_key(&i.id)
+                || self.item_owner(i.id).is_some()
+                || self.loot_owner(i.id).is_some()
         }) {
             return Err(RegistryError::InvalidReference);
         }
         for i in &loot.items {
-            self.indices.loot_items.insert(i.id, loot.source);
+            self.domain_mut()
+                .indices
+                .loot_items
+                .insert(i.id, loot.source);
         }
-        self.loot.insert(loot.source, loot);
+        self.domain_mut().loot.insert(loot.source, loot);
         Ok(())
     }
     /// Owner-thread transfer: both revisions, item uniqueness and proximity
@@ -358,10 +393,7 @@ impl NpcDomain {
     ) -> Result<(), RegistryError> {
         self.require_revision(recipient, recipient_revision)?;
         let agent = self.get(recipient).ok_or(RegistryError::MissingAgent)?;
-        let loot = self
-            .loot
-            .get(&source)
-            .ok_or(RegistryError::InvalidReference)?;
+        let loot = self.loot(source).ok_or(RegistryError::InvalidReference)?;
         if loot.revision != loot_revision {
             return Err(RegistryError::StaleRevision);
         }
@@ -388,20 +420,20 @@ impl NpcDomain {
             .ok_or(RegistryError::InvalidReference)?;
         let mut inventory = agent.inventory.clone();
         inventory.push(value);
-        if self.indices.loot_items.remove(&item) != Some(source) {
+        if self.domain_mut().indices.loot_items.remove(&item) != Some(source) {
             return Err(RegistryError::InvalidReference);
         }
         if let Err(e) = self.set_inventory(recipient, recipient_revision, inventory) {
-            self.indices.loot_items.insert(item, source);
+            self.domain_mut().indices.loot_items.insert(item, source);
             return Err(e);
         }
-        let loot = self.loot.get_mut(&source).unwrap();
+        let loot = self.domain_mut().loot.get_mut(&source).unwrap();
         loot.items.retain(|i| i.id != item);
         loot.revision = next;
         Ok(())
     }
     pub fn claim_owner(&self, key: ClaimKey) -> Option<AgentId> {
-        self.indices.claims.get(&key).copied()
+        self.domain.as_ref()?.indices.claims.get(&key).copied()
     }
 
     pub fn spawn(
@@ -433,18 +465,18 @@ impl NpcDomain {
         Self::validate_record(&agent)?;
         self.validate_links(&agent)?;
         self.index(&agent);
-        self.dirty.insert(agent.id);
-        self.snapshot_dirty.insert(agent.id);
+        self.domain_mut().dirty.insert(agent.id);
+        self.domain_mut().snapshot_dirty.insert(agent.id);
         self.entities
             .register_domain(agent.shared_header())
             .expect("prevalidated registration");
-        self.npcs.insert(agent.id, agent);
+        self.domain_mut().npcs.insert(agent.id, agent);
         Ok(())
     }
 
     pub fn checkpoint(&self) -> RegistryCheckpoint {
         RegistryCheckpoint {
-            version: if self.entities.len() == self.npcs.len() {
+            version: if self.entities.len() == self.len() {
                 1
             } else {
                 2
@@ -474,8 +506,12 @@ impl NpcDomain {
         let entities = SimulationEntityStore::restore(state.next_id, headers, state.objects)?;
         let mut registry = Self {
             entities,
-            npcs: state.agents.into_iter().map(|r| (r.id, r)).collect(),
-            ..Self::default()
+            domain: (!state.agents.is_empty()).then(|| {
+                Box::new(NpcTables {
+                    npcs: state.agents.into_iter().map(|r| (r.id, r)).collect(),
+                    ..NpcTables::default()
+                })
+            }),
         };
         // All IDs now exist, so forward references are valid.
         // Rebuild derived indices in canonical ID order.
@@ -484,8 +520,8 @@ impl NpcDomain {
             let record = registry.get(id).expect("existing agent").clone();
             registry.validate_links(&record)?;
             registry.index(&record);
-            registry.dirty.insert(id);
-            registry.snapshot_dirty.insert(id);
+            registry.domain_mut().dirty.insert(id);
+            registry.domain_mut().snapshot_dirty.insert(id);
         }
         // Older checkpoints stored the dead inventory on the tombstone.
         // Migrate it once to independent loot; no physical corpse is needed.
@@ -506,7 +542,7 @@ impl NpcDomain {
             };
             registry.publish(record);
             for item in &loot.items {
-                registry.indices.items.remove(&item.id);
+                registry.domain_mut().indices.items.remove(&item.id);
             }
             registry.insert_loot(loot)?;
         }
@@ -536,7 +572,7 @@ impl NpcDomain {
 
     fn validate_links(&self, record: &AgentRecord) -> Result<(), RegistryError> {
         if record.inventory.iter().any(|item| {
-            self.indices.loot_items.contains_key(&item.id)
+            self.loot_owner(item.id).is_some()
                 || self.item_owner(item.id).is_some_and(|id| id != record.id)
         }) {
             return Err(RegistryError::InvalidReference);
@@ -558,50 +594,52 @@ impl NpcDomain {
     }
 
     fn index(&mut self, record: &AgentRecord) {
+        let indices = &mut self.domain_mut().indices;
         for item in &record.inventory {
-            self.indices.items.insert(item.id, record.id);
+            indices.items.insert(item.id, record.id);
         }
         if !record.is_alive() {
             return;
         }
         if !record.channel_preferences.is_empty() {
-            self.indices.channel_preferences.insert(record.id);
+            indices.channel_preferences.insert(record.id);
         }
-        add(&mut self.indices.regions, record.region, record.id);
+        add(&mut indices.regions, record.region, record.id);
         if let Some(id) = record.faction {
-            add(&mut self.indices.factions, id, record.id);
+            add(&mut indices.factions, id, record.id);
         }
         if let Some(id) = record.squad {
-            add(&mut self.indices.squads, id, record.id);
+            add(&mut indices.squads, id, record.id);
         }
         if let Some(id) = record.target {
-            add(&mut self.indices.targets, id, record.id);
+            add(&mut indices.targets, id, record.id);
         }
         if let Some(key) = record.claim {
-            self.indices.claims.insert(key, record.id);
+            indices.claims.insert(key, record.id);
         }
     }
 
     fn unindex(&mut self, record: &AgentRecord) {
+        let indices = &mut self.domain_mut().indices;
         for item in &record.inventory {
-            self.indices.items.remove(&item.id);
+            indices.items.remove(&item.id);
         }
         if !record.is_alive() {
             return;
         }
-        self.indices.channel_preferences.remove(&record.id);
-        remove(&mut self.indices.regions, record.region, record.id);
+        indices.channel_preferences.remove(&record.id);
+        remove(&mut indices.regions, record.region, record.id);
         if let Some(id) = record.faction {
-            remove(&mut self.indices.factions, id, record.id);
+            remove(&mut indices.factions, id, record.id);
         }
         if let Some(id) = record.squad {
-            remove(&mut self.indices.squads, id, record.id);
+            remove(&mut indices.squads, id, record.id);
         }
         if let Some(id) = record.target {
-            remove(&mut self.indices.targets, id, record.id);
+            remove(&mut indices.targets, id, record.id);
         }
         if let Some(key) = record.claim {
-            self.indices.claims.remove(&key);
+            indices.claims.remove(&key);
         }
     }
 
@@ -635,8 +673,8 @@ impl NpcDomain {
         self.unindex(&old);
         self.index(&new);
         self.publish(new);
-        self.dirty.insert(id);
-        self.snapshot_dirty.insert(id);
+        self.domain_mut().dirty.insert(id);
+        self.domain_mut().snapshot_dirty.insert(id);
         Ok(())
     }
 
@@ -754,12 +792,10 @@ impl NpcDomain {
         let mut seen = BTreeSet::new();
         for item in next_a.inventory.iter().chain(&next_b.inventory) {
             if !seen.insert(item.id)
-                || self.indices.loot_items.contains_key(&item.id)
+                || self.loot_owner(item.id).is_some()
                 || self
-                    .indices
-                    .items
-                    .get(&item.id)
-                    .is_some_and(|owner| *owner != a && *owner != b)
+                    .item_owner(item.id)
+                    .is_some_and(|owner| owner != a && owner != b)
             {
                 return Err(RegistryError::InvalidReference);
             }
@@ -776,8 +812,8 @@ impl NpcDomain {
         self.index(&next_b);
         self.publish(next_a);
         self.publish(next_b);
-        self.dirty.extend([a, b]);
-        self.snapshot_dirty.extend([a, b]);
+        self.domain_mut().dirty.extend([a, b]);
+        self.domain_mut().snapshot_dirty.extend([a, b]);
         Ok(())
     }
 
@@ -962,6 +998,7 @@ impl NpcDomain {
     fn terminate(&mut self, id: AgentId, state: LifeState) -> Result<(), RegistryError> {
         let old = self.get(id).expect("existing agent").clone();
         let incoming: Vec<_> = self
+            .domain_mut()
             .indices
             .targets
             .get(&id)
@@ -982,10 +1019,10 @@ impl NpcDomain {
             record.target = None;
             record.revision += 1;
             self.publish(record);
-            self.dirty.insert(other);
-            self.snapshot_dirty.insert(other);
+            self.domain_mut().dirty.insert(other);
+            self.domain_mut().snapshot_dirty.insert(other);
         }
-        self.indices.targets.remove(&id);
+        self.domain_mut().indices.targets.remove(&id);
         self.unindex(&old);
         let mut terminal = old;
         terminal
@@ -1011,14 +1048,14 @@ impl NpcDomain {
                 revision: 0,
             };
             for item in &loot.items {
-                self.indices.loot_items.insert(item.id, id);
+                self.domain_mut().indices.loot_items.insert(item.id, id);
             }
-            self.loot.insert(id, loot);
+            self.domain_mut().loot.insert(id, loot);
         }
         self.index(&terminal);
         self.publish(terminal);
-        self.dirty.insert(id);
-        self.snapshot_dirty.insert(id);
+        self.domain_mut().dirty.insert(id);
+        self.domain_mut().snapshot_dirty.insert(id);
         Ok(())
     }
 }

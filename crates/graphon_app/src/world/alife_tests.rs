@@ -1,12 +1,56 @@
 use super::*;
 
 #[test]
+fn play_scene_switch_and_save_restore_use_destination_uid() {
+    let mut world = World::from_scene(&crate::scene::SceneData::demo());
+    world.scene_path = "assets/scenes/source.ges".into();
+    world.assets.insert_test(101, "scenes/source.ges");
+    let file = std::env::temp_dir().join(format!("simulation_target_{}.ges", std::process::id()));
+    let path = file.to_str().unwrap().replace('\\', "/");
+    world.assets.insert_test(102, &path);
+    crate::scene::SceneData::empty()
+        .save_ges(&path, None)
+        .unwrap();
+    let primary_uid = |world: &World| {
+        let session = world.simulation_session.as_ref().unwrap();
+        session
+            .living
+            .system
+            .residency
+            .scene(session.primary)
+            .unwrap()
+            .get()
+    };
+    world.start_play();
+    assert_eq!(primary_uid(&world), 101);
+    world.load_play_scene(&path);
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(primary_uid(&world), 102);
+    let save = world.capture_save("destination").unwrap();
+    assert_eq!(save.scene, path);
+    world.stop_play();
+    assert_eq!(world.active_scene_path(), "assets/scenes/source.ges");
+    world.start_play();
+    world.apply_save(&save).unwrap();
+    assert_eq!(primary_uid(&world), 102);
+    assert_eq!(world.scene_path, "assets/scenes/source.ges");
+}
+
+#[test]
 fn scene_only_play_has_navigation_and_restores_queued_rendering_without_gameplay() {
     let mut world = World::from_scene(&crate::scene::SceneData::demo());
     world.project.alife = SimulationConfig::default();
     world.alife_authoring = None;
     world.start_play();
     assert!(!world.alife_gameplay_active());
+    assert!(!world
+        .simulation_session
+        .as_ref()
+        .unwrap()
+        .living
+        .runtime()
+        .registry()
+        .has_npc_domain());
     let initial = world.simulation_representation_epoch().unwrap();
     let plain = world.capture_save("ordinary scene").unwrap();
     assert!(plain.runtime.alife.is_none());
@@ -48,6 +92,7 @@ fn scene_only_play_has_navigation_and_restores_queued_rendering_without_gameplay
         session.living.system.residency.owner(node),
         Some(session.primary)
     );
+    assert!(!session.living.runtime().registry().has_npc_domain());
     assert!(session.living.cognition.initialized().is_none());
     assert!(session.living.strategic.initialized().is_none());
     assert!(session.living.quests.initialized().is_none());

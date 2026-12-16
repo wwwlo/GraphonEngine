@@ -2297,6 +2297,10 @@ impl World {
 
     // ─── Play mode (этап 21c/d): камера-сущность, ввод, снимок мира ──────
 
+    pub(super) fn active_scene_path(&self) -> &str {
+        self.play_scene_path.as_deref().unwrap_or(&self.scene_path)
+    }
+
     /// Вход в Play: сцена тикает как игра, рендер — из активной камеры.
     /// Поза Play: из активной камеры-сущности, без неё — из текущей позы
     /// редактора (Play можно жать сразу, не спавня камеру). Снимок мира
@@ -2675,6 +2679,7 @@ impl World {
             return;
         }
         self.simulation_session = None;
+        self.play_scene_path = None;
         self.alife_region_ui.clear();
         self.playing = false;
         self.deformable_play = None;

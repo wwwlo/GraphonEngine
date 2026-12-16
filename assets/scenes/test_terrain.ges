@@ -59,12 +59,12 @@ settings:
     - 100.0
     heightmap_height: 43.5
   ssao:
-    enabled: true
+    enabled: false
     radius: 2.0
     intensity: 3.1
     power: 2.2
   sao:
-    enabled: true
+    enabled: false
     radius: 1.9
     bias: 0.09
     intensity: 0.6
@@ -77,20 +77,20 @@ settings:
     two_phase: false
     max_hiz_cells: 64
     min_instances: 0
-    diagnostics: true
+    diagnostics: false
   shadows:
-    max_distance: 50.0
+    max_distance: 20.0
     near_pad: 256.0
-    cascades: 4
+    cascades: 1
     splits:
     - 3.5
     - 10.2
-    - 25.0
-    cascade_size: 2048
+    - 20.0
+    cascade_size: 128
     depth_bias: 0.35
     normal_bias: 1.05
-    soft_shadows: true
-    blur_enabled: true
+    soft_shadows: false
+    blur_enabled: false
     blur_radius: 4.0
   sky_mode: graph
   sky_env: textures/HDRI/blau_river_4k.exr
@@ -105376,7 +105376,7 @@ nodes:
     scale:
     - 1.0
     - 1.0
-    - 0.99999636
+    - 0.9999963
   mesh:
     source:
       path: procedural:cube
@@ -105420,9 +105420,9 @@ nodes:
     - 100.01017
     - 1.3276224
     - -38.545086
-    rot_x: 0.016662696
-    rot_y: 0.000105509775
-    rot_z: 0.012663733
+    rot_x: 0.0166627
+    rot_y: 0.000105509804
+    rot_z: 0.012663737
   mesh:
     source:
       uid: 399668000712946540

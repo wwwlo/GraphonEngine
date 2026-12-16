@@ -17,7 +17,7 @@ pub struct SaveFile {
     pub version: u32,
     /// Имя слота — человекочитаемая метка (показывается в списке сейвов).
     pub name: String,
-    /// Путь исходной сцены — информационно (будущие дельта-загрузки).
+    /// Путь активной сцены для определения UID. Контент берётся из ges.
     pub scene: String,
     /// Активные loose-моды на момент сейва (диагностика; загрузку не
     /// блокирует). Старые сейвы без поля читаются как пустой список.
@@ -667,7 +667,7 @@ impl World {
         Ok(SaveFile {
             version: GESAVE_VERSION,
             name: name.to_string(),
-            scene: self.scene_path.clone(),
+            scene: self.active_scene_path().to_owned(),
             mods: crate::mods::stamps(),
             ges,
             runtime: RuntimeSave {
@@ -906,6 +906,9 @@ impl World {
         world.project_path = self.project_path.clone();
         world.scene_path = self.scene_path.clone();
         world.scene_name = self.scene_name.clone();
+        if was_playing && !save.scene.is_empty() {
+            world.play_scene_path = Some(save.scene.clone());
+        }
         world.paused = self.paused;
         world.apply_render_prefs(&self.render_prefs());
         world.reload_surface_audio();
@@ -1095,6 +1098,7 @@ impl World {
                 self.scene_name = scene_name;
                 self.paused = paused;
                 if was_playing {
+                    self.play_scene_path = Some(rel.to_owned());
                     self.start_play();
                 }
                 log::info!(

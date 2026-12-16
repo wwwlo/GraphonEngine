@@ -1055,7 +1055,10 @@ Rendering использует отдельное заимствование м�
 
 В Play путь владения проходит через `SimulationSession.living.system`.
 `SimulationSystem` владеет также `NavigationSystem`. Игровые записи
-находятся в `NpcDomain`, вторичные индексы в приватном `AgentRegistry`.
+хранятся в необязательных таблицах `SimulationRegistry` вместе с индексами
+`AgentRegistry`. Для сцены без NPC эти таблицы не создаются даже при
+восстановлении очередей представлений. Регистрацию узлов и закрепление
+первичного региона выполняет `SimulationSystem::for_scene`.
 Общее хранилище видит заголовки без игровых полей. Play без определения
 A-Life регистрирует базовый регион и принимает явные запросы стриминга.
 Тест `scene_only_play_has_navigation_and_restores_queued_rendering_without_gameplay`

@@ -1090,10 +1090,10 @@ impl SimulationSession {
         }
         registrations.sort_by_key(|(_, _, state)| state.node_uid);
         self.living
-            .runtime()
-            .registry()
+            .system
+            .entities()
             .validate_object_registrations(&registrations)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("{e:?}"))?;
         Ok(registrations)
     }
     fn prepare_object_transitions(
@@ -1922,7 +1922,7 @@ impl World {
                 })
             })
             .unwrap_or_else(|| RegionId::new(1).unwrap());
-        let path = self.scene_path.replace('\\', "/");
+        let path = self.active_scene_path().replace('\\', "/");
         let rel = path.strip_prefix("assets/").unwrap_or(&path);
         let scene = self
             .assets
@@ -1930,25 +1930,25 @@ impl World {
             .and_then(|uid| AssetUid::new(uid).ok())
             .or_else(|| author.map(|a| a.scene))
             .unwrap_or_else(|| AssetUid::new(u64::MAX).unwrap());
-        let mut living = LivingWorld::scene_only();
-        living.system.navigation = NavigationSystem::from_definitions(
+        let navigation = NavigationSystem::from_definitions(
             vec![RegionDefinition { id: region, scene }],
             Vec::new(),
         )
         .map_err(|e| format!("{e:?}"))?;
-        living
-            .system
-            .residency
-            .register(region, scene)
-            .map_err(|e| format!("{e:?}"))?;
-        let mut session = SimulationSession::new(living, region);
-        session.mark_loaded(region, self.alife_entity_ids(), self.navmesh.clone())?;
-        session
-            .living
-            .system
-            .residency
-            .pin(region, Pin::Session)
-            .map_err(|e| format!("{e:?}"))?;
+        let nodes = self.alife_entity_ids();
+        let system = graphon_simulation::SimulationSystem::for_scene(
+            SimulationRuntime::new(SimulationConfig::default(), SimulationRegistry::default()),
+            navigation,
+            region,
+            scene,
+            &nodes,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let mut session = SimulationSession::new(LivingWorld::from_system(system), region);
+        session.static_entities.insert(region, nodes);
+        if let Some(nav) = self.navmesh.clone() {
+            session.navmeshes.insert(region, nav);
+        }
         let objects = session.prepare_authored_objects(self, region)?;
         session
             .living
@@ -2022,7 +2022,7 @@ impl World {
         // The global graph is project-wide, but only its registered scenes
         // participate in simulation. Each location may be opened directly.
         if !def.regions.is_empty() {
-            let path = self.scene_path.replace('\\', "/");
+            let path = self.active_scene_path().replace('\\', "/");
             let rel = path.strip_prefix("assets/").unwrap_or(&path);
             let scene_uid = self
                 .assets

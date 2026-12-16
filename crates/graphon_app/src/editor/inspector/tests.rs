@@ -185,7 +185,7 @@ mod fog_volume_guard {
 
     /// Страж видимости инспектора туманного объёма (egui-layout-guard):
     /// нода-лист рисуется панелью «Параметры» в ОБЕИХ вариантах окна (док +
-    /// плавающее). Опорные подписи — снизу сгиба («Сфера»/«Плотность»).
+    /// плавающее). Проверяем обычную сферу и форму Volume-графа.
     #[test]
     fn fog_volume_inspector_visible_headless() {
         let mut session = crate::editor::test_session();
@@ -197,55 +197,76 @@ mod fog_volume_guard {
             "в демо нет туманных объёмов"
         );
         session.select_entity_slot(&world, EntitySlot::FogVolume(0));
-        let ctx = egui::Context::default();
-        let mut run = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
-            let mut raw = egui::RawInput::default();
-            raw.screen_rect = Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1600.0, 900.0),
-            ));
-            let float = !session.details.docked;
-            let mut full = ctx.run_ui(raw, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    if float {
-                        crate::details::float_ui(ui, world, session);
-                    } else {
-                        crate::details::docked_ui(ui, world, session);
-                    }
+        let run =
+            |ctx: &egui::Context, world: &mut World, session: &mut EditorSession| -> Vec<String> {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let float = !session.details.docked;
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if float {
+                            crate::details::float_ui(ui, world, session);
+                        } else {
+                            crate::details::docked_ui(ui, world, session);
+                        }
+                    });
                 });
-            });
-            full.textures_delta.clear();
-            full.shapes
-                .iter()
-                .filter_map(|c| match &c.shape {
-                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
-                    _ => None,
-                })
-                .collect()
-        };
-        // Док-панель: трансформ + сфера (низ секций — «Плотность»).
-        for needle in [
-            "Туманный объём",
-            "Трансформ (центр сферы)",
-            "Сфера",
-            "Плотность",
-        ] {
-            let texts = run(&mut world, &mut session);
-            assert!(
-                texts.iter().any(|t| t.contains(needle)),
-                "док: «{needle}» пропал: {texts:?}"
-            );
-        }
-        // Плавающее окно: первый кадр — sizing-пасс (ловушка №3), проверяем
-        // со второго; хвост видимой части — «Радиус, м»/«Плотность».
-        session.details.docked = false;
-        let _ = run(&mut world, &mut session);
-        for needle in ["Сфера", "Плотность"] {
-            let texts = run(&mut world, &mut session);
-            assert!(
-                texts.iter().any(|t| t.contains(needle)),
-                "плавающее окно: «{needle}» пропал: {texts:?}"
-            );
+                full.textures_delta.clear();
+                full.shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+        let ctx = egui::Context::default();
+        let material_ctx = egui::Context::default();
+        for docked in [true, false] {
+            session.details.docked = docked;
+            // Первое открытие окна требует кадра для расчёта размеров.
+            world.fog_volume_nodes[0].shader = 0;
+            let _ = run(&ctx, &mut world, &mut session);
+            let texts = run(&ctx, &mut world, &mut session);
+            for needle in [
+                "Туманный объём",
+                "Трансформ (центр сферы)",
+                "Оптические свойства",
+                "Радиус, м",
+                "Плотность",
+            ] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "docked={docked}: «{needle}» пропал: {texts:?}"
+                );
+            }
+            // Выбор формы доступен только при назначенном Volume-графе.
+            assert!(!texts.iter().any(|t| t == "Сфера"));
+            world.fog_volume_nodes[0].shader = 1;
+            world.fog_volume_nodes[0].shadow_steps = 2;
+            if !docked {
+                // Нижние поля материала проверяем в развёрнутом окне.
+                session.capture_float_rect(
+                    crate::editor::WIN_DETAILS,
+                    egui::Rect::from_min_size(egui::pos2(40., 40.), egui::vec2(400., 740.)),
+                );
+            }
+            let _ = run(&material_ctx, &mut world, &mut session);
+            let texts = run(&material_ctx, &mut world, &mut session);
+            for needle in [
+                "Объёмный материал",
+                "Сфера",
+                "Бокс",
+                "Self-shadow distance, м",
+            ] {
+                assert!(
+                    texts.iter().any(|t| t.trim() == needle),
+                    "docked={docked}: «{needle}» пропал: {texts:?}"
+                );
+            }
         }
     }
 }

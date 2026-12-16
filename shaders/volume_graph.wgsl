@@ -123,6 +123,7 @@ fn volume_lighting(world: vec3f, rd: vec3f, g: f32, frag_pos: vec4f, frag_uv: ve
         max(frame.ambient_sky.rgb, vec3f(0.0)) +
         max(frame.ambient_ground.rgb, vec3f(0.0))
     );
+    // Incident and outgoing propagation directions are -l and -rd.
     if (frame.sun_dir.w > 0.0) {
         let l = normalize(frame.sun_dir.xyz);
         let self_shadow = volume_light_transmittance(
@@ -130,7 +131,7 @@ fn volume_lighting(world: vec3f, rd: vec3f, g: f32, frag_pos: vec4f, frag_uv: ve
             i32(volume_params.settings.z + 0.5), frag_pos, frag_uv
         );
         lighting += max(frame.sun_color.rgb, vec3f(0.0))
-            * frame.sun_dir.w * hg_phase(dot(-rd, l), g)
+            * frame.sun_dir.w * hg_phase(dot(rd, l), g)
             * volume_sun_shadow(world) * self_shadow;
     }
     let count = clamp(i32(frame.params.w + 0.5), 0, 32);
@@ -153,7 +154,7 @@ fn volume_lighting(world: vec3f, rd: vec3f, g: f32, frag_pos: vec4f, frag_uv: ve
             min(i32(volume_params.settings.z + 0.5), 2), frag_pos, frag_uv
         );
         lighting += max(pl.color.rgb, vec3f(0.0))
-            * attenuation * hg_phase(dot(-rd, l), g) * shadow * self_shadow;
+            * attenuation * hg_phase(dot(rd, l), g) * shadow * self_shadow;
     }
     return lighting;
 }

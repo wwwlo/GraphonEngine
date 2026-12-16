@@ -80,6 +80,8 @@ fn fs_fog_apply(in: VsOut) -> FogApplyOut {
     let jz = ign(vec3f(vec2f(pix), 0.0)) - 0.5;
     var inscatter = vec3f(0.0);
     var transmittance = 1.0;
+    // Convert view-Z slice thickness to metres along the pixel ray.
+    let ray_scale = length(frustum_ray_view(in.uv));
     for (var i = 0; i < i32(vol_slices); i++) {
         let nd0 = f32(i) / vol_slices;
         let nd1 = f32(i + 1) / vol_slices;
@@ -97,7 +99,7 @@ fn fs_fog_apply(in: VsOut) -> FogApplyOut {
             vec3f(in.uv, (f32(i) + 0.5 + jz) / vol_slices),
             0.0,
         );
-        let seg_meters = seg_nd * (fog_far - near);
+        let seg_meters = seg_nd * (fog_far - near) * ray_scale;
         let extinction = max(froxel.a, 0.0);
         let step_trans = exp(-extinction * seg_meters);
         // Analytic integration of constant coefficients within a froxel:

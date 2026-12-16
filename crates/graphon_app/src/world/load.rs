@@ -414,6 +414,7 @@ impl World {
             play_deformable_original_meshes: None,
             play_deformable_mesh_aliases: Default::default(),
             scene_path: String::new(),
+            play_scene_path: None,
             scene_load_error: None,
             project: crate::project::ProjectSettings::default(),
             project_load_error: None,

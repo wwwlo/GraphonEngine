@@ -212,7 +212,9 @@ fn demo_loop_post() -> ShaderGraph {
                 5,
                 300.0,
                 60.0,
-                SgNodeKind::ConstantScalar { value: 0.5235988 },
+                SgNodeKind::ConstantScalar {
+                    value: std::f32::consts::FRAC_PI_6,
+                },
             ), // 2π/12
             n(6, 460.0, 180.0, SgNodeKind::Multiply),
             n(7, 620.0, 120.0, SgNodeKind::Cos),

@@ -1752,9 +1752,10 @@ mod tests {
     /// тангенты перпендикулярны нормалям.
     #[test]
     fn smooth_normals_averages_by_position() {
+        use std::f32::consts::FRAC_1_SQRT_2;
         let face1 = [0.0f32, 0.0, 1.0]; // tri ABC в плоскости XY
         let face2 = [1.0f32, 0.0, 0.0]; // tri ACD — 90° к ABC (острое ребро)
-        let face3 = [0.0f32, -0.70710678, 0.70710678]; // tri ABE — 45° к ABC
+        let face3 = [0.0f32, -FRAC_1_SQRT_2, FRAC_1_SQRT_2]; // tri ABE — 45° к ABC
         let mk = |p: [f32; 3], n: [f32; 3], uv: [f32; 2]| {
             with_color(
                 [
@@ -1767,7 +1768,7 @@ mod tests {
         let b = [1.0, 0.0, 0.0];
         let c = [0.0, 1.0, 0.0];
         let d = [0.0, 0.0, 1.0];
-        let e = [0.0f32, 0.70710678, 0.70710678];
+        let e = [0.0f32, FRAC_1_SQRT_2, FRAC_1_SQRT_2];
         let front = vec![
             mk(a, face1, [0.0, 0.0]), // 0: A (ABC)
             mk(b, face1, [1.0, 0.0]), // 1: B (ABC, общая с ABE)
