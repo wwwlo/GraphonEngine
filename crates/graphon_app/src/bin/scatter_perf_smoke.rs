@@ -102,6 +102,10 @@ struct Sample {
     instance_pack_ms: f32,
     instance_cached_records: u32,
     instance_repacked_records: u32,
+    instance_total_records: u32,
+    instance_dirty_records: u32,
+    instance_cpu_update_ms: f32,
+    instance_gpu_memory_bytes: u64,
     graph_upload_bytes: u64,
     graph_upload_ranges: u32,
     instance_upload_bytes: u64,
@@ -338,6 +342,23 @@ fn render_frame(
 ) -> (Sample, usize, usize) {
     let update_start = Instant::now();
     world.update(1.0 / 60.0);
+    // Dynamic-instance A/B: move one ordinary render object every frame,
+    // leaving the 11k scatter blades unchanged. No additional GPU buffer is
+    // created; extraction emits one TransformChanged event for the object.
+    if std::env::var("GRAPHON_SCATTER_PERF_DYNAMIC").as_deref() == Ok("1") {
+        if let Some(idx) = world
+            .instances
+            .iter()
+            .position(|o| o.enabled && o.scatter.is_none() && o.grass.is_none())
+        {
+            let previous = world.instances[idx].instance.transform;
+            let moved = glam::Mat4::from_translation(glam::Vec3::new(0.01, 0.0, 0.0)) * previous;
+            world.set_world_transform(idx, moved);
+            if std::env::var("GRAPHON_SCATTER_PERF_EDITOR_TOUCH").as_deref() == Ok("1") {
+                world.touch();
+            }
+        }
+    }
     let update_ms = update_start.elapsed().as_secs_f32() * 1000.0;
     let extract_start = Instant::now();
     let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
@@ -432,6 +453,10 @@ fn render_frame(
         instance_pack_ms: prep.instance_pack_ms,
         instance_cached_records: prep.instance_cached_records,
         instance_repacked_records: prep.instance_repacked_records,
+        instance_total_records: prep.instance_total_records,
+        instance_dirty_records: prep.instance_dirty_records,
+        instance_cpu_update_ms: prep.instance_cpu_update_ms,
+        instance_gpu_memory_bytes: prep.instance_gpu_memory_bytes,
         graph_upload_bytes: prep.graph_upload_bytes,
         graph_upload_ranges: prep.graph_upload_ranges,
         instance_upload_bytes: prep.instance_upload_bytes,
@@ -480,6 +505,96 @@ fn render_frame(
         );
     }
     (sample, instances, grass)
+}
+
+/// Read back the final offscreen frame for exact cache on/off pixel parity.
+fn capture_framebuffer(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    target: &wgpu::Texture,
+    path: &std::path::Path,
+) -> Result<(usize, usize), String> {
+    let bytes_per_row = (WIDTH * 4 + 255) & !255u32;
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("instance cache visual parity readback"),
+        size: u64::from(bytes_per_row) * u64::from(HEIGHT),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: target,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(HEIGHT),
+            },
+        },
+        wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    readback
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|error| format!("GPU poll: {error:?}"))?;
+    rx.recv_timeout(std::time::Duration::from_secs(30))
+        .map_err(|error| format!("readback timeout: {error}"))?
+        .map_err(|error| format!("readback map: {error:?}"))?;
+    let mapped = readback
+        .slice(..)
+        .get_mapped_range()
+        .map_err(|error| format!("readback view: {error:?}"))?;
+    let mut bgra = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
+    for row in 0..HEIGHT as usize {
+        let start = row * bytes_per_row as usize;
+        bgra.extend_from_slice(&mapped[start..start + (WIDTH * 4) as usize]);
+    }
+    drop(mapped);
+    readback.unmap();
+    let nonblack = bgra
+        .chunks_exact(4)
+        .filter(|pixel| u32::from(pixel[0]) + u32::from(pixel[1]) + u32::from(pixel[2]) > 60)
+        .count();
+    let nonopaque = bgra.chunks_exact(4).filter(|pixel| pixel[3] < 255).count();
+    if nonblack < 10_000 {
+        return Err(format!(
+            "invalid empty render target: {nonblack} nonblack pixels"
+        ));
+    }
+    std::fs::write(path, &bgra)
+        .map_err(|error| format!("write readback {}: {error}", path.display()))?;
+    // Inspectable visual artifact without modifying the renderer or shaders.
+    let mut rgba = bgra;
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let png_path = path.with_extension("png");
+    let file = std::fs::File::create(&png_path)
+        .map_err(|error| format!("create {}: {error}", png_path.display()))?;
+    let mut png = png::Encoder::new(std::io::BufWriter::new(file), WIDTH, HEIGHT);
+    png.set_color(png::ColorType::Rgba);
+    png.set_depth(png::BitDepth::Eight);
+    let mut writer = png.write_header().map_err(|error| error.to_string())?;
+    writer
+        .write_image_data(&rgba)
+        .map_err(|error| error.to_string())?;
+    Ok((nonblack, nonopaque))
 }
 
 fn main() {
@@ -533,7 +648,7 @@ fn main() {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
     let view = target.create_view(&Default::default());
@@ -633,6 +748,21 @@ fn main() {
                 grass = current_grass;
                 samples.push(sample);
             }
+            if std::env::var("GRAPHON_SCATTER_PERF_CAPTURE").as_deref() == Ok("1") {
+                let tag = std::env::var("GRAPHON_SCATTER_PERF_TAG")
+                    .unwrap_or_else(|_| "capture".to_owned());
+                let path = std::path::PathBuf::from("artifacts/scatter_perf")
+                    .join(format!("instance_frame_{tag}_{variant}_{camera}.bgra"));
+                std::fs::create_dir_all(path.parent().unwrap()).expect("capture output directory");
+                let (lit, nonopaque) = capture_framebuffer(&device, &queue, &target, &path)
+                    .expect("GPU framebuffer readback");
+                println!(
+                    "VISUAL_CAPTURE {} lit={} nonopaque={}",
+                    path.display(),
+                    lit,
+                    nonopaque,
+                );
+            }
             let rebuilds = samples
                 .iter()
                 .filter(|sample| sample.gi_proxy_rebuilt)
@@ -729,7 +859,7 @@ fn main() {
     let tag = std::env::var("GRAPHON_SCATTER_PERF_TAG").unwrap_or_else(|_| "latest".into());
     let csv_path = out.join(format!("scatter_perf_{tag}.csv"));
     let mut csv = String::from(
-        "variant;camera;frame;instances;grass;update_ms;extract_ms;encode_ms;prep_ms;submit_ms;gpu_ms;gi_key_ms;gi_build_ms;gi_upload_ms;instance_records_ms;instance_pack_ms;custom_params_ms;direct_writes;direct_bytes;gi_proxy_count;gi_proxy_bytes;gi_proxy_needed;gi_proxy_rebuilt;graph_frustum_culled;graph_instances;shadow_graph_instances;graph_bucket_ms;shadow_cpu_ms;shadow_gpu_ms;gbuffer_cpu_ms;gbuffer_gpu_ms;poll_ms;encode_user_q_ms;encode_kernel_q_ms;encode_offcpu_coarse_ms;encode_cycles;submit_cpu_q_ms;submit_offcpu_coarse_ms;poll_cpu_q_ms;poll_offcpu_coarse_ms;cpu_supported;os_diagnostics;os_supported;os_timestamp_ms;system_busy_pct;graphon_cores;brave_cores;brave_processes;thread_wall_ms;thread_user_ms;thread_kernel_ms;thread_offcpu_ms;encode_setup_ms;csm_ms;prepare_uniforms_ms;upload_finish_ms;stages_wall_ms;encode_tail_ms;frame_uniforms_ms;scene_assets_ms;cull_data_ms;belt_writes;belt_bytes;direct_large_writes;instance_cached_records;instance_repacked_records;graph_upload_bytes;graph_upload_ranges;instance_upload_bytes;instance_upload_ranges;instance_resident_bytes;foliage_resident_instances;foliage_resident_bytes;foliage_uploaded_bytes;foliage_upload_ranges;foliage_gpu_cull_input_bytes;foliage_gpu_cull_dispatches\n",
+        "variant;camera;frame;instances;grass;update_ms;extract_ms;encode_ms;prep_ms;submit_ms;gpu_ms;gi_key_ms;gi_build_ms;gi_upload_ms;instance_records_ms;instance_pack_ms;custom_params_ms;direct_writes;direct_bytes;gi_proxy_count;gi_proxy_bytes;gi_proxy_needed;gi_proxy_rebuilt;graph_frustum_culled;graph_instances;shadow_graph_instances;graph_bucket_ms;shadow_cpu_ms;shadow_gpu_ms;gbuffer_cpu_ms;gbuffer_gpu_ms;poll_ms;encode_user_q_ms;encode_kernel_q_ms;encode_offcpu_coarse_ms;encode_cycles;submit_cpu_q_ms;submit_offcpu_coarse_ms;poll_cpu_q_ms;poll_offcpu_coarse_ms;cpu_supported;os_diagnostics;os_supported;os_timestamp_ms;system_busy_pct;graphon_cores;brave_cores;brave_processes;thread_wall_ms;thread_user_ms;thread_kernel_ms;thread_offcpu_ms;encode_setup_ms;csm_ms;prepare_uniforms_ms;upload_finish_ms;stages_wall_ms;encode_tail_ms;frame_uniforms_ms;scene_assets_ms;cull_data_ms;belt_writes;belt_bytes;direct_large_writes;instance_cached_records;instance_repacked_records;graph_upload_bytes;graph_upload_ranges;instance_upload_bytes;instance_upload_ranges;instance_resident_bytes;foliage_resident_instances;foliage_resident_bytes;foliage_uploaded_bytes;foliage_upload_ranges;foliage_gpu_cull_input_bytes;foliage_gpu_cull_dispatches;instance_total_records;instance_dirty_records;instance_cpu_update_ms;instance_gpu_memory_bytes\n",
     );
     for run in &runs {
         for (frame, sample) in run.samples.iter().enumerate() {
@@ -818,7 +948,7 @@ fn main() {
             .unwrap();
             writeln!(
                 csv,
-                ";{};{};{};{};{};{};{};{};{};{};{};{};{}",
+                ";{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{:.6};{}",
                 sample.instance_cached_records,
                 sample.instance_repacked_records,
                 sample.graph_upload_bytes,
@@ -832,6 +962,10 @@ fn main() {
                 sample.foliage_upload_ranges,
                 sample.foliage_gpu_cull_input_bytes,
                 sample.foliage_gpu_cull_dispatches,
+                sample.instance_total_records,
+                sample.instance_dirty_records,
+                sample.instance_cpu_update_ms,
+                sample.instance_gpu_memory_bytes,
             )
             .unwrap();
         }
@@ -850,7 +984,7 @@ fn main() {
             .count();
         write!(
             json,
-            "    {{\"variant\":\"{}\",\"camera\":\"{}\",\"instances\":{},\"grass\":{},\"gi_rebuilds\":{},\"encode_p50\":{:.6},\"encode_p95\":{:.6},\"prep_p50\":{:.6},\"prep_p95\":{:.6},\"extract_p50\":{:.6},\"extract_p95\":{:.6},\"gpu_p50\":{:.6},\"gpu_p95\":{:.6},\"gi_key_p50\":{:.6},\"instance_records_p50\":{:.6},\"instance_pack_p50\":{:.6},\"instance_pack_p95\":{:.6},\"custom_params_p50\":{:.6},\"direct_bytes_p50\":{},\"belt_bytes_p50\":{},\"direct_large_writes_max\":{},\"graph_frustum_culled_p50\":{},\"graph_instances_p50\":{},\"shadow_graph_instances_p50\":{},\"graph_bucket_ms_p50\":{:.6},\"encode_cpu_q_p50\":{:.6},\"encode_cpu_q_p95\":{:.6},\"encode_offcpu_coarse_p95\":{:.6},\"poll_p95\":{:.6},\"setup_p95\":{:.6},\"stages_wall_p95\":{:.6}}}",
+            "    {{\"variant\":\"{}\",\"camera\":\"{}\",\"instances\":{},\"grass\":{},\"gi_rebuilds\":{},\"encode_p50\":{:.6},\"encode_p95\":{:.6},\"prep_p50\":{:.6},\"prep_p95\":{:.6},\"extract_p50\":{:.6},\"extract_p95\":{:.6},\"gpu_p50\":{:.6},\"gpu_p95\":{:.6},\"gi_key_p50\":{:.6},\"instance_records_p50\":{:.6},\"instance_pack_p50\":{:.6},\"instance_pack_p95\":{:.6},\"custom_params_p50\":{:.6},\"direct_bytes_p50\":{},\"belt_bytes_p50\":{},\"direct_large_writes_max\":{},\"graph_frustum_culled_p50\":{},\"graph_instances_p50\":{},\"shadow_graph_instances_p50\":{},\"graph_bucket_ms_p50\":{:.6},\"encode_cpu_q_p50\":{:.6},\"encode_cpu_q_p95\":{:.6},\"encode_offcpu_coarse_p95\":{:.6},\"poll_p95\":{:.6},\"setup_p95\":{:.6},\"stages_wall_p95\":{:.6},\"instance_total_records\":{},\"instance_dirty_p50\":{},\"instance_repacked_p50\":{},\"instance_upload_bytes_p50\":{},\"instance_cpu_update_p50\":{:.6},\"instance_gpu_memory_bytes_p50\":{}}}",
             run.variant,
             run.camera,
             run.instances,
@@ -890,6 +1024,12 @@ fn main() {
             percentile(samples, 0.95, |sample| sample.poll_ms),
             percentile(samples, 0.95, |sample| sample.encode_setup_ms),
             percentile(samples, 0.95, |sample| sample.stages_wall_ms),
+            run.instances,
+            percentile(samples, 0.50, |sample| sample.instance_dirty_records as f32) as u32,
+            percentile(samples, 0.50, |sample| sample.instance_repacked_records as f32) as u32,
+            percentile(samples, 0.50, |sample| sample.instance_upload_bytes as f32) as u64,
+            percentile(samples, 0.50, |sample| sample.instance_cpu_update_ms),
+            percentile(samples, 0.50, |sample| sample.instance_gpu_memory_bytes as f32) as u64,
         )
         .unwrap();
         if run_index + 1 == runs.len() {

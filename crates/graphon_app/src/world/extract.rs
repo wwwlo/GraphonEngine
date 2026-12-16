@@ -1163,10 +1163,14 @@ impl World {
             }
         }
 
-        let (instance_snaps, snapshot_stats) = instance_snaps.finish();
+        let (instance_snaps, mut snapshot_stats) = instance_snaps.finish();
         let foliage = graphon_render::snapshot::FoliageSnapshot::new(
             &instance_snaps,
             snapshot_stats.tables.clone(),
+        )
+        .with_instance_changes(
+            snapshot_stats.revision,
+            std::mem::take(&mut snapshot_stats.instance_changes),
         );
         {
             let mut cache = self.scatter_model_cache.borrow_mut();
@@ -1179,6 +1183,11 @@ impl World {
             cache.profile.metadata_bytes = snapshot_stats.tables.cpu_bytes();
             cache.snapshots.tables = snapshot_stats.tables;
             cache.snapshots.previous = snapshot_stats.batches;
+            // ScatterSnapshotCache is temporarily taken out of its RefCell
+            // during extraction; persist the revision as well as the arrays.
+            // Otherwise every frame restarts at revision 1 and the renderer
+            // correctly refuses to trust the change journal.
+            cache.snapshots.revision = snapshot_stats.revision;
         }
         debug_assert_eq!(camera_visibility.len(), instance_snaps.len());
         // The Forward and Opaque regions contain *base-pass, non-transparent*
@@ -1918,6 +1927,8 @@ struct ScatterSnapshotCache {
     reused: usize,
     rebuilt: usize,
     mesh_blend: bool,
+    instance_changes: Vec<graphon_render::snapshot::InstanceChange>,
+    revision: u64,
 }
 
 struct FoliageSnapshotStats {
@@ -1925,16 +1936,70 @@ struct FoliageSnapshotStats {
     reused: usize,
     rebuilt: usize,
     batches: HashMap<(u64, usize), FoliageBatch>,
+    instance_changes: Vec<graphon_render::snapshot::InstanceChange>,
+    revision: u64,
+}
+
+fn instance_snapshot_change(
+    previous: Option<&InstanceSnapshot>,
+    next: &InstanceSnapshot,
+    index: usize,
+) -> Option<graphon_render::snapshot::InstanceChange> {
+    use graphon_render::snapshot::InstanceChange as Change;
+    let flags = match previous {
+        None => {
+            Change::CREATED | Change::MESH | Change::TRANSFORM | Change::MATERIAL | Change::BOUNDS
+        }
+        Some(old) if old == next => return None,
+        Some(old) => {
+            let mut bits = 0;
+            if old.object_id != next.object_id {
+                bits |= Change::CREATED | Change::REMOVED;
+            }
+            if old.mesh != next.mesh
+                || old.section != next.section
+                || old.sectioned != next.sectioned
+                || old.lod_override != next.lod_override
+            {
+                bits |= Change::MESH | Change::BOUNDS;
+            }
+            if old.model != next.model
+                || old.prev_model != next.prev_model
+                || old.skin_base != next.skin_base
+                || old.morph_weights != next.morph_weights
+            {
+                bits |= Change::TRANSFORM | Change::BOUNDS;
+            }
+            if old.material != next.material || old.refl_probe != next.refl_probe {
+                bits |= Change::MATERIAL;
+            }
+            if old.transparent != next.transparent || old.cast_shadows != next.cast_shadows {
+                bits |= Change::VISIBILITY;
+            }
+            // Fail closed on new InstanceSnapshot fields: never hide an edit.
+            if bits == 0 {
+                bits = Change::BOUNDS;
+            }
+            bits
+        }
+    };
+    Some(Change {
+        index,
+        object_id: next.object_id,
+        flags,
+    })
 }
 
 impl ScatterSnapshotCache {
     fn begin(&mut self, mesh_blend: bool) {
+        self.revision = self.revision.wrapping_add(1).max(1);
         self.cursor = 0;
         self.changed = false;
         self.reused = 0;
         self.rebuilt = 0;
         self.mesh_blend = mesh_blend;
         self.current.clear();
+        self.instance_changes.clear();
         // Full reconstruction is retained as a profiling / regression reference.
         if std::env::var("GRAPHON_FOLIAGE_SNAPSHOT_CACHE").as_deref() == Ok("0") {
             self.previous.clear();
@@ -1947,10 +2012,15 @@ impl ScatterSnapshotCache {
         if !self.mesh_blend {
             value.material.fade_distance = 0.0;
         }
-        if self.cursor == self.instances.len() {
-            self.instances.push(value);
-        } else if self.instances[self.cursor] != value {
-            self.instances[self.cursor] = value;
+        if let Some(change) =
+            instance_snapshot_change(self.instances.get(self.cursor), &value, self.cursor)
+        {
+            self.instance_changes.push(change);
+            if self.cursor == self.instances.len() {
+                self.instances.push(value);
+            } else {
+                self.instances[self.cursor] = value;
+            }
         }
         self.cursor += 1;
     }
@@ -2009,6 +2079,14 @@ impl ScatterSnapshotCache {
             self.tables = Arc::new(build_foliage_tables(&self.current, &self.instances));
         }
         if self.instances.len() > self.cursor {
+            self.instance_changes
+                .extend(self.instances.iter().enumerate().skip(self.cursor).map(
+                    |(index, instance)| graphon_render::snapshot::InstanceChange {
+                        index,
+                        object_id: instance.object_id,
+                        flags: graphon_render::snapshot::InstanceChange::REMOVED,
+                    },
+                ));
             self.instances.truncate(self.cursor);
         }
         (
@@ -2018,6 +2096,8 @@ impl ScatterSnapshotCache {
                 reused: self.reused,
                 rebuilt: self.rebuilt,
                 batches: self.current,
+                instance_changes: self.instance_changes,
+                revision: self.revision,
             },
         )
     }

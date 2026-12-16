@@ -24,6 +24,7 @@ mod encode_plan;
 /// Workgroup compute-куллинга (зеркалит shaders/cull.wgsl).
 // === этап R6: механический вынос без изменения логики ===
 mod frame_data;
+mod instance_database;
 mod renderer_encode;
 mod renderer_prepare;
 mod renderer_service;
@@ -39,6 +40,8 @@ pub use encode_plan::{
 };
 pub use frame_data::*;
 pub(crate) use frame_data::*;
+pub(crate) use instance_database::InstanceDatabase;
+pub use instance_database::InstanceId;
 pub use renderer_service::{EncodeBreakdown, PrepBreakdown, RaySceneStats, Renderer};
 pub(crate) use renderer_service::{
     PREVIEW_AMBIENT_GROUND, PREVIEW_SUN_INTENSITY, PREVIEW_SUN_SIZE,

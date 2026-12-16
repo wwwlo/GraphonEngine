@@ -268,6 +268,10 @@ struct FoliageCullCompute {
     uniforms: wgpu::Buffer,
     enabled: bool,
     reset_density: AtomicBool,
+    /// CPU mirror of the immutable two-word eligibility/restore table.
+    /// GPU writes never target this table, only canonical Object records.
+    restore_mirror: Vec<u32>,
+    uniform_mirror: Option<[u32; 28]>,
 }
 
 impl FoliageCullCompute {
@@ -367,7 +371,16 @@ impl FoliageCullCompute {
             ),
             enabled: false,
             reset_density: AtomicBool::new(true),
+            restore_mirror: Vec::new(),
+            uniform_mirror: None,
         })
+    }
+
+    fn invalidate_bindings(&mut self) {
+        self.binding = None;
+        self.restore_mirror.clear();
+        self.uniform_mirror = None;
+        self.reset_density.store(true, Ordering::Release);
     }
 
     fn prepare(
@@ -385,11 +398,11 @@ impl FoliageCullCompute {
         packed_records: &[f32],
         stride: usize,
         eligible: &[bool],
+        changed_indices: Option<&[usize]>,
         density: FoliageDensitySettings,
         upload: &mut impl FnMut(&wgpu::Buffer, u64, &[u8]),
     ) -> u64 {
         self.enabled = false;
-        self.binding = None;
         let object_count = eligible.len();
         if counts.instances == 0
             || object_count == 0
@@ -420,7 +433,7 @@ impl FoliageCullCompute {
                     | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
-            self.reset_density.store(true, Ordering::Release);
+            self.invalidate_bindings();
         }
         if restore_needed > self.restore_capacity {
             self.restore_capacity = restore_needed.next_power_of_two().min(max / 8);
@@ -430,13 +443,78 @@ impl FoliageCullCompute {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
+            self.invalidate_bindings();
         }
-        let mut words = Vec::with_capacity(object_count * 2);
-        for (i, &can_cull) in eligible.iter().enumerate() {
-            words.push(u32::from(can_cull));
-            words.push(packed_records[i * stride + 76].to_bits());
+        let mut uploaded = 0u64;
+        if self.restore_mirror.len() == object_count * 2 {
+            if let Some(changed) = changed_indices {
+                // A small scene mutation updates only touched Object slots.
+                // Coalesce consecutive 8-byte restore entries; many scattered
+                // changes are cheaper as one full buffer write.
+                let mut modified = Vec::with_capacity(changed.len());
+                for &index in changed {
+                    if index >= object_count {
+                        continue;
+                    }
+                    let word = index * 2;
+                    let pair = [
+                        u32::from(eligible[index]),
+                        packed_records[index * stride + 76].to_bits(),
+                    ];
+                    if self.restore_mirror[word..word + 2] != pair {
+                        self.restore_mirror[word..word + 2].copy_from_slice(&pair);
+                        modified.push(index);
+                    }
+                }
+                modified.sort_unstable();
+                modified.dedup();
+                if modified.len() > 128 {
+                    let data = bytes(&self.restore_mirror);
+                    upload(&self.restore, 0, data);
+                    uploaded += data.len() as u64;
+                } else {
+                    let mut start = 0;
+                    while start < modified.len() {
+                        let mut end = start + 1;
+                        while end < modified.len() && modified[end] == modified[end - 1] + 1 {
+                            end += 1;
+                        }
+                        let range = modified[start] * 2..(modified[end - 1] + 1) * 2;
+                        let data = bytes(&self.restore_mirror[range.clone()]);
+                        upload(&self.restore, (range.start * 4) as u64, data);
+                        uploaded += data.len() as u64;
+                        start = end;
+                    }
+                }
+            } else {
+                // The fallback writer has no authoritative index journal.
+                // Compare compact 8-byte records, not 336-byte Object records.
+                let mut words = Vec::with_capacity(object_count * 2);
+                for (i, &can_cull) in eligible.iter().enumerate() {
+                    words.push(u32::from(can_cull));
+                    words.push(packed_records[i * stride + 76].to_bits());
+                }
+                for range in dirty_ranges(&self.restore_mirror, &words) {
+                    let data = bytes(&words[range.clone()]);
+                    upload(&self.restore, (range.start * 4) as u64, data);
+                    uploaded += data.len() as u64;
+                }
+                self.restore_mirror = words;
+            }
+        } else {
+            // New GPU buffer or a different scene size: initialize all slots
+            // before GPU culling can consume any of them.
+            self.restore_mirror.clear();
+            self.restore_mirror.reserve(object_count * 2);
+            for (i, &can_cull) in eligible.iter().enumerate() {
+                self.restore_mirror.push(u32::from(can_cull));
+                self.restore_mirror
+                    .push(packed_records[i * stride + 76].to_bits());
+            }
+            let data = bytes(&self.restore_mirror);
+            upload(&self.restore, 0, data);
+            uploaded += data.len() as u64;
         }
-        upload(&self.restore, 0, bytes(&words));
         let mut uniform = [0u32; 28];
         for (i, v) in vp.to_cols_array().into_iter().enumerate() {
             uniform[i] = v.to_bits();
@@ -459,33 +537,42 @@ impl FoliageCullCompute {
             density.min_density.to_bits(),
             density.slew_per_frame.to_bits(),
         ]);
-        upload(&self.uniforms, 0, bytes(&uniform));
-        let (regions, parents, leaves, foliage) = tables;
-        let buffers = [
-            canonical_instances,
-            &regions.buffer,
-            &parents.buffer,
-            &leaves.buffer,
-            &foliage.buffer,
-            &self.status,
-            &self.restore,
-            &self.uniforms,
-        ];
-        let entries: Vec<_> = buffers
-            .iter()
-            .enumerate()
-            .map(|(i, buffer)| wgpu::BindGroupEntry {
-                binding: i as u32,
-                resource: buffer.as_entire_binding(),
-            })
-            .collect();
-        self.binding = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("foliage cluster compute group"),
-            layout: &self.layout,
-            entries: &entries,
-        }));
+        if self.uniform_mirror != Some(uniform) {
+            let data = bytes(&uniform);
+            upload(&self.uniforms, 0, data);
+            uploaded += data.len() as u64;
+            self.uniform_mirror = Some(uniform);
+        }
+        // Bind groups reference permanent buffers; reuse them until the
+        // canonical instances buffer or a resident topology table is replaced.
+        if self.binding.is_none() {
+            let (regions, parents, leaves, foliage) = tables;
+            let buffers = [
+                canonical_instances,
+                &regions.buffer,
+                &parents.buffer,
+                &leaves.buffer,
+                &foliage.buffer,
+                &self.status,
+                &self.restore,
+                &self.uniforms,
+            ];
+            let entries: Vec<_> = buffers
+                .iter()
+                .enumerate()
+                .map(|(i, buffer)| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: buffer.as_entire_binding(),
+                })
+                .collect();
+            self.binding = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("foliage cluster compute group"),
+                layout: &self.layout,
+                entries: &entries,
+            }));
+        }
         self.enabled = true;
-        (words.len() * 4 + uniform.len() * 4) as u64
+        uploaded
     }
 
     fn encode(&self, encoder: &mut wgpu::CommandEncoder, counts: FoliageCounts) {
@@ -637,6 +724,7 @@ impl FoliageGpuStorage {
         packed: &[f32],
         stride: usize,
         eligible: &[bool],
+        changed_indices: Option<&[usize]>,
         density: FoliageDensitySettings,
         mut upload: impl FnMut(&wgpu::Buffer, u64, &[u8]),
     ) -> u64 {
@@ -650,6 +738,7 @@ impl FoliageGpuStorage {
                 packed,
                 stride,
                 eligible,
+                changed_indices,
                 density,
                 &mut upload,
             )
@@ -661,8 +750,13 @@ impl FoliageGpuStorage {
     pub(crate) fn disable_gpu_cull(&mut self) {
         if let Some(cull) = &mut self.cull {
             cull.enabled = false;
-            cull.binding = None;
-            cull.reset_density.store(true, Ordering::Release);
+            cull.invalidate_bindings();
+        }
+    }
+
+    pub(crate) fn invalidate_gpu_cull_bindings(&mut self) {
+        if let Some(cull) = &mut self.cull {
+            cull.invalidate_bindings();
         }
     }
 
@@ -719,8 +813,9 @@ impl FoliageGpuStorage {
             ..Default::default()
         };
         let Some(tables) = tables.filter(|tables| !tables.is_empty()) else {
-            if let Some(cull) = &self.cull {
-                cull.reset_density.store(true, Ordering::Release);
+            if let Some(cull) = &mut self.cull {
+                cull.enabled = false;
+                cull.invalidate_bindings();
             }
             self.previous = None;
             self.counts = Default::default();
@@ -732,6 +827,10 @@ impl FoliageGpuStorage {
             || !self.parents.fits(device, tables.parents.len())
             || !self.regions.fits(device, tables.regions.len())
         {
+            if let Some(cull) = &mut self.cull {
+                cull.enabled = false;
+                cull.invalidate_bindings();
+            }
             self.previous = None;
             self.counts = Default::default();
             stats.supported = false;
@@ -745,10 +844,10 @@ impl FoliageGpuStorage {
             stats.counts = self.counts;
             return stats;
         }
-        // A structural/topology mutation can reorder leaf indices. Do not
-        // apply the previous leaf's density to an unrelated spatial cell.
-        if let Some(cull) = &self.cull {
-            cull.reset_density.store(true, Ordering::Release);
+        // A structural/topology mutation can replace the GPU buffers and
+        // reorder leaves. Invalidate the bind group and restore mirror.
+        if let Some(cull) = &mut self.cull {
+            cull.invalidate_bindings();
         }
         let old = self.previous.as_deref();
         self.instances.sync(
@@ -933,6 +1032,7 @@ mod tests {
                 &records,
                 STRIDE,
                 &eligible,
+                None,
                 FoliageDensitySettings {
                     screen_height: 720.0,
                     start_radius_px: 4.0,
@@ -1040,19 +1140,25 @@ mod tests {
             );
             let proj =
                 glam::camera::rh::proj::directx::perspective(70.0f32.to_radians(), 1.0, 0.1, 100.0);
-            let prepared_bytes = gpu.prepare_gpu_cull(
+            let _prepared_bytes = gpu.prepare_gpu_cull(
                 &device,
                 &dense_scene,
                 proj * view,
                 &dense_records,
                 STRIDE,
                 &eligibility,
+                None,
                 settings,
                 |buffer, offset, data| {
                     queue.write_buffer(buffer, offset, data);
                 },
             );
-            assert!(prepared_bytes > 0, "GPU hierarchy culling must be prepared");
+            // An unchanged camera legitimately requires zero CPU uploads:
+            // a persistent bind group and GPU Object database stay ready.
+            assert!(
+                gpu.gpu_cull_is_ready(),
+                "GPU hierarchy culling must be prepared"
+            );
             // Original records are the CPU-authoritative source of motion
             // flags, restored in the GPU pass before the early cull.
             let mut encoder = device.create_command_encoder(&Default::default());

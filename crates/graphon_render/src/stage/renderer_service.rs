@@ -50,6 +50,10 @@ pub struct PrepBreakdown {
     pub instance_cached_records: u32,
     pub instance_repacked_records: u32,
     pub instance_resident_bytes: u64,
+    pub instance_total_records: u32,
+    pub instance_dirty_records: u32,
+    pub instance_cpu_update_ms: f32,
+    pub instance_gpu_memory_bytes: u64,
     pub foliage: crate::foliage::FoliageUploadStats,
     pub custom_params_ms: f32,
     pub gi_proxy_count: u32,
@@ -212,6 +216,27 @@ pub struct Renderer {
     pub(crate) cached_instance_snapshots: Vec<InstanceSnapshot>,
     pub(crate) cached_record_inputs: Vec<super::frame_data::InstanceRecordInput>,
     pub(crate) cached_mesh_generations: Vec<u64>,
+    /// Static scene fast path uses the same canonical GPU instance buffer and
+    /// existing CPU mirror; extraction change batches invalidate it.
+    /// True if no Object record needs CPU-side skin/morph/solver refresh.
+    /// GPU shader deformation itself remains GPU-owned and does not invalidate
+    /// unchanged CPU Object records.
+    pub(crate) cached_instance_fast_safe: bool,
+    /// Indices with a previous-frame moved flag; they must transition back
+    /// to stationary even when World emits no new TransformChanged event.
+    pub(crate) cached_instance_recent_moved: Vec<usize>,
+    /// Stable generational handles resolve to existing dense GPU Object slots.
+    pub(crate) instance_database: InstanceDatabase,
+    pub(crate) cached_instance_revision: u64,
+    pub(crate) cached_instance_scene_serial: u64,
+    pub(crate) cached_instance_scene_version: u64,
+    pub(crate) cached_instance_view_proj: Mat4,
+    pub(crate) cached_instance_lod_enabled: bool,
+    pub(crate) cached_instance_lod_bias: f32,
+    pub(crate) cached_instance_gpu_cull: bool,
+    pub(crate) cached_instance_gpu_eligibility: Vec<bool>,
+    pub(crate) cached_instance_camera_visibility: Vec<u8>,
+    pub(crate) cached_instance_meshes: std::sync::Weak<crate::mesh::MeshLibrary>,
     // CPU mirrors for incremental graph parameter and graph membership uploads.
     pub(crate) graph_pages_cache: Vec<f32>,
     pub(crate) graph_pages_scratch: Vec<f32>,
@@ -482,6 +507,19 @@ impl Renderer {
             cached_instance_snapshots: Vec::new(),
             cached_record_inputs: Vec::new(),
             cached_mesh_generations: Vec::new(),
+            cached_instance_fast_safe: false,
+            cached_instance_recent_moved: Vec::new(),
+            instance_database: InstanceDatabase::default(),
+            cached_instance_revision: 0,
+            cached_instance_scene_serial: 0,
+            cached_instance_scene_version: 0,
+            cached_instance_view_proj: Mat4::IDENTITY,
+            cached_instance_lod_enabled: false,
+            cached_instance_lod_bias: 0.0,
+            cached_instance_gpu_cull: false,
+            cached_instance_gpu_eligibility: Vec::new(),
+            cached_instance_camera_visibility: Vec::new(),
+            cached_instance_meshes: std::sync::Weak::new(),
             graph_pages_cache: Vec::new(),
             graph_pages_scratch: Vec::new(),
             graph_pages_had_content: false,

@@ -1550,12 +1550,41 @@ impl InstanceSnapshots {
     }
 }
 
+/// Coalesced changes to the immutable array emitted during World extraction.
+/// The snapshot index is the existing canonical GPU Object index; object_id is
+/// the stable scene identity. A changed slot may carry multiple flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstanceChange {
+    pub index: usize,
+    pub object_id: u64,
+    pub flags: u8,
+}
+
+impl InstanceChange {
+    pub const CREATED: u8 = 1 << 0;
+    pub const REMOVED: u8 = 1 << 1;
+    pub const TRANSFORM: u8 = 1 << 2;
+    pub const MATERIAL: u8 = 1 << 3;
+    pub const MESH: u8 = 1 << 4;
+    pub const VISIBILITY: u8 = 1 << 5;
+    pub const BOUNDS: u8 = 1 << 6;
+}
+
+#[derive(Clone, Debug)]
+pub struct InstanceChangeBatch {
+    /// Monotonic extraction serial. Gaps indicate dropped snapshots; the
+    /// renderer must fall back to its full consistency check in that case.
+    pub revision: u64,
+    pub events: Arc<[InstanceChange]>,
+}
+
 /// Metadata belongs to one immutable instance array. Mutating a smoke-test
 /// snapshot through the public copy-on-write API invalidates its GPU ranges.
 #[derive(Default)]
 pub struct FoliageSnapshot {
     source: std::sync::Weak<Vec<InstanceSnapshot>>,
     tables: Arc<crate::foliage::FoliageTables>,
+    instance_changes: Option<InstanceChangeBatch>,
 }
 
 impl FoliageSnapshot {
@@ -1563,7 +1592,25 @@ impl FoliageSnapshot {
         Self {
             source: Arc::downgrade(&instances.0),
             tables,
+            instance_changes: None,
         }
+    }
+
+    /// Only extraction-owned snapshots carry authoritative dirty metadata.
+    /// Mutating an InstanceSnapshots clone invalidates the Weak source key.
+    pub fn with_instance_changes(mut self, revision: u64, events: Vec<InstanceChange>) -> Self {
+        self.instance_changes = Some(InstanceChangeBatch {
+            revision,
+            events: events.into(),
+        });
+        self
+    }
+
+    pub fn instance_changes(&self, instances: &InstanceSnapshots) -> Option<&InstanceChangeBatch> {
+        self.source
+            .ptr_eq(&Arc::downgrade(&instances.0))
+            .then_some(())
+            .and(self.instance_changes.as_ref())
     }
 
     pub fn tables(
@@ -1573,6 +1620,31 @@ impl FoliageSnapshot {
         self.source
             .ptr_eq(&Arc::downgrade(&instances.0))
             .then_some(&self.tables)
+    }
+}
+
+#[cfg(test)]
+mod instance_change_batch_tests {
+    use super::*;
+
+    #[test]
+    fn change_batch_tracks_immutable_instance_allocation() {
+        let instances = InstanceSnapshots::from(Vec::new());
+        let meta = FoliageSnapshot::new(&instances, Arc::default()).with_instance_changes(
+            7,
+            vec![InstanceChange {
+                index: 0,
+                object_id: 17,
+                flags: InstanceChange::CREATED | InstanceChange::MESH,
+            }],
+        );
+        let batch = meta.instance_changes(&instances).unwrap();
+        assert_eq!(batch.revision, 7);
+        assert_eq!(batch.events[0].object_id, 17);
+        let mut cow = instances.clone();
+        cow.clear(); // Arc::make_mut clones even an empty shared Vec
+        assert!(meta.instance_changes(&cow).is_none());
+        assert_eq!(meta.instance_changes(&instances).unwrap().events.len(), 1);
     }
 }
 

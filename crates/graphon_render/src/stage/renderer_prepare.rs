@@ -1240,6 +1240,9 @@ impl Renderer {
             // Reallocation invalidates the CPU mirror of every GPU slot.
             self.scratch_instance_data.clear();
             self.instance_gpu_dirty.clear();
+            // The canonical Object buffer handle changed; the hierarchy
+            // bind group must not retain its previous binding.
+            self.resources.foliage_gpu.invalidate_gpu_cull_bindings();
         }
         // GPU-буферы мешей: лениво из библиотеки снапшота (этап 7) — новые
         // файловые меши заливаются при первом кадре с ними, дальше кэш.
@@ -1380,30 +1383,7 @@ impl Renderer {
         // путей спавна мусорный (assets.rs писал Mat4::ZERO). Новый id —
         // moved: консервативно не тестируем свежий объект.
         let instance_start = Instant::now();
-        if self.prev_models.len() > 4 * self.resources.instance_capacity as usize {
-            self.prev_models.clear();
-        }
-        let max_morph_matrices = (u64::from(device.limits().max_storage_buffer_binding_size)
-            .min(device.limits().max_buffer_size)
-            / 64)
-            & !63;
-        let raster_morphs = crate::raster_morph::prepare(
-            snapshot,
-            instance_count,
-            self.prev_view_proj.is_some(),
-            &mut self.prev_morph_weights,
-            max_morph_matrices,
-        );
-        // Keep a single authoritative CPU mirror; static records remain in place.
-        let mut instance_data = std::mem::take(&mut self.scratch_instance_data);
-        let mut record_inputs = std::mem::take(&mut self.scratch_record_inputs);
-        record_inputs.clear();
-        record_inputs.reserve(instance_count);
-        self.last_instance_ids.clear();
-        self.last_instance_ids.reserve(instance_count);
-        // Only the main camera may use the cached grass/scatter hierarchy.
-        // Generated shader graphs are safe only without vertex deformation;
-        // other paths retain their existing per-instance culling behaviour.
+        self.instance_database.begin_frame();
         let gpu_culling_available = std::env::var("GRAPHON_FOLIAGE_GPU_CULL").as_deref() != Ok("0")
             && self.resources.foliage_gpu.supports_gpu_cull();
         let cluster_camera_cull = std::env::var("GRAPHON_SCATTER_CULL").as_deref() != Ok("0")
@@ -1412,256 +1392,515 @@ impl Renderer {
             && !snapshot.occlusion.two_phase
             && (gpu_culling_available || snapshot.camera_visibility.contains(&0));
         let gpu_cluster_cull = cluster_camera_cull && gpu_culling_available;
-        let mut gpu_eligibility = Vec::with_capacity(instance_count);
-        // Shadow volume hierarchy must be independent of main-camera
-        // cluster-cull toggles. Only static, nondeforming objects are safe.
-        let mut shadow_static = Vec::with_capacity(instance_count);
-        let static_graphs: std::collections::HashSet<_> = snapshot
-            .surface_graphs
-            .iter()
-            .filter(|_| cluster_camera_cull)
-            .filter(|graph| graph.code.is_none() && !graph.graph.has_vertex_deformation())
-            .map(|graph| {
-                (
-                    graph.uid,
-                    crate::shader_graph::ShaderGraph::static_hash_of(&graph.statics),
-                )
-            })
-            .collect();
-        let geometry_pass_materials: std::collections::HashSet<_> = snapshot
-            .material_pipelines
-            .iter()
-            .filter(|_| cluster_camera_cull)
-            .filter(|pipeline| {
-                pipeline.passes.iter().any(|pass| {
-                    pass.error.is_none()
-                        && pass.layout.execution == crate::material_pass::PassExecution::Geometry
+        let instance_changes = snapshot.foliage.instance_changes(&snapshot.instances);
+        self.last_prep_breakdown.instance_total_records = instance_count as u32;
+        self.last_prep_breakdown.instance_dirty_records =
+            instance_changes.map_or(instance_count, |batch| {
+                batch
+                    .events
+                    .iter()
+                    .filter(|event| event.index < instance_count)
+                    .count()
+            }) as u32;
+        // The extracted change journal is authoritative only when every
+        // revision was consumed. Structural changes and unknown generations
+        // force the old full consistency path; transform-only updates are
+        // applied directly to existing Object slots without scanning foliage.
+        let stride = crate::resources::INSTANCE_RECORD_SIZE as usize / 4;
+        // TAA jitter changes the raster view-projection every frame without
+        // changing scene LOD or CPU object bounds. Compare the authoritative
+        // *unjittered* camera transform for Object record cache validity;
+        // GPU foliage culling still receives the current jittered matrix.
+        let instance_camera_view_proj = snapshot.camera.view_proj;
+        let structural = crate::snapshot::InstanceChange::CREATED
+            | crate::snapshot::InstanceChange::REMOVED
+            | crate::snapshot::InstanceChange::MESH
+            | crate::snapshot::InstanceChange::MATERIAL;
+        let fast_changes = instance_changes.filter(|batch| {
+            batch.revision == self.cached_instance_revision.wrapping_add(1)
+                && batch.events.iter().all(|event| {
+                    event.index < instance_count
+                        && event.flags != 0
+                        && event.flags & structural == 0
+                        && self.last_instance_ids.get(event.index) == Some(&event.object_id)
                 })
-            })
-            .map(|pipeline| pipeline.uid)
-            .collect();
-        for instance in snapshot.instances.iter().take(instance_count) {
-            let moved =
-                self.prev_models.insert(instance.object_id, instance.model) != Some(instance.model);
-            self.last_instance_ids.push(instance.object_id);
-            let (lod, forced) = self
-                .frame_lods
-                .get(record_inputs.len())
-                .copied()
-                .unwrap_or((0, false));
-            let (bounds_inflate, tess_stage2) = match self.tess_plan.get(&instance.mesh) {
-                Some(entry) => (
-                    entry.inflate,
-                    self.resources
-                        .tess_state(instance.mesh)
-                        .map(|state| state.stage2_active)
-                        .unwrap_or(false),
-                ),
-                None => (0.0, false),
-            };
-            let (morph_base, morph_inflate) = raster_morphs.blocks[record_inputs.len()];
-            let scale = conservative_model_scale(instance.model);
-            let static_candidate = snapshot.meshes.skin_of(instance.mesh).is_none()
-                && instance.morph_weights.is_empty()
-                && instance.material.tess.is_none()
-                && !self.resources.deformable_gpu.is_registered(instance.mesh)
-                && !geometry_pass_materials.contains(&instance.material.material_asset)
-                && (instance.material.shader == 0
-                    || static_graphs
-                        .contains(&(instance.material.shader, instance.material.sg_statics_key)));
-            gpu_eligibility.push(gpu_cluster_cull && static_candidate);
-            shadow_static.push(static_candidate);
-            record_inputs.push(InstanceRecordInput {
-                lod,
-                forced,
-                moved: moved
-                    || morph_base != 0
-                    || snapshot.meshes.skin_of(instance.mesh).is_some()
-                    || self.resources.deformable_gpu.is_registered(instance.mesh),
-                bounds_inflate: bounds_inflate + morph_inflate * scale,
-                tess_stage2,
-                camera_rejected: !gpu_cluster_cull
-                    && cluster_camera_cull
-                    && static_candidate
-                    && snapshot.camera_visibility.get(record_inputs.len()) == Some(&0),
-            });
-        }
-        self.resources.foliage_gpu.set_shadow_static(&shadow_static);
-        let repacked = write_instance_records_incremental(
-            &snapshot.instances[..instance_count],
-            &snapshot.meshes,
-            &record_inputs,
-            &shadow_static,
-            &self.cached_instance_snapshots,
-            &self.cached_record_inputs,
-            &self.cached_mesh_generations,
-            &mut instance_data,
-            &mut self.frame_bounds,
-            &mut self.scratch_instance_changed,
-        );
-        self.last_prep_breakdown.instance_repacked_records = repacked as u32;
-        self.last_prep_breakdown.instance_cached_records = (instance_count - repacked) as u32;
-        // Keep a separate CPU copy: retaining a strong Arc reference to
-        // the extracted snapshot would force full copy-on-write extraction.
-        if self.cached_instance_snapshots.len() != instance_count {
-            self.cached_instance_snapshots.clear();
-            self.cached_instance_snapshots
-                .extend_from_slice(&snapshot.instances[..instance_count]);
+        });
+        let reuse_incremental = fast_changes.is_some()
+            && self.cached_instance_fast_safe
+            && self.cached_instance_scene_serial == snapshot.scene_serial
+            && self.cached_instance_scene_version == snapshot.scene_version
+            && self.cached_instance_view_proj == instance_camera_view_proj
+            && self.cached_instance_lod_enabled == snapshot.lod_enabled
+            && self.cached_instance_lod_bias == snapshot.lod_bias
+            && self.cached_instance_gpu_cull == gpu_cluster_cull
+            && self.cached_instance_gpu_eligibility.len() == instance_count
+            && self.instance_database.count() == instance_count
+            && self.cached_record_inputs.len() == instance_count
+            && self.cached_instance_snapshots.len() == instance_count
+            && self.cached_mesh_generations.len() == instance_count
+            && self.frame_bounds.len() == instance_count
+            && self.scratch_instance_data.len() == instance_count * stride
+            && self.cached_instance_camera_visibility == snapshot.camera_visibility
+            && self
+                .cached_instance_meshes
+                .ptr_eq(&std::sync::Arc::downgrade(&snapshot.meshes))
+            && !snapshot.reset_history
+            && !self.resources.deformable_gpu.is_active()
+            && std::env::var("GRAPHON_INSTANCE_DIRTY_UPLOAD").as_deref() != Ok("0")
+            && std::env::var("GRAPHON_INSTANCE_CHANGE_CACHE").as_deref() != Ok("0");
+        let raster_morphs = if reuse_incremental {
+            crate::raster_morph::RasterMorphFrame {
+                data: Vec::new(),
+                blocks: Vec::new(),
+            }
         } else {
-            for (i, (cached, current)) in self
-                .cached_instance_snapshots
-                .iter_mut()
-                .zip(snapshot.instances.iter().take(instance_count))
-                .enumerate()
-            {
-                if self.scratch_instance_changed[i] {
-                    cached.clone_from(current);
+            let max_morph_matrices = (u64::from(device.limits().max_storage_buffer_binding_size)
+                .min(device.limits().max_buffer_size)
+                / 64)
+                & !63;
+            crate::raster_morph::prepare(
+                snapshot,
+                instance_count,
+                self.prev_view_proj.is_some(),
+                &mut self.prev_morph_weights,
+                max_morph_matrices,
+            )
+        };
+        if reuse_incremental {
+            // Only changed scene slots and last frame's moved slots need a
+            // writer. The other N-1 GPU records, normal matrices and bounds
+            // stay resident. The previous-frame moved bit must be cleared on
+            // the first stationary frame, even without an extract event.
+            let mut dirty_indices = std::mem::take(&mut self.cached_instance_recent_moved);
+            dirty_indices.extend(fast_changes.unwrap().events.iter().map(|event| event.index));
+            dirty_indices.sort_unstable();
+            dirty_indices.dedup();
+            self.scratch_instance_changed.clear();
+            self.scratch_instance_changed.resize(instance_count, false);
+            let mut repacked = 0usize;
+            for index in dirty_indices.iter().copied() {
+                let instance = &snapshot.instances[index];
+                let (lod, forced) = self.frame_lods.get(index).copied().unwrap_or((0, false));
+                let mut input = self.cached_record_inputs[index];
+                input.lod = lod;
+                input.forced = forced;
+                input.moved = self.prev_models.insert(instance.object_id, instance.model)
+                    != Some(instance.model);
+                input.bounds_inflate = self
+                    .tess_plan
+                    .get(&instance.mesh)
+                    .map_or(0.0, |entry| entry.inflate);
+                input.tess_stage2 = self
+                    .resources
+                    .tess_state(instance.mesh)
+                    .is_some_and(|state| state.stage2_active);
+                if input.moved {
+                    self.cached_instance_recent_moved.push(index);
+                }
+                let unchanged = self.cached_instance_snapshots[index] == *instance
+                    && self.cached_record_inputs[index] == input
+                    && self.cached_mesh_generations[index]
+                        == snapshot.meshes.asset(instance.mesh).generation;
+                if unchanged {
+                    continue;
+                }
+                let record = &mut self.scratch_instance_data[index * stride..(index + 1) * stride];
+                self.frame_bounds[index] = write_instance_record(
+                    instance,
+                    &snapshot.meshes,
+                    input.lod,
+                    input.forced,
+                    input.moved,
+                    input.bounds_inflate,
+                    input.tess_stage2,
+                    record,
+                );
+                if input.camera_rejected {
+                    record[3 * 16 + 7 * 4] = -1.0;
+                }
+                self.cached_instance_snapshots[index].clone_from(instance);
+                self.cached_record_inputs[index] = input;
+                self.cached_mesh_generations[index] =
+                    snapshot.meshes.asset(instance.mesh).generation;
+                self.scratch_instance_changed[index] = true;
+                repacked += 1;
+            }
+            // All render passes consume the same canonical Object storage.
+            // Reupload a GPU-refit slot if a previous command touched bounds.
+            let force_full = self.gpu_cluster_cull_last_frame && !gpu_cluster_cull;
+            let ranges = dirty_instance_flag_ranges(
+                instance_count,
+                &self.scratch_instance_changed,
+                &self.instance_gpu_dirty,
+                force_full,
+            );
+            self.instance_gpu_dirty.clear();
+            self.instance_gpu_dirty.resize(instance_count, false);
+            let mut uploaded = 0u64;
+            for range in &ranges {
+                let bytes = frame_uniform_as_bytes(
+                    &self.scratch_instance_data[range.start * stride..range.end * stride],
+                );
+                uploads.write_buffer(
+                    self.resources.instances_buffer(),
+                    range.start as u64 * crate::resources::INSTANCE_RECORD_SIZE,
+                    bytes,
+                );
+                uploaded += bytes.len() as u64;
+            }
+            self.last_prep_breakdown.instance_dirty_records = dirty_indices.len() as u32;
+            self.last_prep_breakdown.instance_repacked_records = repacked as u32;
+            self.last_prep_breakdown.instance_cached_records = (instance_count - repacked) as u32;
+            self.last_prep_breakdown.instance_upload_ranges = ranges.len() as u32;
+            self.last_prep_breakdown.instance_upload_bytes = uploaded;
+            // The canonical storage buffer already contains every other
+            // immutable 336-byte Object record, without CPU matrix work.
+            if gpu_cluster_cull {
+                let bytes = self.resources.foliage_gpu.prepare_gpu_cull(
+                    device,
+                    &self.resources.instances_buffer,
+                    view_proj,
+                    &self.scratch_instance_data,
+                    stride,
+                    &self.cached_instance_gpu_eligibility,
+                    Some(&dirty_indices),
+                    crate::foliage::FoliageDensitySettings::from_env(screen_height),
+                    |buffer, offset, data| uploads.write_buffer(buffer, offset, data),
+                );
+                self.last_prep_breakdown.foliage.uploaded_bytes += bytes;
+                self.last_prep_breakdown.foliage.gpu_cull_input_bytes = bytes;
+                // Four hierarchy kernels are dispatched whenever the cull
+                // binding is valid, including frames with zero input uploads.
+                self.last_prep_breakdown.foliage.gpu_cull_dispatches =
+                    if self.resources.foliage_gpu.gpu_cull_is_ready() {
+                        4
+                    } else {
+                        0
+                    };
+                self.last_prep_breakdown.foliage.resident_bytes =
+                    self.resources.foliage_gpu.resident_bytes();
+            } else {
+                self.resources.foliage_gpu.disable_gpu_cull();
+            }
+            self.gpu_cluster_cull_last_frame = self.resources.foliage_gpu.gpu_cull_is_ready();
+            self.cached_instance_revision = fast_changes.unwrap().revision;
+            self.last_prep_breakdown.instance_resident_bytes =
+                self.resources.instance_capacity * crate::resources::INSTANCE_RECORD_SIZE;
+            self.last_prep_breakdown.instance_gpu_memory_bytes =
+                self.last_prep_breakdown.instance_resident_bytes;
+            self.last_prep_breakdown.instance_pack_ms =
+                instance_start.elapsed().as_secs_f32() * 1000.0;
+            self.last_prep_breakdown.instance_records_ms =
+                self.last_prep_breakdown.instance_pack_ms;
+            self.last_prep_breakdown.instance_cpu_update_ms =
+                self.last_prep_breakdown.instance_pack_ms;
+        } else {
+            if self.prev_models.len() > 4 * self.resources.instance_capacity as usize {
+                self.prev_models.clear();
+            }
+            // Keep a single authoritative CPU mirror; static records remain in place.
+            let mut instance_data = std::mem::take(&mut self.scratch_instance_data);
+            let mut record_inputs = std::mem::take(&mut self.scratch_record_inputs);
+            record_inputs.clear();
+            record_inputs.reserve(instance_count);
+            self.last_instance_ids.clear();
+            self.last_instance_ids.reserve(instance_count);
+            // Only the main camera may use the cached grass/scatter hierarchy.
+            // Generated shader graphs are safe only without vertex deformation;
+            // other paths retain their existing per-instance culling behaviour.
+            let mut gpu_eligibility = Vec::with_capacity(instance_count);
+            // Shadow volume hierarchy must be independent of main-camera
+            // cluster-cull toggles. Only static, nondeforming objects are safe.
+            let mut shadow_static = Vec::with_capacity(instance_count);
+            let mut fast_safe = snapshot.skin_palette.is_empty();
+            let static_graphs: std::collections::HashSet<_> = snapshot
+                .surface_graphs
+                .iter()
+                .filter(|_| cluster_camera_cull)
+                .filter(|graph| graph.code.is_none() && !graph.graph.has_vertex_deformation())
+                .map(|graph| {
+                    (
+                        graph.uid,
+                        crate::shader_graph::ShaderGraph::static_hash_of(&graph.statics),
+                    )
+                })
+                .collect();
+            let geometry_pass_materials: std::collections::HashSet<_> = snapshot
+                .material_pipelines
+                .iter()
+                .filter(|_| cluster_camera_cull)
+                .filter(|pipeline| {
+                    pipeline.passes.iter().any(|pass| {
+                        pass.error.is_none()
+                            && pass.layout.execution
+                                == crate::material_pass::PassExecution::Geometry
+                    })
+                })
+                .map(|pipeline| pipeline.uid)
+                .collect();
+            for instance in snapshot.instances.iter().take(instance_count) {
+                let moved = self.prev_models.insert(instance.object_id, instance.model)
+                    != Some(instance.model);
+                self.last_instance_ids.push(instance.object_id);
+                let (lod, forced) = self
+                    .frame_lods
+                    .get(record_inputs.len())
+                    .copied()
+                    .unwrap_or((0, false));
+                let (bounds_inflate, tess_stage2) = match self.tess_plan.get(&instance.mesh) {
+                    Some(entry) => (
+                        entry.inflate,
+                        self.resources
+                            .tess_state(instance.mesh)
+                            .map(|state| state.stage2_active)
+                            .unwrap_or(false),
+                    ),
+                    None => (0.0, false),
+                };
+                let (morph_base, morph_inflate) = raster_morphs.blocks[record_inputs.len()];
+                let scale = conservative_model_scale(instance.model);
+                fast_safe &= snapshot.meshes.skin_of(instance.mesh).is_none()
+                    && snapshot.meshes.asset(instance.mesh).morphs.is_none()
+                    && !self.resources.deformable_gpu.is_registered(instance.mesh);
+                let static_candidate = snapshot.meshes.skin_of(instance.mesh).is_none()
+                    && instance.morph_weights.is_empty()
+                    && instance.material.tess.is_none()
+                    && !self.resources.deformable_gpu.is_registered(instance.mesh)
+                    && !geometry_pass_materials.contains(&instance.material.material_asset)
+                    && (instance.material.shader == 0
+                        || static_graphs.contains(&(
+                            instance.material.shader,
+                            instance.material.sg_statics_key,
+                        )));
+                gpu_eligibility.push(gpu_cluster_cull && static_candidate);
+                shadow_static.push(static_candidate);
+                record_inputs.push(InstanceRecordInput {
+                    lod,
+                    forced,
+                    moved: moved
+                        || morph_base != 0
+                        || snapshot.meshes.skin_of(instance.mesh).is_some()
+                        || self.resources.deformable_gpu.is_registered(instance.mesh),
+                    bounds_inflate: bounds_inflate + morph_inflate * scale,
+                    tess_stage2,
+                    camera_rejected: !gpu_cluster_cull
+                        && cluster_camera_cull
+                        && static_candidate
+                        && snapshot.camera_visibility.get(record_inputs.len()) == Some(&0),
+                });
+            }
+            self.resources.foliage_gpu.set_shadow_static(&shadow_static);
+            let repacked = write_instance_records_incremental(
+                &snapshot.instances[..instance_count],
+                &snapshot.meshes,
+                &record_inputs,
+                &shadow_static,
+                &self.cached_instance_snapshots,
+                &self.cached_record_inputs,
+                &self.cached_mesh_generations,
+                &mut instance_data,
+                &mut self.frame_bounds,
+                &mut self.scratch_instance_changed,
+            );
+            self.last_prep_breakdown.instance_repacked_records = repacked as u32;
+            self.last_prep_breakdown.instance_cached_records = (instance_count - repacked) as u32;
+            // Keep a separate CPU copy: retaining a strong Arc reference to
+            // the extracted snapshot would force full copy-on-write extraction.
+            if self.cached_instance_snapshots.len() != instance_count {
+                self.cached_instance_snapshots.clear();
+                self.cached_instance_snapshots
+                    .extend_from_slice(&snapshot.instances[..instance_count]);
+            } else {
+                for (i, (cached, current)) in self
+                    .cached_instance_snapshots
+                    .iter_mut()
+                    .zip(snapshot.instances.iter().take(instance_count))
+                    .enumerate()
+                {
+                    if self.scratch_instance_changed[i] {
+                        cached.clone_from(current);
+                    }
                 }
             }
-        }
-        self.cached_record_inputs.clear();
-        self.cached_record_inputs.extend_from_slice(&record_inputs);
-        self.cached_mesh_generations.clear();
-        self.cached_mesh_generations.extend(
-            snapshot
-                .instances
-                .iter()
-                .take(instance_count)
-                .map(|instance| snapshot.meshes.asset(instance.mesh).generation),
-        );
-        let stride = crate::resources::INSTANCE_RECORD_SIZE as usize / 4;
-        // Object.bounds follows 3 matrices and 3 vec4 material fields.
-        // Keep the CPU and GPU copies identical. A missing pose is fail-open.
-        const BOUNDS_OFFSET: usize = 60;
-        for (i, instance) in snapshot.instances.iter().take(instance_count).enumerate() {
-            // GPU solver positions are authoritative and only GPU resident.
-            // Until the GPU reduction for this frame is consumed, bounds from
-            // the rest mesh must NEVER be used to reject an object.
-            // Infinity explicitly marks an unbounded dynamic instance:
-            // CPU/GPU frustum and occlusion tests fail open, including CSM,
-            // point shadow and two-phase Hi-Z.
-            if self.resources.deformable_gpu.is_registered(instance.mesh) {
-                let bounds = [0.0, 0.0, 0.0, f32::INFINITY];
+            self.cached_record_inputs.clear();
+            self.cached_record_inputs.extend_from_slice(&record_inputs);
+            self.cached_mesh_generations.clear();
+            self.cached_mesh_generations.extend(
+                snapshot
+                    .instances
+                    .iter()
+                    .take(instance_count)
+                    .map(|instance| snapshot.meshes.asset(instance.mesh).generation),
+            );
+            let stride = crate::resources::INSTANCE_RECORD_SIZE as usize / 4;
+            // Object.bounds follows 3 matrices and 3 vec4 material fields.
+            // Keep the CPU and GPU copies identical. A missing pose is fail-open.
+            const BOUNDS_OFFSET: usize = 60;
+            for (i, instance) in snapshot.instances.iter().take(instance_count).enumerate() {
+                // GPU solver positions are authoritative and only GPU resident.
+                // Until the GPU reduction for this frame is consumed, bounds from
+                // the rest mesh must NEVER be used to reject an object.
+                // Infinity explicitly marks an unbounded dynamic instance:
+                // CPU/GPU frustum and occlusion tests fail open, including CSM,
+                // point shadow and two-phase Hi-Z.
+                if self.resources.deformable_gpu.is_registered(instance.mesh) {
+                    let bounds = [0.0, 0.0, 0.0, f32::INFINITY];
+                    self.frame_bounds[i] = bounds;
+                    let at = i * stride + BOUNDS_OFFSET;
+                    instance_data[at..at + 4].copy_from_slice(&bounds);
+                    // The solver stream is already FINAL as soon as it is
+                    // published, even before its raster buffers are allocated.
+                    // Suppress skin/morph/tessellation and force LOD0 on the first
+                    // Play frame too; otherwise geometry can be transformed twice.
+                    // Object.params.y = skin base. For deformables params5.y is
+                    // repurposed because tessellation is disabled: low 31 bits =
+                    // topology generation, high bit = previous-context reset.
+                    // params5.z remains the final local-space marker.
+                    let record = &mut instance_data[i * stride..(i + 1) * stride];
+                    record[65] = 0.0;
+                    let (generation, reset_vertex_history) = self
+                        .resources
+                        .deformable_gpu
+                        .vertex_composition_state(instance.mesh)
+                        .unwrap_or((0, true));
+                    let composition_word = generation | (u32::from(reset_vertex_history) << 31);
+                    record[77] = f32::from_bits(composition_word);
+                    record[78] = -2.0;
+                    continue;
+                }
+                let asset = snapshot.meshes.asset(instance.mesh);
+                if asset.skin.is_none() {
+                    continue;
+                }
+                let (_, morph_inflate) = raster_morphs.blocks[i];
+                let tess_inflate = self
+                    .tess_plan
+                    .get(&instance.mesh)
+                    .map_or(0.0, |entry| entry.inflate);
+                let bounds = skinned_world_sphere(
+                    asset,
+                    instance,
+                    &snapshot.skin_palette,
+                    morph_inflate,
+                    tess_inflate,
+                )
+                .unwrap_or([0.0, 0.0, 0.0, f32::INFINITY]);
                 self.frame_bounds[i] = bounds;
                 let at = i * stride + BOUNDS_OFFSET;
                 instance_data[at..at + 4].copy_from_slice(&bounds);
-                // The solver stream is already FINAL as soon as it is
-                // published, even before its raster buffers are allocated.
-                // Suppress skin/morph/tessellation and force LOD0 on the first
-                // Play frame too; otherwise geometry can be transformed twice.
-                // Object.params.y = skin base. For deformables params5.y is
-                // repurposed because tessellation is disabled: low 31 bits =
-                // topology generation, high bit = previous-context reset.
-                // params5.z remains the final local-space marker.
-                let record = &mut instance_data[i * stride..(i + 1) * stride];
-                record[65] = 0.0;
-                let (generation, reset_vertex_history) = self
+            }
+            // params6.w packs the 5-bit reflection probe code plus morph palette base.
+            for (i, (record, (base, _))) in instance_data
+                .chunks_exact_mut(stride)
+                .zip(&raster_morphs.blocks)
+                .enumerate()
+            {
+                let code = record[stride - 1].to_bits() & 31;
+                let base = if self
                     .resources
                     .deformable_gpu
-                    .vertex_composition_state(instance.mesh)
-                    .unwrap_or((0, true));
-                let composition_word = generation | (u32::from(reset_vertex_history) << 31);
-                record[77] = f32::from_bits(composition_word);
-                record[78] = -2.0;
-                continue;
+                    .is_registered(snapshot.instances[i].mesh)
+                {
+                    0
+                } else {
+                    *base
+                };
+                record[stride - 1] = f32::from_bits(code | (base << 5));
             }
-            let asset = snapshot.meshes.asset(instance.mesh);
-            if asset.skin.is_none() {
-                continue;
-            }
-            let (_, morph_inflate) = raster_morphs.blocks[i];
-            let tess_inflate = self
-                .tess_plan
-                .get(&instance.mesh)
-                .map_or(0.0, |entry| entry.inflate);
-            let bounds = skinned_world_sphere(
-                asset,
-                instance,
-                &snapshot.skin_palette,
-                morph_inflate,
-                tess_inflate,
-            )
-            .unwrap_or([0.0, 0.0, 0.0, f32::INFINITY]);
-            self.frame_bounds[i] = bounds;
-            let at = i * stride + BOUNDS_OFFSET;
-            instance_data[at..at + 4].copy_from_slice(&bounds);
-        }
-        // params6.w packs the 5-bit reflection probe code plus morph palette base.
-        for (i, (record, (base, _))) in instance_data
-            .chunks_exact_mut(stride)
-            .zip(&raster_morphs.blocks)
-            .enumerate()
-        {
-            let code = record[stride - 1].to_bits() & 31;
-            let base = if self
-                .resources
-                .deformable_gpu
-                .is_registered(snapshot.instances[i].mesh)
-            {
-                0
+            if gpu_cluster_cull {
+                let bytes = self.resources.foliage_gpu.prepare_gpu_cull(
+                    device,
+                    &self.resources.instances_buffer,
+                    view_proj,
+                    &instance_data,
+                    stride,
+                    &gpu_eligibility,
+                    None,
+                    crate::foliage::FoliageDensitySettings::from_env(screen_height),
+                    |buffer, offset, data| uploads.write_buffer(buffer, offset, data),
+                );
+                self.last_prep_breakdown.foliage.uploaded_bytes += bytes;
+                self.last_prep_breakdown.foliage.gpu_cull_input_bytes = bytes;
+                // Four hierarchy kernels are dispatched whenever the cull
+                // binding is valid, including frames with zero input uploads.
+                self.last_prep_breakdown.foliage.gpu_cull_dispatches =
+                    if self.resources.foliage_gpu.gpu_cull_is_ready() {
+                        4
+                    } else {
+                        0
+                    };
+                self.last_prep_breakdown.foliage.resident_bytes =
+                    self.resources.foliage_gpu.resident_bytes();
             } else {
-                *base
-            };
-            record[stride - 1] = f32::from_bits(code | (base << 5));
-        }
-        if gpu_cluster_cull {
-            let bytes = self.resources.foliage_gpu.prepare_gpu_cull(
-                device,
-                &self.resources.instances_buffer,
-                view_proj,
-                &instance_data,
-                stride,
-                &gpu_eligibility,
-                crate::foliage::FoliageDensitySettings::from_env(screen_height),
-                |buffer, offset, data| uploads.write_buffer(buffer, offset, data),
+                self.resources.foliage_gpu.disable_gpu_cull();
+            }
+            self.last_prep_breakdown.instance_pack_ms =
+                instance_start.elapsed().as_secs_f32() * 1000.0;
+            self.scratch_record_inputs = record_inputs;
+            self.cached_instance_recent_moved = self
+                .scratch_record_inputs
+                .iter()
+                .enumerate()
+                .filter_map(|(index, input)| input.moved.then_some(index))
+                .collect();
+            // GPU cluster pass mutates the canonical params5.x lane. If camera
+            // cluster culling is disabled, or unsupported after being active,
+            // restore CPU-authoritative records once before other passes consume
+            // this pool. Camera movement while GPU culling stays enabled is
+            // handled by the compute restore table without a full CPU upload.
+            let gpu_now = self.resources.foliage_gpu.gpu_cull_is_ready();
+            let restore_gpu_markers = self.gpu_cluster_cull_last_frame && !gpu_now;
+            self.gpu_cluster_cull_last_frame = gpu_now; // Pages avoid a queue write per blade while preserving unchanged
+                                                        // records in the existing GPU storage across frames. Bitwise equality
+                                                        // is required: some floating-point lanes carry packed integer bits.
+            let force_full = std::env::var("GRAPHON_INSTANCE_DIRTY_UPLOAD").as_deref() == Ok("0")
+                || restore_gpu_markers;
+            let ranges = dirty_instance_flag_ranges(
+                instance_count,
+                &self.scratch_instance_changed,
+                &self.instance_gpu_dirty,
+                force_full,
             );
-            self.last_prep_breakdown.foliage.uploaded_bytes += bytes;
-            self.last_prep_breakdown.foliage.gpu_cull_input_bytes = bytes;
-            self.last_prep_breakdown.foliage.gpu_cull_dispatches = if bytes != 0 { 4 } else { 0 };
-            self.last_prep_breakdown.foliage.resident_bytes =
-                self.resources.foliage_gpu.resident_bytes();
-        } else {
-            self.resources.foliage_gpu.disable_gpu_cull();
+            self.instance_gpu_dirty.clear();
+            self.instance_gpu_dirty.resize(instance_count, false);
+            self.last_prep_breakdown.instance_upload_ranges = ranges.len() as u32;
+            self.last_prep_breakdown.instance_resident_bytes =
+                self.resources.instance_capacity * crate::resources::INSTANCE_RECORD_SIZE;
+            self.last_prep_breakdown.instance_upload_bytes = 0;
+            for range in ranges {
+                let bytes = frame_uniform_as_bytes(
+                    &instance_data[range.start * stride..range.end * stride],
+                );
+                uploads.write_buffer(
+                    self.resources.instances_buffer(),
+                    range.start as u64 * crate::resources::INSTANCE_RECORD_SIZE,
+                    bytes,
+                );
+                self.last_prep_breakdown.instance_upload_bytes += bytes.len() as u64;
+            }
+            self.last_prep_breakdown.instance_records_ms =
+                instance_start.elapsed().as_secs_f32() * 1000.0;
+            self.scratch_instance_data = instance_data;
+            self.instance_database
+                .reconcile(snapshot.scene_serial, &snapshot.instances[..instance_count]);
+            self.cached_instance_fast_safe = fast_safe;
+            self.cached_instance_revision = instance_changes.map_or(0, |batch| batch.revision);
+            self.cached_instance_scene_serial = snapshot.scene_serial;
+            self.cached_instance_scene_version = snapshot.scene_version;
+            self.cached_instance_view_proj = instance_camera_view_proj;
+            self.cached_instance_lod_enabled = snapshot.lod_enabled;
+            self.cached_instance_lod_bias = snapshot.lod_bias;
+            self.cached_instance_gpu_cull = gpu_cluster_cull;
+            self.cached_instance_gpu_eligibility
+                .clone_from(&gpu_eligibility);
+            self.cached_instance_camera_visibility
+                .clone_from(&snapshot.camera_visibility);
+            self.cached_instance_meshes = std::sync::Arc::downgrade(&snapshot.meshes);
+            self.last_prep_breakdown.instance_cpu_update_ms =
+                self.last_prep_breakdown.instance_pack_ms;
+            self.last_prep_breakdown.instance_gpu_memory_bytes =
+                self.last_prep_breakdown.instance_resident_bytes;
         }
-        self.last_prep_breakdown.instance_pack_ms = instance_start.elapsed().as_secs_f32() * 1000.0;
-        self.scratch_record_inputs = record_inputs;
-        // GPU cluster pass mutates the canonical params5.x lane. If camera
-        // cluster culling is disabled, or unsupported after being active,
-        // restore CPU-authoritative records once before other passes consume
-        // this pool. Camera movement while GPU culling stays enabled is
-        // handled by the compute restore table without a full CPU upload.
-        let gpu_now = self.resources.foliage_gpu.gpu_cull_is_ready();
-        let restore_gpu_markers = self.gpu_cluster_cull_last_frame && !gpu_now;
-        self.gpu_cluster_cull_last_frame = gpu_now; // Pages avoid a queue write per blade while preserving unchanged
-                                                    // records in the existing GPU storage across frames. Bitwise equality
-                                                    // is required: some floating-point lanes carry packed integer bits.
-        let force_full = std::env::var("GRAPHON_INSTANCE_DIRTY_UPLOAD").as_deref() == Ok("0")
-            || restore_gpu_markers;
-        let ranges = dirty_instance_flag_ranges(
-            instance_count,
-            &self.scratch_instance_changed,
-            &self.instance_gpu_dirty,
-            force_full,
-        );
-        self.instance_gpu_dirty.clear();
-        self.instance_gpu_dirty.resize(instance_count, false);
-        self.last_prep_breakdown.instance_upload_ranges = ranges.len() as u32;
-        self.last_prep_breakdown.instance_resident_bytes =
-            self.resources.instance_capacity * crate::resources::INSTANCE_RECORD_SIZE;
-        self.last_prep_breakdown.instance_upload_bytes = 0;
-        for range in ranges {
-            let bytes =
-                frame_uniform_as_bytes(&instance_data[range.start * stride..range.end * stride]);
-            uploads.write_buffer(
-                self.resources.instances_buffer(),
-                range.start as u64 * crate::resources::INSTANCE_RECORD_SIZE,
-                bytes,
-            );
-            self.last_prep_breakdown.instance_upload_bytes += bytes.len() as u64;
-        }
-        self.last_prep_breakdown.instance_records_ms =
-            instance_start.elapsed().as_secs_f32() * 1000.0;
-        self.scratch_instance_data = instance_data;
 
         // Кастомные параметры поверхностей (42a): блок на инстанс-снапшот —
         // built-in (object_id, surface_index, instance, material_slot) +
