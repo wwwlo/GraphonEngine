@@ -1171,7 +1171,8 @@ impl World {
         .with_instance_changes(
             snapshot_stats.revision,
             std::mem::take(&mut snapshot_stats.instance_changes),
-        );
+        )
+        .with_procedural_scatter(std::sync::Arc::new(self.procedural_scatter_snapshot()));
         {
             let mut cache = self.scatter_model_cache.borrow_mut();
             cache.profile.snapshot_ms = snapshot_start.elapsed().as_secs_f32() * 1000.0;
@@ -1213,6 +1214,29 @@ impl World {
             if has_forward && has_opaque && has_fade {
                 break;
             }
+        }
+        // GPU-only procedural layers have no per-blade InstanceSnapshots.
+        // Their standard mesh/material variants must still enable the same
+        // depth, G-Buffer, forward and alpha-depth stages as CPU instances.
+        if let Some(scatter) = foliage.procedural_scatter(&instance_snaps) {
+            for (_, region, count) in scatter
+                .render_memberships()
+                .expect("procedural scatter material/membership validation")
+            {
+                if count > 0 {
+                    match region {
+                        0 => has_opaque = true,
+                        2 => has_forward = true,
+                        _ => {}
+                    }
+                }
+            }
+            has_fade |= scatter.variants.iter().any(|variant| {
+                scatter
+                    .templates
+                    .get(variant.indices[0] as usize)
+                    .is_some_and(|prototype| prototype[82] > 0.0)
+            });
         }
         // Многопроходные материалы: pass-графы идут в те же surface_graphs
         // (варианты компилирует отдельный ensure), pass-chain — в снапшот.

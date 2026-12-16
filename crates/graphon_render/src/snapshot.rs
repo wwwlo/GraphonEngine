@@ -1585,6 +1585,8 @@ pub struct FoliageSnapshot {
     source: std::sync::Weak<Vec<InstanceSnapshot>>,
     tables: Arc<crate::foliage::FoliageTables>,
     instance_changes: Option<InstanceChangeBatch>,
+    /// Immutable GPU-only procedural tile descriptors, tied to this snapshot.
+    procedural_scatter: Option<Arc<crate::procedural_scatter::ScatterScene>>,
 }
 
 impl FoliageSnapshot {
@@ -1593,7 +1595,29 @@ impl FoliageSnapshot {
             source: Arc::downgrade(&instances.0),
             tables,
             instance_changes: None,
+            procedural_scatter: None,
         }
+    }
+
+    /// Attach procedural candidate ranges without producing CPU InstanceSnapshots.
+    pub fn with_procedural_scatter(
+        mut self,
+        scene: Arc<crate::procedural_scatter::ScatterScene>,
+    ) -> Self {
+        self.procedural_scatter = Some(scene);
+        self
+    }
+
+    /// A clone-on-write mutation invalidates GPU tile ownership just as it
+    /// invalidates foliage hierarchy and instance dirty metadata.
+    pub fn procedural_scatter(
+        &self,
+        instances: &InstanceSnapshots,
+    ) -> Option<&crate::procedural_scatter::ScatterScene> {
+        self.source
+            .ptr_eq(&Arc::downgrade(&instances.0))
+            .then_some(())
+            .and(self.procedural_scatter.as_deref())
     }
 
     /// Only extraction-owned snapshots carry authoritative dirty metadata.
@@ -2475,7 +2499,9 @@ mod strict_camera_policy_tests {
     #[test]
     fn legacy_dithering_migrates_and_new_blocks_are_independent() {
         let old = serde_yaml_ng::to_string(&ShadowSettings::default()).unwrap();
-        let old = format!("{old}denoiser:\n  enabled: true\n  complementary_alpha: true\n  camera_two_frame: true\n  max_history: 16\n  atrous_iterations: 5\n");
+        let old = format!(
+            "{old}denoiser:\n  enabled: true\n  complementary_alpha: true\n  camera_two_frame: true\n  max_history: 16\n  atrous_iterations: 5\n"
+        );
         let mut settings: ShadowSettings = serde_yaml_ng::from_str(&old).unwrap();
         assert!(settings.dithering.strict_camera());
         assert_eq!(settings.dithering.max_history, 2);

@@ -401,6 +401,7 @@ fn scatter_host_expands_to_type_instances() {
             z_offset_max: 0.0,
         }],
         layers: vec![GesScatterLayer {
+            procedural_tiles: Vec::new(),
             type_index: 0,
             points: vec![GesGrassPoint {
                 pos: [0.0, 0.0, 0.0],
@@ -490,6 +491,7 @@ fn scatter_instances_have_derived_object_ids() {
             z_offset_max: 0.0,
         }],
         layers: vec![GesScatterLayer {
+            procedural_tiles: Vec::new(),
             type_index: 0,
             points: vec![
                 GesGrassPoint {
@@ -599,6 +601,7 @@ fn scatter_variants_expand_to_own_meshes() {
     scene.objects[0].scatter = Some(SceneScatterHost {
         types: vec![ty],
         layers: vec![GesScatterLayer {
+            procedural_tiles: Vec::new(),
             type_index: 0,
             points: vec![point(1), point(0), point(9)], // 9 — битый индекс
         }],
@@ -650,6 +653,7 @@ fn scatter_point_baked_scale_is_honored() {
             z_offset_max: 0.0,
         }],
         layers: vec![GesScatterLayer {
+            procedural_tiles: Vec::new(),
             type_index: 0,
             points: vec![
                 GesGrassPoint {
@@ -717,6 +721,7 @@ fn scatter_type_z_offset_shifts_instances() {
             z_offset_max: 1.5,
         }],
         layers: vec![GesScatterLayer {
+            procedural_tiles: Vec::new(),
             type_index: 0,
             points: vec![
                 GesGrassPoint {

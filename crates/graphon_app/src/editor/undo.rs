@@ -333,6 +333,14 @@ pub(crate) enum Command {
         before: Vec<GesGrassPoint>,
         after: Vec<GesGrassPoint>,
     },
+    /// Procedural tile authoring: one discrete edit/erase is one reversible
+    /// transaction. No generated GPU instance is stored in the Undo stack.
+    ScatterProceduralTiles {
+        idx: usize,
+        layer: usize,
+        before: Vec<crate::scene::GesScatterTile>,
+        after: Vec<crate::scene::GesScatterTile>,
+    },
     /// Правка стоящих точек слоя жестом Scale/Attraction (порт
     /// ObjectPainterWindow_v2): значения «было → стало» попарно — undo
     /// заменяет каждое «стало» на «было», redo — наоборот. Пары
@@ -1238,6 +1246,27 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             host.layers[layer].points = if undo { before.clone() } else { after.clone() };
             world.touch();
         }
+        Command::ScatterProceduralTiles {
+            idx,
+            layer,
+            ref before,
+            ref after,
+        } => {
+            let object = world
+                .instances
+                .get_mut(idx)
+                .ok_or("scatter host not found")?;
+            let host = object
+                .scatter
+                .as_mut()
+                .ok_or("scatter component not found")?;
+            let target = host
+                .layers
+                .get_mut(layer)
+                .ok_or("scatter layer not found")?;
+            target.procedural_tiles = if undo { before.clone() } else { after.clone() };
+            world.touch();
+        }
         Command::ScatterModify {
             idx,
             layer,
@@ -1626,6 +1655,24 @@ impl EditorSession {
             before,
             after,
         });
+    }
+
+    /// Procedural GPU tile changes retain only compact tile descriptors.
+    pub(crate) fn push_scatter_procedural_tiles(
+        &mut self,
+        idx: usize,
+        layer: usize,
+        before: Vec<crate::scene::GesScatterTile>,
+        after: Vec<crate::scene::GesScatterTile>,
+    ) {
+        if before != after {
+            self.push(Command::ScatterProceduralTiles {
+                idx,
+                layer,
+                before,
+                after,
+            });
+        }
     }
 
     /// Правка стоящих точек слоя жестом Scale/Attraction: слияние по
@@ -3066,6 +3113,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         ScatterStroke { paint: true, .. } => "Расселение: посадка слоя".into(),
         ScatterStroke { paint: false, .. } => "Расселение: вырывание слоя".into(),
         ScatterFill { .. } => "Расселение: заливка слоя".into(),
+        ScatterProceduralTiles { .. } => "Расселение: GPU-тайлы".into(),
         ScatterModify { .. } => "Расселение: правка точек".into(),
         AnimRig { .. } => "Риг: ограничения и IK".into(),
         AnimClip { .. } => "Правка клипа анимации".into(),

@@ -25,6 +25,7 @@ pub mod paint;
 pub mod pose_mod;
 pub mod preview;
 pub mod probe;
+pub mod procedural_scatter;
 pub mod simulation_billboard;
 pub mod simulation_mesh_lod;
 pub mod vertex_composition;

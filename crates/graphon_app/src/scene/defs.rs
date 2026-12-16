@@ -2068,16 +2068,103 @@ pub(crate) fn default_scatter_noise_tile() -> f32 {
     25.0
 }
 
-/// Слой расселения (Э7): один тип инстансов и его точки. Точки локальные
-/// (ездиют с хостом), нормаль поверхности запечена в точку — как у поля
-/// травы. Общий для авторского и файлового вида: ссылок не содержит.
+/// Sparse procedural density/exclusion painting. Every stamp is a small
+/// authoring event, not an array of generated grass instances.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct GesScatterMaskStroke {
+    pub center_xz: [f32; 2],
+    pub radius: f32,
+    pub strength: f32,
+    /// 0 = paint density, 1 = erase density, 2 = exclude.
+    pub mode: u32,
+}
+impl Default for GesScatterMaskStroke {
+    fn default() -> Self {
+        Self {
+            center_xz: [0.0, 0.0],
+            radius: 1.0,
+            strength: 1.0,
+            mode: 0,
+        }
+    }
+}
+
+/// Optional edit for a virtual (TileId, LocalId) instance. Only edited
+/// instances acquire CPU records, not the rest of the generated vegetation.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct GesScatterVirtualOverride {
+    pub local_id: u32,
+    pub offset: [f32; 3],
+    pub scale_multiplier: f32,
+    pub yaw_offset: f32,
+    pub excluded: bool,
+}
+impl Default for GesScatterVirtualOverride {
+    fn default() -> Self {
+        Self {
+            local_id: 0,
+            offset: [0.0; 3],
+            scale_multiplier: 1.0,
+            yaw_offset: 0.0,
+            excluded: false,
+        }
+    }
+}
+
+/// Data-driven scatter tile in world space. Tiles store authored density,
+/// surface limits and a stable seed; generated transforms live on the GPU.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct GesScatterTile {
+    pub id: u64,
+    pub seed: u32,
+    pub generation: u32,
+    /// Number of deterministic candidate slots (before density rejection).
+    pub candidate_count: u32,
+    /// Probability in [0,1] applied after height/slope restrictions.
+    pub density: f32,
+    pub bounds_min: [f32; 3],
+    pub bounds_max: [f32; 3],
+    pub slope_min_deg: f32,
+    pub slope_max_deg: f32,
+    /// Persistent sparse density/exclusion brush stamps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mask_strokes: Vec<GesScatterMaskStroke>,
+    /// Overrides are keyed by stable virtual LocalId.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<GesScatterVirtualOverride>,
+}
+impl Default for GesScatterTile {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            seed: 0,
+            generation: 0,
+            candidate_count: 0,
+            density: 1.0,
+            bounds_min: [-5.0, 0.0, -5.0],
+            bounds_max: [5.0, 0.0, 5.0],
+            slope_min_deg: 0.0,
+            slope_max_deg: 90.0,
+            mask_strokes: Vec::new(),
+            overrides: Vec::new(),
+        }
+    }
+}
+
+/// One scatter type and its authoring overrides. Legacy point placement
+/// remains editable; procedural tiles never require one CPU entity per blade.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct GesScatterLayer {
-    /// Индекс типа в `SceneScatterHost::types` / `GesScatterHost::types`.
+    /// Index into SceneScatterHost::types / GesScatterHost::types.
     #[serde(default)]
     pub type_index: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<GesGrassPoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub procedural_tiles: Vec<GesScatterTile>,
 }
 
 /// Хост расселения на объекте (Э7, модель ScatterHost): слои произвольных

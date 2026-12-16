@@ -123,6 +123,12 @@ impl Renderer {
         photo: bool,
     ) -> Mat4 {
         self.last_prep_breakdown = Default::default();
+        if self.scatter_gpu.is_none()
+            && crate::procedural_scatter::attached_scene(snapshot)
+                .is_some_and(|scene| !scene.tiles.is_empty())
+        {
+            self.scatter_gpu = Some(crate::procedural_scatter::GpuScatter::new(device, queue));
+        }
         self.gpu_prep_pairs.clear();
         self.resources.tess_prepared_for_rt = false;
         let num_lights = snapshot.lights.len().min(MAX_POINT_LIGHTS) as u32;
@@ -1227,9 +1233,12 @@ impl Renderer {
                 });
         // Reserve room for every live instance before constructing uploads.
         let instance_count = snapshot.instances.len();
+        // CPU extraction and its persistent record mirror cover only authored
+        // objects. GPU procedural candidates occupy disjoint Object tail slots.
+        let resident_count = crate::procedural_scatter::total_instance_slots(snapshot);
         if self
             .resources
-            .ensure_instance_capacity(device, instance_count as u64)
+            .ensure_instance_capacity(device, resident_count as u64)
         {
             // Previous-frame feedback no longer belongs to the new slot pool.
             self.occl_flags_ready = None;

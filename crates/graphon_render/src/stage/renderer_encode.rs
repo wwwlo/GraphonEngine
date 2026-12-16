@@ -678,17 +678,28 @@ impl Renderer {
         self.resources
             .ensure_cull_capacity(device, mesh_count as u64);
         self.resources.set_frame_mesh_count(mesh_count);
+        let gpu_scatter_has_graphs = crate::procedural_scatter::attached_scene(snapshot)
+            .is_some_and(|scene| {
+                scene
+                    .variants
+                    .iter()
+                    .any(|v| v.indices[2] != 0 || v.indices[3] != 0)
+            });
+        // GPU-generated Shader Graph indices use tile-level camera visibility.
+        // The two-phase CPU SG eligibility table has no per-blade entries;
+        // never enable it until the GPU SG eligibility/late-list path exists.
         let two_phase = snapshot.occlusion.two_phase
-            && snapshot.occlusion.active(snapshot.instances.len())
+            && snapshot
+                .occlusion
+                .active(crate::procedural_scatter::total_instance_slots(snapshot))
+            && !gpu_scatter_has_graphs
             && !crate::passes::gbuffer::override_mode(snapshot.debug_view.mode());
         self.resources.frame_two_phase = two_phase;
         let mut args = vec![0u32; cull_header_args_words(mesh_count as u64) as usize];
         args[0] = mesh_count as u32;
         // Слово 1 — живое число инстансов: cs_cull охраняется им, а не
         // arrayLength (буфер всегда на полный пул, хвост — протухшие записи).
-        args[1] = snapshot
-            .instances
-            .len()
+        args[1] = crate::procedural_scatter::total_instance_slots(snapshot)
             .min(self.resources.instance_capacity as usize) as u32;
         args[2] = self.resources.instance_capacity as u32;
         args[3] =
@@ -730,6 +741,21 @@ impl Renderer {
                     0
                 };
                 membership[region * mesh_count + mesh] += 1;
+            }
+            if let Some(scatter) = crate::procedural_scatter::attached_scene(snapshot) {
+                for (mesh, region, count) in scatter
+                    .render_memberships()
+                    .expect("procedural scatter cull memberships must be valid")
+                {
+                    assert!(
+                        (mesh as usize) < mesh_count,
+                        "GPU scatter mesh is not in the mesh library"
+                    );
+                    membership[region as usize * mesh_count + mesh as usize] = membership
+                        [region as usize * mesh_count + mesh as usize]
+                        .checked_add(count)
+                        .expect("GPU scatter cull membership overflow");
+                }
             }
             for region in 0..3 {
                 for mesh in 0..mesh_count {
@@ -775,6 +801,24 @@ impl Renderer {
                     0
                 };
                 counts[region * slots + mesh * resources::CULL_LOD_MAX as usize + lod] += 1;
+            }
+        }
+        if !gpu_lod {
+            if let Some(scatter) = crate::procedural_scatter::attached_scene(snapshot) {
+                for (mesh, region, count) in scatter
+                    .render_memberships()
+                    .expect("procedural scatter cull memberships must be valid")
+                {
+                    assert!(
+                        (mesh as usize) < mesh_count,
+                        "GPU scatter mesh is not in the mesh library"
+                    );
+                    let slot =
+                        region as usize * slots + mesh as usize * resources::CULL_LOD_MAX as usize;
+                    counts[slot] = counts[slot]
+                        .checked_add(count)
+                        .expect("GPU scatter cull capacity overflow");
+                }
             }
         }
         let offsets = resources::cull_compact_ranges(
@@ -1492,6 +1536,10 @@ impl Renderer {
         if !graph_dirty_upload || self.graph_region_scratch_had_draws {
             region.fill(0);
         }
+        // One 16-byte command per procedural SG draw chunk. A follow-up
+        // compute pass fills the camera/shadow graph index lists on the GPU.
+        let mut procedural_graph_spans: Vec<crate::procedural_scatter::ScatterGraphSpan> =
+            Vec::new();
         self.resources.graph_draws.clear();
         self.resources.glass_graph_draws.clear();
         self.resources.planar_glass_draws.clear();
@@ -1703,6 +1751,124 @@ impl Renderer {
                 }
             }
         }
+        // GPU-procedural Shader Graph instances: create only one CPU
+        // draw descriptor per spatial tile/256-instance chunk. The actual
+        // per-instance transform AND per-draw index list are generated in
+        // WGSL, never copied from World as individual InstanceSnapshots.
+        if let Some(scatter) = crate::procedural_scatter::attached_scene(snapshot) {
+            for tile in &scatter.tiles {
+                let scatter_variant = &scatter.variants[tile.slots[2] as usize];
+                let shader_uid = u64::from(scatter_variant.indices[2])
+                    | (u64::from(scatter_variant.indices[3]) << 32);
+                if shader_uid == 0 || tile.slots[1] == 0 {
+                    continue;
+                }
+                let graph = snapshot
+                    .surface_graphs
+                    .iter()
+                    .find(|graph| graph.uid == shader_uid)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "GPU scatter Shader Graph {} is missing from frame variants",
+                            shader_uid
+                        )
+                    });
+                let graph_static_key =
+                    crate::shader_graph::ShaderGraph::static_hash_of(&graph.statics);
+                let vi = *variant_of
+                    .get(&(shader_uid, graph_static_key))
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "GPU scatter SG {} static variant {} was not compiled",
+                            shader_uid, graph_static_key
+                        )
+                    });
+                let template = &scatter.templates[scatter_variant.indices[0] as usize];
+                let mesh = template[64] as u32;
+                assert!(
+                    (mesh as usize) < mesh_count,
+                    "GPU scatter Shader Graph refers to a missing mesh"
+                );
+                let asset = snapshot.meshes.asset(crate::mesh::MeshId(mesh));
+                let min = glam::Vec3::new(
+                    tile.origin_extent[0],
+                    tile.height_slope[0],
+                    tile.origin_extent[1],
+                );
+                let max = glam::Vec3::new(
+                    tile.origin_extent[0] + tile.origin_extent[2],
+                    tile.height_slope[1],
+                    tile.origin_extent[1] + tile.origin_extent[3],
+                );
+                let center = (min + max) * 0.5;
+                let radius = (max - min).length() * 0.5 + template[63].max(0.0) * tile.scale_yaw[1];
+                // For SG vertex deformation (wind, raw WGSL) the authored
+                // base-mesh sphere is not conservative. Fail open instead of
+                // culling animated grass using its rest-pose bounds.
+                let known_bounds = safe_graphs.contains(&(shader_uid, graph_static_key));
+                let visible = !camera_cull
+                    || !known_bounds
+                    || camera_frustum
+                        .as_ref()
+                        .is_none_or(|frustum| frustum.contains_sphere(center, radius));
+                if !visible {
+                    continue;
+                }
+                let distance = (center - snapshot.camera.position).length().max(0.01);
+                let screen_radius = radius * snapshot.camera.proj.y_axis.y.abs() / distance;
+                let lod = if snapshot.lod_enabled {
+                    super::frame_data::select_lod_level(
+                        screen_radius,
+                        asset.lod_count().min(resources::CULL_LOD_MAX as usize),
+                        0.0,
+                        0,
+                    )
+                } else {
+                    0
+                };
+                let (first_index, index_count) = asset.lod_absolute_range(lod).unwrap_or((0, 0));
+                if index_count == 0 {
+                    panic!("GPU scatter Shader Graph mesh has no LOD indices");
+                }
+                let page = page_of_entry.get(&(shader_uid, graph.params_key)).copied();
+                let mut local = 0u32;
+                while local < tile.slots[1] {
+                    assert!(
+                        slot < resources::MAX_GRAPH_DRAWS,
+                        "GPU scatter Shader Graph exhausts camera draw slots"
+                    );
+                    let count = (tile.slots[1] - local).min(resources::GRAPH_SLOT_ENTRIES as u32);
+                    let byte_offset = resources::cull_graph_slot_bytes(
+                        mesh_count as u64,
+                        slot,
+                        self.resources.instance_capacity,
+                    );
+                    procedural_graph_spans.push(crate::procedural_scatter::ScatterGraphSpan {
+                        first_object: snapshot.instances.len() as u32,
+                        first_candidate: tile.slots[0] + local,
+                        output_word: byte_offset / 4,
+                        count,
+                    });
+                    self.resources.graph_draws.push(resources::GraphDraw {
+                        variant: vi,
+                        mesh,
+                        byte_offset,
+                        params_offset: resources::sg_params_page_offset(slot),
+                        count,
+                        first_index,
+                        index_count,
+                        lod: lod as u8,
+                        depth: distance * distance,
+                    });
+                    if let Some(values) = page {
+                        pages[slot * page_floats..slot * page_floats + page_floats]
+                            .copy_from_slice(values);
+                    }
+                    slot += 1;
+                    local += count;
+                }
+            }
+        }
         // The shader guards rounded workgroups using the live slot count.
         // MaterialPass geometry appends more camera slots later; remember the
         // surface prefix and patch the header once those draws are known.
@@ -1876,6 +2042,83 @@ impl Renderer {
                         .copy_from_slice(src);
                 }
                 shadow_slot += 1;
+            }
+        }
+        // Procedural SG shadow casters use their graph's own alpha-cutout
+        // and vertex deformation pipeline (same path as authored SG meshes).
+        // GPU fills shadow index lists after the host's upload belt writes.
+        if let Some(scatter) = crate::procedural_scatter::attached_scene(snapshot) {
+            for tile in &scatter.tiles {
+                let scatter_variant = &scatter.variants[tile.slots[2] as usize];
+                let shader_uid = u64::from(scatter_variant.indices[2])
+                    | (u64::from(scatter_variant.indices[3]) << 32);
+                if shader_uid == 0 || tile.slots[1] == 0 {
+                    continue;
+                }
+                let template = &scatter.templates[scatter_variant.indices[0] as usize];
+                if template[59] <= 0.5 {
+                    continue;
+                }
+                let graph = snapshot
+                    .surface_graphs
+                    .iter()
+                    .find(|graph| graph.uid == shader_uid)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "GPU scatter shadow Shader Graph {} missing from variants",
+                            shader_uid
+                        )
+                    });
+                let static_key = crate::shader_graph::ShaderGraph::static_hash_of(&graph.statics);
+                let vi = *variant_of
+                    .get(&(shader_uid, static_key))
+                    .expect("GPU scatter shadow shader variant is not compiled");
+                let mesh = template[64] as u32;
+                let asset = snapshot.meshes.asset(crate::mesh::MeshId(mesh));
+                let (first_index, index_count) = asset.lod_absolute_range(0).unwrap_or((0, 0));
+                if index_count == 0 {
+                    panic!("GPU scatter Shader Graph shadow mesh has no indices");
+                }
+                let src = page_of_entry.get(&(shader_uid, graph.params_key)).copied();
+                let mut local = 0u32;
+                while local < tile.slots[1] {
+                    assert!(
+                        shadow_slot < resources::MAX_SHADOW_GRAPH_DRAWS,
+                        "GPU procedural Shader Graph shadow slots overflow"
+                    );
+                    let count = (tile.slots[1] - local).min(resources::GRAPH_SLOT_ENTRIES as u32);
+                    let byte_offset = resources::cull_shadow_graph_slot_bytes(
+                        mesh_count as u64,
+                        shadow_slot,
+                        self.resources.instance_capacity,
+                    );
+                    procedural_graph_spans.push(crate::procedural_scatter::ScatterGraphSpan {
+                        first_object: snapshot.instances.len() as u32,
+                        first_candidate: tile.slots[0] + local,
+                        output_word: byte_offset / 4,
+                        count,
+                    });
+                    let page = resources::SG_SHADOW_PARAM_BASE + shadow_slot;
+                    self.resources
+                        .shadow_graph_draws
+                        .push(resources::GraphDraw {
+                            variant: vi,
+                            mesh,
+                            byte_offset,
+                            params_offset: resources::sg_params_page_offset(page),
+                            count,
+                            first_index,
+                            index_count,
+                            lod: 0,
+                            depth: 0.0,
+                        });
+                    if let Some(values) = src {
+                        pages[page * page_floats..page * page_floats + page_floats]
+                            .copy_from_slice(values);
+                    }
+                    shadow_slot += 1;
+                    local += count;
+                }
             }
         }
         // MaterialPass: порядок alpha/premultiplied должен быть корректен
@@ -2330,13 +2573,33 @@ impl Renderer {
         let (section_base, total_slots) = resources::shadow_section_bases(mesh_slots);
         // One CPU traversal computes the full eligible population for
         // every shadow mesh/section slot. See the pure helper regression tests.
-        let slot_counts = resources::shadow_caster_counts(
+        let mut slot_counts = resources::shadow_caster_counts(
             &snapshot.instances[..snapshot
                 .instances
                 .len()
                 .min(self.resources.instance_capacity as usize)],
             &section_base,
         );
+        if let Some(scatter) = crate::procedural_scatter::attached_scene(snapshot) {
+            for tile in &scatter.tiles {
+                let variant = &scatter.variants[tile.slots[2] as usize];
+                let template = &scatter.templates[variant.indices[0] as usize];
+                if template[59] <= 0.5 {
+                    continue;
+                }
+                let mesh = template[64] as usize;
+                assert!(
+                    mesh + 1 < section_base.len(),
+                    "GPU shadow caster mesh out of range"
+                );
+                // Procedural tiles use whole-mesh geometry, never CPU mesh
+                // section buckets. The final per-mesh slot is the whole mesh.
+                let whole_slot = section_base[mesh + 1] as usize - 1;
+                slot_counts[whole_slot] = slot_counts[whole_slot]
+                    .checked_add(tile.slots[1])
+                    .expect("procedural scatter shadow list capacity overflow");
+            }
+        }
         let (slot_prefix, max_binding_words) = resources::shadow_list_prefix(&slot_counts);
         let volume_list_words = u64::from(*slot_prefix.last().unwrap_or(&0));
         self.resources.ensure_shadow_cull_capacity(
@@ -2419,9 +2682,7 @@ impl Renderer {
                     * resources::CULL_ARGS_STRIDE) as usize
         ];
         shadow_args[0] = volumes as u32;
-        shadow_args[1] = snapshot
-            .instances
-            .len()
+        shadow_args[1] = crate::procedural_scatter::total_instance_slots(snapshot)
             .min(self.resources.instance_capacity as usize) as u32;
         shadow_args[2] = mesh_count as u32;
         shadow_args[3] = total_slots;
@@ -2574,6 +2835,32 @@ impl Renderer {
             slot_prefix,
             live_draw_pairs,
         );
+        if !procedural_graph_spans.is_empty() {
+            let first_object = snapshot.instances.len() as u32;
+            let object_capacity = self.resources.instance_capacity;
+            let cull_buffer = self.resources.cull_buffer();
+            let generator = self
+                .scatter_gpu
+                .as_mut()
+                .expect("procedural SG generator must be initialized before cull preparation");
+            // FrameUploads first writes the CPU cull/header/pipeline slots,
+            // then generates only the procedural graph index ranges on GPU.
+            uploads.encode_after_upload(device, |encoder| {
+                generator
+                    .encode_graph_slots(
+                        device,
+                        queue,
+                        encoder,
+                        cull_buffer,
+                        first_object,
+                        object_capacity,
+                        &procedural_graph_spans,
+                    )
+                    .unwrap_or_else(|error| {
+                        panic!("GPU procedural Shader Graph draw-list preparation failed: {error}")
+                    });
+            });
+        }
     }
 
     /// Неизменяемый срез рендерера для кодирования диапазона стадий (этап 4):

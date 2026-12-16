@@ -169,6 +169,107 @@ fn variant_scene(base: &SceneData, stride: usize) -> SceneData {
     scene
 }
 
+/// Temporary test_terrain GPU variant: bake the already painted legacy
+/// points into compact spatial tile statistics exactly once during fixture
+/// preparation. The runtime world has no per-blade CPU grass transforms.
+/// Bounds follow the actual scene/parent transform, not assumed local axes.
+fn procedural_variant_scene(
+    base: &SceneData,
+    transforms: &std::collections::HashMap<u64, glam::Mat4>,
+    factor: u32,
+) -> SceneData {
+    #[derive(Default)]
+    struct TileStats {
+        count: u32,
+        height_sum: f64,
+    }
+    let mut scene = base.clone();
+    let tile_size_override = std::env::var("GRAPHON_SCATTER_GPU_TILE_SIZE")
+        .ok()
+        .and_then(|value| value.parse::<f32>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0);
+    let mut generated = 0u64;
+    let mut total_tiles = 0usize;
+    for object in &mut scene.objects {
+        let Some(host) = &mut object.scatter else {
+            continue;
+        };
+        let transform = transforms
+            .get(&object.id)
+            .copied()
+            .unwrap_or(glam::Mat4::IDENTITY);
+        for (layer_index, layer) in host.layers.iter_mut().enumerate() {
+            if layer.points.is_empty() {
+                continue;
+            }
+            let tile_size = tile_size_override.unwrap_or_else(|| {
+                host.types
+                    .get(layer.type_index)
+                    .map_or(8.0, |kind| kind.noise_tile.max(1.0))
+            });
+            let slopes = host
+                .types
+                .get(layer.type_index)
+                .map(|kind| (kind.slope_min_deg, kind.slope_max_deg))
+                .unwrap_or((0.0, 90.0));
+            let mut buckets = std::collections::BTreeMap::<(i32, i32), TileStats>::new();
+            for point in &layer.points {
+                let position = transform.transform_point3(glam::Vec3::from_array(point.pos));
+                if !position.is_finite() {
+                    continue;
+                }
+                let cell = (
+                    (position.x / tile_size).floor() as i32,
+                    (position.z / tile_size).floor() as i32,
+                );
+                let stats = buckets.entry(cell).or_default();
+                stats.count = stats.count.checked_add(1).expect("too many tile points");
+                stats.height_sum += f64::from(position.y);
+            }
+            layer.procedural_tiles.clear();
+            for ((x, z), stats) in buckets {
+                let mut value = object.id ^ ((layer_index as u64 + 1) << 48);
+                value ^= ((x as u32 as u64) << 32) | (z as u32 as u64);
+                value = value.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                value ^= value >> 31;
+                let candidate_count = stats
+                    .count
+                    .checked_mul(factor)
+                    .expect("procedural density requires more than u32 candidates per tile");
+                let height = (stats.height_sum / f64::from(stats.count)) as f32;
+                layer
+                    .procedural_tiles
+                    .push(graphon_app::scene::GesScatterTile {
+                        id: value,
+                        seed: (value >> 32) as u32,
+                        generation: 1,
+                        candidate_count,
+                        density: 1.0,
+                        bounds_min: [x as f32 * tile_size, height, z as f32 * tile_size],
+                        bounds_max: [
+                            (x as f32 + 1.0) * tile_size,
+                            height,
+                            (z as f32 + 1.0) * tile_size,
+                        ],
+                        slope_min_deg: slopes.0,
+                        slope_max_deg: slopes.1,
+                        ..Default::default()
+                    });
+                generated += u64::from(candidate_count);
+                total_tiles += 1;
+            }
+            layer.points.clear();
+            layer.points.shrink_to_fit();
+        }
+    }
+    eprintln!(
+        "PROCEDURAL_SCATTER_CONVERSION factor={factor} tiles={total_tiles} GPU candidates={generated}"
+    );
+    scene
+}
+
 fn percentile(samples: &[Sample], fraction: f32, value: impl Fn(&Sample) -> f32) -> f32 {
     let mut values: Vec<f32> = samples.iter().map(value).collect();
     values.sort_by(f32::total_cmp);
@@ -660,18 +761,40 @@ fn main() {
     let registry = AssetRegistry::scan(Path::new(ASSETS_ROOT));
     let text = std::fs::read_to_string("assets/scenes/test_terrain.ges").expect("scene read");
     let base = SceneData::from_ges_str(&text, &registry).expect("scene parse");
-    let variants = [
-        ("full_no_cull", base.clone()),
-        ("full", base.clone()),
-        ("no_scatter", variant_scene(&base, 0)),
-        ("sixteenth", variant_scene(&base, 16)),
-        ("quarter", variant_scene(&base, 4)),
-    ];
+    let gpu_variants = std::env::var("GRAPHON_SCATTER_PERF_GPU").as_deref() == Ok("1");
+    let mut variants = if gpu_variants {
+        vec![("full", base.clone())]
+    } else {
+        vec![
+            ("full_no_cull", base.clone()),
+            ("full", base.clone()),
+            ("no_scatter", variant_scene(&base, 0)),
+            ("sixteenth", variant_scene(&base, 16)),
+            ("quarter", variant_scene(&base, 4)),
+        ]
+    };
+    if gpu_variants {
+        // Resolve parent transforms through the actual world hierarchy once.
+        // Subsequent measured frames carry only tile descriptors, no points.
+        let reference = World::from_scene_in(&base, &registry);
+        let transforms: std::collections::HashMap<u64, glam::Mat4> = reference
+            .instances
+            .iter()
+            .map(|object| (object.id, object.instance.transform))
+            .collect();
+        drop(reference);
+        variants.push(("gpu_x1", procedural_variant_scene(&base, &transforms, 1)));
+        variants.push(("gpu_x4", procedural_variant_scene(&base, &transforms, 4)));
+        variants.push(("gpu_x16", procedural_variant_scene(&base, &transforms, 16)));
+    }
     // Stage-9 isolated A/B mode: both runs render exactly the same variant
     // and fixed camera instead of averaging unrelated scene densities.
     let only_variant = std::env::var("GRAPHON_SCATTER_PERF_ONLY_VARIANT").ok();
     let only_camera = std::env::var("GRAPHON_SCATTER_PERF_ONLY_CAMERA").ok();
     let mut runs = Vec::new();
+    let mut gpu_csv = String::from(
+        "variant,camera,frame,scatter_tile_count,scatter_generated_instances,scatter_generation_gpu_ms,scatter_cpu_update_ms,scatter_gpu_resident_bytes,scatter_cpu_instance_count,scatter_dirty_tiles,scatter_regenerated_tiles,scatter_overflow_count,scatter_generation_dispatches,scatter_active_instances\\n",
+    );
 
     for (variant, scene) in variants {
         if only_variant.as_deref().is_some_and(|only| only != variant) {
@@ -746,6 +869,31 @@ fn main() {
                 );
                 instances = current_instances;
                 grass = current_grass;
+                if gpu_variants {
+                    let metric = renderer.procedural_scatter_metrics();
+                    assert_eq!(
+                        metric.scatter_overflow_count, 0,
+                        "GPU scatter must never silently discard candidates"
+                    );
+                    let gpu_ms = metric
+                        .scatter_generation_gpu_ms
+                        .map_or_else(|| "unavailable".to_owned(), |value| format!("{value:.6}"));
+                    let active = metric
+                        .scatter_active_instances
+                        .map_or_else(|| "pending".to_owned(), |value| value.to_string());
+                    gpu_csv.push_str(&format!(
+                        "{variant},{camera},{frame},{},{},{gpu_ms},{:.5},{},{},{},{},{},{},{active}\\n",
+                        metric.scatter_tile_count,
+                        metric.scatter_generated_instances,
+                        metric.scatter_cpu_update_ms,
+                        metric.scatter_gpu_resident_bytes,
+                        metric.scatter_cpu_instance_count,
+                        metric.scatter_dirty_tiles,
+                        metric.scatter_regenerated_tiles,
+                        metric.scatter_overflow_count,
+                        metric.scatter_generation_dispatches,
+                    ));
+                }
                 samples.push(sample);
             }
             if std::env::var("GRAPHON_SCATTER_PERF_CAPTURE").as_deref() == Ok("1") {
@@ -971,6 +1119,13 @@ fn main() {
         }
     }
     std::fs::write(&csv_path, csv).expect("CSV write");
+    if gpu_variants {
+        std::fs::write(
+            out.join(format!("scatter_gpu_test_terrain_{tag}.csv")),
+            gpu_csv,
+        )
+        .expect("procedural GPU scatter CSV write");
+    }
 
     let json_path = out.join(format!("scatter_perf_{tag}.json"));
     let mut json = format!(

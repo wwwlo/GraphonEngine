@@ -1920,6 +1920,7 @@ mod tests {
             layers: vec![
                 Default::default(),
                 crate::scene::GesScatterLayer {
+                    procedural_tiles: Vec::new(),
                     type_index: 1,
                     points: Vec::new(),
                 },
@@ -2021,6 +2022,7 @@ mod tests {
             layers: vec![
                 Default::default(),
                 crate::scene::GesScatterLayer {
+                    procedural_tiles: Vec::new(),
                     type_index: 1,
                     points: Vec::new(),
                 },

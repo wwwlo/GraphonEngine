@@ -228,6 +228,7 @@ fn add_layer_from_pick(world: &mut World, session: &mut EditorSession, sel: usiz
         z_offset_max: 0.0,
     });
     host.layers.push(crate::scene::GesScatterLayer {
+        procedural_tiles: Vec::new(),
         type_index: idx,
         points: Vec::new(),
     });
@@ -881,6 +882,159 @@ pub fn panel_body(
                         .small(),
                 );
             }
+        });
+    ui.add_space(2.0);
+
+    // Procedural GPU tiles share the existing Scatter host, presets and scene
+    // save/load. Edits operate on one compact tile descriptor, not grass
+    // InstanceSnapshots. Each committed edit is undoable.
+    egui::CollapsingHeader::new("GPU — процедурные тайлы")
+        .id_salt("scatter_procedural_tiles")
+        .default_open(true)
+        .show(ui, |ui| {
+            let Some(host) = world.instances[sel].scatter.as_ref() else {
+                return;
+            };
+            let Some(layer) = host.layers.get(k) else {
+                return;
+            };
+            let before = layer.procedural_tiles.clone();
+            let mut after = before.clone();
+            let mut remove = None;
+            let mut changed = false;
+            ui.label(format!(
+                "Тайлов: {} • GPU кандидатов: {}",
+                after.len(),
+                after
+                    .iter()
+                    .map(|t| u64::from(t.candidate_count))
+                    .sum::<u64>()
+            ));
+            for (ti, tile) in after.iter_mut().enumerate() {
+                ui.push_id((k, ti, tile.id), |ui| {
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label(format!("Tile ID: {:016x}", tile.id));
+                        if ui.small_button("Удалить").clicked() {
+                            remove = Some(ti);
+                        }
+                    });
+                    changed |= ui
+                        .add(egui::Slider::new(&mut tile.density, 0.0..=1.0).text("Плотность GPU"))
+                        .changed();
+                    ui.horizontal(|ui| {
+                        ui.label("Seed");
+                        changed |= ui
+                            .add(egui::DragValue::new(&mut tile.seed).speed(1))
+                            .changed();
+                        ui.label("Количество кандидатов");
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut tile.candidate_count)
+                                    .speed(1)
+                                    .range(0..=u32::MAX),
+                            )
+                            .changed();
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Bounds XZ:");
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut tile.bounds_min[0])
+                                    .prefix("X min ")
+                                    .speed(0.1),
+                            )
+                            .changed();
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut tile.bounds_max[0])
+                                    .prefix("X max ")
+                                    .speed(0.1),
+                            )
+                            .changed();
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut tile.bounds_min[2])
+                                    .prefix("Z min ")
+                                    .speed(0.1),
+                            )
+                            .changed();
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut tile.bounds_max[2])
+                                    .prefix("Z max ")
+                                    .speed(0.1),
+                            )
+                            .changed();
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Высота Y:");
+                        changed |= ui
+                            .add(egui::DragValue::new(&mut tile.bounds_min[1]).speed(0.05))
+                            .changed();
+                        changed |= ui
+                            .add(egui::DragValue::new(&mut tile.bounds_max[1]).speed(0.05))
+                            .changed();
+                    });
+                    if changed {
+                        tile.bounds_max[0] = tile.bounds_max[0].max(tile.bounds_min[0] + 0.01);
+                        tile.bounds_max[2] = tile.bounds_max[2].max(tile.bounds_min[2] + 0.01);
+                        tile.bounds_max[1] = tile.bounds_max[1].max(tile.bounds_min[1]);
+                    }
+                });
+            }
+            if let Some(ti) = remove {
+                after.remove(ti);
+                changed = true;
+            }
+            if ui.button("+ Создать GPU тайл").clicked() {
+                let origin = world.instances[sel].instance.transform.w_axis.truncate();
+                let type_index = host.layers[k].type_index;
+                let kind = host.types.get(type_index);
+                let width = kind.map_or(8.0, |ty| ty.noise_tile.max(1.0));
+                let candidates = kind.map_or(100u32, |ty| {
+                    (ty.density.max(0.0) * width * width)
+                        .round()
+                        .clamp(1.0, u32::MAX as f32) as u32
+                });
+                let mut id = crate::scene::derived_id(
+                    world.instances[sel].id,
+                    (k as u64 + 1) << 32 | (after.len() as u64 + 1),
+                );
+                while after.iter().any(|tile| tile.id == id) {
+                    id = id.wrapping_add(1);
+                }
+                after.push(crate::scene::GesScatterTile {
+                    id,
+                    seed: session.grass.fill_seed as u32,
+                    generation: 1,
+                    candidate_count: candidates,
+                    density: 1.0,
+                    bounds_min: [origin.x - width * 0.5, origin.y, origin.z - width * 0.5],
+                    bounds_max: [origin.x + width * 0.5, origin.y, origin.z + width * 0.5],
+                    ..Default::default()
+                });
+                changed = true;
+            }
+            if changed && before != after {
+                if let Some(target) = world.instances[sel]
+                    .scatter
+                    .as_mut()
+                    .and_then(|host| host.layers.get_mut(k))
+                {
+                    target.procedural_tiles = after.clone();
+                }
+                session.push_scatter_procedural_tiles(sel, k, before, after);
+                world.touch();
+            }
+            ui.label(
+                egui::RichText::new(
+                    "Тайлы сохраняются в сцене. Undo/Redo изменяет только описания GPU.\n\
+                Рисование точек ниже остаётся доступным в совместимом режиме.",
+                )
+                .small()
+                .weak(),
+            );
         });
     ui.add_space(2.0);
 

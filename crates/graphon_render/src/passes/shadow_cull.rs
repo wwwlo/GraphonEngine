@@ -6,7 +6,7 @@
 use crate::stage::{FrameContext, CULL_WORKGROUP};
 
 pub fn run(ctx: &mut FrameContext) {
-    let instances = ctx.snapshot.instances.len() as u32;
+    let instances = crate::procedural_scatter::total_instance_slots(ctx.snapshot) as u32;
 
     if instances == 0 {
         ctx.note_skip("нет инстансов");

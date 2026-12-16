@@ -99,6 +99,9 @@ pub(crate) struct GiProxyCache {
 pub struct Renderer {
     pub(crate) stages: Vec<Stage>,
     pub(crate) resources: FrameResources,
+    /// Optional GPU tile generator, created only for scenes using procedural scatter.
+    pub(crate) scatter_gpu: Option<crate::procedural_scatter::GpuScatter>,
+    pub(crate) scatter_metrics: crate::procedural_scatter::ScatterMetrics,
     pub(crate) frame_index: u64,
     directional_sh_requested: bool,
     /// Активные грани точечных теней кадра (38d): selection × 6 граней.
@@ -324,6 +327,11 @@ const PREVIEW_AMBIENT_SKY: f32 = 0.16;
 pub(crate) const PREVIEW_AMBIENT_GROUND: f32 = 0.06;
 
 impl Renderer {
+    /// Runtime GPU scatter counters without a GPU-to-CPU instance readback.
+    pub fn procedural_scatter_metrics(&self) -> crate::procedural_scatter::ScatterMetrics {
+        self.scatter_metrics
+    }
+
     /// ВРЕМЕННАЯ диагностика: сырой дамп gbuffer1 и light_buffer (float).
     pub fn debug_dump_targets(
         &self,
@@ -489,6 +497,8 @@ impl Renderer {
             ),
             probe_bake: None,
             probe_baked_uploaded: [None; crate::snapshot::MAX_REFLECTION_PROBES],
+            scatter_gpu: None,
+            scatter_metrics: Default::default(),
             frame_index: 0,
             directional_sh_requested: std::env::var("GRAPHON_GI_DIRECTIONAL_SH").as_deref()
                 == Ok("1"),
@@ -2062,6 +2072,50 @@ impl Renderer {
         if use_upload_belt {
             self.upload_belt = upload_belt;
         }
+
+        // Procedural candidates are GPU-only Object slots following the CPU
+        // instance prefix. Encode after capacity/texture preparation and before
+        // ANY cull, depth, shadow, motion-vector or color draw submissions.
+        // The extra queue submission is intentional: it preserves ordering
+        // for legacy, split and native-async frame schedules equally.
+        if let Some(scene) = crate::procedural_scatter::attached_scene(snapshot)
+            .filter(|scene| !scene.tiles.is_empty())
+        {
+            if self.scatter_gpu.is_none() {
+                self.scatter_gpu = Some(crate::procedural_scatter::GpuScatter::new(device, queue));
+            }
+            let scatter = self.scatter_gpu.as_mut().expect("initialized GPU scatter");
+            let pending_settle = scatter.has_pending_settle();
+            let mut generation = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("GPU-resident procedural scatter before culling"),
+            });
+            let metrics = scatter
+                .encode(
+                    device,
+                    queue,
+                    &mut generation,
+                    &self.resources.instances_buffer,
+                    self.resources.instance_capacity,
+                    snapshot.instances.len() as u32,
+                    0, // A regular World edit must not globally dirty unrelated tiles.
+                    scene,
+                )
+                .unwrap_or_else(|error| {
+                    panic!("GPU procedural scatter rejected unsafe instance generation: {error}")
+                });
+            let generated = generation.finish();
+            if pending_settle || metrics.scatter_generation_dispatches != 0 {
+                queue.submit([generated]);
+                scatter.begin_telemetry_map();
+            }
+            self.scatter_metrics = metrics;
+            self.scatter_metrics.scatter_gpu_resident_bytes +=
+                scene.candidate_count() * crate::procedural_scatter::SCATTER_RECORD_BYTES;
+        } else {
+            self.scatter_gpu = None;
+            self.scatter_metrics = Default::default();
+        }
+
         let prep_ms = t_frame.elapsed().as_secs_f32() * 1000.0;
         self.last_prep_ms = prep_ms;
 

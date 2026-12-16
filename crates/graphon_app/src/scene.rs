@@ -528,6 +528,7 @@ pub(crate) mod tests {
             ],
             layers: vec![
                 GesScatterLayer {
+                    procedural_tiles: Vec::new(),
                     type_index: 0,
                     points: vec![
                         GesGrassPoint {
@@ -545,6 +546,7 @@ pub(crate) mod tests {
                     ],
                 },
                 GesScatterLayer {
+                    procedural_tiles: Vec::new(),
                     type_index: 1,
                     points: vec![GesGrassPoint {
                         pos: [-0.5, 0.1, 0.5],

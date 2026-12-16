@@ -11,8 +11,8 @@ use std::path::Path;
 
 use graphon_app::gltf::{mesh_materials, resolve_asset_path};
 use graphon_app::scene::{
-    new_scene_id, GesGrassPoint, GesScatterLayer, SceneData, SceneMaterial, SceneObject,
-    SceneScatterHost, SceneScatterType, SceneScatterVariant,
+    new_scene_id, GesGrassPoint, GesScatterLayer, GesScatterTile, SceneData, SceneMaterial,
+    SceneObject, SceneScatterHost, SceneScatterType, SceneScatterVariant,
 };
 use graphon_app::world::World;
 use graphon_render::Renderer;
@@ -315,6 +315,7 @@ fn main() {
             z_offset_max: 0.0,
         }],
         layers: vec![GesScatterLayer {
+            procedural_tiles: Vec::new(),
             type_index: 0,
             points,
         }],
@@ -484,6 +485,130 @@ fn main() {
         view_formats: &[],
     });
     let view = target.create_view(&Default::default());
+
+    // Explicit GPU-only smoke: the authored legacy points are discarded from
+    // this in-memory fixture, so the active renderer has NO per-blade CPU
+    // InstanceSnapshots. The existing camera smoke remains unchanged by default.
+    if std::env::var("GRAPHON_SCATTER_GPU_SMOKE").as_deref() == Ok("1") {
+        let gpu_dir = Path::new("artifacts/scatter_gpu_camera");
+        std::fs::create_dir_all(gpu_dir).expect("GPU scatter capture directory");
+        let tile = GesScatterTile {
+            id: 17001,
+            seed: 24681357,
+            generation: 1,
+            candidate_count: 512,
+            density: 1.0,
+            bounds_min: [-18.0, 0.0, -18.0],
+            bounds_max: [18.0, 0.0, 18.0],
+            slope_min_deg: 0.0,
+            slope_max_deg: 90.0,
+            ..Default::default()
+        };
+        {
+            let layer = &mut world.instances[host_idx].scatter.as_mut().unwrap().layers[0];
+            layer.points.clear();
+            layer.procedural_tiles.push(tile);
+        }
+        let mut csv = String::from(
+            "variant,frame,candidate_count,scatter_tile_count,scatter_generated_instances,scatter_cpu_instance_count,scatter_cpu_update_ms,scatter_gpu_resident_bytes,scatter_dirty_tiles,scatter_regenerated_tiles,scatter_overflow_count,scatter_generation_dispatches,render_wall_ms\\n",
+        );
+        for (factor, count) in [(1u32, 512), (4, 2048), (16, 8192)] {
+            {
+                let tile = &mut world.instances[host_idx].scatter.as_mut().unwrap().layers[0]
+                    .procedural_tiles[0];
+                tile.candidate_count = count;
+                tile.generation += 1;
+            }
+            pose(&mut world, 0.6, 32.0, 10.0);
+            for frame in 0..4 {
+                world.update(1.0 / 60.0);
+                let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+                let scene = snapshot
+                    .foliage
+                    .procedural_scatter(&snapshot.instances)
+                    .expect("procedural scatter snapshot is attached");
+                assert_eq!(scene.candidate_count(), u64::from(count));
+                assert_eq!(
+                    snapshot
+                        .instances
+                        .iter()
+                        .filter(|instance| instance.mesh == tree_mesh)
+                        .count(),
+                    0,
+                    "GPU mode must not produce per-tree CPU InstanceSnapshots",
+                );
+                let start = std::time::Instant::now();
+                let rgba = snapshot_rgba(&snapshot, &device, &queue, &mut renderer, &view, &target);
+                let render_wall_ms = start.elapsed().as_secs_f32() * 1000.0;
+                let m = renderer.procedural_scatter_metrics();
+                assert_eq!(m.scatter_generated_instances, count);
+                assert_eq!(m.scatter_cpu_instance_count, 0);
+                assert_eq!(m.scatter_overflow_count, 0);
+                if frame > 0 {
+                    assert_eq!(
+                        m.scatter_dirty_tiles, 0,
+                        "stationary GPU scatter regenerated tiles"
+                    );
+                }
+                csv.push_str(&format!(
+                    "x{factor},{frame},{count},{},{},{},{:.5},{},{},{},{},{},{:.4}\\n",
+                    m.scatter_tile_count,
+                    m.scatter_generated_instances,
+                    m.scatter_cpu_instance_count,
+                    m.scatter_cpu_update_ms,
+                    m.scatter_gpu_resident_bytes,
+                    m.scatter_dirty_tiles,
+                    m.scatter_regenerated_tiles,
+                    m.scatter_overflow_count,
+                    m.scatter_generation_dispatches,
+                    render_wall_ms,
+                ));
+                if frame == 3 {
+                    save_png(&gpu_dir.join(format!("density_x{factor}.png")), &rgba);
+                }
+            }
+        }
+        // Camera motion cannot change the tile IDs or dispatch generation.
+        pose(&mut world, 1.0, 29.0, 10.0);
+        world.update(1.0 / 60.0);
+        let rgba = render_rgba(
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &view,
+            &target,
+            true,
+        );
+        assert_eq!(renderer.procedural_scatter_metrics().scatter_dirty_tiles, 0);
+        save_png(&gpu_dir.join("camera_motion.png"), &rgba);
+        // Editing one tile while rendering must not perform global regeneration.
+        {
+            let tile = &mut world.instances[host_idx].scatter.as_mut().unwrap().layers[0]
+                .procedural_tiles[0];
+            tile.density = 0.35;
+            tile.generation += 1;
+        }
+        let rgba = render_rgba(
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &view,
+            &target,
+            true,
+        );
+        assert_eq!(
+            renderer
+                .procedural_scatter_metrics()
+                .scatter_regenerated_tiles,
+            1
+        );
+        save_png(&gpu_dir.join("edited_density.png"), &rgba);
+        std::fs::write(gpu_dir.join("scatter_gpu_ab.csv"), csv).expect("GPU scatter metrics CSV");
+        log::info!("GPU procedural scatter A/B frames and CSV: {:?}", gpu_dir);
+        return;
+    }
 
     // ── Шаг 0 (контроль): чистая демо-сцена тем же харнессом. Если и она
     // тёмная/цветная — артефакт стейджа/окружения, а не расселения. ──
