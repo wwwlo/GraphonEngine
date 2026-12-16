@@ -1547,8 +1547,15 @@ impl Renderer {
             "legacy render cannot use a separate compute queue"
         );
         assert_eq!(frame.scene.len(), 1, "legacy render requires one scene CB");
+        let mut preparation = Vec::new();
         if let Some(upload) = frame.upload.take() {
-            queue.submit([upload]);
+            preparation.push(upload);
+        }
+        if let Some(before_scene) = frame.before_scene.take() {
+            preparation.push(before_scene);
+        }
+        if !preparation.is_empty() {
+            queue.submit(preparation);
         }
         frame.scene.pop().expect("legacy scene CB")
     }
@@ -2076,8 +2083,9 @@ impl Renderer {
         // Procedural candidates are GPU-only Object slots following the CPU
         // instance prefix. Encode after capacity/texture preparation and before
         // ANY cull, depth, shadow, motion-vector or color draw submissions.
-        // The extra queue submission is intentional: it preserves ordering
-        // for legacy, split and native-async frame schedules equally.
+        // Only dirty generation needs an early queue submission; camera-only
+        // tile visibility is prepended to the existing FrameCommands submit.
+        let mut scatter_camera_commands = None;
         if let Some(scene) = crate::procedural_scatter::attached_scene(snapshot)
             .filter(|scene| !scene.tiles.is_empty())
         {
@@ -2108,6 +2116,20 @@ impl Renderer {
                 queue.submit([generated]);
                 scatter.begin_telemetry_map();
             }
+            // Camera visibility shares the frame's existing ordered submit:
+            // upload belt -> tile visibility -> cull -> render. Avoid an
+            // extra queue.submit on each camera-only frame.
+            scatter_camera_commands = scatter
+                .encode_camera_visibility(
+                    device,
+                    queue,
+                    &self.resources.instances_buffer,
+                    view_proj,
+                    snapshot.instances.len() as u32,
+                )
+                .unwrap_or_else(|error| {
+                    panic!("GPU Scatter camera tile visibility failed: {error}")
+                });
             self.scatter_metrics = metrics;
             self.scatter_metrics.scatter_gpu_resident_bytes +=
                 scene.candidate_count() * crate::procedural_scatter::SCATTER_RECORD_BYTES;
@@ -2212,6 +2234,7 @@ impl Renderer {
         }
         self.last_encode_breakdown.tail_ms = tail_start.elapsed().as_secs_f32() * 1000.0;
         FrameCommands {
+            before_scene: scatter_camera_commands,
             // Upload belt CB, если он есть, обязан идти до всех сцен-CB —
             // структура FrameCommands гарантирует это в into_command_buffers
             // и в submit (D0).

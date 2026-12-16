@@ -66,6 +66,31 @@ impl ScatterScene {
         self.tiles.iter().map(|tile| u64::from(tile.slots[1])).sum()
     }
 
+    /// Avoid scheduling GPU camera visibility when every tile is necessarily
+    /// conservative/fail-open (Shader Graph, wind, mesh-surface scatter).
+    /// This examines only small tile/variant descriptors, never grass objects.
+    fn has_camera_cullable_tiles(&self) -> bool {
+        self.tiles.iter().any(|tile| {
+            if tile.slots[1] == 0
+                || tile.surface[0] > 1
+                || tile.density_wind[1] != 0.0
+                || tile.density_wind[2] != 0.0
+            {
+                return false;
+            }
+            let start = tile.slots[2] as usize;
+            let Some(end) = start.checked_add(tile.slots[3] as usize) else {
+                return false;
+            };
+            self.variants.get(start..end).is_some_and(|variants| {
+                !variants.is_empty()
+                    && variants
+                        .iter()
+                        .all(|variant| variant.indices[2] == 0 && variant.indices[3] == 0)
+            })
+        })
+    }
+
     /// One renderer-visible mesh/region per tile keeps indirect list capacity
     /// bounded by actual candidate count, even when GPU LOD is enabled.
     pub fn render_memberships(&self) -> Result<Vec<(u32, u32, u32)>, String> {
@@ -205,6 +230,12 @@ pub struct GpuScatter {
     pipeline: ComputePipeline,
     graph_layout: BindGroupLayout,
     graph_pipeline: ComputePipeline,
+    // Shared canonical Object data; no duplicate CPU instance list.
+    visibility_layout: BindGroupLayout,
+    visibility_pipelines: [ComputePipeline; 2],
+    original_movement: ResidentBuffer,
+    tile_state: ResidentBuffer,
+    visibility_uniform: ResidentBuffer,
     graph_spans: ResidentBuffer,
     tiles: ResidentBuffer,
     variants: ResidentBuffer,
@@ -395,6 +426,9 @@ impl GpuScatter {
                 count: None,
             });
         }
+        // One extra storage binding snapshots each generated candidate's
+        // template movement flag; camera tile culling restores it each frame.
+        entries.push(storage_entry(9, true));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("procedural scatter generator layout"),
             entries: &entries,
@@ -546,11 +580,67 @@ impl GpuScatter {
             compilation_options: Default::default(),
             cache: None,
         });
+        let mut visibility_entries = (0..6)
+            .map(|binding| storage_entry(binding, binding == 0 || binding == 5))
+            .collect::<Vec<_>>();
+        visibility_entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 6,
+            visibility: ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: NonZeroU64::new(80),
+            },
+            count: None,
+        });
+        let visibility_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("GPU scatter camera tile visibility layout"),
+            entries: &visibility_entries,
+        });
+        let visibility_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("GPU scatter camera tile visibility WGSL"),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::resources::resolve_imports(include_str!(
+                    "../../../shaders/scatter_visibility.wgsl"
+                ))
+                .into(),
+            ),
+        });
+        let visibility_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("GPU scatter camera tile visibility pipeline layout"),
+                bind_group_layouts: &[Some(&visibility_layout)],
+                immediate_size: 0,
+            });
+        let visibility_pipelines = ["cs_classify_tiles", "cs_apply_tile_visibility"].map(|entry| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&visibility_pipeline_layout),
+                module: &visibility_shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        });
+
         Self {
             layout,
             pipeline,
             graph_layout,
             graph_pipeline,
+            visibility_layout,
+            visibility_pipelines,
+            original_movement: ResidentBuffer::new(
+                device,
+                "scatter original candidate movement",
+                usage,
+            ),
+            tile_state: ResidentBuffer::new(device, "scatter camera tile status", usage),
+            visibility_uniform: ResidentBuffer::new(
+                device,
+                "scatter camera visibility uniforms",
+                BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            ),
             graph_spans: ResidentBuffer::new(device, "scatter graph-slot commands", usage),
             tiles: ResidentBuffer::new(device, "scatter tile database", usage),
             variants: ResidentBuffer::new(device, "scatter variant database", usage),
@@ -897,6 +987,10 @@ impl GpuScatter {
                     binding: 8,
                     resource: BindingResource::TextureView(&self.masks_view),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: self.original_movement.buffer.as_entire_binding(),
+                },
             ],
         })
     }
@@ -925,7 +1019,13 @@ impl GpuScatter {
                 return Err(e);
             }
         };
-        let reallocate_target = self.last_target_capacity != target_capacity
+        // A newly allocated movement history buffer has no valid previous
+        // candidate values. Regenerate all tiles before camera culling.
+        let movement_resized = self
+            .original_movement
+            .ensure(device, u64::from(count).saturating_mul(4).max(4))?;
+        let reallocate_target = movement_resized
+            || self.last_target_capacity != target_capacity
             || self.last_base != first_object
             || self.last_scene_serial != scene_serial;
         let shared_input_changed = self.last.templates != scene.templates
@@ -1063,7 +1163,10 @@ impl GpuScatter {
         self.last_target_capacity = target_capacity;
         self.last_scene_serial = scene_serial;
         self.total_generated = count;
-        let resident = self.tiles.capacity_bytes
+        let resident = self.original_movement.capacity_bytes
+            + self.tile_state.capacity_bytes
+            + self.visibility_uniform.capacity_bytes
+            + self.tiles.capacity_bytes
             + self.variants.capacity_bytes
             + self.triangles.capacity_bytes
             + self.templates.capacity_bytes
@@ -1089,6 +1192,118 @@ impl GpuScatter {
             scatter_generation_gpu_ms: self.last_generation_gpu_ms,
             scatter_active_instances: self.last_active_instances,
         })
+    }
+
+    /// Runs every camera frame after GPU generation, but never maps candidate
+    /// transforms or visibility to the CPU. Tile classification precedes
+    /// per-candidate restoration/rejection; both write only camera visibility.
+    /// Independent CSM/point-shadow culling reads canonical bounds and does
+    /// not consume the movement marker.
+    pub fn encode_camera_visibility(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        target: &Buffer,
+        view_proj: glam::Mat4,
+        first_object: u32,
+    ) -> Result<Option<wgpu::CommandBuffer>, String> {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        // A/B switch for hardware parity and cost measurements. Default ON.
+        if !*ENABLED
+            .get_or_init(|| std::env::var("GRAPHON_SCATTER_TILE_CULL").as_deref() != Ok("0"))
+            || !self.last.has_camera_cullable_tiles()
+            || self.total_generated == 0
+        {
+            return Ok(None);
+        }
+        let max_groups = device.limits().max_compute_workgroups_per_dimension;
+        if max_groups == 0 {
+            return Err("device has no compute workgroup capacity".into());
+        }
+        let tile_count =
+            u32::try_from(self.last.tiles.len()).map_err(|_| "scatter tile count exceeds u32")?;
+        self.tile_state
+            .ensure(device, u64::from(tile_count).saturating_mul(4).max(4))?;
+        self.visibility_uniform.ensure(device, 80)?;
+
+        let mut words = [0u32; 20];
+        for (index, value) in view_proj.to_cols_array().iter().enumerate() {
+            words[index] = value.to_bits();
+        }
+        words[16..20].copy_from_slice(&[
+            tile_count,
+            self.total_generated,
+            first_object,
+            max_groups,
+        ]);
+        self.visibility_uniform.upload(queue, &words);
+
+        let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("GPU scatter camera visibility bindings"),
+            layout: &self.visibility_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: target.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.tiles.buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.variants.buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.templates.buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: self.original_movement.buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: self.tile_state.buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: self.visibility_uniform.buffer.as_entire_binding(),
+                },
+            ],
+        });
+        let tile_groups = tile_count.div_ceil(SCATTER_WORKGROUP);
+        let candidate_groups = self.total_generated.div_ceil(SCATTER_WORKGROUP);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("GPU Scatter camera visibility before culling"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("GPU Scatter tile camera classification"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.visibility_pipelines[0]);
+            pass.set_bind_group(0, &binding, &[]);
+            pass.dispatch_workgroups(
+                tile_groups.min(max_groups),
+                tile_groups.div_ceil(max_groups),
+                1,
+            );
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("GPU Scatter per-instance camera visibility"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.visibility_pipelines[1]);
+            pass.set_bind_group(0, &binding, &[]);
+            pass.dispatch_workgroups(
+                candidate_groups.min(max_groups),
+                candidate_groups.div_ceil(max_groups),
+                1,
+            );
+        }
+        Ok(Some(encoder.finish()))
     }
 }
 
@@ -1131,6 +1346,33 @@ pub fn scatter_hash(tile_id: u64, seed: u32, local_id: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tile_visibility_dispatch_only_for_conservatively_cullable_tiles() {
+        let mut scene = ScatterScene {
+            tiles: vec![ScatterTile {
+                slots: [0, 64, 0, 1],
+                ..Default::default()
+            }],
+            variants: vec![ScatterVariant::default()],
+            ..Default::default()
+        };
+        assert!(scene.has_camera_cullable_tiles());
+
+        scene.variants[0].indices[2] = 42; // Shader Graph uses separate lists.
+        assert!(!scene.has_camera_cullable_tiles());
+        scene.variants[0].indices[2] = 0;
+        scene.tiles[0].density_wind[1] = 1.0; // Dynamic bounds: fail open.
+        assert!(!scene.has_camera_cullable_tiles());
+        scene.tiles[0].density_wind[1] = 0.0;
+        scene.tiles[0].surface[0] = 2; // Mesh scatter: no proven tile AABB.
+        assert!(!scene.has_camera_cullable_tiles());
+        scene.tiles[0].surface[0] = 0;
+        assert!(scene.has_camera_cullable_tiles());
+        scene.tiles[0].slots[1] = 0;
+        assert!(!scene.has_camera_cullable_tiles());
+    }
+
     #[test]
     fn tile_record_layout_and_identity() {
         assert_eq!(size_of::<ScatterTile>(), 128);
@@ -1443,6 +1685,40 @@ mod tests {
             assert_eq!(stationary.scatter_dirty_tiles, 0);
             assert_eq!(stationary.scatter_generation_dispatches, 0);
             queue.submit([encoder.finish()]);
+
+            // Hardware test the *actual* GPU classification -> candidate
+            // flag path, including camera teleport and flag restoration.
+            for (camera, expected) in [
+                (
+                    glam::Mat4::from_translation(glam::Vec3::new(1000.0, 0.0, 0.0)),
+                    -1.0f32,
+                ),
+                (glam::Mat4::IDENTITY, 0.0f32),
+            ] {
+                let visibility = generator
+                    .encode_camera_visibility(&device, &queue, &target, camera, 0)
+                    .expect("GPU camera tile visibility")
+                    .expect("plain PBR tile must be eligible for GPU classification");
+                let mut copy = device.create_command_encoder(&Default::default());
+                copy.copy_buffer_to_buffer(&target, 0, &staging, 0, output_size);
+                queue.submit([visibility, copy.finish()]);
+                let slice = staging.slice(..);
+                let (tx, rx) = std::sync::mpsc::channel();
+                slice.map_async(MapMode::Read, move |result| tx.send(result).unwrap());
+                device.poll(PollType::wait_indefinitely()).unwrap();
+                rx.recv().unwrap().unwrap();
+                let mapped = slice.get_mapped_range().unwrap();
+                for candidate in [0usize, count as usize / 2, count as usize - 1] {
+                    let at = candidate * SCATTER_RECORD_BYTES as usize + 76 * 4;
+                    let movement = f32::from_ne_bytes(mapped[at..at + 4].try_into().unwrap());
+                    assert_eq!(
+                        movement, expected,
+                        "GPU tile visibility camera state must be conservative and reversible"
+                    );
+                }
+                drop(mapped);
+                staging.unmap();
+            }
             println!(
                 "scatter hardware density x{}: candidates={}, dirty={}, gpu_bytes={}",
                 density_factor,

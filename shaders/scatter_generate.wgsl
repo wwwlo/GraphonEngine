@@ -40,6 +40,9 @@ struct GenerateParams {
 @group(0) @binding(6) var<uniform> cfg: GenerateParams;
 @group(0) @binding(7) var heightmap: texture_2d<f32>;
 @group(0) @binding(8) var masks: texture_2d_array<f32>;
+// Original movement flags are saved on generation so camera-only culling
+// never destroys the template movement / Hi-Z safety state.
+@group(0) @binding(9) var<storage, read_write> original_movement: array<f32>;
 
 // Integer-only hash, reproducible on all WGSL implementations.
 fn mix32(value: u32) -> u32 {
@@ -188,6 +191,9 @@ fn cs_scatter_generate(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
     var obj = templates[variant.indices.x];
+    // All candidate paths, including density/slope rejects, retain their
+    // original movement state for the next camera-visibility pass.
+    original_movement[candidate] = obj.params5.x;
     // Inactive candidates retain a safe canonical record, never a stale mesh.
     if (r2 > density) {
         // Inactive candidates are degenerate even in Shader Graph draw lists.

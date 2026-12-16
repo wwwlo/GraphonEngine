@@ -29,6 +29,14 @@ feedback-петли предыдущего кадра пунктирными д�
 Счётчики честные: «пассов 4» у теней = 4 каскада, у пост-графов — длина
 цепочки сцены, у blit — passthrough или пара FSR.
 
+GPU Scatter camera-tile visibility выполняется как `FrameCommands.before_scene`
+между GPU upload и `gpu_cull`, **до** графа фиксированных стадий.
+Она не создаёт дублирующий culling pipeline и не является отдельной
+стадией `default_stages()`. Её запись canonical Object camera-only
+visibility должна завершиться до чтения `gpu_cull` в той же graphics queue;
+CSM/point-shadow не используют camera-only отбрасывание.
+См. [проверенную архитектуру и ограничения](GPU_SCATTER_CAMERA_TILE_VISIBILITY_2026-12-16.md).
+
 ## Взаимодействие
 
 - **Драг фона** — панорама, **колесо** — зум к курсору, «Сброс вида» — вписать.

@@ -105,6 +105,11 @@ wgpu не имеет include-механизма, поэтому в `resources.rs
    scoped workers. Все CB уходят одним `queue.submit` в каноническом
    порядке; side effects применяются после join. `Renderer::render` сохраняет
    последовательный один-CB fallback.
+   GPU-резидентный Scatter дополнительно использует
+   `FrameCommands.before_scene`: после `upload`, но до первого
+   `gpu_cull`, для консервативного PBR tile-frustum culling. Это часть
+   того же graphics-submit, а не отдельный покадровый submit.
+   Архитектура и ограничения: [GPU Scatter camera-tile visibility](GPU_SCATTER_CAMERA_TILE_VISIBILITY_2026-12-16.md).
 6. **Native async compute (opt-in):** `GRAPHON_ASYNC_COMPUTE=1` (default off,
    только Vulkan с отдельной compute-only семьёй) кодирует сегмент `ssao`
    (`render_batched_split_async`) в выделенную compute-очередь. Порядок:

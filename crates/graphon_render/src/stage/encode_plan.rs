@@ -217,6 +217,9 @@ pub(crate) fn split_schedule_for(
 /// [`FrameCommands::submit`], а не `into_command_buffers`.
 pub struct FrameCommands {
     pub upload: Option<CommandBuffer>,
+    /// GPU procedural camera visibility runs after uploads but before culling.
+    /// Kept separate to avoid a standalone queue.submit on camera-only frames.
+    pub before_scene: Option<CommandBuffer>,
     pub scene: Vec<CommandBuffer>,
     pub compute: Option<wgpu::ComputeCommandBuffer>,
     pub segments: Vec<FrameSegment>,
@@ -229,6 +232,7 @@ impl FrameCommands {
     pub fn legacy(commands: Vec<CommandBuffer>) -> Self {
         FrameCommands {
             upload: None,
+            before_scene: None,
             scene: commands,
             compute: None,
             segments: Vec::new(),
@@ -244,9 +248,16 @@ impl FrameCommands {
             self.compute.is_none(),
             "compute CB нельзя терять: используйте FrameCommands::submit"
         );
-        let mut out = Vec::with_capacity(self.scene.len() + usize::from(self.upload.is_some()));
+        let mut out = Vec::with_capacity(
+            self.scene.len()
+                + usize::from(self.upload.is_some())
+                + usize::from(self.before_scene.is_some()),
+        );
         if let Some(upload) = self.upload.take() {
             out.push(upload);
+        }
+        if let Some(before_scene) = self.before_scene.take() {
+            out.push(before_scene);
         }
         out.extend(self.scene);
         out
@@ -255,7 +266,9 @@ impl FrameCommands {
     /// Число graphics-буферов при submit (upload + scene); compute CB считается
     /// отдельно (`compute.is_some()`).
     pub fn len(&self) -> usize {
-        self.scene.len() + usize::from(self.upload.is_some())
+        self.scene.len()
+            + usize::from(self.upload.is_some())
+            + usize::from(self.before_scene.is_some())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -448,6 +461,9 @@ impl FrameCommands {
         let mut first = Vec::with_capacity(2);
         if let Some(upload) = self.upload {
             first.push(upload);
+        }
+        if let Some(before_scene) = self.before_scene {
+            first.push(before_scene);
         }
         let mut debug_mid = Vec::with_capacity(2);
         let mut tail = Vec::with_capacity(1);
