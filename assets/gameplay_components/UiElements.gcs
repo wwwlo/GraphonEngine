@@ -1,0 +1,16 @@
+name: UiElements
+label: Элементы панели
+description: Элементы панели для этого экземпляра.
+properties:
+  panel:
+    label: Панель
+    default: {"kind":"string","data":"keypad"}
+  close:
+    label: Закрыть
+    default: {"kind":"string","data":"key_close"}
+  first:
+    label: Первая кнопка
+    default: {"kind":"string","data":"key_blue"}
+  second:
+    label: Вторая кнопка
+    default: {"kind":"string","data":"key_amber"}

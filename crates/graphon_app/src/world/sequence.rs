@@ -40,6 +40,30 @@ pub(crate) struct MechanismSequencePlayback {
     pub rel: String,
     pub time: f32,
     pub accum: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<[f32; 16]>,
+}
+
+const OWNER_BINDING: &str = "@owner";
+
+fn owner_track(asset: &SequenceAsset, entity: u64) -> bool {
+    asset
+        .bindings
+        .get(&entity)
+        .is_some_and(|tag| tag == OWNER_BINDING)
+}
+
+/// Older saves only stored the current world pose and clock. Undo the
+/// sampled local offset once so resuming does not apply the motion twice.
+fn recover_owner_origin(pose: Mat4, pos: Vec3, rot: Vec3, scale: Vec3) -> Result<Mat4, String> {
+    let (size, rotation, position) = pose.to_scale_rotation_translation();
+    let delta = glam::Quat::from_euler(glam::EulerRot::YXZ, rot.y, rot.x, rot.z);
+    let base = rotation * delta.inverse();
+    let origin = Mat4::from_scale_rotation_translation(size / scale, base, position - base * pos);
+    if !origin.is_finite() {
+        return Err("invalid relative timeline transform".into());
+    }
+    Ok(origin)
 }
 
 /// One transport: the autoplay composition or the scene-selected file.
@@ -1222,7 +1246,8 @@ impl World {
         plays: &[MechanismSequencePlayback],
     ) -> Result<(), String> {
         let mut owners = std::collections::HashSet::new();
-        for play in plays {
+        let mut restored = plays.to_vec();
+        for play in &mut restored {
             let owner = play.owner;
             if !owners.insert(owner) {
                 return Err(format!("duplicate mechanism timeline for #{owner}"));
@@ -1245,8 +1270,33 @@ impl World {
             {
                 return Err(format!("invalid timeline clock for mechanism #{owner}"));
             }
+            if play
+                .origin
+                .is_some_and(|m| !Mat4::from_cols_array(&m).is_finite())
+            {
+                return Err(format!("invalid timeline origin for #{owner}"));
+            }
+            if play.origin.is_none() {
+                let sample = asset
+                    .take_tracks(take)
+                    .iter()
+                    .rev()
+                    .find_map(|track| match track {
+                        SeqTrack::Transform { entity, keys } if owner_track(asset, *entity) => {
+                            sample_transform(keys, play.time)
+                        }
+                        _ => None,
+                    });
+                if let Some((pos, rot, scale)) = sample {
+                    let pose = self
+                        .world_transform_of(owner)
+                        .ok_or("missing timeline owner")?;
+                    play.origin =
+                        Some(recover_owner_origin(pose, pos, rot, scale)?.to_cols_array());
+                }
+            }
         }
-        self.mechanism_sequence_plays = plays.to_vec();
+        self.mechanism_sequence_plays = restored;
         Ok(())
     }
 
@@ -1257,14 +1307,17 @@ impl World {
         let key = super::graph_rel_key(rel);
         self.mechanism_sequence_plays
             .retain(|playback| playback.owner != owner);
-        self.mechanism_sequence_plays
-            .push(MechanismSequencePlayback {
-                owner,
-                rel: key.clone(),
-                time: 0.0,
-                accum: 0.0,
-            });
-        self.apply_mechanism_sequence_frame(&key, 0.0);
+        let playback = MechanismSequencePlayback {
+            owner,
+            rel: key.clone(),
+            time: 0.0,
+            accum: 0.0,
+            origin: self
+                .world_transform_of(owner)
+                .map(|pose| pose.to_cols_array()),
+        };
+        self.apply_mechanism_sequence_frame(&playback);
+        self.mechanism_sequence_plays.push(playback);
         self.emit_mechanism_sequence_lifecycle(owner, &key, "sequence-started", 0.0);
         self.fire_mechanism_sequence_events(&key, -1e-4, 0.0);
         Ok(())
@@ -1279,14 +1332,15 @@ impl World {
 
     /// Apply exactly one assigned non-camera sequence using the established
     /// transform/property batch, without touching editor authoring state.
-    fn apply_mechanism_sequence_frame(&mut self, rel: &str, time: f32) {
+    fn apply_mechanism_sequence_frame(&mut self, play: &MechanismSequencePlayback) {
+        let rel = play.rel.as_str();
         let layers = std::mem::take(&mut self.sequence_layers);
         if !layers.is_empty() {
             if let Some(layer) = layers
                 .iter()
                 .find(|layer| super::graph_rel_key(&layer.rel) == rel)
             {
-                self.apply_sequence_frame(&layer.asset, layer.take, time);
+                self.apply_frame_with_owner(&[(layer.take, &layer.asset)], play.time, Some(play));
             }
             self.sequence_layers = layers;
         } else if let Some(asset) = self.sequence_asset.take() {
@@ -1295,7 +1349,7 @@ impl World {
                 .as_deref()
                 .is_some_and(|path| super::graph_rel_key(path) == rel)
             {
-                self.apply_sequence_frame(&asset, self.sequence_take, time);
+                self.apply_frame_with_owner(&[(self.sequence_take, &asset)], play.time, Some(play));
             }
             self.sequence_asset = Some(asset);
         }
@@ -1363,7 +1417,7 @@ impl World {
                 playback.time = next;
                 playback.accum -= PLAY_FIXED_DT;
             }
-            self.apply_mechanism_sequence_frame(&playback.rel, playback.time);
+            self.apply_mechanism_sequence_frame(&playback);
             if playback.time >= duration {
                 self.emit_mechanism_sequence_lifecycle(
                     playback.owner,
@@ -2105,6 +2159,15 @@ impl World {
     /// перекрывает ранний (трансформы/камеры/каты/свойства last-wins),
     /// тряска камер складывается.
     fn apply_sources_frame(&mut self, sources: &[(usize, &SequenceAsset)], t: f32) {
+        self.apply_frame_with_owner(sources, t, None);
+    }
+
+    fn apply_frame_with_owner(
+        &mut self,
+        sources: &[(usize, &SequenceAsset)],
+        t: f32,
+        playback: Option<&MechanismSequencePlayback>,
+    ) {
         let mut batch: Vec<(EntitySlot, Mat4)> = Vec::new();
         let mut camera_poses: Vec<(usize, Vec3, f32, f32, f32)> = Vec::new();
         let mut look_at_cameras: Vec<(usize, Vec3, f32, u64)> = Vec::new();
@@ -2116,8 +2179,21 @@ impl World {
                     let Some((pos, rot, scale)) = sample_transform(keys, t) else {
                         continue;
                     };
-                    let entity = self.resolve_sequence_entity(asset, *entity);
-                    if let Some(slot) = self.slot_of_any(entity) {
+                    if owner_track(asset, *entity) {
+                        let Some(play) = playback else { continue };
+                        let (Some(origin), Some(slot)) =
+                            (play.origin, self.slot_of_any(play.owner))
+                        else {
+                            continue;
+                        };
+                        // Translation is in local metres. Keep nonuniform scale after rotation.
+                        let (size, rotation, position) =
+                            Mat4::from_cols_array(&origin).to_scale_rotation_translation();
+                        let base = Mat4::from_rotation_translation(rotation, position);
+                        batch.push((slot, base * trs(pos, rot, size * scale)));
+                    } else if let Some(slot) =
+                        self.slot_of_any(self.resolve_sequence_entity(asset, *entity))
+                    {
                         batch.push((slot, trs(pos, rot, scale)));
                     }
                 }
@@ -2625,6 +2701,9 @@ impl World {
         let Some(tag) = asset.bindings.get(&entity) else {
             return entity;
         };
+        if tag == OWNER_BINDING {
+            return 0;
+        }
         self.find_by_tag(tag, false).into_iter().next().unwrap_or(0)
     }
 
@@ -3268,6 +3347,60 @@ mod tests {
             keys.first().map(|k| k.roll)
         );
         world.stop_play();
+    }
+
+    #[test]
+    fn mechanism_owner_tracks_preserve_two_independent_rotated_instances() {
+        for (rel, source, delta, angle) in [
+            (
+                "sequences/escape_exit.geseq",
+                include_str!("../../../../assets/sequences/escape_exit.geseq"),
+                3.3,
+                0.0,
+            ),
+            (
+                "sequences/escape_lever.geseq",
+                include_str!("../../../../assets/sequences/escape_lever.geseq"),
+                0.0,
+                1.15,
+            ),
+        ] {
+            let mut world = World::from_scene(&crate::scene::SceneData::demo());
+            world.playing = true;
+            let asset = SequenceAsset::from_geseq_str(source).unwrap();
+            world.sequence_layers = vec![SequenceLayer {
+                rel: rel.into(),
+                take: 0,
+                asset,
+            }];
+            let size = Vec3::new(1.2, 2.4, 0.5);
+            let rotation = Vec3::new(0.0, 0.7, 0.3);
+            let mut expected = Vec::new();
+            for index in 0..2 {
+                let owner = world.instances[index].id;
+                let pos = Vec3::new(12.0 + index as f32 * 8.0, 4.0, -9.0);
+                let start = trs(pos, rotation, size);
+                world.set_world_transform(index, start);
+                world.play_mechanism_sequence(owner, rel).unwrap();
+                assert!(world
+                    .world_transform_of(owner)
+                    .unwrap()
+                    .abs_diff_eq(start, 1e-4));
+                expected.push((
+                    owner,
+                    trs(pos, rotation, Vec3::ONE) * trs(Vec3::Y * delta, Vec3::X * angle, size),
+                ));
+            }
+            for _ in 0..90 {
+                world.update_mechanism_sequence_plays(PLAY_FIXED_DT);
+            }
+            for (owner, pose) in expected {
+                assert!(world
+                    .world_transform_of(owner)
+                    .unwrap()
+                    .abs_diff_eq(pose, 1e-4));
+            }
+        }
     }
 
     #[test]

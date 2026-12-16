@@ -8140,6 +8140,22 @@ fn escape_room_asset_playthrough() {
         }
         assert!(world.inventory_state(player).unwrap().selected.is_some());
         interact(&mut world, "relay.left");
+        let blue = world.find_by_tag("code.blue", false)[0];
+        let set_receiver = |world: &mut World, id| {
+            let button = world.instances.iter_mut().find(|o| o.id == blue).unwrap();
+            button
+                .gameplay
+                .get_mut("PuzzleOutput")
+                .unwrap()
+                .insert("receiver".into(), GameplayValue::Entity(id));
+        };
+        // Neither another receiver nor an unwired prefab may broadcast to the door.
+        for receiver in [player, 0] {
+            set_receiver(&mut world, receiver);
+            interact(&mut world, "code.blue");
+            assert_eq!(flag(&world, "armed"), BgValue::Bool(false));
+        }
+        set_receiver(&mut world, door);
         interact(&mut world, "code.amber");
         assert_eq!(flag(&world, "code"), BgValue::Bool(false));
         interact(&mut world, "exit.door");
@@ -8305,6 +8321,41 @@ fn escape_room_templates_round_trip_with_registered_schemas() {
         let saved = scene.to_ges_string(Some(&assets)).unwrap();
         let read = SceneData::from_ges_str(&saved, &assets).unwrap();
         assert!(!scene.objects.is_empty());
+        if name == "sequence" {
+            let mut template = scene.clone();
+            for object in &mut template.objects {
+                object.behavior_graph.clear();
+            }
+            let mut world = World::from_scene(&SceneData::empty());
+            for instance in [93, 94] {
+                let offset = world.instances.len();
+                world.spawn_prefab_from_template(
+                    instance,
+                    name,
+                    0,
+                    String::new(),
+                    &template,
+                    &[],
+                    Mat4::IDENTITY,
+                );
+                let spawned = &world.instances[offset..];
+                let door = spawned
+                    .iter()
+                    .find(|o| o.gameplay.contains_key("Mechanism"))
+                    .unwrap();
+                let outputs: Vec<_> = spawned
+                    .iter()
+                    .filter_map(|o| o.gameplay.get("PuzzleOutput"))
+                    .collect();
+                assert_eq!(outputs.len(), 2);
+                for output in outputs {
+                    assert_eq!(
+                        output["receiver"],
+                        crate::scene::GameplayValue::Entity(door.id)
+                    );
+                }
+            }
+        }
         if name == "panel" {
             let mut template = scene.clone();
             for object in &mut template.objects {

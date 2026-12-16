@@ -4667,7 +4667,24 @@ fn gameplay_component_ges_world_prefab_patch_round_trip() {
     let schema_dir =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/gameplay_components");
     let schemas = GameplaySchemaRegistry::load_dir(&schema_dir).unwrap();
-    assert_eq!(schemas.schemas.len(), 10);
+    for component in [
+        "Inspect",
+        "InventoryItem",
+        "ItemCombination",
+        "ItemContainer",
+        "Lock",
+        "Mechanism",
+        "Pickup",
+        "PuzzleCondition",
+        "PuzzleInputs",
+        "PuzzleOutput",
+        "PuzzleState",
+        "UiElements",
+        "Usable",
+    ] {
+        let defaults = schemas.instantiate(component).unwrap();
+        schemas.schemas[component].validate(&defaults).unwrap();
+    }
     let mut lock = schemas.instantiate("Lock").unwrap();
     lock.insert("code".into(), GameplayValue::String("2468".into()));
     lock.insert("locked".into(), GameplayValue::Bool(true));

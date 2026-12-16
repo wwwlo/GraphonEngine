@@ -58,6 +58,9 @@ nodes:
       distance: 3.0
       prompt: Нажать
       kind: press
+    gameplay:
+      PuzzleOutput:
+        receiver: {kind: entity, data: 0}
   tags:
   - code.blue
   behavior_graph:

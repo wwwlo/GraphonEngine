@@ -527,6 +527,14 @@ nodes:
       action: interact
       distance: 3.0
       prompt: Открыть панель
+    gameplay:
+      PuzzleOutput:
+        receiver: {kind: entity, data: 20}
+      UiElements:
+        panel: {kind: string, data: keypad}
+        close: {kind: string, data: key_close}
+        first: {kind: string, data: key_blue}
+        second: {kind: string, data: key_amber}
   canvas:
     doc:
       path: ui/escape_bag.gui
@@ -566,6 +574,9 @@ nodes:
       distance: 3.0
       prompt: Нажать
       kind: press
+    gameplay:
+      PuzzleOutput:
+        receiver: {kind: entity, data: 20}
   tags:
   - code.blue
   behavior_graph:
@@ -597,6 +608,9 @@ nodes:
       distance: 3.0
       prompt: Нажать
       kind: press
+    gameplay:
+      PuzzleOutput:
+        receiver: {kind: entity, data: 20}
   tags:
   - code.amber
   behavior_graph:
@@ -765,6 +779,9 @@ nodes:
       kind: use
       require_var: ready
     gameplay:
+      PuzzleInputs:
+        first: {kind: entity, data: 12}
+        second: {kind: entity, data: 13}
       Lock:
         locked:
           kind: bool

@@ -63,6 +63,9 @@ nodes:
       kind: use
       require_var: ready
     gameplay:
+      PuzzleInputs:
+        first: {kind: entity, data: 0}
+        second: {kind: entity, data: 0}
       Lock:
         locked:
           kind: bool

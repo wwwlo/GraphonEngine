@@ -20,7 +20,7 @@ nodes:
   - 0
   kind: ui-set-visible
   params:
-    path: keypad.visible
+    path: "$panel.visible"
 - id: 4
   pos:
   - 290
@@ -39,7 +39,7 @@ nodes:
   - 400
   kind: on-ui-click
   params:
-    element: key_close
+    element: "$close"
 - id: 7
   pos:
   - 0
@@ -53,7 +53,7 @@ nodes:
   - 400
   kind: ui-set-visible
   params:
-    path: keypad.visible
+    path: "$panel.visible"
 - id: 9
   pos:
   - 290
@@ -72,13 +72,14 @@ nodes:
   - 820
   kind: on-ui-click
   params:
-    element: key_blue
+    element: "$first"
 - id: 12
   pos:
   - 290
   - 820
   kind: send-event
   params:
+    require_target: true
     event: panel.blue
 - id: 13
   pos:
@@ -86,14 +87,21 @@ nodes:
   - 1150
   kind: on-ui-click
   params:
-    element: key_amber
+    element: "$second"
 - id: 14
   pos:
   - 290
   - 1150
   kind: send-event
   params:
+    require_target: true
     event: panel.amber
+- id: 15
+  kind: gameplay-get-entity
+  pos: [0, 1490]
+  params:
+    component: PuzzleOutput
+    property: receiver
 edges:
 - from_node: 1
   from_port: 0
@@ -135,3 +143,11 @@ edges:
   from_port: 0
   to_node: 14
   to_port: 0
+- from_node: 15
+  from_port: 0
+  to_node: 12
+  to_port: 5
+- from_node: 15
+  from_port: 0
+  to_node: 14
+  to_port: 5

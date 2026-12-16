@@ -3794,6 +3794,24 @@ impl World {
                 // одноимённым plain-элементом.
                 let (target, path) = ui_event_target(&ev.path);
                 let mut data = std::collections::BTreeMap::new();
+                if target != 0 && ev.kind == graphon_ui::UiEventKind::Click {
+                    if let Some(fields) = self
+                        .instances
+                        .iter()
+                        .find(|o| o.id == target)
+                        .and_then(|o| o.gameplay.get("UiElements"))
+                    {
+                        for (alias, value) in fields {
+                            if matches!(value, crate::scene::GameplayValue::String(name) if name == &path)
+                            {
+                                data.insert(
+                                    format!("ui_alias:{alias}"),
+                                    crate::behavior_graph::BgValue::Bool(true),
+                                );
+                            }
+                        }
+                    }
+                }
                 data.insert(
                     "path".to_string(),
                     crate::behavior_graph::BgValue::Str(path),

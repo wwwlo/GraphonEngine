@@ -65,19 +65,21 @@ nodes:
   - 0
   - 900
 - id: 9
-  kind: find-by-tag
+  kind: gameplay-get-entity
   pos:
   - 0
   - 1100
   params:
-    tag: relay.left
+    component: PuzzleInputs
+    property: first
 - id: 10
-  kind: find-by-tag
+  kind: gameplay-get-entity
   pos:
   - 0
   - 1350
   params:
-    tag: relay.right
+    component: PuzzleInputs
+    property: second
 - id: 11
   kind: gameplay-get-bool
   pos:

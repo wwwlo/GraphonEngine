@@ -219,7 +219,23 @@ impl BgNodeDef for UiSetVisible {
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let value = cx.eval_in_bool(1);
-        let path = node.param_str_or("path", "panel.visible");
+        let resolved;
+        let mut path = node.param_str_or("path", "panel.visible");
+        if let Some(alias) = path
+            .strip_prefix('$')
+            .and_then(|p| p.strip_suffix(".visible"))
+        {
+            let Some(BgValue::Str(name)) =
+                cx.host
+                    .gameplay_property_get(cx.self_id, "UiElements", alias)
+            else {
+                log::warn!("Missing UiElements.{alias}");
+                cx.next();
+                return;
+            };
+            resolved = format!("{name}.visible");
+            path = &resolved;
+        }
         if let Err(e) = cx
             .host
             .ui_set_property(cx.self_id, &path, BgValue::Bool(value))
@@ -679,7 +695,11 @@ impl BgNodeDef for OnUiClick {
             }
             // Путь в data — имя элемента без префикса канваса (как в
             // «UI: при изменении»).
-            if !element.is_empty() && element != ev.str_of("path") {
+            if let Some(alias) = element.strip_prefix('$') {
+                if !ev.flag_of(&format!("ui_alias:{alias}")) {
+                    continue;
+                }
+            } else if !element.is_empty() && element != ev.str_of("path") {
                 continue;
             }
             rt.payload_set(node.id, ev.clone());

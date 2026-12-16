@@ -1224,11 +1224,14 @@ impl BgNodeDef for SendEvent {
         NEXT_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-            "event",
-            BgParamType::Str,
-            BgParamDefault::Str(""),
-        )];
+        const P: &[BgParamSpec] = &[
+            BgParamSpec::with_default("event", BgParamType::Str, BgParamDefault::Str("")),
+            BgParamSpec::with_default(
+                "require_target",
+                BgParamType::Bool,
+                BgParamDefault::Bool(false),
+            ),
+        ];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
@@ -1237,6 +1240,10 @@ impl BgNodeDef for SendEvent {
         let vec3 = cx.eval_in_vec3(3);
         let entity = cx.eval_in_entity(4);
         let target = cx.eval_in_entity(5);
+        if target == 0 && node.param_bool("require_target", false) {
+            cx.next();
+            return;
+        }
         cx.host.post_event(BgEvent::new(
             node.param_str("event"),
             cx.self_id,
