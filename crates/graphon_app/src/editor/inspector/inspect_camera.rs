@@ -667,35 +667,40 @@ pub(crate) fn inspect_fog_volume(
         }
     }
 
-    section_ui(ui, "fogvol_sphere", "Оптические свойства", |ui| {
-        // Box shader volumes use half_extents, not radius. Legacy volumes are spheres.
-        if before.shader == 0 || shape == graphon_render::snapshot::VolumeShape::Sphere {
+    section_ui(
+        ui,
+        "fogvol_sphere",
+        "Оптические свойства",
+        |ui| {
+            // Box shader volumes use half_extents, not radius. Legacy volumes are spheres.
+            if before.shader == 0 || shape == graphon_render::snapshot::VolumeShape::Sphere {
+                dirty_sphere |= ui
+                    .add(
+                        egui::DragValue::new(&mut radius)
+                            .speed(0.05)
+                            .range(0.1..=100.0)
+                            .prefix("Радиус, м "),
+                    )
+                    .changed();
+            }
+            ui.horizontal(|ui| {
+                ui.label("Цвет");
+                if ui.color_edit_button_srgb(&mut tint).changed() {
+                    dirty_sphere = true;
+                }
+            });
+            // The renderer accepts optical densities above 1/m; the old UI
+            // artificially prevented dense smoke even though runtime did not.
             dirty_sphere |= ui
                 .add(
-                    egui::DragValue::new(&mut radius)
-                        .speed(0.05)
-                        .range(0.1..=100.0)
-                        .prefix("Радиус, м "),
+                    egui::DragValue::new(&mut density)
+                        .speed(0.02)
+                        .range(0.0..=50.0)
+                        .prefix("Плотность, 1/м "),
                 )
                 .changed();
-        }
-        ui.horizontal(|ui| {
-            ui.label("Цвет");
-            if ui.color_edit_button_srgb(&mut tint).changed() {
-                dirty_sphere = true;
-            }
-        });
-        // The renderer accepts optical densities above 1/m; the old UI
-        // artificially prevented dense smoke even though runtime did not.
-        dirty_sphere |= ui
-            .add(
-                egui::DragValue::new(&mut density)
-                    .speed(0.02)
-                    .range(0.0..=50.0)
-                    .prefix("Плотность, 1/м "),
-            )
-            .changed();
-    });
+        },
+    );
 
     section_ui(
         ui,
