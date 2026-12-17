@@ -47,6 +47,52 @@ impl FrameResources {
         self.physical_texture_pools.reserved_bytes()
     }
 
+    /// Bytes reserved by the old RGBA material arrays, including unused
+    /// capacity. This is a deterministic GPU allocation estimate, not a
+    /// hardware driver memory-usage query.
+    pub fn legacy_rgba_reserved_bytes(&self) -> u64 {
+        let side = crate::textures::TEXTURE_SIZE;
+        let bytes_per_layer: u64 = (0..crate::textures::TEXTURE_MIP_LEVELS)
+            .map(|mip| {
+                let pixels = (side >> mip).max(1) as u64;
+                pixels * pixels * 4
+            })
+            .sum();
+        bytes_per_layer * u64::from(self.material_tex_layers + self.material_data_tex_layers)
+    }
+
+    /// VRAM occupied by legacy RGBA slices for textures that are *also*
+    /// resident in native pools and sampled through the common GPU table.
+    /// It excludes necessary fallback slices and unused capacity.
+    pub fn legacy_rgba_compatibility_duplicate_bytes(&self) -> u64 {
+        // Fixed native descriptor routing packs only logical fallback assets
+        // into RGBA layers, leaving no physical RGBA copy of native textures.
+        if self.gpu_texture_descriptors.material_enabled() {
+            return 0;
+        }
+        let (colors, data) = self.gpu_texture_descriptors.counts();
+        let duplicate_layers = [(TextureRole::Color, colors), (TextureRole::Data, data)]
+            .into_iter()
+            .map(|(role, count)| {
+                (0..count)
+                    .filter(|&id| {
+                        self.gpu_texture_descriptors
+                            .descriptor(role, id as u32)
+                            .is_some_and(|desc| desc.slot_plus_one != 0)
+                    })
+                    .count() as u64
+            })
+            .sum::<u64>();
+        let side = crate::textures::TEXTURE_SIZE;
+        let per_layer = (0..crate::textures::TEXTURE_MIP_LEVELS)
+            .map(|mip| {
+                let width = (side >> mip).max(1) as u64;
+                width * width * 4
+            })
+            .sum::<u64>();
+        duplicate_layers * per_layer
+    }
+
     /// Поколение пересоздания RenderTargets по размеру (resize/scale).
     pub fn rt_size_generation(&self) -> u64 {
         self.rt_size_generation

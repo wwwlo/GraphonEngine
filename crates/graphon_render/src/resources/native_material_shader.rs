@@ -17,6 +17,7 @@ use wgpu::Device;
 pub enum NativeMaterialPass {
     Frame,
     Shadow,
+    PostSky,
 }
 
 /// Calls to graphon-native helpers receive the original fallback texture
@@ -155,6 +156,9 @@ pub fn native_material_source(device: &Device, source: String, pass: NativeMater
     if !match pass {
         NativeMaterialPass::Frame => standard_frame,
         NativeMaterialPass::Shadow => standard_frame || standard_shadow,
+        NativeMaterialPass::PostSky => {
+            source.contains("@group(1) @binding(3) var material_tex: texture_2d_array<f32>;")
+        }
     } {
         return source;
     }
@@ -171,6 +175,18 @@ pub fn native_material_source(device: &Device, source: String, pass: NativeMater
         }
         output = next;
     }
+    // Layer count in Shader Graph codegen and shadow alpha passes is the
+    // *logical* library length. The compact RGBA fallback contains only
+    // unsupported layers and must never clamp native logical IDs.
+    output = output
+        .replace(
+            "textureNumLayers(material_tex)",
+            "graphon_native_color_desc[0].slot_plus_one",
+        )
+        .replace(
+            "textureNumLayers(material_data_tex)",
+            "graphon_native_data_desc[0].slot_plus_one",
+        );
     // Hashed alpha LOD must use physical dimensions. Without this, a
     // 4K native cutout paired with a legacy 512x512 copy differs between
     // G-Buffer, depth and shadow when minified or magnified.
@@ -180,7 +196,7 @@ pub fn native_material_source(device: &Device, source: String, pass: NativeMater
         {
             "color_layer"
         }
-        NativeMaterialPass::Frame => "layer",
+        NativeMaterialPass::Frame | NativeMaterialPass::PostSky => "layer",
         NativeMaterialPass::Shadow => "layer_c",
     };
     output = output.replace(
@@ -190,6 +206,7 @@ pub fn native_material_source(device: &Device, source: String, pass: NativeMater
     let base = match pass {
         NativeMaterialPass::Frame => 8,
         NativeMaterialPass::Shadow => 16,
+        NativeMaterialPass::PostSky => 7,
     };
     let mut extension = include_str!("../../../../shaders/material_native_inline.wgsl")
         .replace("__C_DESC__", &base.to_string())
@@ -205,6 +222,9 @@ pub fn native_material_source(device: &Device, source: String, pass: NativeMater
                 &(base + 6 + slot).to_string(),
             );
     }
+    if pass == NativeMaterialPass::PostSky {
+        extension = extension.replace("@group(0)", "@group(1)");
+    }
     output.push('\n');
     output.push_str(&extension);
     output
@@ -214,7 +234,7 @@ pub fn native_material_source(device: &Device, source: String, pass: NativeMater
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "requires hardware GPU with texture binding arrays and BC"]
+    #[ignore = "requires hardware GPU with native BC sampling"]
     fn native_material_stock_pipeline_gpu_smoke() {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -224,30 +244,113 @@ mod tests {
         }))
         .expect("hardware GPU");
         assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
-        let features = wgpu::Features::TEXTURE_COMPRESSION_BC
-            | wgpu::Features::TEXTURE_BINDING_ARRAY
-            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+        // Deliberately omit bindless features: the fixed pool bindings must
+        // work on hardware that cannot index a texture binding array.
+        let features = wgpu::Features::TEXTURE_COMPRESSION_BC;
         if !adapter.features().contains(features)
-            || adapter.limits().max_binding_array_elements_per_shader_stage < 8
+            || adapter.limits().max_sampled_textures_per_shader_stage < 48
         {
-            eprintln!("optional native texture binding feature set unavailable");
+            eprintln!("native BC or 48 sampled textures per stage unavailable");
             return;
         }
-        let (device, _queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                label: Some("native stock material pipeline smoke"),
-                required_features: features,
-                required_limits: graphon_gfx::desktop_limits(&adapter),
-                ..Default::default()
-            }))
-            .expect("native stock GPU device");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("native stock material pipeline smoke"),
+            required_features: features,
+            required_limits: graphon_gfx::desktop_limits(&adapter),
+            ..Default::default()
+        }))
+        .expect("native stock GPU device");
         assert!(super::supports_native_material_sampling(&device));
-        let resources = crate::resources::FrameResources::new(
+        assert!(!crate::resources::texture_descriptor_table::supports_native_descriptors(&device));
+        let mut resources = crate::resources::FrameResources::new(
             &device,
             wgpu::TextureFormat::Bgra8UnormSrgb,
             (64, 64),
             (64, 64),
             crate::passes::gbuffer::NormalsMode::default(),
+        );
+        // A BC1 asset and an ordinary RGBA fallback must coexist without
+        // duplicating the BC1 image in VRAM. Logical IDs stay unchanged.
+        use crate::resources::physical_texture_pools::TextureRole;
+        use crate::textures::{
+            NativeTextureFormat, NativeTextureMip, NativeTexturePayload, TextureLibrary,
+        };
+        let rgba = vec![255u8; 4 * 4 * 4];
+        let mut colors = TextureLibrary::with_white_layer();
+        let data = TextureLibrary::with_white_layer();
+        let native_id = colors.push("gpu-bc1".into(), &rgba, 4, 4);
+        let fallback_id = colors.push("gpu-png".into(), &rgba, 4, 4);
+        let native_payload = NativeTexturePayload {
+            format: NativeTextureFormat::Bc1,
+            srgb: false,
+            mips: vec![NativeTextureMip {
+                width: 4,
+                height: 4,
+                bytes: vec![0x00, 0xF8, 0, 0, 0, 0, 0, 0],
+            }],
+        };
+        colors
+            .set_native_texture(native_id, Some(native_payload.clone()))
+            .unwrap();
+        let old_allocated_bytes = resources.legacy_rgba_reserved_bytes();
+        let (_, _, bytes, resized) = resources.ensure_textures(&device, &queue, &colors, &data);
+        assert!(bytes > 0 && resized > 0);
+        assert_eq!(resources.material_tex_layers, 3);
+        assert_eq!(resources.material_data_tex_layers, 2);
+        let native = resources
+            .gpu_texture_descriptor(TextureRole::Color, native_id)
+            .unwrap();
+        assert_ne!(
+            native.slot_plus_one, 0,
+            "BC1 must use the native texture pool"
+        );
+        let fallback = resources
+            .gpu_texture_descriptor(TextureRole::Color, fallback_id)
+            .unwrap();
+        assert_eq!(fallback.slot_plus_one, 0);
+        assert_eq!(
+            fallback.layer, 2,
+            "fallback layer must be packed, not native logical ID"
+        );
+        assert!(resources.legacy_rgba_reserved_bytes() < old_allocated_bytes);
+        assert_eq!(resources.legacy_rgba_compatibility_duplicate_bytes(), 0);
+        // A hot-reimport changing representation must repack only fallback
+        // slices and must restore the compact allocation when native returns.
+        colors.set_native_texture(native_id, None).unwrap();
+        resources.upload_texture_layers_subset(
+            &device,
+            &queue,
+            &colors,
+            &data,
+            &[native_id as usize],
+            &[],
+        );
+        assert_eq!(resources.material_tex_layers, 4);
+        assert_eq!(
+            resources
+                .gpu_texture_descriptor(TextureRole::Color, fallback_id)
+                .unwrap()
+                .layer,
+            3
+        );
+        colors
+            .set_native_texture(native_id, Some(native_payload))
+            .unwrap();
+        resources.upload_texture_layers_subset(
+            &device,
+            &queue,
+            &colors,
+            &data,
+            &[native_id as usize],
+            &[],
+        );
+        assert_eq!(resources.material_tex_layers, 3);
+        assert_eq!(
+            resources
+                .gpu_texture_descriptor(TextureRole::Color, fallback_id)
+                .unwrap()
+                .layer,
+            2
         );
         // Shader Graph variants are compiled lazily after FrameResources::new.
         // Test a real generated Surface, not only the engine's default meshes.
@@ -268,6 +371,41 @@ mod tests {
             "Shader Graph native material smoke",
             crate::shader_graph::SgRenderState::default(),
         );
+        // Both Shader Graph kinds share the same group(1) descriptor layout
+        // and must compile with real native BC-compatible pool bindings.
+        for (label, template, original, replacement, sky) in [
+            (
+                "native Post Shader Graph",
+                include_str!("../../../../shaders/post_graph.wgsl"),
+                "let sg_color = textureSampleLevel(scene_color, linear_sampler, in.uv, 0.0).rgb;",
+                "let sg_color = textureSampleLevel(material_tex, linear_sampler, in.uv, 0, 0.0).rgb;",
+                false,
+            ),
+            (
+                "native Sky Shader Graph",
+                include_str!("../../../../shaders/sky_graph.wgsl"),
+                "let sg_color = sky_radiance(sg_sky_dir, 1.0);",
+                "let sg_color = textureSampleLevel(material_data_tex, linear_sampler, in.uv, 0, 0.0).rgb;",
+                true,
+            ),
+        ] {
+            assert!(template.contains(original));
+            let edited = template.replace(original, replacement);
+            let resolved = crate::resources::resolve_imports(&edited);
+            let converted = native_material_source(&device, resolved, NativeMaterialPass::PostSky);
+            assert!(converted.contains("@group(1) @binding(7) var<storage, read> graphon_native_color_desc"));
+            assert!(converted.contains("@group(1) @binding(12) var<storage, read> graphon_native_data_desc"));
+            assert!(converted.contains("graphon_native_sample_level"));
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(converted.into()),
+            });
+            if sky {
+                let _pipeline = resources.build_sky_bake_pipeline(&device, &module, label);
+            } else {
+                let _pipeline = resources.build_post_pipeline(&device, &module, label);
+            }
+        }
     }
 
     #[test]

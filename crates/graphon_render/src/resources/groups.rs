@@ -9,6 +9,7 @@ impl FrameResources {
         device: &Device,
         layouts: &FrameLayouts,
         buffers: &FrameBuffers,
+        native: &GpuTextureDescriptorTable,
         target_format: TextureFormat,
         size: (u32, u32),
         full: (u32, u32),
@@ -374,6 +375,7 @@ impl FrameResources {
             &material_data_tex_view,
             &linear_sampler,
             &graph_params_buffer,
+            native,
         );
         let post_blit_group = device.create_bind_group(&BindGroupDescriptor {
             label: Some("sg post blit"),
@@ -3845,53 +3847,58 @@ impl FrameResources {
         data_view: &TextureView,
         sampler: &Sampler,
         params: &Buffer,
+        native: &GpuTextureDescriptorTable,
     ) -> [BindGroup; 4] {
         // 0 = taa_b (чётный кадр — выход TAA композита), 1 = taa_a
         // (нечётный), 2 = post_a, 3 = post_b (ping-pong цепочки). b4 —
         // страницы параметров (SG8), offset выбирает draw пост-цепочки;
         // b3/b5 — цветной и линейный массивы (ParamTexture по знаку слоя).
         [&rt.taa_b, &rt.taa_a, &rt.post_a, &rt.post_b].map(|src| {
+            let mut entries = vec![
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(src),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Sampler(sampler),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(material_view),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: params,
+                        offset: 0,
+                        size: BufferSize::new(SG_PARAMS_PAGE_BYTES),
+                    }),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: BindingResource::TextureView(data_view),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(
+                        rt.dither_camera
+                            .as_ref()
+                            .map_or(&rt.gbuffer0, |camera| camera.coverage_view()),
+                    ),
+                },
+            ];
+            if native.material_enabled() {
+                entries.extend(native.material_bindings(7));
+            }
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some("sg post group"),
                 layout: bgl,
-                entries: &[
-                    BindGroupEntry {
-                        binding: 0,
-                        resource: BindingResource::TextureView(src),
-                    },
-                    BindGroupEntry {
-                        binding: 1,
-                        resource: BindingResource::TextureView(&rt.depth),
-                    },
-                    BindGroupEntry {
-                        binding: 2,
-                        resource: BindingResource::Sampler(sampler),
-                    },
-                    BindGroupEntry {
-                        binding: 3,
-                        resource: BindingResource::TextureView(material_view),
-                    },
-                    BindGroupEntry {
-                        binding: 4,
-                        resource: BindingResource::Buffer(BufferBinding {
-                            buffer: params,
-                            offset: 0,
-                            size: BufferSize::new(SG_PARAMS_PAGE_BYTES),
-                        }),
-                    },
-                    BindGroupEntry {
-                        binding: 5,
-                        resource: BindingResource::TextureView(data_view),
-                    },
-                    BindGroupEntry {
-                        binding: 6,
-                        resource: BindingResource::TextureView(
-                            rt.dither_camera
-                                .as_ref()
-                                .map_or(&rt.gbuffer0, |camera| camera.coverage_view()),
-                        ),
-                    },
-                ],
+                entries: &entries,
             })
         })
     }
@@ -3907,6 +3914,7 @@ impl FrameResources {
             &self.material_data_tex_view,
             &self.linear_sampler,
             &self.graph_params_buffer,
+            &self.gpu_texture_descriptors,
         );
     }
 

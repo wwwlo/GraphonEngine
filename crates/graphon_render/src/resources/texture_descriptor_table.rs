@@ -1,6 +1,6 @@
 //! GPU descriptor table: logical texture ID -> native pool view slot/layer/format.
-//! Native arrays are optional. Without bindless features the existing RGBA8
-//! material arrays remain the valid rendering fallback.
+//! The global bindless table is optional. Fixed native pool bindings in the
+//! material/frame layouts also work without texture binding-array features.
 //! Each table begins with a header record containing the live logical count.
 //! Record (logical_id + 1) has four u32 fields:
 //!   slot_plus_one (0 => fallback), physical_layer, format_code, mip_count.
@@ -18,12 +18,12 @@ use wgpu::{
 pub const NATIVE_TEXTURE_SLOTS: usize = 4;
 pub const DESC_BYTES: u64 = 16;
 
-/// Eight native material view slots can push complex Shader Graph pipeline
-/// layouts beyond 32 sampled textures per stage. 48 is the validated budget
-/// for the full native material pipeline; otherwise use legacy RGBA sampling.
+/// Material Shader Graph uses eight individually bound native pool views.
+/// Unlike the global bindless descriptor group, these fixed bindings do not
+/// require TEXTURE_BINDING_ARRAY or non-uniform resource indexing.
+/// 48 sampled textures per stage is the validated budget for the full pipeline.
 pub fn supports_native_material_sampling(device: &Device) -> bool {
-    supports_native_descriptors(device)
-        && device.limits().max_sampled_textures_per_shader_stage >= 48
+    device.limits().max_sampled_textures_per_shader_stage >= 48
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -175,6 +175,19 @@ fn create_records(
     desc
 }
 
+/// The physical RGBA fallback occupies only the layers that cannot be sampled
+/// from a native pool. Scene logical IDs remain unchanged in the GPU table.
+fn compact_fallback_records(records: &mut [GpuTextureDescriptor]) -> u32 {
+    let mut next_layer = 0u32;
+    for record in records.iter_mut().skip(1) {
+        if record.slot_plus_one == 0 {
+            record.layer = next_layer;
+            next_layer += 1;
+        }
+    }
+    next_layer
+}
+
 fn make_buffer(device: &Device, name: &'static str, capacity: usize) -> Buffer {
     device.create_buffer(&BufferDescriptor {
         label: Some(name),
@@ -270,7 +283,8 @@ pub struct GpuTextureDescriptorTable {
 impl GpuTextureDescriptorTable {
     pub fn new(device: &Device) -> Self {
         let enabled = supports_native_descriptors(device);
-        let (layout, texture, view) = if enabled {
+        let material_enabled = supports_native_material_sampling(device);
+        let (layout, texture, view) = if enabled || material_enabled {
             let storage = |binding| BindGroupLayoutEntry {
                 binding,
                 visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
@@ -291,22 +305,24 @@ impl GpuTextureDescriptorTable {
                 },
                 count: NonZeroU32::new(num),
             };
-            let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-                label: Some("GPU material descriptor table layout"),
-                entries: &[
-                    storage(0),
-                    sampled(1, NATIVE_TEXTURE_SLOTS as u32),
-                    storage(2),
-                    sampled(3, NATIVE_TEXTURE_SLOTS as u32),
-                    sampled(4, 0),
-                    sampled(5, 0),
-                    BindGroupLayoutEntry {
-                        binding: 6,
-                        visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
-                        ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
+            let layout = enabled.then(|| {
+                device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                    label: Some("GPU material descriptor table layout"),
+                    entries: &[
+                        storage(0),
+                        sampled(1, NATIVE_TEXTURE_SLOTS as u32),
+                        storage(2),
+                        sampled(3, NATIVE_TEXTURE_SLOTS as u32),
+                        sampled(4, 0),
+                        sampled(5, 0),
+                        BindGroupLayoutEntry {
+                            binding: 6,
+                            visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
+                            ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
+                    ],
+                })
             });
             let texture = device.create_texture(&TextureDescriptor {
                 label: Some("GPU descriptor vacant native slot"),
@@ -326,13 +342,13 @@ impl GpuTextureDescriptorTable {
                 dimension: Some(TextureViewDimension::D2Array),
                 ..Default::default()
             });
-            (Some(layout), Some(texture), Some(view))
+            (layout, Some(texture), Some(view))
         } else {
             (None, None, None)
         };
         Self {
             enabled,
-            material_enabled: supports_native_material_sampling(device),
+            material_enabled,
             color_entries: Vec::new(),
             data_entries: Vec::new(),
             color_buffer: make_buffer(device, "GPU color descriptors", 4),
@@ -423,6 +439,18 @@ impl GpuTextureDescriptorTable {
             self.data_entries.len().saturating_sub(1),
         )
     }
+
+    pub fn fallback_layer_count(&self, role: TextureRole) -> usize {
+        let records = match role {
+            TextureRole::Color => &self.color_entries,
+            TextureRole::Data => &self.data_entries,
+        };
+        records
+            .iter()
+            .skip(1)
+            .filter(|record| record.slot_plus_one == 0)
+            .count()
+    }
     /// Called only on full library revisions or dirty texture updates.
     pub fn sync(
         &mut self,
@@ -442,21 +470,26 @@ impl GpuTextureDescriptorTable {
             TextureRole::Color,
             colors_count,
             &self.color_slots,
-            self.enabled,
+            self.enabled || self.material_enabled,
         );
         let data_slots = select_pools(
             pools,
             TextureRole::Data,
             data_count,
             &self.data_slots,
-            self.enabled,
+            self.enabled || self.material_enabled,
         );
         let changed_slots = color_slots != self.color_slots || data_slots != self.data_slots;
         self.color_slots = color_slots;
         self.data_slots = data_slots;
-        let color_entries =
+        let mut color_entries =
             create_records(pools, TextureRole::Color, colors_count, &self.color_slots);
-        let data_entries = create_records(pools, TextureRole::Data, data_count, &self.data_slots);
+        let mut data_entries =
+            create_records(pools, TextureRole::Data, data_count, &self.data_slots);
+        if self.material_enabled {
+            compact_fallback_records(&mut color_entries);
+            compact_fallback_records(&mut data_entries);
+        }
         for entries in [&color_entries, &data_entries] {
             for entry in entries.iter().skip(1) {
                 if entry.slot_plus_one == 0 {
@@ -487,8 +520,8 @@ impl GpuTextureDescriptorTable {
             &mut stats,
         );
         let changed_views = self.last_view_revision != pools.view_revision();
-        if self.enabled
-            && (self.group.is_none()
+        if (self.enabled || self.material_enabled)
+            && ((self.enabled && self.group.is_none())
                 || changed_slots
                 || changed_views
                 || legacy_reallocated
@@ -499,40 +532,42 @@ impl GpuTextureDescriptorTable {
             let data = views_for_slots(pools, &self.data_slots, dummy);
             self.bound_color_views = colors.iter().map(|v| (*v).clone()).collect();
             self.bound_data_views = data.iter().map(|v| (*v).clone()).collect();
-            self.group = Some(device.create_bind_group(&BindGroupDescriptor {
-                label: Some("GPU material descriptor table"),
-                layout: self.layout.as_ref().expect("native layout"),
-                entries: &[
-                    BindGroupEntry {
-                        binding: 0,
-                        resource: self.color_buffer.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 1,
-                        resource: BindingResource::TextureViewArray(&colors),
-                    },
-                    BindGroupEntry {
-                        binding: 2,
-                        resource: self.data_buffer.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 3,
-                        resource: BindingResource::TextureViewArray(&data),
-                    },
-                    BindGroupEntry {
-                        binding: 4,
-                        resource: BindingResource::TextureView(legacy_color),
-                    },
-                    BindGroupEntry {
-                        binding: 5,
-                        resource: BindingResource::TextureView(legacy_data),
-                    },
-                    BindGroupEntry {
-                        binding: 6,
-                        resource: BindingResource::Sampler(sampler),
-                    },
-                ],
-            }));
+            if self.enabled {
+                self.group = Some(device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("GPU material descriptor table"),
+                    layout: self.layout.as_ref().expect("native layout"),
+                    entries: &[
+                        BindGroupEntry {
+                            binding: 0,
+                            resource: self.color_buffer.as_entire_binding(),
+                        },
+                        BindGroupEntry {
+                            binding: 1,
+                            resource: BindingResource::TextureViewArray(&colors),
+                        },
+                        BindGroupEntry {
+                            binding: 2,
+                            resource: self.data_buffer.as_entire_binding(),
+                        },
+                        BindGroupEntry {
+                            binding: 3,
+                            resource: BindingResource::TextureViewArray(&data),
+                        },
+                        BindGroupEntry {
+                            binding: 4,
+                            resource: BindingResource::TextureView(legacy_color),
+                        },
+                        BindGroupEntry {
+                            binding: 5,
+                            resource: BindingResource::TextureView(legacy_data),
+                        },
+                        BindGroupEntry {
+                            binding: 6,
+                            resource: BindingResource::Sampler(sampler),
+                        },
+                    ],
+                }));
+            }
             stats.bind_group_rebuilt = true;
         }
         self.last_view_revision = pools.view_revision();
@@ -559,7 +594,30 @@ impl GpuTextureDescriptorTable {
         sampler: &wgpu::Sampler,
     ) -> DescriptorSyncStats {
         if self.counts() != (colors_count, data_count)
-            || (self.enabled && self.last_view_revision != pools.view_revision())
+            || ((self.enabled || self.material_enabled)
+                && self.last_view_revision != pools.view_revision())
+            || (self.material_enabled
+                && color_ids.iter().any(|&id| {
+                    let was_fallback = self
+                        .color_entries
+                        .get(id + 1)
+                        .is_some_and(|d| d.slot_plus_one == 0);
+                    let is_fallback = record_for(pools, TextureRole::Color, id, &self.color_slots)
+                        .slot_plus_one
+                        == 0;
+                    was_fallback != is_fallback
+                }))
+            || (self.material_enabled
+                && data_ids.iter().any(|&id| {
+                    let was_fallback = self
+                        .data_entries
+                        .get(id + 1)
+                        .is_some_and(|d| d.slot_plus_one == 0);
+                    let is_fallback = record_for(pools, TextureRole::Data, id, &self.data_slots)
+                        .slot_plus_one
+                        == 0;
+                    was_fallback != is_fallback
+                }))
         {
             return self.sync(
                 device,
@@ -594,8 +652,13 @@ impl GpuTextureDescriptorTable {
                 if id >= entries.len().saturating_sub(1) {
                     continue;
                 }
-                let next = record_for(pools, role, id, slots);
+                let mut next = record_for(pools, role, id, slots);
                 let old = &mut entries[id + 1];
+                // Unchanged fallback membership must retain its compact layer
+                // (a hot reimport never shifts unrelated logical IDs).
+                if self.material_enabled && next.slot_plus_one == 0 {
+                    next.layer = old.layer;
+                }
                 if *old == next {
                     continue;
                 }
@@ -649,6 +712,11 @@ mod tests {
             assert_eq!(records[i + 1].slot_plus_one, 0);
         }
         assert_eq!(texture_format_code(TextureFormat::Bc7RgbaUnormSrgb), 13);
+        let mut compact = records;
+        assert_eq!(compact_fallback_records(&mut compact), 12);
+        for (i, entry) in compact.iter().skip(1).enumerate() {
+            assert_eq!(entry.layer, i as u32);
+        }
     }
 
     /// Hardware test of two distinct native BC pools, a legacy fallback,

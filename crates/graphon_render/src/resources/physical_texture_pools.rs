@@ -288,8 +288,9 @@ impl LogicalState {
     }
 }
 
-/// Native GPU storage for material images. Shader Graph continues using its
-/// old RGBA8 arrays until the descriptor-table phase enables physical sampling.
+/// Native GPU storage for material images, shared by Material, Post and Sky
+/// Shader Graph. Legacy RGBA arrays are retained only for consumers and
+/// formats that still require their compatibility path.
 #[derive(Default)]
 pub struct PhysicalTexturePools {
     pools: Vec<Option<PhysicalPool>>,

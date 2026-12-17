@@ -3092,8 +3092,16 @@ impl FrameResources {
             // #import раскрывается здесь же — wgpu не знает директиву движка
             // (validate_wgsl резолвит у себя, сюда приходит сырой шаблон).
             source: ShaderSource::Wgsl(
-                native_material_source(device, resolve_imports(&src), NativeMaterialPass::Frame)
-                    .into(),
+                native_material_source(
+                    device,
+                    resolve_imports(&src),
+                    if matches!(graph.kind, SgKind::Post | SgKind::Sky) {
+                        NativeMaterialPass::PostSky
+                    } else {
+                        NativeMaterialPass::Frame
+                    },
+                )
+                .into(),
             ),
         });
         // Теневой модуль варианта (per-графный срез альфы в тенях):
@@ -3743,7 +3751,16 @@ impl FrameResources {
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&label),
             source: ShaderSource::Wgsl(
-                native_material_source(device, resolved, NativeMaterialPass::Frame).into(),
+                native_material_source(
+                    device,
+                    resolved,
+                    if matches!(kind, SgKind::Post | SgKind::Sky) {
+                        NativeMaterialPass::PostSky
+                    } else {
+                        NativeMaterialPass::Frame
+                    },
+                )
+                .into(),
             ),
         });
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -6100,6 +6117,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             )
         });
         self.rebuild_shadow_sg_vp_groups(device);
+        self.rebind_material_post_groups(device);
     }
 
     pub fn ensure_textures(
@@ -6110,6 +6128,67 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         data_library: &crate::textures::TextureLibrary,
     ) -> (usize, usize, u64, u32) {
         let max_layers = device.limits().max_texture_array_layers;
+        // Native pools and logical descriptors must be resolved *before*
+        // allocating RGBA compatibility arrays. Only unsupported textures
+        // receive a tightly packed physical fallback layer.
+        let compact = self.gpu_texture_descriptors.material_enabled();
+        let old_fallback = |role: TextureRole, count: usize| -> Vec<Option<u32>> {
+            (0..count)
+                .map(|index| {
+                    self.gpu_texture_descriptors
+                        .descriptor(role, index as u32)
+                        .and_then(|d| (d.slot_plus_one == 0).then_some(d.layer))
+                })
+                .collect()
+        };
+        let old_color_fallback = compact.then(|| old_fallback(TextureRole::Color, library.len()));
+        let old_data_fallback =
+            compact.then(|| old_fallback(TextureRole::Data, data_library.len()));
+        let native = if compact || self.gpu_texture_descriptors.native_enabled() {
+            self.physical_texture_pools
+                .sync(device, queue, library, data_library)
+        } else {
+            Default::default()
+        };
+        let initial_descriptors = self.gpu_texture_descriptors.sync(
+            device,
+            queue,
+            &self.physical_texture_pools,
+            library.len(),
+            data_library.len(),
+            &self.material_tex_view,
+            &self.material_data_tex_view,
+            &self.material_sampler,
+            false,
+        );
+        let color_mapping_changed = old_color_fallback.is_some_and(|previous| {
+            previous
+                != (0..library.len())
+                    .map(|index| {
+                        self.gpu_texture_descriptors
+                            .descriptor(TextureRole::Color, index as u32)
+                            .and_then(|d| (d.slot_plus_one == 0).then_some(d.layer))
+                    })
+                    .collect::<Vec<_>>()
+        });
+        let data_mapping_changed = old_data_fallback.is_some_and(|previous| {
+            previous
+                != (0..data_library.len())
+                    .map(|index| {
+                        self.gpu_texture_descriptors
+                            .descriptor(TextureRole::Data, index as u32)
+                            .and_then(|d| (d.slot_plus_one == 0).then_some(d.layer))
+                    })
+                    .collect::<Vec<_>>()
+        });
+        if color_mapping_changed {
+            self.texture_gens.clear();
+            self.textures_uploaded = 0;
+        }
+        if data_mapping_changed {
+            self.data_texture_gens.clear();
+            self.data_textures_uploaded = 0;
+        }
         // Цветной массив (sRGB): альбедо/emissive — декод на сэмпле.
         let mut grown_color = false;
         let mut grown_data = false;
@@ -6117,14 +6196,24 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         // old array layers on GPU, then upload only the changed/new layers.
         // Old textures stay alive until the copy command is submitted.
         let mut migrations: Vec<(Texture, Texture, u32)> = Vec::new();
-        let desired_color =
+        let desired_color = if compact {
+            (self
+                .gpu_texture_descriptors
+                .fallback_layer_count(TextureRole::Color) as u32)
+                .max(2)
+                .min(max_layers)
+        } else {
             (((library.len() as u32).max(crate::textures::INITIAL_TEXTURE_LAYERS as u32) + 7) & !7)
-                .min(max_layers);
+                .min(max_layers)
+        };
         // Preserve descriptor bindings across small changes; release a pool only
         // when utilisation falls below 25 percent of its allocated capacity.
-        if let Some(capacity) =
+        let color_resize = if compact {
+            (self.material_tex_layers != desired_color).then_some(desired_color)
+        } else {
             texture_pool_target_capacity(self.material_tex_layers, desired_color, max_layers)
-        {
+        };
+        if let Some(capacity) = color_resize {
             // Growth is geometric; a lower capacity is chosen only at <25% occupancy.
             if library.len() as u32 > max_layers {
                 log::warn!(
@@ -6163,11 +6252,18 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             );
             let keep_layers =
                 material_texture_migration_layers(self.textures_uploaded, old_capacity, capacity);
-            if keep_layers > 0 {
-                migrations.push((old_texture, self.material_tex.clone(), keep_layers));
+            if compact {
+                // The logical->physical fallback map can change across
+                // assets; a prefix copy would copy the wrong logical image.
+                self.textures_uploaded = 0;
+                self.texture_gens.clear();
+            } else {
+                if keep_layers > 0 {
+                    migrations.push((old_texture, self.material_tex.clone(), keep_layers));
+                }
+                self.textures_uploaded = keep_layers as usize;
+                self.texture_gens.truncate(keep_layers as usize);
             }
-            self.textures_uploaded = keep_layers as usize;
-            self.texture_gens.truncate(keep_layers as usize);
             self.material_tex_view = self.material_tex.create_view(&TextureViewDescriptor {
                 label: Some("material textures view"),
                 dimension: Some(TextureViewDimension::D2Array),
@@ -6178,13 +6274,23 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             grown_color = true;
         }
         // Data-массив (44b): normal/MR — ЛИНЕЙНЫЙ (rgba8unorm, без декода).
-        let desired_data =
+        let desired_data = if compact {
+            (self
+                .gpu_texture_descriptors
+                .fallback_layer_count(TextureRole::Data) as u32)
+                .max(2)
+                .min(max_layers)
+        } else {
             (((data_library.len() as u32).max(crate::textures::INITIAL_TEXTURE_LAYERS as u32) + 7)
                 & !7)
-                .min(max_layers);
-        if let Some(capacity) =
+                .min(max_layers)
+        };
+        let data_resize = if compact {
+            (self.material_data_tex_layers != desired_data).then_some(desired_data)
+        } else {
             texture_pool_target_capacity(self.material_data_tex_layers, desired_data, max_layers)
-        {
+        };
+        if let Some(capacity) = data_resize {
             if data_library.len() as u32 > max_layers {
                 log::warn!(
                     "карт {} — лимит устройства {max_layers}, лишние не попадут в рендер",
@@ -6225,11 +6331,16 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 old_capacity,
                 capacity,
             );
-            if keep_layers > 0 {
-                migrations.push((old_texture, self.material_data_tex.clone(), keep_layers));
+            if compact {
+                self.data_textures_uploaded = 0;
+                self.data_texture_gens.clear();
+            } else {
+                if keep_layers > 0 {
+                    migrations.push((old_texture, self.material_data_tex.clone(), keep_layers));
+                }
+                self.data_textures_uploaded = keep_layers as usize;
+                self.data_texture_gens.truncate(keep_layers as usize);
             }
-            self.data_textures_uploaded = keep_layers as usize;
-            self.data_texture_gens.truncate(keep_layers as usize);
             self.material_data_tex_view =
                 self.material_data_tex.create_view(&TextureViewDescriptor {
                     label: Some("material data textures view"),
@@ -6395,6 +6506,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             self.material_tex_layers as usize,
             &mut self.textures_uploaded,
             &mut self.texture_gens,
+            compact.then_some((&self.gpu_texture_descriptors, TextureRole::Color)),
         );
         let (data_updates, data_bytes) = Self::upload_layers(
             queue,
@@ -6403,22 +6515,24 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             self.material_data_tex_layers as usize,
             &mut self.data_textures_uploaded,
             &mut self.data_texture_gens,
+            compact.then_some((&self.gpu_texture_descriptors, TextureRole::Data)),
         );
-        let native = self
-            .physical_texture_pools
-            .sync(device, queue, library, data_library);
-        let descriptors = self.gpu_texture_descriptors.sync(
-            device,
-            queue,
-            &self.physical_texture_pools,
-            library.len(),
-            data_library.len(),
-            &self.material_tex_view,
-            &self.material_data_tex_view,
-            &self.material_sampler,
-            grown_color || grown_data,
-        );
-        if descriptors.bind_group_rebuilt {
+        let descriptors = if grown_color || grown_data {
+            self.gpu_texture_descriptors.sync(
+                device,
+                queue,
+                &self.physical_texture_pools,
+                library.len(),
+                data_library.len(),
+                &self.material_tex_view,
+                &self.material_data_tex_view,
+                &self.material_sampler,
+                grown_color || grown_data,
+            )
+        } else {
+            initial_descriptors
+        };
+        if descriptors.bind_group_rebuilt || initial_descriptors.bind_group_rebuilt {
             self.rebind_native_material_groups(device);
         }
         (
@@ -6443,6 +6557,12 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         color_indices: &[usize],
         data_indices: &[usize],
     ) -> (usize, usize, u64, u32) {
+        if self.gpu_texture_descriptors.material_enabled() {
+            // Compacted fallback layers can be renumbered when a texture
+            // changes between native and fallback. Resync the mapping before
+            // uploading, rather than writing at a stale logical layer index.
+            return self.ensure_textures(device, queue, colors, data);
+        }
         let (color_updates, color_bytes) = Self::upload_layers_indices(
             queue,
             colors,
@@ -6451,6 +6571,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             &mut self.textures_uploaded,
             &mut self.texture_gens,
             color_indices.iter().copied(),
+            None,
         );
         let (data_updates, data_bytes) = Self::upload_layers_indices(
             queue,
@@ -6460,15 +6581,22 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             &mut self.data_textures_uploaded,
             &mut self.data_texture_gens,
             data_indices.iter().copied(),
+            None,
         );
-        let native = self.physical_texture_pools.sync_dirty(
-            device,
-            queue,
-            colors,
-            data,
-            color_indices,
-            data_indices,
-        );
+        let native = if self.gpu_texture_descriptors.material_enabled()
+            || self.gpu_texture_descriptors.native_enabled()
+        {
+            self.physical_texture_pools.sync_dirty(
+                device,
+                queue,
+                colors,
+                data,
+                color_indices,
+                data_indices,
+            )
+        } else {
+            Default::default()
+        };
         let descriptors = self.gpu_texture_descriptors.sync_dirty(
             device,
             queue,
@@ -6504,6 +6632,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         capacity: usize,
         uploaded: &mut usize,
         gens: &mut Vec<u64>,
+        compact: Option<(&GpuTextureDescriptorTable, TextureRole)>,
     ) -> (usize, u64) {
         Self::upload_layers_indices(
             queue,
@@ -6512,7 +6641,8 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             capacity,
             uploaded,
             gens,
-            0..library.len().min(capacity),
+            0..library.len(),
+            compact,
         )
     }
 
@@ -6524,14 +6654,30 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         uploaded: &mut usize,
         gens: &mut Vec<u64>,
         indices: impl IntoIterator<Item = usize>,
+        compact: Option<(&GpuTextureDescriptorTable, TextureRole)>,
     ) -> (usize, u64) {
         let mut updated = 0;
         let mut uploaded_bytes = 0u64;
-        let count = library.len().min(capacity);
+        let count = if compact.is_some() {
+            library.len()
+        } else {
+            library.len().min(capacity)
+        };
         for i in indices {
             if i >= count {
                 continue;
             }
+            let physical_layer = if let Some((table, role)) = compact {
+                let Some(descriptor) = table.descriptor(role, i as u32) else {
+                    continue;
+                };
+                if descriptor.slot_plus_one != 0 || descriptor.layer as usize >= capacity {
+                    continue;
+                }
+                descriptor.layer
+            } else {
+                i as u32
+            };
             let gen = library.generation(i);
             let uploaded_gen = gens.get(i).copied();
             // Новый слой (выше uploaded) или реимпортированный (поколение
@@ -6545,7 +6691,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             uploaded_bytes = uploaded_bytes.saturating_add(Self::write_layer_level(
                 queue,
                 texture,
-                i as u32,
+                physical_layer,
                 0,
                 w0,
                 h0,
@@ -6557,7 +6703,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 uploaded_bytes = uploaded_bytes.saturating_add(Self::write_layer_level(
                     queue,
                     texture,
-                    i as u32,
+                    physical_layer,
                     mi as u32 + 1,
                     w,
                     h,

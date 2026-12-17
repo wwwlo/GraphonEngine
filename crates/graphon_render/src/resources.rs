@@ -298,8 +298,11 @@ fn shader(device: &Device, label: &str, src: &str) -> wgpu::ShaderModule {
         | "mesh opaque forward geometry fill"
         | "decal.wgsl"
         | "glass.wgsl"
-        | "particles.wgsl" => Some(NativeMaterialPass::Frame),
-        "shadow.wgsl" | "sg_shadow.wgsl" => Some(NativeMaterialPass::Shadow),
+        | "particles.wgsl"
+        | "debug_override.wgsl" => Some(NativeMaterialPass::Frame),
+        "shadow.wgsl" | "sg_shadow.wgsl" | "particles_shadow.wgsl" => {
+            Some(NativeMaterialPass::Shadow)
+        }
         _ => None,
     };
     let resolved = if let Some(pass) = native_pass {

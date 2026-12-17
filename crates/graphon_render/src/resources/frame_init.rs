@@ -615,6 +615,7 @@ impl FrameResources {
             device,
             &layouts,
             &buffers,
+            &gpu_texture_descriptors,
             target_format,
             size,
             full,
@@ -1630,9 +1631,13 @@ impl FrameResources {
 
         // Шейдер-графы (SG4): входы пост-пасса — цвет, глубина, сэмплер,
         // альбедо-массив (зеркалит shaders/post_graph.wgsl).
+        let mut sg_post_entries = bgl_sg_post_entries();
+        if texture_descriptor_table::supports_native_material_sampling(device) {
+            sg_post_entries.extend(texture_descriptor_table::native_material_layout_entries(7));
+        }
         let bgl_sg_post = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl sg post"),
-            entries: &bgl_sg_post_entries(),
+            entries: &sg_post_entries,
         });
 
         let bgl_gtao_main = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
