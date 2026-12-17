@@ -105386,13 +105386,13 @@ nodes:
     - 90.83539
     - -1.0129855
     - -39.53806
-    rot_x: 0.10769901
-    rot_y: 0.0115383435
+    rot_x: 0.107699014
+    rot_y: 0.011538344
     rot_z: 0.21325335
     scale:
     - 1.0
     - 1.0
-    - 0.9999962
+    - 0.9999961
   mesh:
     source:
       path: procedural:cube
@@ -105436,9 +105436,9 @@ nodes:
     - 100.01017
     - 1.3276224
     - -38.545086
-    rot_x: 0.016662708
-    rot_y: 0.00010550986
-    rot_z: 0.012663744
+    rot_x: 0.016662711
+    rot_y: 0.00010550989
+    rot_z: 0.012663748
   mesh:
     source:
       uid: 399668000712946540
@@ -105475,6 +105475,233 @@ nodes:
         material:
           uid: 9704703998940252947
           path: Grass/Grass_export_Mat.gmat
+- id: 10278712952208904135
+  name: Retro_DNA_Reactor_6m
+  kind: mesh
+  transform:
+    pos:
+    - 107.28205
+    - 0.66197693
+    - -26.004217
+    rot_x: 0.038610227
+    rot_y: 0.0012011394
+    rot_z: 0.06219095
+    scale:
+    - 1.0
+    - 0.99999994
+    - 0.99999994
+  mesh:
+    source:
+      uid: 2989666410496772636
+      path: meshes/Retro_DNA_Reactor_6m.gem
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 2364573635007130594
+        path: materials/Default.gmat
+    surfaces:
+    - index: 0
+      name: Cast_Iron
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 1
+      name: Blackened_Steel
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 2
+      name: Aged_Brass
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 3
+      name: Oxidized_Copper
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 4
+      name: Rubber_Seal
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 5
+      name: Enamel_Ochre
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 6
+      name: Pressure_White
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 7
+      name: Chamber_Glass
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 8
+      name: Green_Suspension
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 9
+      name: DNA_Spiral
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 10
+      name: DNA_Crosslinks
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 11
+      name: Indicator_Light
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
 - id: 11105881705478282549
   name: Туманный объём 1
   kind: fog_volume
