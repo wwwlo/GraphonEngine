@@ -6179,12 +6179,24 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         let native = self
             .physical_texture_pools
             .sync(device, queue, library, data_library);
+        let descriptors = self.gpu_texture_descriptors.sync(
+            device,
+            queue,
+            &self.physical_texture_pools,
+            library.len(),
+            data_library.len(),
+            &self.material_tex_view,
+            &self.material_data_tex_view,
+            &self.material_sampler,
+            grown_color || grown_data,
+        );
         (
             color_updates,
             data_updates,
             color_bytes
                 .saturating_add(data_bytes)
-                .saturating_add(native.uploaded_bytes),
+                .saturating_add(native.uploaded_bytes)
+                .saturating_add(descriptors.uploaded_bytes),
             u32::from(grown_color || grown_data),
         )
     }
@@ -6226,12 +6238,25 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             color_indices,
             data_indices,
         );
+        let descriptors = self.gpu_texture_descriptors.sync_dirty(
+            device,
+            queue,
+            &self.physical_texture_pools,
+            colors.len(),
+            data.len(),
+            color_indices,
+            data_indices,
+            &self.material_tex_view,
+            &self.material_data_tex_view,
+            &self.material_sampler,
+        );
         (
             color_updates,
             data_updates,
             color_bytes
                 .saturating_add(data_bytes)
-                .saturating_add(native.uploaded_bytes),
+                .saturating_add(native.uploaded_bytes)
+                .saturating_add(descriptors.uploaded_bytes),
             0,
         )
     }

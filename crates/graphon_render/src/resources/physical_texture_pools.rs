@@ -295,6 +295,8 @@ pub struct PhysicalTexturePools {
     pools: Vec<Option<PhysicalPool>>,
     color: Vec<LogicalState>,
     data: Vec<LogicalState>,
+    /// Advances when any pool is created, removed, or its TextureView changes.
+    view_revision: u64,
 }
 
 impl PhysicalTexturePools {
@@ -334,6 +336,10 @@ impl PhysicalTexturePools {
             .get(pool_id as usize)?
             .as_ref()
             .map(|pool| &pool.view)
+    }
+
+    pub fn view_revision(&self) -> u64 {
+        self.view_revision
     }
 
     pub fn pool_count(&self) -> usize {
@@ -428,6 +434,7 @@ impl PhysicalTexturePools {
             });
             if drop_pool {
                 *slot = None;
+                self.view_revision = self.view_revision.wrapping_add(1);
             }
         }
     }
@@ -444,9 +451,11 @@ impl PhysicalTexturePools {
             pool.as_ref()
                 .is_some_and(|p| p.key == key && p.can_allocate(limit))
         });
+        let mut created = false;
         let index = if let Some(index) = id {
             index
         } else {
+            created = true;
             let new_pool = PhysicalPool::new(device, key);
             if let Some(index) = self.pools.iter().position(Option::is_none) {
                 self.pools[index] = Some(new_pool);
@@ -456,10 +465,12 @@ impl PhysicalTexturePools {
                 self.pools.len() - 1
             }
         };
-        let layer = self.pools[index]
-            .as_mut()
-            .expect("physical pool allocated")
-            .allocate(device, queue, limit);
+        let entry = self.pools[index].as_mut().expect("physical pool allocated");
+        let old_capacity = entry.capacity;
+        let layer = entry.allocate(device, queue, limit);
+        if created || old_capacity != entry.capacity {
+            self.view_revision = self.view_revision.wrapping_add(1);
+        }
         (index as u32, layer)
     }
 

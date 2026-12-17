@@ -12,6 +12,30 @@ impl FrameResources {
         self.physical_texture_pools.location(role, logical_id)
     }
 
+    /// The GPU-visible descriptor record for a stable logical texture ID.
+    pub fn gpu_texture_descriptor(
+        &self,
+        role: TextureRole,
+        logical_id: u32,
+    ) -> Option<GpuTextureDescriptor> {
+        self.gpu_texture_descriptors.descriptor(role, logical_id)
+    }
+
+    /// Optional native bindless descriptor BGL, for compatible adapters.
+    pub fn gpu_texture_descriptor_layout(&self) -> Option<&BindGroupLayout> {
+        self.gpu_texture_descriptors.layout()
+    }
+
+    /// Optional bindless texture group; falls back to legacy material arrays
+    /// on adapters without the necessary binding-array features.
+    pub fn gpu_texture_descriptor_group(&self) -> Option<&BindGroup> {
+        self.gpu_texture_descriptors.bind_group()
+    }
+
+    pub fn gpu_texture_descriptor_native_enabled(&self) -> bool {
+        self.gpu_texture_descriptors.native_enabled()
+    }
+
     /// Access a native pool's complete 2D-array view for descriptor binding.
     pub fn native_texture_pool_view(&self, pool_id: u32) -> Option<&TextureView> {
         self.physical_texture_pools.view(pool_id)

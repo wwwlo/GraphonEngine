@@ -393,6 +393,16 @@ impl Gfx {
         // Native .gtex BC pools opt in only on BC-capable adapters. Devices
         // without this feature retain the existing RGBA8 sampling fallback.
         required_features |= adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
+        // Opt in to material descriptor indexing only when the complete
+        // sampled-array feature pair and a useful binding budget are present.
+        // Partial support must not break devices using the RGBA array fallback.
+        let descriptor_indexing = wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+        if adapter.features().contains(descriptor_indexing)
+            && adapter.limits().max_binding_array_elements_per_shader_stage >= 8
+        {
+            required_features |= descriptor_indexing;
+        }
         let descriptor = wgpu::DeviceDescriptor {
             label: Some("graphon device"),
             required_features,

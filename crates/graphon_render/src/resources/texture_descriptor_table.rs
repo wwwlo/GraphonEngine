@@ -1,0 +1,940 @@
+//! GPU descriptor table: logical texture ID -> native pool view slot/layer/format.
+//! Native arrays are optional. Without bindless features the existing RGBA8
+//! material arrays remain the valid rendering fallback.
+//! Each table begins with a header record containing the live logical count.
+//! Record (logical_id + 1) has four u32 fields:
+//!   slot_plus_one (0 => fallback), physical_layer, format_code, mip_count.
+
+use super::physical_texture_pools::{PhysicalTexturePools, TextureRole};
+use std::{collections::BTreeSet, num::NonZeroU32};
+use wgpu::{
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBindingType,
+    BufferDescriptor, BufferUsages, Device, Queue, ShaderStages, Texture, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
+    TextureViewDescriptor, TextureViewDimension,
+};
+
+pub const NATIVE_TEXTURE_SLOTS: usize = 4;
+pub const DESC_BYTES: u64 = 16;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct GpuTextureDescriptor {
+    pub slot_plus_one: u32,
+    pub layer: u32,
+    pub format: u32,
+    pub mips: u32,
+}
+impl GpuTextureDescriptor {
+    pub fn to_bytes(self) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        for (i, value) in [self.slot_plus_one, self.layer, self.format, self.mips]
+            .into_iter()
+            .enumerate()
+        {
+            bytes[i * 4..i * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes
+    }
+}
+pub fn texture_format_code(format: TextureFormat) -> u32 {
+    match format {
+        TextureFormat::Rgba8Unorm => 1,
+        TextureFormat::Rgba8UnormSrgb => 2,
+        TextureFormat::Rgba16Float => 3,
+        TextureFormat::Bc1RgbaUnorm => 4,
+        TextureFormat::Bc1RgbaUnormSrgb => 5,
+        TextureFormat::Bc3RgbaUnorm => 6,
+        TextureFormat::Bc3RgbaUnormSrgb => 7,
+        TextureFormat::Bc4RUnorm => 8,
+        TextureFormat::Bc5RgUnorm => 9,
+        TextureFormat::Bc6hRgbUfloat => 10,
+        TextureFormat::Bc6hRgbFloat => 11,
+        TextureFormat::Bc7RgbaUnorm => 12,
+        TextureFormat::Bc7RgbaUnormSrgb => 13,
+        _ => 0,
+    }
+}
+
+/// Native binding array usage requires both texture arrays and nonuniform
+/// indexing. All other adapters keep the original RGBA material path.
+pub fn supports_native_descriptors(device: &Device) -> bool {
+    device.features().contains(
+        wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+    ) && device.limits().max_binding_array_elements_per_shader_stage
+        >= (2 * NATIVE_TEXTURE_SLOTS) as u32
+        && device.limits().max_sampled_textures_per_shader_stage
+            >= (2 * NATIVE_TEXTURE_SLOTS + 2) as u32
+}
+
+fn select_pools(
+    pools: &PhysicalTexturePools,
+    role: TextureRole,
+    count: usize,
+    previous: &[u32],
+    enabled: bool,
+) -> Vec<u32> {
+    if !enabled {
+        return Vec::new();
+    }
+    let mut available = BTreeSet::new();
+    for index in 0..count {
+        if let Some(loc) = pools.location(role, index as u32) {
+            available.insert(loc.pool);
+        }
+    }
+    let mut selected: Vec<u32> = previous
+        .iter()
+        .copied()
+        .filter(|id| available.remove(id))
+        .collect();
+    let remaining = NATIVE_TEXTURE_SLOTS.saturating_sub(selected.len());
+    selected.extend(available.into_iter().take(remaining));
+    selected.truncate(NATIVE_TEXTURE_SLOTS);
+    selected
+}
+
+fn record_for(
+    pools: &PhysicalTexturePools,
+    role: TextureRole,
+    index: usize,
+    slots: &[u32],
+) -> GpuTextureDescriptor {
+    if let Some(loc) = pools.location(role, index as u32) {
+        if let Some(slot) = slots.iter().position(|v| *v == loc.pool) {
+            return GpuTextureDescriptor {
+                slot_plus_one: slot as u32 + 1,
+                layer: loc.layer,
+                format: texture_format_code(loc.format),
+                mips: loc.mip_count,
+            };
+        }
+    }
+    GpuTextureDescriptor {
+        layer: index as u32,
+        ..Default::default()
+    }
+}
+
+fn create_records(
+    pools: &PhysicalTexturePools,
+    role: TextureRole,
+    count: usize,
+    slots: &[u32],
+) -> Vec<GpuTextureDescriptor> {
+    let mut desc = Vec::with_capacity(count + 1);
+    desc.push(GpuTextureDescriptor {
+        slot_plus_one: count.try_into().unwrap_or(u32::MAX),
+        ..Default::default()
+    });
+    desc.extend((0..count).map(|id| record_for(pools, role, id, slots)));
+    desc
+}
+
+fn make_buffer(device: &Device, name: &'static str, capacity: usize) -> Buffer {
+    device.create_buffer(&BufferDescriptor {
+        label: Some(name),
+        size: capacity.max(1) as u64 * DESC_BYTES,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DescriptorSyncStats {
+    pub buffer_writes: u32,
+    pub uploaded_bytes: u64,
+    pub bind_group_rebuilt: bool,
+    pub native_count: usize,
+    pub fallback_count: usize,
+}
+
+fn update_records(
+    device: &Device,
+    queue: &Queue,
+    buffer: &mut Buffer,
+    capacity: &mut usize,
+    previous: &mut Vec<GpuTextureDescriptor>,
+    next: Vec<GpuTextureDescriptor>,
+    label: &'static str,
+    stats: &mut DescriptorSyncStats,
+) {
+    if next.len() > *capacity {
+        *capacity = next.len().next_power_of_two();
+        *buffer = make_buffer(device, label, *capacity);
+        previous.clear();
+        stats.bind_group_rebuilt = true;
+    }
+    let size = next.len().max(previous.len());
+    let mut first = None;
+    for index in 0..=size {
+        let value = next.get(index).copied().unwrap_or_default();
+        let dirty = index < size
+            && ((index >= previous.len() && index < next.len())
+                || (index < previous.len() && previous[index] != value));
+        if dirty && first.is_none() {
+            first = Some(index);
+        }
+        if (!dirty || index == size) && first.is_some() {
+            let from = first.take().unwrap();
+            let mut bytes = Vec::with_capacity((index - from) * DESC_BYTES as usize);
+            for item in from..index {
+                bytes.extend_from_slice(&next.get(item).copied().unwrap_or_default().to_bytes());
+            }
+            queue.write_buffer(buffer, from as u64 * DESC_BYTES, &bytes);
+            stats.buffer_writes += 1;
+            stats.uploaded_bytes += bytes.len() as u64;
+        }
+    }
+    *previous = next;
+}
+
+fn views_for_slots<'a>(
+    pools: &'a PhysicalTexturePools,
+    slots: &[u32],
+    dummy: &'a TextureView,
+) -> Vec<&'a TextureView> {
+    (0..NATIVE_TEXTURE_SLOTS)
+        .map(|i| slots.get(i).and_then(|id| pools.view(*id)).unwrap_or(dummy))
+        .collect()
+}
+
+/// Standalone group for pipelines that adopt native descriptors. Keeping it
+/// separate avoids changing legacy BGL0 and every existing Render Graph pass.
+pub struct GpuTextureDescriptorTable {
+    enabled: bool,
+    color_entries: Vec<GpuTextureDescriptor>,
+    data_entries: Vec<GpuTextureDescriptor>,
+    color_buffer: Buffer,
+    data_buffer: Buffer,
+    color_capacity: usize,
+    data_capacity: usize,
+    color_slots: Vec<u32>,
+    data_slots: Vec<u32>,
+    last_view_revision: u64,
+    active_native_count: usize,
+    active_fallback_count: usize,
+    layout: Option<BindGroupLayout>,
+    group: Option<BindGroup>,
+    _dummy_texture: Option<Texture>,
+    dummy_view: Option<TextureView>,
+}
+impl GpuTextureDescriptorTable {
+    pub fn new(device: &Device) -> Self {
+        let enabled = supports_native_descriptors(device);
+        let (layout, texture, view) = if enabled {
+            let storage = |binding| BindGroupLayoutEntry {
+                binding,
+                visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            };
+            let sampled = |binding, num: u32| BindGroupLayoutEntry {
+                binding,
+                visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: true },
+                    view_dimension: TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: NonZeroU32::new(num),
+            };
+            let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("GPU material descriptor table layout"),
+                entries: &[
+                    storage(0),
+                    sampled(1, NATIVE_TEXTURE_SLOTS as u32),
+                    storage(2),
+                    sampled(3, NATIVE_TEXTURE_SLOTS as u32),
+                    sampled(4, 0),
+                    sampled(5, 0),
+                    BindGroupLayoutEntry {
+                        binding: 6,
+                        visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
+                        ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+            let texture = device.create_texture(&TextureDescriptor {
+                label: Some("GPU descriptor vacant native slot"),
+                size: wgpu::Extent3d {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&TextureViewDescriptor {
+                dimension: Some(TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+            (Some(layout), Some(texture), Some(view))
+        } else {
+            (None, None, None)
+        };
+        Self {
+            enabled,
+            color_entries: Vec::new(),
+            data_entries: Vec::new(),
+            color_buffer: make_buffer(device, "GPU color descriptors", 4),
+            data_buffer: make_buffer(device, "GPU data descriptors", 4),
+            color_capacity: 4,
+            data_capacity: 4,
+            color_slots: Vec::new(),
+            data_slots: Vec::new(),
+            last_view_revision: 0,
+            active_native_count: 0,
+            active_fallback_count: 0,
+            layout,
+            group: None,
+            _dummy_texture: texture,
+            dummy_view: view,
+        }
+    }
+    pub fn native_enabled(&self) -> bool {
+        self.enabled
+    }
+    pub fn layout(&self) -> Option<&BindGroupLayout> {
+        self.layout.as_ref()
+    }
+    pub fn bind_group(&self) -> Option<&BindGroup> {
+        self.group.as_ref()
+    }
+    pub fn color_buffer(&self) -> &Buffer {
+        &self.color_buffer
+    }
+    pub fn data_buffer(&self) -> &Buffer {
+        &self.data_buffer
+    }
+    pub fn descriptor(&self, role: TextureRole, id: u32) -> Option<GpuTextureDescriptor> {
+        match role {
+            TextureRole::Color => self.color_entries.get(id as usize + 1).copied(),
+            TextureRole::Data => self.data_entries.get(id as usize + 1).copied(),
+        }
+    }
+    pub fn counts(&self) -> (usize, usize) {
+        (
+            self.color_entries.len().saturating_sub(1),
+            self.data_entries.len().saturating_sub(1),
+        )
+    }
+    /// Called only on full library revisions or dirty texture updates.
+    pub fn sync(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        pools: &PhysicalTexturePools,
+        colors_count: usize,
+        data_count: usize,
+        legacy_color: &TextureView,
+        legacy_data: &TextureView,
+        sampler: &wgpu::Sampler,
+        legacy_reallocated: bool,
+    ) -> DescriptorSyncStats {
+        let mut stats = DescriptorSyncStats::default();
+        let color_slots = select_pools(
+            pools,
+            TextureRole::Color,
+            colors_count,
+            &self.color_slots,
+            self.enabled,
+        );
+        let data_slots = select_pools(
+            pools,
+            TextureRole::Data,
+            data_count,
+            &self.data_slots,
+            self.enabled,
+        );
+        let changed_slots = color_slots != self.color_slots || data_slots != self.data_slots;
+        self.color_slots = color_slots;
+        self.data_slots = data_slots;
+        let color_entries =
+            create_records(pools, TextureRole::Color, colors_count, &self.color_slots);
+        let data_entries = create_records(pools, TextureRole::Data, data_count, &self.data_slots);
+        for entries in [&color_entries, &data_entries] {
+            for entry in entries.iter().skip(1) {
+                if entry.slot_plus_one == 0 {
+                    stats.fallback_count += 1;
+                } else {
+                    stats.native_count += 1;
+                }
+            }
+        }
+        update_records(
+            device,
+            queue,
+            &mut self.color_buffer,
+            &mut self.color_capacity,
+            &mut self.color_entries,
+            color_entries,
+            "GPU color descriptors",
+            &mut stats,
+        );
+        update_records(
+            device,
+            queue,
+            &mut self.data_buffer,
+            &mut self.data_capacity,
+            &mut self.data_entries,
+            data_entries,
+            "GPU data descriptors",
+            &mut stats,
+        );
+        let changed_views = self.last_view_revision != pools.view_revision();
+        if self.enabled
+            && (self.group.is_none()
+                || changed_slots
+                || changed_views
+                || legacy_reallocated
+                || stats.bind_group_rebuilt)
+        {
+            let dummy = self.dummy_view.as_ref().expect("dummy view");
+            let colors = views_for_slots(pools, &self.color_slots, dummy);
+            let data = views_for_slots(pools, &self.data_slots, dummy);
+            self.group = Some(device.create_bind_group(&BindGroupDescriptor {
+                label: Some("GPU material descriptor table"),
+                layout: self.layout.as_ref().expect("native layout"),
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: self.color_buffer.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::TextureViewArray(&colors),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: self.data_buffer.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: BindingResource::TextureViewArray(&data),
+                    },
+                    BindGroupEntry {
+                        binding: 4,
+                        resource: BindingResource::TextureView(legacy_color),
+                    },
+                    BindGroupEntry {
+                        binding: 5,
+                        resource: BindingResource::TextureView(legacy_data),
+                    },
+                    BindGroupEntry {
+                        binding: 6,
+                        resource: BindingResource::Sampler(sampler),
+                    },
+                ],
+            }));
+            stats.bind_group_rebuilt = true;
+        }
+        self.last_view_revision = pools.view_revision();
+        self.active_native_count = stats.native_count;
+        self.active_fallback_count = stats.fallback_count;
+        stats
+    }
+
+    /// O(dirty logical IDs) in-place descriptor updates. No full-library scan
+    /// and no bind group churn for a hot-reimport that reuses its physical
+    /// texture pool. Pool creation, retirement, growth, or logical count
+    /// changes take the full remap path to ensure all slots remain valid.
+    pub fn sync_dirty(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        pools: &PhysicalTexturePools,
+        colors_count: usize,
+        data_count: usize,
+        color_ids: &[usize],
+        data_ids: &[usize],
+        legacy_color: &TextureView,
+        legacy_data: &TextureView,
+        sampler: &wgpu::Sampler,
+    ) -> DescriptorSyncStats {
+        if self.counts() != (colors_count, data_count)
+            || (self.enabled && self.last_view_revision != pools.view_revision())
+        {
+            return self.sync(
+                device,
+                queue,
+                pools,
+                colors_count,
+                data_count,
+                legacy_color,
+                legacy_data,
+                sampler,
+                false,
+            );
+        }
+        let mut stats = DescriptorSyncStats::default();
+        for (role, ids, entries, slots, buffer) in [
+            (
+                TextureRole::Color,
+                color_ids,
+                &mut self.color_entries,
+                &self.color_slots,
+                &self.color_buffer,
+            ),
+            (
+                TextureRole::Data,
+                data_ids,
+                &mut self.data_entries,
+                &self.data_slots,
+                &self.data_buffer,
+            ),
+        ] {
+            for &id in ids {
+                if id >= entries.len().saturating_sub(1) {
+                    continue;
+                }
+                let next = record_for(pools, role, id, slots);
+                let old = &mut entries[id + 1];
+                if *old == next {
+                    continue;
+                }
+                queue.write_buffer(buffer, (id as u64 + 1) * DESC_BYTES, &next.to_bytes());
+                stats.buffer_writes += 1;
+                stats.uploaded_bytes += DESC_BYTES;
+                if old.slot_plus_one == 0 {
+                    self.active_fallback_count -= 1;
+                } else {
+                    self.active_native_count -= 1;
+                }
+                if next.slot_plus_one == 0 {
+                    self.active_fallback_count += 1;
+                } else {
+                    self.active_native_count += 1;
+                }
+                *old = next;
+            }
+        }
+        stats.native_count = self.active_native_count;
+        stats.fallback_count = self.active_fallback_count;
+        self.last_view_revision = pools.view_revision();
+        stats
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn record_layout_is_stable_little_endian() {
+        let entry = GpuTextureDescriptor {
+            slot_plus_one: 3,
+            layer: 5,
+            format: 9,
+            mips: 8,
+        };
+        let bytes = entry.to_bytes();
+        assert_eq!(&bytes[0..4], &3u32.to_le_bytes());
+        assert_eq!(&bytes[4..8], &5u32.to_le_bytes());
+        assert_eq!(&bytes[8..12], &9u32.to_le_bytes());
+        assert_eq!(&bytes[12..16], &8u32.to_le_bytes());
+    }
+    #[test]
+    fn sparse_logical_ids_fallback_to_original_layer() {
+        let pools = PhysicalTexturePools::default();
+        let records = create_records(&pools, TextureRole::Color, 12, &[]);
+        assert_eq!(records[0].slot_plus_one, 12);
+        for i in 0..12 {
+            assert_eq!(records[i + 1].layer, i as u32);
+            assert_eq!(records[i + 1].slot_plus_one, 0);
+        }
+        assert_eq!(texture_format_code(TextureFormat::Bc7RgbaUnormSrgb), 13);
+    }
+
+    /// Hardware test of two distinct native BC pools, a legacy fallback,
+    /// descriptor-table sampling, and retirement without stale descriptors.
+    #[test]
+    #[ignore = "requires GPU with native texture binding arrays and BC"]
+    fn gpu_bindless_bc_sampling_and_fallback() {
+        use crate::textures::{
+            NativeTextureFormat, NativeTextureMip, NativeTexturePayload, TextureLibrary,
+            TEXTURE_SIZE,
+        };
+        use wgpu::{
+            BufferBindingType, CommandEncoderDescriptor, ComputePassDescriptor,
+            ComputePipelineDescriptor, Extent3d, MapMode, PipelineLayoutDescriptor, PollType,
+            TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect,
+        };
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .expect("hardware adapter");
+        assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+        let features = wgpu::Features::TEXTURE_COMPRESSION_BC
+            | wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+        if !adapter.features().contains(features)
+            || adapter.limits().max_binding_array_elements_per_shader_stage < 8
+        {
+            eprintln!("GPU lacks native binding-array feature pair: testing CPU fallback only");
+            return;
+        }
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("GPU descriptor sampling smoke"),
+            required_features: features,
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .expect("bindless BC device");
+        assert!(supports_native_descriptors(&device));
+        let base = vec![255u8; TEXTURE_SIZE as usize * TEXTURE_SIZE as usize * 4];
+        let mut colors = TextureLibrary::with_white_layer();
+        let data = TextureLibrary::with_white_layer();
+        let bc1_id = colors.push(
+            "bc1-opaque-red".to_owned(),
+            &base,
+            TEXTURE_SIZE,
+            TEXTURE_SIZE,
+        );
+        let bc5_id = colors.push("bc5-white-rg".to_owned(), &base, TEXTURE_SIZE, TEXTURE_SIZE);
+        // Keep a second BC1 logical texture alive so retiring bc1_id
+        // changes one descriptor without destroying the physical pool.
+        let keep_bc1_id = colors.push("bc1-keep".to_owned(), &base, TEXTURE_SIZE, TEXTURE_SIZE);
+        let make_native = |format, bytes| NativeTexturePayload {
+            format,
+            srgb: false,
+            mips: vec![NativeTextureMip {
+                width: 4,
+                height: 4,
+                bytes,
+            }],
+        };
+        colors
+            .set_native_texture(
+                bc1_id,
+                Some(make_native(
+                    NativeTextureFormat::Bc1,
+                    vec![0x00, 0xF8, 0, 0, 0, 0, 0, 0],
+                )),
+            )
+            .unwrap();
+        colors
+            .set_native_texture(
+                bc5_id,
+                Some(make_native(
+                    NativeTextureFormat::Bc5,
+                    vec![255, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0],
+                )),
+            )
+            .unwrap();
+        colors
+            .set_native_texture(
+                keep_bc1_id,
+                Some(make_native(
+                    NativeTextureFormat::Bc1,
+                    vec![0x00, 0xF8, 0, 0, 0, 0, 0, 0],
+                )),
+            )
+            .unwrap();
+        let mut pools = PhysicalTexturePools::default();
+        assert_eq!(
+            pools
+                .sync(&device, &queue, &colors, &data)
+                .uploaded_textures,
+            3
+        );
+        let legacy = device.create_texture(&TextureDescriptor {
+            label: Some("legacy fallback for descriptor smoke"),
+            size: Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 8,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let legacy_view = legacy.create_view(&TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        queue.write_texture(
+            TexelCopyTextureInfo {
+                texture: &legacy,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y: 0, z: 1 },
+                aspect: TextureAspect::All,
+            },
+            &[0u8, 0, 255, 255].repeat(16),
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(16),
+                rows_per_image: Some(4),
+            },
+            Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+        );
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let mut table = GpuTextureDescriptorTable::new(&device);
+        let stats = table.sync(
+            &device,
+            &queue,
+            &pools,
+            colors.len(),
+            data.len(),
+            &legacy_view,
+            &legacy_view,
+            &sampler,
+            false,
+        );
+        assert_eq!(stats.native_count, 3);
+        assert!(stats.bind_group_rebuilt);
+        assert_ne!(
+            table
+                .descriptor(TextureRole::Color, bc1_id)
+                .unwrap()
+                .slot_plus_one,
+            table
+                .descriptor(TextureRole::Color, bc5_id)
+                .unwrap()
+                .slot_plus_one
+        );
+        assert_eq!(
+            table
+                .descriptor(TextureRole::Color, 1)
+                .unwrap()
+                .slot_plus_one,
+            0
+        );
+        let unchanged = table.sync(
+            &device,
+            &queue,
+            &pools,
+            colors.len(),
+            data.len(),
+            &legacy_view,
+            &legacy_view,
+            &sampler,
+            false,
+        );
+        assert_eq!(unchanged.buffer_writes, 0);
+        assert!(!unchanged.bind_group_rebuilt);
+
+        // A reimport within the same physical format uploads new BC blocks,
+        // but must not re-upload the descriptor or rebuild its bind group.
+        colors
+            .set_native_texture(
+                bc1_id,
+                Some(make_native(
+                    NativeTextureFormat::Bc1,
+                    vec![0x00, 0xF8, 0, 0, 0, 0, 0, 0],
+                )),
+            )
+            .unwrap();
+        pools.sync_dirty(&device, &queue, &colors, &data, &[bc1_id as usize], &[]);
+        let dirty = table.sync_dirty(
+            &device,
+            &queue,
+            &pools,
+            colors.len(),
+            data.len(),
+            &[bc1_id as usize],
+            &[],
+            &legacy_view,
+            &legacy_view,
+            &sampler,
+        );
+        assert_eq!(dirty.uploaded_bytes, 0);
+        assert_eq!(dirty.buffer_writes, 0);
+        assert!(!dirty.bind_group_rebuilt);
+        assert_eq!(dirty.native_count, stats.native_count);
+
+        let source = format!(
+            "{}\n{}",
+            include_str!("../../../../shaders/material_descriptor_sampling.wgsl"),
+            r#"
+@group(1) @binding(0) var<storage, read_write> output: array<vec4f>;
+@compute @workgroup_size(4)
+fn sample_native(@builtin(global_invocation_id) id: vec3u) {
+    if id.x >= 3u { return; }
+    var logical = id.x + 2u;
+    if id.x == 2u { logical = 9999u; }
+    output[id.x] = native_material_sample_level(0u, logical, vec2f(0.5, 0.5), 0.0);
+}
+"#
+        );
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("native descriptor material sampling smoke"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let out_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("native descriptor smoke output"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("native descriptor smoke layout"),
+            bind_group_layouts: &[table.layout(), Some(&out_layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("native descriptor smoke"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("sample_native"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let output = device.create_buffer(&BufferDescriptor {
+            label: Some("native descriptor result"),
+            size: 3 * DESC_BYTES,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let readback = device.create_buffer(&BufferDescriptor {
+            label: Some("native descriptor readback"),
+            size: 3 * DESC_BYTES,
+            usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let out_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("native descriptor output"),
+            layout: &out_layout,
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: output.as_entire_binding(),
+            }],
+        });
+        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
+            label: Some("native descriptor sample"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                label: Some("native sample"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, table.bind_group(), &[]);
+            pass.set_bind_group(1, &out_group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, 3 * DESC_BYTES);
+        queue.submit([encoder.finish()]);
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(MapMode::Read, move |result| tx.send(result).unwrap());
+        device.poll(PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        let bytes = slice.get_mapped_range().unwrap();
+        let value = |index: usize, component: usize| {
+            let offset = index * DESC_BYTES as usize + component * 4;
+            f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+        };
+        // BC1 solid red, BC5 RG near white, retired/legacy fallback blue.
+        assert!(
+            value(0, 0) > 0.9 && value(0, 1) < 0.1,
+            "BC1 sample mismatch"
+        );
+        assert!(
+            value(1, 0) > 0.9 && value(1, 1) > 0.9,
+            "BC5 sample mismatch"
+        );
+        assert!(
+            value(2, 0) < 0.1 && value(2, 2) > 0.9,
+            "RGBA fallback mismatch"
+        );
+        drop(bytes);
+        readback.unmap();
+
+        colors.set_native_texture(bc1_id, None).unwrap();
+        pools.sync_dirty(&device, &queue, &colors, &data, &[bc1_id as usize], &[]);
+        let update = table.sync_dirty(
+            &device,
+            &queue,
+            &pools,
+            colors.len(),
+            data.len(),
+            &[bc1_id as usize],
+            &[],
+            &legacy_view,
+            &legacy_view,
+            &sampler,
+        );
+        assert_eq!(update.buffer_writes, 1);
+        assert_eq!(update.uploaded_bytes, DESC_BYTES);
+        assert_eq!(update.native_count, 2);
+        assert!(
+            !update.bind_group_rebuilt,
+            "retiring a single layer must preserve its still-active pool view"
+        );
+        assert_eq!(
+            table
+                .descriptor(TextureRole::Color, bc1_id)
+                .unwrap()
+                .slot_plus_one,
+            0
+        );
+        assert_eq!(
+            table
+                .descriptor(TextureRole::Color, bc5_id)
+                .unwrap()
+                .slot_plus_one,
+            2
+        );
+        colors.set_native_texture(keep_bc1_id, None).unwrap();
+        pools.sync_dirty(
+            &device,
+            &queue,
+            &colors,
+            &data,
+            &[keep_bc1_id as usize],
+            &[],
+        );
+        let retired = table.sync_dirty(
+            &device,
+            &queue,
+            &pools,
+            colors.len(),
+            data.len(),
+            &[keep_bc1_id as usize],
+            &[],
+            &legacy_view,
+            &legacy_view,
+            &sampler,
+        );
+        assert_eq!(retired.native_count, 1);
+        assert!(
+            retired.bind_group_rebuilt,
+            "retiring the last texture from a pool must rebind the view array"
+        );
+        assert_eq!(
+            table
+                .descriptor(TextureRole::Color, bc5_id)
+                .unwrap()
+                .slot_plus_one,
+            1
+        );
+    }
+}
