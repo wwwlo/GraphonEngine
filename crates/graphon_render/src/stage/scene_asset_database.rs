@@ -10,10 +10,14 @@
 //! in-place make_mut detach from an observed allocation, even after the last
 //! strong reference to an old snapshot has been dropped. Therefore an asset
 //! change cannot be mistaken for an unchanged frame.
-use std::sync::{Arc, Weak};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Weak},
+};
 
 use crate::{
     mesh::{MeshId, MeshLibrary},
+    snapshot::{MaterialPipelineSnapshot, RenderSnapshot, SgFrameGraph},
     textures::TextureLibrary,
 };
 
@@ -29,6 +33,30 @@ pub(super) enum TextureAssetWork {
     Dirty { color: Vec<usize>, data: Vec<usize> },
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct AssociationWork {
+    pub changed: bool,
+    pub shader_updates: u32,
+    pub material_updates: u32,
+    pub pipeline_resolves: u32,
+}
+
+/// Persistent CPU-side render associations. The GPU resources themselves stay
+/// in FrameResources; this cache only keeps stable numeric lookup tables and
+/// conservative eligibility metadata that used to be reconstructed every frame.
+#[derive(Default)]
+pub(crate) struct SceneAssetAssociations {
+    pub(crate) revision: u64,
+    pub(crate) static_graphs: HashSet<(u64, u64)>,
+    pub(crate) safe_graphs: HashSet<(u64, u64)>,
+    pub(crate) geometry_pass_materials: HashSet<u64>,
+    pub(crate) material_pipeline_of: HashMap<u64, usize>,
+    pub(crate) material_pass_visibility: HashMap<u64, (bool, bool)>,
+    pub(crate) material_variant_keys: Vec<Vec<Option<(u64, u64, u64, u64, u64)>>>,
+    graph_records: HashMap<(u64, u64), u64>,
+    material_records: HashMap<u64, u64>,
+}
+
 #[derive(Default)]
 pub(crate) struct SceneAssetDatabase {
     meshes: Weak<MeshLibrary>,
@@ -41,6 +69,12 @@ pub(crate) struct SceneAssetDatabase {
     color_count: usize,
     data_count: usize,
     texture_initialized: bool,
+    association_signature: u64,
+    association_shader_revision: u64,
+    association_material_revision: u64,
+    association_instance_revision: u64,
+    association_scene_serial: u64,
+    associations: Arc<SceneAssetAssociations>,
 }
 
 impl SceneAssetDatabase {
@@ -128,6 +162,105 @@ impl SceneAssetDatabase {
         }
     }
 
+    /// Resolve material/shader associations only after render-relevant content
+    /// changes. Extracted snapshots carry a monotonic instance journal plus
+    /// shader/material revisions, so a normal static or transform-only frame is
+    /// O(number of dirty instances), not O(number of scene assets). The full
+    /// signature is retained only as a conservative fallback after a journal
+    /// gap, a scene switch, or a content revision.
+    pub(super) fn sync_render_associations(
+        &mut self,
+        snapshot: &RenderSnapshot,
+    ) -> AssociationWork {
+        // Mesh replacement only changes persistent geometry/bounds IDs.
+        // It cannot change the material/shader association tables.
+        const ASSOCIATION_INSTANCE_FLAGS: u8 = crate::snapshot::InstanceChange::CREATED
+            | crate::snapshot::InstanceChange::REMOVED
+            | crate::snapshot::InstanceChange::MATERIAL
+            | crate::snapshot::InstanceChange::VISIBILITY;
+
+        let changes = snapshot.foliage.instance_changes(&snapshot.instances);
+        let journal_contiguous = changes.is_some_and(|batch| {
+            self.association_instance_revision != 0
+                && batch.revision == self.association_instance_revision.wrapping_add(1)
+        });
+        let relevant_instance_change = changes.is_none_or(|batch| {
+            !journal_contiguous
+                || batch
+                    .events
+                    .iter()
+                    .any(|event| event.flags & ASSOCIATION_INSTANCE_FLAGS != 0)
+        });
+        let revisions_match = self.association_shader_revision
+            == snapshot.scene_asset_shader_revision
+            && self.association_material_revision == snapshot.scene_asset_material_revision;
+        let scene_matches = self.association_scene_serial == snapshot.scene_serial;
+
+        if self.associations.revision != 0
+            && revisions_match
+            && scene_matches
+            && !relevant_instance_change
+        {
+            if let Some(batch) = changes {
+                self.association_instance_revision = batch.revision;
+            }
+            return AssociationWork::default();
+        }
+
+        // Slow path only: validate whether a relevant edit actually changed the
+        // association tables. A material scalar edit, for example, updates the
+        // persistent instance/material record but need not rebuild pipeline maps.
+        let signature =
+            render_association_signature(&snapshot.surface_graphs, &snapshot.material_pipelines);
+        if self.associations.revision != 0
+            && signature == self.association_signature
+            && scene_matches
+        {
+            self.association_shader_revision = snapshot.scene_asset_shader_revision;
+            self.association_material_revision = snapshot.scene_asset_material_revision;
+            if let Some(batch) = changes {
+                self.association_instance_revision = batch.revision;
+            }
+            return AssociationWork::default();
+        }
+
+        let mut next =
+            build_render_associations(&snapshot.surface_graphs, &snapshot.material_pipelines);
+        next.revision = self.associations.revision.wrapping_add(1).max(1);
+        let shader_updates =
+            changed_record_count(&self.associations.graph_records, &next.graph_records);
+        let material_updates =
+            changed_record_count(&self.associations.material_records, &next.material_records);
+        self.association_signature = signature;
+        self.association_shader_revision = snapshot.scene_asset_shader_revision;
+        self.association_material_revision = snapshot.scene_asset_material_revision;
+        self.association_scene_serial = snapshot.scene_serial;
+        self.association_instance_revision = changes.map_or(0, |batch| batch.revision);
+        self.associations = Arc::new(next);
+        AssociationWork {
+            changed: true,
+            shader_updates,
+            material_updates,
+            pipeline_resolves: shader_updates.saturating_add(material_updates),
+        }
+    }
+
+    pub(super) fn resolved_associations(&self) -> Arc<SceneAssetAssociations> {
+        Arc::clone(&self.associations)
+    }
+
+    /// Number of persistent render-ready records represented by this coherency
+    /// layer. This diagnostic is O(1) and never scans asset payloads.
+    pub(super) fn record_count(&self) -> u32 {
+        let total = self
+            .mesh_count
+            .saturating_add(self.color_count)
+            .saturating_add(self.data_count)
+            .saturating_add(self.associations.graph_records.len())
+            .saturating_add(self.associations.material_records.len());
+        u32::try_from(total).unwrap_or(u32::MAX)
+    }
+
     /// Off-screen mesh preview can temporarily replace entries in the shared
     /// GPU mesh registry with a different library. Revalidate next frame.
     pub(super) fn invalidate_meshes_if_different(&mut self, preview: &MeshLibrary) {
@@ -137,6 +270,154 @@ impl SceneAssetDatabase {
             self.mesh_count = 0;
         }
     }
+}
+
+fn mix_hash(hash: u64, value: u64) -> u64 {
+    (hash.rotate_left(7) ^ value.wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(0x1000_0000_01B3)
+}
+
+fn graph_static_key(graph: &SgFrameGraph) -> u64 {
+    if graph.code.is_some() {
+        0
+    } else {
+        crate::shader_graph::ShaderGraph::static_hash_of(&graph.statics)
+    }
+}
+
+fn fnv1a_join_after(parts: &[String]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for (index, part) in parts.iter().enumerate() {
+        if index != 0 {
+            hash ^= 0x1f;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        for &byte in part.as_bytes() {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash
+}
+
+fn material_record_hash(pipeline: &MaterialPipelineSnapshot) -> u64 {
+    let mut hash = mix_hash(0xA55E_7DBA_51D0_0001, pipeline.uid);
+    hash = mix_hash(hash, u64::from(pipeline.base_pass));
+    hash = mix_hash(hash, pipeline.passes.len() as u64);
+    for pass in &pipeline.passes {
+        hash = mix_hash(hash, pass.order as u64);
+        hash = mix_hash(hash, pass.shader);
+        hash = mix_hash(hash, pass.identity_hash);
+        hash = mix_hash(hash, pass.params_key);
+        hash = mix_hash(hash, pass.statics_key);
+        hash = mix_hash(hash, pass.layout.hash());
+        hash = mix_hash(hash, crate::hash::fnv1a(pass.name.as_bytes()));
+        hash = mix_hash(hash, fnv1a_join_after(&pass.after));
+        hash = mix_hash(hash, u64::from(pass.error.is_some()));
+    }
+    hash
+}
+
+fn render_association_signature(
+    graphs: &[SgFrameGraph],
+    pipelines: &[MaterialPipelineSnapshot],
+) -> u64 {
+    let mut hash = mix_hash(0x5C3E_0A55_E700_0001, graphs.len() as u64);
+    for graph in graphs {
+        hash = mix_hash(hash, graph.uid);
+        hash = mix_hash(hash, graph.identity_hash);
+        hash = mix_hash(hash, graph.params_key);
+        hash = mix_hash(hash, u64::from(graph.code.is_some()));
+    }
+    hash = mix_hash(hash, pipelines.len() as u64);
+    for pipeline in pipelines {
+        hash = mix_hash(hash, material_record_hash(pipeline));
+    }
+    hash
+}
+
+fn build_render_associations(
+    graphs: &[SgFrameGraph],
+    pipelines: &[MaterialPipelineSnapshot],
+) -> SceneAssetAssociations {
+    let mut out = SceneAssetAssociations::default();
+    let mut graph_by_identity = HashMap::with_capacity(graphs.len());
+    for graph in graphs {
+        let static_key = graph_static_key(graph);
+        out.graph_records
+            .insert((graph.uid, static_key), graph.identity_hash);
+        graph_by_identity.insert((graph.uid, graph.identity_hash), graph);
+        if graph.code.is_none() && !graph.graph.has_vertex_deformation() {
+            out.static_graphs.insert((graph.uid, static_key));
+            let kind_is_safe = matches!(
+                graph.graph.kind,
+                crate::shader_graph::SgKind::Surface | crate::shader_graph::SgKind::Glass
+            ) || (graph.graph.kind == crate::shader_graph::SgKind::Free
+                && crate::shader_graph_universal::is_free_surface(&graph.graph));
+            if kind_is_safe {
+                out.safe_graphs.insert((graph.uid, static_key));
+            }
+        }
+    }
+
+    for (index, pipeline) in pipelines.iter().enumerate() {
+        out.material_pipeline_of.insert(pipeline.uid, index);
+        out.material_records
+            .insert(pipeline.uid, material_record_hash(pipeline));
+        out.material_variant_keys.push(
+            pipeline
+                .passes
+                .iter()
+                .map(|pass| {
+                    if pass.error.is_some() || pass.shader == 0 {
+                        return None;
+                    }
+                    let entry = graph_by_identity.get(&(pass.shader, pass.identity_hash))?;
+                    Some((
+                        pass.shader,
+                        pass.statics_key,
+                        pass.layout.hash(),
+                        entry.identity_hash ^ crate::hash::fnv1a(pass.name.as_bytes()),
+                        pipeline.uid ^ fnv1a_join_after(&pass.after),
+                    ))
+                })
+                .collect(),
+        );
+        let mut has_geometry = false;
+        let mut safe_geometry = true;
+        for pass in pipeline
+            .passes
+            .iter()
+            .filter(|pass| pass.error.is_none())
+            .filter(|pass| pass.layout.execution == crate::material_pass::PassExecution::Geometry)
+        {
+            has_geometry = true;
+            let safe = graph_by_identity
+                .get(&(pass.shader, pass.identity_hash))
+                .is_some_and(|entry| entry.code.is_none() && !entry.graph.has_vertex_deformation());
+            safe_geometry &= safe;
+        }
+        if has_geometry {
+            out.geometry_pass_materials.insert(pipeline.uid);
+        }
+        out.material_pass_visibility
+            .insert(pipeline.uid, (has_geometry, safe_geometry));
+    }
+    out
+}
+
+fn changed_record_count<K: Eq + std::hash::Hash, V: PartialEq>(
+    previous: &HashMap<K, V>,
+    current: &HashMap<K, V>,
+) -> u32 {
+    let changed = current
+        .iter()
+        .filter(|(key, value)| previous.get(*key) != Some(*value))
+        .count();
+    let removed = previous
+        .keys()
+        .filter(|key| !current.contains_key(*key))
+        .count();
+    u32::try_from(changed.saturating_add(removed)).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]
@@ -247,5 +528,65 @@ mod tests {
         drop(meshes);
         let replacement = Arc::new(MeshLibrary::default());
         assert!(matches!(db.mesh_work(&replacement), MeshAssetWork::Full));
+    }
+
+    #[test]
+    fn allocation_free_after_hash_matches_joined_key() {
+        let parts = vec![
+            "depth".to_owned(),
+            "forward".to_owned(),
+            "shadow".to_owned(),
+        ];
+        assert_eq!(
+            fnv1a_join_after(&parts),
+            crate::hash::fnv1a(parts.join("\u{1f}").as_bytes())
+        );
+        assert_eq!(fnv1a_join_after(&[]), crate::hash::fnv1a(b""));
+    }
+
+    #[test]
+    fn changed_record_count_is_fine_grained() {
+        let previous = HashMap::from([(1u64, 10u64), (2, 20), (3, 30)]);
+        let same = previous.clone();
+        assert_eq!(changed_record_count(&previous, &same), 0);
+
+        let mut one_changed = previous.clone();
+        one_changed.insert(2, 21);
+        assert_eq!(changed_record_count(&previous, &one_changed), 1);
+
+        let mut removed_and_changed = one_changed;
+        removed_and_changed.remove(&3);
+        assert_eq!(changed_record_count(&previous, &removed_and_changed), 2);
+    }
+
+    #[test]
+    fn material_assignment_and_removal_invalidate_only_affected_record() {
+        let material = MaterialPipelineSnapshot {
+            uid: 42,
+            base_pass: true,
+            passes: Vec::new(),
+        };
+        let initial = build_render_associations(&[], &[material.clone()]);
+        let initial_signature = render_association_signature(&[], &[material.clone()]);
+
+        let mut edited = material.clone();
+        edited.base_pass = false;
+        let updated = build_render_associations(&[], &[edited.clone()]);
+        assert_ne!(
+            initial_signature,
+            render_association_signature(&[], &[edited])
+        );
+        assert_eq!(
+            changed_record_count(&initial.material_records, &updated.material_records),
+            1
+        );
+        assert_eq!(initial.material_pipeline_of.get(&42), Some(&0));
+
+        let empty = build_render_associations(&[], &[]);
+        assert_eq!(
+            changed_record_count(&updated.material_records, &empty.material_records),
+            1
+        );
+        assert!(empty.material_pipeline_of.get(&42).is_none());
     }
 }

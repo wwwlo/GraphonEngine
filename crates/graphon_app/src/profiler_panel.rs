@@ -1105,7 +1105,7 @@ fn stage_bars_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
     });
 }
 
-const FRAME_DETAIL_COLUMNS: [&str; 29] = [
+const FRAME_DETAIL_COLUMNS: [&str; 41] = [
     "encode_setup_ms",
     "encode_csm_ms",
     "encode_prepare_uniforms_ms",
@@ -1121,10 +1121,19 @@ const FRAME_DETAIL_COLUMNS: [&str; 29] = [
     "encode_tail_ms",
     "frame_uniforms_ms",
     "scene_assets_ms",
+    "scene_dynamic_ms",
     "scene_asset_mesh_sync_ms",
     "scene_asset_texture_sync_ms",
+    "scene_asset_association_sync_ms",
     "scene_asset_mesh_updates",
     "scene_asset_texture_updates",
+    "scene_asset_material_updates",
+    "scene_asset_shader_updates",
+    "scene_asset_pipeline_resolves",
+    "scene_asset_records",
+    "scene_asset_dirty_records",
+    "scene_asset_descriptor_updates",
+    "scene_asset_gpu_upload_bytes",
     "scene_asset_cache_hits",
     "scene_asset_cache_misses",
     "cull_data_ms",
@@ -1134,6 +1143,9 @@ const FRAME_DETAIL_COLUMNS: [&str; 29] = [
     "instance_records_ms",
     "instance_pack_ms",
     "custom_params_ms",
+    "custom_params_upload_bytes",
+    "custom_params_upload_ranges",
+    "custom_params_dirty_records",
     "graph_bucket_ms",
 ];
 
@@ -1390,10 +1402,19 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
             encode.tail_ms,
             prep.frame_uniforms_ms,
             prep.scene_assets_ms,
+            prep.scene_dynamic_ms,
             prep.scene_asset_mesh_sync_ms,
             prep.scene_asset_texture_sync_ms,
+            prep.scene_asset_association_sync_ms,
             prep.scene_asset_mesh_updates as f32,
             prep.scene_asset_texture_updates as f32,
+            prep.scene_asset_material_updates as f32,
+            prep.scene_asset_shader_updates as f32,
+            prep.scene_asset_pipeline_resolves as f32,
+            prep.scene_asset_records as f32,
+            prep.scene_asset_dirty_records as f32,
+            prep.scene_asset_descriptor_updates as f32,
+            prep.scene_asset_gpu_upload_bytes as f32,
             prep.scene_asset_cache_hits as f32,
             prep.scene_asset_cache_misses as f32,
             prep.cull_data_ms,
@@ -1403,6 +1424,9 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
             prep.instance_records_ms,
             prep.instance_pack_ms,
             prep.custom_params_ms,
+            prep.custom_params_upload_bytes as f32,
+            prep.custom_params_upload_ranges as f32,
+            prep.custom_params_dirty_records as f32,
             prep.graph_bucket_ms,
         ] {
             out.push_str(&format!(";{ms:.3}"));

@@ -597,6 +597,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         self.material_paths.insert(uid, graph_rel_key(path));
         self.material_asset_cache.borrow_mut().clear();
         self.sg_param_cache.borrow_mut().clear();
+        self.material_revision = self.material_revision.wrapping_add(1).max(1);
         self.touch();
         Ok(uid)
     }
@@ -1049,6 +1050,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         self.material_paths.insert(uid, graph_rel_key(path));
         self.material_asset_cache.borrow_mut().clear();
         self.sg_param_cache.borrow_mut().clear();
+        self.material_revision = self.material_revision.wrapping_add(1).max(1);
         self.touch();
         Ok(uid)
     }

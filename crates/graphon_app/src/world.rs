@@ -1859,6 +1859,10 @@ pub struct World {
     /// Версия структурного SG-контента (графы и функции) и кэш identity-хэшей.
     /// Длины texture/data/env-библиотек входят в ключ: bake зашивает их слои.
     sg_graph_revision: u64,
+    /// Версия render-relevant `.gmat` content. Assignment/instance overrides are
+    /// tracked by InstanceChange::MATERIAL; this revision covers hot reload and
+    /// in-place edits of a material under the same stable uid.
+    material_revision: u64,
     sg_identity_cache: std::cell::RefCell<HashMap<(u64, u64, u64, usize, usize, usize), u64>>,
     /// Готовый кадр частиц последнего шага update() (extract читает его;
     /// пауза замораживает кадр вместе с остальной симуляцией).

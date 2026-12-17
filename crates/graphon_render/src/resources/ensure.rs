@@ -1508,6 +1508,7 @@ impl FrameResources {
         // SG-кеши: варианты (включая forward-пайплайны) пересобираются лениво
         // с новыми таргет-стейтами (gbuffer_target_states(self.normals_mode)).
         self.surface_variants.clear();
+        self.surface_variant_of.clear();
         self.particle_variants.clear();
         self.variant_hashes.clear();
         // Группы с rt-видами (light/ssr/taa/… биндят gbuffer1).
@@ -1560,13 +1561,13 @@ impl FrameResources {
                     custom,
                 ),
             };
-            match self
-                .surface_variants
-                .iter()
-                .position(|v| v.uid == fg.uid && v.static_key == static_key)
-            {
+            match self.surface_variant_of.get(&cache_key).copied() {
                 Some(i) => self.surface_variants[i] = variant,
-                None => self.surface_variants.push(variant),
+                None => {
+                    let index = self.surface_variants.len();
+                    self.surface_variants.push(variant);
+                    self.surface_variant_of.insert(cache_key, index);
+                }
             }
             self.variant_hashes.insert(cache_key, hash);
         }
@@ -3139,7 +3140,26 @@ impl FrameResources {
         graphs: &[crate::snapshot::SgFrameGraph],
         fns: &[crate::snapshot::SgFnGraph],
         custom: &crate::shader_graph::SgCustomParams,
+        association_revision: u64,
+        shader_revision: u64,
     ) {
+        // Pass definitions and their shader identities are already tracked by
+        // the persistent scene-asset associations. An unchanged frame must not
+        // rebuild active sets or resolve graph entries for every MaterialPass.
+        let current_key = (association_revision, shader_revision, custom.layout_hash());
+        if self.material_pass_cache_key == Some(current_key) {
+            return;
+        }
+        if self
+            .material_pass_cache_key
+            .is_some_and(|previous| previous.2 != current_key.2)
+        {
+            // Custom parameter declarations are baked into generated WGSL;
+            // the existing pipeline keys do not encode this layout.
+            self.material_pass_variants.clear();
+            self.material_pass_variant_of.clear();
+            self.material_pass_groups.clear();
+        }
         let key_of = |m: &crate::snapshot::MaterialPipelineSnapshot,
                       p: &crate::snapshot::MaterialPassSnapshot,
                       entry: &crate::snapshot::SgFrameGraph| {
@@ -3202,6 +3222,7 @@ impl FrameResources {
                 self.material_pass_variant_of.insert(key, vi);
             }
         }
+        self.material_pass_cache_key = Some(current_key);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5252,7 +5273,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
     /// An asset reimport/paint changes generation and triggers a new content
     /// lookup: the edited mesh gets new buffers, while unchanged linked
     /// instances continue using their original shared allocation.
-    pub fn ensure_meshes(&mut self, device: &Device, library: &MeshLibrary) -> usize {
+    pub fn ensure_meshes(&mut self, device: &Device, library: &MeshLibrary) -> (usize, u64) {
         // Scene switches can reduce the mesh library. Reclaim old GPU
         // handles and fingerprints instead of retaining the high-water mark
         // of every scene opened by the editor.
@@ -5277,7 +5298,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         device: &Device,
         library: &MeshLibrary,
         dirty: &[MeshId],
-    ) -> usize {
+    ) -> (usize, u64) {
         self.ensure_mesh_ids(device, library, dirty.iter().copied())
     }
 
@@ -5286,8 +5307,9 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         device: &Device,
         library: &MeshLibrary,
         ids: impl IntoIterator<Item = MeshId>,
-    ) -> usize {
+    ) -> (usize, u64) {
         let mut updated = 0;
+        let mut uploaded_bytes = 0u64;
         for id in ids {
             if id.0 as usize >= library.len() {
                 continue;
@@ -5340,6 +5362,16 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                             &format!("mesh {}", asset.name),
                         ),
                     };
+                    uploaded_bytes = uploaded_bytes.saturating_add(
+                        built
+                            .vertex_buffer
+                            .size()
+                            .saturating_add(built.index_buffer.size())
+                            .saturating_add(built.edge_buffer.size())
+                            .saturating_add(
+                                built.skin_buffer.as_ref().map_or(0, wgpu::Buffer::size),
+                            ),
+                    );
                     (std::sync::Arc::new(built), false)
                 }
             };
@@ -5370,7 +5402,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 );
             }
         }
-        updated
+        (updated, uploaded_bytes)
     }
 
     /// GPU-буферы меша (к моменту пассов `ensure_meshes` уже отработал).
@@ -5819,7 +5851,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         queue: &Queue,
         library: &crate::textures::TextureLibrary,
         data_library: &crate::textures::TextureLibrary,
-    ) -> (usize, usize) {
+    ) -> (usize, usize, u64, u32) {
         let max_layers = device.limits().max_texture_array_layers;
         // Цветной массив (sRGB): альбедо/emissive — декод на сэмпле.
         let mut grown_color = false;
@@ -6013,7 +6045,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             // Теневые SG-группы биндят оба view (цветной + data) — тоже.
             self.rebuild_shadow_sg_vp_groups(device);
         }
-        let color_updates = Self::upload_layers(
+        let (color_updates, color_bytes) = Self::upload_layers(
             queue,
             library,
             &self.material_tex,
@@ -6021,7 +6053,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             &mut self.textures_uploaded,
             &mut self.texture_gens,
         );
-        let data_updates = Self::upload_layers(
+        let (data_updates, data_bytes) = Self::upload_layers(
             queue,
             data_library,
             &self.material_data_tex,
@@ -6029,7 +6061,12 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             &mut self.data_textures_uploaded,
             &mut self.data_texture_gens,
         );
-        (color_updates, data_updates)
+        (
+            color_updates,
+            data_updates,
+            color_bytes.saturating_add(data_bytes),
+            u32::from(grown_color),
+        )
     }
 
     /// Changed texture contents keep their original array-layer descriptor.
@@ -6041,8 +6078,8 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         data: &crate::textures::TextureLibrary,
         color_indices: &[usize],
         data_indices: &[usize],
-    ) -> (usize, usize) {
-        let color_updates = Self::upload_layers_indices(
+    ) -> (usize, usize, u64, u32) {
+        let (color_updates, color_bytes) = Self::upload_layers_indices(
             queue,
             colors,
             &self.material_tex,
@@ -6051,7 +6088,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             &mut self.texture_gens,
             color_indices.iter().copied(),
         );
-        let data_updates = Self::upload_layers_indices(
+        let (data_updates, data_bytes) = Self::upload_layers_indices(
             queue,
             data,
             &self.material_data_tex,
@@ -6060,7 +6097,12 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             &mut self.data_texture_gens,
             data_indices.iter().copied(),
         );
-        (color_updates, data_updates)
+        (
+            color_updates,
+            data_updates,
+            color_bytes.saturating_add(data_bytes),
+            0,
+        )
     }
 
     /// Заливка новых/переимпортированных слоёв одного массива (общий
@@ -6072,7 +6114,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         capacity: usize,
         uploaded: &mut usize,
         gens: &mut Vec<u64>,
-    ) -> usize {
+    ) -> (usize, u64) {
         Self::upload_layers_indices(
             queue,
             library,
@@ -6092,8 +6134,9 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         uploaded: &mut usize,
         gens: &mut Vec<u64>,
         indices: impl IntoIterator<Item = usize>,
-    ) -> usize {
+    ) -> (usize, u64) {
         let mut updated = 0;
+        let mut uploaded_bytes = 0u64;
         let count = library.len().min(capacity);
         for i in indices {
             if i >= count {
@@ -6109,11 +6152,27 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             }
             let asset = library.asset(i);
             let (w0, h0) = (crate::textures::TEXTURE_SIZE, crate::textures::TEXTURE_SIZE);
-            Self::write_layer_level(queue, texture, i as u32, 0, w0, h0, &asset.rgba);
+            uploaded_bytes = uploaded_bytes.saturating_add(Self::write_layer_level(
+                queue,
+                texture,
+                i as u32,
+                0,
+                w0,
+                h0,
+                &asset.rgba,
+            ));
             for (mi, mip) in asset.mips.iter().enumerate() {
                 let w = w0 >> (mi + 1);
                 let h = h0 >> (mi + 1);
-                Self::write_layer_level(queue, texture, i as u32, mi as u32 + 1, w, h, mip);
+                uploaded_bytes = uploaded_bytes.saturating_add(Self::write_layer_level(
+                    queue,
+                    texture,
+                    i as u32,
+                    mi as u32 + 1,
+                    w,
+                    h,
+                    mip,
+                ));
             }
             match gens.get_mut(i) {
                 Some(slot) => *slot = gen,
@@ -6122,7 +6181,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             updated += 1;
         }
         *uploaded = (*uploaded).max(count);
-        updated
+        (updated, uploaded_bytes)
     }
 
     /// Заливка одного мип-уровня слоя. Ряды меньше 256 байт (нижние мипы)
@@ -6135,7 +6194,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         w: u32,
         h: u32,
         rgba: &[u8],
-    ) {
+    ) -> u64 {
         let bpr = w * 4;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let destination = wgpu::TexelCopyTextureInfo {
@@ -6164,6 +6223,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 },
                 extent,
             );
+            rgba.len() as u64
         } else {
             let stride = bpr.div_ceil(align) * align;
             let mut padded = vec![0u8; (stride * h) as usize];
@@ -6181,6 +6241,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 },
                 extent,
             );
+            padded.len() as u64
         }
     }
 

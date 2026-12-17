@@ -69,16 +69,32 @@ settings:
     bias: 0.09
     intensity: 0.6
   occlusion:
-    enabled: false
+    enabled: true
     frames: 2
     margin: 0.0055
     mip_bias: -0.2
-    early_prepass: false
+    early_prepass: true
     two_phase: false
     max_hiz_cells: 64
     min_instances: 0
     diagnostics: false
   shadows:
+    denoiser:
+      enabled: false
+      temporal: true
+      max_history: 64
+      spatial: true
+      atrous_iterations: 5
+      variance_sensitivity: 2.0
+      normal_sharpness: 32.0
+      penumbra_aware: true
+      local_source_radius: 0.05
+      local_shadows: true
+      contact_shadows: true
+      adaptive_tiles: true
+      adaptive_rays: true
+      async_compute: true
+      local_resolution_divisor: 2
     max_distance: 45.0
     near_pad: 256.0
     cascades: 4
@@ -105370,13 +105386,13 @@ nodes:
     - 90.83539
     - -1.0129855
     - -39.53806
-    rot_x: 0.107699
+    rot_x: 0.10769901
     rot_y: 0.0115383435
     rot_z: 0.21325335
     scale:
     - 1.0
     - 1.0
-    - 0.99999624
+    - 0.9999962
   mesh:
     source:
       path: procedural:cube
@@ -105420,9 +105436,9 @@ nodes:
     - 100.01017
     - 1.3276224
     - -38.545086
-    rot_x: 0.016662704
-    rot_y: 0.00010550983
-    rot_z: 0.012663741
+    rot_x: 0.016662708
+    rot_y: 0.00010550986
+    rot_z: 0.012663744
   mesh:
     source:
       uid: 399668000712946540

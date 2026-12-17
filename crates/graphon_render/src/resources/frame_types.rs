@@ -847,12 +847,17 @@ pub struct FrameResources {
     /// Шейдер-графы (SG2): скомпилированные surface-варианты + хэши графов,
     /// из которых они собраны (правка графа — перекомпиляция).
     pub(crate) surface_variants: Vec<SurfaceVariant>,
+    /// Stable (shader uid, statics key) -> pipeline variant index.
+    pub(crate) surface_variant_of: HashMap<(u64, u64), usize>,
     /// Универсальные локальные Volume-графы и draw-группы кадра.
     pub(crate) volume_runtime: VolumeRuntime,
     /// Скомпилированные варианты MaterialPass.
     pub(crate) material_pass_variants: Vec<MaterialPassVariant>,
     /// Ключ варианта → индекс; сбрасывается очисткой variants.
     pub(crate) material_pass_variant_of: HashMap<(u64, u64, u64, u64, u64), usize>,
+    /// The last association/shader/layout revisions compiled for MaterialPass.
+    /// A matching key skips the per-frame pass traversal and temporary HashSet.
+    pub(crate) material_pass_cache_key: Option<(u64, u64, u64)>,
     /// Bind groups группы 2 (reads), параллельно variants.
     pub(crate) material_pass_groups: Vec<Option<wgpu::BindGroup>>,
     /// Material-local render targets (owner, name).

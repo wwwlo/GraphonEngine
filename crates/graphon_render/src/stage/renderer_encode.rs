@@ -1091,12 +1091,15 @@ impl Renderer {
         self.resources.ensure_decal_graph_pipeline(device, snapshot);
         // Многопроходные материалы: варианты, material-local targets и
         // bind groups чтения. Draw-бакеты собираются ниже вместе с SG.
+        let resolved_assets = self.scene_asset_database.resolved_associations();
         self.resources.ensure_material_pass_variants(
             device,
             &snapshot.material_pipelines,
             &snapshot.surface_graphs,
             &snapshot.fn_graphs,
             &snapshot.custom_params.layout,
+            resolved_assets.revision,
+            snapshot.scene_asset_shader_revision,
         );
         self.resources.ensure_material_targets(
             device,
@@ -1127,13 +1130,6 @@ impl Renderer {
             &snapshot.textures,
             &snapshot.textures_data,
         );
-        let variant_of: HashMap<(u64, u64), usize> = self
-            .resources
-            .surface_variants
-            .iter()
-            .enumerate()
-            .map(|(i, v)| ((v.uid, v.static_key), i))
-            .collect();
         // SG8: третий ключ бакета — значения параметров (params_key):
         // одинаковые значения → один draw с одной uniform-страницей.
         // Секции (41c): секционные инстансы (в т.ч. с дефолтным PBR —
@@ -1177,42 +1173,8 @@ impl Renderer {
         let mut fwd_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
         let mut shadow_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
         let mut mp_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
-        let material_pipeline_of: HashMap<u64, usize> = snapshot
-            .material_pipelines
-            .iter()
-            .enumerate()
-            .map(|(i, m)| (m.uid, i))
-            .collect();
-        // Geometry MaterialPass entries participate in the same object
-        // visibility state. A fullscreen entry is independent of object
-        // visibility. Any geometry pass whose vertex program cannot be
-        // conservatively bounded keeps the whole object fail-open.
-        let material_pass_visibility: HashMap<u64, (bool, bool)> = snapshot
-            .material_pipelines
-            .iter()
-            .map(|pipeline| {
-                let mut has_geometry = false;
-                let mut safe_geometry = true;
-                for pass in pipeline
-                    .passes
-                    .iter()
-                    .filter(|pass| pass.error.is_none())
-                    .filter(|pass| {
-                        pass.layout.execution == crate::material_pass::PassExecution::Geometry
-                    })
-                {
-                    has_geometry = true;
-                    let safe = snapshot.surface_graphs.iter().any(|entry| {
-                        entry.uid == pass.shader
-                            && entry.identity_hash == pass.identity_hash
-                            && entry.code.is_none()
-                            && !entry.graph.has_vertex_deformation()
-                    });
-                    safe_geometry &= safe;
-                }
-                (pipeline.uid, (has_geometry, safe_geometry))
-            })
-            .collect();
+        let material_pipeline_of = &resolved_assets.material_pipeline_of;
+        let material_pass_visibility = &resolved_assets.material_pass_visibility;
         // Camera-only frustum + far-plane cull на тех же bounds, что пишет
         // cs_cull. Тени уже собраны выше и не фильтруются. Planar и capture
         // проб читают эти же бакеты другими камерами — там отсев отключаем.
@@ -1226,25 +1188,7 @@ impl Renderer {
         // deformation becomes eligible only when the RT deformation arena
         // produced a current-frame GPU bound for this exact instance. Raw WGSL
         // and independent pass-chain geometry remain conservative fail-open.
-        let safe_graphs: std::collections::HashSet<_> = snapshot
-            .surface_graphs
-            .iter()
-            .filter(|g| {
-                g.code.is_none()
-                    && !g.graph.has_vertex_deformation()
-                    && (matches!(
-                        g.graph.kind,
-                        crate::shader_graph::SgKind::Surface | crate::shader_graph::SgKind::Glass
-                    ) || (g.graph.kind == crate::shader_graph::SgKind::Free
-                        && crate::shader_graph_universal::is_free_surface(&g.graph)))
-            })
-            .map(|g| {
-                (
-                    g.uid,
-                    crate::shader_graph::ShaderGraph::static_hash_of(&g.statics),
-                )
-            })
-            .collect();
+        let safe_graphs = &resolved_assets.safe_graphs;
         let (gpu_bounds, gpu_vertex_bounds) = if two_phase {
             (
                 self.ray_scene.occlusion_gpu_bounds_mask(snapshot),
@@ -1298,34 +1242,9 @@ impl Renderer {
             trace_mark = Instant::now();
         }
         let bucket_start = Instant::now();
-        // MaterialPass variants depend on material/graph definitions, not on
-        // individual instances. Resolve lookup, hashes and pass ordering once.
-        let material_variant_indices: Vec<Vec<Option<usize>>> = snapshot
-            .material_pipelines
-            .iter()
-            .map(|pipeline| {
-                pipeline
-                    .passes
-                    .iter()
-                    .map(|pass| {
-                        if pass.error.is_some() || pass.shader == 0 {
-                            return None;
-                        }
-                        let graph = snapshot.surface_graphs.iter().find(|graph| {
-                            graph.uid == pass.shader && graph.identity_hash == pass.identity_hash
-                        })?;
-                        let key = (
-                            pass.shader,
-                            pass.statics_key,
-                            pass.layout.hash(),
-                            graph.identity_hash ^ crate::hash::fnv1a(pass.name.as_bytes()),
-                            pipeline.uid ^ crate::hash::fnv1a(pass.after.join("\u{1f}").as_bytes()),
-                        );
-                        self.resources.material_pass_variant_of.get(&key).copied()
-                    })
-                    .collect()
-            })
-            .collect();
+        // MaterialPass keys are persistent. Resolve the stable key directly
+        // against the pipeline cache below instead of allocating a mirrored
+        // Vec<Vec<Option<usize>>> every frame.
         for (i, inst) in snapshot
             .instances
             .iter()
@@ -1364,8 +1283,10 @@ impl Renderer {
             // SG11b: вариант выбирает стат-ключ инстанса; у секции с
             // дефолтным PBR варианта нет — рисует gbuffer/glass-пайплайн.
             let (vi, params_key) = if is_sg {
-                let Some(&vi) =
-                    variant_of.get(&(inst.material.shader, inst.material.sg_statics_key))
+                let Some(&vi) = self
+                    .resources
+                    .surface_variant_of
+                    .get(&(inst.material.shader, inst.material.sg_statics_key))
                 else {
                     continue;
                 };
@@ -1438,7 +1359,14 @@ impl Renderer {
             if let Some(&mpi) = material_pipeline_of.get(&inst.material.material_asset) {
                 let pipeline = &snapshot.material_pipelines[mpi];
                 for (pass_index, p) in pipeline.passes.iter().enumerate() {
-                    let Some(vi) = material_variant_indices[mpi][pass_index] else {
+                    let Some(vi) = resolved_assets
+                        .material_variant_keys
+                        .get(mpi)
+                        .and_then(|passes| passes.get(pass_index))
+                        .and_then(Option::as_ref)
+                        .and_then(|key| self.resources.material_pass_variant_of.get(key))
+                        .copied()
+                    else {
                         continue;
                     };
                     if p.layout.execution == crate::material_pass::PassExecution::Fullscreen {
@@ -1813,7 +1741,9 @@ impl Renderer {
                     });
                 let graph_static_key =
                     crate::shader_graph::ShaderGraph::static_hash_of(&graph.statics);
-                let vi = *variant_of
+                let vi = *self
+                    .resources
+                    .surface_variant_of
                     .get(&(shader_uid, graph_static_key))
                     .unwrap_or_else(|| {
                         panic!(
@@ -2115,7 +2045,9 @@ impl Renderer {
                         )
                     });
                 let static_key = crate::shader_graph::ShaderGraph::static_hash_of(&graph.statics);
-                let vi = *variant_of
+                let vi = *self
+                    .resources
+                    .surface_variant_of
                     .get(&(shader_uid, static_key))
                     .expect("GPU scatter shadow shader variant is not compiled");
                 let mesh = template[64] as u32;

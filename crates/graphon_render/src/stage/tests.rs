@@ -1,6 +1,34 @@
 //! Тесты stage: pt_scene_tests (ключи сцен) + tests_41c (блоки кастомных параметров) (этап R6: механический вынос без изменения логики).
 
 #[test]
+fn camera_lod_changes_invalidate_only_affected_instance_records() {
+    use super::frame_data::{camera_lod_dirty_slots, InstanceRecordInput};
+
+    let record = |lod, forced| InstanceRecordInput {
+        lod,
+        forced,
+        moved: false,
+        bounds_inflate: 0.0,
+        tess_stage2: false,
+        camera_rejected: false,
+    };
+    let cached = [
+        record(0, false),
+        record(1, false),
+        record(2, true),
+        record(3, false),
+    ];
+    let unchanged = [(0, false), (1, false), (2, true), (3, false)];
+    assert_eq!(camera_lod_dirty_slots(&unchanged, &cached).count(), 0);
+
+    let moved_camera_lods = [(0, false), (2, false), (2, false), (3, false)];
+    assert_eq!(
+        camera_lod_dirty_slots(&moved_camera_lods, &cached).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+}
+
+#[test]
 fn fog_integrates_view_slices_along_pixel_ray() {
     let shader = include_str!("../../../../shaders/fog_apply.wgsl");
     assert!(shader.contains("let ray_scale = length(frustum_ray_view(in.uv))"));
@@ -336,6 +364,8 @@ mod pt_scene_tests {
         };
         RenderSnapshot {
             reset_history: false,
+            scene_asset_shader_revision: 0,
+            scene_asset_material_revision: 0,
             ui: None,
             time_s: 0.0,
             compute_graphs: Vec::new(),

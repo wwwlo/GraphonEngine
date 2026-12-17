@@ -119,9 +119,7 @@ impl Pending {
     fn additional_vertices(&self, tri: &[u32; 3]) -> usize {
         tri.iter()
             .enumerate()
-            .filter(|(i, v)| {
-                !self.lookup.contains_key(*v) && !tri[..*i].contains(*v)
-            })
+            .filter(|(i, v)| !self.lookup.contains_key(*v) && !tri[..*i].contains(*v))
             .count()
     }
 
@@ -205,26 +203,39 @@ impl Pending {
         let mut cone = [0.0, 0.0, 1.0, -1.0];
         if cone_valid && normal_len > 1e-8 && normal_len.is_finite() {
             let axis = normal_sum.map(|x| x / normal_len);
-            let min_dot = normals.iter().map(|n| {
-                (0..3).map(|i| n[i] * axis[i]).sum::<f32>()
-            }).fold(1.0f32, f32::min);
+            let min_dot = normals
+                .iter()
+                .map(|n| (0..3).map(|i| n[i] * axis[i]).sum::<f32>())
+                .fold(1.0f32, f32::min);
             // Backface cones are valid only within a single hemisphere.
             if min_dot > 0.0 {
                 cone = [axis[0], axis[1], axis[2], (min_dot - 1e-5).max(0.0)];
             }
         }
         out.meshlets.push(MeshletDescriptor {
-            ranges: [offset_v, self.ids.len() as u32, offset_t, self.triangles.len() as u32],
+            ranges: [
+                offset_v,
+                self.ids.len() as u32,
+                offset_t,
+                self.triangles.len() as u32,
+            ],
             sphere: [center[0], center[1], center[2], radius],
             cone,
             // Flags: bit 0 two-sided, bit 1 deformed. Cone rejection
             // is unsafe whenever normals can change after import.
-            metadata: [lod, material, u32::from(two_sided) | (u32::from(wind_padding > 0.0) << 1), 0],
+            metadata: [
+                lod,
+                material,
+                u32::from(two_sided) | (u32::from(wind_padding > 0.0) << 1),
+                0,
+            ],
         });
         out.local_vertex_ids.extend_from_slice(&self.ids);
-        out.packed_triangles.extend(self.triangles.iter().map(|t| {
-            u32::from(t[0]) | (u32::from(t[1]) << 8) | (u32::from(t[2]) << 16)
-        }));
+        out.packed_triangles.extend(
+            self.triangles
+                .iter()
+                .map(|t| u32::from(t[0]) | (u32::from(t[1]) << 8) | (u32::from(t[2]) << 16)),
+        );
         self.ids.clear();
         self.lookup.clear();
         self.triangles.clear();
@@ -253,12 +264,15 @@ pub fn build_meshlets(
     let groups: Vec<(usize, usize)> = if surfaces.is_empty() {
         vec![(0, mesh.indices.len())]
     } else {
-        surfaces.iter().map(|s| {
-            (s.first_index as usize, s.index_count as usize)
-        }).collect()
+        surfaces
+            .iter()
+            .map(|s| (s.first_index as usize, s.index_count as usize))
+            .collect()
     };
     for (material, (start, count)) in groups.into_iter().enumerate() {
-        let end = start.checked_add(count).ok_or(MeshletBuildError::InvalidSurface)?;
+        let end = start
+            .checked_add(count)
+            .ok_or(MeshletBuildError::InvalidSurface)?;
         if start % 3 != 0 || count % 3 != 0 || end > mesh.indices.len() {
             return Err(MeshletBuildError::InvalidSurface);
         }
@@ -275,11 +289,25 @@ pub fn build_meshlets(
             if pending.triangles.len() == MAX_MESHLET_TRIANGLES
                 || pending.ids.len() + pending.additional_vertices(&tri) > MAX_MESHLET_VERTICES
             {
-                pending.flush(mesh, lod, material as u32, two_sided, max_wind_displacement, &mut stream)?;
+                pending.flush(
+                    mesh,
+                    lod,
+                    material as u32,
+                    two_sided,
+                    max_wind_displacement,
+                    &mut stream,
+                )?;
             }
             pending.push(&tri);
         }
-        pending.flush(mesh, lod, material as u32, two_sided, max_wind_displacement, &mut stream)?;
+        pending.flush(
+            mesh,
+            lod,
+            material as u32,
+            two_sided,
+            max_wind_displacement,
+            &mut stream,
+        )?;
     }
     Ok(stream)
 }
@@ -304,8 +332,8 @@ impl MeshShaderCapability {
         let backend_supported = matches!(backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12);
         let adapter_supports = backend_supported
             && adapter_features.contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER);
-        let device_enabled = adapter_supports
-            && device_features.contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER);
+        let device_enabled =
+            adapter_supports && device_features.contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER);
         let active = device_enabled && pipeline_verified;
         let fallback_reason = if active {
             ""
@@ -318,7 +346,12 @@ impl MeshShaderCapability {
         } else {
             "native_pipeline_not_validated"
         };
-        Self { adapter_supports, device_enabled, active, fallback_reason }
+        Self {
+            adapter_supports,
+            device_enabled,
+            active,
+            fallback_reason,
+        }
     }
 }
 
@@ -374,7 +407,8 @@ impl MeshletGpuCuller {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let source = crate::resources::resolve_imports(include_str!("../../../shaders/meshlet_cull.wgsl"));
+        let source =
+            crate::resources::resolve_imports(include_str!("../../../shaders/meshlet_cull.wgsl"));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("meshlet culling shader"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -396,11 +430,17 @@ impl MeshletGpuCuller {
         let counters = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("meshlet visible and overflow counters"),
             size: 8,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
                 | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        Some(Self { layout, pipeline, uniforms, counters })
+        Some(Self {
+            layout,
+            pipeline,
+            uniforms,
+            counters,
+        })
     }
 
     pub fn counters(&self) -> &wgpu::Buffer {
@@ -456,14 +496,21 @@ impl MeshletGpuCuller {
         };
         queue.write_buffer(&self.uniforms, 0, encoded);
         let buffers = [
-            candidates, meshlets, objects, visible, &self.counters, &self.uniforms,
+            candidates,
+            meshlets,
+            objects,
+            visible,
+            &self.counters,
+            &self.uniforms,
         ];
-        let entries: Vec<_> = buffers.iter().enumerate().map(|(i, buffer)| {
-            wgpu::BindGroupEntry {
+        let entries: Vec<_> = buffers
+            .iter()
+            .enumerate()
+            .map(|(i, buffer)| wgpu::BindGroupEntry {
                 binding: i as u32,
                 resource: buffer.as_entire_binding(),
-            }
-        }).collect();
+            })
+            .collect();
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("meshlet culling input and compacted output"),
             layout: &self.layout,
@@ -488,22 +535,33 @@ mod tests {
         CpuMesh {
             vertices: vec![
                 [0.0; 16],
-                { let mut v=[0.0;16]; v[0]=1.0; v },
-                { let mut v=[0.0;16]; v[1]=1.0; v },
+                {
+                    let mut v = [0.0; 16];
+                    v[0] = 1.0;
+                    v
+                },
+                {
+                    let mut v = [0.0; 16];
+                    v[1] = 1.0;
+                    v
+                },
             ],
-            indices: vec![0,1,2],
+            indices: vec![0, 1, 2],
         }
     }
 
     #[test]
     fn abi_and_meshlet_triangle_parity() {
-        assert_eq!(std::mem::size_of::<ProceduralPlant>(), ProceduralPlant::GPU_BYTES);
+        assert_eq!(
+            std::mem::size_of::<ProceduralPlant>(),
+            ProceduralPlant::GPU_BYTES
+        );
         assert_eq!(std::mem::size_of::<MeshletDescriptor>(), 64);
         let mesh = triangle_mesh();
         let out = build_meshlets(&mesh, &[], 2, false, 0.5).unwrap();
         assert_eq!(out.total_triangles(), 1);
-        assert_eq!(out.meshlets[0].metadata, [2,0,2,0]);
-        assert_eq!(out.meshlets[0].ranges, [0,3,0,1]);
+        assert_eq!(out.meshlets[0].metadata, [2, 0, 2, 0]);
+        assert_eq!(out.meshlets[0].ranges, [0, 3, 0, 1]);
         assert_eq!(out.packed_triangles, vec![0x0002_0100]);
         assert!(out.meshlets[0].sphere[3] > 0.5);
     }
@@ -511,18 +569,24 @@ mod tests {
     #[test]
     fn respects_vertex_and_triangle_caps_without_dropping_triangles() {
         let mut mesh = triangle_mesh();
-        mesh.indices = (0..350).flat_map(|_| [0,1,2]).collect();
+        mesh.indices = (0..350).flat_map(|_| [0, 1, 2]).collect();
         let out = build_meshlets(&mesh, &[], 0, true, 0.0).unwrap();
         assert_eq!(out.total_triangles(), 350);
         assert_eq!(out.meshlets.len(), 3);
-        assert!(out.meshlets.iter().all(|m| m.ranges[1] <= 64 && m.ranges[3] <= 124 && m.cone[3] < 0.0));
+        assert!(out
+            .meshlets
+            .iter()
+            .all(|m| m.ranges[1] <= 64 && m.ranges[3] <= 124 && m.cone[3] < 0.0));
     }
 
     #[test]
     fn fails_closed_on_invalid_source_but_not_on_cones() {
         let mut mesh = triangle_mesh();
         mesh.indices[2] = 9;
-        assert_eq!(build_meshlets(&mesh, &[], 0, false, 0.0).unwrap_err(), MeshletBuildError::InvalidVertexIndex);
+        assert_eq!(
+            build_meshlets(&mesh, &[], 0, false, 0.0).unwrap_err(),
+            MeshletBuildError::InvalidVertexIndex
+        );
         mesh.indices[2] = 2;
         let out = build_meshlets(&mesh, &[], 0, true, 0.0).unwrap();
         assert_eq!(out.meshlets[0].cone[3], -1.0);
@@ -531,20 +595,35 @@ mod tests {
     #[test]
     fn native_support_is_not_native_activation() {
         let available = wgpu::Features::EXPERIMENTAL_MESH_SHADER;
-        let found = MeshShaderCapability::detect(wgpu::Backend::Vulkan, available, available, false);
+        let found =
+            MeshShaderCapability::detect(wgpu::Backend::Vulkan, available, available, false);
         assert!(found.adapter_supports);
         assert!(found.device_enabled);
         assert!(!found.active);
         assert_eq!(found.fallback_reason, "native_pipeline_not_validated");
-        let unavailable = MeshShaderCapability::detect(wgpu::Backend::Dx12, wgpu::Features::empty(), wgpu::Features::empty(), false);
-        assert_eq!(unavailable.fallback_reason, "adapter_mesh_shader_feature_missing");
+        let unavailable = MeshShaderCapability::detect(
+            wgpu::Backend::Dx12,
+            wgpu::Features::empty(),
+            wgpu::Features::empty(),
+            false,
+        );
+        assert_eq!(
+            unavailable.fallback_reason,
+            "adapter_mesh_shader_feature_missing"
+        );
     }
 
     #[test]
     fn wgsl_meshlet_cull_parses_and_validates() {
         for (name, source) in [
-            ("meshlet cull", include_str!("../../../shaders/meshlet_cull.wgsl")),
-            ("procedural vertex pull", include_str!("../../../shaders/procedural_vertex_pull.wgsl")),
+            (
+                "meshlet cull",
+                include_str!("../../../shaders/meshlet_cull.wgsl"),
+            ),
+            (
+                "procedural vertex pull",
+                include_str!("../../../shaders/procedural_vertex_pull.wgsl"),
+            ),
         ] {
             let source = crate::resources::resolve_imports(source);
             let module = naga::front::wgsl::parse_str(&source)
@@ -552,7 +631,9 @@ mod tests {
             naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),
                 naga::valid::Capabilities::all(),
-            ).validate(&module).unwrap_or_else(|e| panic!("{name} WGSL validation: {e}"));
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{name} WGSL validation: {e}"));
         }
     }
 }

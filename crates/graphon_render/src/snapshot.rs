@@ -1730,6 +1730,12 @@ pub struct RenderSnapshot {
     /// история TAA описывает другой ракурс (PT сбрасывает сам ключ по
     /// camera.view в PathTrace-режиме).
     pub reset_history: bool,
+    /// Monotonic structural shader revision. Used by the persistent scene-asset
+    /// cache as an O(1) invalidation key; camera/transform edits do not touch it.
+    pub scene_asset_shader_revision: u64,
+    /// Monotonic `.gmat` content revision. Instance material assignment and
+    /// overrides are tracked separately by the instance change journal.
+    pub scene_asset_material_revision: u64,
     /// Библиотека мешей сцены (этап 7): Arc — клонирование дешёвое, рендер
     /// лениво заливает GPU-буферы новых мешей.
     pub meshes: Arc<MeshLibrary>,

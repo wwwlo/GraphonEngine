@@ -349,7 +349,7 @@ impl Renderer {
             uploads.write_buffer(&self.resources.tess_params_buffer, 0, f32_bytes(&params));
         }
         self.frame_lods = select_frame_lods(snapshot, &mut self.lod_state);
-        let scene_assets_start = Instant::now();
+        let scene_prepare_start = Instant::now();
         self.upload_scene_assets(
             device,
             queue,
@@ -359,8 +359,9 @@ impl Renderer {
             view_proj,
             internal_size.1,
         );
-        self.last_prep_breakdown.scene_assets_ms =
-            scene_assets_start.elapsed().as_secs_f32() * 1000.0;
+        let scene_prepare_ms = scene_prepare_start.elapsed().as_secs_f32() * 1000.0;
+        self.last_prep_breakdown.scene_dynamic_ms =
+            (scene_prepare_ms - self.last_prep_breakdown.scene_assets_ms).max(0.0);
         let cull_data_start = Instant::now();
         self.write_cull_and_graph_data(device, queue, uploads, snapshot, csm);
         self.last_prep_breakdown.cull_data_ms = cull_data_start.elapsed().as_secs_f32() * 1000.0;
@@ -1263,15 +1264,24 @@ impl Renderer {
             }
             super::scene_asset_database::MeshAssetWork::Full => {
                 self.last_prep_breakdown.scene_asset_cache_misses += 1;
-                self.last_prep_breakdown.scene_asset_mesh_updates =
-                    self.resources.ensure_meshes(device, &snapshot.meshes) as u32;
+                let (updates, uploaded_bytes) =
+                    self.resources.ensure_meshes(device, &snapshot.meshes);
+                self.last_prep_breakdown.scene_asset_mesh_updates = updates as u32;
+                self.last_prep_breakdown.scene_asset_gpu_upload_bytes = self
+                    .last_prep_breakdown
+                    .scene_asset_gpu_upload_bytes
+                    .saturating_add(uploaded_bytes);
             }
             super::scene_asset_database::MeshAssetWork::Dirty(ids) => {
                 self.last_prep_breakdown.scene_asset_cache_misses += 1;
-                self.last_prep_breakdown.scene_asset_mesh_updates = self
-                    .resources
-                    .ensure_meshes_subset(device, &snapshot.meshes, &ids)
-                    as u32;
+                let (updates, uploaded_bytes) =
+                    self.resources
+                        .ensure_meshes_subset(device, &snapshot.meshes, &ids);
+                self.last_prep_breakdown.scene_asset_mesh_updates = updates as u32;
+                self.last_prep_breakdown.scene_asset_gpu_upload_bytes = self
+                    .last_prep_breakdown
+                    .scene_asset_gpu_upload_bytes
+                    .saturating_add(uploaded_bytes);
             }
         }
         self.last_prep_breakdown.scene_asset_mesh_sync_ms =
@@ -1313,7 +1323,7 @@ impl Renderer {
         let updates = match texture_work {
             super::scene_asset_database::TextureAssetWork::Unchanged => {
                 self.last_prep_breakdown.scene_asset_cache_hits += 1;
-                (0, 0)
+                (0, 0, 0, 0)
             }
             super::scene_asset_database::TextureAssetWork::Full => {
                 self.last_prep_breakdown.scene_asset_cache_misses += 1;
@@ -1336,8 +1346,36 @@ impl Renderer {
             }
         };
         self.last_prep_breakdown.scene_asset_texture_updates = (updates.0 + updates.1) as u32;
+        self.last_prep_breakdown.scene_asset_gpu_upload_bytes = self
+            .last_prep_breakdown
+            .scene_asset_gpu_upload_bytes
+            .saturating_add(updates.2);
+        self.last_prep_breakdown.scene_asset_descriptor_updates = updates.3;
         self.last_prep_breakdown.scene_asset_texture_sync_ms =
             texture_sync_start.elapsed().as_secs_f32() * 1000.0;
+        let association_sync_start = Instant::now();
+        let association_work = self.scene_asset_database.sync_render_associations(snapshot);
+        self.last_prep_breakdown.scene_asset_association_sync_ms =
+            association_sync_start.elapsed().as_secs_f32() * 1000.0;
+        self.last_prep_breakdown.scene_asset_material_updates = association_work.material_updates;
+        self.last_prep_breakdown.scene_asset_shader_updates = association_work.shader_updates;
+        self.last_prep_breakdown.scene_asset_pipeline_resolves = association_work.pipeline_resolves;
+        self.last_prep_breakdown.scene_asset_records = self.scene_asset_database.record_count();
+        self.last_prep_breakdown.scene_asset_dirty_records = self
+            .last_prep_breakdown
+            .scene_asset_mesh_updates
+            .saturating_add(self.last_prep_breakdown.scene_asset_texture_updates)
+            .saturating_add(self.last_prep_breakdown.scene_asset_material_updates)
+            .saturating_add(self.last_prep_breakdown.scene_asset_shader_updates);
+        if association_work.changed {
+            self.last_prep_breakdown.scene_asset_cache_misses += 1;
+        } else {
+            self.last_prep_breakdown.scene_asset_cache_hits += 1;
+        }
+        self.last_prep_breakdown.scene_assets_ms =
+            self.last_prep_breakdown.scene_asset_mesh_sync_ms
+                + self.last_prep_breakdown.scene_asset_texture_sync_ms
+                + self.last_prep_breakdown.scene_asset_association_sync_ms;
         // Equirect-окружения нод «Окружение (equirect)» (SG26f): слои по ключу.
         self.resources.ensure_sg_envs(queue, &snapshot.sg_envs);
         // Sky-граф: текстура бейка — до ensure_sky_env (группа биндит её view).
@@ -1486,7 +1524,6 @@ impl Renderer {
             && self.cached_instance_fast_safe
             && self.cached_instance_scene_serial == snapshot.scene_serial
             && self.cached_instance_scene_version == snapshot.scene_version
-            && self.cached_instance_view_proj == instance_camera_view_proj
             && self.cached_instance_lod_enabled == snapshot.lod_enabled
             && self.cached_instance_lod_bias == snapshot.lod_bias
             && self.cached_instance_gpu_cull == gpu_cluster_cull
@@ -1497,14 +1534,16 @@ impl Renderer {
             && self.cached_mesh_generations.len() == instance_count
             && self.frame_bounds.len() == instance_count
             && self.scratch_instance_data.len() == instance_count * stride
-            && self.cached_instance_camera_visibility == snapshot.camera_visibility
+            // Camera visibility is consumed by the GPU hierarchy when it is active.
+            // Its CPU mirror is not an Object-record dependency in that path.
+            && (gpu_cluster_cull
+                || self.cached_instance_camera_visibility == snapshot.camera_visibility)
             && self
                 .cached_instance_meshes
                 .ptr_eq(&std::sync::Arc::downgrade(&snapshot.meshes))
             && !snapshot.reset_history
             && !self.resources.deformable_gpu.is_active()
-            && std::env::var("GRAPHON_INSTANCE_DIRTY_UPLOAD").as_deref() != Ok("0")
-            && std::env::var("GRAPHON_INSTANCE_CHANGE_CACHE").as_deref() != Ok("0");
+            && std::env::var("GRAPHON_INSTANCE_DIRTY_UPLOAD").as_deref() != Ok("0");
         let raster_morphs = if reuse_incremental {
             crate::raster_morph::RasterMorphFrame {
                 data: Vec::new(),
@@ -1530,6 +1569,37 @@ impl Renderer {
             // the first stationary frame, even without an extract event.
             let mut dirty_indices = std::mem::take(&mut self.cached_instance_recent_moved);
             dirty_indices.extend(fast_changes.unwrap().events.iter().map(|event| event.index));
+            // Camera movement changes visibility, not transforms, material records or
+            // world-space bounds. Only CPU-LOD transitions need a new Object slot;
+            // all other records stay resident while the GPU reads the new camera.
+            if self.cached_instance_view_proj != instance_camera_view_proj {
+                dirty_indices.extend(camera_lod_dirty_slots(
+                    &self.frame_lods,
+                    &self.cached_record_inputs,
+                ));
+                // The second tessellation stage uses screen-space hysteresis.
+                // Its Object flags and conservative inflation can change with
+                // the camera even when the underlying mesh is immutable.
+                if !self.tess_plan.is_empty() {
+                    dirty_indices.extend(
+                        snapshot
+                            .instances
+                            .iter()
+                            .take(instance_count)
+                            .enumerate()
+                            .filter_map(|(index, instance)| {
+                                let entry = self.tess_plan.get(&instance.mesh)?;
+                                let stage2 = self
+                                    .resources
+                                    .tess_state(instance.mesh)
+                                    .is_some_and(|state| state.stage2_active);
+                                let old = &self.cached_record_inputs[index];
+                                (old.tess_stage2 != stage2 || old.bounds_inflate != entry.inflate)
+                                    .then_some(index)
+                            }),
+                    );
+                }
+            }
             dirty_indices.sort_unstable();
             dirty_indices.dedup();
             self.scratch_instance_changed.clear();
@@ -1641,6 +1711,7 @@ impl Renderer {
             }
             self.gpu_cluster_cull_last_frame = self.resources.foliage_gpu.gpu_cull_is_ready();
             self.cached_instance_revision = fast_changes.unwrap().revision;
+            self.cached_instance_view_proj = instance_camera_view_proj;
             self.last_prep_breakdown.instance_resident_bytes =
                 self.resources.instance_capacity * crate::resources::INSTANCE_RECORD_SIZE;
             self.last_prep_breakdown.instance_gpu_memory_bytes =
@@ -1670,31 +1741,7 @@ impl Renderer {
             // cluster-cull toggles. Only static, nondeforming objects are safe.
             let mut shadow_static = Vec::with_capacity(instance_count);
             let mut fast_safe = snapshot.skin_palette.is_empty();
-            let static_graphs: std::collections::HashSet<_> = snapshot
-                .surface_graphs
-                .iter()
-                .filter(|_| cluster_camera_cull)
-                .filter(|graph| graph.code.is_none() && !graph.graph.has_vertex_deformation())
-                .map(|graph| {
-                    (
-                        graph.uid,
-                        crate::shader_graph::ShaderGraph::static_hash_of(&graph.statics),
-                    )
-                })
-                .collect();
-            let geometry_pass_materials: std::collections::HashSet<_> = snapshot
-                .material_pipelines
-                .iter()
-                .filter(|_| cluster_camera_cull)
-                .filter(|pipeline| {
-                    pipeline.passes.iter().any(|pass| {
-                        pass.error.is_none()
-                            && pass.layout.execution
-                                == crate::material_pass::PassExecution::Geometry
-                    })
-                })
-                .map(|pipeline| pipeline.uid)
-                .collect();
+            let resolved_assets = self.scene_asset_database.resolved_associations();
             for instance in snapshot.instances.iter().take(instance_count) {
                 let moved = self.prev_models.insert(instance.object_id, instance.model)
                     != Some(instance.model);
@@ -1723,9 +1770,11 @@ impl Renderer {
                     && instance.morph_weights.is_empty()
                     && instance.material.tess.is_none()
                     && !self.resources.deformable_gpu.is_registered(instance.mesh)
-                    && !geometry_pass_materials.contains(&instance.material.material_asset)
+                    && !resolved_assets
+                        .geometry_pass_materials
+                        .contains(&instance.material.material_asset)
                     && (instance.material.shader == 0
-                        || static_graphs.contains(&(
+                        || resolved_assets.static_graphs.contains(&(
                             instance.material.shader,
                             instance.material.sg_statics_key,
                         )));
@@ -1959,54 +2008,217 @@ impl Renderer {
                 self.last_prep_breakdown.instance_resident_bytes;
         }
 
-        // Кастомные параметры поверхностей (42a): блок на инстанс-снапшот —
-        // built-in (object_id, surface_index, instance, material_slot) +
-        // значения layout'а. 42a/42b пишут дефолты всем; per-surface — 42c.
+        // Кастомные параметры (42a/42b) — persistent CPU mirror + dirty ranges.
+        // Static frames do not rebuild or upload the built-in vec4 for every instance.
         let custom_start = Instant::now();
-        let mut surface_words = std::mem::take(&mut self.scratch_surface_params);
-        write_custom_param_blocks(
-            &snapshot.instances,
-            &snapshot.custom_params,
-            instance_count,
-            true,
-            &mut surface_words,
-        );
-        if !surface_words.is_empty() {
+        let layout_hash = snapshot.custom_params.layout.layout_hash();
+        let surface_stride = snapshot.custom_params.block_bytes_of(true) as usize / 4;
+        let material_stride = snapshot.custom_params.block_bytes_of(false) as usize / 4;
+        let count_changed = self.cached_custom_sections.len() != instance_count;
+        let layout_changed = self.cached_custom_layout_hash != layout_hash;
+        let surface_shape_changed =
+            self.scratch_surface_params.len() != instance_count * surface_stride;
+        let material_shape_changed =
+            self.scratch_material_params.len() != instance_count * material_stride;
+        let surface_defaults_changed = self.cached_custom_surface_defaults.len()
+            != snapshot.custom_params.surface_defaults.len()
+            || self
+                .cached_custom_surface_defaults
+                .iter()
+                .zip(&snapshot.custom_params.surface_defaults)
+                .any(|(old, current)| *old != current.to_bits());
+        let material_defaults_changed = self.cached_custom_material_defaults.len()
+            != snapshot.custom_params.material_defaults.len()
+            || self
+                .cached_custom_material_defaults
+                .iter()
+                .zip(&snapshot.custom_params.material_defaults)
+                .any(|(old, current)| *old != current.to_bits());
+
+        self.scratch_surface_params_changed.clear();
+        self.scratch_surface_params_changed
+            .resize(instance_count, false);
+        self.scratch_material_params_changed.clear();
+        self.scratch_material_params_changed
+            .resize(instance_count, false);
+        let surface_full = layout_changed || count_changed || surface_shape_changed;
+        let material_full = layout_changed || count_changed || material_shape_changed;
+        if surface_full || surface_defaults_changed {
+            self.scratch_surface_params_changed.fill(true);
+        } else {
+            mark_custom_param_value_changes(
+                &self.cached_custom_surface_values,
+                &snapshot.custom_params.surface_values,
+                snapshot.custom_params.layout.surface.len(),
+                instance_count,
+                &mut self.scratch_surface_params_changed,
+            );
+        }
+        if material_full || material_defaults_changed {
+            self.scratch_material_params_changed.fill(true);
+        } else {
+            mark_custom_param_value_changes(
+                &self.cached_custom_material_values,
+                &snapshot.custom_params.material_values,
+                snapshot.custom_params.layout.material.len(),
+                instance_count,
+                &mut self.scratch_material_params_changed,
+            );
+        }
+
+        if count_changed {
+            self.cached_custom_sections.clear();
+            self.cached_custom_sections.extend(
+                snapshot
+                    .instances
+                    .iter()
+                    .take(instance_count)
+                    .map(|instance| instance.section),
+            );
+        } else {
+            for (index, instance) in snapshot.instances.iter().take(instance_count).enumerate() {
+                if self.cached_custom_sections[index] != instance.section {
+                    self.cached_custom_sections[index] = instance.section;
+                    self.scratch_surface_params_changed[index] = true;
+                    self.scratch_material_params_changed[index] = true;
+                }
+            }
+        }
+
+        if surface_shape_changed {
+            self.scratch_surface_params
+                .resize(instance_count * surface_stride, 0);
+        }
+        if material_shape_changed {
+            self.scratch_material_params
+                .resize(instance_count * material_stride, 0);
+        }
+        for (index, changed) in self
+            .scratch_surface_params_changed
+            .iter()
+            .copied()
+            .enumerate()
+        {
+            if changed {
+                write_custom_param_block(
+                    &snapshot.instances[index],
+                    &snapshot.custom_params,
+                    index,
+                    true,
+                    &mut self.scratch_surface_params
+                        [index * surface_stride..(index + 1) * surface_stride],
+                );
+            }
+        }
+        for (index, changed) in self
+            .scratch_material_params_changed
+            .iter()
+            .copied()
+            .enumerate()
+        {
+            if changed {
+                write_custom_param_block(
+                    &snapshot.instances[index],
+                    &snapshot.custom_params,
+                    index,
+                    false,
+                    &mut self.scratch_material_params
+                        [index * material_stride..(index + 1) * material_stride],
+                );
+            }
+        }
+
+        let mut custom_upload_bytes = 0u64;
+        let mut custom_upload_ranges = 0u32;
+        if self.scratch_surface_params_changed.contains(&true) {
             self.resources.ensure_surface_params_capacity(
                 device,
                 instance_count as u64,
                 snapshot.custom_params.block_bytes_of(true),
             );
-            uploads.write_buffer(
-                &self.resources.sg_surface_params_buffer,
-                0,
-                cluster_bytes(&surface_words),
+            let ranges = dirty_instance_flag_ranges(
+                instance_count,
+                &self.scratch_surface_params_changed,
+                &[],
+                false,
             );
+            custom_upload_ranges += ranges.len() as u32;
+            for range in ranges {
+                let words = &self.scratch_surface_params
+                    [range.start * surface_stride..range.end * surface_stride];
+                let bytes = cluster_bytes(words);
+                uploads.write_buffer(
+                    &self.resources.sg_surface_params_buffer,
+                    range.start as u64 * snapshot.custom_params.block_bytes_of(true),
+                    bytes,
+                );
+                custom_upload_bytes += bytes.len() as u64;
+            }
         }
-        self.scratch_surface_params = surface_words;
-        // Материальный набор (42b) — зеркально, b10.
-        let mut material_words = std::mem::take(&mut self.scratch_material_params);
-        write_custom_param_blocks(
-            &snapshot.instances,
-            &snapshot.custom_params,
-            instance_count,
-            false,
-            &mut material_words,
-        );
-        if !material_words.is_empty() {
+        if self.scratch_material_params_changed.contains(&true) {
             self.resources.ensure_material_params_capacity(
                 device,
                 instance_count as u64,
                 snapshot.custom_params.block_bytes_of(false),
             );
-            uploads.write_buffer(
-                &self.resources.sg_material_params_buffer,
-                0,
-                cluster_bytes(&material_words),
+            let ranges = dirty_instance_flag_ranges(
+                instance_count,
+                &self.scratch_material_params_changed,
+                &[],
+                false,
+            );
+            custom_upload_ranges += ranges.len() as u32;
+            for range in ranges {
+                let words = &self.scratch_material_params
+                    [range.start * material_stride..range.end * material_stride];
+                let bytes = cluster_bytes(words);
+                uploads.write_buffer(
+                    &self.resources.sg_material_params_buffer,
+                    range.start as u64 * snapshot.custom_params.block_bytes_of(false),
+                    bytes,
+                );
+                custom_upload_bytes += bytes.len() as u64;
+            }
+        }
+        self.last_prep_breakdown.custom_params_dirty_records = self
+            .scratch_surface_params_changed
+            .iter()
+            .zip(&self.scratch_material_params_changed)
+            .filter(|(surface, material)| **surface || **material)
+            .count() as u32;
+        self.last_prep_breakdown.custom_params_upload_ranges = custom_upload_ranges;
+        self.last_prep_breakdown.custom_params_upload_bytes = custom_upload_bytes;
+        self.last_prep_breakdown.custom_params_ms = custom_start.elapsed().as_secs_f32() * 1000.0;
+
+        self.cached_custom_layout_hash = layout_hash;
+        if surface_defaults_changed || layout_changed {
+            self.cached_custom_surface_defaults.clear();
+            self.cached_custom_surface_defaults.extend(
+                snapshot
+                    .custom_params
+                    .surface_defaults
+                    .iter()
+                    .map(|value| value.to_bits()),
             );
         }
-        self.last_prep_breakdown.custom_params_ms = custom_start.elapsed().as_secs_f32() * 1000.0;
-        self.scratch_material_params = material_words;
+        if material_defaults_changed || layout_changed {
+            self.cached_custom_material_defaults.clear();
+            self.cached_custom_material_defaults.extend(
+                snapshot
+                    .custom_params
+                    .material_defaults
+                    .iter()
+                    .map(|value| value.to_bits()),
+            );
+        }
+        if self.cached_custom_surface_values != snapshot.custom_params.surface_values {
+            self.cached_custom_surface_values
+                .clone_from(&snapshot.custom_params.surface_values);
+        }
+        if self.cached_custom_material_values != snapshot.custom_params.material_values {
+            self.cached_custom_material_values
+                .clone_from(&snapshot.custom_params.material_values);
+        }
 
         // Палитры скиннинга: текущая поза и поза прошлого кадра в той же
         // skin_base-разметке. Вторая даёт честный velocity для SSR/TAA при
@@ -2667,6 +2879,31 @@ mod foliage_jitter_tests {
     fn zero_jitter_preserves_projection() {
         let projection = Mat4::perspective_rh(0.9, 1.6, 0.1, 100.0);
         assert_eq!(projection_with_ndc_jitter(projection, 0.0, 0.0), projection);
+    }
+}
+
+fn mark_custom_param_value_changes(
+    cached: &[u32],
+    current: &[u32],
+    words_per_param: usize,
+    instance_count: usize,
+    changed: &mut [bool],
+) {
+    debug_assert_eq!(changed.len(), instance_count);
+    if cached == current {
+        return;
+    }
+    let expected = instance_count.saturating_mul(words_per_param);
+    if words_per_param == 0 || cached.len() != expected || current.len() != expected {
+        changed.fill(true);
+        return;
+    }
+    for (index, changed_slot) in changed.iter_mut().enumerate() {
+        let start = index * words_per_param;
+        let end = start + words_per_param;
+        if cached[start..end] != current[start..end] {
+            *changed_slot = true;
+        }
     }
 }
 

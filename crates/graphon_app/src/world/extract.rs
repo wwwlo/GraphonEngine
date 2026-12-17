@@ -1279,6 +1279,8 @@ impl World {
         RenderSnapshot {
             time_s: self.time_s,
             reset_history,
+            scene_asset_shader_revision: self.sg_graph_revision,
+            scene_asset_material_revision: self.material_revision,
             meshes: self.meshes.clone(),
             textures: self.textures.clone(),
             textures_data: self.textures_data.clone(),

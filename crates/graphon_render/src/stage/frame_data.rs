@@ -1589,6 +1589,23 @@ pub(crate) struct InstanceRecordInput {
     pub camera_rejected: bool,
 }
 
+/// Camera-dependent LOD transitions are the only reason to rewrite an
+/// otherwise immutable Object record when the view changes. The GPU culler
+/// consumes the updated camera matrix without repacking the remaining slots.
+pub(crate) fn camera_lod_dirty_slots<'a>(
+    current_lods: &'a [(u8, bool)],
+    previous: &'a [InstanceRecordInput],
+) -> impl Iterator<Item = usize> + 'a {
+    debug_assert_eq!(current_lods.len(), previous.len());
+    current_lods
+        .iter()
+        .zip(previous)
+        .enumerate()
+        .filter_map(|(index, (&(lod, forced), old))| {
+            (old.lod != lod || old.forced != forced).then_some(index)
+        })
+}
+
 /// Упаковка записей в исходном порядке прямо в переиспользуемые буферы.
 /// При неизменной длине resize не заполняет их повторно: writers перезаписывают
 /// каждое слово, поэтому ежекадровый memset перед упаковкой не нужен.
@@ -1889,6 +1906,45 @@ pub(crate) fn object_id_hash(id: u64) -> u32 {
 /// layout'а (42c/42d — per-instance значения из кадра). Хвост блока до
 /// кратности 16 Б — нули. u32-плоский массив: шейдер читает
 /// `sg_surface_params`/`sg_material_params` (зеркало *_params_decls).
+pub(crate) fn write_custom_param_block(
+    instance: &InstanceSnapshot,
+    frame: &crate::snapshot::SgCustomParamsFrame,
+    instance_index: usize,
+    surface: bool,
+    out: &mut [u32],
+) {
+    let words_per_block = frame.block_bytes_of(surface) as usize / 4;
+    assert_eq!(out.len(), words_per_block);
+    let set = frame.layout.set_of(surface);
+    let words_per_param = set.len();
+    let values = if surface {
+        &frame.surface_values
+    } else {
+        &frame.material_values
+    };
+    let defaults = if surface {
+        &frame.surface_defaults
+    } else {
+        &frame.material_defaults
+    };
+    out.fill(0);
+    out[0] = 0; // object_id: id сущности не нужен нодам (см. план 42)
+    out[1] = instance.section;
+    out[2] = instance_index as u32;
+    out[3] = instance.section;
+    for (w, p) in set.iter().enumerate() {
+        out[4 + w] = values
+            .get(instance_index * words_per_param + w)
+            .copied()
+            .unwrap_or_else(|| {
+                crate::shader_graph::SgCustomParams::pack_custom_value(
+                    p.kind,
+                    defaults.get(w).copied().unwrap_or(0.0),
+                )
+            });
+    }
+}
+
 pub(crate) fn write_custom_param_blocks(
     instances: &[InstanceSnapshot],
     frame: &crate::snapshot::SgCustomParamsFrame,
@@ -1901,42 +1957,15 @@ pub(crate) fn write_custom_param_blocks(
         return;
     }
     let words_per_block = frame.block_bytes_of(surface) as usize / 4;
-    let set = frame.layout.set_of(surface);
-    // Значения по инстансам (42c/42d): extract слил дефолты с оверрайдами
-    // (surface_params / цепочка .gsm + material_params); неполный/пустой
-    // хвост — дефолты набора.
-    let words_per_param = set.len();
-    let values = if surface {
-        &frame.surface_values
-    } else {
-        &frame.material_values
-    };
-    out.clear();
-    out.reserve(instance_count * words_per_block);
+    out.resize(instance_count * words_per_block, 0);
     for (i, instance) in instances.iter().take(instance_count).enumerate() {
-        let start = out.len();
-        out.push(0); // object_id: id сущности не нужен нодам (см. план 42)
-        out.push(instance.section);
-        out.push(i as u32);
-        out.push(instance.section);
-        for (w, p) in set.iter().enumerate() {
-            let value = values
-                .get(i * words_per_param + w)
-                .copied()
-                .unwrap_or_else(|| {
-                    let defaults = if surface {
-                        &frame.surface_defaults
-                    } else {
-                        &frame.material_defaults
-                    };
-                    crate::shader_graph::SgCustomParams::pack_custom_value(
-                        p.kind,
-                        defaults.get(w).copied().unwrap_or(0.0),
-                    )
-                });
-            out.push(value);
-        }
-        out.resize(start + words_per_block, 0);
+        write_custom_param_block(
+            instance,
+            frame,
+            i,
+            surface,
+            &mut out[i * words_per_block..(i + 1) * words_per_block],
+        );
     }
 }
 

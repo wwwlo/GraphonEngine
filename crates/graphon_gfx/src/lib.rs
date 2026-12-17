@@ -453,7 +453,9 @@ impl Gfx {
         let mesh_shader_adapter_supported = matches!(
             adapter_info.backend,
             wgpu::Backend::Vulkan | wgpu::Backend::Dx12
-        ) && adapter.features().contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER);
+        ) && adapter
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER);
         let mesh_shader_fallback_reason = if !matches!(
             adapter_info.backend,
             wgpu::Backend::Vulkan | wgpu::Backend::Dx12
@@ -461,7 +463,10 @@ impl Gfx {
             "backend_not_supported"
         } else if !mesh_shader_adapter_supported {
             "adapter_mesh_shader_feature_missing"
-        } else if !device.features().contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER) {
+        } else if !device
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER)
+        {
             "experimental_feature_not_enabled_on_device"
         } else {
             "native_pipeline_not_validated"

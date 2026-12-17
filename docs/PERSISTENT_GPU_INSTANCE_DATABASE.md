@@ -10,9 +10,9 @@ All render passes continue to reference the **existing** `FrameResources::instan
 
 `World::extract` emits `InstanceChange` events with flags `CREATED`, `REMOVED`, `TRANSFORM`, `MATERIAL`, `MESH`, `VISIBILITY`, `BOUNDS`. It retains a monotonic revision in `ScatterSnapshotCache` across `std::mem::take`. Large unchanged scatter batches reuse cached immutable snapshots. Each change journal is tied to the exact copy-on-write `InstanceSnapshots` allocation; a clone mutated through `Arc::make_mut` cannot apply stale changes.
 
-The renderer trusts a batch only when its revision follows the previous consumed revision, its IDs match, and it has no unsupported structural changes. A validated frame visits **only** changed Object indices and last frame's moved indices. It keeps untouched normal matrices, CPU records, staging bytes and GPU records resident. The moved-bit follow-up preserves Motion Vectors. A changed mesh/material, asset generation, scene serial, skipped revision, LOD/camera change, reset history or animation/deformable GPU state takes the original conservative path. This preserves editor Undo/Redo, scene load, hot reload, Play/Stop and stream-in/out correctness.
+The renderer trusts a batch only when its revision follows the previous consumed revision, its IDs match, and it has no unsupported structural changes. A validated frame visits **only** changed Object indices and last frame's moved indices. It keeps untouched normal matrices, CPU records, staging bytes and GPU records resident. The moved-bit follow-up preserves Motion Vectors. A changed mesh/material, asset generation, scene serial, skipped revision, reset history or animation/deformable GPU state takes the original conservative path. A camera change alone does not invalidate immutable Object records: only genuine CPU LOD transitions and camera-dependent tessellation flags are re-uploaded. This preserves editor Undo/Redo, scene load, hot reload, Play/Stop and stream-in/out correctness.
 
-The cache compares the **unjittered** scene view-projection, avoiding spurious TAA jitter invalidations. GPU foliage culling receives the current projection, reuses its bind group, and uploads only changed 8-byte restore entries and its changed 112-byte uniform. Structural changes and buffer growth invalidate its bindings.
+The unjittered camera view-projection is tracked **only to discover view-dependent LOD and tessellation transitions**, not to invalidate the whole Object database. GPU foliage culling receives the current projection, reuses its bind group, and uploads only changed 8-byte restore entries and its changed 112-byte uniform. Structural changes and buffer growth invalidate its bindings.
 
 The legacy non-scatter `World.instances` extraction comparison remains necessary for older mutation paths that directly modify the public vector without journal notifications. Shader Graph compilation, pass command recording and non-instance Scene Assets uploads are independently managed and are not represented by these metrics.
 
@@ -31,40 +31,40 @@ The legacy non-scatter `World.instances` extraction comparison remains necessary
 
 The foliage culling input upload is tracked separately.
 
-## Reproducible A/B, Debug only
+## Camera movement A/B, Debug only (2026-12-17)
+
+Moving the camera must **not** make static model, normal, previous-model or world-space bounding-sphere data dirty. Camera uniforms and GPU culling are updated every frame; CPU LOD changes affect only the slots crossing an LOD threshold, while GPU-supported geometry uses the existing GPU visibility/compaction path. For unsupported deformable and CPU-only paths the conservative fallback remains necessary. The previous static-camera benchmark alone was not a valid camera-motion regression test.
 
 ```powershell
-$env:GRAPHON_SCATTER_PERF_WARMUP = '25'
-$env:GRAPHON_SCATTER_PERF_FRAMES = '60'
+$env:GRAPHON_SCATTER_PERF_WARMUP = '12'
+$env:GRAPHON_SCATTER_PERF_FRAMES = '36'
 $env:GRAPHON_SCATTER_PERF_ONLY_VARIANT = 'full'
-$env:GRAPHON_SCATTER_PERF_ONLY_CAMERA = 'bookmark1'
+$env:GRAPHON_SCATTER_PERF_ONLY_CAMERA = 'orbit'
+$env:GRAPHON_SCATTER_PERF_CAPTURE = '1'
 $env:GRAPHON_GPU_TIMING = '1'
-$env:GRAPHON_SCATTER_PERF_TAG = 'persistent_ab_on'
+$env:GRAPHON_SCATTER_PERF_TAG = 'camera_gpu_db_resident_20261217'
 cargo run --locked -p graphon_app --bin scatter_perf_smoke
 
-# Same binary, conservative full CPU-record comparison:
-$env:GRAPHON_INSTANCE_CHANGE_CACHE = '0'
-$env:GRAPHON_SCATTER_PERF_TAG = 'persistent_ab_off'
-cargo run --locked -p graphon_app --bin scatter_perf_smoke
-
-# Moving ordinary instance, static scatter majority:
-$env:GRAPHON_INSTANCE_CHANGE_CACHE = '1'
-$env:GRAPHON_SCATTER_PERF_DYNAMIC = '1'
-$env:GRAPHON_SCATTER_PERF_TAG = 'persistent_dynamic'
+# Diagnostic reference only: force a full Object upload, not for editor use.
+$env:GRAPHON_INSTANCE_DIRTY_UPLOAD = '0'
+$env:GRAPHON_SCATTER_PERF_TAG = 'camera_gpu_db_reference_20261217'
 cargo run --locked -p graphon_app --bin scatter_perf_smoke
 ```
 
-Measured on `test_terrain` (11,628 Object records, 11,607 grass; 25 warmup + 60 measured frames):
+Hardware GPU, `test_terrain`: **11,628** Object records (**11,607** grass); 12 warmup + 36 measured frames per run, same Debug executable and `orbit` camera.
 
-| Metric | Before p50/p95 | After p50/p95 |
-| --- | --- | --- |
-| Instance Pack | 2.248 / 2.563 ms | **0.025 / 0.026 ms** |
-| CPU Encode | 10.936 / 12.245 ms | **8.074 / 8.546 ms** |
-| CPU Prepare | 6.830 / 7.678 ms | **4.296 / 4.693 ms** |
+| CPU metric, p50 | Resident camera path | Conservative reference |
+| --- | ---: | ---: |
+| `instance_pack_ms` | **0.085 ms** | 2.307 ms |
+| `scene_dynamic_ms` | **0.586 ms** | 6.006 ms |
+| `prep_ms` | **4.901 ms** | 10.200 ms |
+| `encode_ms` | **9.994 ms** | 14.911 ms |
 
-In all 60 static measured frames `instance_dirty_records=0`, `instance_repacked_records=0`, `instance_upload_bytes=0` and `instance_upload_ranges=0`. The Object GPU buffer occupies 5,505,024 bytes. `GRAPHON_INSTANCE_CHANGE_CACHE=0` measured 2.132 / 2.503 ms p50/p95 for Instance Pack on the same binary.
+`instance_repacked_records` p50=26 of 11,628: these were actual camera-dependent CPU LOD transitions, **not** full-frame repacks. The GPU culling hierarchy dispatched four kernels per frame; `foliage_gpu_cull_input_bytes` p50=112. The captured 1280×720 BGRA final frames were byte-identical across the two paths: **0 differing channels over 3,686,400 bytes**. This verifies the sampled scene, not all possible Shader Graph and deformable variants.
 
-CSV/JSON: `artifacts/scatter_perf/scatter_perf_persistent_before.*`, `artifacts/scatter_perf/scatter_perf_persistent_after_3.*`, and `artifacts/scatter_perf/scatter_perf_persistent_ab_off.*`.
+CSV/JSON and BGRA captures: `artifacts/scatter_perf/scatter_perf_camera_gpu_db_{resident,reference}_20261217.*` and `artifacts/scatter_perf/instance_frame_camera_gpu_db_{resident,reference}_20261217_full_orbit.bgra`.
+
+This change eliminates per-camera **Object repacking**, not all CPU render preparation: `cull_data` and legacy CPU Shader Graph buckets still have independent costs. Camera uniforms and command encoding necessarily use some CPU time.
 
 ## Debug and GPU validation (2026-12-16)
 
