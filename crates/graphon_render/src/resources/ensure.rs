@@ -2,6 +2,52 @@
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout, upload_fog_tex};
 use super::*;
 
+/// Stable slot generation map. Dirty GPU uploads may arrive out of order;
+/// inserting into this Vec would shift all later logical texture IDs.
+pub(super) fn record_texture_upload_generation(
+    uploaded_generations: &mut Vec<u64>,
+    logical_texture_id: usize,
+    generation: u64,
+) {
+    if uploaded_generations.len() <= logical_texture_id {
+        uploaded_generations.resize(logical_texture_id + 1, 0);
+    }
+    uploaded_generations[logical_texture_id] = generation;
+}
+
+/// Keep descriptor views stable when small groups of textures are retired.
+/// Large reductions still release GPU memory; no per-frame resizing is needed.
+pub(super) fn texture_pool_target_capacity(
+    current: u32,
+    desired: u32,
+    max_layers: u32,
+) -> Option<u32> {
+    if desired > current {
+        // Geometric growth avoids rebuilding every eight newly imported textures.
+        Some(desired.max(current.saturating_mul(2)).min(max_layers))
+    } else if current > crate::textures::INITIAL_TEXTURE_LAYERS as u32
+        && desired.saturating_mul(4) <= current
+    {
+        // Shrink at <25% occupancy, but retain twice the currently used
+        // capacity to avoid rebuilds when assets are reimported immediately.
+        Some(desired.saturating_mul(2).min(max_layers))
+    } else {
+        None
+    }
+}
+
+/// Number of already uploaded array layers that can be copied into a
+/// replacement GPU texture. Includes the 0/1 sentinel layers.
+pub(super) fn material_texture_migration_layers(
+    uploaded: usize,
+    old_capacity: u32,
+    new_capacity: u32,
+) -> u32 {
+    uploaded
+        .min(old_capacity as usize)
+        .min(new_capacity as usize) as u32
+}
+
 impl FrameResources {
     /// geometry group — при росте пересоздаётся только она.
     pub fn ensure_skin_capacity(&mut self, device: &Device, matrices: u64) {
@@ -5855,13 +5901,20 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         let max_layers = device.limits().max_texture_array_layers;
         // Цветной массив (sRGB): альбедо/emissive — декод на сэмпле.
         let mut grown_color = false;
+        let mut grown_data = false;
+        // Preserve already resident mip chains across capacity changes. Copy
+        // old array layers on GPU, then upload only the changed/new layers.
+        // Old textures stay alive until the copy command is submitted.
+        let mut migrations: Vec<(Texture, Texture, u32)> = Vec::new();
         let desired_color =
             (((library.len() as u32).max(crate::textures::INITIAL_TEXTURE_LAYERS as u32) + 7) & !7)
                 .min(max_layers);
-        if desired_color > self.material_tex_layers || desired_color <= self.material_tex_layers / 2
+        // Preserve descriptor bindings across small changes; release a pool only
+        // when utilisation falls below 25 percent of its allocated capacity.
+        if let Some(capacity) =
+            texture_pool_target_capacity(self.material_tex_layers, desired_color, max_layers)
         {
-            // Округление до 8 слоёв — пересоздание не на каждую текстуру.
-            let capacity = desired_color;
+            // Growth is geometric; a lower capacity is chosen only at <25% occupancy.
             if library.len() as u32 > max_layers {
                 log::warn!(
                     "текстур {} — лимит устройства {max_layers}, лишние не попадут в рендер",
@@ -5873,32 +5926,43 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 self.material_tex_layers,
                 capacity
             );
-            self.material_tex = graphon_gfx::create_texture_with_sharing(
-                device,
-                &TextureDescriptor {
-                    label: Some("material textures"),
-                    size: Extent3d {
-                        width: crate::textures::TEXTURE_SIZE,
-                        height: crate::textures::TEXTURE_SIZE,
-                        depth_or_array_layers: capacity,
+            let old_capacity = self.material_tex_layers;
+            let old_texture = std::mem::replace(
+                &mut self.material_tex,
+                graphon_gfx::create_texture_with_sharing(
+                    device,
+                    &TextureDescriptor {
+                        label: Some("material textures"),
+                        size: Extent3d {
+                            width: crate::textures::TEXTURE_SIZE,
+                            height: crate::textures::TEXTURE_SIZE,
+                            depth_or_array_layers: capacity,
+                        },
+                        mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
+                        sample_count: 1,
+                        dimension: TextureDimension::D2,
+                        format: TextureFormat::Rgba8UnormSrgb,
+                        usage: TextureUsages::TEXTURE_BINDING
+                            | TextureUsages::COPY_SRC
+                            | TextureUsages::COPY_DST,
+                        view_formats: &[],
                     },
-                    mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
-                    sample_count: 1,
-                    dimension: TextureDimension::D2,
-                    format: TextureFormat::Rgba8UnormSrgb,
-                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                    view_formats: &[],
-                },
-                graphon_gfx::device_has_async_compute(device),
+                    graphon_gfx::device_has_async_compute(device),
+                ),
             );
+            let keep_layers =
+                material_texture_migration_layers(self.textures_uploaded, old_capacity, capacity);
+            if keep_layers > 0 {
+                migrations.push((old_texture, self.material_tex.clone(), keep_layers));
+            }
+            self.textures_uploaded = keep_layers as usize;
+            self.texture_gens.truncate(keep_layers as usize);
             self.material_tex_view = self.material_tex.create_view(&TextureViewDescriptor {
                 label: Some("material textures view"),
                 dimension: Some(TextureViewDimension::D2Array),
                 ..Default::default()
             });
-            // Массив новый — заливать все слои заново.
-            self.textures_uploaded = 0;
-            self.texture_gens.clear();
+            // GPU copy retains resident layers. No CPU-side full reupload.
             self.material_tex_layers = capacity;
             grown_color = true;
         }
@@ -5907,10 +5971,9 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             (((data_library.len() as u32).max(crate::textures::INITIAL_TEXTURE_LAYERS as u32) + 7)
                 & !7)
                 .min(max_layers);
-        if desired_data > self.material_data_tex_layers
-            || desired_data <= self.material_data_tex_layers / 2
+        if let Some(capacity) =
+            texture_pool_target_capacity(self.material_data_tex_layers, desired_data, max_layers)
         {
-            let capacity = desired_data;
             if data_library.len() as u32 > max_layers {
                 log::warn!(
                     "карт {} — лимит устройства {max_layers}, лишние не попадут в рендер",
@@ -5922,24 +5985,40 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 self.material_data_tex_layers,
                 capacity
             );
-            self.material_data_tex = graphon_gfx::create_texture_with_sharing(
-                device,
-                &TextureDescriptor {
-                    label: Some("material data textures"),
-                    size: Extent3d {
-                        width: crate::textures::TEXTURE_SIZE,
-                        height: crate::textures::TEXTURE_SIZE,
-                        depth_or_array_layers: capacity,
+            let old_capacity = self.material_data_tex_layers;
+            let old_texture = std::mem::replace(
+                &mut self.material_data_tex,
+                graphon_gfx::create_texture_with_sharing(
+                    device,
+                    &TextureDescriptor {
+                        label: Some("material data textures"),
+                        size: Extent3d {
+                            width: crate::textures::TEXTURE_SIZE,
+                            height: crate::textures::TEXTURE_SIZE,
+                            depth_or_array_layers: capacity,
+                        },
+                        mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
+                        sample_count: 1,
+                        dimension: TextureDimension::D2,
+                        format: TextureFormat::Rgba8Unorm,
+                        usage: TextureUsages::TEXTURE_BINDING
+                            | TextureUsages::COPY_SRC
+                            | TextureUsages::COPY_DST,
+                        view_formats: &[],
                     },
-                    mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
-                    sample_count: 1,
-                    dimension: TextureDimension::D2,
-                    format: TextureFormat::Rgba8Unorm,
-                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                    view_formats: &[],
-                },
-                graphon_gfx::device_has_async_compute(device),
+                    graphon_gfx::device_has_async_compute(device),
+                ),
             );
+            let keep_layers = material_texture_migration_layers(
+                self.data_textures_uploaded,
+                old_capacity,
+                capacity,
+            );
+            if keep_layers > 0 {
+                migrations.push((old_texture, self.material_data_tex.clone(), keep_layers));
+            }
+            self.data_textures_uploaded = keep_layers as usize;
+            self.data_texture_gens.truncate(keep_layers as usize);
             self.material_data_tex_view =
                 self.material_data_tex.create_view(&TextureViewDescriptor {
                     label: Some("material data textures view"),
@@ -5948,12 +6027,10 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 });
             // Инвалидирует кэши бинд-групп с view (тесселяция).
             self.material_data_tex_version += 1;
-            self.data_textures_uploaded = 0;
-            self.data_texture_gens.clear();
             self.material_data_tex_layers = capacity;
-            grown_color = true;
+            grown_data = true;
         }
-        if grown_color {
+        if grown_color || grown_data {
             // Клоны view'ов — нельзя заём &self при пересборке группы.
             let color_view = self.material_tex_view.clone();
             let data_view = self.material_data_tex_view.clone();
@@ -5999,51 +6076,89 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                     )
                 })
                 .collect();
-            // Пост-графы биндят цветной массив (SG4) — группы пересобираются.
-            self.rebuild_post_groups(device);
-            // Теневые vp-группы несут view того же массива (срез альфы,
-            // fs_shadow) — пересборка обязательна.
-            self.shadow_vp_groups = self
-                .shadow_vp_buffers
-                .iter()
-                .enumerate()
-                .map(|(i, buffer)| {
-                    Self::build_shadow_vp_group(
-                        device,
-                        &self.bgl_shadow_vp,
-                        buffer,
-                        0,
-                        &self.shadow_mesh_ids,
-                        &self.shadow_cull_buffer,
-                        &self.material_tex_view,
-                        &self.material_sampler,
-                        &self.shadow_time_buffer,
-                        &self.blue_noise_view,
-                        self.shadow_cull_binding_words,
-                        i,
-                    )
-                })
-                .collect();
-            self.point_face_vp_groups = (0..POINT_FACE_TOTAL)
-                .map(|i| {
-                    Self::build_shadow_vp_group(
-                        device,
-                        &self.bgl_shadow_vp,
-                        &self.point_face_vp_buffer,
-                        (i as u64) * UNIFORM_SLOT_BYTES,
-                        &self.point_face_ids,
-                        &self.shadow_cull_buffer,
-                        &self.material_tex_view,
-                        &self.material_sampler,
-                        &self.shadow_time_buffer,
-                        &self.blue_noise_view,
-                        self.shadow_cull_binding_words,
-                        i,
-                    )
-                })
-                .collect();
-            // Теневые SG-группы биндят оба view (цветной + data) — тоже.
+            // Post graphs reference both views; unrelated DLAA/SMAA and
+            // blit descriptors remain valid across texture pool reallocations.
+            self.rebind_material_post_groups(device);
+            // Non-SG shadow groups reference only the color view; data-only
+            // changes must not recreate their descriptors.
+            if grown_color {
+                // Теневые vp-группы несут view того же массива (срез альфы,
+                // fs_shadow) — пересборка обязательна.
+                self.shadow_vp_groups = self
+                    .shadow_vp_buffers
+                    .iter()
+                    .enumerate()
+                    .map(|(i, buffer)| {
+                        Self::build_shadow_vp_group(
+                            device,
+                            &self.bgl_shadow_vp,
+                            buffer,
+                            0,
+                            &self.shadow_mesh_ids,
+                            &self.shadow_cull_buffer,
+                            &self.material_tex_view,
+                            &self.material_sampler,
+                            &self.shadow_time_buffer,
+                            &self.blue_noise_view,
+                            self.shadow_cull_binding_words,
+                            i,
+                        )
+                    })
+                    .collect();
+                self.point_face_vp_groups = (0..POINT_FACE_TOTAL)
+                    .map(|i| {
+                        Self::build_shadow_vp_group(
+                            device,
+                            &self.bgl_shadow_vp,
+                            &self.point_face_vp_buffer,
+                            (i as u64) * UNIFORM_SLOT_BYTES,
+                            &self.point_face_ids,
+                            &self.shadow_cull_buffer,
+                            &self.material_tex_view,
+                            &self.material_sampler,
+                            &self.shadow_time_buffer,
+                            &self.blue_noise_view,
+                            self.shadow_cull_binding_words,
+                            i,
+                        )
+                    })
+                    .collect();
+            }
+            // SG shadow groups reference both the color and data views.
             self.rebuild_shadow_sg_vp_groups(device);
+        }
+        // A single encoder migrates both format-compatible RGBA pools. Submit
+        // before the subsequent Queue::write_texture calls, otherwise staged
+        // uploads of dirty layers could be overwritten by the old GPU contents.
+        if !migrations.is_empty() {
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("material texture pool migrate"),
+            });
+            for (old, new, layers) in &migrations {
+                for mip in 0..crate::textures::TEXTURE_MIP_LEVELS {
+                    let extent = Extent3d {
+                        width: (crate::textures::TEXTURE_SIZE >> mip).max(1),
+                        height: (crate::textures::TEXTURE_SIZE >> mip).max(1),
+                        depth_or_array_layers: *layers,
+                    };
+                    encoder.copy_texture_to_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: old,
+                            mip_level: mip,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::TexelCopyTextureInfo {
+                            texture: new,
+                            mip_level: mip,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        extent,
+                    );
+                }
+            }
+            queue.submit([encoder.finish()]);
         }
         let (color_updates, color_bytes) = Self::upload_layers(
             queue,
@@ -6065,7 +6180,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             color_updates,
             data_updates,
             color_bytes.saturating_add(data_bytes),
-            u32::from(grown_color),
+            u32::from(grown_color || grown_data),
         )
     }
 
@@ -6174,18 +6289,17 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                     mip,
                 ));
             }
-            match gens.get_mut(i) {
-                Some(slot) => *slot = gen,
-                None => gens.insert(i, gen),
-            }
+            record_texture_upload_generation(gens, i, gen);
             updated += 1;
         }
         *uploaded = (*uploaded).max(count);
         (updated, uploaded_bytes)
     }
 
-    /// Заливка одного мип-уровня слоя. Ряды меньше 256 байт (нижние мипы)
-    /// паддятся до кратности COPY_BYTES_PER_ROW_ALIGNMENT.
+    /// Upload one tightly packed RGBA8 mip. Unlike copy_buffer_to_texture,
+    /// Queue::write_texture accepts unaligned bytes_per_row and internally
+    /// stages any required backend alignment. Do not allocate a padded
+    /// 256-byte-row copy for every small mip.
     pub(crate) fn write_layer_level(
         queue: &Queue,
         texture: &Texture,
@@ -6195,54 +6309,31 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         h: u32,
         rgba: &[u8],
     ) -> u64 {
-        let bpr = w * 4;
-        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let destination = wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: level,
-            origin: wgpu::Origin3d {
-                x: 0,
-                y: 0,
-                z: layer,
+        debug_assert_eq!(rgba.len(), (w as usize) * (h as usize) * 4);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: level,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer,
+                },
+                aspect: wgpu::TextureAspect::All,
             },
-            aspect: wgpu::TextureAspect::All,
-        };
-        let extent = Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        };
-        if bpr % align == 0 {
-            queue.write_texture(
-                destination,
-                rgba,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bpr),
-                    rows_per_image: Some(h),
-                },
-                extent,
-            );
-            rgba.len() as u64
-        } else {
-            let stride = bpr.div_ceil(align) * align;
-            let mut padded = vec![0u8; (stride * h) as usize];
-            for y in 0..h {
-                let (s, d) = ((y * bpr) as usize, (y * stride) as usize);
-                padded[d..d + bpr as usize].copy_from_slice(&rgba[s..s + bpr as usize]);
-            }
-            queue.write_texture(
-                destination,
-                &padded,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(stride),
-                    rows_per_image: Some(h),
-                },
-                extent,
-            );
-            padded.len() as u64
-        }
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: Some(h),
+            },
+            Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        rgba.len() as u64
     }
 
     /// Сетка редактора (этап 24a): рост вершинного буфера под кадр.

@@ -3881,7 +3881,9 @@ impl FrameResources {
         })
     }
 
-    pub(crate) fn rebuild_post_groups(&mut self, device: &Device) {
+    /// Update only the SG post descriptors that reference material texture views.
+    /// Texture imports must not rebuild DLAA, SMAA, or blit bindings.
+    pub(crate) fn rebind_material_post_groups(&mut self, device: &Device) {
         self.post_groups = Self::build_post_groups(
             device,
             &self.rt,
@@ -3891,6 +3893,12 @@ impl FrameResources {
             &self.linear_sampler,
             &self.graph_params_buffer,
         );
+    }
+
+    /// Rebuild all post bindings only when the render-target views themselves
+    /// change, not when a material texture library grows or is reimported.
+    pub(crate) fn rebuild_post_groups(&mut self, device: &Device) {
+        self.rebind_material_post_groups(device);
         self.post_blit_group = device.create_bind_group(&BindGroupDescriptor {
             label: Some("sg post blit"),
             layout: &self.bgl_blit,

@@ -1706,6 +1706,7 @@ dependencies = [
  "log",
  "lz4_flex",
  "naga",
+ "pollster 1.0.1",
  "serde",
  "serde_yaml_ng",
  "wgpu",

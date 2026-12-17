@@ -1,6 +1,218 @@
 //! Тесты resources (этап R2: механический вынос из resources.rs без изменения логики).
 use super::*;
 
+/// Explicit hardware validation for the two runtime material formats.
+#[test]
+#[ignore = "requires a hardware GPU"]
+fn material_texture_native_gpu_copy_and_upload_smoke() {
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+        ..Default::default()
+    }))
+    .expect("hardware GPU adapter");
+    let adapter_info = adapter.get_info();
+    assert_ne!(
+        adapter_info.device_type,
+        wgpu::DeviceType::Cpu,
+        "software adapter cannot prove hardware texture migration"
+    );
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("material texture migration smoke"),
+        ..Default::default()
+    }))
+    .expect("texture smoke device");
+
+    for format in [
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        wgpu::TextureFormat::Rgba8Unorm,
+    ] {
+        let make_texture = |layers| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("material texture smoke"),
+                size: wgpu::Extent3d {
+                    width: 8,
+                    height: 8,
+                    depth_or_array_layers: layers,
+                },
+                mip_level_count: 4,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        };
+        let source = make_texture(2);
+        let destination = make_texture(4);
+        for mip in 0..4 {
+            let side = 8 >> mip;
+            let pixels = vec![40 + mip as u8; (side * side * 4) as usize];
+            let written =
+                FrameResources::write_layer_level(&queue, &source, 1, mip, side, side, &pixels);
+            assert_eq!(written, pixels.len() as u64);
+        }
+        // Flush source uploads before migrating all mip levels to the larger pool.
+        queue.submit([]);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        for mip in 0..4 {
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &source,
+                    mip_level: mip,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &destination,
+                    mip_level: mip,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: 8 >> mip,
+                    height: 8 >> mip,
+                    depth_or_array_layers: 2,
+                },
+            );
+        }
+        queue.submit([encoder.finish()]);
+
+        // Read the smallest 1x1 mip of layer 1. GPU copy must preserve bytes
+        // exactly; the readback staging buffer follows copy-to-buffer alignment.
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("material migration mip readback"),
+            size: 256,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &destination,
+                mip_level: 3,
+                origin: wgpu::Origin3d { x: 0, y: 0, z: 1 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(1),
+                },
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                sender.send(result).expect("readback channel");
+            });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("GPU poll");
+        receiver
+            .recv()
+            .expect("map callback")
+            .expect("readback mapping");
+        let mapped = readback.slice(..).get_mapped_range().expect("mapped view");
+        assert_eq!(
+            &mapped[..4],
+            &[43u8; 4],
+            "{format:?} GPU migration corrupted"
+        );
+        drop(mapped);
+        readback.unmap();
+    }
+}
+
+#[test]
+fn sparse_texture_descriptor_updates_preserve_logical_slot_identity() {
+    let mut uploaded = vec![101, 102, 103];
+    super::ensure::record_texture_upload_generation(&mut uploaded, 7, 107);
+    assert_eq!(uploaded.len(), 8);
+    assert_eq!(&uploaded[..3], &[101, 102, 103]);
+    assert_eq!(&uploaded[3..7], &[0, 0, 0, 0]);
+    assert_eq!(uploaded[7], 107);
+
+    // Reimport of an earlier layer must not insert/shift any later slot.
+    super::ensure::record_texture_upload_generation(&mut uploaded, 1, 202);
+    assert_eq!(uploaded, vec![101, 202, 103, 0, 0, 0, 0, 107]);
+    // Reusing a retired slot replaces only that slot's generation.
+    super::ensure::record_texture_upload_generation(&mut uploaded, 4, 304);
+    assert_eq!(uploaded[4], 304);
+    assert_eq!(uploaded[7], 107);
+}
+
+#[test]
+fn texture_pool_capacity_avoids_descriptor_churn_but_releases_large_excess() {
+    let target = super::ensure::texture_pool_target_capacity;
+    assert_eq!(target(16, 16, 256), None);
+    assert_eq!(target(32, 16, 256), None);
+    assert_eq!(target(64, 24, 256), None);
+    assert_eq!(target(32, 40, 256), Some(64));
+    assert_eq!(target(64, 16, 256), Some(32));
+    assert_eq!(target(128, 24, 256), Some(48));
+    // Repeated small additions do not rebuild descriptor views.
+    assert_eq!(target(64, 56, 256), None);
+    // Respect the actual hardware array-layer limit.
+    assert_eq!(target(32, 48, 48), Some(48));
+}
+
+#[test]
+fn material_texture_pool_migration_preserves_existing_mips() {
+    let preserve = super::ensure::material_texture_migration_layers;
+    // First allocation has no resident pixels to copy.
+    assert_eq!(preserve(0, 16, 32), 0);
+    // Growth retains every resident texture, including sentinel layers.
+    assert_eq!(preserve(11, 16, 32), 11);
+    assert_eq!(preserve(11, 16, 64), 11);
+    // The source allocation may not have received every declared slot.
+    assert_eq!(preserve(28, 16, 64), 16);
+    // Shrinking drops only slots outside the destination capacity.
+    assert_eq!(preserve(40, 64, 32), 32);
+    // No implicit copy is ever permitted across zero-capacity arrays.
+    assert_eq!(preserve(40, 64, 0), 0);
+    assert_eq!(preserve(40, 0, 64), 0);
+}
+
+#[test]
+fn material_texture_pool_growth_is_logarithmic_not_per_eight_textures() {
+    let target = super::ensure::texture_pool_target_capacity;
+    let mut capacity = 16;
+    let mut reallocations = 0;
+    for len in 16u32..=1024 {
+        let desired = (len + 7) & !7;
+        if let Some(next) = target(capacity, desired, 2048) {
+            assert!(next >= desired);
+            assert!(next <= 2048);
+            capacity = next;
+            reallocations += 1;
+        }
+    }
+    assert!(
+        reallocations <= 7,
+        "unexpected descriptor churn: {reallocations}"
+    );
+    assert!(capacity >= 1024);
+
+    // Reimports into a pool with free slots cannot invalidate any views.
+    for desired in [800, 700, 600, 700, 800, 900] {
+        assert_eq!(target(capacity, desired, 2048), None);
+    }
+}
+
 /// Regression: 30,000 grass casters share one section slot. Non-casters,
 /// pass-only geometry and Shader Graph casters must not reserve GPU list slots.
 #[test]

@@ -16,3 +16,7 @@ naga = { version = "30.0.1", features = ["wgsl-in", "wgsl-out"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_yaml_ng = "0.10.0"
 wgpu = "30.0.1"
+
+[dev-dependencies]
+# Hardware texture migration smoke uses the same executor already used by the app.
+pollster = "1.0.1"
