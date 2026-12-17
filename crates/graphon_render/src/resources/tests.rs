@@ -49,6 +49,152 @@ fn shadow_eligibility_counts_all_grass_and_skips_sg_and_disabled() {
     assert_eq!(binding, 30_016);
 }
 
+/// Camera movement and transform-only journals cannot rebuild the
+/// allocation population. Mesh/material/caster changes update only affected
+/// slots; missing/dropped journals force a safe full rebuild.
+#[test]
+fn shadow_capacity_cache_tracks_dirty_instances_and_revision_gaps() {
+    use crate::snapshot::{InstanceChange, InstanceChangeBatch};
+    let template = crate::snapshot::InstanceSnapshot {
+        mesh: crate::mesh::MeshId(0),
+        model: glam::Mat4::IDENTITY,
+        prev_model: glam::Mat4::IDENTITY,
+        material: crate::snapshot::MaterialSnapshot::default(),
+        transparent: false,
+        cast_shadows: true,
+        skin_base: 0,
+        section: u32::MAX,
+        sectioned: false,
+        object_id: 1,
+        lod_override: None,
+        morph_weights: Vec::new(),
+        refl_probe: 0,
+    };
+    let mut objects = vec![template.clone(), template];
+    objects[1].object_id = 2;
+    let section_bases = [0, 1, 2];
+    let mut cache = ShadowCasterCountsCache::default();
+    let batch = |revision, index, flags| InstanceChangeBatch {
+        revision,
+        events: vec![InstanceChange {
+            index,
+            object_id: (index + 1) as u64,
+            flags,
+        }]
+        .into(),
+    };
+    assert_eq!(
+        cache.update(
+            &objects,
+            &section_bases,
+            Some(&batch(1, 0, InstanceChange::CREATED))
+        ),
+        &[2, 0]
+    );
+    // No dirty objects at revision 2: the already allocated GPU lists stand.
+    assert_eq!(
+        cache.update(
+            &objects,
+            &section_bases,
+            Some(&batch(2, 0, InstanceChange::TRANSFORM))
+        ),
+        &[2, 0]
+    );
+    objects[1].material.shader = 9;
+    assert_eq!(
+        cache.update(
+            &objects,
+            &section_bases,
+            Some(&batch(3, 1, InstanceChange::MATERIAL))
+        ),
+        &[1, 0]
+    );
+    objects[0].mesh = crate::mesh::MeshId(1);
+    assert_eq!(
+        cache.update(
+            &objects,
+            &section_bases,
+            Some(&batch(4, 0, InstanceChange::MESH))
+        ),
+        &[0, 1]
+    );
+    objects[1].material.shader = 0;
+    // A dropped revision causes full reconstruction, not stale capacities.
+    assert_eq!(
+        cache.update(
+            &objects,
+            &section_bases,
+            Some(&batch(6, 1, InstanceChange::MATERIAL))
+        ),
+        &[1, 1]
+    );
+    let changed_layout = [0, 2, 3];
+    assert_eq!(
+        cache.update(
+            &objects,
+            &changed_layout,
+            Some(&batch(7, 0, InstanceChange::TRANSFORM))
+        ),
+        &[0, 1, 1]
+    );
+    assert_eq!(cache.update(&objects, &changed_layout, None), &[0, 1, 1]);
+}
+
+/// Stable canonical PBR scene changes must not require per-frame CPU
+/// bucket traversal or rebuild the per-mesh GPU indirect allocation bounds.
+#[test]
+fn pbr_slot_population_tracks_gpu_lod_capacities_incrementally() {
+    use crate::snapshot::{InstanceChange, InstanceChangeBatch};
+    let template = crate::snapshot::InstanceSnapshot {
+        mesh: crate::mesh::MeshId(0),
+        model: glam::Mat4::IDENTITY,
+        prev_model: glam::Mat4::IDENTITY,
+        material: crate::snapshot::MaterialSnapshot::default(),
+        transparent: false,
+        cast_shadows: true,
+        skin_base: 0,
+        section: u32::MAX,
+        sectioned: false,
+        object_id: 1,
+        lod_override: None,
+        morph_weights: Vec::new(),
+        refl_probe: 0,
+    };
+    let mut objects = vec![template.clone(), template.clone(), template];
+    objects[1].object_id = 2;
+    objects[1].mesh = crate::mesh::MeshId(1);
+    objects[1].material.forward = true;
+    objects[2].object_id = 3;
+    objects[2].material.shader = 17;
+    let mut cache = PbrSlotPopulationCache::default();
+    let batch = |revision, index, flags| InstanceChangeBatch {
+        revision,
+        events: vec![InstanceChange {
+            index,
+            object_id: (index + 1) as u64,
+            flags,
+        }]
+        .into(),
+    };
+    cache.update(&objects, 2, Some(&batch(1, 0, InstanceChange::CREATED)));
+    assert_eq!(cache.counts(), &[1, 0, 0, 0, 0, 1]);
+    assert!(!cache.is_canonical_pbr_only());
+    cache.update(&objects, 2, Some(&batch(2, 0, InstanceChange::TRANSFORM)));
+    assert_eq!(cache.counts(), &[1, 0, 0, 0, 0, 1]);
+    objects[2].material.shader = 0;
+    cache.update(&objects, 2, Some(&batch(3, 2, InstanceChange::MATERIAL)));
+    assert_eq!(cache.counts(), &[2, 0, 0, 0, 0, 1]);
+    assert!(cache.is_canonical_pbr_only());
+    objects[1].transparent = true;
+    cache.update(&objects, 2, Some(&batch(4, 1, InstanceChange::MATERIAL)));
+    assert_eq!(cache.counts(), &[2, 0, 0, 1, 0, 0]);
+    assert!(!cache.is_canonical_pbr_only());
+    cache.update(&objects, 3, Some(&batch(5, 0, InstanceChange::TRANSFORM)));
+    assert_eq!(cache.counts(), &[2, 0, 0, 0, 1, 0, 0, 0, 0]);
+    cache.update(&objects, 3, None);
+    assert_eq!(cache.counts(), &[2, 0, 0, 0, 1, 0, 0, 0, 0]);
+}
+
 /// Caster counts above 128 must never overflow their GPU list and
 /// dynamic storage offsets must be 256-byte aligned for every volume.
 #[test]

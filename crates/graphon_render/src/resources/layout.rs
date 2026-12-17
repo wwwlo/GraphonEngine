@@ -425,6 +425,269 @@ pub(crate) fn shadow_caster_counts(
     counts
 }
 
+/// Incremental CPU capacity mirror for the existing GPU shadow lists.
+///
+/// The GPU remains the sole owner of per-volume visibility/membership. This
+/// mirror tracks only the maximum number of eligible casters in each static
+/// mesh/section allocation slot. Camera movement and transforms do not
+/// invalidate those capacities. A missing/gapped change journal triggers a
+/// conservative full rebuild rather than risking out-of-bounds GPU writes.
+#[derive(Default)]
+pub(crate) struct ShadowCasterCountsCache {
+    revision: u64,
+    section_base: Vec<u32>,
+    object_ids: Vec<u64>,
+    object_slots: Vec<Option<usize>>,
+    counts: Vec<u32>,
+}
+
+impl ShadowCasterCountsCache {
+    fn slot(instance: &crate::snapshot::InstanceSnapshot, section_base: &[u32]) -> Option<usize> {
+        if !instance.cast_shadows || !instance.material.base_pass || instance.material.shader != 0 {
+            return None;
+        }
+        let mesh = instance.mesh.0 as usize;
+        let (&start, &end) = (
+            section_base.get(mesh)?,
+            section_base.get(mesh.checked_add(1)?)?,
+        );
+        let sections = end.checked_sub(start)?;
+        (sections != 0).then(|| (start + instance.section.min(sections - 1)) as usize)
+    }
+
+    fn rebuild(
+        &mut self,
+        instances: &[crate::snapshot::InstanceSnapshot],
+        section_base: &[u32],
+        revision: u64,
+    ) {
+        self.section_base.clear();
+        self.section_base.extend_from_slice(section_base);
+        self.counts.clear();
+        self.counts
+            .resize(section_base.last().copied().unwrap_or(0) as usize, 0);
+        self.object_ids.clear();
+        self.object_slots.clear();
+        self.object_ids.reserve(instances.len());
+        self.object_slots.reserve(instances.len());
+        for instance in instances {
+            let slot = Self::slot(instance, section_base);
+            if let Some(slot) = slot {
+                self.counts[slot] = self.counts[slot]
+                    .checked_add(1)
+                    .expect("shadow caster count exceeds u32");
+            }
+            self.object_ids.push(instance.object_id);
+            self.object_slots.push(slot);
+        }
+        self.revision = revision;
+    }
+
+    /// O(changed objects) when the extraction journal is consecutive.
+    /// Fullscan fallback covers tests and external snapshots without a journal.
+    pub(crate) fn update(
+        &mut self,
+        instances: &[crate::snapshot::InstanceSnapshot],
+        section_base: &[u32],
+        changes: Option<&crate::snapshot::InstanceChangeBatch>,
+    ) -> &[u32] {
+        let Some(changes) = changes else {
+            self.rebuild(instances, section_base, 0);
+            return &self.counts;
+        };
+        let matching_layout =
+            self.section_base == section_base && self.object_slots.len() == instances.len();
+        if self.revision != 0 && matching_layout && changes.revision == self.revision {
+            return &self.counts;
+        }
+        if self.revision == 0
+            || !matching_layout
+            || changes.revision != self.revision.wrapping_add(1)
+            || changes
+                .events
+                .iter()
+                .any(|change| change.index >= instances.len())
+        {
+            self.rebuild(instances, section_base, changes.revision);
+            return &self.counts;
+        }
+        const MEMBERSHIP: u8 = crate::snapshot::InstanceChange::CREATED
+            | crate::snapshot::InstanceChange::REMOVED
+            | crate::snapshot::InstanceChange::MESH
+            | crate::snapshot::InstanceChange::MATERIAL
+            | crate::snapshot::InstanceChange::VISIBILITY;
+        for change in changes.events.iter() {
+            let index = change.index;
+            let instance = &instances[index];
+            if change.flags & MEMBERSHIP == 0 && self.object_ids[index] == instance.object_id {
+                continue;
+            }
+            let old = self.object_slots[index];
+            let new = Self::slot(instance, section_base);
+            if old != new {
+                if let Some(slot) = old {
+                    self.counts[slot] = self.counts[slot]
+                        .checked_sub(1)
+                        .expect("shadow caster cache underflow");
+                }
+                if let Some(slot) = new {
+                    self.counts[slot] = self.counts[slot]
+                        .checked_add(1)
+                        .expect("shadow caster cache overflow");
+                }
+            }
+            self.object_slots[index] = new;
+            self.object_ids[index] = instance.object_id;
+        }
+        self.revision = changes.revision;
+        &self.counts
+    }
+}
+
+/// Persistent allocation populations for canonical PBR camera draw slots.
+/// Actual visible indices and LOD choice remain GPU-owned in cull.wgsl.
+/// This cache replaces the per-frame O(objects) capacity planning walk when
+/// extraction supplies a consecutive instance change journal.
+#[derive(Default)]
+pub(crate) struct PbrSlotPopulationCache {
+    revision: u64,
+    mesh_count: usize,
+    ids: Vec<u64>,
+    slots: Vec<Option<usize>>,
+    canonical: Vec<bool>,
+    noncanonical: usize,
+    counts: Vec<u32>,
+}
+
+impl PbrSlotPopulationCache {
+    fn canonical(instance: &crate::snapshot::InstanceSnapshot) -> bool {
+        instance.material.shader == 0
+            && !instance.sectioned
+            && !instance.transparent
+            && instance.material.base_pass
+    }
+
+    fn slot(instance: &crate::snapshot::InstanceSnapshot, mesh_count: usize) -> Option<usize> {
+        if instance.material.shader != 0
+            || instance.sectioned
+            || !instance.material.base_pass
+            || instance.mesh.0 as usize >= mesh_count
+        {
+            return None;
+        }
+        let region = if instance.transparent {
+            1
+        } else if instance.material.forward {
+            2
+        } else {
+            0
+        };
+        Some(region * mesh_count + instance.mesh.0 as usize)
+    }
+
+    fn rebuild(
+        &mut self,
+        instances: &[crate::snapshot::InstanceSnapshot],
+        mesh_count: usize,
+        revision: u64,
+    ) {
+        self.mesh_count = mesh_count;
+        self.ids.clear();
+        self.slots.clear();
+        self.canonical.clear();
+        self.counts.clear();
+        self.counts.resize(mesh_count.saturating_mul(3), 0);
+        self.noncanonical = 0;
+        for instance in instances {
+            let slot = Self::slot(instance, mesh_count);
+            let canonical = Self::canonical(instance);
+            if let Some(slot) = slot {
+                self.counts[slot] = self.counts[slot]
+                    .checked_add(1)
+                    .expect("canonical PBR list capacity exceeds u32");
+            }
+            self.noncanonical += usize::from(!canonical);
+            self.ids.push(instance.object_id);
+            self.slots.push(slot);
+            self.canonical.push(canonical);
+        }
+        self.revision = revision;
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        instances: &[crate::snapshot::InstanceSnapshot],
+        mesh_count: usize,
+        changes: Option<&crate::snapshot::InstanceChangeBatch>,
+    ) {
+        let Some(changes) = changes else {
+            self.rebuild(instances, mesh_count, 0);
+            return;
+        };
+        let matching_layout = self.mesh_count == mesh_count && self.slots.len() == instances.len();
+        if self.revision != 0 && matching_layout && changes.revision == self.revision {
+            return;
+        }
+        if self.revision == 0
+            || !matching_layout
+            || changes.revision != self.revision.wrapping_add(1)
+            || changes
+                .events
+                .iter()
+                .any(|change| change.index >= instances.len())
+        {
+            self.rebuild(instances, mesh_count, changes.revision);
+            return;
+        }
+        const MEMBERSHIP: u8 = crate::snapshot::InstanceChange::CREATED
+            | crate::snapshot::InstanceChange::REMOVED
+            | crate::snapshot::InstanceChange::MESH
+            | crate::snapshot::InstanceChange::MATERIAL
+            | crate::snapshot::InstanceChange::VISIBILITY;
+        for change in changes.events.iter() {
+            let index = change.index;
+            let instance = &instances[index];
+            if change.flags & MEMBERSHIP == 0 && self.ids[index] == instance.object_id {
+                continue;
+            }
+            let old = self.slots[index];
+            let new = Self::slot(instance, mesh_count);
+            if old != new {
+                if let Some(slot) = old {
+                    self.counts[slot] = self.counts[slot]
+                        .checked_sub(1)
+                        .expect("canonical PBR list capacity underflow");
+                }
+                if let Some(slot) = new {
+                    self.counts[slot] = self.counts[slot]
+                        .checked_add(1)
+                        .expect("canonical PBR list capacity overflow");
+                }
+            }
+            let canonical = Self::canonical(instance);
+            if canonical != self.canonical[index] {
+                if canonical {
+                    self.noncanonical -= 1;
+                } else {
+                    self.noncanonical += 1;
+                }
+            }
+            self.slots[index] = new;
+            self.canonical[index] = canonical;
+            self.ids[index] = instance.object_id;
+        }
+        self.revision = changes.revision;
+    }
+
+    pub(crate) fn counts(&self) -> &[u32] {
+        &self.counts
+    }
+
+    pub(crate) fn is_canonical_pbr_only(&self) -> bool {
+        self.noncanonical == 0
+    }
+}
+
 /// Sorted list of occupied mesh/section slots. Shared by all CSM cascades and
 /// point faces, avoiding repeated scans of every instance per volume.
 pub(crate) fn shadow_live_pairs(section_base: &[u32], slot_counts: &[u32]) -> Vec<(u32, Vec<u32>)> {

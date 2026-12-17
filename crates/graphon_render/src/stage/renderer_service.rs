@@ -272,6 +272,10 @@ pub struct Renderer {
     pub(crate) graph_region_scratch: Vec<u32>,
     // The cull buffer is recreated when either capacity grows.
     pub(crate) graph_region_layout: (u64, u64),
+    /// Immutable shadow allocation populations; refreshed from extraction dirty events.
+    pub(crate) shadow_caster_counts: resources::ShadowCasterCountsCache,
+    /// Per-mesh/region canonical PBR capacities, changed only by the instance journal.
+    pub(crate) pbr_slot_population: resources::PbrSlotPopulationCache,
     /// A blank region cannot be referenced by any draw; skip the full
     /// multi-megabyte dirty-page comparison until graph buckets reappear.
     pub(crate) graph_region_had_draws: bool,
@@ -569,6 +573,8 @@ impl Renderer {
             graph_region_cache: Vec::new(),
             graph_region_scratch: Vec::new(),
             graph_region_layout: (0, 0),
+            shadow_caster_counts: Default::default(),
+            pbr_slot_population: Default::default(),
             graph_region_had_draws: false,
             graph_region_scratch_had_draws: false,
             scratch_surface_params: Vec::new(),
