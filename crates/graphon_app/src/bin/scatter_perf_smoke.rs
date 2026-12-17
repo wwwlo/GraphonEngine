@@ -94,6 +94,12 @@ struct Sample {
     encode_tail_ms: f32,
     frame_uniforms_ms: f32,
     scene_assets_ms: f32,
+    scene_asset_mesh_sync_ms: f32,
+    scene_asset_texture_sync_ms: f32,
+    scene_asset_mesh_updates: u32,
+    scene_asset_texture_updates: u32,
+    scene_asset_cache_hits: u32,
+    scene_asset_cache_misses: u32,
     cull_data_ms: f32,
     gi_key_ms: f32,
     gi_build_ms: f32,
@@ -546,6 +552,12 @@ fn render_frame(
         encode_tail_ms: encode.tail_ms,
         frame_uniforms_ms: prep.frame_uniforms_ms,
         scene_assets_ms: prep.scene_assets_ms,
+        scene_asset_mesh_sync_ms: prep.scene_asset_mesh_sync_ms,
+        scene_asset_texture_sync_ms: prep.scene_asset_texture_sync_ms,
+        scene_asset_mesh_updates: prep.scene_asset_mesh_updates,
+        scene_asset_texture_updates: prep.scene_asset_texture_updates,
+        scene_asset_cache_hits: prep.scene_asset_cache_hits,
+        scene_asset_cache_misses: prep.scene_asset_cache_misses,
         cull_data_ms: prep.cull_data_ms,
         gi_key_ms: prep.gi_key_ms,
         gi_build_ms: prep.gi_build_ms,
@@ -1007,7 +1019,7 @@ fn main() {
     let tag = std::env::var("GRAPHON_SCATTER_PERF_TAG").unwrap_or_else(|_| "latest".into());
     let csv_path = out.join(format!("scatter_perf_{tag}.csv"));
     let mut csv = String::from(
-        "variant;camera;frame;instances;grass;update_ms;extract_ms;encode_ms;prep_ms;submit_ms;gpu_ms;gi_key_ms;gi_build_ms;gi_upload_ms;instance_records_ms;instance_pack_ms;custom_params_ms;direct_writes;direct_bytes;gi_proxy_count;gi_proxy_bytes;gi_proxy_needed;gi_proxy_rebuilt;graph_frustum_culled;graph_instances;shadow_graph_instances;graph_bucket_ms;shadow_cpu_ms;shadow_gpu_ms;gbuffer_cpu_ms;gbuffer_gpu_ms;poll_ms;encode_user_q_ms;encode_kernel_q_ms;encode_offcpu_coarse_ms;encode_cycles;submit_cpu_q_ms;submit_offcpu_coarse_ms;poll_cpu_q_ms;poll_offcpu_coarse_ms;cpu_supported;os_diagnostics;os_supported;os_timestamp_ms;system_busy_pct;graphon_cores;brave_cores;brave_processes;thread_wall_ms;thread_user_ms;thread_kernel_ms;thread_offcpu_ms;encode_setup_ms;csm_ms;prepare_uniforms_ms;upload_finish_ms;stages_wall_ms;encode_tail_ms;frame_uniforms_ms;scene_assets_ms;cull_data_ms;belt_writes;belt_bytes;direct_large_writes;instance_cached_records;instance_repacked_records;graph_upload_bytes;graph_upload_ranges;instance_upload_bytes;instance_upload_ranges;instance_resident_bytes;foliage_resident_instances;foliage_resident_bytes;foliage_uploaded_bytes;foliage_upload_ranges;foliage_gpu_cull_input_bytes;foliage_gpu_cull_dispatches;instance_total_records;instance_dirty_records;instance_cpu_update_ms;instance_gpu_memory_bytes\n",
+        "variant;camera;frame;instances;grass;update_ms;extract_ms;encode_ms;prep_ms;submit_ms;gpu_ms;gi_key_ms;gi_build_ms;gi_upload_ms;instance_records_ms;instance_pack_ms;custom_params_ms;direct_writes;direct_bytes;gi_proxy_count;gi_proxy_bytes;gi_proxy_needed;gi_proxy_rebuilt;graph_frustum_culled;graph_instances;shadow_graph_instances;graph_bucket_ms;shadow_cpu_ms;shadow_gpu_ms;gbuffer_cpu_ms;gbuffer_gpu_ms;poll_ms;encode_user_q_ms;encode_kernel_q_ms;encode_offcpu_coarse_ms;encode_cycles;submit_cpu_q_ms;submit_offcpu_coarse_ms;poll_cpu_q_ms;poll_offcpu_coarse_ms;cpu_supported;os_diagnostics;os_supported;os_timestamp_ms;system_busy_pct;graphon_cores;brave_cores;brave_processes;thread_wall_ms;thread_user_ms;thread_kernel_ms;thread_offcpu_ms;encode_setup_ms;csm_ms;prepare_uniforms_ms;upload_finish_ms;stages_wall_ms;encode_tail_ms;frame_uniforms_ms;scene_assets_ms;cull_data_ms;belt_writes;belt_bytes;direct_large_writes;instance_cached_records;instance_repacked_records;graph_upload_bytes;graph_upload_ranges;instance_upload_bytes;instance_upload_ranges;instance_resident_bytes;foliage_resident_instances;foliage_resident_bytes;foliage_uploaded_bytes;foliage_upload_ranges;foliage_gpu_cull_input_bytes;foliage_gpu_cull_dispatches;instance_total_records;instance_dirty_records;instance_cpu_update_ms;instance_gpu_memory_bytes;scene_asset_mesh_sync_ms;scene_asset_texture_sync_ms;scene_asset_mesh_updates;scene_asset_texture_updates;scene_asset_cache_hits;scene_asset_cache_misses\n",
     );
     for run in &runs {
         for (frame, sample) in run.samples.iter().enumerate() {
@@ -1096,7 +1108,7 @@ fn main() {
             .unwrap();
             writeln!(
                 csv,
-                ";{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{:.6};{}",
+                ";{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{:.6};{};{:.6};{:.6};{};{};{};{}",
                 sample.instance_cached_records,
                 sample.instance_repacked_records,
                 sample.graph_upload_bytes,
@@ -1114,6 +1126,12 @@ fn main() {
                 sample.instance_dirty_records,
                 sample.instance_cpu_update_ms,
                 sample.instance_gpu_memory_bytes,
+                sample.scene_asset_mesh_sync_ms,
+                sample.scene_asset_texture_sync_ms,
+                sample.scene_asset_mesh_updates,
+                sample.scene_asset_texture_updates,
+                sample.scene_asset_cache_hits,
+                sample.scene_asset_cache_misses,
             )
             .unwrap();
         }

@@ -39,6 +39,13 @@ pub struct PrepBreakdown {
     pub rt_tlas_build_gpu_ms: f32,
     pub frame_uniforms_ms: f32,
     pub scene_assets_ms: f32,
+    /// Subset of scene_assets spent synchronising persistent asset records.
+    pub scene_asset_mesh_sync_ms: f32,
+    pub scene_asset_texture_sync_ms: f32,
+    pub scene_asset_mesh_updates: u32,
+    pub scene_asset_texture_updates: u32,
+    pub scene_asset_cache_hits: u32,
+    pub scene_asset_cache_misses: u32,
     pub cull_data_ms: f32,
     pub gi_key_ms: f32,
     pub gi_build_ms: f32,
@@ -230,6 +237,8 @@ pub struct Renderer {
     pub(crate) cached_instance_recent_moved: Vec<usize>,
     /// Stable generational handles resolve to existing dense GPU Object slots.
     pub(crate) instance_database: InstanceDatabase,
+    /// Synchronises the existing GPU asset registries only on library changes.
+    pub(crate) scene_asset_database: super::scene_asset_database::SceneAssetDatabase,
     pub(crate) cached_instance_revision: u64,
     pub(crate) cached_instance_scene_serial: u64,
     pub(crate) cached_instance_scene_version: u64,
@@ -520,6 +529,7 @@ impl Renderer {
             cached_instance_fast_safe: false,
             cached_instance_recent_moved: Vec::new(),
             instance_database: InstanceDatabase::default(),
+            scene_asset_database: Default::default(),
             cached_instance_revision: 0,
             cached_instance_scene_serial: 0,
             cached_instance_scene_version: 0,
@@ -1187,6 +1197,9 @@ impl Renderer {
             return None;
         }
         self.resources.ensure_meshes(device, library);
+        // Preview libraries may not be the same as the current scene library.
+        self.scene_asset_database
+            .invalidate_meshes_if_different(library);
         let asset = library.asset(id);
         let gpu = self.resources.mesh(id);
         let preview = match self.preview.as_ref() {

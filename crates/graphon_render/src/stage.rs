@@ -28,6 +28,7 @@ mod instance_database;
 mod renderer_encode;
 mod renderer_prepare;
 mod renderer_service;
+mod scene_asset_database;
 mod scene_keys;
 #[cfg(test)]
 mod tests;

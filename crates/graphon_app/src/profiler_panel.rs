@@ -1105,7 +1105,7 @@ fn stage_bars_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
     });
 }
 
-const FRAME_DETAIL_COLUMNS: [&str; 23] = [
+const FRAME_DETAIL_COLUMNS: [&str; 29] = [
     "encode_setup_ms",
     "encode_csm_ms",
     "encode_prepare_uniforms_ms",
@@ -1121,6 +1121,12 @@ const FRAME_DETAIL_COLUMNS: [&str; 23] = [
     "encode_tail_ms",
     "frame_uniforms_ms",
     "scene_assets_ms",
+    "scene_asset_mesh_sync_ms",
+    "scene_asset_texture_sync_ms",
+    "scene_asset_mesh_updates",
+    "scene_asset_texture_updates",
+    "scene_asset_cache_hits",
+    "scene_asset_cache_misses",
     "cull_data_ms",
     "gi_key_ms",
     "gi_build_ms",
@@ -1384,6 +1390,12 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
             encode.tail_ms,
             prep.frame_uniforms_ms,
             prep.scene_assets_ms,
+            prep.scene_asset_mesh_sync_ms,
+            prep.scene_asset_texture_sync_ms,
+            prep.scene_asset_mesh_updates as f32,
+            prep.scene_asset_texture_updates as f32,
+            prep.scene_asset_cache_hits as f32,
+            prep.scene_asset_cache_misses as f32,
             prep.cull_data_ms,
             prep.gi_key_ms,
             prep.gi_build_ms,
@@ -2067,22 +2079,26 @@ mod tests {
             ]
         );
         assert_eq!(&header[12..14], &["acquire_ms", "post_present_ms"]);
-        assert_eq!(&header[14..37], &FRAME_DETAIL_COLUMNS);
+        let stages_start = 14 + FRAME_DETAIL_COLUMNS.len();
+        assert_eq!(&header[14..stages_start], &FRAME_DETAIL_COLUMNS);
         // Хвост заголовка: блок st_<имя>, затем блок st_<имя>_gpu.
         let topo = graphon_render::render_graph::topology();
         assert_eq!(
             header.len(),
-            37 + topo.passes.len() * 2 + RT_DETAIL_COLUMNS.len() + CLOTH_DETAIL_COLUMNS.len(),
+            stages_start
+                + topo.passes.len() * 2
+                + RT_DETAIL_COLUMNS.len()
+                + CLOTH_DETAIL_COLUMNS.len(),
             "колонки CPU и GPU на каждую стадию"
         );
         for (i, pass) in topo.passes.iter().enumerate() {
-            assert_eq!(header[37 + i], format!("st_{}", pass.name));
+            assert_eq!(header[stages_start + i], format!("st_{}", pass.name));
             assert_eq!(
-                header[37 + topo.passes.len() + i],
+                header[stages_start + topo.passes.len() + i],
                 format!("st_{}_gpu", pass.name)
             );
         }
-        let rt_start = 37 + topo.passes.len() * 2;
+        let rt_start = stages_start + topo.passes.len() * 2;
         let cloth_start = rt_start + RT_DETAIL_COLUMNS.len();
         assert_eq!(&header[rt_start..cloth_start], &RT_DETAIL_COLUMNS);
         assert_eq!(&header[cloth_start..], &CLOTH_DETAIL_COLUMNS);
@@ -2092,9 +2108,9 @@ mod tests {
         assert_eq!(first[0], "7");
         assert!((first[1].parse::<f32>().unwrap() - 16.5).abs() < 1e-3);
         // Стадия 0 сэмпла 7 — 1.0 мс CPU (report_with_stages пишет по индексам).
-        assert!((first[37].parse::<f32>().unwrap() - 1.0).abs() < 1e-3);
+        assert!((first[stages_start].parse::<f32>().unwrap() - 1.0).abs() < 1e-3);
         assert!(
-            (first[38].parse::<f32>().unwrap() - 0.0).abs() < 1e-3,
+            (first[stages_start + 1].parse::<f32>().unwrap() - 0.0).abs() < 1e-3,
             "стадии вне stage_count — 0"
         );
         assert!(lines[2].starts_with("8;"));

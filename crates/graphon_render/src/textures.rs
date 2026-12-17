@@ -56,6 +56,8 @@ pub struct TextureLibrary {
     assets: Vec<TextureAsset>,
     generations: Vec<u64>,
     vacant: std::collections::BTreeSet<usize>,
+    /// Bounded COW journal of per-layer content changes for GPU uploads.
+    gpu_change_log: Vec<(u64, usize)>,
 }
 
 /// Имя синтетического слоя «текстура потеряна» (маджента-шахматка).
@@ -68,6 +70,28 @@ pub const MISSING_TEXTURE_NAME: &str = "engine:missing";
 pub const MISSING_TEXTURE_LAYER: u32 = 1;
 
 impl TextureLibrary {
+    const MAX_GPU_CHANGES: usize = 2048;
+
+    fn mark_gpu_dirty(&mut self, index: usize) {
+        if self.gpu_change_log.len() >= Self::MAX_GPU_CHANGES {
+            self.gpu_change_log.drain(..Self::MAX_GPU_CHANGES / 2);
+        }
+        self.gpu_change_log
+            .push((crate::next_asset_generation(), index));
+    }
+
+    pub(crate) fn gpu_change_sequence(&self) -> u64 {
+        self.gpu_change_log.last().map_or(0, |event| event.0)
+    }
+
+    pub(crate) fn gpu_changes_since(&self, revision: u64) -> Option<&[(u64, usize)]> {
+        let index = self
+            .gpu_change_log
+            .iter()
+            .position(|(generation, _)| *generation == revision)?;
+        Some(&self.gpu_change_log[index + 1..])
+    }
+
     /// Библиотека со слоем 0 (белый, «нет текстуры») и слоем 1
     /// ([`MISSING_TEXTURE_LAYER`], маджента-шахматка) — ссылка без файла
     /// резолвится в неё.
@@ -92,7 +116,7 @@ impl TextureLibrary {
         }
         let white = vec![255; (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize];
         let missing_mips = gen_mip_chain(&missing);
-        Self {
+        let mut library = Self {
             assets: vec![
                 TextureAsset {
                     name: "white".into(),
@@ -110,7 +134,11 @@ impl TextureLibrary {
                 crate::next_asset_generation(),
                 crate::next_asset_generation(),
             ],
-        }
+            gpu_change_log: Vec::new(),
+        };
+        library.mark_gpu_dirty(0);
+        library.mark_gpu_dirty(1);
+        library
     }
 
     /// Добавляет текстуру (RGBA8 любого размера) с nearest-ресемплингом до
@@ -172,6 +200,7 @@ impl TextureLibrary {
         if let Some(g) = self.generations.get_mut(index) {
             *g = crate::next_asset_generation();
         }
+        self.mark_gpu_dirty(index);
         true
     }
 
@@ -182,15 +211,17 @@ impl TextureLibrary {
             mips,
         };
         let generation = crate::next_asset_generation();
-        if let Some(index) = self.vacant.pop_first() {
+        let index = if let Some(index) = self.vacant.pop_first() {
             self.assets[index] = asset;
             self.generations[index] = generation;
-            index as u32
+            index
         } else {
             self.assets.push(asset);
             self.generations.push(generation);
-            self.assets.len() as u32 - 1
-        }
+            self.assets.len() - 1
+        };
+        self.mark_gpu_dirty(index);
+        index as u32
     }
 
     /// Слияние чужой библиотеки (мультисцена, аддитивная загрузка): слои,
@@ -236,6 +267,7 @@ impl TextureLibrary {
             };
             self.generations[i] = crate::next_asset_generation();
             self.vacant.insert(i);
+            self.mark_gpu_dirty(i);
             count += 1;
         }
         while self.assets.len() > 2 && self.vacant.remove(&(self.assets.len() - 1)) {

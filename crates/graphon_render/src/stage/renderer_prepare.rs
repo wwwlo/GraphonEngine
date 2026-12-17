@@ -1256,7 +1256,26 @@ impl Renderer {
         // GPU-буферы мешей: лениво из библиотеки снапшота (этап 7) — новые
         // файловые меши заливаются при первом кадре с ними, дальше кэш.
         // Текстурные слои — так же (этап 7b).
-        self.resources.ensure_meshes(device, &snapshot.meshes);
+        let mesh_sync_start = Instant::now();
+        match self.scene_asset_database.mesh_work(&snapshot.meshes) {
+            super::scene_asset_database::MeshAssetWork::Unchanged => {
+                self.last_prep_breakdown.scene_asset_cache_hits += 1;
+            }
+            super::scene_asset_database::MeshAssetWork::Full => {
+                self.last_prep_breakdown.scene_asset_cache_misses += 1;
+                self.last_prep_breakdown.scene_asset_mesh_updates =
+                    self.resources.ensure_meshes(device, &snapshot.meshes) as u32;
+            }
+            super::scene_asset_database::MeshAssetWork::Dirty(ids) => {
+                self.last_prep_breakdown.scene_asset_cache_misses += 1;
+                self.last_prep_breakdown.scene_asset_mesh_updates = self
+                    .resources
+                    .ensure_meshes_subset(device, &snapshot.meshes, &ids)
+                    as u32;
+            }
+        }
+        self.last_prep_breakdown.scene_asset_mesh_sync_ms =
+            mesh_sync_start.elapsed().as_secs_f32() * 1000.0;
         // Stage 22: publish the same final GPU vertex stream before recording
         // any RT transfer/refit or raster draw. Static mesh uploads are ready.
         if self.resources.deformable_gpu.is_active()
@@ -1287,8 +1306,38 @@ impl Renderer {
                 }
             }
         }
-        self.resources
-            .ensure_textures(device, queue, &snapshot.textures, &snapshot.textures_data);
+        let texture_sync_start = Instant::now();
+        let texture_work = self
+            .scene_asset_database
+            .texture_work(&snapshot.textures, &snapshot.textures_data);
+        let updates = match texture_work {
+            super::scene_asset_database::TextureAssetWork::Unchanged => {
+                self.last_prep_breakdown.scene_asset_cache_hits += 1;
+                (0, 0)
+            }
+            super::scene_asset_database::TextureAssetWork::Full => {
+                self.last_prep_breakdown.scene_asset_cache_misses += 1;
+                self.resources.ensure_textures(
+                    device,
+                    queue,
+                    &snapshot.textures,
+                    &snapshot.textures_data,
+                )
+            }
+            super::scene_asset_database::TextureAssetWork::Dirty { color, data } => {
+                self.last_prep_breakdown.scene_asset_cache_misses += 1;
+                self.resources.upload_texture_layers_subset(
+                    queue,
+                    &snapshot.textures,
+                    &snapshot.textures_data,
+                    &color,
+                    &data,
+                )
+            }
+        };
+        self.last_prep_breakdown.scene_asset_texture_updates = (updates.0 + updates.1) as u32;
+        self.last_prep_breakdown.scene_asset_texture_sync_ms =
+            texture_sync_start.elapsed().as_secs_f32() * 1000.0;
         // Equirect-окружения нод «Окружение (equirect)» (SG26f): слои по ключу.
         self.resources.ensure_sg_envs(queue, &snapshot.sg_envs);
         // Sky-граф: текстура бейка — до ensure_sky_env (группа биндит её view).
@@ -1328,11 +1377,10 @@ impl Renderer {
         // записей) + до MAX_PROBE_TABLE_ENTRIES записей по PROBE_META_FLOATS
         // (dims/origin/spacing + sh_offset первой пробы в атласе). Сэмплинг
         // с кроссфейдом — shaders/probes.wgsl.
-        let probe_list: Vec<&std::sync::Arc<crate::probe::ProbeVolumeData>> = snapshot
+        let probe_list = &snapshot.probe_volumes[..snapshot
             .probe_volumes
-            .iter()
-            .take(crate::probe::MAX_PROBE_TABLE_ENTRIES)
-            .collect();
+            .len()
+            .min(crate::probe::MAX_PROBE_TABLE_ENTRIES)];
         if probe_list.len() < snapshot.probe_volumes.len() {
             log::warn!(
                 "APV: {} вольюмов на сцене — в рендер идут первые {}",
@@ -1352,7 +1400,7 @@ impl Renderer {
                 self.resources
                     .ensure_probe_capacity(device, (total_floats * 4) as u64);
                 let mut atlas = Vec::with_capacity(total_floats);
-                for d in &probe_list {
+                for d in probe_list {
                     atlas.extend_from_slice(&d.sh);
                 }
                 uploads.write_buffer(&self.resources.probe_sh_buffer, 0, f32_bytes(&atlas));

@@ -5252,7 +5252,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
     /// An asset reimport/paint changes generation and triggers a new content
     /// lookup: the edited mesh gets new buffers, while unchanged linked
     /// instances continue using their original shared allocation.
-    pub fn ensure_meshes(&mut self, device: &Device, library: &MeshLibrary) {
+    pub fn ensure_meshes(&mut self, device: &Device, library: &MeshLibrary) -> usize {
         // Scene switches can reduce the mesh library. Reclaim old GPU
         // handles and fingerprints instead of retaining the high-water mark
         // of every scene opened by the editor.
@@ -5267,8 +5267,31 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 !ids.is_empty()
             });
         }
-        for i in 0..live_count {
-            let id = MeshId(i as u32);
+        self.ensure_mesh_ids(device, library, (0..live_count).map(|i| MeshId(i as u32)))
+    }
+
+    /// Fine-grained reimport path: a change to one mesh only visits its ID.
+    /// Callers must use the full path if a library shrinks or switches lineage.
+    pub fn ensure_meshes_subset(
+        &mut self,
+        device: &Device,
+        library: &MeshLibrary,
+        dirty: &[MeshId],
+    ) -> usize {
+        self.ensure_mesh_ids(device, library, dirty.iter().copied())
+    }
+
+    fn ensure_mesh_ids(
+        &mut self,
+        device: &Device,
+        library: &MeshLibrary,
+        ids: impl IntoIterator<Item = MeshId>,
+    ) -> usize {
+        let mut updated = 0;
+        for id in ids {
+            if id.0 as usize >= library.len() {
+                continue;
+            }
             let asset = library.asset(id);
             if self.mesh_gens.get(&id).copied() == Some(asset.generation) {
                 continue;
@@ -5339,6 +5362,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 .push(id);
             self.meshes.insert(id, gpu);
             self.mesh_gens.insert(id, asset.generation);
+            updated += 1;
             if reused {
                 log::debug!(
                     "mesh {} shares GPU geometry with an existing mesh",
@@ -5346,6 +5370,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 );
             }
         }
+        updated
     }
 
     /// GPU-буферы меша (к моменту пассов `ensure_meshes` уже отработал).
@@ -5794,7 +5819,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         queue: &Queue,
         library: &crate::textures::TextureLibrary,
         data_library: &crate::textures::TextureLibrary,
-    ) {
+    ) -> (usize, usize) {
         let max_layers = device.limits().max_texture_array_layers;
         // Цветной массив (sRGB): альбедо/emissive — декод на сэмпле.
         let mut grown_color = false;
@@ -5988,7 +6013,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             // Теневые SG-группы биндят оба view (цветной + data) — тоже.
             self.rebuild_shadow_sg_vp_groups(device);
         }
-        Self::upload_layers(
+        let color_updates = Self::upload_layers(
             queue,
             library,
             &self.material_tex,
@@ -5996,7 +6021,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             &mut self.textures_uploaded,
             &mut self.texture_gens,
         );
-        Self::upload_layers(
+        let data_updates = Self::upload_layers(
             queue,
             data_library,
             &self.material_data_tex,
@@ -6004,6 +6029,38 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             &mut self.data_textures_uploaded,
             &mut self.data_texture_gens,
         );
+        (color_updates, data_updates)
+    }
+
+    /// Changed texture contents keep their original array-layer descriptor.
+    /// A single hot-reloaded layer never walks unrelated texture assets.
+    pub fn upload_texture_layers_subset(
+        &mut self,
+        queue: &Queue,
+        colors: &crate::textures::TextureLibrary,
+        data: &crate::textures::TextureLibrary,
+        color_indices: &[usize],
+        data_indices: &[usize],
+    ) -> (usize, usize) {
+        let color_updates = Self::upload_layers_indices(
+            queue,
+            colors,
+            &self.material_tex,
+            self.material_tex_layers as usize,
+            &mut self.textures_uploaded,
+            &mut self.texture_gens,
+            color_indices.iter().copied(),
+        );
+        let data_updates = Self::upload_layers_indices(
+            queue,
+            data,
+            &self.material_data_tex,
+            self.material_data_tex_layers as usize,
+            &mut self.data_textures_uploaded,
+            &mut self.data_texture_gens,
+            data_indices.iter().copied(),
+        );
+        (color_updates, data_updates)
     }
 
     /// Заливка новых/переимпортированных слоёв одного массива (общий
@@ -6015,9 +6072,33 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         capacity: usize,
         uploaded: &mut usize,
         gens: &mut Vec<u64>,
-    ) {
+    ) -> usize {
+        Self::upload_layers_indices(
+            queue,
+            library,
+            texture,
+            capacity,
+            uploaded,
+            gens,
+            0..library.len().min(capacity),
+        )
+    }
+
+    fn upload_layers_indices(
+        queue: &Queue,
+        library: &crate::textures::TextureLibrary,
+        texture: &Texture,
+        capacity: usize,
+        uploaded: &mut usize,
+        gens: &mut Vec<u64>,
+        indices: impl IntoIterator<Item = usize>,
+    ) -> usize {
+        let mut updated = 0;
         let count = library.len().min(capacity);
-        for i in 0..count {
+        for i in indices {
+            if i >= count {
+                continue;
+            }
             let gen = library.generation(i);
             let uploaded_gen = gens.get(i).copied();
             // Новый слой (выше uploaded) или реимпортированный (поколение
@@ -6038,8 +6119,10 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 Some(slot) => *slot = gen,
                 None => gens.insert(i, gen),
             }
+            updated += 1;
         }
         *uploaded = (*uploaded).max(count);
+        updated
     }
 
     /// Заливка одного мип-уровня слоя. Ряды меньше 256 байт (нижние мипы)

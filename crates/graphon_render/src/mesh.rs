@@ -460,9 +460,36 @@ pub struct MeshLibrary {
     /// `file:путь#base`. Содержимое одно, ключей много — id_of смотрит
     /// сюда, когда точного совпадения нет.
     aliases: std::collections::HashMap<String, MeshId>,
+    /// Bounded COW journal of per-mesh GPU changes. A renderer can replay only
+    /// changes since its last observed revision instead of scanning all meshes.
+    gpu_change_log: Vec<(u64, MeshId)>,
 }
 
 impl MeshLibrary {
+    const MAX_GPU_CHANGES: usize = 2048;
+
+    fn mark_gpu_dirty(&mut self, id: MeshId) {
+        if self.gpu_change_log.len() >= Self::MAX_GPU_CHANGES {
+            self.gpu_change_log.drain(..Self::MAX_GPU_CHANGES / 2);
+        }
+        self.gpu_change_log
+            .push((crate::next_asset_generation(), id));
+    }
+
+    pub(crate) fn gpu_change_sequence(&self) -> u64 {
+        self.gpu_change_log.last().map_or(0, |event| event.0)
+    }
+
+    /// A missing revision means another scene or a truncated/divergent branch;
+    /// the caller must perform a full registry synchronisation in that case.
+    pub(crate) fn gpu_changes_since(&self, revision: u64) -> Option<&[(u64, MeshId)]> {
+        let index = self
+            .gpu_change_log
+            .iter()
+            .position(|(generation, _)| *generation == revision)?;
+        Some(&self.gpu_change_log[index + 1..])
+    }
+
     /// Семь процедурных мешей — слоты 0..7, имена совпадают со строками
     /// сцены. Порядок — часть формата: слоты 0..3 зашиты в константы
     /// [`MeshId`], новые добавляются в конец.
@@ -531,7 +558,9 @@ impl MeshLibrary {
         duplicate.name = name;
         duplicate.generation = crate::next_asset_generation();
         self.assets.push(duplicate);
-        Ok(MeshId(self.assets.len() as u32 - 1))
+        let id = MeshId(self.assets.len() as u32 - 1);
+        self.mark_gpu_dirty(id);
+        Ok(id)
     }
 
     /// Добавляет меш, вычисляя границы из геометрии. Возвращает хэндл.
@@ -553,13 +582,15 @@ impl MeshLibrary {
             cols: Vec::new(),
             generation: crate::next_asset_generation(),
         };
-        if let Some(index) = self.vacant.pop_first() {
+        let id = if let Some(index) = self.vacant.pop_first() {
             self.assets[index] = asset;
             MeshId(index as u32)
         } else {
             self.assets.push(asset);
             MeshId(self.assets.len() as u32 - 1)
-        }
+        };
+        self.mark_gpu_dirty(id);
+        id
     }
 
     /// Замена контента на месте (этап 15c, реимпорт ассета): MeshId и имя
@@ -611,6 +642,7 @@ impl MeshLibrary {
         let tri_count = asset.cpu.indices.len() / 3;
         asset.obb_k = MeshAsset::derive_obb_k(asset.bvh.as_ref(), tri_count);
         asset.generation = crate::next_asset_generation();
+        self.mark_gpu_dirty(id);
         true
     }
 
@@ -661,6 +693,7 @@ impl MeshLibrary {
             }
         }
         asset.generation = crate::next_asset_generation();
+        self.mark_gpu_dirty(id);
         true
     }
 
@@ -798,6 +831,7 @@ impl MeshLibrary {
             placeholder.generation = crate::next_asset_generation();
             self.assets[i] = placeholder;
             self.vacant.insert(i);
+            self.mark_gpu_dirty(MeshId(i as u32));
             count += 1;
         }
         self.aliases
