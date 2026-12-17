@@ -3156,44 +3156,49 @@ impl FrameResources {
         post_params: &Buffer,
         material_data_tex_view: &TextureView,
         material_sampler_clamp: &Sampler,
+        native_descriptors: &GpuTextureDescriptorTable,
     ) -> BindGroup {
+        let mut entries = vec![
+            BindGroupEntry {
+                binding: 0,
+                resource: frame.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: lights.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 2,
+                resource: cluster.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 3,
+                resource: BindingResource::TextureView(material_tex_view),
+            },
+            BindGroupEntry {
+                binding: 4,
+                resource: BindingResource::Sampler(material_sampler),
+            },
+            BindGroupEntry {
+                binding: 5,
+                resource: post_params.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 6,
+                resource: BindingResource::TextureView(material_data_tex_view),
+            },
+            BindGroupEntry {
+                binding: 7,
+                resource: BindingResource::Sampler(material_sampler_clamp),
+            },
+        ];
+        if native_descriptors.material_enabled() {
+            entries.extend(native_descriptors.material_bindings(8));
+        }
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("frame group"),
             layout,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: frame.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: lights.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: cluster.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: BindingResource::TextureView(material_tex_view),
-                },
-                BindGroupEntry {
-                    binding: 4,
-                    resource: BindingResource::Sampler(material_sampler),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    resource: post_params.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 6,
-                    resource: BindingResource::TextureView(material_data_tex_view),
-                },
-                BindGroupEntry {
-                    binding: 7,
-                    resource: BindingResource::Sampler(material_sampler_clamp),
-                },
-            ],
+            entries: &entries,
         })
     }
 
@@ -3319,63 +3324,68 @@ impl FrameResources {
         blue_noise: &TextureView,
         list_binding_words: u64,
         index: usize,
+        native_descriptors: &GpuTextureDescriptorTable,
     ) -> BindGroup {
+        let mut entries = vec![
+            // VP: под-диапазон буфера (грани точечных живут в одном
+            // буфере слотами по 256 Б; каскады — offset 0). size None —
+            // до конца буфера: шейдер читает первые 64 Б, а малый
+            // явный размер range не доходил до шейдера (смок теней).
+            BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer: vp,
+                    offset: vp_offset,
+                    size: None,
+                }),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer: shadow_mesh_ids,
+                    offset: 0,
+                    size: BufferSize::new(32),
+                }),
+            },
+            // Список кастеров (объём, меш): vs_shadow берёт инстанс
+            // косвенно (динамический offset задаёт теневой пасс).
+            BindGroupEntry {
+                binding: 2,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer: shadow_cull,
+                    offset: 0,
+                    size: BufferSize::new(list_binding_words * 4),
+                }),
+            },
+            // Альбедо-массив + сэмплер (срез альфы, fs_shadow).
+            BindGroupEntry {
+                binding: 3,
+                resource: BindingResource::TextureView(material_view),
+            },
+            BindGroupEntry {
+                binding: 4,
+                resource: BindingResource::Sampler(material_sampler),
+            },
+            // Время кадра (dither среза альфы, fs_shadow): x — секунды,
+            // y — индекс кадра для золотого фазирования blue-noise.
+            BindGroupEntry {
+                binding: 5,
+                resource: shadow_time.as_entire_binding(),
+            },
+            // Blue-noise тайл дизера (Э2): сэмплер общий material_sampler
+            // (Repeat — тайл бесшовен).
+            BindGroupEntry {
+                binding: 6,
+                resource: BindingResource::TextureView(blue_noise),
+            },
+        ];
+        if native_descriptors.material_enabled() {
+            entries.extend(native_descriptors.material_bindings(16));
+        }
         device.create_bind_group(&BindGroupDescriptor {
-            label: Some(&format!("cascade vp group {index}")),
+            label: Some(&format!("build_shadow_vp_group {index}")),
             layout,
-            entries: &[
-                // VP: под-диапазон буфера (грани точечных живут в одном
-                // буфере слотами по 256 Б; каскады — offset 0). size None —
-                // до конца буфера: шейдер читает первые 64 Б, а малый
-                // явный размер range не доходил до шейдера (смок теней).
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::Buffer(BufferBinding {
-                        buffer: vp,
-                        offset: vp_offset,
-                        size: None,
-                    }),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::Buffer(BufferBinding {
-                        buffer: shadow_mesh_ids,
-                        offset: 0,
-                        size: BufferSize::new(32),
-                    }),
-                },
-                // Список кастеров (объём, меш): vs_shadow берёт инстанс
-                // косвенно (динамический offset задаёт теневой пасс).
-                BindGroupEntry {
-                    binding: 2,
-                    resource: BindingResource::Buffer(BufferBinding {
-                        buffer: shadow_cull,
-                        offset: 0,
-                        size: BufferSize::new(list_binding_words * 4),
-                    }),
-                },
-                // Альбедо-массив + сэмплер (срез альфы, fs_shadow).
-                BindGroupEntry {
-                    binding: 3,
-                    resource: BindingResource::TextureView(material_view),
-                },
-                BindGroupEntry {
-                    binding: 4,
-                    resource: BindingResource::Sampler(material_sampler),
-                },
-                // Время кадра (dither среза альфы, fs_shadow): x — секунды,
-                // y — индекс кадра для золотого фазирования blue-noise.
-                BindGroupEntry {
-                    binding: 5,
-                    resource: shadow_time.as_entire_binding(),
-                },
-                // Blue-noise тайл дизера (Э2): сэмплер общий material_sampler
-                // (Repeat — тайл бесшовен).
-                BindGroupEntry {
-                    binding: 6,
-                    resource: BindingResource::TextureView(blue_noise),
-                },
-            ],
+            entries: &entries,
         })
     }
 
@@ -3402,75 +3412,80 @@ impl FrameResources {
         post_params: &Buffer,
         blue_noise: &TextureView,
         index: usize,
+        native_descriptors: &GpuTextureDescriptorTable,
     ) -> BindGroup {
+        let mut entries = vec![
+            // b0 — frame (объявлен common.wgsl).
+            BindGroupEntry {
+                binding: 0,
+                resource: frame.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer: vp,
+                    offset: vp_offset,
+                    size: None,
+                }),
+            },
+            BindGroupEntry {
+                binding: 2,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer: shadow_mesh_ids,
+                    offset: 0,
+                    size: BufferSize::new(32),
+                }),
+            },
+            BindGroupEntry {
+                binding: 3,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer: shadow_cull,
+                    offset: 0,
+                    size: BufferSize::new(SHADOW_LIST_CAP * 4),
+                }),
+            },
+            BindGroupEntry {
+                binding: 4,
+                resource: BindingResource::TextureView(material_view),
+            },
+            // b5 — post (объявлен common.wgsl): размер совпадает, чтения нет.
+            BindGroupEntry {
+                binding: 5,
+                resource: post_params.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 6,
+                resource: BindingResource::Sampler(material_sampler),
+            },
+            BindGroupEntry {
+                binding: 7,
+                resource: shadow_time.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 8,
+                resource: lights.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 9,
+                resource: BindingResource::TextureView(material_data_view),
+            },
+            BindGroupEntry {
+                binding: 10,
+                resource: BindingResource::Sampler(clamp_sampler),
+            },
+            // Blue-noise дизер среза альфы (Э2), сэмплер — material_sampler.
+            BindGroupEntry {
+                binding: 11,
+                resource: BindingResource::TextureView(blue_noise),
+            },
+        ];
+        if native_descriptors.material_enabled() {
+            entries.extend(native_descriptors.material_bindings(16));
+        }
         device.create_bind_group(&BindGroupDescriptor {
-            label: Some(&format!("shadow sg vp group {index}")),
+            label: Some(&format!("build_shadow_sg_vp_group {index}")),
             layout,
-            entries: &[
-                // b0 — frame (объявлен common.wgsl).
-                BindGroupEntry {
-                    binding: 0,
-                    resource: frame.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::Buffer(BufferBinding {
-                        buffer: vp,
-                        offset: vp_offset,
-                        size: None,
-                    }),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: BindingResource::Buffer(BufferBinding {
-                        buffer: shadow_mesh_ids,
-                        offset: 0,
-                        size: BufferSize::new(32),
-                    }),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: BindingResource::Buffer(BufferBinding {
-                        buffer: shadow_cull,
-                        offset: 0,
-                        size: BufferSize::new(SHADOW_LIST_CAP * 4),
-                    }),
-                },
-                BindGroupEntry {
-                    binding: 4,
-                    resource: BindingResource::TextureView(material_view),
-                },
-                // b5 — post (объявлен common.wgsl): размер совпадает, чтения нет.
-                BindGroupEntry {
-                    binding: 5,
-                    resource: post_params.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 6,
-                    resource: BindingResource::Sampler(material_sampler),
-                },
-                BindGroupEntry {
-                    binding: 7,
-                    resource: shadow_time.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 8,
-                    resource: lights.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 9,
-                    resource: BindingResource::TextureView(material_data_view),
-                },
-                BindGroupEntry {
-                    binding: 10,
-                    resource: BindingResource::Sampler(clamp_sampler),
-                },
-                // Blue-noise дизер среза альфы (Э2), сэмплер — material_sampler.
-                BindGroupEntry {
-                    binding: 11,
-                    resource: BindingResource::TextureView(blue_noise),
-                },
-            ],
+            entries: &entries,
         })
     }
 

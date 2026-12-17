@@ -293,7 +293,20 @@ pub fn native_compute_timestamps(device: &Device) -> bool {
 pub fn desktop_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
     let mut limits = adapter.limits();
     limits.max_color_attachment_bytes_per_sample = 64;
-    limits.max_sampled_textures_per_shader_stage = 32;
+    // Native material pools add eight directly bound physical arrays to the
+    // existing frame/shadow groups. Shader Graph's largest existing layout
+    // needs 34 sampled slots, so request 48 only when supported by the
+    // actual desktop adapter; all other GPUs keep the 32-slot fallback.
+    let native_pair = wgpu::Features::TEXTURE_BINDING_ARRAY
+        | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+    limits.max_sampled_textures_per_shader_stage = if adapter.features().contains(native_pair)
+        && limits.max_binding_array_elements_per_shader_stage >= 8
+        && limits.max_sampled_textures_per_shader_stage >= 48
+    {
+        48
+    } else {
+        32
+    };
     limits
 }
 
@@ -400,6 +413,7 @@ impl Gfx {
             | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
         if adapter.features().contains(descriptor_indexing)
             && adapter.limits().max_binding_array_elements_per_shader_stage >= 8
+            && adapter.limits().max_sampled_textures_per_shader_stage >= 48
         {
             required_features |= descriptor_indexing;
         }

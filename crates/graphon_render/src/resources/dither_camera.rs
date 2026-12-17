@@ -278,6 +278,7 @@ impl DitherCamera {
                     &resources.post_params_buffer,
                     &resources.material_data_tex_view,
                     &resources.material_sampler_clamp,
+                    &resources.gpu_texture_descriptors,
                 )
             })
         });

@@ -698,6 +698,7 @@ impl FrameResources {
                 &self.blue_noise_view,
                 SHADOW_LIST_CAP,
                 cascade,
+                &self.gpu_texture_descriptors,
             )
         });
         self.planar_shadow_vp_groups = groups;
@@ -916,6 +917,7 @@ impl FrameResources {
                     &self.blue_noise_view,
                     self.shadow_cull_binding_words,
                     i,
+                    &self.gpu_texture_descriptors,
                 )
             })
             .collect();
@@ -948,6 +950,7 @@ impl FrameResources {
                     &self.post_params_buffer,
                     &self.blue_noise_view,
                     i,
+                    &self.gpu_texture_descriptors,
                 )
             })
             .collect();
@@ -969,6 +972,7 @@ impl FrameResources {
                 &self.post_params_buffer,
                 &self.blue_noise_view,
                 crate::draw_list::SHADOW_CASCADES as usize + i,
+                &self.gpu_texture_descriptors,
             )
         }));
         self.shadow_sg_vp_groups = groups;
@@ -1059,6 +1063,7 @@ impl FrameResources {
                     &self.blue_noise_view,
                     self.shadow_cull_binding_words,
                     i,
+                    &self.gpu_texture_descriptors,
                 )
             })
             .collect();
@@ -1086,6 +1091,7 @@ impl FrameResources {
                     &self.blue_noise_view,
                     self.shadow_cull_binding_words,
                     i,
+                    &self.gpu_texture_descriptors,
                 )
             })
             .collect();
@@ -2775,7 +2781,10 @@ impl FrameResources {
         let label = format!("particle sg {uid}@{static_key:x}");
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&label),
-            source: ShaderSource::Wgsl(resolve_imports(&src).into()),
+            source: ShaderSource::Wgsl(
+                native_material_source(device, resolve_imports(&src), NativeMaterialPass::Frame)
+                    .into(),
+            ),
         });
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let pipeline = super::frame_init::create_particle_pipeline(
@@ -2924,7 +2933,10 @@ impl FrameResources {
         }
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&format!("{label} shadow")),
-            source: ShaderSource::Wgsl(resolve_imports(&src).into()),
+            source: ShaderSource::Wgsl(
+                native_material_source(device, resolve_imports(&src), NativeMaterialPass::Shadow)
+                    .into(),
+            ),
         });
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let csm = super::frame_init::create_particle_shadow_pipeline(
@@ -2991,7 +3003,14 @@ impl FrameResources {
             }
             let module = device.create_shader_module(ShaderModuleDescriptor {
                 label: Some(&label),
-                source: ShaderSource::Wgsl(resolve_imports(&src).into()),
+                source: ShaderSource::Wgsl(
+                    native_material_source(
+                        device,
+                        resolve_imports(&src),
+                        NativeMaterialPass::Frame,
+                    )
+                    .into(),
+                ),
             });
             let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let variant = self.variant_with_pipelines(
@@ -3072,7 +3091,10 @@ impl FrameResources {
             label: Some(&label),
             // #import раскрывается здесь же — wgpu не знает директиву движка
             // (validate_wgsl резолвит у себя, сюда приходит сырой шаблон).
-            source: ShaderSource::Wgsl(resolve_imports(&src).into()),
+            source: ShaderSource::Wgsl(
+                native_material_source(device, resolve_imports(&src), NativeMaterialPass::Frame)
+                    .into(),
+            ),
         });
         // Теневой модуль варианта (per-графный срез альфы в тенях):
         // блок графа редуцирован до порта «Альфы» над шаблоном sg_shadow.
@@ -3094,10 +3116,19 @@ impl FrameResources {
                 Ok(()) => shadow_src,
                 Err(_) => SHADOW_TEMPLATE.to_string(),
             };
-            Some(device.create_shader_module(ShaderModuleDescriptor {
-                label: Some(&format!("{label} shadow")),
-                source: ShaderSource::Wgsl(resolve_imports(&shadow_src).into()),
-            }))
+            Some(
+                device.create_shader_module(ShaderModuleDescriptor {
+                    label: Some(&format!("{label} shadow")),
+                    source: ShaderSource::Wgsl(
+                        native_material_source(
+                            device,
+                            resolve_imports(&shadow_src),
+                            NativeMaterialPass::Shadow,
+                        )
+                        .into(),
+                    ),
+                }),
+            )
         } else {
             None
         };
@@ -3109,10 +3140,19 @@ impl FrameResources {
         {
             match shader_graph::late_fragment_source_with(template, graph, statics, fns, custom) {
                 Ok(src) => match shader_graph::validate_wgsl(&src) {
-                    Ok(()) => Some(device.create_shader_module(ShaderModuleDescriptor {
-                        label: Some(&format!("{label} late indirect")),
-                        source: ShaderSource::Wgsl(resolve_imports(&src).into()),
-                    })),
+                    Ok(()) => Some(
+                        device.create_shader_module(ShaderModuleDescriptor {
+                            label: Some(&format!("{label} late indirect")),
+                            source: ShaderSource::Wgsl(
+                                native_material_source(
+                                    device,
+                                    resolve_imports(&src),
+                                    NativeMaterialPass::Frame,
+                                )
+                                .into(),
+                            ),
+                        }),
+                    ),
                     Err(e) => {
                         log::warn!("late-indirect вариант uid {uid}@{static_key:x}: {e}");
                         None
@@ -3326,7 +3366,9 @@ impl FrameResources {
             };
             device.create_shader_module(ShaderModuleDescriptor {
                 label: Some(&label),
-                source: ShaderSource::Wgsl(source.into()),
+                source: ShaderSource::Wgsl(
+                    native_material_source(device, source, NativeMaterialPass::Frame).into(),
+                ),
             })
         } else {
             let source = match crate::shader_graph::material_pass_fragment_source(
@@ -3349,7 +3391,9 @@ impl FrameResources {
             }
             device.create_shader_module(ShaderModuleDescriptor {
                 label: Some(&label),
-                source: ShaderSource::Wgsl(source.into()),
+                source: ShaderSource::Wgsl(
+                    native_material_source(device, source, NativeMaterialPass::Frame).into(),
+                ),
             })
         };
         let read_bgl = layout.reads.is_empty().then_some(()).map_or_else(
@@ -3698,7 +3742,9 @@ impl FrameResources {
         };
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&label),
-            source: ShaderSource::Wgsl(resolved.into()),
+            source: ShaderSource::Wgsl(
+                native_material_source(device, resolved, NativeMaterialPass::Frame).into(),
+            ),
         });
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         // Рукописный .wgsl (SG16) — графа и его настроек нет: дефолт.
@@ -4170,7 +4216,9 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(label),
-            source: ShaderSource::Wgsl(resolved.into()),
+            source: ShaderSource::Wgsl(
+                native_material_source(device, resolved, NativeMaterialPass::Frame).into(),
+            ),
         });
         let groups = if forward {
             [
@@ -4607,11 +4655,25 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         crate::shader_graph::validate_wgsl(&fill_src).ok()?;
         let lit_module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&format!("{label} fwd lit")),
-            source: ShaderSource::Wgsl(resolve_imports(&lit_src).into()),
+            source: ShaderSource::Wgsl(
+                native_material_source(
+                    device,
+                    resolve_imports(&lit_src),
+                    NativeMaterialPass::Frame,
+                )
+                .into(),
+            ),
         });
         let fill_module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&format!("{label} fwd fill")),
-            source: ShaderSource::Wgsl(resolve_imports(&fill_src).into()),
+            source: ShaderSource::Wgsl(
+                native_material_source(
+                    device,
+                    resolve_imports(&fill_src),
+                    NativeMaterialPass::Frame,
+                )
+                .into(),
+            ),
         });
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let pipes = self.build_forward_sg_pipes(device, &lit_module, &fill_module, label, state);
@@ -4627,7 +4689,14 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                             let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
                             let module = device.create_shader_module(ShaderModuleDescriptor {
                                 label: Some(&format!("{label} fwd late")),
-                                source: ShaderSource::Wgsl(resolve_imports(&late_source).into()),
+                                source: ShaderSource::Wgsl(
+                                    native_material_source(
+                                        device,
+                                        resolve_imports(&late_source),
+                                        NativeMaterialPass::Frame,
+                                    )
+                                    .into(),
+                                ),
                             });
                             let late =
                                 self.build_forward_late_sg_pipes(device, &module, label, state);
@@ -4690,11 +4759,25 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         crate::shader_graph::validate_wgsl(&fill_src).ok()?;
         let lit_module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&format!("{label} fwd lit")),
-            source: ShaderSource::Wgsl(resolve_imports(&lit_src).into()),
+            source: ShaderSource::Wgsl(
+                native_material_source(
+                    device,
+                    resolve_imports(&lit_src),
+                    NativeMaterialPass::Frame,
+                )
+                .into(),
+            ),
         });
         let fill_module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&format!("{label} fwd fill")),
-            source: ShaderSource::Wgsl(resolve_imports(&fill_src).into()),
+            source: ShaderSource::Wgsl(
+                native_material_source(
+                    device,
+                    resolve_imports(&fill_src),
+                    NativeMaterialPass::Frame,
+                )
+                .into(),
+            ),
         });
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let pipes = self.build_forward_sg_pipes(
@@ -4741,7 +4824,14 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         crate::shader_graph::validate_wgsl(&lit_src).ok()?;
         let lit_module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&format!("{label} lit")),
-            source: ShaderSource::Wgsl(resolve_imports(&lit_src).into()),
+            source: ShaderSource::Wgsl(
+                native_material_source(
+                    device,
+                    resolve_imports(&lit_src),
+                    NativeMaterialPass::Frame,
+                )
+                .into(),
+            ),
         });
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let pipes = self.build_planar_sg_pipes(device, &lit_module, label, state);
@@ -4771,7 +4861,14 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         crate::shader_graph::validate_wgsl(&lit_src).ok()?;
         let lit_module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&format!("{label} lit")),
-            source: ShaderSource::Wgsl(resolve_imports(&lit_src).into()),
+            source: ShaderSource::Wgsl(
+                native_material_source(
+                    device,
+                    resolve_imports(&lit_src),
+                    NativeMaterialPass::Frame,
+                )
+                .into(),
+            ),
         });
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let pipes = self.build_planar_sg_pipes(device, &lit_module, label, graph.render_state);
@@ -5891,6 +5988,120 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
     /// заливается как прочие). Рост библиотеки сверх ёмкости пересоздаёт
     /// массив (кап снят, верх — лимит устройства на texture array).
     /// Реимпорт (этап 15c): выросло поколение слоя — слой перезаливается.
+    /// Rebind every surface and shadow group after a native descriptor buffer
+    /// grows or a physical pool TextureView is recreated. A texture reimport
+    /// that reuses its current layer never calls this path.
+    fn rebind_native_material_groups(&mut self, device: &Device) {
+        if !self.gpu_texture_descriptors.material_enabled() {
+            return;
+        }
+        let native = &self.gpu_texture_descriptors;
+        self.frame_group = Self::build_frame_group(
+            device,
+            &self.bgl_frame,
+            &self.frame_buffer,
+            &self.lights_buffer,
+            &self.cluster_buffer,
+            &self.material_tex_view,
+            &self.material_sampler,
+            &self.post_params_buffer,
+            &self.material_data_tex_view,
+            &self.material_sampler_clamp,
+            native,
+        );
+        self.planar_frame_group = Self::build_frame_group(
+            device,
+            &self.bgl_frame,
+            &self.planar_frame_buffer,
+            &self.lights_buffer,
+            &self.cluster_buffer,
+            &self.material_tex_view,
+            &self.material_sampler,
+            &self.post_params_buffer,
+            &self.material_data_tex_view,
+            &self.material_sampler_clamp,
+            native,
+        );
+        self.probe_frame_groups = self
+            .probe_frame_buffers
+            .iter()
+            .map(|buffer| {
+                Self::build_frame_group(
+                    device,
+                    &self.bgl_frame,
+                    buffer,
+                    &self.lights_buffer,
+                    &self.cluster_buffer,
+                    &self.material_tex_view,
+                    &self.material_sampler,
+                    &self.post_params_buffer,
+                    &self.material_data_tex_view,
+                    &self.material_sampler_clamp,
+                    native,
+                )
+            })
+            .collect();
+        self.shadow_vp_groups = self
+            .shadow_vp_buffers
+            .iter()
+            .enumerate()
+            .map(|(i, buffer)| {
+                Self::build_shadow_vp_group(
+                    device,
+                    &self.bgl_shadow_vp,
+                    buffer,
+                    0,
+                    &self.shadow_mesh_ids,
+                    &self.shadow_cull_buffer,
+                    &self.material_tex_view,
+                    &self.material_sampler,
+                    &self.shadow_time_buffer,
+                    &self.blue_noise_view,
+                    self.shadow_cull_binding_words,
+                    i,
+                    native,
+                )
+            })
+            .collect();
+        self.point_face_vp_groups = (0..POINT_FACE_TOTAL)
+            .map(|i| {
+                Self::build_shadow_vp_group(
+                    device,
+                    &self.bgl_shadow_vp,
+                    &self.point_face_vp_buffer,
+                    (i as u64) * UNIFORM_SLOT_BYTES,
+                    &self.point_face_ids,
+                    &self.shadow_cull_buffer,
+                    &self.material_tex_view,
+                    &self.material_sampler,
+                    &self.shadow_time_buffer,
+                    &self.blue_noise_view,
+                    self.shadow_cull_binding_words,
+                    i,
+                    native,
+                )
+            })
+            .collect();
+        self.planar_shadow_vp_groups = std::array::from_fn(|cascade| {
+            Self::build_shadow_vp_group(
+                device,
+                &self.bgl_shadow_vp,
+                &self.planar_shadow_vp_buffer,
+                cascade as u64 * UNIFORM_SLOT_BYTES,
+                &self.planar_shadow_sel,
+                &self.planar_shadow_list,
+                &self.material_tex_view,
+                &self.material_sampler,
+                &self.shadow_time_buffer,
+                &self.blue_noise_view,
+                SHADOW_LIST_CAP,
+                cascade,
+                native,
+            )
+        });
+        self.rebuild_shadow_sg_vp_groups(device);
+    }
+
     pub fn ensure_textures(
         &mut self,
         device: &Device,
@@ -6055,6 +6266,20 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 &self.post_params_buffer,
                 &data_view,
                 &self.material_sampler_clamp,
+                &self.gpu_texture_descriptors,
+            );
+            self.planar_frame_group = Self::build_frame_group(
+                device,
+                &self.bgl_frame,
+                &self.planar_frame_buffer,
+                &self.lights_buffer,
+                &self.cluster_buffer,
+                &color_view,
+                &self.material_sampler,
+                &self.post_params_buffer,
+                &data_view,
+                &self.material_sampler_clamp,
+                &self.gpu_texture_descriptors,
             );
             // Группы граней захвата проб биндят те же массивы — пересборка
             // здесь же (рост библиотеки текстур).
@@ -6073,6 +6298,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                         &self.post_params_buffer,
                         &data_view,
                         &self.material_sampler_clamp,
+                        &self.gpu_texture_descriptors,
                     )
                 })
                 .collect();
@@ -6102,6 +6328,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                             &self.blue_noise_view,
                             self.shadow_cull_binding_words,
                             i,
+                            &self.gpu_texture_descriptors,
                         )
                     })
                     .collect();
@@ -6120,6 +6347,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                             &self.blue_noise_view,
                             self.shadow_cull_binding_words,
                             i,
+                            &self.gpu_texture_descriptors,
                         )
                     })
                     .collect();
@@ -6190,6 +6418,9 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             &self.material_sampler,
             grown_color || grown_data,
         );
+        if descriptors.bind_group_rebuilt {
+            self.rebind_native_material_groups(device);
+        }
         (
             color_updates,
             data_updates,
@@ -6250,6 +6481,9 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             &self.material_data_tex_view,
             &self.material_sampler,
         );
+        if descriptors.bind_group_rebuilt {
+            self.rebind_native_material_groups(device);
+        }
         (
             color_updates,
             data_updates,

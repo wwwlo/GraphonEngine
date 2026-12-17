@@ -18,6 +18,14 @@ use wgpu::{
 pub const NATIVE_TEXTURE_SLOTS: usize = 4;
 pub const DESC_BYTES: u64 = 16;
 
+/// Eight native material view slots can push complex Shader Graph pipeline
+/// layouts beyond 32 sampled textures per stage. 48 is the validated budget
+/// for the full native material pipeline; otherwise use legacy RGBA sampling.
+pub fn supports_native_material_sampling(device: &Device) -> bool {
+    supports_native_descriptors(device)
+        && device.limits().max_sampled_textures_per_shader_stage >= 48
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct GpuTextureDescriptor {
@@ -67,6 +75,40 @@ pub fn supports_native_descriptors(device: &Device) -> bool {
         >= (2 * NATIVE_TEXTURE_SLOTS) as u32
         && device.limits().max_sampled_textures_per_shader_stage
             >= (2 * NATIVE_TEXTURE_SLOTS + 2) as u32
+}
+
+/// Append to the stock frame/shadow bind-group layout on bindless-capable
+/// devices. Frame uses binding 8-11; shadow layouts use 16-19.
+pub(crate) fn native_material_layout_entries(base: u32) -> Vec<BindGroupLayoutEntry> {
+    let storage = |binding| BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::VERTEX_FRAGMENT,
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    let textures = |binding| BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::VERTEX_FRAGMENT,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable: true },
+            view_dimension: TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let mut entries = Vec::with_capacity(2 + NATIVE_TEXTURE_SLOTS * 2);
+    entries.push(storage(base));
+    entries.extend((0..NATIVE_TEXTURE_SLOTS).map(|i| textures(base + 1 + i as u32)));
+    entries.push(storage(base + 1 + NATIVE_TEXTURE_SLOTS as u32));
+    entries.extend(
+        (0..NATIVE_TEXTURE_SLOTS)
+            .map(|i| textures(base + 2 + NATIVE_TEXTURE_SLOTS as u32 + i as u32)),
+    );
+    entries
 }
 
 fn select_pools(
@@ -205,6 +247,7 @@ fn views_for_slots<'a>(
 /// separate avoids changing legacy BGL0 and every existing Render Graph pass.
 pub struct GpuTextureDescriptorTable {
     enabled: bool,
+    material_enabled: bool,
     color_entries: Vec<GpuTextureDescriptor>,
     data_entries: Vec<GpuTextureDescriptor>,
     color_buffer: Buffer,
@@ -213,6 +256,9 @@ pub struct GpuTextureDescriptorTable {
     data_capacity: usize,
     color_slots: Vec<u32>,
     data_slots: Vec<u32>,
+    /// Stable clones of the views used by material frame and shadow groups.
+    bound_color_views: Vec<TextureView>,
+    bound_data_views: Vec<TextureView>,
     last_view_revision: u64,
     active_native_count: usize,
     active_fallback_count: usize,
@@ -286,6 +332,7 @@ impl GpuTextureDescriptorTable {
         };
         Self {
             enabled,
+            material_enabled: supports_native_material_sampling(device),
             color_entries: Vec::new(),
             data_entries: Vec::new(),
             color_buffer: make_buffer(device, "GPU color descriptors", 4),
@@ -294,6 +341,14 @@ impl GpuTextureDescriptorTable {
             data_capacity: 4,
             color_slots: Vec::new(),
             data_slots: Vec::new(),
+            bound_color_views: view
+                .as_ref()
+                .map(|v| vec![v.clone(); NATIVE_TEXTURE_SLOTS])
+                .unwrap_or_default(),
+            bound_data_views: view
+                .as_ref()
+                .map(|v| vec![v.clone(); NATIVE_TEXTURE_SLOTS])
+                .unwrap_or_default(),
             last_view_revision: 0,
             active_native_count: 0,
             active_fallback_count: 0,
@@ -306,12 +361,50 @@ impl GpuTextureDescriptorTable {
     pub fn native_enabled(&self) -> bool {
         self.enabled
     }
+
+    pub fn material_enabled(&self) -> bool {
+        self.material_enabled
+    }
     pub fn layout(&self) -> Option<&BindGroupLayout> {
         self.layout.as_ref()
     }
     pub fn bind_group(&self) -> Option<&BindGroup> {
         self.group.as_ref()
     }
+    /// Individually bound native pools for frame/shadow groups. wgpu 30
+    /// prohibits binding arrays in the same group as uniform buffers, so
+    /// production pipelines use fixed view slots selected through WGSL.
+    pub(crate) fn material_bindings(&self, base: u32) -> Vec<BindGroupEntry<'_>> {
+        let mut entries = Vec::with_capacity(2 + NATIVE_TEXTURE_SLOTS * 2);
+        entries.push(BindGroupEntry {
+            binding: base,
+            resource: self.color_buffer.as_entire_binding(),
+        });
+        entries.extend(
+            self.bound_color_views
+                .iter()
+                .enumerate()
+                .map(|(i, view)| BindGroupEntry {
+                    binding: base + 1 + i as u32,
+                    resource: BindingResource::TextureView(view),
+                }),
+        );
+        entries.push(BindGroupEntry {
+            binding: base + 1 + NATIVE_TEXTURE_SLOTS as u32,
+            resource: self.data_buffer.as_entire_binding(),
+        });
+        entries.extend(
+            self.bound_data_views
+                .iter()
+                .enumerate()
+                .map(|(i, view)| BindGroupEntry {
+                    binding: base + 2 + NATIVE_TEXTURE_SLOTS as u32 + i as u32,
+                    resource: BindingResource::TextureView(view),
+                }),
+        );
+        entries
+    }
+
     pub fn color_buffer(&self) -> &Buffer {
         &self.color_buffer
     }
@@ -404,6 +497,8 @@ impl GpuTextureDescriptorTable {
             let dummy = self.dummy_view.as_ref().expect("dummy view");
             let colors = views_for_slots(pools, &self.color_slots, dummy);
             let data = views_for_slots(pools, &self.data_slots, dummy);
+            self.bound_color_views = colors.iter().map(|v| (*v).clone()).collect();
+            self.bound_data_views = data.iter().map(|v| (*v).clone()).collect();
             self.group = Some(device.create_bind_group(&BindGroupDescriptor {
                 label: Some("GPU material descriptor table"),
                 layout: self.layout.as_ref().expect("native layout"),
@@ -867,6 +962,146 @@ fn sample_native(@builtin(global_invocation_id) id: vec3u) {
         );
         drop(bytes);
         readback.unmap();
+
+        // Integration: sample exactly these assets through the production
+        // per-view group0 bindings and WGSL rewriting (not only the legacy
+        // standalone binding_array descriptor test above).
+        assert!(super::supports_native_material_sampling(&device));
+        let mut frame_entries = vec![
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: true },
+                    view_dimension: TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: true },
+                    view_dimension: TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+        ];
+        let mut native_entries = native_material_layout_entries(8);
+        for entry in &mut native_entries {
+            entry.visibility = wgpu::ShaderStages::COMPUTE;
+        }
+        frame_entries.extend(native_entries);
+        let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("native production fragment/compute bindings smoke"),
+            entries: &frame_entries,
+        });
+        let mut material_entries = vec![
+            BindGroupEntry {
+                binding: 3,
+                resource: BindingResource::TextureView(&legacy_view),
+            },
+            BindGroupEntry {
+                binding: 4,
+                resource: BindingResource::Sampler(&sampler),
+            },
+            BindGroupEntry {
+                binding: 6,
+                resource: BindingResource::TextureView(&legacy_view),
+            },
+        ];
+        material_entries.extend(table.material_bindings(8));
+        let material_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("native production material group smoke"),
+            layout: &frame_layout,
+            entries: &material_entries,
+        });
+        let program = r#"
+@group(0) @binding(3) var material_tex: texture_2d_array<f32>;
+@group(0) @binding(4) var material_sampler: sampler;
+@group(0) @binding(6) var material_data_tex: texture_2d_array<f32>;
+@group(1) @binding(0) var<storage, read_write> output: array<vec4f>;
+
+@compute @workgroup_size(4)
+fn production_smoke(@builtin(global_invocation_id) id: vec3u) {
+    if id.x >= 3u { return; }
+    var logical = id.x + 2u;
+    if id.x == 2u { logical = 9999u; }
+    output[id.x] = textureSampleLevel(material_tex, material_sampler, vec2f(0.5, 0.5), i32(logical), 0.0);
+}
+"#;
+        let transformed = crate::resources::native_material_shader::native_material_source(
+            &device,
+            program.to_string(),
+            crate::resources::native_material_shader::NativeMaterialPass::Frame,
+        );
+        assert!(transformed.contains("graphon_native_sample_level(0u, material_tex"));
+        let material_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("production native material sample smoke"),
+            source: wgpu::ShaderSource::Wgsl(transformed.into()),
+        });
+        let native_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("production native sample pipeline layout"),
+            bind_group_layouts: &[Some(&frame_layout), Some(&out_layout)],
+            immediate_size: 0,
+        });
+        let native_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("production native material sample"),
+            layout: Some(&native_pipeline_layout),
+            module: &material_module,
+            entry_point: Some("production_smoke"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
+            label: Some("production native material sample dispatch"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                label: Some("production native sample"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&native_pipeline);
+            pass.set_bind_group(0, &material_group, &[]);
+            pass.set_bind_group(1, &out_group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, 3 * DESC_BYTES);
+        queue.submit([encoder.finish()]);
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(MapMode::Read, move |result| tx.send(result).unwrap());
+        device.poll(PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        let pixels = slice.get_mapped_range().unwrap();
+        let component = |row: usize, channel: usize| {
+            let start = row * 16 + channel * 4;
+            f32::from_le_bytes(pixels[start..start + 4].try_into().unwrap())
+        };
+        assert!(
+            component(0, 0) > 0.9 && component(0, 1) < 0.1,
+            "production BC1"
+        );
+        assert!(
+            component(1, 0) > 0.9 && component(1, 1) > 0.9,
+            "production BC5"
+        );
+        assert!(
+            component(2, 0) < 0.1 && component(2, 2) > 0.9,
+            "production fallback"
+        );
+        drop(pixels);
+        readback.unmap();
+        drop(material_group);
+        drop(material_entries);
 
         colors.set_native_texture(bc1_id, None).unwrap();
         pools.sync_dirty(&device, &queue, &colors, &data, &[bc1_id as usize], &[]);

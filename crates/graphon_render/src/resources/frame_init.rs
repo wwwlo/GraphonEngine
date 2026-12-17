@@ -101,6 +101,7 @@ impl FrameResources {
         full: (u32, u32),
         normals_mode: crate::passes::gbuffer::NormalsMode,
     ) -> Self {
+        let gpu_texture_descriptors = GpuTextureDescriptorTable::new(device);
         let layouts = Self::create_layouts(device);
         let native_rt = layouts
             .bgl_native_rt
@@ -276,7 +277,13 @@ impl FrameResources {
         let shaders = Self::create_shaders(device);
         let pipelines =
             Self::create_pipelines(device, &layouts, &shaders, target_format, normals_mode);
-        let buffers = Self::create_buffers(device, &layouts, size, &blue_noise_view);
+        let buffers = Self::create_buffers(
+            device,
+            &layouts,
+            size,
+            &blue_noise_view,
+            &gpu_texture_descriptors,
+        );
         // Planar reflections (Этап 5): зеркальный кадр. Размер — доля
         // внутреннего кадра (Э2 плана снятия ограничений; смена доли/ресайз
         // — пересоздание в ensure_planar_size). Второй Frame-uniform
@@ -902,6 +909,7 @@ impl FrameResources {
                     &post_params_buffer,
                     &material_data_tex_view,
                     &material_sampler_clamp,
+                    &gpu_texture_descriptors,
                 )
             })
             .collect();
@@ -974,6 +982,7 @@ impl FrameResources {
                     &blue_noise_view,
                     SHADOW_LIST_CAP,
                     cascade,
+                    &gpu_texture_descriptors,
                 )
             });
         // Мип-цепочка зеркала (Э5): группы даунсэмпла (l → l+1), лейаут
@@ -1415,7 +1424,7 @@ impl FrameResources {
             material_data_tex_version: 0,
             material_data_tex_layers: INITIAL_TEXTURE_LAYERS,
             physical_texture_pools: PhysicalTexturePools::default(),
-            gpu_texture_descriptors: GpuTextureDescriptorTable::new(device),
+            gpu_texture_descriptors,
             data_textures_uploaded: 0,
             data_texture_gens: Vec::new(),
             frame_group_compute,
@@ -1515,9 +1524,13 @@ impl FrameResources {
     /// пайплайнов и групп (device нужен только на create_bind_group_layout).
     pub(crate) fn create_layouts(device: &Device) -> FrameLayouts {
         // --- Лейауты -----------------------------------------------------
+        let mut frame_entries = bgl_frame_entries();
+        if texture_descriptor_table::supports_native_material_sampling(device) {
+            frame_entries.extend(texture_descriptor_table::native_material_layout_entries(8));
+        }
         let bgl_frame = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl frame"),
-            entries: &bgl_frame_entries(),
+            entries: &frame_entries,
         });
 
         // Тот же Frame-uniform для compute-стадий (fog scatter).
@@ -1546,17 +1559,26 @@ impl FrameResources {
             entries: &bgl_cull_compute_entries(),
         });
 
+        let mut shadow_vp_entries = bgl_shadow_vp_entries();
+        if texture_descriptor_table::supports_native_material_sampling(device) {
+            shadow_vp_entries.extend(texture_descriptor_table::native_material_layout_entries(16));
+        }
         let bgl_shadow_vp = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl shadow vp"),
-            entries: &bgl_shadow_vp_entries(),
+            entries: &shadow_vp_entries,
         });
 
         // Теневой SG-пайплайн (per-графный срез альфы): vp-группа +
         // контекст поверхности (frame/огни/data/clamp) и geometry_sg без
         // теневого атласа (таргет пасса — биндинг дал бы feedback-ошибку).
+        let mut shadow_sg_vp_entries = bgl_shadow_sg_vp_entries();
+        if texture_descriptor_table::supports_native_material_sampling(device) {
+            shadow_sg_vp_entries
+                .extend(texture_descriptor_table::native_material_layout_entries(16));
+        }
         let bgl_shadow_sg_vp = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl shadow sg vp"),
-            entries: &bgl_shadow_sg_vp_entries(),
+            entries: &shadow_sg_vp_entries,
         });
         let bgl_shadow_sg_geom = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl shadow sg geom"),
@@ -2474,6 +2496,7 @@ impl FrameResources {
         layouts: &FrameLayouts,
         size: (u32, u32),
         blue_noise: &TextureView,
+        native_descriptors: &GpuTextureDescriptorTable,
     ) -> FrameBuffers {
         let FrameLayouts {
             bgl_frame,
@@ -2959,50 +2982,26 @@ impl FrameResources {
             &post_params_buffer,
             &material_data_tex_view,
             &material_sampler_clamp,
+            native_descriptors,
         );
         // Planar reflections (Etap 5): zerkalnyj frame-uniform i gruppa
         // (tot zhe nabor, chto u frame group; buffer zerkalnyj).
         let planar_frame_buffer =
             uniform_buffer(device, "planar frame uniform", FRAME_UNIFORM_SIZE);
 
-        let planar_frame_group = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("planar frame group"),
-            layout: &bgl_frame,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: planar_frame_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: lights_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: cluster_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: BindingResource::TextureView(&material_tex_view),
-                },
-                BindGroupEntry {
-                    binding: 4,
-                    resource: BindingResource::Sampler(&material_sampler),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    resource: post_params_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 6,
-                    resource: BindingResource::TextureView(&material_data_tex_view),
-                },
-                BindGroupEntry {
-                    binding: 7,
-                    resource: BindingResource::Sampler(&material_sampler_clamp),
-                },
-            ],
-        });
+        let planar_frame_group = Self::build_frame_group(
+            device,
+            &bgl_frame,
+            &planar_frame_buffer,
+            &lights_buffer,
+            &cluster_buffer,
+            &material_tex_view,
+            &material_sampler,
+            &post_params_buffer,
+            &material_data_tex_view,
+            &material_sampler_clamp,
+            native_descriptors,
+        );
         let frame_group_compute = Self::build_frame_compute_group(
             device,
             &bgl_frame_compute,
@@ -3091,6 +3090,7 @@ impl FrameResources {
                     blue_noise,
                     SHADOW_LIST_CAP,
                     i,
+                    &native_descriptors,
                 )
             })
             .collect();
@@ -3124,6 +3124,7 @@ impl FrameResources {
                     blue_noise,
                     SHADOW_LIST_CAP,
                     i,
+                    &native_descriptors,
                 )
             })
             .collect();
@@ -3154,6 +3155,7 @@ impl FrameResources {
                     &post_params_buffer,
                     blue_noise,
                     i,
+                    &native_descriptors,
                 )
             })
             .collect();
@@ -3175,6 +3177,7 @@ impl FrameResources {
                 &post_params_buffer,
                 blue_noise,
                 SHADOW_CASCADES as usize + i,
+                &native_descriptors,
             )
         }));
 

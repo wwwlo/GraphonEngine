@@ -54,6 +54,8 @@ mod directional_sh_temporal;
 pub(crate) mod dither_camera;
 mod dither_spatial;
 mod ensure;
+mod native_material_shader;
+use native_material_shader::{native_material_source, NativeMaterialPass};
 pub(crate) mod fog_spatial;
 mod frame_init;
 mod frame_types;
@@ -287,6 +289,21 @@ fn shader(device: &Device, label: &str, src: &str) -> wgpu::ShaderModule {
         && resolved.contains("//%RT_NATIVE_MODULE%")
     {
         native_ray_source(resolved)
+    } else {
+        resolved
+    };
+    let native_pass = match label {
+        "mesh.wgsl"
+        | "mesh_forward.wgsl"
+        | "mesh opaque forward geometry fill"
+        | "decal.wgsl"
+        | "glass.wgsl"
+        | "particles.wgsl" => Some(NativeMaterialPass::Frame),
+        "shadow.wgsl" | "sg_shadow.wgsl" => Some(NativeMaterialPass::Shadow),
+        _ => None,
+    };
+    let resolved = if let Some(pass) = native_pass {
+        native_material_source(device, resolved, pass)
     } else {
         resolved
     };
