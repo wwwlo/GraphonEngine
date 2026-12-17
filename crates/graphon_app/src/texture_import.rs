@@ -26,7 +26,7 @@ use crate::tex_codec::{self, GtexFormat, GtexImage, GtexLevel, MipFilter};
 pub const CONV_TEX_VERSION: u64 = 1;
 
 /// Расширения источников импорта (как в Unigine: tga/jpg/png/hdr/…).
-pub const SOURCE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "tga", "exr", "hdr"];
+pub const SOURCE_EXTS: [&str; 7] = ["png", "jpg", "jpeg", "tga", "exr", "hdr", "ktx2"];
 
 /// Сторона квадратной текстуры в библиотеке рендера.
 const LIB_SIZE: u32 = graphon_render::textures::TEXTURE_SIZE;
@@ -135,6 +135,9 @@ pub struct TextureSettings {
     /// Качество сжатия: none (без сжатия) | low | normal | high.
     #[serde(default = "default_quality")]
     pub quality: String,
+    /// Editable Blue Noise provenance embedded in the existing .meta texture settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blue_noise: Option<crate::blue_noise::Parameters>,
 }
 
 fn default_mip() -> String {
@@ -164,6 +167,7 @@ impl Default for TextureSettings {
             invert_g: false,
             gamma_mips: true,
             quality: default_quality(),
+            blue_noise: None,
         }
     }
 }
@@ -316,6 +320,15 @@ pub fn decode_source(path: &Path) -> Result<SourcePixels, String> {
         .unwrap_or_default()
         .to_ascii_lowercase();
     match ext.as_str() {
+        "ktx2" => {
+            let texture = crate::blue_noise::codec::import(path)?;
+            let side = texture.parameters.size;
+            let rgba = texture.pixels.iter().take((side * side) as usize).flat_map(|&v| {
+                let c = ((v as u32 * 255 + 32767) / 65535) as u8;
+                [c, c, c, 255]
+            }).collect();
+            Ok(SourcePixels::U8 { rgba, w: side, h: side })
+        }
         "png" => {
             crate::gltf::load_png_rgba(spath).map(|(rgba, w, h)| SourcePixels::U8 { rgba, w, h })
         }

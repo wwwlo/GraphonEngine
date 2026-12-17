@@ -171,6 +171,7 @@ impl EditorUi {
                 anim_open: true,
                 settings_open: false,
                 dithering_open: false,
+                blue_noise_generator: None,
                 project_open: false,
                 project_docked: false,
                 surface_delete_pending: None,
@@ -965,6 +966,7 @@ impl EditorUi {
             // из ленты «Файл» — рядом с прочими окнами, до грипсов кэпшена.
             crate::editor::settings_window::settings_window_ui(ctx, world, session);
             crate::editor::dithering_window::show(ctx, world, session);
+            crate::blue_noise::ui::show(ctx, world, session);
             crate::editor::simulation_lod_panel::show(ctx, world, session);
             crate::editor::simulation_global_graph::show(ctx, world);
             // Грипсы ресайза рамлесс-окна (caption.rs): после всех панелей

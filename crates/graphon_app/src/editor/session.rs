@@ -403,6 +403,7 @@ pub struct EditorSession {
     /// рамка окна ОС, вьюпорт, открытость панелей, каскады теней.
     pub settings_open: bool,
     pub dithering_open: bool,
+    pub blue_noise_generator: Option<crate::blue_noise::ui::WindowState>,
     /// Окно «Проект» показано (лента «Игра» → «проект▾» → «Параметры
     /// проекта…»): имя, сцены билда, слои, матрица коллизий, теги (ПР5).
     pub project_open: bool,

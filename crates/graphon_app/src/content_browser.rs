@@ -498,7 +498,7 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         // конвертируют в первоклассный .gem (как .blend, speedtree.rs).
         "xml" => Some(AssetKind::Mesh),
         // Текстуры: png/exr как прежде + источники импорта (jpg/tga/hdr).
-        "png" | "exr" | "hdr" | "jpg" | "jpeg" | "tga" => Some(AssetKind::Texture),
+        "png" | "ktx2" | "exr" | "hdr" | "jpg" | "jpeg" | "tga" => Some(AssetKind::Texture),
         "ges" => Some(AssetKind::Scene),
         "gesp" => Some(AssetKind::Prefab),
         // Звук (37a): wav + сжатые ogg/mp3/flac.
@@ -1618,6 +1618,12 @@ fn browser_body_ui(
                             new_folder(session, &cwd);
                             ui.close();
                         }
+                        ui.menu_button("Создать → Текстура ▸", |ui| {
+                            if ui.button("Blue Noise").clicked() {
+                                session.blue_noise_generator = Some(crate::blue_noise::ui::WindowState::new(&cwd));
+                                ui.close();
+                            }
+                        });
                         ui.menu_button("Деформируемая физика ▸", |ui| {
                             for (label, kind) in [
                                 ("Ткань (.gdf)", "cloth"),

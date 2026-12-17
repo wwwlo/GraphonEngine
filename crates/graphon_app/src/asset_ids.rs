@@ -131,7 +131,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         // Текстуры (импорт по образцу Unigine): png/exr как прежде,
         // jpg/tga — источники импорта текстур (`texture_import`);
         // exr/hdr — ещё и HDRI-небо (sky_env).
-        "png" | "exr" | "hdr" | "jpg" | "jpeg" | "tga" => Some(MetaKind::Texture),
+        "png" | "ktx2" | "exr" | "hdr" | "jpg" | "jpeg" | "tga" => Some(MetaKind::Texture),
         "ges" => Some(MetaKind::Scene),
         "gesp" => Some(MetaKind::Prefab),
         // Звук (37a): wav + сжатые (symphonia декодирует по контенту).
@@ -560,6 +560,24 @@ pub fn read_meta(file: &Path) -> Option<MetaRecord> {
         material_mode: m.material_mode.map(|s| MaterialMode::parse(&s)),
         tex: m.tex,
     })
+}
+
+/// Authoring provenance for editable generated textures, kept in the existing .meta.
+pub fn blue_noise_parameters_of(file: &Path) -> Option<crate::blue_noise::Parameters> {
+    read_meta(file)?.tex?.blue_noise
+}
+
+/// Save the generator settings without replacing the UID or other asset metadata.
+pub fn set_blue_noise_parameters(file: &Path, parameters: &crate::blue_noise::Parameters) -> bool {
+    let mut texture = crate::texture_import::tex_settings_of(file);
+    texture.blue_noise = Some(parameters.clone());
+    texture.preset = crate::texture_import::TexPreset::Mask.as_str().to_string();
+    texture.srgb = Some(false);
+    texture.unchanged = true;
+    texture.quality = "none".into();
+    texture.mipmap = "point".into();
+    texture.resolution = "original".into();
+    set_tex_settings(file, &texture)
 }
 
 /// uid из сырого текста .meta, когда структурный разбор упал (порча,

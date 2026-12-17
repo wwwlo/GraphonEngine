@@ -266,6 +266,7 @@ pub fn test_session() -> EditorSession {
         anim_open: true,
         settings_open: false,
         dithering_open: false,
+        blue_noise_generator: None,
         window_prefs: Default::default(),
         audio_output_device: None,
         audio_output_devices: None,

@@ -14,6 +14,7 @@ pub mod behavior_debug;
 pub mod behavior_graph;
 pub mod behavior_panel;
 pub mod blend;
+pub mod blue_noise;
 pub mod build;
 pub mod caption;
 pub mod console;
