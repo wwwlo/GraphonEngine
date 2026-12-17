@@ -581,7 +581,14 @@ pub(crate) fn assign_drag_to_slot(
                 if world.textures.id_of(&key).is_none() {
                     let (rgba, w, h, mips) = crate::texture_import::load_texture_for_library(&key)
                         .map_err(|e| e.to_string())?;
-                    Arc::make_mut(&mut world.textures).push_mips(key.clone(), &rgba, w, h, &mips);
+                    crate::texture_import::push_texture_into_library(
+                        Arc::make_mut(&mut world.textures),
+                        key.clone(),
+                        &rgba,
+                        w,
+                        h,
+                        &mips,
+                    );
                 }
                 let before = world
                     .get_entity(slot)
@@ -1148,7 +1155,14 @@ pub(crate) fn assign_texture_to_selected(
                     return;
                 }
             };
-            Arc::make_mut(&mut world.textures).push_mips(name, &rgba, w, h, &mips);
+            crate::texture_import::push_texture_into_library(
+                Arc::make_mut(&mut world.textures),
+                name,
+                &rgba,
+                w,
+                h,
+                &mips,
+            );
             world.touch();
             log::info!("текстура {rel} добавлена в библиотеку");
             (world.textures.len() - 1) as u32
@@ -1420,7 +1434,8 @@ pub(crate) fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) 
             // (пресет постфикса фиксируется в .meta), слой — в библиотеку.
             match crate::texture_import::load_texture_for_library(&format!("{ROOT}/{rel}")) {
                 Ok((rgba, w, h, mips)) => {
-                    Arc::make_mut(&mut world.textures).push_mips(
+                    crate::texture_import::push_texture_into_library(
+                        Arc::make_mut(&mut world.textures),
                         format!("{ROOT}/{rel}"),
                         &rgba,
                         w,

@@ -1678,7 +1678,8 @@ pub(crate) fn snarl_ui(
                         if world.textures.id_of(&drag.key).is_none() {
                             match crate::texture_import::load_texture_for_library(&drag.key) {
                                 Ok((rgba, w, h, mips)) => {
-                                    std::sync::Arc::make_mut(&mut world.textures).push_mips(
+                                    crate::texture_import::push_texture_into_library(
+                                        std::sync::Arc::make_mut(&mut world.textures),
                                         drag.key.clone(),
                                         &rgba,
                                         w,

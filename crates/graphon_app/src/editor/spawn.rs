@@ -1497,9 +1497,23 @@ fn texture_layer_of_libs(
         return 0;
     };
     let len = if data {
-        textures_data.push_mips(key.to_string(), &rgba, w, h, &mips)
+        crate::texture_import::push_texture_into_library(
+            textures_data,
+            key.to_string(),
+            &rgba,
+            w,
+            h,
+            &mips,
+        )
     } else {
-        textures.push_mips(key.to_string(), &rgba, w, h, &mips)
+        crate::texture_import::push_texture_into_library(
+            textures,
+            key.to_string(),
+            &rgba,
+            w,
+            h,
+            &mips,
+        )
     };
     log::info!("текстура {key} добавлена в библиотеку (спавн)");
     len

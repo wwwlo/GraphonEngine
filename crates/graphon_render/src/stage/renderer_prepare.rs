@@ -1337,6 +1337,7 @@ impl Renderer {
             super::scene_asset_database::TextureAssetWork::Dirty { color, data } => {
                 self.last_prep_breakdown.scene_asset_cache_misses += 1;
                 self.resources.upload_texture_layers_subset(
+                    device,
                     queue,
                     &snapshot.textures,
                     &snapshot.textures_data,

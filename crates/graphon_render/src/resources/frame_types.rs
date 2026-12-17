@@ -1135,6 +1135,9 @@ pub struct FrameResources {
     /// библиотеки карт) — кэши бинд-групп с этим view сравнивают и пересобираются.
     pub(crate) material_data_tex_version: u64,
     pub(crate) material_data_tex_layers: u32,
+    /// Original-format GPU residency; logical IDs are still sampled through
+    /// RGBA fallback until the GPU descriptor-table stage is enabled.
+    pub(crate) physical_texture_pools: PhysicalTexturePools,
     pub(crate) data_textures_uploaded: usize,
     pub(crate) data_texture_gens: Vec<u64>,
     pub(crate) frame_group_compute: BindGroup,

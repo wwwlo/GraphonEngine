@@ -508,7 +508,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                     if data { " (data)" } else { "" }
                 );
                 if data {
-                    std::sync::Arc::make_mut(&mut self.textures_data).push_mips(
+                    crate::texture_import::push_texture_into_library(
+                        std::sync::Arc::make_mut(&mut self.textures_data),
                         key.to_string(),
                         &rgba,
                         w,
@@ -516,7 +517,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                         &mips,
                     );
                 } else {
-                    std::sync::Arc::make_mut(&mut self.textures).push_mips(
+                    crate::texture_import::push_texture_into_library(
+                        std::sync::Arc::make_mut(&mut self.textures),
                         key.to_string(),
                         &rgba,
                         w,

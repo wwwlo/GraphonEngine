@@ -119,7 +119,8 @@ pub(crate) fn ensure_texture_layer(world: &mut World, key: &str, data: bool) -> 
         return 0;
     };
     let len = if data {
-        std::sync::Arc::make_mut(&mut world.textures_data).push_mips(
+        crate::texture_import::push_texture_into_library(
+            std::sync::Arc::make_mut(&mut world.textures_data),
             key.to_string(),
             &rgba,
             w,
@@ -127,7 +128,14 @@ pub(crate) fn ensure_texture_layer(world: &mut World, key: &str, data: bool) -> 
             &mips,
         )
     } else {
-        std::sync::Arc::make_mut(&mut world.textures).push_mips(key.to_string(), &rgba, w, h, &mips)
+        crate::texture_import::push_texture_into_library(
+            std::sync::Arc::make_mut(&mut world.textures),
+            key.to_string(),
+            &rgba,
+            w,
+            h,
+            &mips,
+        )
     };
     log::info!("текстура {key} добавлена в библиотеку (инспектор)");
     len

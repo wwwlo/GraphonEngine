@@ -390,6 +390,9 @@ impl Gfx {
         // Optional deformable compute tiers; FP32 remains available on every device.
         required_features |=
             adapter.features() & (wgpu::Features::SHADER_F16 | wgpu::Features::SUBGROUP);
+        // Native .gtex BC pools opt in only on BC-capable adapters. Devices
+        // without this feature retain the existing RGBA8 sampling fallback.
+        required_features |= adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
         let descriptor = wgpu::DeviceDescriptor {
             label: Some("graphon device"),
             required_features,

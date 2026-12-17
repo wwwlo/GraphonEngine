@@ -6176,10 +6176,15 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             &mut self.data_textures_uploaded,
             &mut self.data_texture_gens,
         );
+        let native = self
+            .physical_texture_pools
+            .sync(device, queue, library, data_library);
         (
             color_updates,
             data_updates,
-            color_bytes.saturating_add(data_bytes),
+            color_bytes
+                .saturating_add(data_bytes)
+                .saturating_add(native.uploaded_bytes),
             u32::from(grown_color || grown_data),
         )
     }
@@ -6188,6 +6193,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
     /// A single hot-reloaded layer never walks unrelated texture assets.
     pub fn upload_texture_layers_subset(
         &mut self,
+        device: &Device,
         queue: &Queue,
         colors: &crate::textures::TextureLibrary,
         data: &crate::textures::TextureLibrary,
@@ -6212,10 +6218,20 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             &mut self.data_texture_gens,
             data_indices.iter().copied(),
         );
+        let native = self.physical_texture_pools.sync_dirty(
+            device,
+            queue,
+            colors,
+            data,
+            color_indices,
+            data_indices,
+        );
         (
             color_updates,
             data_updates,
-            color_bytes.saturating_add(data_bytes),
+            color_bytes
+                .saturating_add(data_bytes)
+                .saturating_add(native.uploaded_bytes),
             0,
         )
     }

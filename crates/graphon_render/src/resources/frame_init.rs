@@ -1414,6 +1414,7 @@ impl FrameResources {
             material_data_tex_view,
             material_data_tex_version: 0,
             material_data_tex_layers: INITIAL_TEXTURE_LAYERS,
+            physical_texture_pools: PhysicalTexturePools::default(),
             data_textures_uploaded: 0,
             data_texture_gens: Vec::new(),
             frame_group_compute,

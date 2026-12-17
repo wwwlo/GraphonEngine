@@ -2,6 +2,27 @@
 use super::*;
 
 impl FrameResources {
+    /// Stable logical material ID -> native physical pool/layer association.
+    /// No Shader Graph bindings are changed by merely querying residency.
+    pub fn native_texture_location(
+        &self,
+        role: TextureRole,
+        logical_id: u32,
+    ) -> Option<PhysicalTextureLocation> {
+        self.physical_texture_pools.location(role, logical_id)
+    }
+
+    /// Access a native pool's complete 2D-array view for descriptor binding.
+    pub fn native_texture_pool_view(&self, pool_id: u32) -> Option<&TextureView> {
+        self.physical_texture_pools.view(pool_id)
+    }
+
+    /// Actual allocated capacity, not merely the sum of uploaded payloads.
+    /// Includes all mip levels and unused array layers reserved by pools.
+    pub fn native_texture_pool_reserved_bytes(&self) -> u64 {
+        self.physical_texture_pools.reserved_bytes()
+    }
+
     /// Поколение пересоздания RenderTargets по размеру (resize/scale).
     pub fn rt_size_generation(&self) -> u64 {
         self.rt_size_generation

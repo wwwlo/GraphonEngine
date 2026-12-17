@@ -33,6 +33,95 @@ pub const SG_ENV_HEIGHT: u32 = 512;
 /// апгрейдить при потребности в >3 окружениях на сцену.
 pub const SG_ENV_LAYERS: usize = 4;
 
+/// Native runtime payloads are independent of the legacy 512x512 RGBA8
+/// fallback. Physical GPU arrays group images by format, dimensions and mip
+/// count, so native textures never require an artificial resample.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum NativeTextureFormat {
+    Rgba8,
+    Rgba16Float,
+    Bc1,
+    Bc3,
+    Bc4,
+    Bc5,
+    Bc6hUfloat,
+    Bc6hFloat,
+    Bc7,
+}
+
+impl NativeTextureFormat {
+    pub fn block_layout(self) -> (u32, u32, usize) {
+        match self {
+            Self::Rgba8 => (1, 1, 4),
+            Self::Rgba16Float => (1, 1, 8),
+            Self::Bc1 | Self::Bc4 => (4, 4, 8),
+            Self::Bc3 | Self::Bc5 | Self::Bc6hUfloat | Self::Bc6hFloat | Self::Bc7 => (4, 4, 16),
+        }
+    }
+
+    pub fn is_bc(self) -> bool {
+        !matches!(self, Self::Rgba8 | Self::Rgba16Float)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct NativeTextureMip {
+    pub width: u32,
+    pub height: u32,
+    /// Unmodified .gtex blocks/texels, tightly packed (no padded rows).
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub struct NativeTexturePayload {
+    pub format: NativeTextureFormat,
+    pub srgb: bool,
+    pub mips: Vec<NativeTextureMip>,
+}
+
+impl NativeTexturePayload {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let Some(base) = self.mips.first() else {
+            return Err("texture has no mip levels");
+        };
+        if base.width == 0 || base.height == 0 || self.mips.len() > 32 {
+            return Err("invalid texture dimensions or mip count");
+        }
+        let (bw, bh, block_bytes) = self.format.block_layout();
+        if self.format.is_bc() && (base.width % 4 != 0 || base.height % 4 != 0) {
+            return Err("BC base dimensions must be block-aligned");
+        }
+        for (index, mip) in self.mips.iter().enumerate() {
+            let w = (base.width >> index).max(1);
+            let h = (base.height >> index).max(1);
+            if mip.width != w || mip.height != h {
+                return Err("non-contiguous or invalid mip dimensions");
+            }
+            let blocks_x = w.div_ceil(bw) as usize;
+            let blocks_y = h.div_ceil(bh) as usize;
+            let Some(size) = blocks_x
+                .checked_mul(blocks_y)
+                .and_then(|n| n.checked_mul(block_bytes))
+            else {
+                return Err("mip size overflow");
+            };
+            if mip.bytes.len() != size {
+                return Err("mip byte length does not match texture format");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn base_extent(&self) -> (u32, u32) {
+        let mip = &self.mips[0];
+        (mip.width, mip.height)
+    }
+
+    pub fn encoded_bytes(&self) -> u64 {
+        self.mips.iter().map(|m| m.bytes.len() as u64).sum()
+    }
+}
+
 /// Один текстурный ассет: RGBA8, уже [`TEXTURE_SIZE`]², + мип-цепочка ниже
 /// (256² … 1², по 4 байта/пиксель).
 #[derive(Clone)]
@@ -42,6 +131,10 @@ pub struct TextureAsset {
     pub rgba: Vec<u8>,
     /// Уровни ниже базового: 9 записей (256², 128², …, 1²).
     pub mips: Vec<Vec<u8>>,
+    /// Original block-compressed or native high-precision mip chain for the
+    /// physical GPU pool; RGBA8 remains available until descriptor routing
+    /// and Shader Graph sampling are migrated.
+    pub native: Option<std::sync::Arc<NativeTexturePayload>>,
 }
 
 /// Библиотека текстур: слой текстурного массива = индекс + 1 (0 — белый).
@@ -122,11 +215,13 @@ impl TextureLibrary {
                     name: "white".into(),
                     rgba: white.clone(),
                     mips: gen_mip_chain(&white),
+                    native: None,
                 },
                 TextureAsset {
                     name: MISSING_TEXTURE_NAME.into(),
                     rgba: missing,
                     mips: missing_mips,
+                    native: None,
                 },
             ],
             vacant: Default::default(),
@@ -197,6 +292,7 @@ impl TextureLibrary {
         let (base, chain) = resized_with_mips(resized, mips);
         asset.rgba = base;
         asset.mips = chain;
+        asset.native = None;
         if let Some(g) = self.generations.get_mut(index) {
             *g = crate::next_asset_generation();
         }
@@ -204,11 +300,35 @@ impl TextureLibrary {
         true
     }
 
+    /// Set/revoke the original encoded payload without changing the logical
+    /// texture ID. A changed native format invalidates physical residency.
+    pub fn set_native_texture(
+        &mut self,
+        layer: u32,
+        native: Option<NativeTexturePayload>,
+    ) -> Result<(), &'static str> {
+        if self.vacant.contains(&(layer as usize)) {
+            return Err("retired texture layer");
+        }
+        if let Some(ref payload) = native {
+            payload.validate()?;
+        }
+        let asset = self
+            .assets
+            .get_mut(layer as usize)
+            .ok_or("invalid texture layer")?;
+        asset.native = native.map(std::sync::Arc::new);
+        self.generations[layer as usize] = crate::next_asset_generation();
+        self.mark_gpu_dirty(layer as usize);
+        Ok(())
+    }
+
     fn push_base(&mut self, name: String, base: Vec<u8>, mips: Vec<Vec<u8>>) -> u32 {
         let asset = TextureAsset {
             name,
             rgba: base,
             mips,
+            native: None,
         };
         let generation = crate::next_asset_generation();
         let index = if let Some(index) = self.vacant.pop_first() {
@@ -235,7 +355,11 @@ impl TextureLibrary {
                 continue;
             }
             remap[i] = self.id_of(&asset.name).unwrap_or_else(|| {
-                self.push_base(asset.name.clone(), asset.rgba.clone(), asset.mips.clone())
+                let id = self.push_base(asset.name.clone(), asset.rgba.clone(), asset.mips.clone());
+                if let Some(native) = asset.native.as_ref() {
+                    let _ = self.set_native_texture(id, Some(native.as_ref().clone()));
+                }
+                id
             });
         }
         remap
@@ -264,6 +388,7 @@ impl TextureLibrary {
                 name: format!("@retired/{i}"),
                 rgba: Vec::new(),
                 mips: Vec::new(),
+                native: None,
             };
             self.generations[i] = crate::next_asset_generation();
             self.vacant.insert(i);

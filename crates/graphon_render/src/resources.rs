@@ -65,6 +65,9 @@ mod groups;
 // === этап R2: механический вынос без изменения логики ===
 mod layout;
 mod occlusion_hiz;
+pub mod physical_texture_pools;
+use physical_texture_pools::PhysicalTexturePools;
+pub use physical_texture_pools::{PhysicalTextureLocation, TextureRole};
 mod ray_cache;
 mod ray_pipeline;
 mod render_targets;

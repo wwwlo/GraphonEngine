@@ -240,7 +240,14 @@ impl World {
             match crate::texture_import::load_texture_for_library(tex_ref) {
                 Ok((rgba, w, h, mips)) => {
                     log::info!("текстура «{tex_ref}»: {w}×{h} → слой {}", textures.len());
-                    textures.push_mips(tex_ref.to_string(), &rgba, w, h, &mips);
+                    crate::texture_import::push_texture_into_library(
+                        &mut textures,
+                        tex_ref.to_string(),
+                        &rgba,
+                        w,
+                        h,
+                        &mips,
+                    );
                 }
                 Err(e) => log::warn!("{e} — материал останется без текстуры"),
             }
@@ -260,7 +267,14 @@ impl World {
                         "карта «{tex_ref}»: {w}×{h} → data-слой {}",
                         textures_data.len()
                     );
-                    textures_data.push_mips(tex_ref.to_string(), &rgba, w, h, &mips);
+                    crate::texture_import::push_texture_into_library(
+                        &mut textures_data,
+                        tex_ref.to_string(),
+                        &rgba,
+                        w,
+                        h,
+                        &mips,
+                    );
                 }
                 Err(e) => log::warn!("{e} — материал останется без карты"),
             }

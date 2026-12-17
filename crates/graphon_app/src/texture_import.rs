@@ -323,11 +323,20 @@ pub fn decode_source(path: &Path) -> Result<SourcePixels, String> {
         "ktx2" => {
             let texture = crate::blue_noise::codec::import(path)?;
             let side = texture.parameters.size;
-            let rgba = texture.pixels.iter().take((side * side) as usize).flat_map(|&v| {
-                let c = ((v as u32 * 255 + 32767) / 65535) as u8;
-                [c, c, c, 255]
-            }).collect();
-            Ok(SourcePixels::U8 { rgba, w: side, h: side })
+            let rgba = texture
+                .pixels
+                .iter()
+                .take((side * side) as usize)
+                .flat_map(|&v| {
+                    let c = ((v as u32 * 255 + 32767) / 65535) as u8;
+                    [c, c, c, 255]
+                })
+                .collect();
+            Ok(SourcePixels::U8 {
+                rgba,
+                w: side,
+                h: side,
+            })
         }
         "png" => {
             crate::gltf::load_png_rgba(spath).map(|(rgba, w, h)| SourcePixels::U8 { rgba, w, h })
@@ -936,6 +945,103 @@ fn runtime_settings(resolved: &Path) -> Option<(asset_ids::MetaRecord, TextureSe
         .unwrap_or_else(|| default_settings_for(&file_name, &ext));
     let gtex = runtime_gtex_path(resolved, record.uid);
     Some((record, settings, gtex))
+}
+
+/// Read the unmodified runtime mip blocks for native physical GPU pools.
+/// The legacy RGBA decode remains the rendering fallback until Shader Graph
+/// descriptors are switched to the logical->physical mapping.
+pub fn native_texture_for_library(
+    key: &str,
+) -> Option<graphon_render::textures::NativeTexturePayload> {
+    native_texture_at(&crate::gltf::resolve_asset_path(key))
+}
+
+pub fn native_texture_at(
+    resolved: &Path,
+) -> Option<graphon_render::textures::NativeTexturePayload> {
+    use graphon_render::textures::{NativeTextureFormat, NativeTextureMip, NativeTexturePayload};
+    let ext = resolved.extension()?.to_str()?.to_ascii_lowercase();
+    if !SOURCE_EXTS.contains(&ext.as_str()) {
+        return None;
+    }
+    let gtex_path = if resolved.is_file() {
+        let (record, settings, runtime) = runtime_settings(resolved)?;
+        if !tex_runtime_fresh(&record, &settings, &runtime) {
+            return None;
+        }
+        runtime
+    } else {
+        let uid = asset_ids::global_uid_of(resolved)
+            .or_else(|| asset_ids::read_meta(resolved).map(|meta| meta.uid))?;
+        runtime_gtex_path(resolved, uid)
+    };
+    let image = tex_codec::read_gtex(&gtex_path)?;
+    let format = match image.format {
+        GtexFormat::Rgba8 => NativeTextureFormat::Rgba8,
+        GtexFormat::Rgba16f => NativeTextureFormat::Rgba16Float,
+        GtexFormat::Bc1 => NativeTextureFormat::Bc1,
+        GtexFormat::Bc3 => NativeTextureFormat::Bc3,
+        GtexFormat::Bc4 => NativeTextureFormat::Bc4,
+        GtexFormat::Bc5 => NativeTextureFormat::Bc5,
+    };
+    let native = NativeTexturePayload {
+        format,
+        srgb: image.srgb,
+        mips: image
+            .levels
+            .into_iter()
+            .map(|mip| NativeTextureMip {
+                width: mip.width,
+                height: mip.height,
+                bytes: mip.data,
+            })
+            .collect(),
+    };
+    native.validate().ok()?;
+    Some(native)
+}
+
+/// Insert a texture into the logical library and retain the original encoded
+/// bytes in the same slot. A missing/stale runtime simply uses RGBA fallback.
+pub fn push_texture_into_library(
+    library: &mut graphon_render::textures::TextureLibrary,
+    name: String,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    mips: &[(u32, u32, Vec<u8>)],
+) -> u32 {
+    let native = native_texture_for_library(&name);
+    let id = library.push_mips(name, rgba, width, height, mips);
+    if let Some(native) = native {
+        if let Err(error) = library.set_native_texture(id, Some(native)) {
+            log::warn!("native physical texture rejected for layer {id}: {error}");
+        }
+    }
+    id
+}
+
+/// Hot-reimport preserves its logical ID and changes/retires physical residency
+/// according to the new encoded format without leaking old pool slots.
+pub fn replace_texture_in_library(
+    library: &mut graphon_render::textures::TextureLibrary,
+    layer: usize,
+    name: &str,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    mips: &[(u32, u32, Vec<u8>)],
+) -> bool {
+    let native = native_texture_for_library(name);
+    if !library.replace_layer_mips(layer, rgba, width, height, mips) {
+        return false;
+    }
+    if let Some(native) = native {
+        if let Err(error) = library.set_native_texture(layer as u32, Some(native)) {
+            log::warn!("native physical texture reimport rejected for layer {layer}: {error}");
+        }
+    }
+    true
 }
 
 fn decode_for_library(image: &GtexImage) -> (Vec<u8>, u32, u32, Vec<(u32, u32, Vec<u8>)>) {
