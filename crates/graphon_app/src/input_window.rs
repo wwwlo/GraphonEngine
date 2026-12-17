@@ -423,8 +423,19 @@ fn edit_mode_body(
     if session.input_draft.is_none() {
         return;
     }
+    // Keep the commit controls outside the scrolling bindings list: large action maps
+    // must not push Save/Cancel beyond the window's visible area.
     let mut save = false;
     let mut cancel = false;
+    ui.horizontal(|ui| {
+        if ui.button("Сохранить карту").clicked() {
+            save = true;
+        }
+        if ui.button("Отмена").clicked() {
+            cancel = true;
+        }
+    });
+    ui.label("Внимание: переименование/удаление действия осиротит ноды графов и оверрайды, которые на него ссылаются.");
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.label("Действия");
         let mut remove_action: Option<usize> = None;
@@ -448,7 +459,9 @@ fn edit_mode_body(
                 let draft = session.input_draft.as_ref();
                 (
                     draft.map(|d| d.actions[i].name.clone()).unwrap_or_default(),
-                    draft.map(|d| d.actions[i].bindings.clone()).unwrap_or_default(),
+                    draft
+                        .map(|d| d.actions[i].bindings.clone())
+                        .unwrap_or_default(),
                 )
             };
             edit_chips(ui, session, &name, &bindings);
@@ -479,9 +492,7 @@ fn edit_mode_body(
                     }
                     session.input_new_action.clear();
                 } else {
-                    log::warn!(
-                        "действие «{name}» не добавлено: пустое или дублирует существующее"
-                    );
+                    log::warn!("действие «{name}» не добавлено: пустое или дублирует существующее");
                 }
             }
         });
@@ -505,8 +516,12 @@ fn edit_mode_body(
                 let draft = session.input_draft.as_ref();
                 (
                     draft.map(|d| d.axes[i].name.clone()).unwrap_or_default(),
-                    draft.map(|d| d.axes[i].positive.clone()).unwrap_or_default(),
-                    draft.map(|d| d.axes[i].negative.clone()).unwrap_or_default(),
+                    draft
+                        .map(|d| d.axes[i].positive.clone())
+                        .unwrap_or_default(),
+                    draft
+                        .map(|d| d.axes[i].negative.clone())
+                        .unwrap_or_default(),
                 )
             };
             ui.horizontal(|ui| {
@@ -548,16 +563,6 @@ fn edit_mode_body(
                 }
             }
         });
-        ui.separator();
-        ui.horizontal(|ui| {
-            if ui.button("Сохранить карту").clicked() {
-                save = true;
-            }
-            if ui.button("Отмена").clicked() {
-                cancel = true;
-            }
-        });
-        ui.label("Внимание: переименование/удаление действия осиротит ноды графов и оверрайды, которые на него ссылаются.");
     });
     if save {
         if let Some(draft) = session.input_draft.take() {

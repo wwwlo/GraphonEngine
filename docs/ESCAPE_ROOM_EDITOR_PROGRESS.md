@@ -24,6 +24,14 @@
 | 11. Prefab | 11 шаблонов. Локальные изменения отдельных свойств переживают обновление исходного шаблона | escape_room_templates_round_trip_with_registered_schemas, gameplay_component_ges_world_prefab_patch_round_trip |
 | 12. Приёмка | Релейная с картой доступа, кодом, двумя реле и подъёмным шлюзом | assets/scenes/escape_room.ges, сценарий приёмки |
 
+## Приёмка 17.12.2026 — Local Commander
+
+- Автоматическая приёмка `scripts/validate_escape_room.ps1 -SkipBuild` успешно завершилась (`exit 0`). Последние артефакты: `artifacts/escape-room-20261217-140637`. Четыре прохода `escape_room_asset_playthrough`, четыре GPU smoke-кадра, загрузка `opening.gesave`, восстановление и автосохранение в двух процессах Debug Player на Vulkan/RTX 4070 Ti проверены скриптом.
+- `cargo fmt --all -- --check`, `git diff --check`, `cargo check --locked --workspace --jobs 16`, `cargo build --locked --workspace --jobs 8`: успешно. Полный `cargo test --locked --workspace --jobs 8 --no-fail-fast -- --test-threads=4`: **3686 passed, 0 failed, 75 ignored**. Журналы находятся в `logs/escape-room-*20261217*.log`.
+- Скрипт приёмки исправлен для Windows PowerShell 5.1: предупреждения Vulkan из `stderr` не прерывают smoke-тест; `project.gproj` и `player.cfg` записываются UTF-8 без BOM, поэтому Player использует заданную сцену и настройки сохранений.
+- Регрессионные исправления: счётчик узлов Behavior Graph приведён к фактическому составу (151); кнопки сохранения карты ввода и добавления поверхности остаются видимыми при длинных списках; headless-проверка «Сохранения» использует ограниченную тестовую фикстуру тегов; тест GPU ABI проверяет 8 байт для FP16 и 16 байт для FP32 `weights`.
+- Границы автоматической приёмки: ручное создание второй комнаты в Editor UI, физический геймпад, прослушивание звука и реальная поставка через Build Pipeline не проверялись. Они не должны считаться закрытыми только по результатам этих тестов.
+
 ## Приёмка 15.12.2026
 
 Этап 9 закрыт. В каталоге `artifacts/escape-room-20261215-144923`

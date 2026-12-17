@@ -281,7 +281,10 @@ fn capsule_and_binding_contract() {
         }
     }
     assert!(stage_groups(Stage::Prepare, false)[2].is_empty());
-    assert_eq!(stage_groups(Stage::NedoEncode, true)[0][1].min_size, 2);
+    // FP16 weights are packed in u32 words; the buffer layout requires an
+    // 8-byte minimum binding, rather than a standalone 2-byte f16 scalar.
+    assert_eq!(stage_groups(Stage::NedoEncode, true)[0][1].min_size, 8);
+    assert_eq!(stage_groups(Stage::NedoEncode, false)[0][1].min_size, 16);
 }
 
 #[test]

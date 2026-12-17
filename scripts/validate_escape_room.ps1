@@ -24,6 +24,13 @@ foreach ($pattern in 'behaviors/escape_*','behaviors/first_person.geb*','behavio
 }
 "start_scene: {path: scenes/escape_room.ges}`ntags: [player, access.card, relay.left, relay.right, code.panel, code.blue, code.amber, hint, exit.door]`ninput_map: input/vehicle_test.geim" | Set-Content "$data/project.gproj" -Encoding utf8
 "fullscreen: false`nwidth: 960`nheight: 540`ncontinue_last_save: true`nautosave_on_exit: true" | Set-Content "$data/player.cfg" -Encoding utf8
+# Windows PowerShell 5.1 emits a UTF-8 BOM with Set-Content -Encoding utf8.
+# Runtime YAML readers expect UTF-8 without a BOM.
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+foreach ($configPath in @("$data/project.gproj", "$data/player.cfg")) {
+    $configText = [System.IO.File]::ReadAllText($configPath)
+    [System.IO.File]::WriteAllText($configPath, $configText, $utf8NoBom)
+}
 Copy-Item target/debug/player.exe $out
 if (Test-Path OpenAL32.dll) { Copy-Item OpenAL32.dll $out }
 Push-Location $data
@@ -32,8 +39,14 @@ try {
     $env:GRAPHON_SMOKE_FRAMES = '6'
     foreach ($phase in 'panel','start','resume','finished') {
         $env:GRAPHON_SMOKE_SAVE = "$out/$phase.gesave"
-        & "$root/target/debug/player_smoke.exe" *> "$out/$phase.log"
-        if ($LASTEXITCODE) { throw "GPU failure in $phase" }
+        # Windows PowerShell 5.1 promotes native stderr warnings to terminating errors
+        # with ErrorActionPreference=Stop; capture each stream as a process output instead.
+        $smoke = Start-Process -FilePath "$root/target/debug/player_smoke.exe" -WorkingDirectory $data `
+            -PassThru -Wait -RedirectStandardOutput "$out/$phase.stdout.log" `
+            -RedirectStandardError "$out/$phase.stderr.log"
+        Get-Content "$out/$phase.stdout.log", "$out/$phase.stderr.log" |
+            Set-Content "$out/$phase.log" -Encoding utf8
+        if ($smoke.ExitCode -ne 0) { throw "GPU failure in $phase (exit $($smoke.ExitCode))" }
         Copy-Item artifacts/player_smoke.png "$out/$phase.png"
     }
 } finally {

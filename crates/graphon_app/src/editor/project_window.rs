@@ -798,6 +798,27 @@ fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             ui.weak("0 — предел выключен");
             ui.separator();
 
+            // Keep the add control above the expandable sound sets. An expanded
+            // surface can exceed the viewport, so a trailing control is clipped.
+            if ui
+                .button("＋ Поверхность")
+                .on_hover_text("Добавить поверхность в каталог проекта")
+                .clicked()
+            {
+                let mut n = surfaces.len() + 1;
+                let mut name = format!("surface_{n}");
+                while surfaces.iter().any(|s| s.name == name) {
+                    n += 1;
+                    name = format!("surface_{n}");
+                }
+                surfaces.push(SurfaceDefinition {
+                    name,
+                    ..SurfaceDefinition::default()
+                });
+                changed = true;
+            }
+            ui.weak("каталог пишется в project.gproj; звуки догружаются сразу");
+
             for (i, surface) in surfaces.iter_mut().enumerate() {
                 let title = format!(
                     "{} · шаг {} · бег {} · земля {}",
@@ -854,24 +875,6 @@ fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                         }
                     });
             }
-            if ui
-                .button("＋ Поверхность")
-                .on_hover_text("Добавить поверхность в каталог проекта")
-                .clicked()
-            {
-                let mut n = surfaces.len() + 1;
-                let mut name = format!("surface_{n}");
-                while surfaces.iter().any(|s| s.name == name) {
-                    n += 1;
-                    name = format!("surface_{n}");
-                }
-                surfaces.push(SurfaceDefinition {
-                    name,
-                    ..SurfaceDefinition::default()
-                });
-                changed = true;
-            }
-            ui.weak("каталог пишется в project.gproj; звуки догружаются сразу");
         });
     if changed {
         save(world);
@@ -1856,6 +1859,10 @@ mod tests {
         session.project_open = true;
         session.project_docked = true;
         let mut world = World::new();
+        // This is a Saves layout guard, not a test of the user project's tag
+        // registry. Keep the fixture bounded so unrelated new tags cannot
+        // push the Saves header below the simulated viewport.
+        world.project.tags = vec!["ai".into(), "ai.enemy".into()];
         run(&ctx, &mut world, &mut session, true, vec![]);
         run(&ctx, &mut world, &mut session, true, vec![]);
         let f = run(&ctx, &mut world, &mut session, true, vec![]);
