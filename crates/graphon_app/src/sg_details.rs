@@ -538,6 +538,127 @@ fn details_row(
     .inner
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DetailsAssetFilter {
+    Texture,
+    Environment,
+}
+
+impl DetailsAssetFilter {
+    fn accepts(self, path: &str) -> bool {
+        match self {
+            Self::Texture => true,
+            Self::Environment => is_environment_asset(path),
+        }
+    }
+
+    fn drop_action(self) -> &'static str {
+        match self {
+            Self::Texture => "Назначить текстуру",
+            Self::Environment => "Назначить окружение",
+        }
+    }
+}
+
+fn is_environment_asset(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "exr" | "hdr"))
+}
+
+fn details_asset_picker_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    id: egui::Id,
+    path: &mut String,
+    empty_label: &str,
+    loaded: &[String],
+    filter: DetailsAssetFilter,
+) -> bool {
+    use crate::content_browser::AssetKind;
+
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(label);
+        let selected = if path.trim().is_empty() {
+            empty_label.to_string()
+        } else {
+            path.rsplit('/').next().unwrap_or(path).to_string()
+        };
+        let combo = egui::ComboBox::from_id_salt(id)
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(path.trim().is_empty(), empty_label)
+                    .clicked()
+                {
+                    if !path.is_empty() {
+                        path.clear();
+                        changed = true;
+                    }
+                }
+
+                // Обход ассетов выполняется только пока popup открыт:
+                // закрытая колонка «Детали» не должна сканировать диск
+                // каждый кадр. К уже загруженным ключам добавляются файлы
+                // проекта, поэтому назначить можно ещё не загруженный asset.
+                let mut items: Vec<String> =
+                    crate::editor::inspector::project_asset_rels(&[AssetKind::Texture])
+                        .into_iter()
+                        .filter(|rel| filter.accepts(rel))
+                        .map(|rel| crate::editor::inspector::texture_key_of(&rel))
+                        .collect();
+                items.extend(loaded.iter().cloned());
+                items.sort();
+                items.dedup();
+
+                for key in &items {
+                    if ui
+                        .selectable_label(
+                            path == key,
+                            key.strip_prefix("assets/").unwrap_or(key.as_str()),
+                        )
+                        .clicked()
+                        && path != key
+                    {
+                        *path = key.clone();
+                        changed = true;
+                    }
+                }
+            });
+        let combo_rect = combo.response.rect;
+        if !path.is_empty() {
+            combo.response.on_hover_text(path.as_str());
+        }
+
+        if let Some(drag) = crate::editor::inspector::asset_drop_target(
+            ui,
+            combo_rect,
+            &[AssetKind::Texture],
+            |rel| filter.accepts(rel),
+            filter.drop_action(),
+        ) {
+            let key = crate::editor::inspector::texture_key_of(&drag.rel);
+            if *path != key {
+                *path = key;
+                changed = true;
+            }
+        }
+
+        if !path.is_empty()
+            && ui
+                .small_button("×")
+                .on_hover_text("Сбросить ресурс")
+                .clicked()
+        {
+            path.clear();
+            changed = true;
+        }
+    });
+    changed
+}
+
 /// Мип-режим текстурной ноды (Standard/LOD/Gradient/Bias — по образцу
 /// Mip Sampling Mode у Sample Texture 2D в Unity). Смена поля структурна:
 /// пересобирает вариант; порты lod/bias/ddx/ddy появляются по выбору.
@@ -909,31 +1030,17 @@ fn details_node_ui(
                     ty,
                     space,
                 } => {
-                    // Ключ библиотеки («assets/textures/x.png»); ComboBox
-                    // правит текст так же, как ручной ввод в теле ноды.
-                    let current = path.clone();
-                    if details_row(ui, "Из библиотеки", |ui| {
-                        egui::ComboBox::from_id_salt(("sg_details_tex", node_id))
-                            .selected_text(if current.is_empty() {
-                                "—".to_string()
-                            } else {
-                                current.clone()
-                            })
-                            .show_ui(ui, |ui| {
-                                for name in &tex_names {
-                                    ui.selectable_value(path, name.clone(), name);
-                                }
-                            })
-                            .response
-                    }) {
-                        *changed = true;
-                    }
-                    if details_row(ui, "Путь", |ui| {
-                        ui.add_sized(
-                            [150.0, 18.0],
-                            egui::TextEdit::singleline(path).hint_text("assets/textures/x.png"),
-                        )
-                    }) {
+                    let mut reload_texture = false;
+                    if details_asset_picker_row(
+                        ui,
+                        "Текстура",
+                        egui::Id::new(("sg_details_tex", node_id)),
+                        path,
+                        "—",
+                        &tex_names,
+                        DetailsAssetFilter::Texture,
+                    ) {
+                        reload_texture = true;
                         *changed = true;
                     }
                     // SG26e: ClampToEdge вместо Repeat — выбор сэмплера
@@ -954,16 +1061,26 @@ fn details_node_ui(
                     // Тип/пространство (SG46e): Normal — запекание в
                     // DATA-библиотеку + распаковка; space — только при Normal.
                     if tex_type_row(ui, node_id, ty) {
+                        reload_texture = true;
                         *changed = true;
                     }
                     if normal_space_row(ui, node_id, space) {
                         *changed = true;
                     }
+                    // Выбор файла проекта сразу догружает его в нужную
+                    // библиотеку. Это убирает прежний промежуток, когда путь
+                    // уже назначен, но нода ещё рендерится белым слоем 0.
                     let key = path.trim();
-                    if !key.is_empty() && !tex_names.iter().any(|n| n == key) {
+                    if reload_texture && !key.is_empty() {
+                        let data = *ty == SgTexType::Normal;
+                        if crate::editor::inspector::ensure_texture_layer(world, key, data) != 0 {
+                            world.touch();
+                        }
+                    }
+                    if !key.is_empty() && !world.texture_names().iter().any(|n| n == key) {
                         ui.colored_label(
                             crate::sg_blackboard::WARN_AMBER,
-                            "нет в библиотеке — белый слой",
+                            "не удалось загрузить текстуру — белый слой",
                         );
                     }
                 }
@@ -974,37 +1091,24 @@ fn details_node_ui(
                         ui.weak(format!("{layer} (запечён)"));
                     });
                 }
-                // Трипланар (SG46): пикер пути + кламп + хинт сэмплера. Мип —
-                // только Standard (хелпер textureSample), строка для вида.
+                // Трипланар (SG46): единый asset-picker + кламп + хинт
+                // сэмплера. Пустое назначение = альбедо материала.
                 SgNodeKind::TriplanarTexture {
                     path,
                     clamp,
                     mip,
                     sampler,
                 } => {
-                    let current = path.clone();
-                    if details_row(ui, "Из библиотеки", |ui| {
-                        egui::ComboBox::from_id_salt(("sg_details_tex", node_id))
-                            .selected_text(if current.is_empty() {
-                                "альбедо материала".to_string()
-                            } else {
-                                current.clone()
-                            })
-                            .show_ui(ui, |ui| {
-                                for name in &tex_names {
-                                    ui.selectable_value(path, name.clone(), name);
-                                }
-                            })
-                            .response
-                    }) {
-                        *changed = true;
-                    }
-                    if details_row(ui, "Путь", |ui| {
-                        ui.add_sized(
-                            [150.0, 18.0],
-                            egui::TextEdit::singleline(path).hint_text("assets/textures/x.png"),
-                        )
-                    }) {
+                    let texture_changed = details_asset_picker_row(
+                        ui,
+                        "Текстура",
+                        egui::Id::new(("sg_details_tex", node_id)),
+                        path,
+                        "альбедо материала",
+                        &tex_names,
+                        DetailsAssetFilter::Texture,
+                    );
+                    if texture_changed {
                         *changed = true;
                     }
                     // Пустой путь = альбедо-слой материала, как у SampleTexture.
@@ -1018,10 +1122,15 @@ fn details_node_ui(
                         *changed = true;
                     }
                     let key = path.trim();
-                    if !key.is_empty() && !tex_names.iter().any(|n| n == key) {
+                    if texture_changed && !key.is_empty() {
+                        if crate::editor::inspector::ensure_texture_layer(world, key, false) != 0 {
+                            world.touch();
+                        }
+                    }
+                    if !key.is_empty() && !world.texture_names().iter().any(|n| n == key) {
                         ui.colored_label(
                             crate::sg_blackboard::WARN_AMBER,
-                            "нет в библиотеке — маджента-слой",
+                            "не удалось загрузить текстуру — маджента-слой",
                         );
                     }
                 }
@@ -1031,39 +1140,29 @@ fn details_node_ui(
                         ui.weak(format!("{layer} (запечён)"));
                     });
                 }
-                // Окружение (SG26f): путь .exr/.hdr equirect; пикер по
-                // зарегистрированным (лениво — реестр пуст до запекания),
-                // свободный ввод — декод при первом кадре с нодой.
+                // Окружение (SG26f): единый asset-picker по .exr/.hdr.
+                // Реестр может быть пуст до первого bake, поэтому список
+                // дополняется файлами проекта и поддерживает DnD из браузера.
                 SgNodeKind::SampleCubemap { path } => {
-                    let current = path.clone();
-                    if details_row(ui, "Из реестра", |ui| {
-                        egui::ComboBox::from_id_salt(("sg_details_env", node_id))
-                            .selected_text(if current.is_empty() {
-                                "—".to_string()
-                            } else {
-                                current.clone()
-                            })
-                            .show_ui(ui, |ui| {
-                                for name in &env_names {
-                                    ui.selectable_value(path, name.clone(), name);
-                                }
-                            })
-                            .response
-                    }) {
-                        *changed = true;
-                    }
-                    if details_row(ui, "Путь", |ui| {
-                        ui.add_sized(
-                            [150.0, 18.0],
-                            egui::TextEdit::singleline(path)
-                                .hint_text("assets/textures/HDRI/x.exr"),
-                        )
-                    }) {
+                    if details_asset_picker_row(
+                        ui,
+                        "Окружение",
+                        egui::Id::new(("sg_details_env", node_id)),
+                        path,
+                        "—",
+                        &env_names,
+                        DetailsAssetFilter::Environment,
+                    ) {
                         *changed = true;
                     }
                     let key = path.trim();
-                    if !key.is_empty() && !env_names.iter().any(|n| n == key) {
-                        ui.weak("загрузится при первом кадре (.exr/.hdr)");
+                    if !key.is_empty() && !is_environment_asset(key) {
+                        ui.colored_label(
+                            crate::sg_blackboard::WARN_AMBER,
+                            "окружение должно быть .exr или .hdr",
+                        );
+                    } else if !key.is_empty() && !env_names.iter().any(|n| n == key) {
+                        ui.weak("будет загружено при первом кадре");
                     }
                 }
                 SgNodeKind::BakedCubemap { layer } => {
@@ -2001,6 +2100,76 @@ mod tests {
             assert!(text.contains(label), "нет «{label}»: {text}");
         }
         assert!(!text.contains("body"), "сырое имя порта видно: {text}");
+    }
+
+    #[test]
+    fn texture_details_use_asset_picker_without_raw_path_field() {
+        let cases = [
+            (
+                SgNodeKind::ConstantTexture {
+                    path: "assets/textures/Tile/Albedo_00001_.png".into(),
+                    clamp: false,
+                    mip: Default::default(),
+                    sampler: None,
+                    ty: Default::default(),
+                    space: Default::default(),
+                },
+                "Текстура",
+                "Albedo_00001_.png",
+            ),
+            (
+                SgNodeKind::TriplanarTexture {
+                    path: "assets/textures/Tile/Concrete_Albedo_Height.png".into(),
+                    clamp: false,
+                    mip: Default::default(),
+                    sampler: None,
+                },
+                "Текстура",
+                "Concrete_Albedo_Height.png",
+            ),
+            (
+                SgNodeKind::SampleCubemap {
+                    path: "assets/textures/HDRI/studio.hdr".into(),
+                },
+                "Окружение",
+                "studio.hdr",
+            ),
+        ];
+
+        for (kind, label, file_name) in cases {
+            let mut panel = PanelState::default();
+            let id = panel
+                .snarl
+                .insert_node(egui::Pos2::ZERO, SgNode::new(1, [0.0; 2], kind));
+            panel.selected = vec![id.0];
+            let text = frame_texts(&details_frame(&mut panel));
+            assert!(text.contains(label), "нет asset-поля «{label}»: {text}");
+            assert!(
+                text.contains(file_name),
+                "asset-поле должно показывать короткое имя: {text}"
+            );
+            assert!(
+                !text.contains("Из библиотеки"),
+                "старый picker остался: {text}"
+            );
+            assert!(
+                !text.contains("Из реестра"),
+                "старый env picker остался: {text}"
+            );
+            assert!(
+                !text.lines().any(|line| line.trim() == "Путь"),
+                "сырой текстовый путь остался в свойствах: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn environment_asset_filter_accepts_only_hdr_sources() {
+        assert!(is_environment_asset("textures/HDRI/studio.exr"));
+        assert!(is_environment_asset("assets/textures/HDRI/STUDIO.HDR"));
+        assert!(!is_environment_asset("textures/HDRI/studio.png"));
+        assert!(!is_environment_asset("textures/HDRI/studio.ktx2"));
+        assert!(!is_environment_asset("procedural:sky"));
     }
 
     /// Весь текст кадра (галлеи) — для ассертов на видимые надписи.
