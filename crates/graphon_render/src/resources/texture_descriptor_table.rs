@@ -188,7 +188,11 @@ fn collect_pool_membership(
     count: usize,
 ) -> (Vec<Option<u32>>, BTreeMap<u32, usize>) {
     let membership: Vec<_> = (0..count)
-        .map(|index| pools.location(role, index as u32).map(|loc| loc.pool))
+        .map(|index| {
+            pools
+                .candidate_location(role, index as u32)
+                .map(|loc| loc.pool)
+        })
         .collect();
     let mut coverage = BTreeMap::new();
     for &pool in membership.iter().flatten() {
@@ -214,7 +218,9 @@ fn update_pool_coverage(
             continue;
         }
         let old = membership[id];
-        let new = pools.location(role, id as u32).map(|loc| loc.pool);
+        let new = pools
+            .candidate_location(role, id as u32)
+            .map(|loc| loc.pool);
         if old == new {
             continue;
         }
@@ -556,6 +562,82 @@ impl GpuTextureDescriptorTable {
             TextureRole::Data => self.data_fallback_count,
         }
     }
+
+    /// Diagnostic-only check of live descriptor-slot addressability.
+    pub fn has_selected_pool(&self, pool_id: u32) -> bool {
+        self.color_slots.contains(&pool_id) || self.data_slots.contains(&pool_id)
+    }
+    /// Select stable native slots from metadata-only candidate membership.
+    /// Must run before GPU allocation; uses the same arbitration rules as sync.
+    pub fn plan_slots(
+        &self,
+        pools: &PhysicalTexturePools,
+        colors_count: usize,
+        data_count: usize,
+    ) -> (Vec<u32>, Vec<u32>) {
+        if !(self.enabled || self.material_enabled) {
+            return (Vec::new(), Vec::new());
+        }
+        let (_, colors) = collect_pool_membership(pools, TextureRole::Color, colors_count);
+        let (_, data) = collect_pool_membership(pools, TextureRole::Data, data_count);
+        (
+            rank_native_pool_slots(self.bound_color_views.len(), &colors, &self.color_slots),
+            rank_native_pool_slots(self.bound_data_views.len(), &data, &self.data_slots),
+        )
+    }
+
+    /// Fast arbitration for hot reimports: update the cached coverage only
+    /// for unique dirty logical IDs, then rank physical pools. Avoid scanning
+    /// the entire texture library whenever a single asset changes.
+    pub fn plan_slots_dirty(
+        &self,
+        pools: &PhysicalTexturePools,
+        colors_count: usize,
+        data_count: usize,
+        color_ids: &[usize],
+        data_ids: &[usize],
+    ) -> (Vec<u32>, Vec<u32>) {
+        if !(self.enabled || self.material_enabled) {
+            return (Vec::new(), Vec::new());
+        }
+        if self.color_membership.len() != colors_count || self.data_membership.len() != data_count {
+            return self.plan_slots(pools, colors_count, data_count);
+        }
+        let mut color_coverage = self.color_coverage.clone();
+        let mut data_coverage = self.data_coverage.clone();
+        update_pool_coverage(
+            pools,
+            TextureRole::Color,
+            color_ids,
+            &self.color_membership,
+            &mut color_coverage,
+        );
+        update_pool_coverage(
+            pools,
+            TextureRole::Data,
+            data_ids,
+            &self.data_membership,
+            &mut data_coverage,
+        );
+        (
+            rank_native_pool_slots(
+                self.bound_color_views.len(),
+                &color_coverage,
+                &self.color_slots,
+            ),
+            rank_native_pool_slots(
+                self.bound_data_views.len(),
+                &data_coverage,
+                &self.data_slots,
+            ),
+        )
+    }
+
+    /// The retirement following fallback upload removes only unbound views.
+    pub fn acknowledge_unselected_retirement(&mut self, pools: &PhysicalTexturePools) {
+        self.last_view_revision = pools.view_revision();
+    }
+
     /// Called only on full library revisions or dirty texture updates.
     pub fn sync(
         &mut self,

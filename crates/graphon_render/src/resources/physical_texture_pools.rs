@@ -35,6 +35,8 @@ pub struct PhysicalPoolUpdates {
     pub uploaded_bytes: u64,
     pub allocated_pools: usize,
     pub fallback_textures: usize,
+    pub evicted_pools: usize,
+    pub promoted_pools: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,12 +99,14 @@ impl PoolKey {
 
 struct PhysicalPool {
     key: PoolKey,
-    texture: Texture,
-    view: TextureView,
+    texture: Option<Texture>,
+    view: Option<TextureView>,
     capacity: u32,
     next_layer: u32,
     free: BTreeSet<u32>,
     in_use: u32,
+    /// Set only after a candidate was committed to fallback or evicted.
+    fallback_committed: bool,
 }
 
 impl PhysicalPool {
@@ -139,13 +143,48 @@ impl PhysicalPool {
         let (texture, view) = Self::create_texture(device, key, 1);
         Self {
             key,
-            texture,
-            view,
+            texture: Some(texture),
+            view: Some(view),
             capacity: 1,
             next_layer: 0,
             free: BTreeSet::new(),
             in_use: 0,
+            fallback_committed: false,
         }
+    }
+
+    /// Metadata-only candidate: no VRAM is allocated until slot arbitration.
+    fn new_virtual(key: PoolKey) -> Self {
+        Self {
+            key,
+            texture: None,
+            view: None,
+            capacity: 1,
+            next_layer: 0,
+            free: BTreeSet::new(),
+            in_use: 0,
+            fallback_committed: false,
+        }
+    }
+
+    fn activate(&mut self, device: &Device) -> bool {
+        if self.texture.is_some() {
+            return false;
+        }
+        let (texture, view) = Self::create_texture(device, self.key, self.capacity);
+        self.texture = Some(texture);
+        self.view = Some(view);
+        self.fallback_committed = false;
+        true
+    }
+
+    fn deactivate(&mut self) -> bool {
+        if self.texture.take().is_none() {
+            return false;
+        }
+        self.view = None;
+        self.fallback_committed = true;
+        true
     }
 
     fn can_allocate(&self, limit: u32) -> bool {
@@ -160,41 +199,40 @@ impl PhysicalPool {
         if self.next_layer == self.capacity {
             let capacity = self.capacity.saturating_mul(2).min(limit);
             assert!(capacity > self.capacity, "physical pool capacity exhausted");
-            let (new_texture, new_view) = Self::create_texture(device, self.key, capacity);
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("physical texture pool GPU migration"),
-            });
-            for mip in 0..self.key.mip_count {
-                encoder.copy_texture_to_texture(
-                    TexelCopyTextureInfo {
-                        texture: &self.texture,
-                        mip_level: mip,
-                        origin: Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    TexelCopyTextureInfo {
-                        texture: &new_texture,
-                        mip_level: mip,
-                        origin: Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    Extent3d {
-                        // wgpu validates compressed copy extents against
-                        // physical block-rounded mip dimensions, not the
-                        // virtual dimensions (2x2/1x1 BC mips are 4x4).
-                        width: (self.key.width >> mip)
-                            .max(1)
-                            .next_multiple_of(self.key.format.block_dimensions().0),
-                        height: (self.key.height >> mip)
-                            .max(1)
-                            .next_multiple_of(self.key.format.block_dimensions().1),
-                        depth_or_array_layers: self.capacity,
-                    },
-                );
+            if let Some(old_texture) = self.texture.as_ref() {
+                let (new_texture, new_view) = Self::create_texture(device, self.key, capacity);
+                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("physical texture pool GPU migration"),
+                });
+                for mip in 0..self.key.mip_count {
+                    encoder.copy_texture_to_texture(
+                        TexelCopyTextureInfo {
+                            texture: old_texture,
+                            mip_level: mip,
+                            origin: Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        TexelCopyTextureInfo {
+                            texture: &new_texture,
+                            mip_level: mip,
+                            origin: Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        Extent3d {
+                            width: (self.key.width >> mip)
+                                .max(1)
+                                .next_multiple_of(self.key.format.block_dimensions().0),
+                            height: (self.key.height >> mip)
+                                .max(1)
+                                .next_multiple_of(self.key.format.block_dimensions().1),
+                            depth_or_array_layers: self.capacity,
+                        },
+                    );
+                }
+                queue.submit([encoder.finish()]);
+                self.texture = Some(new_texture);
+                self.view = Some(new_view);
             }
-            queue.submit([encoder.finish()]);
-            self.texture = new_texture;
-            self.view = new_view;
             self.capacity = capacity;
         }
         let layer = self.next_layer;
@@ -225,6 +263,12 @@ impl PhysicalPool {
         if capacity >= self.capacity || capacity > self.capacity / 4 {
             return false;
         }
+        if self.texture.is_none() {
+            // Evicted pools retain only metadata. Shrink that metadata too,
+            // otherwise promotion could reserve a large, mostly empty array.
+            self.capacity = capacity;
+            return false; // no TextureView change to invalidate
+        }
         let (new_texture, new_view) = Self::create_texture(device, self.key, capacity);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("physical texture pool shrink migration"),
@@ -233,7 +277,7 @@ impl PhysicalPool {
         for mip in 0..self.key.mip_count {
             encoder.copy_texture_to_texture(
                 TexelCopyTextureInfo {
-                    texture: &self.texture,
+                    texture: self.texture.as_ref().expect("resident pool"),
                     mip_level: mip,
                     origin: Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
@@ -254,13 +298,16 @@ impl PhysicalPool {
             );
         }
         queue.submit([encoder.finish()]);
-        self.texture = new_texture;
-        self.view = new_view;
+        self.texture = Some(new_texture);
+        self.view = Some(new_view);
         self.capacity = capacity;
         true
     }
 
     fn bytes_reserved(&self) -> u64 {
+        if self.texture.is_none() {
+            return 0;
+        }
         // Size includes every mip, including the minimum one-block BC levels.
         let (bw, bh, block_bytes) = match self.key.format {
             TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => (1, 1, 4),
@@ -285,7 +332,7 @@ impl PhysicalPool {
         for (mip, level) in image.mips.iter().enumerate() {
             queue.write_texture(
                 TexelCopyTextureInfo {
-                    texture: &self.texture,
+                    texture: self.texture.as_ref().expect("resident pool"),
                     mip_level: mip as u32,
                     origin: Origin3d {
                         x: 0,
@@ -325,7 +372,7 @@ impl PhysicalPool {
             let height = width;
             queue.write_texture(
                 TexelCopyTextureInfo {
-                    texture: &self.texture,
+                    texture: self.texture.as_ref().expect("resident pool"),
                     mip_level: mip as u32,
                     origin: Origin3d {
                         x: 0,
@@ -409,6 +456,11 @@ pub struct PhysicalTexturePools {
     view_revision: u64,
     /// A release happened; check for fragmentation only at this event.
     pending_shrink: bool,
+    /// Changed logical candidates awaiting their next physical upload.
+    pending_color_uploads: BTreeSet<usize>,
+    pending_data_uploads: BTreeSet<usize>,
+    evictions_total: u64,
+    promotions_total: u64,
 }
 
 impl PhysicalTexturePools {
@@ -426,7 +478,14 @@ impl PhysicalTexturePools {
         }
     }
 
-    pub fn location(&self, role: TextureRole, logical_id: u32) -> Option<PhysicalTextureLocation> {
+    /// Includes metadata-only candidates that have no GPU allocation.
+    /// Slot selection uses this view, so overflow candidates remain eligible
+    /// for promotion without forcing permanent native residency.
+    pub fn candidate_location(
+        &self,
+        role: TextureRole,
+        logical_id: u32,
+    ) -> Option<PhysicalTextureLocation> {
         let LogicalState::Native { pool, layer, .. } =
             *self.state(role).get(logical_id as usize)?
         else {
@@ -443,11 +502,16 @@ impl PhysicalTexturePools {
         })
     }
 
+    pub fn location(&self, role: TextureRole, logical_id: u32) -> Option<PhysicalTextureLocation> {
+        let loc = self.candidate_location(role, logical_id)?;
+        self.view(loc.pool).map(|_| loc)
+    }
+
     pub fn view(&self, pool_id: u32) -> Option<&TextureView> {
         self.pools
             .get(pool_id as usize)?
             .as_ref()
-            .map(|pool| &pool.view)
+            .and_then(|pool| pool.view.as_ref())
     }
 
     pub fn view_revision(&self) -> u64 {
@@ -455,7 +519,11 @@ impl PhysicalTexturePools {
     }
 
     pub fn pool_count(&self) -> usize {
-        self.pools.iter().flatten().count()
+        self.pools
+            .iter()
+            .flatten()
+            .filter(|pool| pool.view.is_some())
+            .count()
     }
 
     pub fn reserved_bytes(&self) -> u64 {
@@ -464,6 +532,52 @@ impl PhysicalTexturePools {
             .flatten()
             .map(PhysicalPool::bytes_reserved)
             .sum()
+    }
+
+    /// On-demand diagnostic queries; never traversed by frame preparation.
+    pub fn resident_texture_count(&self) -> usize {
+        self.pools
+            .iter()
+            .flatten()
+            .filter(|pool| pool.view.is_some())
+            .map(|pool| pool.in_use as usize)
+            .sum()
+    }
+
+    pub fn unresident_candidate_count(&self) -> usize {
+        self.pools
+            .iter()
+            .flatten()
+            .filter(|pool| pool.view.is_none() && pool.in_use != 0)
+            .count()
+    }
+
+    pub fn unused_capacity_bytes(&self) -> u64 {
+        self.pools
+            .iter()
+            .flatten()
+            .filter(|pool| pool.view.is_some())
+            .map(|pool| {
+                pool.bytes_reserved()
+                    .saturating_mul((pool.capacity - pool.in_use) as u64)
+                    / pool.capacity as u64
+            })
+            .sum()
+    }
+
+    pub fn unaddressable_reserved_bytes(&self, selected: impl Fn(u32) -> bool) -> u64 {
+        self.pools
+            .iter()
+            .enumerate()
+            .filter(|(id, pool)| {
+                !selected(*id as u32) && pool.as_ref().is_some_and(|p| p.view.is_some())
+            })
+            .filter_map(|(_, pool)| pool.as_ref().map(PhysicalPool::bytes_reserved))
+            .sum()
+    }
+
+    pub fn lifecycle_totals(&self) -> (u64, u64) {
+        (self.evictions_total, self.promotions_total)
     }
 
     pub fn supports(device: &Device, image: &NativeTexturePayload) -> bool {
@@ -490,7 +604,7 @@ impl PhysicalTexturePools {
         let mut stats = PhysicalPoolUpdates::default();
         for (role, library) in [(TextureRole::Color, colors), (TextureRole::Data, data)] {
             for index in 0..library.len() {
-                self.sync_one(device, queue, role, library, index, &mut stats);
+                self.sync_one(device, queue, role, library, index, &mut stats, false);
             }
             self.trim(role, library.len());
         }
@@ -511,12 +625,28 @@ impl PhysicalTexturePools {
         let mut stats = PhysicalPoolUpdates::default();
         for index in color_ids.iter().copied() {
             if index < colors.len() {
-                self.sync_one(device, queue, TextureRole::Color, colors, index, &mut stats);
+                self.sync_one(
+                    device,
+                    queue,
+                    TextureRole::Color,
+                    colors,
+                    index,
+                    &mut stats,
+                    false,
+                );
             }
         }
         for index in data_ids.iter().copied() {
             if index < data.len() {
-                self.sync_one(device, queue, TextureRole::Data, data, index, &mut stats);
+                self.sync_one(
+                    device,
+                    queue,
+                    TextureRole::Data,
+                    data,
+                    index,
+                    &mut stats,
+                    false,
+                );
             }
         }
         self.trim(TextureRole::Color, colors.len());
@@ -563,8 +693,11 @@ impl PhysicalTexturePools {
                 entry.in_use == 0
             });
             if drop_pool {
+                let was_resident = slot.as_ref().is_some_and(|entry| entry.view.is_some());
                 *slot = None;
-                self.view_revision = self.view_revision.wrapping_add(1);
+                if was_resident {
+                    self.view_revision = self.view_revision.wrapping_add(1);
+                }
             }
         }
     }
@@ -575,6 +708,7 @@ impl PhysicalTexturePools {
         queue: &Queue,
         key: PoolKey,
         encoded_bytes: u64,
+        deferred: bool,
     ) -> (u32, u32) {
         let limit = key.max_capacity(encoded_bytes, device);
         let id = self.pools.iter().position(|pool| {
@@ -586,7 +720,11 @@ impl PhysicalTexturePools {
             index
         } else {
             created = true;
-            let new_pool = PhysicalPool::new(device, key);
+            let new_pool = if deferred {
+                PhysicalPool::new_virtual(key)
+            } else {
+                PhysicalPool::new(device, key)
+            };
             if let Some(index) = self.pools.iter().position(Option::is_none) {
                 self.pools[index] = Some(new_pool);
                 index
@@ -598,7 +736,7 @@ impl PhysicalTexturePools {
         let entry = self.pools[index].as_mut().expect("physical pool allocated");
         let old_capacity = entry.capacity;
         let layer = entry.allocate(device, queue, limit);
-        if created || old_capacity != entry.capacity {
+        if entry.view.is_some() && (created || old_capacity != entry.capacity) {
             self.view_revision = self.view_revision.wrapping_add(1);
         }
         (index as u32, layer)
@@ -612,6 +750,7 @@ impl PhysicalTexturePools {
         library: &TextureLibrary,
         index: usize,
         stats: &mut PhysicalPoolUpdates,
+        deferred: bool,
     ) {
         let generation = library.generation(index);
         let states = self.states_mut(role);
@@ -681,8 +820,31 @@ impl PhysicalTexturePools {
             existing
         } else {
             self.release(prior);
-            self.acquire(device, queue, key, payload_bytes)
+            self.acquire(device, queue, key, payload_bytes, deferred)
         };
+        if deferred {
+            match role {
+                TextureRole::Color => {
+                    self.pending_color_uploads.insert(index);
+                }
+                TextureRole::Data => {
+                    self.pending_data_uploads.insert(index);
+                }
+            }
+            self.states_mut(role)[index] = LogicalState::Native {
+                generation,
+                pool,
+                layer,
+            };
+            return;
+        }
+        if self.pools[pool as usize]
+            .as_mut()
+            .expect("allocated pool")
+            .activate(device)
+        {
+            self.view_revision = self.view_revision.wrapping_add(1);
+        }
         let entry = self.pools[pool as usize]
             .as_ref()
             .expect("physical pool upload destination");
@@ -692,11 +854,228 @@ impl PhysicalTexturePools {
             entry.upload_rgba(queue, layer, asset)
         };
         stats.uploaded_textures += 1;
+        match role {
+            TextureRole::Color => {
+                self.pending_color_uploads.remove(&index);
+            }
+            TextureRole::Data => {
+                self.pending_data_uploads.remove(&index);
+            }
+        }
         self.states_mut(role)[index] = LogicalState::Native {
             generation,
             pool,
             layer,
         };
+    }
+
+    /// Phase A: metadata-only pool membership for all logical textures.
+    /// In particular, no GPU pool is constructed merely to rank its coverage.
+    pub fn plan(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        colors: &TextureLibrary,
+        data: &TextureLibrary,
+    ) {
+        let mut unused = PhysicalPoolUpdates::default();
+        for (role, library) in [(TextureRole::Color, colors), (TextureRole::Data, data)] {
+            for index in 0..library.len() {
+                self.sync_one(device, queue, role, library, index, &mut unused, true);
+            }
+            self.trim(role, library.len());
+        }
+        self.shrink_unused(device, queue);
+    }
+
+    /// Dirty variant: unchanged assets and their pool membership are never
+    /// scanned, decoded or re-uploaded.
+    pub fn plan_dirty(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        colors: &TextureLibrary,
+        data: &TextureLibrary,
+        color_ids: &[usize],
+        data_ids: &[usize],
+    ) {
+        let mut unused = PhysicalPoolUpdates::default();
+        for &index in color_ids {
+            if index < colors.len() {
+                self.sync_one(
+                    device,
+                    queue,
+                    TextureRole::Color,
+                    colors,
+                    index,
+                    &mut unused,
+                    true,
+                );
+            }
+        }
+        for &index in data_ids {
+            if index < data.len() {
+                self.sync_one(
+                    device,
+                    queue,
+                    TextureRole::Data,
+                    data,
+                    index,
+                    &mut unused,
+                    true,
+                );
+            }
+        }
+        self.trim(TextureRole::Color, colors.len());
+        self.trim(TextureRole::Data, data.len());
+        self.shrink_unused(device, queue);
+    }
+
+    fn upload_planned_asset(
+        &self,
+        device: &Device,
+        queue: &Queue,
+        role: TextureRole,
+        library: &TextureLibrary,
+        index: usize,
+    ) -> u64 {
+        let LogicalState::Native { pool, layer, .. } = self.state(role)[index] else {
+            return 0;
+        };
+        let asset = library.asset(index);
+        let source = asset.native.as_deref();
+        let mut native = source.filter(|image| Self::supports(device, image));
+        let hdr;
+        if let (None, Some(image), Some(decode)) = (native, source, asset.hdr_fallback) {
+            if matches!(
+                image.format,
+                NativeTextureFormat::Bc6hUfloat | NativeTextureFormat::Bc6hFloat
+            ) && !device
+                .features()
+                .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+                && image.base_extent().0.max(image.base_extent().1)
+                    <= device.limits().max_texture_dimension_2d
+            {
+                hdr = decode(image);
+                if Self::supports(device, &hdr) {
+                    native = Some(&hdr);
+                }
+            }
+        }
+        let entry = self.pools[pool as usize].as_ref().expect("planned pool");
+        if let Some(image) = native {
+            assert_eq!(entry.key, PoolKey::from_native(role, image));
+            entry.upload(queue, layer, image)
+        } else {
+            assert_eq!(entry.key, PoolKey::rgba8(role));
+            assert!(rgba8_payload_bytes(asset).is_some());
+            entry.upload_rgba(queue, layer, asset)
+        }
+    }
+
+    /// Phase B: allocate only addressable native pools. If a candidate was
+    /// promoted, restore every live layer from the original asset payload.
+    /// Otherwise touch only dirty layers of already resident pools.
+    pub fn commit_selected(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        colors: &TextureLibrary,
+        data: &TextureLibrary,
+        selected_color: &[u32],
+        selected_data: &[u32],
+    ) -> PhysicalPoolUpdates {
+        let mut updates = PhysicalPoolUpdates::default();
+        let mut activated = BTreeSet::new();
+        for &id in selected_color.iter().chain(selected_data) {
+            if let Some(pool) = self.pools.get_mut(id as usize).and_then(Option::as_mut) {
+                let was_fallback = pool.fallback_committed;
+                if pool.activate(device) {
+                    activated.insert(id);
+                    self.view_revision = self.view_revision.wrapping_add(1);
+                    if was_fallback {
+                        updates.promoted_pools += 1;
+                        self.promotions_total = self.promotions_total.saturating_add(1);
+                    }
+                }
+            }
+        }
+        for (role, library, slots) in [
+            (TextureRole::Color, colors, selected_color),
+            (TextureRole::Data, data, selected_data),
+        ] {
+            let selected: BTreeSet<u32> = slots.iter().copied().collect();
+            let pending = match role {
+                TextureRole::Color => &self.pending_color_uploads,
+                TextureRole::Data => &self.pending_data_uploads,
+            };
+            // The common hot-reimport path only touches dirty IDs. A full
+            // membership scan is required only when activating a pool,
+            // because every existing layer then needs its source mip chain.
+            let uploads: Vec<usize> = if activated.is_empty() {
+                pending
+                    .iter()
+                    .copied()
+                    .filter(|&index| {
+                        matches!(self.state(role).get(index),
+                        Some(LogicalState::Native { pool, .. }) if selected.contains(pool))
+                    })
+                    .collect()
+            } else {
+                self.state(role)
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, state)| match state {
+                        LogicalState::Native { pool, .. }
+                            if selected.contains(pool)
+                                && (activated.contains(pool) || pending.contains(&index)) =>
+                        {
+                            Some(index)
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
+            for index in uploads {
+                updates.uploaded_bytes +=
+                    self.upload_planned_asset(device, queue, role, library, index);
+                updates.uploaded_textures += 1;
+            }
+        }
+        // Overflow candidates need no pending byte uploads: activating a
+        // previously virtual pool always restores every layer from original
+        // asset blocks. Clear dirty IDs after publishing resident updates.
+        self.pending_color_uploads.clear();
+        self.pending_data_uploads.clear();
+        updates.allocated_pools = self.pool_count();
+        updates
+    }
+
+    /// Called after fallback bytes and replacement descriptors were queued.
+    /// Old submissions and bind groups retain the old wgpu resources as long
+    /// as they are in-flight; they no longer remain in the resident pool map.
+    pub fn retire_unselected(&mut self, selected_color: &[u32], selected_data: &[u32]) -> usize {
+        let selected: BTreeSet<u32> = selected_color
+            .iter()
+            .chain(selected_data)
+            .copied()
+            .collect();
+        let mut evicted = 0usize;
+        for (index, pool) in self.pools.iter_mut().enumerate() {
+            if !selected.contains(&(index as u32)) {
+                if let Some(entry) = pool.as_mut() {
+                    if entry.deactivate() {
+                        evicted += 1;
+                        self.view_revision = self.view_revision.wrapping_add(1);
+                    } else if entry.in_use != 0 {
+                        // This candidate was published as fallback-only.
+                        entry.fallback_committed = true;
+                    }
+                }
+            }
+        }
+        self.evictions_total = self.evictions_total.saturating_add(evicted as u64);
+        evicted
     }
 }
 
@@ -724,6 +1103,206 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    /// Residency arbitration must precede allocation and restore exact asset
+    /// bytes when a fallback-only candidate acquires a freed native slot.
+    #[test]
+    #[ignore = "requires hardware GPU with fixed native material slots"]
+    fn native_pool_overflow_eviction_promotion_and_pixels_gpu() {
+        use super::super::texture_descriptor_table::{
+            native_pool_slots, GpuTextureDescriptorTable,
+        };
+
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .expect("hardware GPU adapter");
+        assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: graphon_gfx::desktop_limits(&adapter),
+            ..Default::default()
+        }))
+        .expect("GPU device");
+
+        // A metadata-only candidate must not resurrect stale high-watermark
+        // capacity when it is promoted after most of its layers retired.
+        let mut virtual_pool = PhysicalPool::new_virtual(PoolKey {
+            role: TextureRole::Color,
+            format: TextureFormat::Rgba8Unorm,
+            width: 4,
+            height: 4,
+            mip_count: 1,
+        });
+        virtual_pool.capacity = 16;
+        virtual_pool.next_layer = 16;
+        virtual_pool.in_use = 16;
+        for layer in 1..16 {
+            virtual_pool.release(layer);
+        }
+        assert_eq!(virtual_pool.next_layer, 1);
+        assert!(!virtual_pool.shrink_to_fit(&device, &queue));
+        assert_eq!(virtual_pool.capacity, 1);
+        assert!(virtual_pool.view.is_none());
+
+        let budget = native_pool_slots(&device);
+        eprintln!(
+            "texture residency GPU: {:?}, backend={:?}, slots={budget}, sampled_limit={}",
+            adapter.get_info().name,
+            adapter.get_info().backend,
+            device.limits().max_sampled_textures_per_shader_stage
+        );
+        assert!(budget >= 4, "fixed native material sampling required");
+        let mut color = TextureLibrary::with_white_layer();
+        let data = TextureLibrary::with_white_layer();
+        let mut ids = Vec::new();
+
+        for index in 0..=budget {
+            let width = 4u32 << (index % 8);
+            let height = 4u32 << (index / 8);
+            let pixel = 17 + (index as u8);
+            let id = color.push(
+                format!("native-residency-overflow-{index}"),
+                &[pixel; 4],
+                1,
+                1,
+            );
+            color
+                .set_native_texture(
+                    id,
+                    Some(NativeTexturePayload {
+                        format: NativeTextureFormat::Rgba8,
+                        srgb: false,
+                        mips: vec![NativeTextureMip {
+                            width,
+                            height,
+                            bytes: vec![pixel; (width * height * 4) as usize],
+                        }],
+                    }),
+                )
+                .unwrap();
+            ids.push(id);
+        }
+
+        let mut pools = PhysicalTexturePools::default();
+        let descriptors = GpuTextureDescriptorTable::new(&device);
+        pools.plan(&device, &queue, &color, &data);
+        assert_eq!(pools.pool_count(), 0, "planning must not allocate VRAM");
+        assert_eq!(pools.reserved_bytes(), 0);
+        let (chosen_color, chosen_data) = descriptors.plan_slots(&pools, color.len(), data.len());
+        let initial =
+            pools.commit_selected(&device, &queue, &color, &data, &chosen_color, &chosen_data);
+        assert_eq!(
+            initial.promoted_pools, 0,
+            "cold allocations are not promotions"
+        );
+        assert_eq!(initial.uploaded_textures, budget);
+        // Fallback data and descriptor publication precede pool retirement.
+        pools.retire_unselected(&chosen_color, &chosen_data);
+        assert_eq!(pools.pool_count(), budget);
+        let overflow = *ids.last().unwrap();
+        assert!(pools
+            .candidate_location(TextureRole::Color, overflow)
+            .is_some());
+        assert!(pools.location(TextureRole::Color, overflow).is_none());
+        assert_eq!(
+            pools
+                .commit_selected(&device, &queue, &color, &data, &chosen_color, &chosen_data)
+                .uploaded_textures,
+            0,
+            "stable scene must not upload"
+        );
+
+        // Compare engine-owned allocations against the old eager strategy;
+        // this is not a driver-wide GPU memory measurement.
+        let mut eager = PhysicalTexturePools::default();
+        eager.sync(&device, &queue, &color, &data);
+        assert_eq!(eager.pool_count(), budget + 1);
+        assert!(eager.reserved_bytes() > pools.reserved_bytes());
+        drop(eager);
+
+        let removed = ids[0];
+        assert!(pools.location(TextureRole::Color, removed).is_some());
+        color.set_native_texture(removed, None).unwrap();
+        assert!(color.set_native_rgba_enabled(removed, false));
+        pools.plan_dirty(&device, &queue, &color, &data, &[removed as usize], &[]);
+        let (new_color, new_data) = descriptors.plan_slots(&pools, color.len(), data.len());
+        let promotion =
+            pools.commit_selected(&device, &queue, &color, &data, &new_color, &new_data);
+        pools.retire_unselected(&new_color, &new_data);
+        assert_eq!(promotion.promoted_pools, 1);
+        assert_eq!(promotion.uploaded_textures, 1);
+        assert_eq!(pools.pool_count(), budget);
+        let loc = pools
+            .location(TextureRole::Color, overflow)
+            .expect("promoted asset must be addressable");
+
+        // Hardware texture readback validates real uploaded pixels, not
+        // merely the metadata in the logical descriptor table.
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("promoted native texel readback"),
+            size: 256,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("promoted native pool pixel validation"),
+        });
+        encoder.copy_texture_to_buffer(
+            TexelCopyTextureInfo {
+                texture: pools.pools[loc.pool as usize]
+                    .as_ref()
+                    .unwrap()
+                    .texture
+                    .as_ref()
+                    .unwrap(),
+                mip_level: 0,
+                origin: Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: loc.layer,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(1),
+                },
+            },
+            Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        let slice = readback.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            sender.send(result).unwrap()
+        });
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        receiver.recv().unwrap().unwrap();
+        let bytes = slice.get_mapped_range().expect("mapped readback range");
+        let expected = 17 + budget as u8;
+        assert_eq!(&bytes[..4], &[expected; 4]);
+        drop(bytes);
+        readback.unmap();
+
+        pools.plan(&device, &queue, &color, &data);
+        assert_eq!(
+            pools
+                .commit_selected(&device, &queue, &color, &data, &new_color, &new_data)
+                .uploaded_textures,
+            0,
+            "unchanged frames cannot cause redundant native uploads"
+        );
     }
 
     #[test]
@@ -871,10 +1450,12 @@ mod tests {
                 usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
-            let texture = &pools.pools[location.pool as usize]
+            let texture = pools.pools[location.pool as usize]
                 .as_ref()
                 .unwrap()
-                .texture;
+                .texture
+                .as_ref()
+                .unwrap();
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("native RGBA8 readback encoder"),
             });

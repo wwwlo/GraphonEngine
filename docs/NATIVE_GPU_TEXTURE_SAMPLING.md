@@ -15,13 +15,13 @@ TextureId + generation
     → native GPU texture view; fallback only when no usable native descriptor
 ```
 
-Стабильный логический ID не является физическим индексом fallback. Упаковка пропускает ID, для которых выбран native-слот. Если пул не вошёл в доступные слоты, его текстуры могут одновременно занимать физический пул и RGBA-слои. Число доступных пулов на роль задаётся при создании устройства. Отдельные привязки работают без `TEXTURE_BINDING_ARRAY`. Опциональная bindless-группа использует тот же порядок пулов.
+Стабильный логический ID не является физическим индексом fallback. Упаковка пропускает ID, для которых выбран native-слот. **После P0 residency-aware миграции** не вошедший в адресуемые слоты пул сохраняет metadata-кандидат без GPU allocation; его текстуры обслуживаются RGBA fallback. Временное сосуществование допускается только при смене представления или при независимом действующем потребителе. Число доступных пулов на роль задаётся при создании устройства. Отдельные привязки работают без `TEXTURE_BINDING_ARRAY`. Опциональная bindless-группа использует тот же порядок пулов.
 
 ### Бюджет физических пулов
 
 По умолчанию движок запрашивает до 24 слотов отдельно для Color и Data. Переменная `GRAPHON_NATIVE_POOL_SLOTS` меняет запрос при старте (минимум 4). Из лимита sampled textures резервируются 32 привязки. Каждый дополнительный слот требует четырёх привязок для двух ролей в Frame и Post/Sky. При лимите меньше 48 остаётся RGBA-путь. Дополнительно учитывается предел привязок группы теней. Размеры layout, WGSL и таблицы слотов согласованы на весь срок жизни устройства.
 
-На RTX 4070 Ti (Vulkan) при 25 цветовых пулах на `test_terrain.ges` измерено 29 360 100 байт RGBA-дубликатов при 4 слотах, 1 398 100 при 24 и 0 при 32. Кадры совпали. При превышении бюджета выбор пулов по покрытию и компактный fallback сохраняются.
+В предыдущем этапе, **до устранения двойной native residency**, на RTX 4070 Ti (Vulkan) были зафиксированы показатели RGBA-совместимости при 25 цветовых пулах: 29 360 100 байт при 4 слотах, 1 398 100 при 24 и 0 при 32. Это исторические показатели прежней реализации, не новые измерения VRAM. Текущая P0-регрессия при переполнении показывает **0 Б постоянных compatibility-дубликатов**; адресация по покрытию и компактный fallback сохранены.
 
 Нативные дескрипторы подключены к `bgl_frame`, `bgl_frame_compute`, теневому layout и `bgl_sg_post`; повторное создание post bind groups происходит только при замене view/layout. При смене native↔fallback выполняется повторная упаковка и запись необходимых RGBA-слоёв; полный пересчёт в этом случае происходит **только по событию изменения ассета**, а не при неизменной сцене. При недоступном native пути приложение использует исходный RGBA fallback без дополнительного native texture upload.
 
@@ -50,6 +50,11 @@ TextureId + generation
 | `rgba_reserved_bytes` | Ёмкость двух RGBA-массивов |
 | `fallback_only_bytes` | RGBA-слои без физического размещения в пуле, включая служебные |
 | `compatibility_duplicate_bytes` | RGBA-слои с одновременным размещением того же ID той же роли в пуле |
+| `native_resident_texture_count` / `fallback_resident_texture_count` | Количество логических текстур по действующему маршруту выборки |
+| `native_pool_count` / `unresident_pool_candidate_count` | Resident allocations и виртуальные кандидаты без VRAM |
+| `evicted_pool_count_total` / `promoted_pool_count_total` | Накопленные события eviction и возврата из fallback (без холодных аллокаций) |
+| `unused_native_pool_capacity_bytes` | Оценка неиспользуемой ёмкости resident native array pools |
+| `unaddressable_native_pool_bytes` | Резидентная память пулов, отсутствующих в текущих descriptor slots; после синхронизации должна быть 0 |
 | `unused_rgba_bytes()` | Свободная ёмкость RGBA-массивов |
 | `total_reserved_bytes()` | Сумма ёмкостей пулов и массивов, без повторного сложения подкатегорий |
 
@@ -108,7 +113,7 @@ TextureId + generation
 - Unit regression: `popular_native_pools_displace_underused_sticky_pools` и `native_pool_ties_prefer_bound_slots_and_retirement_keeps_holes`.
 - Hardware regression `native_pool_oversubscription_rebalances_without_view_reallocation_gpu`: пять BC1/BC3/BC4/BC5/RGBA16F пулов при четырёх слотах, горячий реимпорт без смены `TextureView`, стабильные оставшиеся слоты, корректная переупаковка fallback descriptors. Дополнительно через реальный `FrameResources::ensure_textures` и GPU readback проверены **исходные RGBA-пиксели вытесненной BC5-текстуры**, а не только метаданные.
 - Приёмка: `cargo fmt --all -- --check` — PASS; Debug `cargo test -j 16 -p graphon_render --lib` — **1 023 passed, 0 failed, 21 ignored**; восемь отдельно запущенных hardware GPU-тестов (новый и все семь предыдущих) — PASS, включая реальный pixel readback и legacy bindless. Debug `cargo build -j 16 -p graphon_app` — PASS, Release не запускался.
-- **Граница реализации:** все пять физических пулов пока могут одновременно оставаться в VRAM, даже если один из них обслуживается через RGBA fallback. Снижение количества fallback-текстур не равно гарантированному снижению общей VRAM. Устранение *неиспользуемой физической residency*, расширение лимита fixed views и полное удаление legacy bindings — отдельные последующие задачи.
+- **Историческая граница указанного этапа:** до P0 residency-aware переработки все пять пулов могли оставаться в VRAM при overflow. В текущем этапе неиспользуемая native allocation освобождается. Расширение аппаратных лимитов fixed views и полное удаление необходимых legacy bindings остаются отдельными задачами.
 
 ## Этап Native Dirty Texture Updates (18.12.2026)
 
@@ -126,9 +131,9 @@ TextureId + generation
 - `GpuTextureDescriptorTable`, Frame/Shadow/Post/Sky layouts, runtime `BindGroupEntry` и инлайн WGSL согласованы по одной device-sized раскладке. Для каждой роли генерируются только реально доступные fixed bindings и соответствующие case-ветки sampling/dimensions. Standalone bindless `binding_array` использует размер, разрешённый устройством, и требует аппаратные feature flags.
 - Сохранены стабильные логические `TextureId` и физические слоты не вытесненных пулов. При превышении доступного бюджета действует приоритет покрытия логических текстур; переполнение адресуется через компактный RGBA fallback. Это **аппаратно ограниченная адресация**, а не бесконечный bindless heap.
 - Регрессия `material_memory_pool_overflow_gpu` проверяет обе роли, распределение native/fallback descriptors, объём физической и legacy VRAM и очистку после retirement по обе стороны фактической границы `slots + 1`. При расширенном бюджете она обязана проверить первое переполнение, а не останавливаться на 16 физических пулах.
-- Hardware GPU regression (18.12.2026): `material_memory_pool_overflow_gpu` — PASS при `slots=4` и `slots=24`; в расширенном режиме `24` физических пула на каждую роль не требуют RGBA-дубликатов, а добавление 25-го даёт точно два compatibility-слоя на обе роли (2 796 200 Б). `gpu_bindless_bc_sampling_and_fallback`, `native_rgba8_stock_pipeline_gpu_smoke` и `native_material_stock_pipeline_gpu_smoke` — PASS; проверки перераспределения, dirty uploads, shrink и reimport — PASS.
+- Hardware GPU regression (18.12.2026): `material_memory_pool_overflow_gpu` — PASS при `slots=4` и `slots=24`; при 24 слотаx на роль добавление 25-го кандидата создаёт два **fallback-only**, а не compatibility-дублирующих RGBA-слоя (2 796 200 Б в двух ролях). `Compatibility Duplicate Bytes = 0`. `gpu_bindless_bc_sampling_and_fallback`, `native_rgba8_stock_pipeline_gpu_smoke`, `native_material_stock_pipeline_gpu_smoke`, перераспределение, dirty upload, shrink и reimport — PASS.
 - Финальные проверки: Debug `cargo test -j 16 -p graphon_render --lib` — **1 026 passed, 0 failed, 23 ignored**; Debug `cargo build -j 16 -p graphon_app` — PASS (`exit code 0`); `cargo fmt --all -- --check`, `git diff --check`, `cargo clippy -j 16 -p graphon_render --lib` — PASS (clippy выдаёт существующие предупреждения). Release не запускался. Профиль FPS и VRAM для сцены `test_terrain` не измерялся.
-- Ограничение: пулы, оказавшиеся вне текущего набора native views, могут оставаться в VRAM одновременно с совместимыми RGBA-слоями. Полное устранение такой двойной residency, работа всех специальных текстурных видов (cube/3D/depth) и отказ от legacy bindings требуют отдельных изменений; наличие расширенной адресации само по себе этого не гарантирует.
+- Историческое ограничение этапа расширения слотов — неадресуемые native pools оставались в VRAM — устранено следующим P0 residency-aware этапом. Специальные виды текстур (cube/3D/depth) и все legacy bindings этим исправлением не мигрируются.
 
 ## Подтверждённые границы покрытия
 
@@ -137,5 +142,34 @@ TextureId + generation
 - Аппаратный тест `cargo test -p graphon_app --lib native_bc67_gpu -- --ignored --nocapture` читает из физических пулов через WGSL `textureLoad`. На RTX 4070 Ti получены одинаковые значения BC7 RGBA (1, 0, 0, 0.5019608) и BC6H unsigned на mip 3 (4, 2, 0.5, 1) при включённом и отключённом BC. Signed проверен программным round-trip. Тест не проверяет все материалы и графы.
 - GPU-проверки BC6H signed, SNORM, 3D/cubemap/depth nodes, render-target resize/device loss, комплексные Render Graph hazards и визуальный регресс на сцене не входят в выполненные аппаратные тесты.
 - Сопоставимое профилирование FPS и CPU/GPU времени до/после на одной сцене не проведено; отсутствие регрессии производительности поэтому не доказано.
+
+## P0: Residency-aware physical pools, eviction и promotion (18.12.2026)
+
+- **Phase A / Plan:** `PhysicalTexturePools::plan` и `plan_dirty` формируют виртуальные pool candidates, `GpuTextureDescriptorTable::plan_slots` выбирает физически адресуемые пулы по действующим лимитам GPU, покрытию ассетов и sticky slots. До принятия решения ни один новый native pool не требует VRAM.
+- **Phase B / Commit:** `commit_selected` выделяет только выбранные native GPU pools, загружает исходные `NativeTexturePayload` mip chains и изменённые слои. При неизменных поколениях повторных uploads нет. При активации ранее вытесненного пула все его живые слои восстанавливаются из исходного payload, без CPU readback текстуры.
+- **Eviction:** после публикации fallback pixels и GPU descriptors `retire_unselected` освобождает backing allocation и `TextureView` неадресуемых пулов. Metadata, логические TextureId и generations сохраняются; wgpu удерживает ресурсы незавершённых GPU submissions. Снятие внешних ссылок и release выполняются после обновления bind groups, а не до появления fallback data.
+- **Dirty reimport:** выбранные resident pools обновляют только dirty IDs. `plan_slots_dirty` корректирует кэш coverage по уникальным dirty TextureId, поэтому выбор native slots не сканирует всю библиотеку при одиночном реимпорте. Полный обход для upload выполняется только при новой активации пула или структурном remap. Виртуальный кандидат на overflow не выполняет native upload и не накапливает постоянные копии GPU data. При освобождении хвостовых слоёв виртуальные пулы также сокращают зарезервированную metadata-capacity до следующего promotion.
+- **Bindless-only:** даже если fixed Material native sampling недоступен, но standalone native descriptors включены, выполняется arbitration до native allocation. В совместимом режиме сохраняются RGBA bindings для действующих legacy consumers.
+- **Memory accounting:** `material_texture_memory()` дополнен числом native/fallback textures, числом resident/virtual pools, накопительными eviction/promotion, неиспользуемой ёмкостью native pools и неадресуемыми native bytes. Эти показатели вычисляются только по запросу; полный обход не добавлен в горячий цикл рендеринга. Первичная аллокация не считается promotion.
+
+### Проверенный GPU overflow
+
+RTX 4070 Ti, Vulkan, `max_sampled_textures_per_shader_stage=128`, бюджет **24 слота на роль**, 25 уникальных BC1-пулов на каждую роль:
+
+| Метрика | Eager native allocation (предыдущий принцип) | Residency-aware |
+|---|---:|---:|
+| Native pool allocated bytes | 5 200 Б | **4 800 Б** |
+| RGBA compatibility allocated bytes | 8 388 600 Б | 8 388 600 Б |
+| Сумма учтённых allocations | 8 393 800 Б | **8 393 400 Б** |
+| Неадресуемые native bytes после синхронизации | 400 Б | **0 Б** |
+| Постоянная пересекающаяся native+RGBA residency | имелась | **0 Б** |
+
+Малый размер экономии в данном тесте обусловлен специально крошечными однострочными BC1-пулами; нельзя выдавать логически переименованные 2 796 200 Б fallback слоёв за физически освобождённую память. Данные выше — подсчёт выделенных движком allocations, **не** измерение полной драйверной VRAM.
+
+- `cargo test -j16 -p graphon_render --lib`: **1026 passed, 0 failed, 24 ignored**.
+- `pool_overflow -- --ignored`: **2 passed**, включая pixel readback и fallback→native promotion с сохранением ID.
+- `native_ -- --ignored`: **10 passed**; `gpu_bindless_bc_sampling_and_fallback -- --ignored`: **1 passed**.
+- `cargo clippy -j16 -p graphon_render --lib`: PASS с предупреждениями, `cargo fmt --all -- --check`: PASS.
+- Release не запускался. Сопоставимый A/B профиль `test_terrain` по FPS, CPU/GPU timings и полная драйверная VRAM этим синтетическим GPU-тестом **не подтверждены**.
 
 Документ описывает фактический поддерживаемый runtime-путь и ограничения, а не объявляет полную миграцию всех видов Shader Graph ресурсов завершённой.

@@ -6155,10 +6155,27 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         let old_color_fallback = compact.then(|| old_fallback(TextureRole::Color, library.len()));
         let old_data_fallback =
             compact.then(|| old_fallback(TextureRole::Data, data_library.len()));
-        let native = if compact || self.gpu_texture_descriptors.native_enabled() {
+        // Phase A: metadata-only pool membership and native slot arbitration.
+        let (selected_color, selected_data);
+        let addressable_native = compact || self.gpu_texture_descriptors.native_enabled();
+        let native = if addressable_native {
             self.physical_texture_pools
-                .sync(device, queue, library, data_library)
+                .plan(device, queue, library, data_library);
+            (selected_color, selected_data) = self.gpu_texture_descriptors.plan_slots(
+                &self.physical_texture_pools,
+                library.len(),
+                data_library.len(),
+            );
+            self.physical_texture_pools.commit_selected(
+                device,
+                queue,
+                library,
+                data_library,
+                &selected_color,
+                &selected_data,
+            )
         } else {
+            (selected_color, selected_data) = (Vec::new(), Vec::new());
             Default::default()
         };
         let initial_descriptors = self.gpu_texture_descriptors.sync(
@@ -6547,6 +6564,13 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         if descriptors.bind_group_rebuilt || initial_descriptors.bind_group_rebuilt {
             self.rebind_native_material_groups(device);
         }
+        if addressable_native {
+            // Fallback uploads and descriptor writes are queued before retirement.
+            self.physical_texture_pools
+                .retire_unselected(&selected_color, &selected_data);
+            self.gpu_texture_descriptors
+                .acknowledge_unselected_retirement(&self.physical_texture_pools);
+        }
         (
             color_updates,
             data_updates,
@@ -6599,13 +6623,28 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 TextureRole::Data,
                 data_indices,
             );
-            let native = self.physical_texture_pools.sync_dirty(
+            self.physical_texture_pools.plan_dirty(
                 device,
                 queue,
                 colors,
                 data,
                 color_indices,
                 data_indices,
+            );
+            let (selected_color, selected_data) = self.gpu_texture_descriptors.plan_slots_dirty(
+                &self.physical_texture_pools,
+                colors.len(),
+                data.len(),
+                color_indices,
+                data_indices,
+            );
+            let native = self.physical_texture_pools.commit_selected(
+                device,
+                queue,
+                colors,
+                data,
+                &selected_color,
+                &selected_data,
             );
             let descriptors = self.gpu_texture_descriptors.sync_dirty(
                 device,
@@ -6648,7 +6687,12 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 || data_changed
                 || fallback_capacity_changed
             {
-                // sync_dirty has already published the new fallback mapping.
+                // sync_dirty may already have rebound native TextureViews.
+                // Publish those views to frame/shadow groups before a second
+                // full ensure sees an unchanged descriptor-table revision.
+                if descriptors.bind_group_rebuilt {
+                    self.rebind_native_material_groups(device);
+                }
                 // Force the full remap to re-upload previously resident
                 // fallback slices at their NEW layers (also for untouched
                 // TextureIds whose compact layers were renumbered).
@@ -6678,6 +6722,10 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 data_indices.iter().copied(),
                 Some((&self.gpu_texture_descriptors, TextureRole::Data)),
             );
+            self.physical_texture_pools
+                .retire_unselected(&selected_color, &selected_data);
+            self.gpu_texture_descriptors
+                .acknowledge_unselected_retirement(&self.physical_texture_pools);
             return (
                 color_updates,
                 data_updates,
@@ -6708,18 +6756,33 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             data_indices.iter().copied(),
             None,
         );
-        let native = if self.gpu_texture_descriptors.material_enabled()
-            || self.gpu_texture_descriptors.native_enabled()
-        {
-            self.physical_texture_pools.sync_dirty(
+        let (selected_color, selected_data);
+        let native = if self.gpu_texture_descriptors.native_enabled() {
+            self.physical_texture_pools.plan_dirty(
                 device,
                 queue,
                 colors,
                 data,
                 color_indices,
                 data_indices,
+            );
+            (selected_color, selected_data) = self.gpu_texture_descriptors.plan_slots_dirty(
+                &self.physical_texture_pools,
+                colors.len(),
+                data.len(),
+                color_indices,
+                data_indices,
+            );
+            self.physical_texture_pools.commit_selected(
+                device,
+                queue,
+                colors,
+                data,
+                &selected_color,
+                &selected_data,
             )
         } else {
+            (selected_color, selected_data) = (Vec::new(), Vec::new());
             Default::default()
         };
         let descriptors = self.gpu_texture_descriptors.sync_dirty(
@@ -6736,6 +6799,12 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         );
         if descriptors.bind_group_rebuilt {
             self.rebind_native_material_groups(device);
+        }
+        if self.gpu_texture_descriptors.native_enabled() {
+            self.physical_texture_pools
+                .retire_unselected(&selected_color, &selected_data);
+            self.gpu_texture_descriptors
+                .acknowledge_unselected_retirement(&self.physical_texture_pools);
         }
         (
             color_updates,

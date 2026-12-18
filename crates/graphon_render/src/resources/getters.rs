@@ -11,6 +11,16 @@ pub struct MaterialTextureMemory {
     pub fallback_only_bytes: u64,
     /// RGBA layers whose logical ID also has a physical pool allocation.
     pub compatibility_duplicate_bytes: u64,
+    pub native_resident_texture_count: usize,
+    pub fallback_resident_texture_count: usize,
+    pub native_pool_count: usize,
+    pub unresident_pool_candidate_count: usize,
+    pub evicted_pool_count_total: u64,
+    pub promoted_pool_count_total: u64,
+    pub unused_native_pool_capacity_bytes: u64,
+    /// Allocated native pools that are absent from all descriptor slots.
+    /// Must be zero after the residency transaction settles.
+    pub unaddressable_native_pool_bytes: u64,
 }
 
 impl MaterialTextureMemory {
@@ -92,6 +102,8 @@ impl FrameResources {
         let (colors, data) = table.counts();
         let mut fallback = 0u64;
         let mut duplicates = 0u64;
+        let mut native_textures = 0usize;
+        let mut fallback_textures = 0usize;
         for (role, count, capacity) in [
             (TextureRole::Color, colors, self.material_tex_layers),
             (TextureRole::Data, data, self.material_data_tex_layers),
@@ -100,9 +112,13 @@ impl FrameResources {
                 let Some(desc) = table.descriptor(role, id) else {
                     continue;
                 };
+                if desc.slot_plus_one != 0 && self.native_texture_location(role, id).is_some() {
+                    native_textures += 1;
+                }
                 if !has_rgba_layer(table.material_enabled(), id, desc, capacity) {
                     continue;
                 }
+                fallback_textures += 1;
                 if self.native_texture_location(role, id).is_some() {
                     duplicates += 1;
                 } else {
@@ -111,11 +127,24 @@ impl FrameResources {
             }
         }
         let bytes = rgba_layer_bytes();
+        let (evictions, promotions) = self.physical_texture_pools.lifecycle_totals();
         MaterialTextureMemory {
             native_reserved_bytes: self.native_texture_pool_reserved_bytes(),
             rgba_reserved_bytes: self.legacy_rgba_reserved_bytes(),
             fallback_only_bytes: fallback * bytes,
             compatibility_duplicate_bytes: duplicates * bytes,
+            native_resident_texture_count: native_textures,
+            fallback_resident_texture_count: fallback_textures,
+            native_pool_count: self.physical_texture_pools.pool_count(),
+            unresident_pool_candidate_count: self
+                .physical_texture_pools
+                .unresident_candidate_count(),
+            evicted_pool_count_total: evictions,
+            promoted_pool_count_total: promotions,
+            unused_native_pool_capacity_bytes: self.physical_texture_pools.unused_capacity_bytes(),
+            unaddressable_native_pool_bytes: self
+                .physical_texture_pools
+                .unaddressable_reserved_bytes(|id| table.has_selected_pool(id)),
         }
     }
 
@@ -1105,9 +1134,32 @@ mod memory_tests {
                     assert_eq!(bound as u32, i.min(slots));
                 }
                 let memory = resources.material_texture_memory();
-                assert_eq!(memory.fallback_only_bytes, 4 * 1_398_100);
+                assert_eq!(
+                    memory.fallback_only_bytes,
+                    u64::from(4 + 2 * overflow) * 1_398_100,
+                    "overflow must reside only in fallback, never in both pools"
+                );
                 assert_eq!(memory.unused_rgba_bytes(), 0);
-                assert_eq!(memory.native_reserved_bytes, 8 * u64::from(i * (i + 1)));
+                let native_pools = i.min(slots);
+                assert_eq!(memory.native_pool_count, (2 * native_pools) as usize);
+                assert_eq!(
+                    memory.native_resident_texture_count,
+                    (2 * native_pools) as usize
+                );
+                assert_eq!(
+                    memory.fallback_resident_texture_count,
+                    (4 + 2 * overflow) as usize
+                );
+                assert_eq!(
+                    memory.unresident_pool_candidate_count,
+                    (2 * overflow) as usize
+                );
+                assert_eq!(memory.unaddressable_native_pool_bytes, 0);
+                assert_eq!(
+                    memory.native_reserved_bytes,
+                    8 * u64::from(native_pools * (native_pools + 1)),
+                    "only selected native pools may retain GPU backing"
+                );
                 assert_eq!(
                     memory.total_reserved_bytes(),
                     memory.native_reserved_bytes + memory.rgba_reserved_bytes
@@ -1119,7 +1171,8 @@ mod memory_tests {
                 );
                 assert_eq!(
                     resources.legacy_rgba_compatibility_duplicate_bytes(),
-                    u64::from(2 * overflow) * 1_398_100
+                    0,
+                    "overflow must not retain an unaddressable native allocation"
                 );
             }
         }
