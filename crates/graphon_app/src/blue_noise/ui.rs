@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum PreviewMode {
     Raw,
     Gradient,
@@ -72,20 +72,27 @@ impl Job {
                 &params,
                 gpu.as_ref().map(|(d, q)| (d, q)),
                 |value| {
-                    write_progress.store((value * 1000.0) as u32, Ordering::Relaxed);
+                    write_progress.store((value * 950.0) as u32, Ordering::Relaxed);
                 },
                 || read_cancel.load(Ordering::Relaxed),
             )
-            .map(|(texture, timing)| {
+            .and_then(|(texture, timing)| {
+                if read_cancel.load(Ordering::Relaxed) {
+                    return Err("Generation cancelled".into());
+                }
                 let start = std::time::Instant::now();
                 let analysis = analysis::analyze(&texture);
                 let fft_ms = start.elapsed().as_secs_f64() * 1000.0;
-                Finished {
+                if read_cancel.load(Ordering::Relaxed) {
+                    return Err("Generation cancelled".into());
+                }
+                write_progress.store(1000, Ordering::Relaxed);
+                Ok(Finished {
                     texture,
                     analysis,
                     timing,
                     fft_ms,
-                }
+                })
             });
             let _ = sender.send(result);
         });
@@ -96,6 +103,26 @@ impl Job {
             comparison,
         }
     }
+}
+/// Editor settings, never pixel buffers or GPU handles. Missing field in older projects is None.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WindowPrefs {
+    pub open: bool,
+    folder: String,
+    editing: Option<PathBuf>,
+    params: Parameters,
+    secondary_algorithm: Algorithm,
+    display: PreviewMode,
+    frame: usize,
+    strength: f32,
+    exposure: f32,
+    gamma: f32,
+    zoom: f32,
+    display_scale: f32,
+    accumulation: u32,
+    animated: bool,
+    filtered: bool,
+    use_gpu: bool,
 }
 pub struct WindowState {
     pub asset_folder: String,
@@ -170,12 +197,79 @@ impl WindowState {
             export_path: default_path.to_string_lossy().to_string(),
         }
     }
+    pub fn snapshot(&self, open: bool) -> WindowPrefs {
+        WindowPrefs {
+            open,
+            folder: self.asset_folder.clone(),
+            editing: self.editing.clone(),
+            params: self.params.clone(),
+            secondary_algorithm: self.secondary_algorithm,
+            display: self.display,
+            frame: self.frame,
+            strength: self.strength,
+            exposure: self.exposure,
+            gamma: self.gamma,
+            zoom: self.zoom,
+            display_scale: self.display_scale,
+            accumulation: self.accumulation,
+            animated: self.animated,
+            filtered: self.filtered,
+            use_gpu: self.use_gpu,
+        }
+    }
+    pub fn open_with_prefs(folder: &str, prefs: Option<&WindowPrefs>) -> Self {
+        let mut state = Self::new(folder);
+        if let Some(p) = prefs {
+            state.apply(p);
+        }
+        state
+    }
+    fn apply(&mut self, p: &WindowPrefs) {
+        if p.params.validate().is_err() {
+            return;
+        }
+        self.params = p.params.clone();
+        self.secondary_algorithm = p.secondary_algorithm;
+        self.display = p.display;
+        self.frame = p.frame;
+        self.strength = p.strength;
+        self.exposure = p.exposure;
+        self.gamma = p.gamma;
+        self.zoom = p.zoom;
+        self.display_scale = p.display_scale;
+        self.accumulation = p.accumulation;
+        self.animated = p.animated;
+        self.filtered = p.filtered;
+        self.use_gpu = p.use_gpu;
+        self.accumulation = self.accumulation.clamp(1, 64);
+    }
+    pub fn restore(p: &WindowPrefs) -> Self {
+        let mut state = match p.editing.as_ref().filter(|path| {
+            path.starts_with(crate::content_browser::ROOT)
+                && !path
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+        }) {
+            Some(path) => Self::from_asset(path).unwrap_or_else(|e| {
+                let mut s = Self::new(&p.folder);
+                s.error = Some(e);
+                s
+            }),
+            None => Self::new(&p.folder),
+        };
+        state.apply(p);
+        state
+    }
     pub fn from_asset(path: &Path) -> Result<Self, String> {
         let params = crate::asset_ids::blue_noise_parameters_of(path)
             .ok_or("This texture has no Blue Noise generation metadata")?;
         let texture = codec::import(path)?;
-        if texture.parameters.size != params.size {
-            return Err("Saved noise metadata and texture resolution differ".into());
+        params.validate()?;
+        if texture.width() != params.size as usize
+            || texture.layers() != params.frame_count()
+            || texture.parameters.bit_depth != params.bit_depth
+        {
+            return Err("Saved noise metadata does not match the stored dimensions, layer count or bit depth".into());
         }
         let mut texture = texture;
         texture.parameters = params.clone();
@@ -204,17 +298,21 @@ impl WindowState {
             return;
         }
         self.error = None;
-        let mut params = self.params.clone();
-        if comparison {
-            params.algorithm = self.secondary_algorithm;
-        }
+        let params = if comparison {
+            let Some(first) = &self.first else {
+                self.error = Some("Generate A before comparing".into());
+                return;
+            };
+            Parameters {
+                algorithm: self.secondary_algorithm,
+                ..first.texture.parameters.clone()
+            }
+        } else {
+            self.params.clone()
+        };
         if let Err(e) = params.validate() {
             self.error = Some(e);
             return;
-        }
-        if !comparison {
-            self.first = None;
-            self.second = None;
         }
         self.job = Some(Job::new(
             params,
@@ -228,7 +326,14 @@ impl WindowState {
             .job
             .as_ref()
             .and_then(|job| match job.receiver.try_recv() {
-                Ok(value) => Some((job.comparison, value)),
+                Ok(value) => Some((
+                    job.comparison,
+                    if job.cancel.load(Ordering::Relaxed) {
+                        Err("Generation cancelled".into())
+                    } else {
+                        value
+                    },
+                )),
                 Err(mpsc::TryRecvError::Disconnected) => {
                     Some((job.comparison, Err("Generator worker disconnected".into())))
                 }
@@ -242,6 +347,8 @@ impl WindowState {
                         self.second = Some(value);
                     } else {
                         self.first = Some(value);
+                        self.second = None;
+                        self.frame = 0;
                     }
                     self.invalidate_images();
                     self.message = "Generation finished".into();
@@ -278,77 +385,88 @@ impl WindowState {
         comparison: Option<&Texture>,
     ) -> egui::ColorImage {
         let n = texture.width();
-        let tile = if mode == PreviewMode::Tiled { 4 } else { 1 };
-        let width = n * tile;
-        let mut raw = Vec::with_capacity(width * width * 4);
-        let plane = n * n;
+        let width = n * if mode == PreviewMode::Tiled { 4 } else { 1 };
+        let sample = |tex: &Texture, t: usize, x: usize, y: usize| -> f32 {
+            let side = tex.width();
+            // Scale the mask footprint on the simulated scene; zoom magnifies the final image.
+            let (x, y) = if matches!(mode, PreviewMode::Raw | PreviewMode::Tiled) {
+                (x, y)
+            } else {
+                (
+                    (x as f32 / display_scale.max(0.25)) as usize,
+                    (y as f32 / display_scale.max(0.25)) as usize,
+                )
+            };
+            tex.pixels[(t % tex.layers()) * side * side + (y % side) * side + x % side] as f32
+                / 65535.0
+        };
+        // One clean linear ramp, quantized to 32 levels; A and B share every scene setting.
+        let dither = |base: f32, jitter: f32| {
+            ((base + (jitter - 0.5) * strength).clamp(0.0, 1.0) * 31.0).round() / 31.0
+        };
+        let mut pixels = Vec::with_capacity(width * width);
         for y in 0..width {
             for x in 0..width {
                 let t = frame % texture.layers();
-                let index = t * plane + (y % n) * n + x % n;
-                let noise = texture.pixels[index] as f32 / 65535.0 - 0.5;
-                let coord = x as f32 / width as f32;
-                let base = match mode {
-                    PreviewMode::Raw | PreviewMode::Tiled => noise + 0.5,
-                    PreviewMode::Gradient => coord,
-                    PreviewMode::DarkGradient => coord * 0.12,
-                    PreviewMode::Midgray => 0.5,
+                let noise = sample(texture, t, x, y);
+                let u = x as f32 / (width - 1) as f32;
+                let v = y as f32 / (width - 1) as f32;
+                let value = match mode {
+                    PreviewMode::Raw | PreviewMode::Tiled => noise,
+                    PreviewMode::Gradient => dither(u, noise),
+                    PreviewMode::DarkGradient => dither(0.12 * u, noise),
+                    PreviewMode::Midgray => dither(0.5, noise),
                     PreviewMode::Alpha => {
-                        if (x / 16 + y / 16) % 2 == 0 {
-                            0.25
-                        } else {
-                            0.75
-                        }
+                        let bg = if (x / 8 + y / 8) % 2 == 0 { 0.25 } else { 0.75 };
+                        let coverage = (u + (noise - 0.5) * strength).clamp(0.0, 1.0);
+                        bg + (1.0 - bg) * (coverage * 7.0).round() / 7.0
                     }
-                    PreviewMode::Taa => 0.5,
-                    PreviewMode::Volume => 0.22 + 0.1 * (y as f32 / width as f32),
-                    PreviewMode::ErrorMap | PreviewMode::Difference => 0.0,
-                };
-                let amplitude = if matches!(mode, PreviewMode::Raw | PreviewMode::Tiled) {
-                    1.0
-                } else {
-                    strength
-                };
-                let temporal_scale = if mode == PreviewMode::Taa {
-                    1.0 / (accumulation.max(1) as f32).sqrt()
-                } else {
-                    1.0
-                };
-                if matches!(mode, PreviewMode::ErrorMap | PreviewMode::Difference) {
-                    let error = if mode == PreviewMode::ErrorMap {
-                        noise.abs() * strength
-                    } else {
-                        comparison
-                            .map(|reference| {
-                                let other_plane = reference.width() * reference.width();
-                                let other = reference.pixels[(frame % reference.layers())
-                                    * other_plane
-                                    + (y % n) * n
-                                    + x % n] as f32
-                                    / 65535.0
-                                    - 0.5;
-                                (noise - other).abs() * strength
+                    PreviewMode::Taa => {
+                        let layers = texture.layers();
+                        let count = if texture.parameters.temporal_tileable {
+                            accumulation.max(1) as usize
+                        } else {
+                            (accumulation.max(1) as usize).min(t + 1)
+                        };
+                        (0..count)
+                            .map(|k| {
+                                let layer = (t + layers - k % layers) % layers;
+                                dither(u, sample(texture, layer, x, y))
                             })
-                            .unwrap_or(0.0)
-                    };
-                    let v = (error * 8.0 * exposure * display_scale).clamp(0.0, 1.0);
-                    raw.extend_from_slice(&[
-                        (v * 255.0) as u8,
-                        ((1.0 - (v - 0.5).abs() * 2.0).max(0.0) * 180.0) as u8,
-                        ((1.0 - v) * 255.0) as u8,
-                        255,
-                    ]);
+                            .sum::<f32>()
+                            / count as f32
+                    }
+                    PreviewMode::Volume => {
+                        // Homogeneous absorption law, stratified integration of two density bands.
+                        let mut optical_depth = 0.0;
+                        let jitter = (0.5 + (noise - 0.5) * strength * 2.0).clamp(0.0, 1.0);
+                        for step in 0..8 {
+                            let z = (step as f32 + jitter) / 8.0;
+                            let d = z - (0.18 + 0.48 * u);
+                            let e = z - (0.70 - 0.32 * v);
+                            optical_depth +=
+                                (2.0 * (-95.0 * d * d).exp() + 1.3 * (-145.0 * e * e).exp()) / 8.0;
+                        }
+                        1.0 - (-optical_depth).exp()
+                    }
+                    PreviewMode::ErrorMap => (dither(u, noise) - u).abs() * 8.0,
+                    PreviewMode::Difference => comparison.map_or(0.0, |b| {
+                        let bx = x * b.width() / n;
+                        let by = y * b.width() / n;
+                        (dither(u, noise) - dither(u, sample(b, frame, bx, by))).abs() * 8.0
+                    }),
+                };
+                let mapped = if matches!(mode, PreviewMode::Raw | PreviewMode::Tiled) {
+                    value // Exact mask preview. Gamma/exposure apply to the simulated scene only.
                 } else {
-                    let visible =
-                        ((base + noise * amplitude * temporal_scale) * exposure * display_scale)
-                            .clamp(0.0, 1.0)
-                            .powf(1.0 / gamma.max(0.1));
-                    let v = (visible * 255.0).round() as u8;
-                    raw.extend_from_slice(&[v, v, v, 255]);
-                }
+                    (value * exposure)
+                        .clamp(0.0, 1.0)
+                        .powf(1.0 / gamma.max(0.1))
+                };
+                pixels.push((mapped * 255.0).round() as u8);
             }
         }
-        egui::ColorImage::from_rgba_unmultiplied([width, width], &raw)
+        egui::ColorImage::from_gray([width, width], &pixels)
     }
     fn ensure_images(&mut self, ctx: &egui::Context) {
         if let Some(a) = &self.first {
@@ -439,39 +557,35 @@ impl WindowState {
         path.set_extension(extension);
         self.error = None;
         let start = std::time::Instant::now();
-        let result = codec::export(&finished.texture, &path);
+        let result = if extension == "png" {
+            codec::encode_png_frame(&finished.texture, self.frame % finished.texture.layers())
+                .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()))
+        } else {
+            codec::export(&finished.texture, &path)
+        };
         self.last_export_ms = start.elapsed().as_secs_f64() * 1000.0;
         match result {
             Ok(()) => self.message = format!("Exported: {}", path.display()),
             Err(e) => self.error = Some(e),
         }
     }
-    fn save_asset(&mut self, world: &mut World, session: &mut EditorSession) {
-        let Some(finished) = &self.first else {
-            return;
-        };
-        let root = Path::new(crate::content_browser::ROOT);
-        let folder = root.join(&self.asset_folder);
-        if !folder.starts_with(root) || self.asset_folder.contains("..") {
-            self.error = Some("Invalid asset folder".into());
-            return;
-        }
-        if let Err(error) = std::fs::create_dir_all(&folder) {
-            self.error = Some(error.to_string());
-            return;
-        }
-        let ext = if finished.texture.layers() > 1 {
-            "ktx2"
-        } else {
-            "png"
-        };
-        let path = if let Some(existing) = self.editing.as_ref() {
+    /// Persist the exact generated snapshot. New arrays never replace a single-frame PNG.
+    fn persist_asset(
+        texture: &Texture,
+        folder: &Path,
+        editing: Option<&PathBuf>,
+    ) -> Result<PathBuf, String> {
+        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+        let ext = if texture.layers() > 1 { "ktx2" } else { "png" };
+        let path = if let Some(existing) = editing.filter(|p| {
+            !(texture.layers() > 1 && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")))
+        }) {
             existing.clone()
         } else {
             let suggested = format!(
                 "blue_noise_{}_{}.{}",
-                finished.texture.width(),
-                self.params.seed,
+                texture.width(),
+                texture.parameters.seed,
                 ext
             );
             let mut candidate = folder.join(&suggested);
@@ -479,8 +593,8 @@ impl WindowState {
             while candidate.exists() {
                 candidate = folder.join(format!(
                     "blue_noise_{}_{}_{}.{}",
-                    finished.texture.width(),
-                    self.params.seed,
+                    texture.width(),
+                    texture.parameters.seed,
                     number,
                     ext
                 ));
@@ -488,22 +602,44 @@ impl WindowState {
             }
             candidate
         };
-        let export_start = std::time::Instant::now();
-        let result = codec::export(&finished.texture, &path);
-        self.last_export_ms = export_start.elapsed().as_secs_f64() * 1000.0;
-        if let Err(e) = result {
-            self.error = Some(e);
-            return;
-        }
+
+        codec::export(texture, &path)?;
         if crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::Texture).is_none()
-            || !crate::asset_ids::set_blue_noise_parameters(&path, &self.params)
+            || !crate::asset_ids::set_blue_noise_parameters(&path, &texture.parameters)
         {
-            self.error = Some(format!(
+            return Err(format!(
                 "Texture saved, but metadata failed: {}",
                 path.display()
             ));
+        }
+
+        Ok(path)
+    }
+    fn save_asset(&mut self, world: &mut World, session: &mut EditorSession) {
+        let Some(finished) = &self.first else {
+            return;
+        };
+        let root = Path::new(crate::content_browser::ROOT);
+        let rel = Path::new(&self.asset_folder);
+        if rel.components().any(|c| {
+            !matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        }) {
+            self.error = Some("Invalid asset folder".into());
             return;
         }
+        let start = std::time::Instant::now();
+        let result = Self::persist_asset(&finished.texture, &root.join(rel), self.editing.as_ref());
+        self.last_export_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let path = match result {
+            Ok(path) => path,
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        };
         world.rescan_assets();
         session.browser.invalidate();
         self.editing = Some(path.clone());
@@ -513,6 +649,13 @@ impl WindowState {
     }
     fn settings(&mut self, ui: &mut egui::Ui) {
         ui.heading("Generation");
+        if self
+            .first
+            .as_ref()
+            .is_some_and(|f| f.texture.parameters != self.params)
+        {
+            ui.small("Draft settings differ. Generate to update preview and saved pixels.");
+        }
         egui::ComboBox::from_id_salt("blue_noise_algo")
             .selected_text(self.params.algorithm.label())
             .show_ui(ui, |ui| {
@@ -559,6 +702,7 @@ impl WindowState {
         if self.params.profile != before && self.params.profile != Profile::Custom {
             self.params.spectrum = super::Spectrum::preset(self.params.profile);
         }
+        let old_spectrum = self.params.spectrum.clone();
         ui.collapsing("Spectral optimizer", |ui| {
             let s = &mut self.params.spectrum;
             ui.add(
@@ -583,6 +727,9 @@ impl WindowState {
             ui.add(egui::Slider::new(&mut s.spatial_weight, 0.01..=5.0).text("Spatial weight"));
             ui.add(egui::Slider::new(&mut s.temporal_weight, 0.01..=5.0).text("Temporal weight"));
         });
+        if self.params.spectrum != old_spectrum {
+            self.params.profile = Profile::Custom;
+        }
         ui.collapsing("Viewing profile (CSF approximation)", |ui| {
             let v = &mut self.params.viewing;
             ui.add(egui::Slider::new(&mut v.distance_cm, 20.0..=150.0).text("Distance, cm"));
@@ -609,57 +756,68 @@ impl WindowState {
                 }
             });
         if self.display != before {
-            self.invalidate_images();
+            self.image_a = None;
+            self.image_b = None;
         }
         ui.horizontal(|ui| {
             if ui.checkbox(&mut self.filtered, "Filtered").changed() {
-                self.invalidate_images();
+                self.image_a = None;
+                self.image_b = None;
             }
             ui.checkbox(&mut self.animated, "Animated");
         });
-        if self.animated {
-            let frame_count = self.first.as_ref().map(|f| f.texture.layers()).unwrap_or(1);
+        let frame_count = self
+            .first
+            .iter()
+            .chain(self.second.iter())
+            .map(|f| f.texture.layers())
+            .max()
+            .unwrap_or(1);
+        if self.animated && frame_count > 1 {
             let frame = (ui.input(|i| i.time * 4.0) as usize) % frame_count;
             if self.frame != frame {
                 self.frame = frame;
-                self.invalidate_images();
+                self.image_a = None;
+                self.image_b = None;
             }
-            ui.ctx().request_repaint();
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
         }
-        let max_frame = self
-            .first
-            .as_ref()
-            .map(|f| f.texture.layers().saturating_sub(1))
-            .unwrap_or(0);
+        let max_frame = frame_count - 1;
         if ui
             .add(egui::Slider::new(&mut self.frame, 0..=max_frame).text("Frame index"))
             .changed()
         {
-            self.invalidate_images();
+            self.image_a = None;
+            self.image_b = None;
         }
         if ui
             .add(egui::Slider::new(&mut self.strength, 0.0..=0.5).text("Noise strength"))
             .changed()
         {
-            self.invalidate_images();
+            self.image_a = None;
+            self.image_b = None;
         }
         if ui
             .add(egui::Slider::new(&mut self.exposure, 0.1..=4.0).text("Exposure"))
             .changed()
         {
-            self.invalidate_images();
+            self.image_a = None;
+            self.image_b = None;
         }
         if ui
             .add(egui::Slider::new(&mut self.gamma, 1.0..=3.0).text("View gamma"))
             .changed()
         {
-            self.invalidate_images();
+            self.image_a = None;
+            self.image_b = None;
         }
         if ui
             .add(egui::Slider::new(&mut self.display_scale, 0.25..=4.0).text("Display scale"))
             .changed()
         {
-            self.invalidate_images();
+            self.image_a = None;
+            self.image_b = None;
         }
         ui.add(egui::Slider::new(&mut self.zoom, 0.5..=4.0).text("Zoom"));
         if self.display == PreviewMode::Taa
@@ -667,43 +825,47 @@ impl WindowState {
                 .add(egui::Slider::new(&mut self.accumulation, 1..=64).text("Accumulation frames"))
                 .changed()
         {
-            self.invalidate_images();
+            self.image_a = None;
+            self.image_b = None;
         }
         self.ensure_images(ui.ctx());
+        // A and B use identical texel magnification, including every tile of the 4x4 preview.
+        // Scroll the image, never expand the surrounding column or silently scale a large mask.
+        let preview = |ui: &mut egui::Ui, id: &str, handle: &egui::TextureHandle| {
+            let [w, h] = handle.size();
+            let extent = egui::vec2(w as f32, h as f32) * self.zoom;
+            egui::ScrollArea::both()
+                .id_salt(id)
+                .auto_shrink([false, true])
+                .max_height(280.0)
+                .show(ui, |ui| {
+                    ui.image((handle.id(), extent));
+                });
+        };
         if let Some(handle) = &self.image_a {
-            let side = (self.first.as_ref().unwrap().texture.width() as f32 * self.zoom)
-                .clamp(100.0, 600.0);
-            let side = if self.display == PreviewMode::Tiled {
-                (side * 1.1).min(600.0)
-            } else {
-                side
-            };
             ui.label("A");
-            ui.image((handle.id(), egui::vec2(side, side)));
+            preview(ui, "noise_pan_a", handle);
         } else {
             ui.label("Generate a mask to see its preview.");
         }
-        if let Some(handle) = &self.image_b {
-            ui.label(format!("B: {}", self.secondary_algorithm.label()));
-            let side = self
-                .first
-                .as_ref()
-                .map(|f| f.texture.width() as f32 * self.zoom)
-                .unwrap_or(256.0);
-            let side = side.clamp(100.0, 600.0);
-            ui.image((handle.id(), egui::vec2(side, side)));
+        if let (Some(b), Some(handle)) = (&self.second, &self.image_b) {
+            ui.label(format!("B: {}", b.texture.parameters.algorithm.label()));
+            preview(ui, "noise_pan_b", handle);
         }
         if self.display == PreviewMode::Difference && self.second.is_none() {
             ui.label("Generate comparison texture B to view the difference.");
         }
         if matches!(self.display, PreviewMode::Taa | PreviewMode::Volume) {
             ui.small(
-                "Synthetic preview: not a measurement of in-game TAA or volumetric rendering.",
+                "Synthetic preview, not an in-game measurement. TAA accumulates actual slices; a static 2D mask repeats the same sample.",
             );
         }
     }
     fn diagnostic(&mut self, ui: &mut egui::Ui) {
         ui.heading("Measured FFT");
+        if self.first.as_ref().is_some_and(|f| f.texture.layers() > 1) {
+            ui.small("Spatial diagnostics: slice 0; temporal correlation: all slices.");
+        }
         if let Some(handle) = &self.spectrum {
             ui.image((handle.id(), egui::vec2(220.0, 220.0)));
         }
@@ -855,7 +1017,10 @@ pub fn show(ctx: &egui::Context, world: &mut World, session: &mut EditorSession)
                     if ui.button("Generate / Regenerate").clicked() {
                         state.generate(false);
                     }
-                    if ui.button("Compare").clicked() {
+                    if ui
+                        .add_enabled(state.first.is_some(), egui::Button::new("Compare"))
+                        .clicked()
+                    {
                         state.generate(true);
                     }
                 } else {
@@ -880,14 +1045,24 @@ pub fn show(ctx: &egui::Context, world: &mut World, session: &mut EditorSession)
                 if ui.button("Save Asset").clicked() {
                     state.save_asset(world, session);
                 }
-                if ui.button("Export PNG").clicked() {
+                if ui
+                    .button(
+                        if state.first.as_ref().is_some_and(|f| f.texture.layers() > 1) {
+                            "Export frame PNG"
+                        } else {
+                            "Export PNG"
+                        },
+                    )
+                    .clicked()
+                {
                     state.export("png");
                 }
                 if ui.button("Export KTX2").clicked() {
                     state.export("ktx2");
                 }
                 if ui.button("Reset Settings").clicked() {
-                    state.params = Parameters::default();
+                    let defaults = WindowState::new(&state.asset_folder).snapshot(false);
+                    state.apply(&defaults);
                     state.invalidate_images();
                 }
             });
@@ -904,12 +1079,183 @@ pub fn show(ctx: &egui::Context, world: &mut World, session: &mut EditorSession)
         });
     if opened {
         session.blue_noise_generator = Some(state);
+    } else {
+        session.browser.settings.ui.blue_noise = Some(state.snapshot(false));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_slice_tile_history_and_difference() {
+        let p = Parameters {
+            size: 16,
+            layers: 8,
+            algorithm: Algorithm::Spatiotemporal,
+            ..Parameters::default()
+        };
+        let mut tex = Texture {
+            parameters: p,
+            pixels: vec![0; 16 * 16 * 8],
+        };
+        for layer in 0..8 {
+            for k in 0..256 {
+                tex.pixels[layer * 256 + k] = ((k + layer * 31) % 256) as u16 * 257;
+            }
+        }
+        let show = |mode, frame, n, comparison| {
+            WindowState::create_preview(&tex, frame, mode, 0.5, 1.0, 1.0, 1.0, n, comparison)
+        };
+        let raw = show(PreviewMode::Raw, 3, 1, None);
+        let tile = show(PreviewMode::Tiled, 3, 1, None);
+        for y in 0..64 {
+            for x in 0..64 {
+                assert_eq!(tile[(x, y)], raw[(x % 16, y % 16)]);
+                assert_eq!(
+                    raw[(x % 16, y % 16)].r(),
+                    (tex.pixels[3 * 256 + (y % 16) * 16 + x % 16] / 257) as u8
+                );
+            }
+        }
+        let history = show(PreviewMode::Taa, 2, 2, None);
+        let now = show(PreviewMode::Taa, 2, 1, None);
+        let prev = show(PreviewMode::Taa, 1, 1, None);
+        assert!(now.pixels != prev.pixels);
+        for (i, c) in history.pixels.iter().enumerate() {
+            assert!(
+                (2 * i32::from(c.r())
+                    - i32::from(now.pixels[i].r())
+                    - i32::from(prev.pixels[i].r()))
+                .abs()
+                    <= 2
+            );
+        }
+        assert!(show(PreviewMode::Difference, 3, 1, Some(&tex))
+            .pixels
+            .iter()
+            .all(|c| c.r() == 0));
+        assert!(
+            show(PreviewMode::Volume, 0, 1, None).pixels
+                != show(PreviewMode::Volume, 4, 1, None).pixels
+        );
+    }
+    #[test]
+    fn generator_preferences_restore_without_starting_a_job() {
+        let mut w = WindowState::new("textures");
+        w.params.seed = 456;
+        w.strength = 0.25;
+        w.filtered = true;
+        w.display = PreviewMode::Taa;
+        let mut editor = crate::editor::test_session();
+        editor.blue_noise_generator = Some(w);
+        let saved = serde_yaml_ng::to_string(&editor.ui_snapshot()).unwrap();
+        let recovered = serde_yaml_ng::from_str(&saved).unwrap();
+        let mut editor = crate::editor::test_session();
+        editor.apply_ui_settings(&recovered, &Default::default(), false, false);
+        let restored = editor.blue_noise_generator.unwrap();
+        assert_eq!(
+            (
+                restored.params.seed,
+                restored.strength,
+                restored.filtered,
+                restored.display
+            ),
+            (456, 0.25, true, PreviewMode::Taa)
+        );
+        assert!(restored.job.is_none());
+    }
+    #[test]
+    fn compare_uses_published_snapshot_and_cancel_preserves_a() {
+        let mut w = WindowState::new("textures");
+        w.params.size = 16;
+        w.params.algorithm = Algorithm::White;
+        let ctx = egui::Context::default();
+        let wait = |w: &mut WindowState| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while w.job.is_some() && std::time::Instant::now() < deadline {
+                w.poll(&ctx);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(w.job.is_none());
+        };
+        w.generate(false);
+        wait(&mut w);
+        let p = w.params.clone();
+        w.params.size = 32;
+        w.params.seed += 1;
+        w.secondary_algorithm = Algorithm::InterleavedGradient;
+        w.generate(true);
+        wait(&mut w);
+        assert_eq!(
+            w.second.as_ref().unwrap().texture.parameters,
+            Parameters {
+                algorithm: Algorithm::InterleavedGradient,
+                ..p.clone()
+            }
+        );
+        w.generate(false);
+        w.job
+            .as_ref()
+            .unwrap()
+            .cancel
+            .store(true, Ordering::Relaxed);
+        wait(&mut w);
+        assert_eq!(w.first.as_ref().unwrap().texture.parameters, p);
+        assert!(w.second.is_some());
+    }
+    #[test]
+    fn array_save_preserves_the_original_png_and_reuses_array_uid() {
+        let dir = std::env::temp_dir().join(format!(
+            "blue-persist-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut p = Parameters {
+            algorithm: Algorithm::White,
+            size: 16,
+            layers: 8,
+            ..Default::default()
+        };
+        let first = super::super::generate(&p, |_| {}, || false).unwrap();
+        let orig = WindowState::persist_asset(&first, &dir, None).unwrap();
+        let uid = |path: &Path| {
+            crate::asset_ids::ensure_uid(path, crate::asset_ids::MetaKind::Texture).unwrap()
+        };
+        let original_uid = uid(&orig);
+        let material =
+            crate::texture_import::load_material_asset_at("authored.png", &orig).unwrap();
+        let native = material
+            .scalar
+            .expect("authored R8 PNG must remain a native scalar source");
+        assert_eq!(native.format, wgpu::TextureFormat::R8Unorm);
+        assert_eq!(native.levels[0], first.quantized());
+        p.algorithm = Algorithm::Spatiotemporal;
+        p.seed += 1;
+        p.bit_depth = BitDepth::R16;
+        let next = super::super::generate(&p, |_| {}, || false).unwrap();
+        let array = WindowState::persist_asset(&next, &dir, Some(&orig)).unwrap();
+        let id = uid(&array);
+        assert!(array.extension().unwrap().eq_ignore_ascii_case("ktx2"));
+        assert_ne!(original_uid, id);
+        assert_eq!(uid(&orig), original_uid);
+        assert!(codec::import(&orig).unwrap().pixels == first.pixels);
+        assert_eq!(
+            WindowState::persist_asset(&next, &dir, Some(&array)).unwrap(),
+            array
+        );
+        assert_eq!(uid(&array), id);
+        let reopened = WindowState::from_asset(&array).unwrap();
+        assert_eq!(reopened.params, p);
+        assert_eq!(reopened.first.as_ref().unwrap().texture.pixels, next.pixels);
+        p.layers = 64;
+        assert!(crate::asset_ids::set_blue_noise_parameters(&array, &p));
+        assert!(WindowState::from_asset(&array).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn new_generator_has_known_defaults() {
         let s = WindowState::new("textures");
@@ -1036,8 +1382,8 @@ mod tests {
             size_in_pixels: size,
             pixels_per_point: 1.0,
         };
-        let mut buttons: [Option<egui::Pos2>; 2] = [None, None];
-        for frame in 0..9 {
+        let mut buttons: [Option<egui::Pos2>; 3] = [None, None, None];
+        for frame in 0..12 {
             let mut raw = egui::RawInput::default();
             raw.time = Some(frame as f64 * 0.1);
             raw.screen_rect = Some(egui::Rect::from_min_size(
@@ -1045,8 +1391,14 @@ mod tests {
                 egui::vec2(size[0] as f32, size[1] as f32),
             ));
             // Production defaults to CPU. Reach GPU generation through the actual checkbox and button.
-            if (2..=5).contains(&frame) {
-                let target = if frame < 4 { 0 } else { 1 };
+            if (2..=5).contains(&frame) || (8..=9).contains(&frame) {
+                let target = if frame < 4 {
+                    0
+                } else if frame < 8 {
+                    1
+                } else {
+                    2
+                };
                 let pos = buttons[target].expect("editor action visible after sizing");
                 raw.events.push(egui::Event::PointerMoved(pos));
                 raw.events.push(egui::Event::PointerButton {
@@ -1061,7 +1413,7 @@ mod tests {
             let mut out = ctx.run_ui(raw, |ui| show(ui, &mut world, &mut session));
             for clipped in &out.shapes {
                 if let egui::epaint::Shape::Text(t) = &clipped.shape {
-                    for (i, label) in ["Use GPU compute", "Generate / Regenerate"]
+                    for (i, label) in ["Use GPU compute", "Generate / Regenerate", "Compare"]
                         .iter()
                         .enumerate()
                     {
@@ -1103,7 +1455,25 @@ mod tests {
                     super::super::GenerationBackend::GpuFourier
                 );
             }
-            if frame == 8 {
+            if frame == 9 {
+                let state = session.blue_noise_generator.as_mut().unwrap();
+                assert!(
+                    state.job.as_ref().is_some_and(|j| j.comparison),
+                    "Compare did not schedule B"
+                );
+                for _ in 0..2000 {
+                    state.poll(&ctx);
+                    if state.job.is_none() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                let a = state.first.as_ref().unwrap();
+                let b = state.second.as_ref().unwrap();
+                assert_eq!(a.texture.parameters.seed, b.texture.parameters.seed);
+                assert_ne!(a.texture.pixels, b.texture.pixels);
+            }
+            if frame == 11 {
                 fn clash(s: &egui::epaint::Shape) -> bool {
                     match s {
                         egui::epaint::Shape::Text(t) => {

@@ -1621,7 +1621,10 @@ fn browser_body_ui(
                         ui.menu_button("Создать → Текстура ▸", |ui| {
                             if ui.button("Blue Noise").clicked() {
                                 session.blue_noise_generator =
-                                    Some(crate::blue_noise::ui::WindowState::new(&cwd));
+                                    Some(crate::blue_noise::ui::WindowState::open_with_prefs(
+                                        &cwd,
+                                        session.browser.settings.ui.blue_noise.as_ref(),
+                                    ));
                                 ui.close();
                             }
                         });

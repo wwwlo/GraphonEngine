@@ -90,6 +90,51 @@ or Compare. Per-job FFT scratch, GPU buffers and bind groups are reused
 across projection sweeps; each sweep still requires a host transfer for
 rank redistribution. Small textures do not necessarily benefit.
 
+## Authoring and shipping examples
+
+Open **Content Browser → Create → Texture → Blue Noise**. Generate A, choose
+a second algorithm, then Compare. B inherits the published A seed, precision,
+resolution, spectral/viewing settings and STBN layer budget, not pending
+edits in the left pane. Cancel leaves the last completed A/B usable. Save
+writes the recipe that produced the pixels (including generation version),
+not the pending draft. Older recipes without a version map to version 1.
+
+Raw is the selected slice rounded to display bytes, Tiled repeats it exactly
+4×4. The gradient/dark/mid-gray cases quantize a known linear target; Difference
+compares the two dithered targets, and Error compares each with its clean ramp.
+TAA averages the actual past samples; a static 2D texture stays static. The
+volumetric model integrates absorption through two density bands at eight jittered
+steps. These are synthetic visibility experiments, not timings or quality scores
+for the game renderer. Display Scale changes mask footprint in the scene;
+Zoom changes magnification. STBN spatial FFT/histogram use slice 0; temporal
+correlation uses the volume. A/B images update without recomputing their FFTs.
+
+Save creates an editable texture in the current Content Browser folder, reusing
+the UID on regeneration. Changing an existing PNG to a multi-slice result creates
+a **new KTX2 sibling** instead of flattening the data or overwriting the PNG.
+Export PNG on an array exports the explicitly selected frame; Export KTX2
+preserves the array. Reopening from the browser checks stored dimensions, depth
+and layer count. Editor settings persist preview controls and the draft; an open
+saved asset reopens from disk. Unsaved image buffers and jobs are not persisted
+or silently regenerated.
+
+- **Geometry material:** open `scenes/blue_noise_material.ges`. Its cube uses
+  `materials/blue_noise_classic.gmat`, the existing unlit Surface Shader Graph
+  and the authored 16² Classic mask. This exercises the stock color-material
+  path, not native 16-bit array sampling on arbitrary Surface resources.
+- **Render Graph:** `shader_graphs/examples/blue_noise_stbn.gsg` is a free
+  compute graph for the scene compute stack. It binds
+  `textures/blue_noise_stbn.ktx2` as `texture_2d_array<f32>` and writes a
+  mosaic of slices to `chain_out`. In a one-pass stack this is the SSAO target;
+  use it as an inspection/example pass, **not** as an ambient occlusion estimator.
+  Both example textures carry generator metadata. Authored R8 gray PNG masks,
+  raw gray PNG16 and supported KTX2 retain scalar payloads in the cooked cache.
+  Ordinary, non-authored PNG8 import policies are unchanged.
+- Stock geometry Surface layouts do not accept arbitrary declared
+  `texture_2d_array` resources. For native R16/STBN layer selection use a free
+  compute/lighting graph; don't use the legacy color-material preview as a
+  precision reference.
+
 ## Validation
 
 See [measured acceptance, commands and scope](BLUE_NOISE_ACCEPTANCE.md).

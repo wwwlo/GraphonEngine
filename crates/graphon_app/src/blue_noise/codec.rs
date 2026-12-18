@@ -268,7 +268,13 @@ pub fn export(texture: &Texture, path: &Path) -> Result<(), String> {
         .unwrap_or_default()
         .to_ascii_lowercase();
     let bytes = match ext.as_str() {
-        "png" => encode_png_frame(texture, 0)?,
+        "png" if texture.layers() == 1 => encode_png_frame(texture, 0)?,
+        "png" => {
+            return Err(
+                "PNG stores one frame; select a frame explicitly or use KTX2 for a full array"
+                    .into(),
+            )
+        }
         "ktx2" => encode_ktx2(texture)?,
         _ => return Err("Use .png or .ktx2".into()),
     };
@@ -311,6 +317,8 @@ mod tests {
                 let ktx = decode_ktx2(&encode_ktx2(&image).unwrap()).unwrap();
                 assert_eq!(ktx.quantized(), image.quantized());
                 assert_eq!(ktx.layers(), image.layers());
+                let again = decode_ktx2(&encode_ktx2(&ktx).unwrap()).unwrap();
+                assert_eq!(again.quantized(), image.quantized());
                 assert_eq!(ktx.parameters.size, p.size);
                 assert_eq!(ktx.parameters.bit_depth, p.bit_depth);
                 let png = decode_png(&encode_png_frame(&image, 0).unwrap()).unwrap();

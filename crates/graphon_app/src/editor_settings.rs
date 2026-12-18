@@ -92,6 +92,8 @@ impl Default for WindowPrefs {
 // Без Eq: float_rects (39e) несёт f32 — PartialEq достаточно.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct UiPrefs {
+    #[serde(default)]
+    pub blue_noise: Option<crate::blue_noise::ui::WindowPrefs>,
     /// Весь UI редактора показан (F1).
     #[serde(default = "default_true")]
     pub visible: bool,
@@ -292,6 +294,7 @@ impl Default for UiPrefs {
     /// открыты, кроме браузера и графов (они закрыты).
     fn default() -> Self {
         Self {
+            blue_noise: None,
             visible: true,
             main_open: true,
             history_open: true,

@@ -208,6 +208,10 @@ pub fn tex_settings_fingerprint(s: &TextureSettings) -> u64 {
     bytes.push(u8::from(s.invert_g));
     bytes.push(u8::from(s.gamma_mips));
     bytes.extend_from_slice(s.quality.as_bytes());
+    // Authored masks have a native scalar runtime contract; toggling provenance changes the cache type.
+    if s.blue_noise.is_some() {
+        bytes.extend_from_slice(b"blue-noise-scalar-v1");
+    }
     // Only invalidate imports whose high-quality codec changed.
     if matches!(
         target_format(s, false),
@@ -826,7 +830,7 @@ pub fn tex_runtime_fresh(meta: &MetaRecord, settings: &TextureSettings, gtex: &P
         && meta.runtime_tex == Some(CONV_TEX_VERSION)
 }
 
-fn scalar_source(source: &Path) -> bool {
+fn scalar_source(source: &Path, settings: &TextureSettings) -> bool {
     if source
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("ktx2"))
@@ -837,32 +841,39 @@ fn scalar_source(source: &Path) -> bool {
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("png"))
         && {
-            // Blue-noise PNGs carry a gray IHDR. Preserve 16-bit grayscale even without the generator sidecar.
+            // Keep authored R8 masks linear and native; unrelated gray PNG8 retains its existing import policy. Legacy grayscale PNG16 needs no sidecar.
             use std::io::Read;
             let mut header = [0u8; 26];
             std::fs::File::open(source)
                 .and_then(|mut f| f.read_exact(&mut header))
                 .is_ok()
                 && &header[..8] == b"\x89PNG\r\n\x1a\n"
-                && header[24] == 16
+                && (header[24] == 16 || (header[24] == 8 && settings.blue_noise.is_some()))
                 && header[25] == 0
         }
 }
-fn cook_luma16(source: &Path) -> Result<Vec<u8>, String> {
+fn cook_scalar_png(source: &Path) -> Result<Vec<u8>, String> {
     let file = std::io::BufReader::new(std::fs::File::open(source).map_err(|e| e.to_string())?);
     let mut dec = png::Decoder::new(file);
     dec.set_transformations(png::Transformations::IDENTITY);
     let mut reader = dec.read_info().map_err(|e| e.to_string())?;
     let mut raw = vec![0; reader.output_buffer_size().ok_or("PNG is too large")?];
     let info = reader.next_frame(&mut raw).map_err(|e| e.to_string())?;
-    if info.color_type != png::ColorType::Grayscale || info.bit_depth != png::BitDepth::Sixteen {
-        return Err("Expected grayscale R16 PNG".into());
+    if info.color_type != png::ColorType::Grayscale {
+        return Err("Expected grayscale PNG".into());
     }
+    let bpp = match info.bit_depth {
+        png::BitDepth::Eight => 1,
+        png::BitDepth::Sixteen => 2,
+        _ => return Err("Expected R8 or R16 PNG".into()),
+    };
     raw.truncate(info.buffer_size());
-    for x in raw.chunks_exact_mut(2) {
-        x.swap(0, 1)
+    if bpp == 2 {
+        for x in raw.chunks_exact_mut(2) {
+            x.swap(0, 1);
+        }
     }
-    crate::blue_noise::codec::encode_scalar_ktx2(info.width, info.height, 0, 2, &raw)
+    crate::blue_noise::codec::encode_scalar_ktx2(info.width, info.height, 0, bpp, &raw)
 }
 fn scalar_runtime(p: &Path) -> bool {
     use std::io::Read;
@@ -911,7 +922,7 @@ pub fn ensure_gtex(source: &Path) -> Result<PathBuf, String> {
         asset_ids::set_tex_settings(source, &settings);
     }
     let gtex = runtime_gtex_path(source, record.uid);
-    let scalar = scalar_source(source);
+    let scalar = scalar_source(source, &settings);
     if record.hash.is_some()
         && tex_runtime_fresh(&record, &settings, &gtex)
         && (!scalar || scalar_runtime(&gtex))
@@ -925,7 +936,7 @@ pub fn ensure_gtex(source: &Path) -> Result<PathBuf, String> {
         let bytes = if ext.eq_ignore_ascii_case("ktx2") {
             std::fs::read(source).map_err(|e| e.to_string())?
         } else {
-            cook_luma16(source)?
+            cook_scalar_png(source)?
         };
         graphon_render::scalar_texture::ScalarTexture::from_ktx2(&bytes)?;
         std::fs::write(&gtex, bytes).map_err(|e| e.to_string())?;
@@ -1010,7 +1021,7 @@ pub fn texture_runtime_ready(resolved: &Path) -> bool {
     runtime_settings(resolved).is_some_and(|(record, settings, gtex)| {
         record.hash.is_some()
             && tex_runtime_fresh(&record, &settings, &gtex)
-            && (!scalar_source(resolved) || scalar_runtime(&gtex))
+            && (!scalar_source(resolved, &settings) || scalar_runtime(&gtex))
     })
 }
 
@@ -1027,7 +1038,7 @@ pub fn load_texture_at_runtime(
         runtime_settings(resolved).ok_or_else(|| format!("{resolved:?}: .meta отсутствует"))?;
     if record.hash.is_none()
         || !tex_runtime_fresh(&record, &settings, &gtex_path)
-        || (scalar_source(resolved) && !scalar_runtime(&gtex_path))
+        || (scalar_source(resolved, &settings) && !scalar_runtime(&gtex_path))
     {
         return Err(format!("{resolved:?}: runtime .gtex требует пересборки"));
     }

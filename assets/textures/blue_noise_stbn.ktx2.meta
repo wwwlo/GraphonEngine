@@ -1,0 +1,20 @@
+uid: 13613987537258228407
+kind: Texture
+hash: 6520316030947490775
+size: 4284
+mtime: 1797614208
+tex:
+  preset: mask
+  srgb: false
+  unchanged: true
+  quality: none
+  mipmap: point
+  resolution: original
+  blue_noise:
+    generation_version: 1
+    algorithm: spatiotemporal
+    size: 16
+    layers: 8
+    bit_depth: R16
+    seed: 37
+    spectrum: {optimization_iterations: 256}

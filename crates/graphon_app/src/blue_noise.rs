@@ -5,6 +5,8 @@ pub mod analysis;
 pub mod codec;
 pub mod gpu;
 mod gpu_fft;
+#[cfg(test)]
+mod material_acceptance;
 mod spectral;
 pub mod ui;
 mod void_cluster;
@@ -191,9 +193,13 @@ impl Default for Viewing {
     }
 }
 
+/// Version of the deterministic generation recipe; missing in earlier assets means v1.
+pub const GENERATOR_VERSION: u32 = 1;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Parameters {
+    pub generation_version: u32,
     pub algorithm: Algorithm,
     pub size: u32,
     pub layers: u32,
@@ -208,6 +214,7 @@ pub struct Parameters {
 impl Default for Parameters {
     fn default() -> Self {
         Self {
+            generation_version: GENERATOR_VERSION,
             algorithm: Algorithm::Classic,
             size: 64,
             layers: 16,
@@ -223,10 +230,18 @@ impl Default for Parameters {
 }
 impl Parameters {
     pub fn validate(&self) -> Result<(), String> {
+        if self.generation_version != GENERATOR_VERSION {
+            return Err(format!(
+                "Unsupported Blue Noise generator version {}",
+                self.generation_version
+            ));
+        }
         if ![16, 32, 64, 128, 256, 512].contains(&self.size) {
             return Err("TextureSize must be 16, 32, 64, 128, 256, or 512".into());
         }
-        if ![8, 16, 32, 64].contains(&self.layers) {
+        if !(self.layers == 1 && self.algorithm != Algorithm::Spatiotemporal)
+            && ![8, 16, 32, 64].contains(&self.layers)
+        {
             return Err("STBN frames must be 8, 16, 32, or 64".into());
         }
         let s = &self.spectrum;
@@ -343,6 +358,7 @@ fn wrapped(pos: i32, delta: i32, side: usize, tileable: bool) -> Option<usize> {
 fn progressive_rank(
     p: &Parameters,
     seed: u64,
+    progress: &impl Fn(f32),
     cancelled: &impl Fn() -> bool,
 ) -> Result<Vec<u16>, String> {
     let side = p.size as usize;
@@ -382,8 +398,11 @@ fn progressive_rank(
         }));
     }
     for step in 0..count {
-        if (step & 1023) == 0 && cancelled() {
-            return Err("Generation cancelled".into());
+        if step % 128 == 0 {
+            progress(step as f32 / count as f32);
+            if cancelled() {
+                return Err("Generation cancelled".into());
+            }
         }
         let selected = loop {
             let Some(Reverse(entry)) = heap.pop() else {
@@ -729,11 +748,15 @@ pub fn generate_backend(
         } else {
             parameters.seed ^ ((frame as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))
         };
+        let rank_progress =
+            |fraction: f32| progress(0.7 * (frame as f32 + fraction) / frames as f32);
         let mask = match parameters.algorithm {
             Algorithm::White => shuffled_ranks(count, seed),
-            Algorithm::VoidAndCluster => void_cluster::rank(parameters, seed, &cancelled)?,
+            Algorithm::VoidAndCluster => {
+                void_cluster::rank(parameters, seed, &rank_progress, &cancelled)?
+            }
             Algorithm::InterleavedGradient => ign_ranks(n, seed),
-            _ => progressive_rank(parameters, seed, &cancelled)?,
+            _ => progressive_rank(parameters, seed, &rank_progress, &cancelled)?,
         };
         pixels.extend(mask);
         progress(0.7 * (frame + 1) as f32 / frames as f32);

@@ -145,6 +145,138 @@ fn blue_noise_quantitative_conformance() {
     }
 }
 
+#[test]
+fn measured_peak_tracks_peak_frequency_across_seeds() {
+    for seed in [11, 37, 105] {
+        let measure = |peak| {
+            let mut p = params(Algorithm::Optimized, 64, seed);
+            p.spectrum.peak_frequency = peak;
+            p.spectrum.spectral_bandwidth = 0.045;
+            analysis::analyze(&generated(&p)).metrics.spectral_peak
+        };
+        let (lo, hi) = (measure(0.20), measure(0.43));
+        println!("seed={seed} measured peaks {lo:.5} -> {hi:.5}");
+        assert!(hi - lo > 0.12 && (lo - 0.20).abs() < 0.09 && (hi - 0.43).abs() < 0.09);
+    }
+}
+#[test]
+#[ignore = "writes the full production acceptance set to GRAPHON_BLUE_NOISE_FIXTURES"]
+fn blue_noise_production_artifact_set() {
+    use std::{fmt::Write as _, fs, path::PathBuf};
+    let out = PathBuf::from(
+        std::env::var_os("GRAPHON_BLUE_NOISE_FIXTURES").expect("choose fixture output directory"),
+    );
+    fs::create_dir_all(&out).unwrap();
+    let mut report=String::from("case,algorithm,size,layers,depth,format,seed,low_energy,spectral_peak,flatness,anisotropy,histogram_uniformity,spatial_corr,temporal_corr,perceptual_error,seam_x,seam_y,temporal_low,sampling_ms,optimization_ms,fft_metrics_ms,export_ms,import_ms,bytes\n");
+    for (name, algo, n, depth, ext) in [
+        ("classic16", Algorithm::Classic, 16, BitDepth::R8, "png"),
+        (
+            "void32",
+            Algorithm::VoidAndCluster,
+            32,
+            BitDepth::R16,
+            "png",
+        ),
+        (
+            "optimized64",
+            Algorithm::Optimized,
+            64,
+            BitDepth::R8,
+            "ktx2",
+        ),
+        (
+            "perceptual128",
+            Algorithm::Perceptual,
+            128,
+            BitDepth::R16,
+            "ktx2",
+        ),
+        (
+            "directional256",
+            Algorithm::Anisotropic,
+            256,
+            BitDepth::R8,
+            "png",
+        ),
+        (
+            "optimized512",
+            Algorithm::Optimized,
+            512,
+            BitDepth::R8,
+            "png",
+        ),
+        (
+            "stbn128x64",
+            Algorithm::Spatiotemporal,
+            128,
+            BitDepth::R16,
+            "ktx2",
+        ),
+        (
+            "multiscale64",
+            Algorithm::Multiscale,
+            64,
+            BitDepth::R8,
+            "png",
+        ),
+        ("white64", Algorithm::White, 64, BitDepth::R8, "png"),
+        (
+            "ign64",
+            Algorithm::InterleavedGradient,
+            64,
+            BitDepth::R8,
+            "png",
+        ),
+    ] {
+        let mut p = params(algo, n, 37);
+        p.layers = 64;
+        p.bit_depth = depth;
+        if algo == Algorithm::Anisotropic {
+            p.profile = Profile::Anisotropic;
+            p.spectrum = Spectrum::preset(p.profile);
+        }
+        let (t, g) = generate_timed(&p, |_| {}, || false).unwrap();
+        let start = Instant::now();
+        let m = analysis::analyze(&t).metrics;
+        let fft = start.elapsed().as_secs_f64() * 1000.0;
+        let s = seams(&t);
+        let path = out.join(format!("{name}.{ext}"));
+        let start = Instant::now();
+        codec::export(&t, &path).unwrap();
+        let export = start.elapsed().as_secs_f64() * 1000.0;
+        let start = Instant::now();
+        let decoded = codec::import(&path).unwrap();
+        let import = start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(decoded.parameters.bit_depth, depth);
+        assert_eq!(
+            (decoded.width(), decoded.layers()),
+            (n as usize, p.frame_count())
+        );
+        assert!(decoded.pixels == t.pixels, "pixel mismatch for {name}");
+        let mut persisted: Parameters =
+            serde_yaml_ng::from_str(&serde_yaml_ng::to_string(&p).unwrap()).unwrap();
+        if n <= 64 {
+            assert!(
+                generated(&persisted).pixels == t.pixels,
+                "determinism: {name}"
+            );
+            persisted.seed += 1;
+            assert!(
+                generated(&persisted).pixels != t.pixels,
+                "seed sensitivity: {name}"
+            );
+        }
+        let temporal = if t.layers() > 1 {
+            format!("{:.6}", temporal_low(&t))
+        } else {
+            String::new()
+        };
+        writeln!(&mut report,"{name},{algo:?},{n},{},{depth:?},{ext},{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{temporal},{:.3},{:.3},{fft:.3},{export:.3},{import:.3},{}",t.layers(),p.seed,m.low_frequency_energy_ratio,m.spectral_peak,m.spectral_flatness,m.angular_anisotropy,m.histogram_uniformity,m.spatial_autocorrelation,m.temporal_correlation,m.perceptual_error_score,s[0],s[1],g.sampling_ms,g.optimization_ms,fs::metadata(path).unwrap().len()).unwrap();
+        println!("wrote and reimported {name} ({} layers)", t.layers());
+    }
+    fs::write(out.join("fixture-metrics.csv"), report).unwrap();
+}
+
 pub(super) fn hardware() -> (wgpu::Device, wgpu::Queue) {
     let i = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(i.request_adapter(&wgpu::RequestAdapterOptions {
@@ -157,6 +289,7 @@ pub(super) fn hardware() -> (wgpu::Device, wgpu::Queue) {
     let features = adapter.features() & wgpu::Features::TEXTURE_FORMAT_16BIT_NORM;
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features: features,
+        required_limits: graphon_gfx::desktop_limits(&adapter),
         ..Default::default()
     }))
     .unwrap()
@@ -309,6 +442,188 @@ fn blue_noise_hardware_spectral_and_runtime() {
     }
     scalar_roundtrip(&d, &q);
     probe_mip_tail(&d, &q);
+}
+/// Run the shipped free compute graph through the real frame scheduler, not a bespoke WGSL probe.
+#[test]
+#[ignore = "real hardware, full frame renderer"]
+fn blue_noise_render_graph_samples_8_array_slices() {
+    use graphon_render::snapshot::FreeGraphSnapshot;
+    let (d, q) = hardware();
+    let mut p = params(Algorithm::Spatiotemporal, 16, 37);
+    p.layers = 8;
+    let t = generated(&p);
+    let rel = "textures/blue_noise_stbn.ktx2";
+    let tmp = std::env::temp_dir().join(format!("graphon_bn_stack_{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let path = tmp.join("probe.ktx2");
+    codec::export(&t, &path).unwrap();
+    let asset = crate::texture_import::load_material_asset_at(rel, &path).unwrap();
+    let graph: graphon_render::shader_graph::ShaderGraph = serde_yaml_ng::from_str(include_str!(
+        "../../../../assets/shader_graphs/examples/blue_noise_stbn.gsg"
+    ))
+    .unwrap();
+    assert_eq!(graph.resources[0].texture, rel);
+    let source = graphon_render::shader_graph_universal::free_source(&graph, &[]).unwrap();
+    assert!(source.contains("textureLoad") && source.contains("texture_2d_array"));
+    let mut snapshot = crate::world::World::new().extract(1.0, 50.0, 0.1, 80.0);
+    std::sync::Arc::make_mut(&mut snapshot.textures_data).push_asset(asset);
+    snapshot.free_compute = vec![FreeGraphSnapshot { graph, fns: vec![] }];
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let target = d.create_texture(&wgpu::TextureDescriptor {
+        label: Some("blue noise render graph target"),
+        size: wgpu::Extent3d {
+            width: 64,
+            height: 64,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let mut renderer = graphon_render::Renderer::new(&d, format, (64, 64), 1.0);
+    let frame = renderer.render(
+        &d,
+        &q,
+        &snapshot,
+        &target.create_view(&Default::default()),
+        (64, 64),
+        false,
+    );
+    q.submit([frame]);
+    let (out, fmt, size) = renderer.readback_source("ssao").unwrap();
+    assert_eq!((fmt, size), (wgpu::TextureFormat::Rgba8Unorm, (64, 64)));
+    let read = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 64 * 256,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut enc = d.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        out.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &read,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256),
+                rows_per_image: Some(64),
+            },
+        },
+        out.size(),
+    );
+    q.submit([enc.finish()]);
+    let slice = read.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
+    d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    rx.recv().unwrap().unwrap();
+    {
+        let bytes = slice.get_mapped_range().unwrap();
+        for y in 0..64 {
+            for x in 0..64 {
+                let layer = (x / 16 + 4 * (y / 16)) % 8;
+                let code = t.pixels[layer * 256 + (y % 16) * 16 + x % 16] as u32;
+                let expected = ((code * 255 + 32767) / 65535) as i32;
+                let actual = i32::from(bytes[256 * y + 4 * x]);
+                assert!(
+                    (actual - expected).abs() <= 1,
+                    "RG output x={x} y={y} layer={layer}: {actual} vs {expected}"
+                );
+            }
+        }
+    }
+    read.unmap();
+    std::fs::remove_dir_all(&tmp).unwrap();
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets")
+        .join(rel);
+    assert_eq!(
+        crate::asset_ids::blue_noise_parameters_of(&example),
+        Some(p)
+    );
+    assert_eq!(codec::import(&example).unwrap().pixels, t.pixels);
+}
+/// Isolate download from shader execution: finish the upload, then time padded texture
+/// copy + queue submit + map/poll + host memcpy. This is wall time, not a GPU timestamp.
+#[test]
+#[ignore = "real hardware transfer measurements for exported textures"]
+fn blue_noise_isolated_readback() {
+    use graphon_render::scalar_texture::ScalarTexture;
+    use std::{fmt::Write as _, fs, path::PathBuf};
+    let (d, q) = hardware();
+    let dir =
+        PathBuf::from(std::env::var_os("GRAPHON_BLUE_NOISE_FIXTURES").expect("fixture directory"));
+    let mut report =
+        String::from("fixture,width,layers,payload_bytes,repeat,copy_submit_map_host_ms\n");
+    for name in [
+        "classic16.png",
+        "void32.png",
+        "optimized64.ktx2",
+        "perceptual128.ktx2",
+        "directional256.png",
+        "optimized512.png",
+        "stbn128x64.ktx2",
+    ] {
+        let t = codec::import(&dir.join(name)).unwrap();
+        let data = ScalarTexture::from_ktx2(&codec::encode_ktx2(&t).unwrap()).unwrap();
+        let tex = data.upload(&d, &q).unwrap();
+        q.submit([]);
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let pitch = t.width() * t.parameters.bit_depth.bytes();
+        let aligned = pitch.div_ceil(256) * 256;
+        let size = aligned * t.width() * t.layers();
+        let read = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: size as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut host = vec![0; t.byte_len()];
+        let original = t.quantized();
+        for run in 0..3 {
+            let start = Instant::now();
+            let mut enc = d.create_command_encoder(&Default::default());
+            enc.copy_texture_to_buffer(
+                tex.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &read,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(aligned as u32),
+                        rows_per_image: Some(t.width() as u32),
+                    },
+                },
+                tex.size(),
+            );
+            q.submit([enc.finish()]);
+            let sl = read.slice(..);
+            let (tx, rx) = std::sync::mpsc::channel();
+            sl.map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
+            d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            rx.recv().unwrap().unwrap();
+            {
+                let m = sl.get_mapped_range().unwrap();
+                for (row, dst) in m.chunks_exact(aligned).zip(host.chunks_exact_mut(pitch)) {
+                    dst.copy_from_slice(&row[..pitch]);
+                }
+            }
+            read.unmap();
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            assert!(host == original, "readback mismatch: {name}");
+            writeln!(
+                &mut report,
+                "{name},{},{},{},{run},{elapsed:.4}",
+                t.width(),
+                t.layers(),
+                t.byte_len()
+            )
+            .unwrap();
+        }
+    }
+    fs::write(dir.join("readback.csv"), report).unwrap();
 }
 fn scalar_roundtrip(d: &wgpu::Device, q: &wgpu::Queue) {
     let mut p = params(Algorithm::Spatiotemporal, 16, 19);

@@ -1193,6 +1193,11 @@ impl EditorSession {
     /// Снапшот состояния панелей/окон в UiPrefs для сохранения при выходе.
     pub fn ui_snapshot(&self) -> crate::editor_settings::UiPrefs {
         crate::editor_settings::UiPrefs {
+            blue_noise: self
+                .blue_noise_generator
+                .as_ref()
+                .map(|w| w.snapshot(true))
+                .or_else(|| self.browser.settings.ui.blue_noise.clone()),
             visible: self.visible,
             main_open: self.main_open,
             history_open: self.history_open,
@@ -1291,6 +1296,12 @@ impl EditorSession {
         panel_env: bool,
         icons_env: bool,
     ) {
+        self.browser.settings.ui.blue_noise = ui.blue_noise.clone();
+        self.blue_noise_generator = ui
+            .blue_noise
+            .as_ref()
+            .filter(|p| p.open)
+            .map(crate::blue_noise::ui::WindowState::restore);
         self.visible = ui.visible;
         self.main_open = ui.main_open;
         self.history_open = ui.history_open;

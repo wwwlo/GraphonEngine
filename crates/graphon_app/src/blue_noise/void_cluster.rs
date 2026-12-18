@@ -144,6 +144,7 @@ impl Field {
 pub(super) fn rank(
     params: &Parameters,
     seed: u64,
+    progress: &impl Fn(f32),
     cancelled: &impl Fn() -> bool,
 ) -> Result<Vec<u16>, String> {
     let n = params.size as usize;
@@ -161,6 +162,9 @@ pub(super) fn rank(
     let mut field = Field::new(params, &mask, seed);
     let relaxation = (count / 8).max(64).min(8192);
     for step in 0..relaxation {
+        if step % 128 == 0 {
+            progress(0.1 * step as f32 / relaxation as f32);
+        }
         if step % 128 == 0 && cancelled() {
             return Err("Generation cancelled".into());
         }
@@ -181,6 +185,9 @@ pub(super) fn rank(
     let mut ranks = vec![0u16; count];
     let mut removing = Field::new(params, &base, seed);
     for i in (0..half).rev() {
+        if i % 128 == 0 {
+            progress(0.1 + 0.9 * (half - i) as f32 / count as f32);
+        }
         if i % 1024 == 0 && cancelled() {
             return Err("Generation cancelled".into());
         }
@@ -190,6 +197,9 @@ pub(super) fn rank(
     }
     let mut adding = Field::new(params, &base, seed);
     for i in half..count {
+        if i % 128 == 0 {
+            progress(0.1 + 0.9 * i as f32 / count as f32);
+        }
         if i % 1024 == 0 && cancelled() {
             return Err("Generation cancelled".into());
         }
@@ -210,7 +220,7 @@ mod tests {
                 size: n,
                 ..Parameters::default()
             };
-            let mut ranks = rank(&params, 42, &|| false).unwrap();
+            let mut ranks = rank(&params, 42, &|_| {}, &|| false).unwrap();
             ranks.sort_unstable();
             assert!(ranks.windows(2).all(|pair| pair[0] < pair[1]));
         }

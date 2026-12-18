@@ -1,0 +1,6 @@
+version: 1
+name: Blue Noise Classic - unlit material
+shader: {path: shader_graphs/unlit_texture.gsg}
+texture: {path: textures/blue_noise_classic.png}
+params:
+  Tint: [1.0, 1.0, 1.0, 1.0]

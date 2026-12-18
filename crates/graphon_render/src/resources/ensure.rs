@@ -2593,7 +2593,12 @@ impl FrameResources {
         } = crate::sg_runtime::entry_of(r, ShaderStages::empty()).ty
         {
             if let Some(view) = crate::scalar_texture::ScalarTexture::shader_view(
-                device, queue, &r.texture, view_dimension, library, data_library,
+                device,
+                queue,
+                &r.texture,
+                view_dimension,
+                library,
+                data_library,
             ) {
                 return view;
             }
