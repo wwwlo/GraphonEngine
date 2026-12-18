@@ -47,6 +47,15 @@ TextureId + generation
 - Debug hardware GPU `gpu_bindless_bc_sampling_and_fallback --ignored`: BC1+BC5 descriptor sampling, fallback, descriptor retirement — passed.
 - Debug `cargo build -p graphon_app`: success; 17.12.2026.
 
+## Проверка lifetime физических пулов (18.12.2026)
+
+- Ключ `PhysicalTexturePools::PoolKey` включает `TextureRole` помимо формата, размера и числа mip levels: linear Color и Data больше не совместно используют allocator.
+- При освобождении слоёв allocator возвращает хвостовые индексы в free-list и может уменьшать выделенную ёмкость пула, когда оставшиеся активные слои помещаются в не более чем 25% текущей ёмкости. Миграция resident mip chain выполняется GPU copy, logical IDs и physical layer indices оставшихся текстур не меняются.
+- Замена `TextureView` при сжатии инкрементирует `view_revision` для корректного обновления bind groups. Проверка возможности сжатия выполняется только после освобождения слоёв (`pending_shrink`), а не на каждом неизменном кадре.
+- Unit regression проверяет разделение Color/Data. Hardware GPU regression `native_pool_shrink_preserves_live_layers_and_invalidates_views` подтвердил сокращение оценки allocated bytes, сохранение location и увеличение `view_revision` для BC1.
+- Проверки 18.12.2026: Debug `cargo test -p graphon_render --lib` — 1020 passed, 0 failed, 17 ignored; аппаратные тесты `native_pool_shrink_preserves_live_layers_and_invalidates_views`, `native_bc_pools_gpu_upload_and_reimport`, `native_material_stock_pipeline_gpu_smoke` и `gpu_bindless_bc_sampling_and_fallback` — все passed с `hardware_gpu=true`. Debug `cargo build -p graphon_app` завершил сборку профиля `dev` без ошибок компиляции.
+- Это **не** завершение удаления legacy GPU texture architecture. RGBA fallback arrays и их bindings пока используются активными consumers; до переключения всех Shader Graph, редактора и ограниченных GPU devices удалять их небезопасно. Профиль FPS и VRAM по сцене `test_terrain` для этой доработки не измерен.
+
 ## Подтверждённые границы покрытия
 
 - Пока сохраняется fallback binding для реально несжатых или неподдерживаемых текстур. Полностью убрать legacy RGBA declarations из Post/Sky без нового универсального fallback-resource path ещё нельзя.

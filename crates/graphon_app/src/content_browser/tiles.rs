@@ -844,7 +844,11 @@ fn texture_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         if crate::asset_ids::blue_noise_parameters_of(&source).is_some() {
             match crate::blue_noise::ui::WindowState::from_asset(&source) {
                 Ok(generator) => session.blue_noise_generator = Some(generator),
-                Err(error) => log::error!("Cannot reopen generated noise {}: {}", source.display(), error),
+                Err(error) => log::error!(
+                    "Cannot reopen generated noise {}: {}",
+                    source.display(),
+                    error
+                ),
             }
         } else {
             assign_texture_to_selected(world, session, &rel);

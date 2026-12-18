@@ -40,6 +40,7 @@ pub struct PhysicalPoolUpdates {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PoolKey {
+    role: TextureRole,
     format: TextureFormat,
     width: u32,
     height: u32,
@@ -66,6 +67,7 @@ impl PoolKey {
         };
         let (width, height) = image.base_extent();
         Self {
+            role,
             format,
             width,
             height,
@@ -209,7 +211,68 @@ impl PhysicalPool {
     fn release(&mut self, layer: u32) {
         if layer < self.next_layer && self.free.insert(layer) {
             self.in_use -= 1;
+            // A high-watermark alone overstates the number of layers that
+            // still need backing storage after texture retirement.
+            while self.next_layer > 0 && self.free.remove(&(self.next_layer - 1)) {
+                self.next_layer -= 1;
+            }
         }
+    }
+
+    /// Shrink only when all remaining logical layers fit without remapping.
+    /// The copy is submitted before the replacement view is published; wgpu
+    /// keeps the old texture alive for commands already referencing it.
+    fn shrink_to_fit(&mut self, device: &Device, queue: &Queue) -> bool {
+        if self.in_use == 0 {
+            return false;
+        }
+        let capacity = self.next_layer.max(1).next_power_of_two();
+        if capacity >= self.capacity || capacity > self.capacity / 4 {
+            return false;
+        }
+        let (new_texture, new_view) = Self::create_texture(device, self.key, capacity);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("physical texture pool shrink migration"),
+        });
+        let (block_width, block_height) = match self.key.format {
+            TextureFormat::Bc1RgbaUnorm
+            | TextureFormat::Bc1RgbaUnormSrgb
+            | TextureFormat::Bc3RgbaUnorm
+            | TextureFormat::Bc3RgbaUnormSrgb
+            | TextureFormat::Bc4RUnorm
+            | TextureFormat::Bc5RgUnorm
+            | TextureFormat::Bc6hRgbUfloat
+            | TextureFormat::Bc6hRgbFloat
+            | TextureFormat::Bc7RgbaUnorm
+            | TextureFormat::Bc7RgbaUnormSrgb => (4, 4),
+            _ => (1, 1),
+        };
+        for mip in 0..self.key.mip_count {
+            encoder.copy_texture_to_texture(
+                TexelCopyTextureInfo {
+                    texture: &self.texture,
+                    mip_level: mip,
+                    origin: Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                TexelCopyTextureInfo {
+                    texture: &new_texture,
+                    mip_level: mip,
+                    origin: Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                Extent3d {
+                    width: (self.key.width >> mip).max(block_width),
+                    height: (self.key.height >> mip).max(block_height),
+                    depth_or_array_layers: self.next_layer,
+                },
+            );
+        }
+        queue.submit([encoder.finish()]);
+        self.texture = new_texture;
+        self.view = new_view;
+        self.capacity = capacity;
+        true
     }
 
     fn bytes_reserved(&self) -> u64 {
@@ -298,6 +361,8 @@ pub struct PhysicalTexturePools {
     data: Vec<LogicalState>,
     /// Advances when any pool is created, removed, or its TextureView changes.
     view_revision: u64,
+    /// A release happened; check for fragmentation only at this event.
+    pending_shrink: bool,
 }
 
 impl PhysicalTexturePools {
@@ -383,6 +448,7 @@ impl PhysicalTexturePools {
             }
             self.trim(role, library.len());
         }
+        self.shrink_unused(device, queue);
         stats.allocated_pools = self.pool_count();
         stats
     }
@@ -409,8 +475,24 @@ impl PhysicalTexturePools {
         }
         self.trim(TextureRole::Color, colors.len());
         self.trim(TextureRole::Data, data.len());
+        self.shrink_unused(device, queue);
         stats.allocated_pools = self.pool_count();
         stats
+    }
+
+    fn shrink_unused(&mut self, device: &Device, queue: &Queue) {
+        // sync() also runs for unchanged scenes. Do not iterate every pool
+        // merely because the camera or frame advanced.
+        if !std::mem::take(&mut self.pending_shrink) {
+            return;
+        }
+        for pool in self.pools.iter_mut().flatten() {
+            if pool.shrink_to_fit(device, queue) {
+                // Invalidate every bind group containing the replaced pool
+                // view. Physical layer numbers and logical IDs stay stable.
+                self.view_revision = self.view_revision.wrapping_add(1);
+            }
+        }
     }
 
     fn trim(&mut self, role: TextureRole, count: usize) {
@@ -429,6 +511,7 @@ impl PhysicalTexturePools {
             return;
         };
         if let Some(slot) = self.pools.get_mut(pool as usize) {
+            self.pending_shrink = true;
             let drop_pool = slot.as_mut().is_some_and(|entry| {
                 entry.release(layer);
                 entry.in_use == 0
@@ -568,6 +651,13 @@ mod tests {
         assert_eq!(color.format, TextureFormat::Bc1RgbaUnormSrgb);
         assert_eq!(data.format, TextureFormat::Bc1RgbaUnorm);
         assert_ne!(color, data);
+        // Even when both use the same linear GPU format, semantic roles
+        // must never share allocation/retirement state.
+        let linear = image(NativeTextureFormat::Bc5, false);
+        assert_ne!(
+            PoolKey::from_native(TextureRole::Color, &linear),
+            PoolKey::from_native(TextureRole::Data, &linear)
+        );
         for fmt in [
             NativeTextureFormat::Bc1,
             NativeTextureFormat::Bc3,
@@ -662,6 +752,65 @@ mod tests {
         pools.sync_dirty(&device, &queue, &color, &data, &[id as usize], &[]);
         assert!(pools.location(TextureRole::Color, id).is_none());
         assert_eq!(pools.pool_count(), 0);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires hardware BC-capable GPU"]
+    fn native_pool_shrink_preserves_live_layers_and_invalidates_views() {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .expect("hardware GPU adapter");
+        assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+        assert!(adapter
+            .features()
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC));
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: wgpu::Features::TEXTURE_COMPRESSION_BC,
+            ..Default::default()
+        }))
+        .expect("BC-capable device");
+        let mut color = TextureLibrary::with_white_layer();
+        let data = TextureLibrary::with_white_layer();
+        let white = vec![
+            255u8;
+            (crate::textures::TEXTURE_SIZE * crate::textures::TEXTURE_SIZE * 4)
+                as usize
+        ];
+        let mut ids = Vec::new();
+        for index in 0..8 {
+            let id = color.push(
+                format!("physical-bc-shrink-{index}"),
+                &white,
+                crate::textures::TEXTURE_SIZE,
+                crate::textures::TEXTURE_SIZE,
+            );
+            color
+                .set_native_texture(id, Some(image(NativeTextureFormat::Bc1, false)))
+                .unwrap();
+            ids.push(id);
+        }
+        let mut pools = PhysicalTexturePools::default();
+        assert_eq!(
+            pools.sync(&device, &queue, &color, &data).uploaded_textures,
+            8
+        );
+        let location = pools.location(TextureRole::Color, ids[0]).unwrap();
+        let capacity_bytes = pools.reserved_bytes();
+        let view_revision = pools.view_revision();
+        for &id in &ids[1..] {
+            color.set_native_texture(id, None).unwrap();
+        }
+        let dirty: Vec<usize> = ids[1..].iter().map(|id| *id as usize).collect();
+        pools.sync_dirty(&device, &queue, &color, &data, &dirty, &[]);
+        assert_eq!(pools.location(TextureRole::Color, ids[0]), Some(location));
+        assert_eq!(pools.pool_count(), 1);
+        assert!(pools.reserved_bytes() < capacity_bytes);
+        assert!(pools.view_revision() > view_revision);
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
 }
