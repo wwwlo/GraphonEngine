@@ -158,23 +158,59 @@ fn rank_native_pool_slots(coverage: &BTreeMap<u32, usize>, previous: &[u32]) -> 
     selected
 }
 
-fn select_pools(
+/// Persist physical pool membership separately from shader descriptors:
+/// fallback descriptor records do not encode an unbound physical pool ID.
+/// The cache allows hot reimports to update pool popularity in O(dirty IDs)
+/// without walking every logical texture on every asset edit.
+fn collect_pool_membership(
     pools: &PhysicalTexturePools,
     role: TextureRole,
     count: usize,
-    previous: &[u32],
-    enabled: bool,
-) -> Vec<u32> {
-    if !enabled {
-        return Vec::new();
+) -> (Vec<Option<u32>>, BTreeMap<u32, usize>) {
+    let membership: Vec<_> = (0..count)
+        .map(|index| pools.location(role, index as u32).map(|loc| loc.pool))
+        .collect();
+    let mut coverage = BTreeMap::new();
+    for &pool in membership.iter().flatten() {
+        *coverage.entry(pool).or_insert(0) += 1;
     }
-    let mut coverage = BTreeMap::<u32, usize>::new();
-    for index in 0..count {
-        if let Some(loc) = pools.location(role, index as u32) {
-            *coverage.entry(loc.pool).or_default() += 1;
+    (membership, coverage)
+}
+
+/// Build the changed slice of a cached membership map without mutating it.
+/// Repeated dirty IDs count only once; a view replacement triggers full sync
+/// independently, so this path only handles unchanged pool resources.
+fn update_pool_coverage(
+    pools: &PhysicalTexturePools,
+    role: TextureRole,
+    ids: &[usize],
+    membership: &[Option<u32>],
+    coverage: &mut BTreeMap<u32, usize>,
+) -> Vec<(usize, Option<u32>)> {
+    let mut seen = BTreeSet::new();
+    let mut changed = Vec::new();
+    for &id in ids {
+        if id >= membership.len() || !seen.insert(id) {
+            continue;
         }
+        let old = membership[id];
+        let new = pools.location(role, id as u32).map(|loc| loc.pool);
+        if old == new {
+            continue;
+        }
+        if let Some(old) = old {
+            let count = coverage.get_mut(&old).expect("cached pool coverage");
+            *count -= 1;
+            if *count == 0 {
+                coverage.remove(&old);
+            }
+        }
+        if let Some(new) = new {
+            *coverage.entry(new).or_insert(0) += 1;
+        }
+        changed.push((id, new));
     }
-    rank_native_pool_slots(&coverage, previous)
+    changed
 }
 
 fn record_for(
@@ -308,12 +344,18 @@ pub struct GpuTextureDescriptorTable {
     data_capacity: usize,
     color_slots: Vec<u32>,
     data_slots: Vec<u32>,
+    color_membership: Vec<Option<u32>>,
+    data_membership: Vec<Option<u32>>,
+    color_coverage: BTreeMap<u32, usize>,
+    data_coverage: BTreeMap<u32, usize>,
     /// Stable clones of the views used by material frame and shadow groups.
     bound_color_views: Vec<TextureView>,
     bound_data_views: Vec<TextureView>,
     last_view_revision: u64,
     active_native_count: usize,
     active_fallback_count: usize,
+    color_fallback_count: usize,
+    data_fallback_count: usize,
     layout: Option<BindGroupLayout>,
     group: Option<BindGroup>,
     _dummy_texture: Option<Texture>,
@@ -396,6 +438,10 @@ impl GpuTextureDescriptorTable {
             data_capacity: 4,
             color_slots: Vec::new(),
             data_slots: Vec::new(),
+            color_membership: Vec::new(),
+            data_membership: Vec::new(),
+            color_coverage: BTreeMap::new(),
+            data_coverage: BTreeMap::new(),
             bound_color_views: view
                 .as_ref()
                 .map(|v| vec![v.clone(); NATIVE_TEXTURE_SLOTS])
@@ -407,6 +453,8 @@ impl GpuTextureDescriptorTable {
             last_view_revision: 0,
             active_native_count: 0,
             active_fallback_count: 0,
+            color_fallback_count: 0,
+            data_fallback_count: 0,
             layout,
             group: None,
             _dummy_texture: texture,
@@ -480,15 +528,10 @@ impl GpuTextureDescriptorTable {
     }
 
     pub fn fallback_layer_count(&self, role: TextureRole) -> usize {
-        let records = match role {
-            TextureRole::Color => &self.color_entries,
-            TextureRole::Data => &self.data_entries,
-        };
-        records
-            .iter()
-            .skip(1)
-            .filter(|record| record.slot_plus_one == 0)
-            .count()
+        match role {
+            TextureRole::Color => self.color_fallback_count,
+            TextureRole::Data => self.data_fallback_count,
+        }
     }
     /// Called only on full library revisions or dirty texture updates.
     pub fn sync(
@@ -504,30 +547,45 @@ impl GpuTextureDescriptorTable {
         legacy_reallocated: bool,
     ) -> DescriptorSyncStats {
         let mut stats = DescriptorSyncStats::default();
-        let color_slots = select_pools(
-            pools,
-            TextureRole::Color,
-            colors_count,
-            &self.color_slots,
-            self.enabled || self.material_enabled,
-        );
-        let data_slots = select_pools(
-            pools,
-            TextureRole::Data,
-            data_count,
-            &self.data_slots,
-            self.enabled || self.material_enabled,
-        );
+        let (color_membership, color_coverage) =
+            collect_pool_membership(pools, TextureRole::Color, colors_count);
+        let (data_membership, data_coverage) =
+            collect_pool_membership(pools, TextureRole::Data, data_count);
+        let color_slots = if self.enabled || self.material_enabled {
+            rank_native_pool_slots(&color_coverage, &self.color_slots)
+        } else {
+            Vec::new()
+        };
+        let data_slots = if self.enabled || self.material_enabled {
+            rank_native_pool_slots(&data_coverage, &self.data_slots)
+        } else {
+            Vec::new()
+        };
         let changed_slots = color_slots != self.color_slots || data_slots != self.data_slots;
         self.color_slots = color_slots;
         self.data_slots = data_slots;
+        self.color_membership = color_membership;
+        self.data_membership = data_membership;
+        self.color_coverage = color_coverage;
+        self.data_coverage = data_coverage;
         let mut color_entries =
             create_records(pools, TextureRole::Color, colors_count, &self.color_slots);
         let mut data_entries =
             create_records(pools, TextureRole::Data, data_count, &self.data_slots);
         if self.material_enabled {
-            compact_fallback_records(&mut color_entries);
-            compact_fallback_records(&mut data_entries);
+            self.color_fallback_count = compact_fallback_records(&mut color_entries) as usize;
+            self.data_fallback_count = compact_fallback_records(&mut data_entries) as usize;
+        } else {
+            self.color_fallback_count = color_entries
+                .iter()
+                .skip(1)
+                .filter(|entry| entry.slot_plus_one == 0)
+                .count();
+            self.data_fallback_count = data_entries
+                .iter()
+                .skip(1)
+                .filter(|entry| entry.slot_plus_one == 0)
+                .count();
         }
         for entries in [&color_entries, &data_entries] {
             for entry in entries.iter().skip(1) {
@@ -633,49 +691,10 @@ impl GpuTextureDescriptorTable {
         sampler: &wgpu::Sampler,
     ) -> DescriptorSyncStats {
         if self.counts() != (colors_count, data_count)
+            || self.color_membership.len() != colors_count
+            || self.data_membership.len() != data_count
             || ((self.enabled || self.material_enabled)
-                && (self.last_view_revision != pools.view_revision()
-                    // Reimports into an *existing* unbound pool may change
-                    // popularity without changing any TextureView. Re-rank on
-                    // asset changes, never on an unchanged frame.
-                    || self.color_slots
-                        != select_pools(
-                            pools,
-                            TextureRole::Color,
-                            colors_count,
-                            &self.color_slots,
-                            true,
-                        )
-                    || self.data_slots
-                        != select_pools(
-                            pools,
-                            TextureRole::Data,
-                            data_count,
-                            &self.data_slots,
-                            true,
-                        )))
-            || (self.material_enabled
-                && color_ids.iter().any(|&id| {
-                    let was_fallback = self
-                        .color_entries
-                        .get(id + 1)
-                        .is_some_and(|d| d.slot_plus_one == 0);
-                    let is_fallback = record_for(pools, TextureRole::Color, id, &self.color_slots)
-                        .slot_plus_one
-                        == 0;
-                    was_fallback != is_fallback
-                }))
-            || (self.material_enabled
-                && data_ids.iter().any(|&id| {
-                    let was_fallback = self
-                        .data_entries
-                        .get(id + 1)
-                        .is_some_and(|d| d.slot_plus_one == 0);
-                    let is_fallback = record_for(pools, TextureRole::Data, id, &self.data_slots)
-                        .slot_plus_one
-                        == 0;
-                    was_fallback != is_fallback
-                }))
+                && self.last_view_revision != pools.view_revision())
         {
             return self.sync(
                 device,
@@ -689,6 +708,76 @@ impl GpuTextureDescriptorTable {
                 false,
             );
         }
+        // Re-imports that retain a physical pool never scan the full library.
+        // Changes to pool membership adjust only their old/new coverage
+        // counters; a more-popular previously unbound pool still forces a
+        // full remap, even if its TextureView revision is unchanged.
+        let mut next_color_coverage = self.color_coverage.clone();
+        let mut next_data_coverage = self.data_coverage.clone();
+        let color_changes = update_pool_coverage(
+            pools,
+            TextureRole::Color,
+            color_ids,
+            &self.color_membership,
+            &mut next_color_coverage,
+        );
+        let data_changes = update_pool_coverage(
+            pools,
+            TextureRole::Data,
+            data_ids,
+            &self.data_membership,
+            &mut next_data_coverage,
+        );
+        let change_slots = (self.enabled || self.material_enabled)
+            && (self.color_slots
+                != rank_native_pool_slots(&next_color_coverage, &self.color_slots)
+                || self.data_slots
+                    != rank_native_pool_slots(&next_data_coverage, &self.data_slots));
+        let change_fallback = self.material_enabled
+            && [
+                (
+                    TextureRole::Color,
+                    color_ids,
+                    &self.color_entries,
+                    &self.color_slots,
+                ),
+                (
+                    TextureRole::Data,
+                    data_ids,
+                    &self.data_entries,
+                    &self.data_slots,
+                ),
+            ]
+            .into_iter()
+            .any(|(role, ids, entries, slots)| {
+                ids.iter().any(|&id| {
+                    entries.get(id + 1).is_some_and(|old| {
+                        (old.slot_plus_one == 0)
+                            != (record_for(pools, role, id, slots).slot_plus_one == 0)
+                    })
+                })
+            });
+        if change_slots || change_fallback {
+            return self.sync(
+                device,
+                queue,
+                pools,
+                colors_count,
+                data_count,
+                legacy_color,
+                legacy_data,
+                sampler,
+                false,
+            );
+        }
+        for (id, membership) in color_changes {
+            self.color_membership[id] = membership;
+        }
+        for (id, membership) in data_changes {
+            self.data_membership[id] = membership;
+        }
+        self.color_coverage = next_color_coverage;
+        self.data_coverage = next_data_coverage;
         let mut stats = DescriptorSyncStats::default();
         for (role, ids, entries, slots, buffer) in [
             (

@@ -6558,10 +6558,123 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         data_indices: &[usize],
     ) -> (usize, usize, u64, u32) {
         if self.gpu_texture_descriptors.material_enabled() {
-            // Compacted fallback layers can be renumbered when a texture
-            // changes between native and fallback. Resync the mapping before
-            // uploading, rather than writing at a stale logical layer index.
-            return self.ensure_textures(device, queue, colors, data);
+            // Ordinary reimports keep their native pool slot or compact RGBA
+            // fallback layer. Do not rescan or re-upload the whole library.
+            // Structural changes (new slots, reshuffled fallbacks, pool views
+            // or logical counts) still use the full safe remapping path.
+            if self.gpu_texture_descriptors.counts() != (colors.len(), data.len()) {
+                return self.ensure_textures(device, queue, colors, data);
+            }
+            let fallback_layers = |table: &GpuTextureDescriptorTable,
+                                   role: TextureRole,
+                                   ids: &[usize]|
+             -> Vec<Option<u32>> {
+                ids.iter()
+                    .map(|&id| {
+                        table
+                            .descriptor(role, id as u32)
+                            .and_then(|d| (d.slot_plus_one == 0).then_some(d.layer))
+                    })
+                    .collect()
+            };
+            let old_color = fallback_layers(
+                &self.gpu_texture_descriptors,
+                TextureRole::Color,
+                color_indices,
+            );
+            let old_data = fallback_layers(
+                &self.gpu_texture_descriptors,
+                TextureRole::Data,
+                data_indices,
+            );
+            let native = self.physical_texture_pools.sync_dirty(
+                device,
+                queue,
+                colors,
+                data,
+                color_indices,
+                data_indices,
+            );
+            let descriptors = self.gpu_texture_descriptors.sync_dirty(
+                device,
+                queue,
+                &self.physical_texture_pools,
+                colors.len(),
+                data.len(),
+                color_indices,
+                data_indices,
+                &self.material_tex_view,
+                &self.material_data_tex_view,
+                &self.material_sampler,
+            );
+            let color_changed = old_color
+                != fallback_layers(
+                    &self.gpu_texture_descriptors,
+                    TextureRole::Color,
+                    color_indices,
+                );
+            let data_changed = old_data
+                != fallback_layers(
+                    &self.gpu_texture_descriptors,
+                    TextureRole::Data,
+                    data_indices,
+                );
+            let fallback_capacity_changed = self
+                .gpu_texture_descriptors
+                .fallback_layer_count(TextureRole::Color)
+                .max(2)
+                .min(device.limits().max_texture_array_layers as usize)
+                != self.material_tex_layers as usize
+                || self
+                    .gpu_texture_descriptors
+                    .fallback_layer_count(TextureRole::Data)
+                    .max(2)
+                    .min(device.limits().max_texture_array_layers as usize)
+                    != self.material_data_tex_layers as usize;
+            if descriptors.bind_group_rebuilt
+                || color_changed
+                || data_changed
+                || fallback_capacity_changed
+            {
+                // sync_dirty has already published the new fallback mapping.
+                // Force the full remap to re-upload previously resident
+                // fallback slices at their NEW layers (also for untouched
+                // TextureIds whose compact layers were renumbered).
+                self.texture_gens.clear();
+                self.textures_uploaded = 0;
+                self.data_texture_gens.clear();
+                self.data_textures_uploaded = 0;
+                return self.ensure_textures(device, queue, colors, data);
+            }
+            let (color_updates, color_bytes) = Self::upload_layers_indices(
+                queue,
+                colors,
+                &self.material_tex,
+                self.material_tex_layers as usize,
+                &mut self.textures_uploaded,
+                &mut self.texture_gens,
+                color_indices.iter().copied(),
+                Some((&self.gpu_texture_descriptors, TextureRole::Color)),
+            );
+            let (data_updates, data_bytes) = Self::upload_layers_indices(
+                queue,
+                data,
+                &self.material_data_tex,
+                self.material_data_tex_layers as usize,
+                &mut self.data_textures_uploaded,
+                &mut self.data_texture_gens,
+                data_indices.iter().copied(),
+                Some((&self.gpu_texture_descriptors, TextureRole::Data)),
+            );
+            return (
+                color_updates,
+                data_updates,
+                color_bytes
+                    .saturating_add(data_bytes)
+                    .saturating_add(native.uploaded_bytes)
+                    .saturating_add(descriptors.uploaded_bytes),
+                descriptors.buffer_writes,
+            );
         }
         let (color_updates, color_bytes) = Self::upload_layers_indices(
             queue,

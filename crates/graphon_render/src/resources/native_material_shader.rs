@@ -319,13 +319,20 @@ mod tests {
         );
 
         assert!(colors.replace_layer(color_id as usize, &[0, 255, 0, 255], 1, 1));
-        resources.upload_texture_layers_subset(
-            &device,
-            &queue,
-            &colors,
-            &data,
-            &[color_id as usize],
-            &[],
+        let (rgba_uploads, data_uploads, uploaded_bytes, descriptor_writes) = resources
+            .upload_texture_layers_subset(
+                &device,
+                &queue,
+                &colors,
+                &data,
+                &[color_id as usize],
+                &[],
+            );
+        assert_eq!((rgba_uploads, data_uploads), (0, 0));
+        assert_eq!(descriptor_writes, 0);
+        assert!(
+            uploaded_bytes > 0,
+            "native pool must receive the dirty mip chain"
         );
         assert_eq!(
             resources.gpu_texture_descriptor(TextureRole::Color, color_id),
@@ -369,6 +376,228 @@ mod tests {
             0
         );
         assert_eq!(resources.material_tex_layers, 2);
+    }
+
+    /// An isolated fallback hot reload must upload only the changed RGBA8
+    /// layers, while a later native promotion must repack even untouched
+    /// fallback pixels at their newly assigned physical layers.
+    #[test]
+    #[ignore = "requires hardware GPU with fixed native material sampling"]
+    fn native_dirty_fallback_upload_and_membership_remap_gpu() {
+        use crate::resources::physical_texture_pools::TextureRole;
+        use crate::textures::{TextureLibrary, TEXTURE_SIZE};
+        use wgpu::{
+            BufferDescriptor, BufferUsages, CommandEncoderDescriptor, Extent3d, MapMode, Origin3d,
+            PollType, TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo,
+            TextureAspect,
+        };
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .expect("hardware GPU");
+        assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+        if adapter.limits().max_sampled_textures_per_shader_stage < 48 {
+            eprintln!("fixed native material sampling not supported by this adapter");
+            return;
+        }
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("native dirty fallback isolation GPU test"),
+            required_limits: graphon_gfx::desktop_limits(&adapter),
+            ..Default::default()
+        }))
+        .expect("hardware device");
+        let mut resources = crate::resources::FrameResources::new(
+            &device,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            (64, 64),
+            (64, 64),
+            crate::passes::gbuffer::NormalsMode::default(),
+        );
+        let mut colors = TextureLibrary::with_white_layer();
+        let mut data = TextureLibrary::with_white_layer();
+        let changed_color = colors.push("dirty-fallback-color".into(), &[6, 7, 8, 255], 1, 1);
+        let stable_color = colors.push("stable-fallback-color".into(), &[1, 2, 3, 255], 1, 1);
+        let native_color = colors.push("native-color".into(), &[22, 33, 44, 255], 1, 1);
+        let changed_data = data.push("dirty-fallback-data".into(), &[9, 10, 11, 255], 1, 1);
+        for id in [changed_color, stable_color] {
+            assert!(colors.set_native_rgba_enabled(id, false));
+        }
+        assert!(data.set_native_rgba_enabled(changed_data, false));
+        resources.ensure_textures(&device, &queue, &colors, &data);
+        assert_ne!(
+            resources
+                .gpu_texture_descriptor(TextureRole::Color, native_color)
+                .unwrap()
+                .slot_plus_one,
+            0
+        );
+        let old_changed = resources
+            .gpu_texture_descriptor(TextureRole::Color, changed_color)
+            .unwrap();
+        let old_stable = resources
+            .gpu_texture_descriptor(TextureRole::Color, stable_color)
+            .unwrap();
+        let old_data = resources
+            .gpu_texture_descriptor(TextureRole::Data, changed_data)
+            .unwrap();
+        assert_eq!(
+            (old_changed.layer, old_stable.layer, old_data.layer),
+            (2, 3, 2)
+        );
+        let unchanged_gen = resources.texture_gens[stable_color as usize];
+        let old_layers = resources.material_tex_layers;
+        assert!(colors.replace_layer(changed_color as usize, &[20, 30, 40, 255], 1, 1));
+        assert!(data.replace_layer(changed_data as usize, &[50, 60, 70, 255], 1, 1));
+        let (color_uploads, data_uploads, uploaded_bytes, descriptor_writes) = resources
+            .upload_texture_layers_subset(
+                &device,
+                &queue,
+                &colors,
+                &data,
+                &[changed_color as usize, changed_color as usize],
+                &[changed_data as usize],
+            );
+        assert_eq!((color_uploads, data_uploads, descriptor_writes), (1, 1, 0));
+        let color_asset = colors.asset(changed_color as usize);
+        let data_asset = data.asset(changed_data as usize);
+        let mip_bytes = |asset: &crate::textures::TextureAsset| {
+            (asset.rgba.len() + asset.mips.iter().map(Vec::len).sum::<usize>()) as u64
+        };
+        assert_eq!(
+            uploaded_bytes,
+            mip_bytes(color_asset) + mip_bytes(data_asset)
+        );
+        assert_eq!(resources.material_tex_layers, old_layers);
+        assert_eq!(resources.texture_gens[stable_color as usize], unchanged_gen);
+        assert_eq!(
+            resources.gpu_texture_descriptor(TextureRole::Color, changed_color),
+            Some(old_changed)
+        );
+        assert_eq!(
+            resources.gpu_texture_descriptor(TextureRole::Color, stable_color),
+            Some(old_stable)
+        );
+
+        let face_bytes = (TEXTURE_SIZE * TEXTURE_SIZE * 4) as u64;
+        let readback = device.create_buffer(&BufferDescriptor {
+            label: Some("native dirty fallback readback"),
+            size: face_bytes * 2,
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
+            label: Some("native dirty fallback pixel copies"),
+        });
+        for (texture, layer, offset) in [
+            (&resources.material_tex, old_changed.layer, 0_u64),
+            (&resources.material_data_tex, old_data.layer, face_bytes),
+        ] {
+            encoder.copy_texture_to_buffer(
+                TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: layer,
+                    },
+                    aspect: TextureAspect::All,
+                },
+                TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: TexelCopyBufferLayout {
+                        offset,
+                        bytes_per_row: Some(TEXTURE_SIZE * 4),
+                        rows_per_image: Some(TEXTURE_SIZE),
+                    },
+                },
+                Extent3d {
+                    width: TEXTURE_SIZE,
+                    height: TEXTURE_SIZE,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        queue.submit([encoder.finish()]);
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(MapMode::Read, move |result| tx.send(result).unwrap());
+        device.poll(PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        {
+            let pixels = slice.get_mapped_range().unwrap();
+            assert_eq!(&pixels[0..4], &[20, 30, 40, 255]);
+            assert_eq!(
+                &pixels[face_bytes as usize..face_bytes as usize + 4],
+                &[50, 60, 70, 255]
+            );
+        }
+        readback.unmap();
+
+        // Promotion changes the fallback layout of an untouched texture.
+        // The slow remap must explicitly invalidate cached RGBA generations,
+        // even though sync_dirty has already updated the descriptor table.
+        assert!(colors.set_native_rgba_enabled(changed_color, true));
+        resources.upload_texture_layers_subset(
+            &device,
+            &queue,
+            &colors,
+            &data,
+            &[changed_color as usize],
+            &[],
+        );
+        let new_stable = resources
+            .gpu_texture_descriptor(TextureRole::Color, stable_color)
+            .unwrap();
+        assert_eq!(new_stable.layer, 2);
+        assert_eq!(new_stable.slot_plus_one, 0);
+        assert_eq!(resources.material_tex_layers, old_layers - 1);
+        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
+            label: Some("native dirty fallback remap readback"),
+        });
+        encoder.copy_texture_to_buffer(
+            TexelCopyTextureInfo {
+                texture: &resources.material_tex,
+                mip_level: 0,
+                origin: Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: new_stable.layer,
+                },
+                aspect: TextureAspect::All,
+            },
+            TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(TEXTURE_SIZE * 4),
+                    rows_per_image: Some(TEXTURE_SIZE),
+                },
+            },
+            Extent3d {
+                width: TEXTURE_SIZE,
+                height: TEXTURE_SIZE,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(MapMode::Read, move |result| tx.send(result).unwrap());
+        device.poll(PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        {
+            let pixels = slice.get_mapped_range().unwrap();
+            assert_eq!(
+                &pixels[0..4],
+                &[1, 2, 3, 255],
+                "remapped untouched fallback must preserve its own RGBA pixels"
+            );
+        }
+        readback.unmap();
     }
 
     #[test]
