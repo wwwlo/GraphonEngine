@@ -172,4 +172,32 @@ RTX 4070 Ti, Vulkan, `max_sampled_textures_per_shader_stage=128`, бюджет *
 - `cargo clippy -j16 -p graphon_render --lib`: PASS с предупреждениями, `cargo fmt --all -- --check`: PASS.
 - Release не запускался. Сопоставимый A/B профиль `test_terrain` по FPS, CPU/GPU timings и полная драйверная VRAM этим синтетическим GPU-тестом **не подтверждены**.
 
+## Universal Native Texture Addressing — Naga-typed IR corrections (18.12.2026)
+
+Этап проверен на существующем `master`, без новых worktree и второй таблицы дескрипторов. Миграция **не объявлена полной**: ниже отдельно перечислены реализованные исправления и остающиеся системные задачи.
+
+### Реализовано
+
+- `native_material_source` больше не распознаёт engine-owned material textures по точным строковым декларациям `@group/@binding/var material_tex`: декларации читаются парсером Naga и сопоставляются с существующим layout-контрактом Frame/Shadow/PostSky по типу (`texture_2d_array<f32>`) и допустимым binding slots. Имена переменных и переносы строк не имеют значения. Неизвестные texture resources не маршрутизируются как material pools.
+- `shader_graph_universal::lower`: Naga `ImageLoad` сохраняет отдельно mip level, array layer и MSAA sample index; storage load не получает фиктивный mip. `ImageQuery` импортирует `textureDimensions` с mip, `textureNumLevels`, `textureNumLayers`, `textureNumSamples`. `ImageSample` импортирует gradient sampling, explicit LOD, bias и сравнение глубины с корректным порядком layer/reference.
+- Типы возвращаемых значений image operations берутся из `naga::Expression` и `naga::TypeInner::Image`, а не из текстового имени первой переменной. Integer `vecNi/vecNu` constructors и splats сохраняют тип при WGSL round-trip вместо принудительного `vecNf`.
+- Naga type serializer сохраняет `texture_depth_2d_array`, depth cube arrays и `texture_storage_*<format, read/write/read_write>`; `sg_runtime::view_dimension` отличает D1/D2/D2Array/D3/Cube/CubeArray.
+- Добавлены unit-regressions нестандартного WGSL formatting и renamed globals, gradient/mip/layer/MSAA operations, cube/3D/depth/integer samples, depth-array comparisons.
+
+### Проверено на Debug
+
+- `cargo fmt -p graphon_render -- --check` и `git diff --check` — PASS.
+- `cargo test -p graphon_render --lib -j 16 --quiet`: **1032 passed, 0 failed, 24 ignored**.
+- `cargo build -p graphon_app --lib -j 16`: PASS, `dev` profile.
+- Отдельно запущены с `hardware_gpu=true` и `--ignored`: `native_material_stock_pipeline_gpu_smoke`, `native_rgba8_stock_pipeline_gpu_smoke`, `gpu_bindless_bc_sampling_and_fallback`, `material_memory_pool_overflow_gpu`, `native_dirty_fallback_upload_and_membership_remap_gpu`, `native_pool_oversubscription_rebalances_without_view_reallocation_gpu`: **6 PASS**.
+- Полный `cargo build -p graphon_app -j 16` отменён во время одновременной линковки восьми крупных Debug-бинарников; успешный полный build всех binaries не подтверждён. Release не запускался.
+
+### Оставшиеся архитектурные ограничения
+
+1. **WGSL source-rewriting всё ещё существует**: `replace_sampling_calls_with_bindings` и дополнительные `source.replace` выполняют текстовую трансформацию после Naga-based declaration resolution. Полное Naga IR image-operation lowering и semantic binding allocation для произвольных slots пока не завершены; текущий material path всё ещё опирается на конкретные *engine layout slots*.
+2. **PhysicalTexturePools/GpuTextureDescriptorTable** остаются основным native path для совместимых material textures; произвольные 3D/cube/depth/MSAA/storage/user Render Graph resources не имеют универсального typed physical view → descriptor → bind-group runtime mapping. Успешный Naga round-trip этих типов нельзя считать работающим native binding в Post/Sky.
+3. `sg_runtime::resolve_resources` по-прежнему принимает библиотечные UserTexture только в 2D и 2DArray f32; остальные пользовательские texture types требуют отдельной типизированной source resolution, совместимых `TextureView` и sampler constraints.
+4. Аппаратные readback-тесты для новых операций 3D/cube/depth/MSAA/integer, полное hazard/resize/hot-reload/device-loss покрытие и A/B измерения FPS/CPU/GPU/VRAM на одной сцене не выполнялись. Отсутствие runtime- или performance-регрессий за пределами перечисленных тестов **не доказано**.
+5. Нужна единая система нормализованного ресурсного IR, поддержка семантического binding allocation, перенос post/sky на direct views и удаление оставшихся legacy compatibility transformations только после hardware parity.
+
 Документ описывает фактический поддерживаемый runtime-путь и ограничения, а не объявляет полную миграцию всех видов Shader Graph ресурсов завершённой.

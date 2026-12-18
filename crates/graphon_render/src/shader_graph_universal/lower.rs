@@ -75,6 +75,21 @@ impl FnMode {
     }
 }
 
+/// CombineVecN is a float32-only node. Preserve the exact scalar type for
+/// integer, unsigned, boolean and half-float vector constructors instead of
+/// implicitly turning integer textureLoad coordinates into floating point.
+fn typed_vector_constructor(size: VectorSize, scalar: naga::Scalar) -> Option<String> {
+    let n = size_len(size);
+    match (scalar.kind, scalar.width) {
+        (ScalarKind::Float, 4) => None,
+        (ScalarKind::Float, 2) => Some(format!("vec{n}h")),
+        (ScalarKind::Sint, _) => Some(format!("vec{n}i")),
+        (ScalarKind::Uint, _) => Some(format!("vec{n}u")),
+        (ScalarKind::Bool, _) => Some(format!("vec{n}<bool>")),
+        _ => None,
+    }
+}
+
 /// Пользовательская fn исходника (SG20e).
 pub struct UserFn {
     pub handle: naga::Handle<naga::Function>,
@@ -524,13 +539,25 @@ impl<'a> FreeLower<'a> {
             // сплатится только у операторов — голая скалярная замена
             // ломает mix/clamp/smoothstep.
             Expression::Splat { size, value } => {
+                let value_ty = self.ty_of(*value);
                 let v = self.lower(*value)?;
-                let kind = match size {
-                    VectorSize::Bi => SgNodeKind::CombineVec2,
-                    VectorSize::Tri => SgNodeKind::CombineVec3,
-                    VectorSize::Quad => SgNodeKind::CombineVec4,
-                };
                 let n = size_len(*size);
+                let kind = if let TypeInner::Scalar(scalar) = value_ty {
+                    if let Some(name) = typed_vector_constructor(*size, scalar) {
+                        SgNodeKind::FreeCall {
+                            name,
+                            args: n as u32,
+                        }
+                    } else {
+                        match size {
+                            VectorSize::Bi => SgNodeKind::CombineVec2,
+                            VectorSize::Tri => SgNodeKind::CombineVec3,
+                            VectorSize::Quad => SgNodeKind::CombineVec4,
+                        }
+                    }
+                } else {
+                    return Err(self.err(span, "vector splat expects a typed scalar"));
+                };
                 let mut vals = vec![v.clone(), v.clone(), v.clone(), v];
                 vals.truncate(n);
                 let id = self.push_node(kind, &vals);
@@ -554,11 +581,20 @@ impl<'a> FreeLower<'a> {
                     return Ok(Val::Expr("__sfn__".into()));
                 }
                 let kind = match &self.module.types[*ty].inner {
-                    TypeInner::Vector { size, .. } => match size {
-                        VectorSize::Bi => SgNodeKind::CombineVec2,
-                        VectorSize::Tri => SgNodeKind::CombineVec3,
-                        VectorSize::Quad => SgNodeKind::CombineVec4,
-                    },
+                    TypeInner::Vector { size, scalar } => {
+                        if let Some(name) = typed_vector_constructor(*size, *scalar) {
+                            SgNodeKind::FreeCall {
+                                name,
+                                args: size_len(*size) as u32,
+                            }
+                        } else {
+                            match size {
+                                VectorSize::Bi => SgNodeKind::CombineVec2,
+                                VectorSize::Tri => SgNodeKind::CombineVec3,
+                                VectorSize::Quad => SgNodeKind::CombineVec4,
+                            }
+                        }
+                    }
                     _ => return Err(self.err(span, "сборка не-вектора (struct/array)")),
                 };
                 // Компоненты Compose могут быть векторами (vec3f(uv, t) —
@@ -727,9 +763,9 @@ impl<'a> FreeLower<'a> {
                 clamp_to_edge,
                 ..
             } => {
-                // П.3a/b: gather/compare/bias/array — ВЫРАЗИМЫ (отказ снят);
-                // gradient-сэмплы остаются не выражаемыми (нет узла ddx/ddy
-                // у сэмпла). Сборка — в порядке аргументов WGSL.
+                // Naga IR carries typed texture operands, array indices and
+                // explicit derivatives. Preserve their WGSL argument order
+                // when lowering the call into a free Shader Graph node.
                 if *clamp_to_edge {
                     return Err(self.err(span, "clamp_to_edge-сэмплы не выражаются"));
                 }
@@ -740,12 +776,6 @@ impl<'a> FreeLower<'a> {
                     Some(a) => Some(self.lower(*a)?),
                     None => None,
                 };
-                match level {
-                    naga::SampleLevel::Gradient { .. } => {
-                        return Err(self.err(span, "gradient-сэмплы не выражаются"));
-                    }
-                    _ => {}
-                }
                 let is_depth_image = matches!(
                     self.ty_of(*image),
                     TypeInner::Image {
@@ -780,22 +810,38 @@ impl<'a> FreeLower<'a> {
                 sample,
                 level,
             } => {
-                // П.3a: textureLoad(t, coord, array_index, level) — индекс
-                // ПЕРЕД уровнем (порядок WGSL).
-                if sample.is_some() {
-                    return Err(self.err(span, "multisampled textureLoad не выражаются (SG20d)"));
+                // Sampled images use a mip level, MSAA images a sample index,
+                // and storage images neither. Array index always follows XY.
+                let class = match self.ty_of(*image) {
+                    TypeInner::Image { class, .. } => class,
+                    _ => return Err(self.err(span, "textureLoad requires an image resource")),
+                };
+                let is_msaa = matches!(
+                    class,
+                    naga::ImageClass::Sampled { multi: true, .. }
+                        | naga::ImageClass::Depth { multi: true }
+                );
+                let is_storage = matches!(class, naga::ImageClass::Storage { .. });
+                if is_msaa != sample.is_some() {
+                    return Err(self.err(
+                        span,
+                        "textureLoad MSAA sample index is missing or unexpected",
+                    ));
                 }
                 let img = self.lower(*image)?;
                 let coord = self.lower(*coordinate)?;
-                let lvl = match level {
-                    Some(l) => self.lower(*l)?,
-                    None => Val::Expr("0".into()),
-                };
                 let mut vals = vec![img, coord];
                 if let Some(a) = array_index {
                     vals.push(self.lower(*a)?);
                 }
-                vals.push(lvl);
+                if let Some(s) = sample {
+                    vals.push(self.lower(*s)?);
+                } else if !is_storage {
+                    let Some(l) = level else {
+                        return Err(self.err(span, "textureLoad sampled image requires mip level"));
+                    };
+                    vals.push(self.lower(*l)?);
+                }
                 let id = self.push_node(
                     SgNodeKind::FreeCall {
                         name: "textureLoad".into(),
@@ -806,25 +852,25 @@ impl<'a> FreeLower<'a> {
                 Ok(Val::Node(id, 0))
             }
             Expression::ImageQuery { image, query } => {
-                let (name, arity) = match query {
-                    naga::ImageQuery::Size { level: None } => ("textureDimensions", 1usize),
-                    naga::ImageQuery::Size { level: Some(_) } => {
-                        return Err(
-                            self.err(span, "textureDimensions с уровнем — вручную (FreeCall)")
-                        );
-                    }
-                    naga::ImageQuery::NumLevels => ("textureNumLevels", 1),
-                    _ => {
-                        return Err(self.err(span, "layers/samples запросы не выражаются"));
-                    }
-                };
                 let img = self.lower(*image)?;
+                let mut vals = vec![img];
+                let name = match query {
+                    naga::ImageQuery::Size { level } => {
+                        if let Some(l) = level {
+                            vals.push(self.lower(*l)?);
+                        }
+                        "textureDimensions"
+                    }
+                    naga::ImageQuery::NumLevels => "textureNumLevels",
+                    naga::ImageQuery::NumLayers => "textureNumLayers",
+                    naga::ImageQuery::NumSamples => "textureNumSamples",
+                };
                 let id = self.push_node(
                     SgNodeKind::FreeCall {
                         name: name.into(),
-                        args: arity as u32,
+                        args: vals.len() as u32,
                     },
-                    &[img],
+                    &vals,
                 );
                 Ok(Val::Node(id, 0))
             }
@@ -1467,13 +1513,14 @@ impl<'a> FreeLower<'a> {
             // индекс 0..3 литералом. Уровня у gather нет (textureGatherLevel
             // не существует в naga) — поле IR игнорируется.
             if depth_ref.is_some() {
-                // textureGatherCompare(t, s, coords, depth_ref[, array]) —
-                // порядок naga: координаты ТРЕТЬИ.
+                // Depth texture array overloads take the array index
+                // before the comparison reference.
                 let dr = self.lower(depth_ref.expect("проверено выше"))?;
-                let mut vals = vec![img, sam, uv, dr];
+                let mut vals = vec![img, sam, uv];
                 if let Some(a) = arr {
                     vals.push(a);
                 }
+                vals.push(dr);
                 return Ok(("textureGatherCompare", vals));
             }
             let mut vals = if is_depth_image {
@@ -1493,134 +1540,132 @@ impl<'a> FreeLower<'a> {
         }
         if let Some(dr) = depth_ref {
             let dr = self.lower(dr)?;
-            match level {
-                naga::SampleLevel::Auto => {
-                    // textureSampleCompare(t, s, coords, depth_ref[, array]) —
-                    // порядок naga: координаты ТРЕТЬИ, depth_ref четвёртый.
-                    let mut vals = vec![img, sam, uv, dr];
-                    if let Some(a) = arr {
-                        vals.push(a);
-                    }
-                    return Ok(("textureSampleCompare", vals));
-                }
-                lvl => {
-                    // textureSampleCompareLevel = сравнение на уровне 0:
-                    // пятого (уровневого) аргумента НЕТ — naga трактует его
-                    // как offset и валидацию не проходит. Массив тоже вне
-                    // перегрузки naga.
-                    if !matches!(lvl, naga::SampleLevel::Zero) {
-                        return Err(self.err(span, "compareLevel с явным уровнем не выражается"));
-                    }
-                    if arr.is_some() {
-                        return Err(self.err(
-                            span,
-                            "textureSampleCompareLevel массива не выражается — используй textureSampleCompare",
-                        ));
-                    }
-                    let vals = vec![img, sam, uv, dr];
-                    return Ok(("textureSampleCompareLevel", vals));
-                }
+            // Array index precedes the comparison reference for depth arrays.
+            let mut vals = vec![img, sam, uv];
+            if let Some(a) = arr {
+                vals.push(a);
             }
+            vals.push(dr);
+            return match level {
+                naga::SampleLevel::Auto => Ok(("textureSampleCompare", vals)),
+                naga::SampleLevel::Zero => Ok(("textureSampleCompareLevel", vals)),
+                _ => Err(self.err(
+                    span,
+                    "depth comparison only supports implicit LOD or level zero",
+                )),
+            };
+        }
+        // For array textures WGSL requires array_index before LOD, bias
+        // or gradient operands. Keep the Naga distinction between all three.
+        let mut vals = vec![img, sam, uv];
+        if let Some(a) = arr {
+            vals.push(a);
         }
         match level {
-            naga::SampleLevel::Auto => {
-                let mut vals = vec![img, sam, uv];
-                if let Some(a) = arr {
-                    vals.push(a);
-                }
-                Ok(("textureSample", vals))
-            }
+            naga::SampleLevel::Auto => Ok(("textureSample", vals)),
             naga::SampleLevel::Zero | naga::SampleLevel::Exact(_) => {
-                let l = exact(self, level)?.expect("Zero/Exact дают уровень");
-                let mut vals = vec![img, sam, uv, l];
-                if let Some(a) = arr {
-                    vals.push(a);
-                }
+                vals.push(exact(self, level)?.expect("Zero/Exact дают уровень"));
                 Ok(("textureSampleLevel", vals))
             }
             naga::SampleLevel::Bias(b) => {
-                let b = self.lower(*b)?;
-                let mut vals = vec![img, sam, uv, b];
-                if let Some(a) = arr {
-                    vals.push(a);
-                }
+                vals.push(self.lower(*b)?);
                 Ok(("textureSampleBias", vals))
             }
-            naga::SampleLevel::Gradient { .. } => {
-                Err(self.err(span, "gradient-сэмплы не выражаются"))
+            naga::SampleLevel::Gradient { x, y } => {
+                vals.push(self.lower(*x)?);
+                vals.push(self.lower(*y)?);
+                Ok(("textureSampleGrad", vals))
             }
         }
     }
 
+    /// Resolve image operation result types directly from Naga's typed IR,
+    /// not from generated FreeCall node names or the first argument's name.
     pub(crate) fn texture_call_ty(&self, h: naga::Handle<Expression>) -> Option<TypeInner> {
-        let (name, arg0) = match &self.func.expressions[h] {
-            // FreeCall не виден в IR — смотрим узлы, созданные из ЭТОГО
-            // выражения: в memo лежит Node(id, 0).
-            _ => {
-                let Val::Node(id, 0) = self.memo.get(&h)? else {
-                    return None;
-                };
-                let SgNodeKind::FreeCall { name, .. } =
-                    &self.nodes.iter().find(|n| n.id == *id)?.kind
-                else {
-                    return None;
-                };
-                let arg0 = self.node_arg(*id, 0)?;
-                let Val::Node(gid, 0) = arg0 else {
-                    return None;
-                };
-                let SgNodeKind::FreeGlobal { path, .. } =
-                    &self.nodes.iter().find(|n| n.id == gid)?.kind
-                else {
-                    return None;
-                };
-                (name.clone(), path.clone())
-            }
-        };
-        // Тип текстуры — из ресурсной таблицы модуля.
-        let tex_ty = self
-            .module
-            .global_variables
-            .iter()
-            .find(|(_, gv)| gv.name.as_deref() == Some(arg0.as_str()))
-            .map(|(_, gv)| &self.module.types[gv.ty].inner)?;
-        let (dim_len, scalar) = match tex_ty {
-            TypeInner::Image { dim, class, .. } => {
-                let len = match dim {
-                    ImageDimension::D1 => 1usize,
-                    ImageDimension::D2 => 2,
-                    ImageDimension::D3 | ImageDimension::Cube => 3,
-                };
-                let k = match class {
-                    ImageClass::Depth { .. } => naga::Scalar {
-                        kind: ScalarKind::Float,
-                        width: 4,
-                    },
-                    ImageClass::Sampled { kind, .. } => kind_scalar(*kind),
-                    ImageClass::Storage { .. } | ImageClass::External => return None,
-                };
-                (len, k)
-            }
+        let expr = &self.func.expressions[h];
+        let image = match expr {
+            Expression::ImageSample { image, .. }
+            | Expression::ImageLoad { image, .. }
+            | Expression::ImageQuery { image, .. } => *image,
             _ => return None,
         };
-        match name.as_str() {
-            "textureDimensions" => Some(TypeInner::Vector {
-                size: match dim_len {
-                    2 => naga::VectorSize::Bi,
-                    3 => naga::VectorSize::Tri,
-                    _ => return None,
+        let TypeInner::Image { dim, class, .. } = self.ty_of(image) else {
+            return None;
+        };
+        let u32_scalar = naga::Scalar {
+            kind: ScalarKind::Uint,
+            width: 4,
+        };
+        if let Expression::ImageQuery { query, .. } = expr {
+            return Some(match query {
+                naga::ImageQuery::Size { .. } => match dim {
+                    ImageDimension::D1 => TypeInner::Scalar(u32_scalar),
+                    ImageDimension::D2 | ImageDimension::Cube => TypeInner::Vector {
+                        size: naga::VectorSize::Bi,
+                        scalar: u32_scalar,
+                    },
+                    ImageDimension::D3 => TypeInner::Vector {
+                        size: naga::VectorSize::Tri,
+                        scalar: u32_scalar,
+                    },
                 },
-                scalar,
-            }),
-            "textureNumLevels" | "textureNumSamples" => Some(TypeInner::Scalar(naga::Scalar {
-                kind: ScalarKind::Uint,
-                width: 4,
-            })),
-            "textureLoad" | "textureSample" | "textureSampleLevel" => Some(TypeInner::Vector {
+                naga::ImageQuery::NumLevels
+                | naga::ImageQuery::NumLayers
+                | naga::ImageQuery::NumSamples => TypeInner::Scalar(u32_scalar),
+            });
+        }
+        let sample_scalar = match &class {
+            ImageClass::Depth { .. } => kind_scalar(ScalarKind::Float),
+            ImageClass::Sampled { kind, .. } => kind_scalar(*kind),
+            ImageClass::Storage { format, .. } => {
+                use naga::StorageFormat as F;
+                let kind = match format {
+                    F::R8Sint
+                    | F::R16Sint
+                    | F::R32Sint
+                    | F::Rg8Sint
+                    | F::Rg16Sint
+                    | F::Rg32Sint
+                    | F::Rgba8Sint
+                    | F::Rgba16Sint
+                    | F::Rgba32Sint => ScalarKind::Sint,
+                    F::R8Uint
+                    | F::R16Uint
+                    | F::R32Uint
+                    | F::Rg8Uint
+                    | F::Rg16Uint
+                    | F::Rg32Uint
+                    | F::Rgba8Uint
+                    | F::Rgba16Uint
+                    | F::Rgba32Uint => ScalarKind::Uint,
+                    _ => ScalarKind::Float,
+                };
+                kind_scalar(kind)
+            }
+            ImageClass::External => return None,
+        };
+        let scalar_result = matches!(
+            expr,
+            Expression::ImageSample {
+                depth_ref: Some(_),
+                gather: None,
+                ..
+            }
+        ) || (matches!(class, ImageClass::Depth { .. })
+            && !matches!(
+                expr,
+                Expression::ImageSample {
+                    gather: Some(_),
+                    ..
+                }
+            ));
+        if scalar_result {
+            Some(TypeInner::Scalar(sample_scalar))
+        } else {
+            Some(TypeInner::Vector {
                 size: naga::VectorSize::Quad,
-                scalar,
-            }),
-            _ => None,
+                scalar: sample_scalar,
+            })
         }
     }
 

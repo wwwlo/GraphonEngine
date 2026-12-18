@@ -584,14 +584,20 @@ fn texture_sample_ty(ty: &str) -> TextureSampleType {
     }
 }
 
-/// Размерность view из WGSL-имени (texture_2d / texture_2d_array /
-/// texture_cube[f]).
+/// Texture view dimension for the canonical WGSL type emitted from
+/// Naga resource IR. Preserve 1D/3D/cube distinctions instead of silently
+/// coercing all non-array types to D2.
 fn view_dimension(ty: &str) -> TextureViewDimension {
+    let ty = ty.trim();
     if ty.contains("cube_array") {
         TextureViewDimension::CubeArray
     } else if ty.contains("cube") {
         TextureViewDimension::Cube
-    } else if ty.contains("_array") {
+    } else if ty.contains("_3d") {
+        TextureViewDimension::D3
+    } else if ty.contains("_1d") {
+        TextureViewDimension::D1
+    } else if ty.contains("_2d_array") {
         TextureViewDimension::D2Array
     } else {
         TextureViewDimension::D2
@@ -761,6 +767,20 @@ mod tests {
             TextureViewDimension::Cube
         );
         assert_eq!(view_dimension("texture_2d<f32>"), TextureViewDimension::D2);
+        assert_eq!(view_dimension("texture_3d<f32>"), TextureViewDimension::D3);
+        assert_eq!(
+            view_dimension("texture_storage_3d<rgba16float, write>"),
+            TextureViewDimension::D3
+        );
+        assert_eq!(view_dimension("texture_1d<f32>"), TextureViewDimension::D1);
+        assert_eq!(
+            view_dimension("texture_cube_array<f32>"),
+            TextureViewDimension::CubeArray
+        );
+        assert_eq!(
+            view_dimension("texture_multisampled_2d<f32>"),
+            TextureViewDimension::D2,
+        );
     }
 
     #[test]

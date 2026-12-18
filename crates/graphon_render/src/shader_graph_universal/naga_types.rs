@@ -99,17 +99,26 @@ pub(crate) fn wgsl_type(module: &Module, ty: naga::Handle<naga::Type>) -> Option
                 }
                 ImageClass::Depth { multi } => {
                     if *multi {
+                        // WGSL multisampled depth textures have no array form.
+                        if *arrayed || !matches!(dim, "2d") {
+                            return None;
+                        }
                         format!("texture_depth_multisampled_{dim}")
                     } else {
-                        format!("texture_depth_{dim}")
+                        // Preserve depth array and cube array dimensions.
+                        format!("texture_depth_{dim}{arr}")
                     }
                 }
                 ImageClass::Storage { format, access } => {
                     let fmt = storage_format_wgsl(*format)?;
-                    let acc = if access.contains(naga::StorageAccess::STORE) {
-                        "write"
-                    } else {
-                        "read"
+                    let acc = match (
+                        access.contains(naga::StorageAccess::LOAD),
+                        access.contains(naga::StorageAccess::STORE),
+                    ) {
+                        (true, true) => "read_write",
+                        (true, false) => "read",
+                        (false, true) => "write",
+                        (false, false) => return None,
                     };
                     format!("texture_storage_{dim}{arr}<{fmt}, {acc}>")
                 }

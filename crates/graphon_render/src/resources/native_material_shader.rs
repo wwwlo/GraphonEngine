@@ -20,15 +20,87 @@ pub enum NativeMaterialPass {
     PostSky,
 }
 
+/// The engine-owned material slots are identified by their typed Naga
+/// resource declarations. Variable names are not part of their identity.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct MaterialTextureBindings {
+    color: Option<String>,
+    data: Option<String>,
+}
+
+impl MaterialTextureBindings {
+    fn role(&self, name: &str) -> Option<u32> {
+        if self.color.as_deref() == Some(name) {
+            Some(0)
+        } else if self.data.as_deref() == Some(name) {
+            Some(1)
+        } else {
+            None
+        }
+    }
+}
+
+fn material_texture_bindings(
+    source: &str,
+    pass: NativeMaterialPass,
+) -> Option<MaterialTextureBindings> {
+    use naga::{AddressSpace, ImageClass, ImageDimension, ScalarKind, TypeInner};
+    let module = naga::front::wgsl::parse_str(source).ok()?;
+    let group = match pass {
+        NativeMaterialPass::Frame | NativeMaterialPass::Shadow => 0,
+        NativeMaterialPass::PostSky => 1,
+    };
+    let (color_bindings, data_binding): (&[u32], u32) = match pass {
+        NativeMaterialPass::Frame => (&[3], 6),
+        // Some shadow pipelines inherit the frame texture slot; others
+        // bind the shadow material texture at slot 4.
+        NativeMaterialPass::Shadow => (&[4, 3], 9),
+        NativeMaterialPass::PostSky => (&[3], 5),
+    };
+    let mut found = MaterialTextureBindings::default();
+    for (_, global) in module.global_variables.iter() {
+        let Some(binding) = global.binding.as_ref() else {
+            continue;
+        };
+        if binding.group != group || global.space != AddressSpace::Handle {
+            continue;
+        }
+        let TypeInner::Image {
+            dim: ImageDimension::D2,
+            arrayed: true,
+            class:
+                ImageClass::Sampled {
+                    kind: ScalarKind::Float,
+                    multi: false,
+                },
+        } = &module.types[global.ty].inner
+        else {
+            continue;
+        };
+        let Some(name) = global.name.as_ref() else {
+            continue;
+        };
+        if color_bindings.contains(&binding.binding) {
+            if found.color.is_none() || binding.binding == color_bindings[0] {
+                found.color = Some(name.clone());
+            }
+        } else if binding.binding == data_binding {
+            found.data = Some(name.clone());
+        }
+    }
+    found.color.as_ref()?;
+    Some(found)
+}
+
 /// Calls to graphon-native helpers receive the original fallback texture
 /// and sampler; this preserves sampler/clamp/bias/grad behaviour.
-fn rewrite_call(name: &str, arguments: &[&str]) -> Option<String> {
+fn rewrite_call(
+    name: &str,
+    arguments: &[&str],
+    bindings: &MaterialTextureBindings,
+) -> Option<String> {
     let source = arguments.first().map(|arg| arg.trim())?;
-    let role = match source {
-        "material_tex" => 0u32,
-        "material_data_tex" => 1u32,
-        _ => return None,
-    };
+    let role = bindings.role(source)?;
     let (function, expected) = match name {
         "sg_triplanar" => ("graphon_native_triplanar", 7),
         "sg_triplanar_lod" => ("graphon_native_triplanar_lod", 8),
@@ -86,7 +158,21 @@ fn find_call_end(source: &str, open: usize) -> Option<usize> {
     None
 }
 
+#[cfg(test)]
 fn replace_sampling_calls(source: &str) -> (String, usize) {
+    replace_sampling_calls_with_bindings(
+        source,
+        &MaterialTextureBindings {
+            color: Some("material_tex".into()),
+            data: Some("material_data_tex".into()),
+        },
+    )
+}
+
+fn replace_sampling_calls_with_bindings(
+    source: &str,
+    bindings: &MaterialTextureBindings,
+) -> (String, usize) {
     const NAMES: [&str; 8] = [
         "sg_triplanar_grad",
         "sg_triplanar_bias",
@@ -139,7 +225,7 @@ fn replace_sampling_calls(source: &str) -> (String, usize) {
             continue;
         };
         let args = split_arguments(&source[open + 1..close]);
-        if let Some(replacement) = rewrite_call(name, &args) {
+        if let Some(replacement) = rewrite_call(name, &args, bindings) {
             output.push_str(&source[cursor..index]);
             output.push_str(&replacement);
             cursor = close + 1;
@@ -157,29 +243,19 @@ pub fn native_material_source(device: &Device, source: String, pass: NativeMater
     if !supports_native_material_sampling(device) {
         return source;
     }
-    // Raw shaders may declare material_tex with a different group/binding,
-    // which must not accidentally be redirected to the engine's frame pool.
-    let standard_frame =
-        source.contains("@group(0) @binding(3) var material_tex: texture_2d_array<f32>;");
-    let standard_shadow =
-        source.contains("@group(0) @binding(4) var material_tex: texture_2d_array<f32>;");
-    if !match pass {
-        NativeMaterialPass::Frame => standard_frame,
-        NativeMaterialPass::Shadow => standard_frame || standard_shadow,
-        NativeMaterialPass::PostSky => {
-            source.contains("@group(1) @binding(3) var material_tex: texture_2d_array<f32>;")
-        }
-    } {
+    // Inspect Naga globals rather than matching formatted WGSL declarations.
+    // Only the engine-owned binding contract can opt into native pool routing.
+    let Some(bindings) = material_texture_bindings(&source, pass) else {
         return source;
-    }
-    let (mut output, count) = replace_sampling_calls(&source);
+    };
+    let (mut output, count) = replace_sampling_calls_with_bindings(&source, &bindings);
     if count == 0 {
         return output;
     }
     // Nested material calls inside UV/lod expressions must also be resolved.
     // Once rewritten, graphon_native_* cannot match a textureSample prefix.
     loop {
-        let (next, count) = replace_sampling_calls(&output);
+        let (next, count) = replace_sampling_calls_with_bindings(&output, &bindings);
         if count == 0 {
             break;
         }
@@ -188,19 +264,18 @@ pub fn native_material_source(device: &Device, source: String, pass: NativeMater
     // Layer count in Shader Graph codegen and shadow alpha passes is the
     // *logical* library length. The compact RGBA fallback contains only
     // unsupported layers and must never clamp native logical IDs.
-    output = output
-        .replace(
-            "textureNumLayers(material_tex)",
-            "graphon_native_color_desc[0].slot_plus_one",
-        )
-        .replace(
-            "textureNumLayers(material_data_tex)",
-            "graphon_native_data_desc[0].slot_plus_one",
+    for (role, name, descriptor) in [
+        (0, bindings.color.as_deref(), "graphon_native_color_desc"),
+        (1, bindings.data.as_deref(), "graphon_native_data_desc"),
+    ] {
+        let Some(tex) = name else { continue };
+        output = output.replace(
+            &format!("textureNumLayers({tex})"),
+            &format!("{descriptor}[0].slot_plus_one"),
         );
-    // Ray footprints are in UV units. Each logical texture can have a
-    // different physical resolution and mip count, including within a role.
-    if output.contains("fn rt_texture_lod(") {
-        for (role, tex) in [(0, "material_tex"), (1, "material_data_tex")] {
+        // Ray footprints are in UV units. Each logical texture has its
+        // own native dimensions and mip chain.
+        if output.contains("fn rt_texture_lod(") {
             output = output.replace(
                 &format!("textureDimensions({tex},0),textureNumLevels({tex})"),
                 &format!("graphon_native_dimensions({role}u, {tex}, i32(layer), 0u), graphon_native_levels({role}u, {tex}, i32(layer))"),
@@ -219,10 +294,12 @@ pub fn native_material_source(device: &Device, source: String, pass: NativeMater
         NativeMaterialPass::Frame | NativeMaterialPass::PostSky => "layer",
         NativeMaterialPass::Shadow => "layer_c",
     };
-    output = output.replace(
-        "vec2f(textureDimensions(material_tex, 0))",
-        &format!("vec2f(graphon_native_dimensions(0u, material_tex, {alpha_layer}, 0u))"),
-    );
+    if let Some(color_tex) = bindings.color.as_deref() {
+        output = output.replace(
+            &format!("vec2f(textureDimensions({color_tex}, 0))"),
+            &format!("vec2f(graphon_native_dimensions(0u, {color_tex}, {alpha_layer}, 0u))"),
+        );
+    }
     if output.contains("graphon_native_triplanar") {
         output.push_str(&native_triplanar());
     }
@@ -916,6 +993,59 @@ let f = textureDimensions(material_tex, 0);
         ));
         assert!(output.contains("textureSample(sky_tex, sky_sampler, uv)"));
         assert!(output.contains("textureDimensions(material_tex, 0)"));
+    }
+
+    #[test]
+    fn native_texture_bindings_resolve_naga_types_independently_of_wgsl_formatting() {
+        let source = r#"
+@group(1)
+@binding(3)
+var custom_color : texture_2d_array<f32>;
+@group(1)   @binding(5)
+var custom_data: texture_2d_array<f32>;
+@group(1) @binding(6) var sample_state: sampler;
+
+@fragment
+fn fs() -> @location(0) vec4f {
+    return textureSampleLevel(custom_color, sample_state, vec2f(0.5), 2, 1.0);
+}
+"#;
+        let bindings = material_texture_bindings(source, NativeMaterialPass::PostSky)
+            .expect("typed Post/Sky engine texture bindings");
+        assert_eq!(bindings.color.as_deref(), Some("custom_color"));
+        assert_eq!(bindings.data.as_deref(), Some("custom_data"));
+        let (rewritten, calls) = replace_sampling_calls_with_bindings(source, &bindings);
+        assert_eq!(calls, 1);
+        assert!(rewritten.contains(
+            "graphon_native_sample_level(0u, custom_color, sample_state, vec2f(0.5), 2, 1.0)"
+        ));
+        assert!(!rewritten.contains("graphon_native_sample_level(1u"));
+
+        // An identically named texture at another slot must remain untouched.
+        let unrelated = source.replace("@binding(3)", "@binding(12)");
+        assert!(material_texture_bindings(&unrelated, NativeMaterialPass::PostSky).is_none());
+        let wrong_dimension = source.replace("texture_2d_array<f32>", "texture_3d<f32>");
+        assert!(material_texture_bindings(&wrong_dimension, NativeMaterialPass::PostSky).is_none());
+    }
+
+    #[test]
+    fn native_shadow_texture_bindings_accept_shadow_and_frame_layouts() {
+        let shadow = "@group(0) @binding(4) var shadow_color: texture_2d_array<f32>;";
+        let frame = "@group(0) @binding(3) var frame_color: texture_2d_array<f32>;";
+        assert_eq!(
+            material_texture_bindings(shadow, NativeMaterialPass::Shadow)
+                .unwrap()
+                .color
+                .as_deref(),
+            Some("shadow_color")
+        );
+        assert_eq!(
+            material_texture_bindings(frame, NativeMaterialPass::Shadow)
+                .unwrap()
+                .color
+                .as_deref(),
+            Some("frame_color")
+        );
     }
 
     #[test]

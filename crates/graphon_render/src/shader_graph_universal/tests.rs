@@ -693,6 +693,143 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     );
 }
 
+/// Typed Naga texture operations must retain array layer, LOD and
+/// derivatives when imported into an editable Shader Graph and exported.
+#[test]
+fn typed_array_texture_grad_mip_and_layer_queries_roundtrip() {
+    let source = r#"
+#import "common.wgsl"
+@group(1) @binding(0) var noise_arr: texture_2d_array<f32>;
+@group(1) @binding(1) var linear_sampler: sampler;
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    let grad = textureSampleGrad(
+        noise_arr, linear_sampler, in.uv, 2, vec2f(0.125), vec2f(0.25)
+    );
+    let lod = textureSampleLevel(noise_arr, linear_sampler, in.uv, 1, 2.0);
+    let dimensions = textureDimensions(noise_arr, 2);
+    let layers = textureNumLayers(noise_arr);
+    let levels = textureNumLevels(noise_arr);
+    return grad + lod + vec4f(f32(dimensions.x + layers + levels));
+}
+"#;
+    let (graph, fns) = wgsl_to_free_graph(source, "typed_array_ops")
+        .expect("Naga typed array/mip/gradient import");
+    let calls: Vec<(String, u32)> = graph
+        .nodes
+        .iter()
+        .filter_map(|node| match &node.kind {
+            SgNodeKind::FreeCall { name, args } => Some((name.clone(), *args)),
+            _ => None,
+        })
+        .collect();
+    for (name, args) in [
+        ("textureSampleGrad", 6),
+        ("textureSampleLevel", 5),
+        ("textureDimensions", 2),
+        ("textureNumLayers", 1),
+        ("textureNumLevels", 1),
+    ] {
+        assert!(calls.contains(&(name.into(), args)), "{name}: {calls:?}");
+    }
+    let exported = free_source(&graph, &fns).expect("emit typed sampling");
+    crate::shader_graph::validate_wgsl(&exported).expect("roundtrip WGSL validates");
+}
+
+#[test]
+fn typed_msaa_load_and_sample_queries_roundtrip() {
+    let source = r#"
+#import "common.wgsl"
+@group(1) @binding(0) var msaa_color: texture_multisampled_2d<f32>;
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    let pixel = vec2i(in.uv * 64.0);
+    let sample_color = textureLoad(msaa_color, pixel, 1);
+    let sample_count = textureNumSamples(msaa_color);
+    return sample_color + vec4f(f32(sample_count));
+}
+"#;
+    let (graph, fns) =
+        wgsl_to_free_graph(source, "typed_msaa").expect("Naga typed multisampled import");
+    assert!(graph.nodes.iter().any(|node| matches!(
+        &node.kind,
+        SgNodeKind::FreeCall { name, args } if name == "textureLoad" && *args == 3
+    )));
+    assert!(graph.nodes.iter().any(|node| matches!(
+        &node.kind,
+        SgNodeKind::FreeCall { name, args } if name == "textureNumSamples" && *args == 1
+    )));
+    let exported = free_source(&graph, &fns).expect("emit MSAA sampling");
+    crate::shader_graph::validate_wgsl(&exported).expect("MSAA roundtrip WGSL validates");
+}
+
+/// Depth, integer, volume and cubemap texture types must keep their
+/// distinct coordinate and result types through Naga IR and free graph export.
+#[test]
+fn typed_depth_integer_cube_3d_texture_roundtrip() {
+    let source = r#"
+#import "common.wgsl"
+@group(1) @binding(0) var world_cube: texture_cube<f32>;
+@group(1) @binding(1) var world_volume: texture_3d<f32>;
+@group(1) @binding(2) var ids: texture_2d<u32>;
+@group(1) @binding(3) var z_depth: texture_depth_2d;
+@group(1) @binding(4) var sample_state: sampler;
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    let cubed = textureSampleLevel(world_cube, sample_state, vec3f(0.0, 0.0, 1.0), 2.0);
+    let volume = textureLoad(world_volume, vec3i(1, 2, 3), 0);
+    let number = textureLoad(ids, vec2i(3, 5), 0);
+    let depth = textureLoad(z_depth, vec2i(5, 6), 0);
+    let extent = textureDimensions(world_volume, 0);
+    return cubed + volume + vec4f(f32(number.x) + depth + f32(extent.z));
+}
+"#;
+    let (graph, fns) = wgsl_to_free_graph(source, "typed_depth_integer_cube")
+        .expect("Naga special texture resource import");
+    assert!(graph
+        .resources
+        .iter()
+        .any(|r| r.name == "world_cube" && r.ty == "texture_cube<f32>"));
+    assert!(graph
+        .resources
+        .iter()
+        .any(|r| r.name == "world_volume" && r.ty == "texture_3d<f32>"));
+    assert!(graph
+        .resources
+        .iter()
+        .any(|r| r.name == "ids" && r.ty == "texture_2d<u32>"));
+    assert!(graph
+        .resources
+        .iter()
+        .any(|r| r.name == "z_depth" && r.class == SgResourceClass::DepthTexture));
+    let exported = free_source(&graph, &fns).expect("emit special texture sampling");
+    crate::shader_graph::validate_wgsl(&exported)
+        .expect("special texture WGSL roundtrip validates");
+}
+
+#[test]
+fn typed_depth_array_comparison_argument_order_roundtrip() {
+    let source = r#"
+#import "common.wgsl"
+@group(1) @binding(0) var atlas: texture_depth_2d_array;
+@group(1) @binding(1) var comparison: sampler_comparison;
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    let a = textureSampleCompare(atlas, comparison, in.uv, 1, 0.4);
+    let b = textureSampleCompareLevel(atlas, comparison, in.uv, 2, 0.5);
+    let c = textureGatherCompare(atlas, comparison, in.uv, 3, 0.6);
+    return vec4f(a + b + c.x, 0.0, 0.0, 1.0);
+}
+"#;
+    let (graph, fns) = wgsl_to_free_graph(source, "typed_shadow_array")
+        .expect("Naga depth array comparison import");
+    let exported = free_source(&graph, &fns).expect("emit depth array comparison");
+    crate::shader_graph::validate_wgsl(&exported)
+        .expect("depth array comparison WGSL roundtrip validates");
+}
+
 /// П.3b: gather (компонента первая, индекс массива последним), bias
 /// (bias после координат) и compare (depth_ref третьим) — FreeCall с
 /// формами WGSL; comparison-сэмплер — пользовательский слот.
