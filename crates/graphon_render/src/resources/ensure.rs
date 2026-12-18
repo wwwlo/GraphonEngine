@@ -2584,6 +2584,20 @@ impl FrameResources {
         library: &crate::textures::TextureLibrary,
         data_library: &crate::textures::TextureLibrary,
     ) -> TextureView {
+        // Reuse the canonical layout classifier. Integer, depth, storage and
+        // multisample declarations cannot bind a normalized scalar view.
+        if let BindingType::Texture {
+            sample_type: TextureSampleType::Float { .. },
+            view_dimension,
+            multisampled: false,
+        } = crate::sg_runtime::entry_of(r, ShaderStages::empty()).ty
+        {
+            if let Some(view) = crate::scalar_texture::ScalarTexture::shader_view(
+                device, queue, &r.texture, view_dimension, library, data_library,
+            ) {
+                return view;
+            }
+        }
         let layers: Vec<String> = r
             .texture
             .split(';')

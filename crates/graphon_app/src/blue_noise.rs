@@ -1,7 +1,10 @@
 //! Offline blue-noise texture production. No generation runs on the render frame.
+#[cfg(test)]
+mod acceptance;
 pub mod analysis;
 pub mod codec;
 pub mod gpu;
+mod gpu_fft;
 mod spectral;
 pub mod ui;
 mod void_cluster;
@@ -517,8 +520,11 @@ fn mode_target(p: &Parameters, fx: i32, fy: i32, ft: i32) -> (f64, f64) {
     if p.algorithm == Algorithm::Perceptual {
         weight *= csf(fr, &p.viewing).powi(2) + 0.01;
     }
-    if ft != 0 && p.algorithm == Algorithm::Spatiotemporal {
-        target *= 0.5 + 0.5 * (ft.abs() as f64 / p.layers as f64);
+    if p.algorithm == Algorithm::Spatiotemporal {
+        let temporal_frequency = ft.unsigned_abs() as f64 / p.layers as f64;
+        let strength =
+            s.temporal_weight.max(0.0) as f64 / (s.temporal_weight.max(0.0) as f64 + 0.1);
+        target *= 1.0 - strength * (-(temporal_frequency / 0.18).powi(2)).exp();
     }
     (target, weight)
 }
@@ -557,22 +563,38 @@ fn optimize_spectrum(
     // Record pair of real/imaginary coefficients at each sampled mode.
     let mut coeff = vec![(0f64, 0f64); modes.len()];
     let tau = std::f64::consts::TAU;
-    for (index, &sample) in pixels.iter().enumerate() {
-        let x = index % n;
-        let y = (index / n) % n;
-        let t = index / plane;
-        let centered = sample as f64 / 65535.0 - 0.5;
-        for (m, mode) in modes.iter().enumerate() {
-            let angle = tau
-                * (mode.fx as f64 * x as f64 / n as f64
-                    + mode.fy as f64 * y as f64 / n as f64
-                    + mode.ft as f64 * t as f64 / layers as f64);
-            let (sn, cs) = angle.sin_cos();
-            coeff[m].0 += centered * cs;
-            coeff[m].1 -= centered * sn;
+    // All supported extents are powers of two: every phase is an exact index
+    // into the same unit-circle table. No trigonometry per pixel per mode.
+    let period = n.max(layers);
+    let phases: Vec<_> = (0..period)
+        .map(|k| (tau * k as f64 / period as f64).sin_cos())
+        .collect();
+    let phase_index = |mode: &Mode, x: usize, y: usize, t: usize| {
+        ((mode.fx as usize * x + mode.fy as usize * y) * (period / n)
+            + mode.ft as usize * t * (period / layers))
+            & (period - 1)
+    };
+    for (m, mode) in modes.iter().enumerate() {
+        if cancelled() {
+            return Err("Generation cancelled".into());
         }
+        let mut re = 0.0;
+        let mut im = 0.0;
+        for (row, data) in pixels.chunks_exact(n).enumerate() {
+            let mut k = phase_index(mode, 0, row % n, row / n);
+            let step = mode.fx as usize * (period / n);
+            for &sample in data {
+                let centered = f64::from(sample) / 65535.0 - 0.5;
+                let (sn, cs) = phases[k];
+                re += centered * cs;
+                im -= centered * sn;
+                k = (k + step) & (period - 1);
+            }
+        }
+        coeff[m] = (re, im);
     }
     let norm = pixels.len() as f64 / 12.0;
+    let mut deltas = Vec::with_capacity(modes.len());
     for iter in 0..p.spectrum.optimization_iterations {
         if iter % 256 == 0 {
             if cancelled() {
@@ -595,19 +617,10 @@ fn optimize_spectrum(
         let y2 = (b / n) % n;
         let frame = a / plane;
         let mut error_change = 0f64;
-        let mut deltas = Vec::with_capacity(modes.len());
+        deltas.clear();
         for (i, mode) in modes.iter().enumerate() {
-            let time = mode.ft as f64 * frame as f64 / layers as f64;
-            let angle_a = tau
-                * (mode.fx as f64 * x1 as f64 / n as f64
-                    + mode.fy as f64 * y1 as f64 / n as f64
-                    + time);
-            let angle_b = tau
-                * (mode.fx as f64 * x2 as f64 / n as f64
-                    + mode.fy as f64 * y2 as f64 / n as f64
-                    + time);
-            let (sa, ca) = angle_a.sin_cos();
-            let (sb, cb) = angle_b.sin_cos();
+            let (sa, ca) = phases[phase_index(mode, x1, y1, frame)];
+            let (sb, cb) = phases[phase_index(mode, x2, y2, frame)];
             let dr = delta * (ca - cb);
             let di = delta * (sb - sa);
             let old = (coeff[i].0.powi(2) + coeff[i].1.powi(2)) / norm;
@@ -625,7 +638,7 @@ fn optimize_spectrum(
                 > rng.next() as f64 / u64::MAX as f64);
         if accept {
             pixels.swap(a, b);
-            for (c, (dr, di)) in coeff.iter_mut().zip(deltas) {
+            for (c, (dr, di)) in coeff.iter_mut().zip(deltas.iter().copied()) {
                 c.0 += dr;
                 c.1 += di;
             }
@@ -634,10 +647,29 @@ fn optimize_spectrum(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GenerationBackend {
+    #[default]
+    Cpu,
+    GpuReference,
+    GpuFourier,
+}
+impl GenerationBackend {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cpu => "CPU",
+            Self::GpuReference => "GPU reference",
+            Self::GpuFourier => "GPU Fourier + CPU ranks",
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GenerationTiming {
+    pub backend: GenerationBackend,
     pub sampling_ms: f64,
     pub optimization_ms: f64,
+    /// Global Fourier projection, rank redistribution and any transfer time.
+    pub projection_ms: f64,
 }
 
 /// All generation runs only on explicit request, off the editor frame loop.
@@ -654,7 +686,35 @@ pub fn generate_timed(
     progress: impl Fn(f32),
     cancelled: impl Fn() -> bool,
 ) -> Result<(Texture, GenerationTiming), String> {
+    generate_backend(parameters, None, progress, cancelled)
+}
+/// Uses the editor device for reference compute or the full-frequency projection stage.
+pub fn generate_backend(
+    parameters: &Parameters,
+    gpu: Option<(&wgpu::Device, &wgpu::Queue)>,
+    progress: impl Fn(f32),
+    cancelled: impl Fn() -> bool,
+) -> Result<(Texture, GenerationTiming), String> {
     parameters.validate()?;
+    if cancelled() {
+        return Err("Generation cancelled".into());
+    }
+    if let Some((device, queue)) = gpu {
+        if gpu::supported(parameters.algorithm) {
+            let start = std::time::Instant::now();
+            let texture = gpu::generate(device, queue, parameters)?;
+            progress(1.0);
+            return Ok((
+                texture,
+                GenerationTiming {
+                    backend: GenerationBackend::GpuReference,
+                    sampling_ms: start.elapsed().as_secs_f64() * 1000.0,
+                    optimization_ms: 0.0,
+                    projection_ms: 0.0,
+                },
+            ));
+        }
+    }
     let n = parameters.size as usize;
     let count = n * n;
     let frames = parameters.frame_count();
@@ -680,6 +740,7 @@ pub fn generate_timed(
     }
     let sampling_ms = sample_start.elapsed().as_secs_f64() * 1000.0;
     let optimize_start = std::time::Instant::now();
+    let mut projection_ms = 0.0;
     if matches!(
         parameters.algorithm,
         Algorithm::Optimized
@@ -695,7 +756,9 @@ pub fn generate_timed(
             &progress,
             &cancelled,
         )?;
-        spectral::project(parameters, &mut pixels, &progress, &cancelled)?;
+        let start = std::time::Instant::now();
+        spectral::project(parameters, gpu, &mut pixels, &progress, &cancelled)?;
+        projection_ms = start.elapsed().as_secs_f64() * 1000.0;
     }
     let optimization_ms = optimize_start.elapsed().as_secs_f64() * 1000.0;
     // The analyzer must operate on the exact samples exported by R8.
@@ -712,8 +775,17 @@ pub fn generate_timed(
             pixels,
         },
         GenerationTiming {
+            backend: if gpu.is_some()
+                && projection_ms > 0.0
+                && parameters.spectrum.optimization_iterations > 0
+            {
+                GenerationBackend::GpuFourier
+            } else {
+                GenerationBackend::Cpu
+            },
             sampling_ms,
             optimization_ms,
+            projection_ms,
         },
     ))
 }

@@ -62,31 +62,34 @@ for both candidates.
 ## Formats and engine integration
 Grayscale PNG8/PNG16 are exported losslessly; PNG16 stores network-order
 samples. KTX2 uses VK_FORMAT_R8_UNORM (9) or VK_FORMAT_R16_UNORM (70),
-a Basic DFD with linear transfer, one level index, tightly packed 2D
-or array layers, and eight-byte-aligned image data. KTX2 R16 samples are
-little-endian. Both have integer-precise import/export round-trip functions.
+a Basic DFD with linear transfer and KTXwriter metadata. The exporter
+writes one level with tightly packed layers and four-byte-aligned image
+data. R16 KTX2 samples are little endian.
 
-The normal texture import and Content Browser recognize KTX2 as a Texture.
-The legacy material .gtex converter uses RGBA8/BC and material sampling
-can reduce single-channel R16 precision; lossless original PNG/KTX2 is
-retained as the source of truth. Full 16-bit material sampling requires
-a precision-preserving GPU format and a compatible shader texture binding.
-KTX2 array import for existing 2D material previews uses its first slice;
-all original array layers remain available in the KTX2 source and generator.
+The runtime imports grayscale R16 PNG (including non-square images) and
+raw, unsupercompressed R8/R16 UNORM KTX2 2D textures and arrays into
+UID-addressed cooked assets. The scalar cooked payload is KTX2, not a
+quantized RGBA copy. The loader retains supplied mips, every layer and
+the difference between a 2D texture and an array of length one. Shader
+Graph samples the native R8Unorm/R16Unorm D2 or D2Array view; R16Unorm
+requires TEXTURE_FORMAT_16BIT_NORM. An unsupported adapter gets an
+explicit diagnostic and missing view, never an approximate upload.
+Legacy color-material APIs and thumbnails can explicitly request an
+8-bit visualization of slice zero; that image is not the scalar source.
+Supercompression, cubemaps, volumes, transcoding and automatic mip
+generation are outside this scalar authoring path.
 
-Optional WGSL compute accepts the engine's wgpu Device/Queue for White
-and IGN reference generation. Spectral solvers use CPU, maintaining a
-working fallback without GPU. No extra persistent renderer resource
-manager or per-frame noise compute dispatch is created.
+Generation defaults to CPU; select Use GPU compute for a hardware run.
+The editor supplies its existing wgpu Device/Queue to an asynchronous
+generator job. White and IGN reference generation use direct compute.
+Optimized, Perceptual, Multiscale, Anisotropic and STBN can run global
+radix-2 Fourier projection on the GPU. Sampling, sparse swaps, exact rank
+redistribution and STBN slice regularization remain on the CPU. Classic
+and Void-and-Cluster have CPU rank solvers. No compute runs until Generate
+or Compare. Per-job FFT scratch, GPU buffers and bind groups are reused
+across projection sweeps; each sweep still requires a host transfer for
+rank redistribution. Small textures do not necessarily benefit.
 
-## Validation commands
-Run through Local Commander in Debug:
+## Validation
 
-    cargo fmt --all -- --check
-    cargo test -p graphon_app --lib blue_noise
-    cargo build -p graphon_app
-
-Verify each size 16/32/64/128/256/512 and algorithm, reproducible seed,
-FFT/metrics, periodic edges, the STBN array, R8/R16 PNG/KTX2 round trips,
-and headless egui at 1280×720 and 3840×2160.
-Only report timings and hardware GPU results if measured.
+See [measured acceptance, commands and scope](BLUE_NOISE_ACCEPTANCE.md).

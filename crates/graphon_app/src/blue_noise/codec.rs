@@ -98,26 +98,47 @@ fn get64(bytes: &[u8], start: usize) -> Result<u64, String> {
             .map_err(|_| "Invalid KTX2 field")?,
     ))
 }
-fn align8(n: usize) -> usize {
-    (n + 7) & !7
+fn align4(n: usize) -> usize {
+    (n + 3) & !3
 }
 
 /// Vulkan-defined single-component, linear, uncompressed 2D image or 2D array.
 /// DFD: 4-byte total size, 24-byte basic descriptor, 16-byte R sample.
 pub fn encode_ktx2(texture: &Texture) -> Result<Vec<u8>, String> {
     texture.parameters.validate()?;
-    let side = texture.width();
     let layers = texture.layers();
-    let image = texture.quantized();
-    if image.len() != side * side * layers * texture.parameters.bit_depth.bytes() {
-        return Err("Invalid noise buffer size".into());
+    encode_scalar_ktx2(
+        texture.parameters.size,
+        texture.parameters.size,
+        if layers == 1 { 0 } else { layers as u32 },
+        texture.parameters.bit_depth.bytes(),
+        &texture.quantized(),
+    )
+}
+
+/// Linear R8/R16 UNORM; layer_count==0 means ordinary D2 even for a single image.
+pub(crate) fn encode_scalar_ktx2(
+    width: u32,
+    height: u32,
+    layer_count: u32,
+    bpp: usize,
+    image: &[u8],
+) -> Result<Vec<u8>, String> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(layer_count.max(1) as usize))
+        .and_then(|n| n.checked_mul(bpp));
+    if width == 0 || height == 0 || !matches!(bpp, 1 | 2) || expected != Some(image.len()) {
+        return Err("Invalid scalar texture extent or data size".into());
     }
-    let bpp = texture.parameters.bit_depth.bytes();
     const DFD_SIZE: usize = 44;
     const HEADER_SIZE: usize = 80;
     const LEVEL_INDEX_SIZE: usize = 24;
     let dfd_offset = HEADER_SIZE + LEVEL_INDEX_SIZE;
-    let data_offset = align8(dfd_offset + DFD_SIZE);
+    let kvd_offset = dfd_offset + DFD_SIZE;
+    let writer = b"KTXwriter\0GraphonEngine Blue Noise\0";
+    let kvd_length = 4 + align4(writer.len());
+    let data_offset = kvd_offset + kvd_length;
     let mut result = Vec::with_capacity(data_offset + image.len());
     result.extend_from_slice(&KTX2_MAGIC);
     push32(
@@ -129,17 +150,17 @@ pub fn encode_ktx2(texture: &Texture) -> Result<Vec<u8>, String> {
         },
     );
     push32(&mut result, bpp as u32); // typeSize
-    push32(&mut result, side as u32);
-    push32(&mut result, side as u32);
+    push32(&mut result, width);
+    push32(&mut result, height);
     push32(&mut result, 0); // pixelDepth (2D)
-    push32(&mut result, if layers == 1 { 0 } else { layers as u32 });
+    push32(&mut result, layer_count);
     push32(&mut result, 1); // faceCount
     push32(&mut result, 1); // levelCount
     push32(&mut result, 0); // no supercompression
     push32(&mut result, dfd_offset as u32);
     push32(&mut result, DFD_SIZE as u32);
-    push32(&mut result, 0); // kvdOffset
-    push32(&mut result, 0); // kvdLength
+    push32(&mut result, kvd_offset as u32); // kvdOffset
+    push32(&mut result, kvd_length as u32); // kvdLength
     push64(&mut result, 0); // sgdOffset
     push64(&mut result, 0); // sgdLength
     assert_eq!(result.len(), HEADER_SIZE);
@@ -163,8 +184,10 @@ pub fn encode_ktx2(texture: &Texture) -> Result<Vec<u8>, String> {
     push32(&mut result, 0);
     push32(&mut result, if bpp == 1 { 255 } else { 65535 });
     assert_eq!(result.len(), dfd_offset + DFD_SIZE);
+    push32(&mut result, writer.len() as u32);
+    result.extend_from_slice(writer);
     result.resize(data_offset, 0);
-    result.extend_from_slice(&image);
+    result.extend_from_slice(image);
     Ok(result)
 }
 

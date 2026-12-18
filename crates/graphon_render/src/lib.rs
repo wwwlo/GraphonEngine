@@ -98,6 +98,7 @@ pub mod stage;
 pub mod terrain;
 pub mod tess;
 pub mod textures;
+pub mod scalar_texture;
 pub mod tri_bvh;
 pub mod ui_designer;
 

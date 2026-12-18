@@ -406,7 +406,8 @@ impl Gfx {
             adapter.features() & (wgpu::Features::SHADER_F16 | wgpu::Features::SUBGROUP);
         // Native .gtex BC pools opt in only on BC-capable adapters. Devices
         // without this feature retain the existing RGBA8 sampling fallback.
-        required_features |= adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
+        required_features |= adapter.features()
+            & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM);
         // Opt in to material descriptor indexing only when the complete
         // sampled-array feature pair and a useful binding budget are present.
         // Partial support must not break devices using the RGBA array fallback.

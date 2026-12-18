@@ -1,6 +1,7 @@
 //! Optional compute backend for independent per-pixel reference noise.
 //! Spectral and void/cluster optimization deliberately stays on the CPU
 //! until a parity-verified GPU solver is available.
+pub(crate) type EditorGpu = std::sync::Arc<std::sync::OnceLock<(wgpu::Device, wgpu::Queue)>>;
 use super::{Algorithm, Parameters, Texture};
 use wgpu::util::DeviceExt;
 

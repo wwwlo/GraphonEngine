@@ -138,6 +138,7 @@ impl TexturePixels {
 
 #[derive(Clone)]
 pub struct TextureAsset {
+    pub scalar: Option<std::sync::Arc<crate::scalar_texture::ScalarTexture>>,
     pub name: String,
     pixels: std::sync::Arc<std::sync::OnceLock<TexturePixels>>,
     decode: Option<fn(&NativeTexturePayload) -> TexturePixels>,
@@ -147,6 +148,18 @@ pub struct TextureAsset {
 }
 
 impl TextureAsset {
+    pub fn from_scalar(name: String, data: crate::scalar_texture::ScalarTexture) -> Self {
+        Self {
+            name,
+            scalar: Some(std::sync::Arc::new(data)),
+            pixels: Default::default(),
+            decode: None,
+            hdr_fallback: None,
+            native: None,
+            native_rgba_enabled: false,
+        }
+    }
+
     pub fn encoded(
         name: String,
         payload: NativeTexturePayload,
@@ -156,6 +169,7 @@ impl TextureAsset {
         Ok(Self {
             name,
             pixels: Default::default(),
+            scalar: None,
             decode: Some(decode),
             hdr_fallback: None,
             native: Some(std::sync::Arc::new(payload)),
@@ -185,6 +199,7 @@ impl TextureAsset {
         Self {
             name,
             pixels: std::sync::Arc::new(TexturePixels { rgba, mips }.into()),
+            scalar: None,
             decode: None,
             hdr_fallback: None,
             native: None,
@@ -197,6 +212,11 @@ impl std::ops::Deref for TextureAsset {
     type Target = TexturePixels;
     fn deref(&self) -> &Self::Target {
         self.pixels.get_or_init(|| {
+            if let Some(data) = &self.scalar {
+                let rgba = TextureLibrary::resized(&data.preview_rgba8(), data.width, data.height);
+                let mips = gen_mip_chain(&rgba);
+                return TexturePixels { rgba, mips };
+            }
             let decode = self.decode.expect("encoded texture decoder");
             decode(self.native.as_deref().expect("encoded texture payload"))
         })

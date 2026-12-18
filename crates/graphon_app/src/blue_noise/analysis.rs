@@ -62,15 +62,24 @@ pub(super) fn fft1d(values: &mut [Complex], inverse: bool) {
 }
 
 pub(super) fn fft2d(values: &mut [Complex], side: usize, inverse: bool) {
+    let mut column = vec![Complex::default(); side];
+    fft2d_scratch(values, side, inverse, &mut column);
+}
+pub(super) fn fft2d_scratch(
+    values: &mut [Complex],
+    side: usize,
+    inverse: bool,
+    column: &mut [Complex],
+) {
     for row in values.chunks_exact_mut(side) {
         fft1d(row, inverse);
     }
-    let mut column = vec![Complex::default(); side];
+    let column = &mut column[..side];
     for x in 0..side {
         for y in 0..side {
             column[y] = values[y * side + x];
         }
-        fft1d(&mut column, inverse);
+        fft1d(column, inverse);
         for y in 0..side {
             values[y * side + x] = column[y];
         }

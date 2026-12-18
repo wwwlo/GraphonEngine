@@ -4,34 +4,40 @@
 //! For STBN, the same optimization covers nonzero temporal frequencies;
 //! spatial slices are simultaneously regularized to retain blue spectra.
 use super::{
-    analysis::{fft1d, fft2d, Complex},
+    analysis::{fft1d, fft2d_scratch, Complex},
     mode_target, Algorithm, Parameters,
 };
 
-fn transform_3d(field: &mut [Complex], side: usize, layers: usize, inverse: bool) {
+fn transform_3d(
+    field: &mut [Complex],
+    side: usize,
+    layers: usize,
+    inverse: bool,
+    scratch: &mut [Complex],
+) {
     let plane = side * side;
     if inverse && layers > 1 {
-        let mut line = vec![Complex::default(); layers];
+        let line = &mut scratch[..layers];
         for pixel in 0..plane {
             for t in 0..layers {
                 line[t] = field[t * plane + pixel];
             }
-            fft1d(&mut line, true);
+            fft1d(line, true);
             for t in 0..layers {
                 field[t * plane + pixel] = line[t];
             }
         }
     }
     for slice in field.chunks_exact_mut(plane) {
-        fft2d(slice, side, inverse);
+        fft2d_scratch(slice, side, inverse, scratch);
     }
     if !inverse && layers > 1 {
-        let mut line = vec![Complex::default(); layers];
+        let line = &mut scratch[..layers];
         for pixel in 0..plane {
             for t in 0..layers {
                 line[t] = field[t * plane + pixel];
             }
-            fft1d(&mut line, false);
+            fft1d(line, false);
             for t in 0..layers {
                 field[t * plane + pixel] = line[t];
             }
@@ -134,6 +140,7 @@ fn load_values(field: &mut [Complex], pixels: &[u16], side: usize, period: usize
 /// of Fourier projection sweeps (one sweep per 128 swap iterations).
 pub(super) fn project(
     p: &Parameters,
+    gpu: Option<(&wgpu::Device, &wgpu::Queue)>,
     pixels: &mut [u16],
     progress: &impl Fn(f32),
     cancelled: &impl Fn() -> bool,
@@ -158,8 +165,20 @@ pub(super) fn project(
     } else {
         (None, 0.0)
     };
+    let mut gpu = gpu
+        .map(|(d, q)| {
+            super::gpu_fft::Projection::new(d, q, side, period, &global_target, global_target_sum)
+        })
+        .transpose()?;
+    // Once the amplitude table is resident, do not retain its f64 CPU duplicate.
+    let cpu_target = if gpu.is_none() {
+        global_target
+    } else {
+        Vec::new()
+    };
+    let mut scratch = vec![Complex::default(); side.max(period)];
     let mut field = vec![Complex::default(); plane * period];
-    let mut spatial = vec![Complex::default(); plane];
+    let mut spatial = vec![Complex::default(); if frames > 1 { plane } else { 0 }];
     // Exact histogram (including R16 ranks) is invariant after every pass.
     let sorted_values: Vec<Vec<u16>> = (0..frames)
         .map(|t| {
@@ -174,17 +193,21 @@ pub(super) fn project(
             return Err("Generation cancelled".into());
         }
         load_values(&mut field, pixels, side, period);
-        transform_3d(&mut field, side, period, false);
-        project_field(&mut field, &global_target, global_target_sum);
-        transform_3d(&mut field, side, period, true);
+        if let Some(plan) = &mut gpu {
+            plan.apply(&mut field)?
+        } else {
+            transform_3d(&mut field, side, period, false, &mut scratch);
+            project_field(&mut field, &cpu_target, global_target_sum);
+            transform_3d(&mut field, side, period, true, &mut scratch);
+        }
         for frame in 0..frames {
             if let Some(target) = &spatial_target {
                 for (i, pixel) in spatial.iter_mut().enumerate() {
                     *pixel = field[frame * plane + i];
                 }
-                fft2d(&mut spatial, side, false);
+                fft2d_scratch(&mut spatial, side, false, &mut scratch);
                 project_field(&mut spatial, target, spatial_target_sum);
-                fft2d(&mut spatial, side, true);
+                fft2d_scratch(&mut spatial, side, true, &mut scratch);
             }
             order.sort_unstable_by(|&a, &b| {
                 let va = field[frame * plane + a].re;
@@ -209,6 +232,32 @@ pub(super) fn project(
         progress(0.8 + 0.19 * (pass + 1) as f32 / passes as f32);
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn reference_field(field: &mut [Complex], side: usize, layers: usize, target: &[f64]) {
+    let mut scratch = vec![Complex::default(); side.max(layers)];
+    reference_field_scratch(
+        field,
+        side,
+        layers,
+        target,
+        target.iter().sum(),
+        &mut scratch,
+    );
+}
+#[cfg(test)]
+pub(super) fn reference_field_scratch(
+    field: &mut [Complex],
+    side: usize,
+    layers: usize,
+    target: &[f64],
+    sum: f64,
+    scratch: &mut [Complex],
+) {
+    transform_3d(field, side, layers, false, scratch);
+    project_field(field, target, sum);
+    transform_3d(field, side, layers, true, scratch);
 }
 
 #[cfg(test)]

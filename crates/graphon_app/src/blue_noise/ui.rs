@@ -61,15 +61,16 @@ struct Job {
     comparison: bool,
 }
 impl Job {
-    fn new(params: Parameters, comparison: bool) -> Self {
+    fn new(params: Parameters, comparison: bool, gpu: Option<(wgpu::Device, wgpu::Queue)>) -> Self {
         let progress = Arc::new(AtomicU32::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::channel();
         let write_progress = Arc::clone(&progress);
         let read_cancel = Arc::clone(&cancel);
         std::thread::spawn(move || {
-            let result = super::generate_timed(
+            let result = super::generate_backend(
                 &params,
+                gpu.as_ref().map(|(d, q)| (d, q)),
                 |value| {
                     write_progress.store((value * 1000.0) as u32, Ordering::Relaxed);
                 },
@@ -99,6 +100,8 @@ impl Job {
 pub struct WindowState {
     pub asset_folder: String,
     pub editing: Option<PathBuf>,
+    use_gpu: bool,
+    device: Option<(wgpu::Device, wgpu::Queue)>,
     params: Parameters,
     secondary_algorithm: Algorithm,
     first: Option<Finished>,
@@ -139,6 +142,8 @@ impl WindowState {
         Self {
             asset_folder: folder.into(),
             editing: None,
+            use_gpu: false,
+            device: None,
             params: Parameters::default(),
             secondary_algorithm: Algorithm::White,
             first: None,
@@ -211,7 +216,11 @@ impl WindowState {
             self.first = None;
             self.second = None;
         }
-        self.job = Some(Job::new(params, comparison));
+        self.job = Some(Job::new(
+            params,
+            comparison,
+            self.device.clone().filter(|_| self.use_gpu),
+        ));
         self.message = "Generating...".into();
     }
     fn poll(&mut self, ctx: &egui::Context) {
@@ -728,10 +737,17 @@ impl WindowState {
                 "Texture memory: {} bytes",
                 first.texture.byte_len()
             ));
+            if first.timing.sampling_ms > 0.0 {
+                ui.label(format!("Backend: {}", first.timing.backend.label()));
+            }
             ui.label(format!("Generation: {:.2} ms", first.timing.sampling_ms));
             ui.label(format!(
                 "Spectral optimization: {:.2} ms",
                 first.timing.optimization_ms
+            ));
+            ui.label(format!(
+                "Fourier projection incl. transfers: {:.2} ms",
+                first.timing.projection_ms
             ));
             ui.label(format!("FFT + metrics: {:.2} ms", first.fft_ms));
             ui.label(format!("Last export: {:.2} ms", self.last_export_ms));
@@ -794,6 +810,9 @@ pub fn show(ctx: &egui::Context, world: &mut World, session: &mut EditorSession)
     let Some(mut state) = session.blue_noise_generator.take() else {
         return;
     };
+    state.device = ctx
+        .data(|d| d.get_temp::<super::gpu::EditorGpu>(egui::Id::new("noise.compute")))
+        .and_then(|gpu| gpu.get().cloned());
     state.poll(ctx);
     let mut opened = true;
     egui::Window::new("Blue Noise Texture Generator")
@@ -805,18 +824,34 @@ pub fn show(ctx: &egui::Context, world: &mut World, session: &mut EditorSession)
             let height = ui.available_height().max(250.0) - 85.0;
             ui.columns(3, |columns| {
                 egui::ScrollArea::vertical()
+                    .id_salt("noise_column_0")
                     .max_height(height)
                     .show(&mut columns[0], |ui| state.settings(ui));
                 egui::ScrollArea::vertical()
+                    .id_salt("noise_column_1")
                     .max_height(height)
                     .show(&mut columns[1], |ui| state.visualization(ui));
                 egui::ScrollArea::vertical()
+                    .id_salt("noise_column_2")
                     .max_height(height)
                     .show(&mut columns[2], |ui| state.diagnostic(ui));
             });
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 if state.job.is_none() {
+                    ui.add_enabled_ui(state.device.is_some(), |ui| {
+                        ui.checkbox(&mut state.use_gpu, "Use GPU compute");
+                    });
+                    if state.device.is_none() {
+                        ui.label("CPU (no GPU device)");
+                    } else if state.use_gpu
+                        && matches!(
+                            state.params.algorithm,
+                            Algorithm::Classic | Algorithm::VoidAndCluster
+                        )
+                    {
+                        ui.label("CPU rank solver");
+                    }
                     if ui.button("Generate / Regenerate").clicked() {
                         state.generate(false);
                     }
@@ -879,6 +914,7 @@ mod tests {
     fn new_generator_has_known_defaults() {
         let s = WindowState::new("textures");
         assert_eq!(s.params.size, 64);
+        assert!(!s.use_gpu, "GPU compute is an explicit opt-in");
         assert!(s.export_path.contains("textures"));
     }
     #[test]
@@ -958,5 +994,216 @@ mod tests {
                 );
             }
         }
+    }
+
+    // Render the actual production egui window, not a reconstruction of its controls.
+    // This targets an offscreen swapchain equivalent; desktop input routing is separate.
+    #[test]
+    #[ignore = "hardware/offscreen editor visual acceptance"]
+    fn blue_noise_editor_visual_gpu() {
+        let (device, queue) = super::super::acceptance::hardware();
+        let mut world = World::new();
+        let mut session = crate::editor::test_session();
+        let ctx = egui::Context::default();
+        let device_slot: super::super::gpu::EditorGpu = Default::default();
+        device_slot.set((device.clone(), queue.clone())).unwrap();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("noise.compute"), device_slot));
+        let mut state = WindowState::new("textures");
+        state.params.algorithm = Algorithm::Optimized;
+        state.params.size = 64;
+        state.params.seed = 11;
+        state.params.bit_depth = BitDepth::R16;
+        session.blue_noise_generator = Some(state);
+        let size = [1440, 900];
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("editor visual capture"),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let mut renderer =
+            egui_wgpu::Renderer::new(&device, wgpu::TextureFormat::Rgba8Unorm, Default::default());
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: size,
+            pixels_per_point: 1.0,
+        };
+        let mut buttons: [Option<egui::Pos2>; 2] = [None, None];
+        for frame in 0..9 {
+            let mut raw = egui::RawInput::default();
+            raw.time = Some(frame as f64 * 0.1);
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(size[0] as f32, size[1] as f32),
+            ));
+            // Production defaults to CPU. Reach GPU generation through the actual checkbox and button.
+            if (2..=5).contains(&frame) {
+                let target = if frame < 4 { 0 } else { 1 };
+                let pos = buttons[target].expect("editor action visible after sizing");
+                raw.events.push(egui::Event::PointerMoved(pos));
+                raw.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: frame % 2 == 0,
+                    modifiers: Default::default(),
+                });
+            } else if frame >= 6 {
+                raw.events.push(egui::Event::PointerGone);
+            }
+            let mut out = ctx.run_ui(raw, |ui| show(ui, &mut world, &mut session));
+            for clipped in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                    for (i, label) in ["Use GPU compute", "Generate / Regenerate"]
+                        .iter()
+                        .enumerate()
+                    {
+                        if t.galley.job.text == *label {
+                            let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                            if clipped.clip_rect.contains(rect.center()) {
+                                buttons[i] = Some(rect.center());
+                            }
+                        }
+                    }
+                }
+            }
+            if frame == 1 {
+                let state = session.blue_noise_generator.as_ref().unwrap();
+                assert!(state.device.is_some() && !state.use_gpu);
+            }
+            if frame == 3 {
+                assert!(
+                    session.blue_noise_generator.as_ref().unwrap().use_gpu,
+                    "GPU checkbox did not toggle"
+                );
+            }
+            if frame == 5 {
+                let state = session.blue_noise_generator.as_mut().unwrap();
+                assert!(
+                    state.job.is_some(),
+                    "Generate button did not schedule the worker"
+                );
+                for _ in 0..2000 {
+                    state.poll(&ctx);
+                    if state.job.is_none() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                assert!(state.first.is_some(), "{:?}", state.error);
+                assert_eq!(
+                    state.first.as_ref().unwrap().timing.backend,
+                    super::super::GenerationBackend::GpuFourier
+                );
+            }
+            if frame == 8 {
+                fn clash(s: &egui::epaint::Shape) -> bool {
+                    match s {
+                        egui::epaint::Shape::Text(t) => {
+                            let text = &t.galley.job.text;
+                            text.contains("First use of") || text.contains("Second use of")
+                        }
+                        egui::epaint::Shape::Vec(children) => children.iter().any(clash),
+                        _ => false,
+                    }
+                }
+                assert!(
+                    !out.shapes.iter().any(|s| clash(&s.shape)),
+                    "duplicate widget or scroll-area IDs in actual editor"
+                );
+            }
+            let jobs = ctx.tessellate(out.shapes, out.pixels_per_point);
+            for (id, deltas) in &out.textures_delta.set {
+                for delta in deltas {
+                    renderer.update_texture(&device, &queue, *id, delta);
+                }
+            }
+            let mut enc = device.create_command_encoder(&Default::default());
+            let pre = renderer.update_buffers(&device, &queue, &mut enc, &jobs, &screen);
+            {
+                let mut pass = enc
+                    .begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: None,
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color {
+                                    r: 0.035,
+                                    g: 0.04,
+                                    b: 0.05,
+                                    a: 1.0,
+                                }),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        ..Default::default()
+                    })
+                    .forget_lifetime();
+                renderer.render(&mut pass, &jobs, &screen);
+            }
+            queue.submit(pre.into_iter().chain([enc.finish()]));
+            for id in &out.textures_delta.free {
+                renderer.free_texture(id);
+            }
+            out.textures_delta.clear();
+        }
+        let stride = (size[0] * 4).div_ceil(256) * 256;
+        let bytes = u64::from(stride) * u64::from(size[1]);
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: bytes,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &read,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: None,
+                },
+            },
+            texture.size(),
+        );
+        queue.submit([enc.finish()]);
+        let slice = read.slice(..);
+        let (tx, rx) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        let mut pixels = Vec::new();
+        {
+            let mapped = slice.get_mapped_range().unwrap();
+            for row in mapped.chunks_exact(stride as usize) {
+                pixels.extend_from_slice(&row[..size[0] as usize * 4]);
+            }
+        }
+        read.unmap();
+        let path = std::env::var_os("GRAPHON_BLUE_NOISE_CAPTURE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("graphon-blue-noise-editor.png"));
+        let file = std::fs::File::create(&path).unwrap();
+        let mut png = png::Encoder::new(file, size[0], size[1]);
+        png.set_color(png::ColorType::Rgba);
+        png.set_depth(png::BitDepth::Eight);
+        png.write_header()
+            .unwrap()
+            .write_image_data(&pixels)
+            .unwrap();
+        println!("Actual generator window / GPU: {}", path.display());
     }
 }

@@ -327,24 +327,7 @@ pub fn decode_source(path: &Path) -> Result<SourcePixels, String> {
         .unwrap_or_default()
         .to_ascii_lowercase();
     match ext.as_str() {
-        "ktx2" => {
-            let texture = crate::blue_noise::codec::import(path)?;
-            let side = texture.parameters.size;
-            let rgba = texture
-                .pixels
-                .iter()
-                .take((side * side) as usize)
-                .flat_map(|&v| {
-                    let c = ((v as u32 * 255 + 32767) / 65535) as u8;
-                    [c, c, c, 255]
-                })
-                .collect();
-            Ok(SourcePixels::U8 {
-                rgba,
-                w: side,
-                h: side,
-            })
-        }
+        "ktx2" => Err("KTX2 is a typed scalar runtime asset, not an RGBA color image".into()),
         "png" => {
             crate::gltf::load_png_rgba(spath).map(|(rgba, w, h)| SourcePixels::U8 { rgba, w, h })
         }
@@ -843,6 +826,66 @@ pub fn tex_runtime_fresh(meta: &MetaRecord, settings: &TextureSettings, gtex: &P
         && meta.runtime_tex == Some(CONV_TEX_VERSION)
 }
 
+fn scalar_source(source: &Path) -> bool {
+    if source
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("ktx2"))
+    {
+        return true;
+    }
+    source
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("png"))
+        && {
+            // Blue-noise PNGs carry a gray IHDR. Preserve 16-bit grayscale even without the generator sidecar.
+            use std::io::Read;
+            let mut header = [0u8; 26];
+            std::fs::File::open(source)
+                .and_then(|mut f| f.read_exact(&mut header))
+                .is_ok()
+                && &header[..8] == b"\x89PNG\r\n\x1a\n"
+                && header[24] == 16
+                && header[25] == 0
+        }
+}
+fn cook_luma16(source: &Path) -> Result<Vec<u8>, String> {
+    let file = std::io::BufReader::new(std::fs::File::open(source).map_err(|e| e.to_string())?);
+    let mut dec = png::Decoder::new(file);
+    dec.set_transformations(png::Transformations::IDENTITY);
+    let mut reader = dec.read_info().map_err(|e| e.to_string())?;
+    let mut raw = vec![0; reader.output_buffer_size().ok_or("PNG is too large")?];
+    let info = reader.next_frame(&mut raw).map_err(|e| e.to_string())?;
+    if info.color_type != png::ColorType::Grayscale || info.bit_depth != png::BitDepth::Sixteen {
+        return Err("Expected grayscale R16 PNG".into());
+    }
+    raw.truncate(info.buffer_size());
+    for x in raw.chunks_exact_mut(2) {
+        x.swap(0, 1)
+    }
+    crate::blue_noise::codec::encode_scalar_ktx2(info.width, info.height, 0, 2, &raw)
+}
+fn scalar_runtime(p: &Path) -> bool {
+    use std::io::Read;
+    let mut header = [0u8; 12];
+    std::fs::File::open(p)
+        .and_then(|mut f| f.read_exact(&mut header))
+        .is_ok()
+        && &header == graphon_render::scalar_texture::KTX2
+}
+fn cooked_path(resolved: &Path) -> Result<PathBuf, String> {
+    if resolved.is_file() {
+        return ensure_gtex(resolved);
+    }
+    let uid = asset_ids::global_uid_of(resolved)
+        .or_else(|| asset_ids::read_meta(resolved).map(|m| m.uid))
+        .ok_or_else(|| format!("{resolved:?}: missing texture UID"))?;
+    Ok(runtime_gtex_path(resolved, uid))
+}
+fn scalar_at(p: &Path) -> Result<graphon_render::scalar_texture::ScalarTexture, String> {
+    graphon_render::scalar_texture::ScalarTexture::from_ktx2(
+        &std::fs::read(p).map_err(|e| e.to_string())?,
+    )
+}
 /// Гарантировать свежий `.gtex` для source: .meta (uid/настройки/отпечаток
 /// конверсии) + конверсия при устаревании. Возвращает путь runtime-файла.
 pub fn ensure_gtex(source: &Path) -> Result<PathBuf, String> {
@@ -868,14 +911,27 @@ pub fn ensure_gtex(source: &Path) -> Result<PathBuf, String> {
         asset_ids::set_tex_settings(source, &settings);
     }
     let gtex = runtime_gtex_path(source, record.uid);
-    if record.hash.is_some() && tex_runtime_fresh(&record, &settings, &gtex) {
+    let scalar = scalar_source(source);
+    if record.hash.is_some()
+        && tex_runtime_fresh(&record, &settings, &gtex)
+        && (!scalar || scalar_runtime(&gtex))
+    {
         return Ok(gtex);
     }
-    let image = build_gtex(source, &settings)?;
     if let Some(parent) = gtex.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{parent:?}: {e}"))?;
     }
-    tex_codec::write_gtex(&gtex, &image)?;
+    if scalar {
+        let bytes = if ext.eq_ignore_ascii_case("ktx2") {
+            std::fs::read(source).map_err(|e| e.to_string())?
+        } else {
+            cook_luma16(source)?
+        };
+        graphon_render::scalar_texture::ScalarTexture::from_ktx2(&bytes)?;
+        std::fs::write(&gtex, bytes).map_err(|e| e.to_string())?;
+    } else {
+        tex_codec::write_gtex(&gtex, &build_gtex(source, &settings)?)?;
+    }
     asset_ids::set_tex_runtime(
         source,
         record.hash.unwrap_or(0),
@@ -934,29 +990,14 @@ pub fn load_texture_at(
         return crate::gltf::load_png_rgba(&resolved.to_string_lossy())
             .map(|(rgba, w, h)| (rgba, w, h, Vec::new()));
     }
-    Ok(decode_for_library(&read_runtime(resolved)?))
-}
-
-fn read_runtime(resolved: &Path) -> Result<GtexImage, String> {
-    // Б1 (билд): source не входит в data/ — читаем готовый .gtex из
-    // .runtimes; uid — uids.map (Б6), фолбэк — .meta-сайдкар (старые билды).
-    if !resolved.is_file() {
-        let uid = match asset_ids::global_uid_of(resolved) {
-            Some(u) => u,
-            None => asset_ids::read_meta(resolved)
-                .map(|m| m.uid)
-                .ok_or_else(|| format!("{resolved:?}: нет ни источника, ни записи в uids.map"))?,
-        };
-        let gtex = runtime_gtex_path(resolved, uid);
-        let image = tex_codec::read_gtex(&gtex).ok_or_else(|| {
-            format!("{gtex:?}: битый/отсутствующий .gtex (источника в билде нет)")
-        })?;
-        return Ok(image);
+    let p = cooked_path(resolved)?;
+    if scalar_runtime(&p) {
+        let a = scalar_at(&p)?;
+        return Ok((a.preview_rgba8(), a.width, a.height, Vec::new()));
     }
-    let gtex_path = ensure_gtex(resolved)?;
-    let image =
-        tex_codec::read_gtex(&gtex_path).ok_or_else(|| format!("{gtex_path:?}: битый .gtex"))?;
-    Ok(image)
+    Ok(decode_for_library(
+        &tex_codec::read_gtex(&p).ok_or("invalid .gtex")?,
+    ))
 }
 
 /// Готов ли существующий runtime `.gtex` к чтению без пересборки и записи
@@ -967,7 +1008,9 @@ pub fn texture_runtime_ready(resolved: &Path) -> bool {
         return true;
     }
     runtime_settings(resolved).is_some_and(|(record, settings, gtex)| {
-        record.hash.is_some() && tex_runtime_fresh(&record, &settings, &gtex)
+        record.hash.is_some()
+            && tex_runtime_fresh(&record, &settings, &gtex)
+            && (!scalar_source(resolved) || scalar_runtime(&gtex))
     })
 }
 
@@ -982,11 +1025,17 @@ pub fn load_texture_at_runtime(
     }
     let (record, settings, gtex_path) =
         runtime_settings(resolved).ok_or_else(|| format!("{resolved:?}: .meta отсутствует"))?;
-    if record.hash.is_none() || !tex_runtime_fresh(&record, &settings, &gtex_path) {
+    if record.hash.is_none()
+        || !tex_runtime_fresh(&record, &settings, &gtex_path)
+        || (scalar_source(resolved) && !scalar_runtime(&gtex_path))
+    {
         return Err(format!("{resolved:?}: runtime .gtex требует пересборки"));
     }
-    let image =
-        tex_codec::read_gtex(&gtex_path).ok_or_else(|| format!("{gtex_path:?}: битый .gtex"))?;
+    if scalar_runtime(&gtex_path) {
+        let a = scalar_at(&gtex_path)?;
+        return Ok((a.preview_rgba8(), a.width, a.height, Vec::new()));
+    }
+    let image = tex_codec::read_gtex(&gtex_path).ok_or("invalid .gtex")?;
     Ok(decode_for_library(&image))
 }
 
@@ -1016,7 +1065,11 @@ pub fn load_material_asset_at(key: &str, resolved: &Path) -> Result<TextureAsset
         let (rgba, w, h, _) = load_texture_at(resolved)?;
         return Ok(TextureAsset::from_rgba(key.into(), &rgba, w, h));
     }
-    asset_from_image(key, read_runtime(resolved)?)
+    let p = cooked_path(resolved)?;
+    if scalar_runtime(&p) {
+        return Ok(TextureAsset::from_scalar(key.into(), scalar_at(&p)?));
+    }
+    asset_from_image(key, tex_codec::read_gtex(&p).ok_or("invalid .gtex")?)
 }
 
 fn asset_from_image(key: &str, image: GtexImage) -> Result<TextureAsset, String> {

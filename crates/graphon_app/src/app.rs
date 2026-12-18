@@ -1670,6 +1670,11 @@ impl ApplicationHandler for App {
                 rt_preview,
                 !self.settings.window.native_frame,
             ));
+            if let Some(editor) = &self.editor {
+                editor.ctx.data_mut(|d| {
+                    d.insert_temp(egui::Id::new("noise.compute"), render.noise_gpu.clone())
+                });
+            }
         } else {
             // Плеер: UI редактора нет — хранилища превью не нужны.
             drop((previews, rt_preview));

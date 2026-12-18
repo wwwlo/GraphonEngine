@@ -85,6 +85,7 @@ pub enum Job {
 
 /// Ручка рендер-потока. Drop отправителя останавливает поток.
 pub struct RenderThread {
+    pub(crate) noise_gpu: crate::blue_noise::gpu::EditorGpu,
     tx: Option<std::sync::mpsc::Sender<Job>>,
     pub(crate) navigation_tx: std::sync::mpsc::SyncSender<crate::navigation_candidates::Request>,
     simulation_tx: std::sync::mpsc::SyncSender<crate::simulation_gpu::SpatialBatch>,
@@ -106,6 +107,8 @@ impl RenderThread {
         let (tx, rx) = std::sync::mpsc::channel::<Job>();
         let (navigation_tx, navigation_rx) = std::sync::mpsc::sync_channel(1);
         let (simulation_tx, simulation_rx) = std::sync::mpsc::sync_channel(1);
+        let noise_gpu: crate::blue_noise::gpu::EditorGpu = Default::default();
+        let worker_gpu = noise_gpu.clone();
         let handle = std::thread::Builder::new()
             .name("graphon-render".into())
             .spawn(move || {
@@ -113,6 +116,7 @@ impl RenderThread {
                     rx,
                     simulation_rx,
                     navigation_rx,
+                    worker_gpu,
                     surface,
                     instance,
                     window,
@@ -126,6 +130,7 @@ impl RenderThread {
             })
             .expect("не удалось запустить рендер-поток");
         Self {
+            noise_gpu,
             tx: Some(tx),
             simulation_tx,
             navigation_tx,
@@ -731,6 +736,7 @@ fn run(
     rx: std::sync::mpsc::Receiver<Job>,
     simulation_rx: std::sync::mpsc::Receiver<crate::simulation_gpu::SpatialBatch>,
     navigation_rx: std::sync::mpsc::Receiver<crate::navigation_candidates::Request>,
+    noise_gpu: crate::blue_noise::gpu::EditorGpu,
     surface: wgpu::Surface<'static>,
     instance: wgpu::Instance,
     window: Arc<Window>,
@@ -761,6 +767,7 @@ fn run(
     // HDR-цепочка сцены (light buffer/TAA/пост/bloom): формат выбрал адаптер
     // (R11G11B10 при поддержке blend, иначе RGBA16F). Фиксируем до первого
     // Renderer::new — таргеты и пайплайны читают его при создании.
+    let _ = noise_gpu.set((gfx.device.clone(), gfx.queue.clone()));
     graphon_render::passes::gbuffer::init_light_buffer_format(gfx.light_buffer_format);
     log::info!(
         "вывод: свопчейн {:?}, HDR-цепочка {:?}",
