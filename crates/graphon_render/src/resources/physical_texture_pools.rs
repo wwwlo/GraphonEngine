@@ -514,6 +514,44 @@ impl PhysicalTexturePools {
             .and_then(|pool| pool.view.as_ref())
     }
 
+    /// Expose an already resident material asset as a native standalone
+    /// TextureView for Post/Sky/Free Shader Graph, without decoding,
+    /// copying or allocating a second texture. One logical 2D asset
+    /// corresponds to exactly one physical array slice; its full mip chain
+    /// and original BC/HDR texture format remain intact.
+    ///
+    /// The caller must invalidate its BindGroup when view_revision changes:
+    /// growing/retiring a physical pool may replace its backing texture.
+    pub fn sampled_layer_view(
+        &self,
+        role: TextureRole,
+        logical_id: u32,
+        dimension: TextureViewDimension,
+    ) -> Option<TextureView> {
+        if !matches!(
+            dimension,
+            TextureViewDimension::D2 | TextureViewDimension::D2Array
+        ) {
+            return None;
+        }
+        let location = self.location(role, logical_id)?;
+        let texture = self
+            .pools
+            .get(location.pool as usize)?
+            .as_ref()?
+            .texture
+            .as_ref()?;
+        Some(texture.create_view(&TextureViewDescriptor {
+            label: Some("Shader Graph native physical texture layer"),
+            dimension: Some(dimension),
+            base_mip_level: 0,
+            mip_level_count: Some(location.mip_count),
+            base_array_layer: location.layer,
+            array_layer_count: Some(1),
+            ..Default::default()
+        }))
+    }
+
     pub fn view_revision(&self) -> u64 {
         self.view_revision
     }
@@ -1579,6 +1617,177 @@ mod tests {
         assert_eq!(first.format, TextureFormat::Bc1RgbaUnormSrgb);
         assert_eq!(first.layer, 0);
         assert!(pools.view(first.pool).is_some());
+        // Direct Post/Sky D2 sampling and native material D2Array sampling
+        // must read IDENTICAL compressed texels from the SAME GPU texture.
+        // No compatibility RGBA texture or CPU decoding is involved.
+        let slice_view = pools
+            .sampled_layer_view(TextureRole::Color, id, TextureViewDimension::D2)
+            .expect("resident BC1 texture exposes a native 2D layer view");
+        assert!(pools
+            .sampled_layer_view(TextureRole::Color, id, TextureViewDimension::D2Array)
+            .is_some());
+        assert!(pools
+            .sampled_layer_view(TextureRole::Color, id, TextureViewDimension::D3)
+            .is_none());
+        let pool_view = pools.view(first.pool).unwrap();
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("native physical layer sampler test layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("native physical layer sampler test pipeline layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("native physical layer sampler test WGSL"),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(
+                r#"
+@group(0) @binding(0) var physical_slice: texture_2d<f32>;
+@group(0) @binding(1) var physical_array: texture_2d_array<f32>;
+@group(0) @binding(2) var linear_sampler: sampler;
+@group(0) @binding(3) var<storage, read_write> sampled: array<vec4f>;
+@compute @workgroup_size(1)
+fn main() {
+    sampled[0] = textureSampleLevel(physical_slice, linear_sampler, vec2f(0.5), 0.0);
+    sampled[1] = textureSampleLevel(physical_array, linear_sampler, vec2f(0.5), 0, 0.0);
+}
+"#,
+            )),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("native physical layer sampler test"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let output = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("native physical samples"),
+            size: 32,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("native physical samples staging"),
+            size: 32,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("native physical layer sampler test group"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&slice_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(pool_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: output.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("native physical layer sampler test encoder"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("native physical layer sampler test pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, 32);
+        queue.submit([encoder.finish()]);
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        let mapped_samples = slice.get_mapped_range().unwrap();
+        // image(Bc1) fills every compressed block with 0x55: its RGB565
+        // endpoints are both 0x5555 and every texel selects endpoint 1.
+        // A BC1 sRGB view must decode these RGB565 colors to linear light.
+        let srgb_to_linear = |v: f32| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let expected = [
+            srgb_to_linear(10.0 / 31.0),
+            srgb_to_linear(42.0 / 63.0),
+            srgb_to_linear(21.0 / 31.0),
+            1.0,
+        ];
+        for (channel, &expected_value) in expected.iter().enumerate() {
+            let offset = channel * 4;
+            let a = f32::from_le_bytes(mapped_samples[offset..offset + 4].try_into().unwrap());
+            let b =
+                f32::from_le_bytes(mapped_samples[offset + 16..offset + 20].try_into().unwrap());
+            assert!(a.is_finite() && b.is_finite());
+            assert!(
+                (a - b).abs() <= 1e-6,
+                "native D2/array BC sample mismatch at {channel}: {a} vs {b}"
+            );
+            assert!(
+                (a - expected_value).abs() <= 0.005,
+                "BC1 sRGB channel {channel}: sampled {a}, expected {expected_value}"
+            );
+        }
+        drop(mapped_samples);
+        readback.unmap();
         // Unchanged frame does not reupload, and the same logical ID
         // survives a hot-reimport without descriptor churn.
         assert_eq!(

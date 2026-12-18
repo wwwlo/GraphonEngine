@@ -1890,20 +1890,10 @@ impl FrameResources {
             }
         };
         let hash = crate::hash::fnv1a(src.as_bytes());
-        // Хэш значений собственных буферов (SG21d) + назначений текстур:
-        // смена = upload/пересборка бинд-групп без перекомпиляции.
-        let values_hash = {
-            let mut t = String::new();
-            for r in &free.graph.resources {
-                for v in &r.values {
-                    t.push_str(&format!("{}:{:x}\n", r.name, v.to_bits()));
-                }
-                if !r.texture.is_empty() {
-                    t.push_str(&format!("{}tex={}\n", r.name, r.texture));
-                }
-            }
-            crate::hash::fnv1a(t.as_bytes())
-        };
+        // Recreate texture BindGroups only when the graph assignment,
+        // relevant library generation or physical pool view changes.
+        // Unchanged frames reuse their existing groups and texture views.
+        let values_hash = self.free_bindings_hash(&free.graph, library, data_library);
         if self.sg_free_light_size == self.rt.size
             && self
                 .sg_free_light
@@ -1995,47 +1985,61 @@ impl FrameResources {
             .filter(|r| r.group == 1)
             .cloned()
             .collect();
-        let mut bgl_cache = crate::sg_runtime::SgBglCache::new();
-        let bgls = bgl_cache.bgl_map(device, &higher, wgpu::ShaderStages::FRAGMENT);
-        // Пустой граф frame-класса: fullscreen_draw всегда биндит слот 1 —
-        // даём пустой лейаут.
-        let group1_layout = bgls.get(&1).cloned().unwrap_or_else(|| {
-            device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-                label: Some("sg free light (пустая группа 1)"),
-                entries: &[],
+        // Binding changes (hot reload, pool resize, graph parameters) must
+        // NOT recreate a shader module or pipeline if WGSL is unchanged.
+        // Reuse the exact original BGL identity: a newly constructed but
+        // structurally identical BGL is not interchangeable in wgpu.
+        let cached = self.sg_free_light.as_ref().filter(|old| old.hash == hash);
+        let cached_layout = cached.map(|old| old.group1_layout.clone());
+        let cached_pipeline = cached.map(|old| old.pipeline.clone());
+        let group1_layout = if let Some(layout) = cached_layout {
+            layout
+        } else {
+            let mut bgl_cache = crate::sg_runtime::SgBglCache::new();
+            let bgls = bgl_cache.bgl_map(device, &higher, wgpu::ShaderStages::FRAGMENT);
+            bgls.get(&1).cloned().unwrap_or_else(|| {
+                device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                    label: Some("sg free light (пустая группа 1)"),
+                    entries: &[],
+                })
             })
-        });
-        let slots = [Some(&self.bgl_frame), Some(&group1_layout)];
-        let module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("sg free light"),
-            source: ShaderSource::Wgsl(std::borrow::Cow::Owned(resolve_imports(&src))),
-        });
-        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("deferred light (sg free)"),
-            layout: Some(&pipeline_layout(device, &slots)),
-            vertex: fullscreen_vertex_state(&module),
-            fragment: Some(FragmentState {
-                module: &module,
-                entry_point: Some(&free.graph.entry),
-                targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::light_buffer_format(),
-                    blend: Some(Self::light_blend()),
-                    write_mask: ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        if let Some(e) = captured_validation_error(device, guard) {
-            log::error!("free light: пайплайн не собрался: {e}");
-            self.sg_free_light = None;
-            return;
-        }
+        };
+        let pipeline = if let Some(pipeline) = cached_pipeline {
+            pipeline
+        } else {
+            let slots = [Some(&self.bgl_frame), Some(&group1_layout)];
+            let module = device.create_shader_module(ShaderModuleDescriptor {
+                label: Some("sg free light"),
+                source: ShaderSource::Wgsl(std::borrow::Cow::Owned(resolve_imports(&src))),
+            });
+            let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("deferred light (sg free)"),
+                layout: Some(&pipeline_layout(device, &slots)),
+                vertex: fullscreen_vertex_state(&module),
+                fragment: Some(FragmentState {
+                    module: &module,
+                    entry_point: Some(&free.graph.entry),
+                    targets: &[Some(ColorTargetState {
+                        format: gbuffer_spec::light_buffer_format(),
+                        blend: Some(Self::light_blend()),
+                        write_mask: ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+            if let Some(e) = captured_validation_error(device, guard) {
+                log::error!("free light: пайплайн не собрался: {e}");
+                self.sg_free_light = None;
+                return;
+            }
+            pipeline
+        };
         // Пользовательские текстуры (SG24e/П.3a): полная карта по именам
         // ресурсов (загрузка назначения по требованию, заглушки — внутри).
         let user_views = self.sg_user_views(device, queue, &resolved, library, data_library);
@@ -2120,6 +2124,7 @@ impl FrameResources {
             values_hash,
             owned: owned.into_iter().map(|(_, b)| b).collect(),
             pipeline,
+            group1_layout,
             groups,
         });
     }
@@ -2146,12 +2151,14 @@ impl FrameResources {
                 free_source(&f.graph, &f.fns)
                     .map(|s| crate::hash::fnv1a(s.as_bytes()) == p.hash)
                     .unwrap_or(false)
-                    && Self::free_values_hash(&f.graph) == p.values_hash
+                    && self.free_bindings_hash(&f.graph, library, data_library) == p.values_hash
             })
         {
             return;
         }
-        self.sg_free_compute = Vec::new();
+        // Keep old pipelines/layouts alive while replacing only the
+        // bind groups affected by data, texture or RenderTarget revisions.
+        let previous_passes = std::mem::take(&mut self.sg_free_compute);
         let last = free.len().saturating_sub(1);
         let mut out: Vec<SgFreeComputePass> = Vec::new();
         for (i, fc) in free.iter().enumerate() {
@@ -2170,7 +2177,7 @@ impl FrameResources {
                 }
             };
             let hash = crate::hash::fnv1a(src.as_bytes());
-            let values_hash = Self::free_values_hash(&fc.graph);
+            let values_hash = self.free_bindings_hash(&fc.graph, library, data_library);
             // Contact visibility is generated after the early free-compute chain.
             if fc.graph.resources.iter().any(|r| {
                 matches!(
@@ -2258,33 +2265,45 @@ impl FrameResources {
                 .filter(|r| r.group == 1)
                 .cloned()
                 .collect();
-            let mut bgl_cache = crate::sg_runtime::SgBglCache::new();
-            let bgls = bgl_cache.bgl_map(device, &higher, wgpu::ShaderStages::COMPUTE);
-            let group1_layout = bgls.get(&1).cloned().unwrap_or_else(|| {
-                device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-                    label: Some("sg free compute (пустая группа 1)"),
-                    entries: &[],
+            let cached = previous_passes.get(i).filter(|old| old.hash == hash);
+            let cached_layout = cached.map(|old| old.group1_layout.clone());
+            let cached_pipeline = cached.map(|old| old.pipeline.clone());
+            let group1_layout = if let Some(layout) = cached_layout {
+                layout
+            } else {
+                let mut bgl_cache = crate::sg_runtime::SgBglCache::new();
+                let bgls = bgl_cache.bgl_map(device, &higher, wgpu::ShaderStages::COMPUTE);
+                bgls.get(&1).cloned().unwrap_or_else(|| {
+                    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                        label: Some("sg free compute (пустая группа 1)"),
+                        entries: &[],
+                    })
                 })
-            });
+            };
             let parity = i % 2;
-            let module = device.create_shader_module(ShaderModuleDescriptor {
-                label: Some(&format!("sg free compute {i}")),
-                source: ShaderSource::Wgsl(std::borrow::Cow::Owned(resolve_imports(&src))),
-            });
-            let slots = [Some(&self.bgl_frame_compute), Some(&group1_layout)];
-            let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-                label: Some(&format!("sg free compute {i}")),
-                layout: Some(&pipeline_layout(device, &slots)),
-                module: &module,
-                entry_point: Some(&fc.graph.entry),
-                compilation_options: Default::default(),
-                cache: None,
-            });
-            if let Some(e) = captured_validation_error(device, guard) {
-                log::error!("free compute[{i}]: пайплайн не собрался: {e}");
-                return;
-            }
+            let pipeline = if let Some(pipeline) = cached_pipeline {
+                pipeline
+            } else {
+                let module = device.create_shader_module(ShaderModuleDescriptor {
+                    label: Some(&format!("sg free compute {i}")),
+                    source: ShaderSource::Wgsl(std::borrow::Cow::Owned(resolve_imports(&src))),
+                });
+                let slots = [Some(&self.bgl_frame_compute), Some(&group1_layout)];
+                let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+                    label: Some(&format!("sg free compute {i}")),
+                    layout: Some(&pipeline_layout(device, &slots)),
+                    module: &module,
+                    entry_point: Some(&fc.graph.entry),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
+                if let Some(e) = captured_validation_error(device, guard) {
+                    log::error!("free compute[{i}]: пайплайн не собрался: {e}");
+                    return;
+                }
+                pipeline
+            };
             // Пользовательские текстуры (SG24e/П.3a): карта по именам.
             let user_views = self.sg_user_views(device, queue, &resolved, library, data_library);
             let group1 = {
@@ -2354,6 +2373,7 @@ impl FrameResources {
                 hash,
                 values_hash,
                 pipeline,
+                group1_layout,
                 workgroup,
                 group1,
                 owned,
@@ -2375,6 +2395,57 @@ impl FrameResources {
         }
         self.sg_free_compute_size = self.rt.size;
         self.sg_free_compute = out;
+    }
+
+    /// Hash only the actual texture assets referenced by this Free Graph.
+    /// Updating an unrelated TextureLibrary asset must not rebuild another
+    /// graph's BindGroups. Per-asset generations catch reimports, while the
+    /// existing physical pool view revision handles native pool replacement
+    /// and retirement. Unchanged frames always reuse their GPU bindings.
+    pub(crate) fn free_bindings_hash(
+        &self,
+        graph: &ShaderGraph,
+        library: &crate::textures::TextureLibrary,
+        data_library: &crate::textures::TextureLibrary,
+    ) -> u64 {
+        let values = Self::free_values_hash(graph);
+        let mut bytes = Vec::with_capacity(8 + graph.resources.len() * 24);
+        bytes.extend_from_slice(&values.to_le_bytes());
+        let mut uses_textures = false;
+        for resource in &graph.resources {
+            if resource.class != crate::shader_graph::SgResourceClass::SampledTexture
+                || resource.texture.is_empty()
+            {
+                continue;
+            }
+            uses_textures = true;
+            for name in resource
+                .texture
+                .split(';')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                // Match runtime resolution priority: Color before Data.
+                if let Some(id) = library.id_of(name) {
+                    bytes.push(0);
+                    bytes.extend_from_slice(&id.to_le_bytes());
+                    bytes.extend_from_slice(&library.generation(id as usize).to_le_bytes());
+                } else if let Some(id) = data_library.id_of(name) {
+                    bytes.push(1);
+                    bytes.extend_from_slice(&id.to_le_bytes());
+                    bytes.extend_from_slice(&data_library.generation(id as usize).to_le_bytes());
+                } else {
+                    bytes.push(2);
+                    bytes.extend_from_slice(name.as_bytes());
+                    bytes.push(0);
+                }
+            }
+        }
+        if !uses_textures {
+            return values;
+        }
+        bytes.extend_from_slice(&self.physical_texture_pools.view_revision().to_le_bytes());
+        crate::hash::fnv1a(&bytes)
     }
 
     /// Хэш значений собственных буферов графа (SG21d) + назначений
@@ -2490,7 +2561,7 @@ impl FrameResources {
         let mut out = HashMap::new();
         for r in resolved
             .iter()
-            .filter(|r| r.resource.class == crate::shader_graph::SgResourceClass::SampledTexture)
+            .filter(|r| r.source == crate::sg_runtime::SgResourceSource::UserTexture)
         {
             if out.contains_key(&r.resource.name) {
                 continue;
@@ -2531,6 +2602,53 @@ impl FrameResources {
         if layers.is_empty() {
             return stub(self);
         }
+        // Prefer a directly sampled view of the existing native physical
+        // pool whenever one asset is already resident. This is a D2 view
+        // over one 2DArray slice (or an array view with one slice) with the
+        // ORIGINAL compressed/HDR format and all mip levels. In particular,
+        // do not touch TextureAsset::rgba: dereferencing it may trigger an
+        // expensive CPU decode of the native payload.
+        //
+        // A multi-asset array cannot use a single physical pool view unless
+        // its slices are contiguous. Keep the existing compatibility upload
+        // for those combinations rather than invent a second native pool.
+        if layers.len() == 1 {
+            let dimension = if is_array {
+                TextureViewDimension::D2Array
+            } else {
+                TextureViewDimension::D2
+            };
+            let name = &layers[0];
+            // The color library takes precedence over the data library,
+            // even if its native pool is temporarily not resident. Do not
+            // silently bind a *different* same-named data asset while the
+            // selected color asset should take the compatibility fallback.
+            let resident = if let Some(id) = library.id_of(name) {
+                self.physical_texture_pools.sampled_layer_view(
+                    crate::resources::TextureRole::Color,
+                    id as u32,
+                    dimension,
+                )
+            } else if let Some(id) = data_library.id_of(name) {
+                self.physical_texture_pools.sampled_layer_view(
+                    crate::resources::TextureRole::Data,
+                    id as u32,
+                    dimension,
+                )
+            } else {
+                None
+            };
+            if let Some(view) = resident {
+                // A former RGBA compatibility allocation is no longer
+                // needed now that the same logical asset is native-resident.
+                // Existing in-flight BindGroups own their old views until
+                // submissions retire; the cache can release its copy.
+                self.sg_user_textures.remove(&r.texture);
+                return view;
+            }
+        }
+        // Only unsupported residency/dimension combinations use the
+        // existing RGBA compatibility path.
         // Слои: цветная библиотека — основной источник пикера, data —
         // фолбэк. Хоть одного нет — заглушка.
         let mut found = Vec::new();

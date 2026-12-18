@@ -201,3 +201,15 @@ RTX 4070 Ti, Vulkan, `max_sampled_textures_per_shader_stage=128`, бюджет *
 5. Нужна единая система нормализованного ресурсного IR, поддержка семантического binding allocation, перенос post/sky на direct views и удаление оставшихся legacy compatibility transformations только после hardware parity.
 
 Документ описывает фактический поддерживаемый runtime-путь и ограничения, а не объявляет полную миграцию всех видов Shader Graph ресурсов завершённой.
+
+### Direct Native Physical Texture Views for Free Shader Graph (18.12.2026)
+
+Следующий этап использует **существующие**, а не новые PhysicalTexturePools и TextureLibrary:
+
+- `PhysicalTexturePools::sampled_layer_view(role, logical_id, D2|D2Array)` создаёт GPU `TextureView` одной физической array slice с исходным BC/HDR `TextureFormat` и полной mip-chain. Логический ID и физический пул сохраняются; новой `Texture` и CPU RGBA conversion нет. Texture3D/Cube/MSAA/storage не маскируются под эту 2D view.
+- `FrameResources::user_texture_view` для **одной** назначенной библиотеки textуры, которая уже resident в физическом native pool, использует прямой D2/D2Array view вместо обязательного RGBA upload; legacy fallback нужен для нерезидентных, многослойных и неподдерживаемых ресурсов. При переходе на native старую кэшированную RGBA-view не удерживаем.
+- Invalidation Free Light/Compute учитывает поколение **только назначенных графу asset IDs** (`TextureLibrary::generation`) и `PhysicalTexturePools::view_revision` вместе с asset assignment. Изменение посторонней текстуры не инвалидирует bind groups данного графа. При перемещении/удалении physical pool и hot-reimport bind groups создаются заново, но неизменные WGSL pipelines и идентичные `BindGroupLayout` **переиспользуются**. Неизменные кадры не пересоздают views/bind groups.
+- GPU-проверка `native_bc_pools_gpu_upload_and_reimport`: direct D2 slice и исходный D2Array view читают одинаковые BC1 texels. Проверка выполняется в compute на аппаратной видеокарте с readback, дополнительно сравнивает ожидаемый RGB565→sRGB→linear результат с допуском.
+- Это оптимизация **совместимых resident 2D textures**, не замена `GpuTextureDescriptorTable` и не обещание универсального runtime access для 3D/cube/depth/MSAA/storage. Требуются отдельные типизированные resource providers, capability checks, view/layout mappings и GPU-тесты для остальных форматов.
+
+Предыдущее замечание о полной зависимости от legacy WGSL rewriting остаётся актуальным; этот этап не отменяет её для native material sampler helper calls.

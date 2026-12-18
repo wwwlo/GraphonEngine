@@ -371,6 +371,8 @@ pub struct SgFreeLightPass {
     /// перекомпиляции пайплайна.
     pub(crate) values_hash: u64,
     pub pipeline: RenderPipeline,
+    /// Preserve layout identity across bind-group-only hot reloads.
+    pub(crate) group1_layout: BindGroupLayout,
     pub(crate) groups: [BindGroup; 2],
     /// Граф-собственные буферы (SG21d) — держатель живости биндингов.
     #[allow(dead_code)]
@@ -394,6 +396,9 @@ pub struct SgFreeComputePass {
     pub(crate) hash: u64,
     pub(crate) values_hash: u64,
     pub pipeline: ComputePipeline,
+    /// Reuse this layout alongside the unchanged compute pipeline on
+    /// texture reimports and physical pool reallocations.
+    pub(crate) group1_layout: BindGroupLayout,
     pub workgroup: [u32; 3],
     pub group1: BindGroup,
     /// Граф-собственные буферы (имя → буфер) — живость биндингов + upload.
