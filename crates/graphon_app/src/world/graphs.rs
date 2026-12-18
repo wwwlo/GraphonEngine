@@ -1126,6 +1126,7 @@ impl World {
                         graph: graphon_render::ShaderGraph::code_shell(code.kind),
                         params_key: 0,
                         params_page: [0.0; graphon_render::shader_graph::SG_PARAMS_PAGE_FLOATS],
+                        params_storage_rows: None,
                         statics: BTreeMap::new(),
                         identity_hash: code.identity_hash,
                         code: Some(code.source.clone().into_boxed_str()),
@@ -1164,33 +1165,82 @@ impl World {
                 })
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
-            let (params_page, missing, params_key) = {
+            let (params_page, missing, params_key, params_storage_rows) = {
                 let mut cache = self.sg_param_cache.borrow_mut();
                 if cache.len() > 512 {
                     cache.clear();
                 }
                 match cache.get(&(uid, oh)) {
-                    Some((k, p, _)) => (*p, Vec::new(), *k),
+                    Some((k, p, _, rows)) => (*p, Vec::new(), *k, rows.clone()),
                     None => {
                         // Слой + data-флаг (44b + SG8): линейные карты
                         // (нормали/MR) живут в data-библиотеке, цветные — в
                         // sRGB; классификация та же, что у загрузки
                         // (is_data_map), иначе флаг и библиотека разъедутся.
-                        let (page, missing, key) = graphon_render::shader_graph::params_page(
-                            &baked,
-                            &mut |p| {
-                                let data = crate::texture_import::is_data_map(p);
-                                let layer = if data {
-                                    self.textures_data.id_of(p)
-                                } else {
-                                    self.textures.id_of(p)
-                                }?;
-                                Some((layer, data))
-                            },
-                            &dynamic,
-                        );
-                        cache.insert((uid, oh), (key, page, statics_key));
-                        (page, missing, key)
+                        let mut resolve = |p: &str| {
+                            let data = crate::texture_import::is_data_map(p);
+                            let layer = if data {
+                                self.textures_data.id_of(p)
+                            } else {
+                                self.textures.id_of(p)
+                            }?;
+                            Some((layer, data))
+                        };
+                        // Preserve the legacy page while converting only
+                        // oversized Surface/Glass graph layouts to storage.
+                        let dynamic_rows = baked
+                            .params
+                            .iter()
+                            .filter(|p| !p.is_static)
+                            .map(|p| usize::from(p.count.unwrap_or(1)))
+                            .sum::<usize>();
+                        let storage_layout = if dynamic_rows
+                            > graphon_render::shader_graph::MAX_SG_PARAMS
+                            && matches!(
+                                baked.kind,
+                                graphon_render::SgKind::Surface | graphon_render::SgKind::Glass
+                            ) {
+                            match graphon_render::shader_graph::SgParameterLayout::compile(&baked) {
+                                Ok(layout) => Some(layout),
+                                Err(error) => {
+                                    log::error!(
+                                        "Shader Graph {uid} GPU parameter layout invalid: {error}"
+                                    );
+                                    continue;
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        let (page, missing, key, storage_rows) = if let Some(layout) =
+                            storage_layout
+                        {
+                            let (rows, missing, key) =
+                                match layout.pack_values(&baked, &dynamic, &mut resolve) {
+                                    Ok(packed) => packed,
+                                    Err(error) => {
+                                        log::error!(
+                                            "Shader Graph {uid} GPU parameter packing: {error}"
+                                        );
+                                        continue;
+                                    }
+                                };
+                            (
+                                [0.0; graphon_render::shader_graph::SG_PARAMS_PAGE_FLOATS],
+                                missing,
+                                key,
+                                Some(std::sync::Arc::from(rows)),
+                            )
+                        } else {
+                            let (page, missing, key) = graphon_render::shader_graph::params_page(
+                                &baked,
+                                &mut resolve,
+                                &dynamic,
+                            );
+                            (page, missing, key, None)
+                        };
+                        cache.insert((uid, oh), (key, page, statics_key, storage_rows.clone()));
+                        (page, missing, key, storage_rows)
                     }
                 }
             };
@@ -1208,6 +1258,7 @@ impl World {
                 graph: baked,
                 params_key,
                 params_page,
+                params_storage_rows,
                 statics,
                 code: None,
             });
@@ -1840,6 +1891,58 @@ mod sg16_tests {
             .unwrap();
         let after_edit = world.sg_frame_entries(std::iter::once((uid, BTreeMap::new())));
         assert_ne!(first[0].identity_hash, after_edit[0].identity_hash);
+    }
+
+    #[test]
+    fn sg_frame_entries_keep_all_oversized_gpu_parameter_rows() {
+        use graphon_render::shader_graph::{SgParam, SgParamValue};
+        let t = TempInst::new("sg_gpu_parameter_rows");
+        let mut world = empty_world();
+        let uid = world.load_shader_graph(&t.gsg).unwrap();
+        for count in [17usize, 64, 256] {
+            let graph = world.shader_graphs.get_mut(&uid).unwrap();
+            graph.params = (0..count)
+                .map(|index| SgParam {
+                    name: format!("parameter_{index:03}"),
+                    default: SgParamValue::Scalar(index as f32 / 10.0),
+                    is_static: false,
+                    exposed: true,
+                    options: None,
+                    range: None,
+                    desc: None,
+                    sampler: None,
+                    count: None,
+                    array_defaults: Vec::new(),
+                })
+                .collect();
+            world.sg_param_cache.borrow_mut().clear();
+            world.sg_identity_cache.borrow_mut().clear();
+            let first = world.sg_frame_entries(std::iter::once((uid, BTreeMap::new())));
+            assert_eq!(first.len(), 1);
+            let block = first[0]
+                .params_storage_rows
+                .as_ref()
+                .expect("oversized Shader Graph parameters need variable-length storage");
+            assert_eq!(block.len(), count);
+            assert_eq!(block[count - 1][0], (count - 1) as f32 / 10.0);
+            let second = world.sg_frame_entries(std::iter::once((uid, BTreeMap::new())));
+            assert!(std::sync::Arc::ptr_eq(
+                first[0].params_storage_rows.as_ref().unwrap(),
+                second[0].params_storage_rows.as_ref().unwrap()
+            ));
+            assert_eq!(first[0].params_key, second[0].params_key);
+
+            let mut overrides = BTreeMap::new();
+            overrides.insert(
+                format!("parameter_{:03}", count - 1),
+                SgParamValue::Scalar(123.25),
+            );
+            let changed = world.sg_frame_entries(std::iter::once((uid, overrides)));
+            let changed_block = changed[0].params_storage_rows.as_ref().unwrap();
+            assert_eq!(changed_block.len(), count);
+            assert_eq!(changed_block[count - 1][0], 123.25);
+            assert_ne!(changed[0].params_key, first[0].params_key);
+        }
     }
 
     #[test]

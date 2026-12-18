@@ -127,6 +127,45 @@ impl SgParameterRuntime {
         Ok((handle, missing))
     }
 
+    /// Accepts the already packed, immutable rows produced by World extract.
+    /// The caller must pass a material-instance UID stable across value edits,
+    /// not params_key, otherwise each override would allocate a new block.
+    /// Raw and legacy-page graphs intentionally return None until their
+    /// individual render passes are migrated to storage bindings.
+    pub fn sync_frame_entry(
+        &mut self,
+        entry: &crate::snapshot::SgFrameGraph,
+        material_instance_uid: u64,
+        flags: u32,
+        retirement_serial: u64,
+    ) -> Result<Option<SgGpuMaterialHandle>, String> {
+        let Some(rows) = entry.params_storage_rows.as_ref() else {
+            return Ok(None);
+        };
+        let layout = SgParameterLayout::compile(&entry.graph)?;
+        if rows.len() != layout.row_count as usize {
+            return Err(format!(
+                "Shader Graph {} snapshot layout mismatch: {} rows provided, {} expected",
+                entry.uid,
+                rows.len(),
+                layout.row_count
+            ));
+        }
+        let key = SgMaterialParameterKey {
+            graph_uid: entry.uid,
+            material_instance_uid,
+        };
+        self.sync_packed(
+            key,
+            &layout,
+            rows,
+            entry.params_key,
+            flags,
+            retirement_serial,
+        )
+        .map(Some)
+    }
+
     pub fn retire_material(&mut self, key: SgMaterialParameterKey, retirement_serial: u64) {
         self.blocks.remove(key, retirement_serial);
         self.materials.retire(key, retirement_serial);
@@ -227,10 +266,30 @@ mod tests {
             material_instance_uid: 555,
         };
         let empty = BTreeMap::new();
-        let (handle, missing) = runtime
-            .sync_graph(key, &graph, &empty, &mut |_| None, 0, 1)
-            .unwrap();
+        let layout = SgParameterLayout::compile(&graph).unwrap();
+        let (packed, missing, params_key) =
+            layout.pack_values(&graph, &empty, &mut |_| None).unwrap();
         assert!(missing.is_empty());
+        let frame = crate::snapshot::SgFrameGraph {
+            uid: key.graph_uid,
+            graph: graph.clone(),
+            params_key,
+            params_page: [0.0; crate::shader_graph::SG_PARAMS_PAGE_FLOATS],
+            params_storage_rows: Some(std::sync::Arc::from(packed)),
+            statics: BTreeMap::new(),
+            identity_hash: 0,
+            code: None,
+        };
+        let handle = runtime
+            .sync_frame_entry(&frame, key.material_instance_uid, 0, 1)
+            .unwrap()
+            .expect("oversized snapshot block is registered in the GPU table");
+        assert_eq!(
+            runtime
+                .sync_frame_entry(&frame, key.material_instance_uid, 0, 1)
+                .unwrap(),
+            Some(handle)
+        );
         assert_ne!(handle.index, 0);
         let first = runtime.flush(&device, &queue).unwrap();
         assert_eq!(first.param_upload_bytes, 64 * 16);

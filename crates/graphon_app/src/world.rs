@@ -1853,6 +1853,7 @@ pub struct World {
                 u64,
                 [f32; graphon_render::shader_graph::SG_PARAMS_PAGE_FLOATS],
                 u64,
+                Option<std::sync::Arc<[[f32; 4]]>>,
             ),
         >,
     >,

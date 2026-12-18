@@ -268,6 +268,7 @@ fn ray_graph(params_key: u64, gain: f32, masked: bool) -> graphon_render::snapsh
         graph,
         params_key,
         params_page,
+        params_storage_rows: None,
         statics: Default::default(),
         identity_hash: if masked { 2 } else { 1 },
         code: None,

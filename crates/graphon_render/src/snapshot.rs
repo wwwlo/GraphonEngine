@@ -2117,6 +2117,7 @@ pub struct SgFrameGraph {
     /// Ключ страницы ДИНАМИЧЕСКИХ значений (дро-слоты).
     pub params_key: u64,
     pub params_page: [f32; crate::shader_graph::SG_PARAMS_PAGE_FLOATS],
+    pub params_storage_rows: Option<std::sync::Arc<[[f32; 4]]>>,
     /// Значения статических параметров (SG11b): ключ варианта пайплайна.
     pub statics: std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
     /// Хэш структуры графа со статиками, функциями и запечёнными слоями;

@@ -343,6 +343,7 @@ pub(super) fn fixture(
         graph,
         params_key,
         params_page: [0.0; SG_PARAMS_PAGE_FLOATS],
+        params_storage_rows: None,
         statics,
         identity_hash: 77125,
         code: None,

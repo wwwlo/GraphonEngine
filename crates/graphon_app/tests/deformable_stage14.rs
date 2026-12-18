@@ -314,6 +314,7 @@ fn stage14_dynamic_split_renders_through_stage22() {
             graph: shader,
             params_key: 0,
             params_page: [0.0; graphon_render::shader_graph::SG_PARAMS_PAGE_FLOATS],
+            params_storage_rows: None,
             statics: Default::default(),
             identity_hash: 0x4745_434c_4f54_4856,
             code: None,

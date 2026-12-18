@@ -696,7 +696,9 @@ impl World {
             };
             if material.shader != 0 {
                 let oh = sg_overrides_hash(sg_params);
-                if let Some((k, _, sk)) = self.sg_param_cache.borrow().get(&(material.shader, oh)) {
+                if let Some((k, _, sk, _)) =
+                    self.sg_param_cache.borrow().get(&(material.shader, oh))
+                {
                     material.sg_params_key = *k;
                     material.sg_statics_key = *sk;
                 }
@@ -1330,7 +1332,7 @@ impl World {
                                 d.normal_layer = asset.texture_normal_layer;
                             }
                             let oh = sg_overrides_hash(&asset.sg_params);
-                            if let Some((k, _, sk)) =
+                            if let Some((k, _, sk, _)) =
                                 self.sg_param_cache.borrow().get(&(asset.shader, oh))
                             {
                                 d.sg_params_key = *k;

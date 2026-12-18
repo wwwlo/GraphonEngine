@@ -44,13 +44,35 @@ integers in `1..=16_777_216`; zero is the non-SG sentinel. Every positive
 encoded ID still satisfies the shadow-culling predicate `params5.w > 0.5`.
 Do not encode IDs outside this range or raw u32 bits as f32.
 
+## Frame snapshot bridge (2026-12-18)
+
+- `SgFrameGraph.params_storage_rows: Option<Arc<[[f32; 4]]>>` carries a
+  variable-length, immutable block alongside the unchanged legacy page.
+  `World::sg_frame_entries` caches full packed blocks for Surface/Glass
+  graphs whose dynamic declarations exceed 16 legacy rows. This preserves
+  17/64/256 named parameters without truncation and avoids copying their
+  array when the camera or an unchanged material is extracted again.
+- The CPU cache is keyed by existing (graph UID, overrides hash); a changed
+  value creates a new packed block, while the renderer's future stable
+  material-instance UID must remain independent of that hash.
+- `SgParameterRuntime::sync_frame_entry` accepts this pre-packed snapshot
+  directly and updates the stable GPU MaterialId without packing it again.
+  For raw shaders and remaining legacy-page graphs it returns `None`.
+- **The production renderer does not yet invoke `sync_frame_entry`.**
+  The `Codegen` 16-row restriction, fixed uniform pages and draw batching
+  remain unchanged, so this bridge alone does NOT enable rendering of a
+  >16-parameter graph. All shader classes and GPU consumers need migration
+  before enabling the new storage path in production.
+
 ## Production integration boundary
 
 The following pieces remain outside this infrastructure and must be converted
 **together** before declaring the 16-parameter limit removed:
 
-1. Replace `SgFrameGraph.params_page` extraction with dynamic packed blocks;
-   carry `MaterialId` consistently into every instance/material/pass.
+1. Complete variable-length extraction beyond Surface/Glass and wire the
+   existing snapshot bridge into render-frame uploads. Carry stable `MaterialId`
+   into every instance/material/pass; retire the fixed `params_page` only
+   after all consumers migrate.
 2. Update `Codegen` parameter, texture-transform, array and buffered-constant
    reads to use the compiled layout and storage accessor.
 3. Update all relevant bind group layouts, groups and pipelines for Surface,
@@ -76,6 +98,8 @@ Debug only, from the existing repository/workspace and Rust toolchain:
 cargo test -p graphon_render shader_graph::parameter_ --lib
 cargo test -p graphon_render gpu_runtime_material_lifecycle_and_dirty_uploads --lib -- --ignored
 cargo test -p graphon_render material_table_reads_1000_parameter_blocks_with_one_gpu_pipeline --lib -- --ignored
+cargo check -p graphon_app --all-targets
+cargo test -p graphon_app sg_frame_entries_keep_all_oversized_gpu_parameter_rows --lib
 ```
 
 The tests cover 17/64/256-row parameter layouts, a 64-element array, UV

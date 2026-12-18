@@ -955,6 +955,7 @@ fn main() {
                 graph,
                 params_key: 0,
                 params_page: [0.0; SG_PARAMS_PAGE_FLOATS],
+                params_storage_rows: None,
                 statics: Default::default(),
                 identity_hash: 900001,
                 code: None,

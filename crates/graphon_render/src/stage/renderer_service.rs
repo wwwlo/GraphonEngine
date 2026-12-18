@@ -1542,6 +1542,7 @@ impl Renderer {
                 graph: graph.clone(),
                 params_key,
                 params_page,
+                params_storage_rows: None,
                 statics: statics.clone(),
                 identity_hash: crate::hash::fnv1a(
                     graph

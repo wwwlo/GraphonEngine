@@ -304,6 +304,7 @@ fn run_shadow_capacity_stress(
             graph: graph.clone(),
             params_key: 0,
             params_page: [0.0; SG_PARAMS_PAGE_FLOATS],
+            params_storage_rows: None,
             statics: Default::default(),
             identity_hash: uid,
             code: None,
