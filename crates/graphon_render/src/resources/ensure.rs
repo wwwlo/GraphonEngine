@@ -6013,6 +6013,17 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             return;
         }
         let native = &self.gpu_texture_descriptors;
+        self.frame_group_compute = Self::build_frame_compute_group(
+            device,
+            &self.bgl_frame_compute,
+            &self.frame_buffer,
+            &self.lights_buffer,
+            &self.post_params_buffer,
+            &self.material_tex_view,
+            &self.material_data_tex_view,
+            &self.material_sampler,
+            native,
+        );
         self.frame_group = Self::build_frame_group(
             device,
             &self.bgl_frame,
@@ -6365,6 +6376,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 &color_view,
                 &data_view,
                 &self.material_sampler,
+                &self.gpu_texture_descriptors,
             );
             self.frame_group = Self::build_frame_group(
                 device,

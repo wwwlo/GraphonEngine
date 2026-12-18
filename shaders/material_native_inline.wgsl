@@ -1,8 +1,5 @@
-// Native material sampling for legacy Frame/Shadow group 0.
-// Physical pools are bound as 8 separate texture_2d_array views, avoiding
-// wgpu 30's restriction on binding arrays together with uniform buffers.
-// __C_DESC__, __C_VIEW_0__..3 and __D_DESC__, __D_VIEW_0__..3 are
-// substituted by the runtime. Shader handles use existing material samplers.
+// Frame, Shadow and Post/Sky share the device-sized pool layout.
+// Lines containing __SLOT__ are expanded once per physical view.
 struct GraphonNativeTextureDescriptor {
     slot_plus_one: u32,
     layer: u32,
@@ -11,14 +8,8 @@ struct GraphonNativeTextureDescriptor {
 };
 @group(0) @binding(__C_DESC__) var<storage, read> graphon_native_color_desc: array<GraphonNativeTextureDescriptor>;
 @group(0) @binding(__D_DESC__) var<storage, read> graphon_native_data_desc: array<GraphonNativeTextureDescriptor>;
-@group(0) @binding(__C_VIEW_0__) var graphon_native_color_view_0: texture_2d_array<f32>;
-@group(0) @binding(__C_VIEW_1__) var graphon_native_color_view_1: texture_2d_array<f32>;
-@group(0) @binding(__C_VIEW_2__) var graphon_native_color_view_2: texture_2d_array<f32>;
-@group(0) @binding(__C_VIEW_3__) var graphon_native_color_view_3: texture_2d_array<f32>;
-@group(0) @binding(__D_VIEW_0__) var graphon_native_data_view_0: texture_2d_array<f32>;
-@group(0) @binding(__D_VIEW_1__) var graphon_native_data_view_1: texture_2d_array<f32>;
-@group(0) @binding(__D_VIEW_2__) var graphon_native_data_view_2: texture_2d_array<f32>;
-@group(0) @binding(__D_VIEW_3__) var graphon_native_data_view_3: texture_2d_array<f32>;
+@group(0) @binding(__C_VIEW__) var graphon_native_color_view___SLOT__: texture_2d_array<f32>;
+@group(0) @binding(__D_VIEW__) var graphon_native_data_view___SLOT__: texture_2d_array<f32>;
 
 fn graphon_native_descriptor(role: u32, logical: i32) -> GraphonNativeTextureDescriptor {
     let logical_u = u32(max(logical, 0));
@@ -40,18 +31,12 @@ fn graphon_native_sample_grad(role: u32, fallback: texture_2d_array<f32>, sam: s
     let d = graphon_native_descriptor(role, logical);
     if role == 0u {
         switch d.slot_plus_one {
-            case 1u: { return textureSampleGrad(graphon_native_color_view_0, sam, uv, i32(d.layer), grad_x, grad_y); }
-            case 2u: { return textureSampleGrad(graphon_native_color_view_1, sam, uv, i32(d.layer), grad_x, grad_y); }
-            case 3u: { return textureSampleGrad(graphon_native_color_view_2, sam, uv, i32(d.layer), grad_x, grad_y); }
-            case 4u: { return textureSampleGrad(graphon_native_color_view_3, sam, uv, i32(d.layer), grad_x, grad_y); }
+            case __INDEX__u: { return textureSampleGrad(graphon_native_color_view___SLOT__, sam, uv, i32(d.layer), grad_x, grad_y); }
             default: {}
         }
     } else {
         switch d.slot_plus_one {
-            case 1u: { return textureSampleGrad(graphon_native_data_view_0, sam, uv, i32(d.layer), grad_x, grad_y); }
-            case 2u: { return textureSampleGrad(graphon_native_data_view_1, sam, uv, i32(d.layer), grad_x, grad_y); }
-            case 3u: { return textureSampleGrad(graphon_native_data_view_2, sam, uv, i32(d.layer), grad_x, grad_y); }
-            case 4u: { return textureSampleGrad(graphon_native_data_view_3, sam, uv, i32(d.layer), grad_x, grad_y); }
+            case __INDEX__u: { return textureSampleGrad(graphon_native_data_view___SLOT__, sam, uv, i32(d.layer), grad_x, grad_y); }
             default: {}
         }
     }
@@ -75,18 +60,12 @@ fn graphon_native_sample_level(role: u32, fallback: texture_2d_array<f32>, sam: 
     let d = graphon_native_descriptor(role, logical);
     if role == 0u {
         switch d.slot_plus_one {
-            case 1u: { return textureSampleLevel(graphon_native_color_view_0, sam, uv, i32(d.layer), lod); }
-            case 2u: { return textureSampleLevel(graphon_native_color_view_1, sam, uv, i32(d.layer), lod); }
-            case 3u: { return textureSampleLevel(graphon_native_color_view_2, sam, uv, i32(d.layer), lod); }
-            case 4u: { return textureSampleLevel(graphon_native_color_view_3, sam, uv, i32(d.layer), lod); }
+            case __INDEX__u: { return textureSampleLevel(graphon_native_color_view___SLOT__, sam, uv, i32(d.layer), lod); }
             default: {}
         }
     } else {
         switch d.slot_plus_one {
-            case 1u: { return textureSampleLevel(graphon_native_data_view_0, sam, uv, i32(d.layer), lod); }
-            case 2u: { return textureSampleLevel(graphon_native_data_view_1, sam, uv, i32(d.layer), lod); }
-            case 3u: { return textureSampleLevel(graphon_native_data_view_2, sam, uv, i32(d.layer), lod); }
-            case 4u: { return textureSampleLevel(graphon_native_data_view_3, sam, uv, i32(d.layer), lod); }
+            case __INDEX__u: { return textureSampleLevel(graphon_native_data_view___SLOT__, sam, uv, i32(d.layer), lod); }
             default: {}
         }
     }
@@ -97,20 +76,19 @@ fn graphon_native_dimensions(role: u32, fallback: texture_2d_array<f32>, logical
     let d = graphon_native_descriptor(role, logical);
     if role == 0u {
         switch d.slot_plus_one {
-            case 1u: { return textureDimensions(graphon_native_color_view_0, mip); }
-            case 2u: { return textureDimensions(graphon_native_color_view_1, mip); }
-            case 3u: { return textureDimensions(graphon_native_color_view_2, mip); }
-            case 4u: { return textureDimensions(graphon_native_color_view_3, mip); }
+            case __INDEX__u: { return textureDimensions(graphon_native_color_view___SLOT__, mip); }
             default: {}
         }
     } else {
         switch d.slot_plus_one {
-            case 1u: { return textureDimensions(graphon_native_data_view_0, mip); }
-            case 2u: { return textureDimensions(graphon_native_data_view_1, mip); }
-            case 3u: { return textureDimensions(graphon_native_data_view_2, mip); }
-            case 4u: { return textureDimensions(graphon_native_data_view_3, mip); }
+            case __INDEX__u: { return textureDimensions(graphon_native_data_view___SLOT__, mip); }
             default: {}
         }
     }
     return textureDimensions(fallback, mip);
+}
+
+fn graphon_native_levels(role: u32, fallback: texture_2d_array<f32>, logical: i32) -> u32 {
+    let d = graphon_native_descriptor(role, logical);
+    return select(textureNumLevels(fallback), d.mips, d.slot_plus_one != 0u);
 }

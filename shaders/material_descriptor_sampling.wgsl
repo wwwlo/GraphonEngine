@@ -14,9 +14,9 @@ struct GpuTextureDescriptor {
 };
 
 @group(0) @binding(0) var<storage, read> native_color_desc: array<GpuTextureDescriptor>;
-@group(0) @binding(1) var native_color_views: binding_array<texture_2d_array<f32>, 4>;
+@group(0) @binding(1) var native_color_views: binding_array<texture_2d_array<f32>>;
 @group(0) @binding(2) var<storage, read> native_data_desc: array<GpuTextureDescriptor>;
-@group(0) @binding(3) var native_data_views: binding_array<texture_2d_array<f32>, 4>;
+@group(0) @binding(3) var native_data_views: binding_array<texture_2d_array<f32>>;
 @group(0) @binding(4) var legacy_color_array: texture_2d_array<f32>;
 @group(0) @binding(5) var legacy_data_array: texture_2d_array<f32>;
 @group(0) @binding(6) var native_material_sampler: sampler;

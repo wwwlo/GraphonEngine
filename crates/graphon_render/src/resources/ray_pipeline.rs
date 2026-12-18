@@ -40,6 +40,7 @@ impl RayShader {
             } else {
                 source
             };
+            let source = ray_material_source(&self.0.device, source);
             let hash = crate::hash::fnv1a(source.as_bytes());
             let module = self.0.device.create_shader_module(ShaderModuleDescriptor {
                 label: Some(self.0.label),

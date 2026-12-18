@@ -663,6 +663,7 @@ fn sg_poly_sdf(p: vec2f, n: f32, r: f32, rounding: f32) -> f32 {
 // Мип-режимы (нода TriplanarTexture) — отдельными хелперами ниже: у WGSL
 // нет перегрузок и встроенных производных, gradient-пара ddx/ddy общая на
 // все три плоскости (пользователь подаёт свои производные портами ноды).
+// GRAPHON_TRIPLANAR_BEGIN
 fn sg_triplanar(t: texture_2d_array<f32>, s: sampler, layer: i32,
                 world: vec3f, nrm: vec3f, tiling: f32, sharp: f32) -> vec4f {
     let w = pow(abs(nrm), vec3f(sharp));
@@ -713,6 +714,7 @@ fn sg_triplanar_grad(t: texture_2d_array<f32>, s: sampler, layer: i32,
     let cz = textureSampleGrad(t, s, p.xy, layer, ddx, ddy);
     return cx * ws.x + cy * ws.y + cz * ws.z;
 }
+// GRAPHON_TRIPLANAR_END
 
 // Тангент-нормаль → мировая базисом вершинных тангентов (Space=World/View
 // текстурной ноды, SG46e): n — geom_n шаблона (включая бэкфейс-флип),

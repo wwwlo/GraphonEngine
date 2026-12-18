@@ -18,15 +18,36 @@ use wgpu::{
     TextureViewDescriptor, TextureViewDimension,
 };
 
-pub const NATIVE_TEXTURE_SLOTS: usize = 4;
 pub const DESC_BYTES: u64 = 16;
 
-/// Material Shader Graph uses eight individually bound native pool views.
-/// Unlike the global bindless descriptor group, these fixed bindings do not
-/// require TEXTURE_BINDING_ARRAY or non-uniform resource indexing.
-/// 48 sampled textures per stage is the validated budget for the full pipeline.
+/// Reserve the existing 32 sampled textures and account for both Frame and
+/// Post/Sky in a single pipeline. Shadow has the highest starting binding.
+fn fixed_slots(limits: &wgpu::Limits) -> usize {
+    let sampled = limits.max_sampled_textures_per_shader_stage;
+    if sampled < 48 {
+        return 0;
+    }
+    ((sampled - 32) / 4).min(limits.max_bindings_per_bind_group.saturating_sub(18) / 2) as usize
+}
+
+pub fn native_pool_slots(device: &Device) -> usize {
+    let limits = device.limits();
+    let fixed = fixed_slots(&limits);
+    if fixed != 0 {
+        fixed
+    } else if supports_native_descriptors(device) {
+        (limits.max_binding_array_elements_per_shader_stage.min(
+            limits
+                .max_sampled_textures_per_shader_stage
+                .saturating_sub(2),
+        ) / 2) as usize
+    } else {
+        0
+    }
+}
+
 pub fn supports_native_material_sampling(device: &Device) -> bool {
-    device.limits().max_sampled_textures_per_shader_stage >= 48
+    fixed_slots(&device.limits()) > 0
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -75,14 +96,16 @@ pub fn supports_native_descriptors(device: &Device) -> bool {
         wgpu::Features::TEXTURE_BINDING_ARRAY
             | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
     ) && device.limits().max_binding_array_elements_per_shader_stage
-        >= (2 * NATIVE_TEXTURE_SLOTS) as u32
-        && device.limits().max_sampled_textures_per_shader_stage
-            >= (2 * NATIVE_TEXTURE_SLOTS + 2) as u32
+        >= (2 * fixed_slots(&device.limits()).max(4)) as u32
+        && device.limits().max_sampled_textures_per_shader_stage >= 10
 }
 
-/// Append to the stock frame/shadow bind-group layout on bindless-capable
-/// devices. Frame uses binding 8-11; shadow layouts use 16-19.
-pub(crate) fn native_material_layout_entries(base: u32) -> Vec<BindGroupLayoutEntry> {
+/// Two storage tables followed by the views of their respective roles.
+pub(crate) fn native_material_layout_entries(
+    device: &Device,
+    base: u32,
+) -> Vec<BindGroupLayoutEntry> {
+    let slots = native_pool_slots(device);
     let storage = |binding| BindGroupLayoutEntry {
         binding,
         visibility: ShaderStages::VERTEX_FRAGMENT,
@@ -103,14 +126,11 @@ pub(crate) fn native_material_layout_entries(base: u32) -> Vec<BindGroupLayoutEn
         },
         count: None,
     };
-    let mut entries = Vec::with_capacity(2 + NATIVE_TEXTURE_SLOTS * 2);
+    let mut entries = Vec::with_capacity(2 + slots * 2);
     entries.push(storage(base));
-    entries.extend((0..NATIVE_TEXTURE_SLOTS).map(|i| textures(base + 1 + i as u32)));
-    entries.push(storage(base + 1 + NATIVE_TEXTURE_SLOTS as u32));
-    entries.extend(
-        (0..NATIVE_TEXTURE_SLOTS)
-            .map(|i| textures(base + 2 + NATIVE_TEXTURE_SLOTS as u32 + i as u32)),
-    );
+    entries.extend((0..slots).map(|i| textures(base + 1 + i as u32)));
+    entries.push(storage(base + 1 + slots as u32));
+    entries.extend((0..slots).map(|i| textures(base + 2 + slots as u32 + i as u32)));
     entries
 }
 
@@ -127,7 +147,11 @@ const VACANT_NATIVE_POOL: u32 = u32::MAX;
 /// Preserve the slot index of every survivor and fill only the vacancies.
 /// Changing [A,B,C,D] to [A,E,C,D] touches only B's view and the descriptors
 /// of textures which genuinely changed native/fallback membership.
-fn rank_native_pool_slots(coverage: &BTreeMap<u32, usize>, previous: &[u32]) -> Vec<u32> {
+fn rank_native_pool_slots(
+    slots: usize,
+    coverage: &BTreeMap<u32, usize>,
+    previous: &[u32],
+) -> Vec<u32> {
     let mut ranked: Vec<(u32, usize)> = coverage.iter().map(|(&id, &count)| (id, count)).collect();
     ranked.sort_by(|(a_id, a_count), (b_id, b_count)| {
         b_count
@@ -135,13 +159,9 @@ fn rank_native_pool_slots(coverage: &BTreeMap<u32, usize>, previous: &[u32]) -> 
             .then_with(|| previous.contains(b_id).cmp(&previous.contains(a_id)))
             .then_with(|| a_id.cmp(b_id))
     });
-    let mut chosen: BTreeSet<u32> = ranked
-        .iter()
-        .take(NATIVE_TEXTURE_SLOTS)
-        .map(|&(id, _)| id)
-        .collect();
-    let mut selected = vec![VACANT_NATIVE_POOL; NATIVE_TEXTURE_SLOTS];
-    for (slot, &id) in previous.iter().take(NATIVE_TEXTURE_SLOTS).enumerate() {
+    let mut chosen: BTreeSet<u32> = ranked.iter().take(slots).map(|&(id, _)| id).collect();
+    let mut selected = vec![VACANT_NATIVE_POOL; slots];
+    for (slot, &id) in previous.iter().take(slots).enumerate() {
         if chosen.remove(&id) {
             selected[slot] = id;
         }
@@ -326,8 +346,9 @@ fn views_for_slots<'a>(
     slots: &[u32],
     dummy: &'a TextureView,
 ) -> Vec<&'a TextureView> {
-    (0..NATIVE_TEXTURE_SLOTS)
-        .map(|i| slots.get(i).and_then(|id| pools.view(*id)).unwrap_or(dummy))
+    slots
+        .iter()
+        .map(|id| pools.view(*id).unwrap_or(dummy))
         .collect()
 }
 
@@ -363,6 +384,7 @@ pub struct GpuTextureDescriptorTable {
 }
 impl GpuTextureDescriptorTable {
     pub fn new(device: &Device) -> Self {
+        let slots = native_pool_slots(device);
         let enabled = supports_native_descriptors(device);
         let material_enabled = supports_native_material_sampling(device);
         let (layout, texture, view) = if enabled || material_enabled {
@@ -391,9 +413,9 @@ impl GpuTextureDescriptorTable {
                     label: Some("GPU material descriptor table layout"),
                     entries: &[
                         storage(0),
-                        sampled(1, NATIVE_TEXTURE_SLOTS as u32),
+                        sampled(1, slots as u32),
                         storage(2),
-                        sampled(3, NATIVE_TEXTURE_SLOTS as u32),
+                        sampled(3, slots as u32),
                         sampled(4, 0),
                         sampled(5, 0),
                         BindGroupLayoutEntry {
@@ -444,11 +466,11 @@ impl GpuTextureDescriptorTable {
             data_coverage: BTreeMap::new(),
             bound_color_views: view
                 .as_ref()
-                .map(|v| vec![v.clone(); NATIVE_TEXTURE_SLOTS])
+                .map(|v| vec![v.clone(); slots])
                 .unwrap_or_default(),
             bound_data_views: view
                 .as_ref()
-                .map(|v| vec![v.clone(); NATIVE_TEXTURE_SLOTS])
+                .map(|v| vec![v.clone(); slots])
                 .unwrap_or_default(),
             last_view_revision: 0,
             active_native_count: 0,
@@ -478,7 +500,8 @@ impl GpuTextureDescriptorTable {
     /// prohibits binding arrays in the same group as uniform buffers, so
     /// production pipelines use fixed view slots selected through WGSL.
     pub(crate) fn material_bindings(&self, base: u32) -> Vec<BindGroupEntry<'_>> {
-        let mut entries = Vec::with_capacity(2 + NATIVE_TEXTURE_SLOTS * 2);
+        let slots = self.bound_color_views.len();
+        let mut entries = Vec::with_capacity(2 + slots * 2);
         entries.push(BindGroupEntry {
             binding: base,
             resource: self.color_buffer.as_entire_binding(),
@@ -493,7 +516,7 @@ impl GpuTextureDescriptorTable {
                 }),
         );
         entries.push(BindGroupEntry {
-            binding: base + 1 + NATIVE_TEXTURE_SLOTS as u32,
+            binding: base + 1 + slots as u32,
             resource: self.data_buffer.as_entire_binding(),
         });
         entries.extend(
@@ -501,7 +524,7 @@ impl GpuTextureDescriptorTable {
                 .iter()
                 .enumerate()
                 .map(|(i, view)| BindGroupEntry {
-                    binding: base + 2 + NATIVE_TEXTURE_SLOTS as u32 + i as u32,
+                    binding: base + 2 + slots as u32 + i as u32,
                     resource: BindingResource::TextureView(view),
                 }),
         );
@@ -552,12 +575,20 @@ impl GpuTextureDescriptorTable {
         let (data_membership, data_coverage) =
             collect_pool_membership(pools, TextureRole::Data, data_count);
         let color_slots = if self.enabled || self.material_enabled {
-            rank_native_pool_slots(&color_coverage, &self.color_slots)
+            rank_native_pool_slots(
+                self.bound_color_views.len(),
+                &color_coverage,
+                &self.color_slots,
+            )
         } else {
             Vec::new()
         };
         let data_slots = if self.enabled || self.material_enabled {
-            rank_native_pool_slots(&data_coverage, &self.data_slots)
+            rank_native_pool_slots(
+                self.bound_data_views.len(),
+                &data_coverage,
+                &self.data_slots,
+            )
         } else {
             Vec::new()
         };
@@ -730,9 +761,17 @@ impl GpuTextureDescriptorTable {
         );
         let change_slots = (self.enabled || self.material_enabled)
             && (self.color_slots
-                != rank_native_pool_slots(&next_color_coverage, &self.color_slots)
+                != rank_native_pool_slots(
+                    self.bound_color_views.len(),
+                    &next_color_coverage,
+                    &self.color_slots,
+                )
                 || self.data_slots
-                    != rank_native_pool_slots(&next_data_coverage, &self.data_slots));
+                    != rank_native_pool_slots(
+                        self.bound_data_views.len(),
+                        &next_data_coverage,
+                        &self.data_slots,
+                    ));
         let change_fallback = self.material_enabled
             && [
                 (
@@ -837,19 +876,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_pool_budget_tracks_device_limits() {
+        for (sampled, expected) in [
+            (32, 0),
+            (47, 0),
+            (48, 4),
+            (52, 5),
+            (64, 8),
+            (96, 16),
+            (128, 24),
+            (160, 32),
+        ] {
+            let limits = wgpu::Limits {
+                max_sampled_textures_per_shader_stage: sampled,
+                ..Default::default()
+            };
+            assert_eq!(fixed_slots(&limits), expected);
+        }
+        let limits = wgpu::Limits {
+            max_sampled_textures_per_shader_stage: 128,
+            max_bindings_per_bind_group: 34,
+            ..Default::default()
+        };
+        assert_eq!(fixed_slots(&limits), 8);
+    }
+
+    #[test]
     fn popular_native_pools_displace_underused_sticky_pools() {
         let coverage = BTreeMap::from([(1, 2), (2, 1), (3, 5), (4, 7), (5, 4)]);
         // Cold start maximizes native material coverage instead of choosing
         // the first four physical pool IDs.
-        assert_eq!(rank_native_pool_slots(&coverage, &[]), vec![4, 3, 5, 1]);
+        assert_eq!(rank_native_pool_slots(4, &coverage, &[]), vec![4, 3, 5, 1]);
         // Promote the popular new pool 5, but preserve indices for pools
         // 1, 3 and 4: descriptor changes stay local to impacted assets.
         assert_eq!(
-            rank_native_pool_slots(&coverage, &[1, 2, 3, 4]),
+            rank_native_pool_slots(4, &coverage, &[1, 2, 3, 4]),
             vec![1, 5, 3, 4]
         );
         assert_eq!(
-            rank_native_pool_slots(&coverage, &[1, 5, 3, 4]),
+            rank_native_pool_slots(4, &coverage, &[1, 5, 3, 4]),
             vec![1, 5, 3, 4],
             "unchanged coverage must never reshuffle bound views"
         );
@@ -859,18 +924,22 @@ mod tests {
     fn native_pool_ties_prefer_bound_slots_and_retirement_keeps_holes() {
         let tied = BTreeMap::from([(2, 1), (3, 1), (4, 1), (7, 1), (9, 1)]);
         assert_eq!(
-            rank_native_pool_slots(&tied, &[4, 3, 2, 9]),
+            rank_native_pool_slots(4, &tied, &[4, 3, 2, 9]),
             vec![4, 3, 2, 9],
             "a newly added equal-sized pool must not evict bound peers"
         );
         let reduced = BTreeMap::from([(4, 2), (2, 1)]);
         assert_eq!(
-            rank_native_pool_slots(&reduced, &[4, 3, 2, 9]),
+            rank_native_pool_slots(4, &reduced, &[4, 3, 2, 9]),
             vec![4, VACANT_NATIVE_POOL, 2, VACANT_NATIVE_POOL]
         );
         let expanded = BTreeMap::from([(4, 2), (2, 1), (11, 6)]);
         assert_eq!(
-            rank_native_pool_slots(&expanded, &[4, VACANT_NATIVE_POOL, 2, VACANT_NATIVE_POOL]),
+            rank_native_pool_slots(
+                4,
+                &expanded,
+                &[4, VACANT_NATIVE_POOL, 2, VACANT_NATIVE_POOL]
+            ),
             vec![4, 11, 2, VACANT_NATIVE_POOL],
             "a new pool should fill the hole rather than renumber survivors"
         );
@@ -934,7 +1003,10 @@ mod tests {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("native pool oversubscription GPU test"),
             required_features: bc,
-            required_limits: graphon_gfx::desktop_limits(&adapter),
+            required_limits: wgpu::Limits {
+                max_sampled_textures_per_shader_stage: 48,
+                ..graphon_gfx::desktop_limits(&adapter)
+            },
             ..Default::default()
         }))
         .expect("native pool device");
@@ -1284,7 +1356,7 @@ mod tests {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("GPU descriptor sampling smoke"),
             required_features: features,
-            required_limits: adapter.limits(),
+            required_limits: graphon_gfx::desktop_limits(&adapter),
             ..Default::default()
         }))
         .expect("bindless BC device");
@@ -1343,12 +1415,25 @@ mod tests {
                 )),
             )
             .unwrap();
+        // A green texture in the last slot detects truncation of either
+        // the binding array or the generated fixed-view switch.
+        let slots = native_pool_slots(&device);
+        for width in 2..slots {
+            let id = colors.push(format!("bc1-{width}"), &[0, 0, 0, 255], 1, 1);
+            let mut payload = make_native(
+                NativeTextureFormat::Bc1,
+                [0xe0, 0x07, 0, 0, 0, 0, 0, 0].repeat(width),
+            );
+            payload.mips[0].width = 4 * width as u32;
+            colors.set_native_texture(id, Some(payload)).unwrap();
+        }
+        let last = colors.len() as u32 - 1;
         let mut pools = PhysicalTexturePools::default();
         assert_eq!(
             pools
                 .sync(&device, &queue, &colors, &data)
                 .uploaded_textures,
-            3
+            slots + 1
         );
         let legacy = device.create_texture(&TextureDescriptor {
             label: Some("legacy fallback for descriptor smoke"),
@@ -1400,7 +1485,14 @@ mod tests {
             &sampler,
             false,
         );
-        assert_eq!(stats.native_count, 3);
+        assert_eq!(stats.native_count, slots + 1);
+        assert_eq!(
+            table
+                .descriptor(TextureRole::Color, last)
+                .unwrap()
+                .slot_plus_one,
+            slots as u32
+        );
         assert!(stats.bind_group_rebuilt);
         assert_ne!(
             table
@@ -1469,16 +1561,17 @@ mod tests {
 @group(1) @binding(0) var<storage, read_write> output: array<vec4f>;
 @compute @workgroup_size(4)
 fn sample_native(@builtin(global_invocation_id) id: vec3u) {
-    if id.x >= 3u { return; }
+
     var logical = id.x + 2u;
     if id.x == 2u { logical = 9999u; }
+    if id.x == 3u { logical = __LAST__u; }
     output[id.x] = native_material_sample_level(0u, logical, vec2f(0.5, 0.5), 0.0);
 }
 "#
         );
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("native descriptor material sampling smoke"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
+            source: wgpu::ShaderSource::Wgsl(source.replace("__LAST__", &last.to_string()).into()),
         });
         let out_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("native descriptor smoke output"),
@@ -1508,13 +1601,13 @@ fn sample_native(@builtin(global_invocation_id) id: vec3u) {
         });
         let output = device.create_buffer(&BufferDescriptor {
             label: Some("native descriptor result"),
-            size: 3 * DESC_BYTES,
+            size: 4 * DESC_BYTES,
             usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let readback = device.create_buffer(&BufferDescriptor {
             label: Some("native descriptor readback"),
-            size: 3 * DESC_BYTES,
+            size: 4 * DESC_BYTES,
             usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1539,7 +1632,7 @@ fn sample_native(@builtin(global_invocation_id) id: vec3u) {
             pass.set_bind_group(1, &out_group, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
-        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, 3 * DESC_BYTES);
+        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, 4 * DESC_BYTES);
         queue.submit([encoder.finish()]);
         let slice = readback.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1564,6 +1657,7 @@ fn sample_native(@builtin(global_invocation_id) id: vec3u) {
             value(2, 0) < 0.1 && value(2, 2) > 0.9,
             "RGBA fallback mismatch"
         );
+        assert!(value(3, 1) > 0.9 && value(3, 0) < 0.1, "last bindless slot");
         drop(bytes);
         readback.unmap();
 
@@ -1599,7 +1693,7 @@ fn sample_native(@builtin(global_invocation_id) id: vec3u) {
                 count: None,
             },
         ];
-        let mut native_entries = native_material_layout_entries(8);
+        let mut native_entries = native_material_layout_entries(&device, 8);
         for entry in &mut native_entries {
             entry.visibility = wgpu::ShaderStages::COMPUTE;
         }
@@ -1636,15 +1730,16 @@ fn sample_native(@builtin(global_invocation_id) id: vec3u) {
 
 @compute @workgroup_size(4)
 fn production_smoke(@builtin(global_invocation_id) id: vec3u) {
-    if id.x >= 3u { return; }
+
     var logical = id.x + 2u;
     if id.x == 2u { logical = 9999u; }
+    if id.x == 3u { logical = __LAST__u; }
     output[id.x] = textureSampleLevel(material_tex, material_sampler, vec2f(0.5, 0.5), i32(logical), 0.0);
 }
 "#;
         let transformed = crate::resources::native_material_shader::native_material_source(
             &device,
-            program.to_string(),
+            program.replace("__LAST__", &last.to_string()),
             crate::resources::native_material_shader::NativeMaterialPass::Frame,
         );
         assert!(transformed.contains("graphon_native_sample_level(0u, material_tex"));
@@ -1678,7 +1773,7 @@ fn production_smoke(@builtin(global_invocation_id) id: vec3u) {
             pass.set_bind_group(1, &out_group, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
-        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, 3 * DESC_BYTES);
+        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, 4 * DESC_BYTES);
         queue.submit([encoder.finish()]);
         let slice = readback.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1702,6 +1797,10 @@ fn production_smoke(@builtin(global_invocation_id) id: vec3u) {
             component(2, 0) < 0.1 && component(2, 2) > 0.9,
             "production fallback"
         );
+        assert!(
+            component(3, 1) > 0.9 && component(3, 0) < 0.1,
+            "last fixed slot"
+        );
         drop(pixels);
         readback.unmap();
         drop(material_group);
@@ -1723,7 +1822,7 @@ fn production_smoke(@builtin(global_invocation_id) id: vec3u) {
         );
         assert_eq!(update.buffer_writes, 1);
         assert_eq!(update.uploaded_bytes, DESC_BYTES);
-        assert_eq!(update.native_count, 2);
+        assert_eq!(update.native_count, slots);
         assert!(
             !update.bind_group_rebuilt,
             "retiring a single layer must preserve its still-active pool view"
@@ -1763,7 +1862,7 @@ fn production_smoke(@builtin(global_invocation_id) id: vec3u) {
             &legacy_view,
             &sampler,
         );
-        assert_eq!(retired.native_count, 1);
+        assert_eq!(retired.native_count, slots - 1);
         assert!(
             retired.bind_group_rebuilt,
             "retiring the last texture from a pool must rebind the view array"

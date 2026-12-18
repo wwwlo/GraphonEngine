@@ -30,6 +30,10 @@ fn rewrite_call(name: &str, arguments: &[&str]) -> Option<String> {
         _ => return None,
     };
     let (function, expected) = match name {
+        "sg_triplanar" => ("graphon_native_triplanar", 7),
+        "sg_triplanar_lod" => ("graphon_native_triplanar_lod", 8),
+        "sg_triplanar_bias" => ("graphon_native_triplanar_bias", 8),
+        "sg_triplanar_grad" => ("graphon_native_triplanar_grad", 9),
         "textureSample" => ("graphon_native_sample", 4),
         "textureSampleLevel" => ("graphon_native_sample_level", 5),
         "textureSampleBias" => ("graphon_native_sample_bias", 5),
@@ -59,7 +63,9 @@ fn split_arguments(source: &str) -> Vec<&str> {
             _ => {}
         }
     }
-    args.push(source[start..].trim());
+    if !source[start..].trim().is_empty() {
+        args.push(source[start..].trim());
+    }
     args
 }
 
@@ -81,7 +87,11 @@ fn find_call_end(source: &str, open: usize) -> Option<usize> {
 }
 
 fn replace_sampling_calls(source: &str) -> (String, usize) {
-    const NAMES: [&str; 4] = [
+    const NAMES: [&str; 8] = [
+        "sg_triplanar_grad",
+        "sg_triplanar_bias",
+        "sg_triplanar_lod",
+        "sg_triplanar",
         "textureSampleGrad",
         "textureSampleLevel",
         "textureSampleBias",
@@ -187,11 +197,21 @@ pub fn native_material_source(device: &Device, source: String, pass: NativeMater
             "textureNumLayers(material_data_tex)",
             "graphon_native_data_desc[0].slot_plus_one",
         );
+    // Ray footprints are in UV units. Each logical texture can have a
+    // different physical resolution and mip count, including within a role.
+    if output.contains("fn rt_texture_lod(") {
+        for (role, tex) in [(0, "material_tex"), (1, "material_data_tex")] {
+            output = output.replace(
+                &format!("textureDimensions({tex},0),textureNumLevels({tex})"),
+                &format!("graphon_native_dimensions({role}u, {tex}, i32(layer), 0u), graphon_native_levels({role}u, {tex}, i32(layer))"),
+            );
+        }
+    }
     // Hashed alpha LOD must use physical dimensions. Without this, a
     // 4K native cutout paired with a legacy 512x512 copy differs between
     // G-Buffer, depth and shadow when minified or magnified.
     let alpha_layer = match pass {
-        NativeMaterialPass::Frame
+        NativeMaterialPass::Frame | NativeMaterialPass::Shadow
             if source.contains("system.hashing.x > 0.5 && color_layer > 0") =>
         {
             "color_layer"
@@ -203,36 +223,113 @@ pub fn native_material_source(device: &Device, source: String, pass: NativeMater
         "vec2f(textureDimensions(material_tex, 0))",
         &format!("vec2f(graphon_native_dimensions(0u, material_tex, {alpha_layer}, 0u))"),
     );
+    if output.contains("graphon_native_triplanar") {
+        output.push_str(&native_triplanar());
+    }
     let base = match pass {
         NativeMaterialPass::Frame => 8,
         NativeMaterialPass::Shadow => 16,
         NativeMaterialPass::PostSky => 7,
     };
-    let mut extension = include_str!("../../../../shaders/material_native_inline.wgsl")
-        .replace("__C_DESC__", &base.to_string())
-        .replace("__D_DESC__", &(base + 5).to_string());
-    for slot in 0..4 {
-        extension = extension
-            .replace(
-                &format!("__C_VIEW_{slot}__"),
-                &(base + 1 + slot).to_string(),
-            )
-            .replace(
-                &format!("__D_VIEW_{slot}__"),
-                &(base + 6 + slot).to_string(),
-            );
-    }
-    if pass == NativeMaterialPass::PostSky {
-        extension = extension.replace("@group(0)", "@group(1)");
-    }
+    let slots = super::texture_descriptor_table::native_pool_slots(device) as u32;
     output.push('\n');
-    output.push_str(&extension);
+    output.push_str(&native_extension(
+        base,
+        slots,
+        pass == NativeMaterialPass::PostSky,
+    ));
     output
+}
+
+// Specialize the shared projections because the texture parameter inside
+// sg_triplanar no longer identifies the material role.
+fn native_triplanar() -> String {
+    include_str!("../../../../shaders/common.wgsl")
+        .split_once("// GRAPHON_TRIPLANAR_BEGIN")
+        .unwrap()
+        .1
+        .split_once("// GRAPHON_TRIPLANAR_END")
+        .unwrap()
+        .0
+        .replace("fn sg_triplanar", "fn graphon_native_triplanar")
+        .replace("(t: texture_2d_array", "(role: u32, t: texture_2d_array")
+        .replace("textureSample(t,", "graphon_native_sample(role, t,")
+        .replace(
+            "textureSampleLevel(t,",
+            "graphon_native_sample_level(role, t,",
+        )
+        .replace(
+            "textureSampleBias(t,",
+            "graphon_native_sample_bias(role, t,",
+        )
+        .replace(
+            "textureSampleGrad(t,",
+            "graphon_native_sample_grad(role, t,",
+        )
+}
+
+fn native_extension(base: u32, slots: u32, post: bool) -> String {
+    let data = base + 1 + slots;
+    let template = include_str!("../../../../shaders/material_native_inline.wgsl")
+        .replace("__C_DESC__", &base.to_string())
+        .replace("__D_DESC__", &data.to_string());
+    let mut extension = String::new();
+    for line in template.lines() {
+        if line.contains("__SLOT__") && !line.starts_with("//") {
+            for slot in 0..slots {
+                extension.push_str(
+                    &line
+                        .replace("__SLOT__", &slot.to_string())
+                        .replace("__INDEX__", &(slot + 1).to_string())
+                        .replace("__C_VIEW__", &(base + 1 + slot).to_string())
+                        .replace("__D_VIEW__", &(data + 1 + slot).to_string()),
+                );
+                extension.push('\n');
+            }
+        } else {
+            extension.push_str(line);
+            extension.push('\n');
+        }
+    }
+    if post {
+        extension.replace("@group(0)", "@group(1)")
+    } else {
+        extension
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn triplanar_routes_all_projections_by_material_role() {
+        let helpers = super::native_triplanar();
+        assert_eq!(helpers.matches("role, t,").count(), 12);
+        for (suffix, extra) in [
+            ("", ""),
+            ("_bias", ", bias"),
+            ("_lod", ", lod"),
+            ("_grad", ", dx, dy"),
+        ] {
+            for (texture, role) in [
+                ("material_tex", "0u"),
+                ("material_data_tex", "1u"),
+                ("terrain", ""),
+            ] {
+                let call = format!("sg_triplanar{suffix}({texture}, s, 4, p, n, 1., 4.{extra},)");
+                let (out, count) = super::replace_sampling_calls(&call);
+                if role.is_empty() {
+                    assert_eq!(out, call);
+                } else {
+                    assert_eq!(count, 1);
+                    assert!(out.starts_with(&format!(
+                        "graphon_native_triplanar{suffix}({role}, {texture},"
+                    )));
+                }
+            }
+        }
+    }
 
     #[test]
     #[ignore = "requires hardware GPU with fixed native material sampling"]
@@ -723,6 +820,21 @@ mod tests {
                 .layer,
             2
         );
+        for shader in [
+            include_str!("../../../../shaders/gi_trace.wgsl"),
+            include_str!("../../../../shaders/pathtrace.wgsl"),
+            include_str!("../../../../shaders/gtao.wgsl"),
+            include_str!("../../../../shaders/ssr_fallback.wgsl"),
+        ] {
+            let resolved = crate::resources::resolve_ray_source(shader, true);
+            let native = native_material_source(&device, resolved, NativeMaterialPass::Frame);
+            assert!(native.contains("graphon_native_levels(1u, material_data_tex"));
+            assert!(!native.contains("textureSampleLevel(material_tex"));
+            let _module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("RT native material GPU smoke"),
+                source: wgpu::ShaderSource::Wgsl(native.into()),
+            });
+        }
         // Shader Graph variants are compiled lazily after FrameResources::new.
         // Test a real generated Surface, not only the engine's default meshes.
         let graph = crate::shader_graph::ShaderGraph::new_surface("native smoke");
@@ -765,7 +877,8 @@ mod tests {
             let resolved = crate::resources::resolve_imports(&edited);
             let converted = native_material_source(&device, resolved, NativeMaterialPass::PostSky);
             assert!(converted.contains("@group(1) @binding(7) var<storage, read> graphon_native_color_desc"));
-            assert!(converted.contains("@group(1) @binding(12) var<storage, read> graphon_native_data_desc"));
+            let data_binding=8+crate::resources::texture_descriptor_table::native_pool_slots(&device);
+            assert!(converted.contains(&format!("@group(1) @binding({data_binding}) var<storage, read> graphon_native_data_desc")));
             assert!(converted.contains("graphon_native_sample_level"));
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),

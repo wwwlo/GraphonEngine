@@ -4,9 +4,9 @@
 #import "alpha_hash.wgsl"
 #import "triangle_intersect.wgsl"
 
-@group(0) @binding(3) var rt_color_tex: texture_2d_array<f32>;
+@group(0) @binding(3) var material_tex: texture_2d_array<f32>;
 @group(0) @binding(4) var rt_material_sampler: sampler;
-@group(0) @binding(6) var rt_data_tex: texture_2d_array<f32>;
+@group(0) @binding(6) var material_data_tex: texture_2d_array<f32>;
 
 const RT_MAGIC: u32 = 0x47525434u;
 // CPU accepts baked trees at depth <= 30; generated median trees are shallower.
@@ -136,11 +136,11 @@ fn rt_texture_lod(footprint: vec2f, dimensions: vec2u, levels: u32) -> f32 {
     return clamp(log2(max(1.0,max(texels.x,texels.y))),0.0,f32(max(1u,levels)-1u));
 }
 
-fn rt_color_lod(footprint: vec2f) -> f32 {
-    return rt_texture_lod(footprint,textureDimensions(rt_color_tex,0),textureNumLevels(rt_color_tex));
+fn rt_color_lod(footprint: vec2f, layer: u32) -> f32 {
+    return rt_texture_lod(footprint,textureDimensions(material_tex,0),textureNumLevels(material_tex));
 }
-fn rt_data_lod(footprint: vec2f) -> f32 {
-    return rt_texture_lod(footprint,textureDimensions(rt_data_tex,0),textureNumLevels(rt_data_tex));
+fn rt_data_lod(footprint: vec2f, layer: u32) -> f32 {
+    return rt_texture_lod(footprint,textureDimensions(material_data_tex,0),textureNumLevels(material_data_tex));
 }
 
 fn rt_graph_eval(base: u32, length_slots: u32, program: u32, ctx: RtGraphContext, fallback: vec4f) -> vec4f {
@@ -192,11 +192,11 @@ fn rt_graph_eval(base: u32, length_slots: u32, program: u32, ctx: RtGraphContext
             case 25u,26u: {
                 let layer = select(instruction.z,ctx.texture_layer,opcode==26u);
                 value = vec4f(1.0);
-                if (layer < textureNumLayers(rt_color_tex)) {
+                if (layer < textureNumLayers(material_tex)) {
                     let mode=bitcast<u32>(payload.y);
-                    let lod=rt_color_lod(ctx.uv_footprint);
-                    if mode==3u { value=textureSampleGrad(rt_color_tex,rt_material_sampler,a.xy,i32(layer),c.xy,regs[min(bitcast<u32>(payload.x),31u)].xy); }
-                    else {value=textureSampleLevel(rt_color_tex,rt_material_sampler,a.xy,i32(layer),select(select(lod,lod+c.x,mode==2u),c.x,mode==1u));}
+                    let lod=rt_color_lod(ctx.uv_footprint, layer);
+                    if mode==3u { value=textureSampleGrad(material_tex,rt_material_sampler,a.xy,i32(layer),c.xy,regs[min(bitcast<u32>(payload.x),31u)].xy); }
+                    else {value=textureSampleLevel(material_tex,rt_material_sampler,a.xy,i32(layer),select(select(lod,lod+c.x,mode==2u),c.x,mode==1u));}
                 }
             }
             case 27u: {
@@ -214,11 +214,11 @@ fn rt_graph_eval(base: u32, length_slots: u32, program: u32, ctx: RtGraphContext
             case 34u,35u: {
                 let layer=select(instruction.z,ctx.normal_layer,opcode==35u);
                 value=vec4f(0.5,0.5,1.0,1.0);
-                if (layer<textureNumLayers(rt_data_tex)) {
+                if (layer<textureNumLayers(material_data_tex)) {
                     let mode=bitcast<u32>(payload.y);
-                    let lod=rt_data_lod(ctx.uv_footprint);
-                    if mode==3u {value=textureSampleGrad(rt_data_tex,rt_material_sampler,a.xy,i32(layer),c.xy,regs[min(bitcast<u32>(payload.x),31u)].xy);}
-                    else {value=textureSampleLevel(rt_data_tex,rt_material_sampler,a.xy,i32(layer),select(select(lod,lod+c.x,mode==2u),c.x,mode==1u));}
+                    let lod=rt_data_lod(ctx.uv_footprint, layer);
+                    if mode==3u {value=textureSampleGrad(material_data_tex,rt_material_sampler,a.xy,i32(layer),c.xy,regs[min(bitcast<u32>(payload.x),31u)].xy);}
+                    else {value=textureSampleLevel(material_data_tex,rt_material_sampler,a.xy,i32(layer),select(select(lod,lod+c.x,mode==2u),c.x,mode==1u));}
                 }
             }
             case 36u: { value=vec4f(normalize(a.xyz*2.0-1.0),0.0); }
@@ -311,12 +311,8 @@ fn rt_shade_candidate(base:u32,length_slots:u32,instance:u32,ray:Ray,
     let color = rt_interpolate(proxies[base+tri.x+3u],proxies[base+tri.y+3u],proxies[base+tri.z+3u],bary);
     var tex = vec4f(1.0);
     var footprint=vec2f(0.0);
-    var color_lod=0.0;
-    var data_lod=0.0;
     if (any(layers!=vec4u(0u)) || flags.z!=0u) {
         footprint=rt_uv_footprint(ray,tuv.x,inv,a.xyz,b.xyz,c.xyz,vec2f(a.w,na.w),vec2f(b.w,nb.w),vec2f(c.w,nc.w));
-        color_lod=rt_color_lod(footprint);
-        if (!any_hit) { data_lod=rt_data_lod(footprint); }
     }
     let raw_n=na.xyz*bary.x+nb.xyz*bary.y+nc.xyz*bary.z;
     let world_n=(transpose(inv)*vec4f(raw_n,0.0)).xyz;
@@ -326,14 +322,14 @@ fn rt_shade_candidate(base:u32,length_slots:u32,instance:u32,ray:Ray,
     let hashed = (flags.y & 4u) != 0u;
     let alpha_test = pbr.z > 0.0 || hashed;
     // Explicit LOD: no implicit screen derivatives at secondary hits.
-    if (!checker && layers.x > 0u && layers.x < textureNumLayers(rt_color_tex) && (!any_hit || alpha_test)) {
-        tex = textureSampleLevel(rt_color_tex,rt_material_sampler,uv,i32(layers.x),color_lod);
+    if (!checker && layers.x > 0u && layers.x < textureNumLayers(material_tex) && (!any_hit || alpha_test)) {
+        tex = textureSampleLevel(material_tex,rt_material_sampler,uv,i32(layers.x),rt_color_lod(footprint, layers.x));
     }
     var alpha = tex.a;
     var cutoff = pbr.z;
     if (hashed) {
-        if (!checker && layers.x > 0u && layers.x < textureNumLayers(rt_color_tex)) {
-            alpha = textureSampleLevel(rt_color_tex,rt_material_sampler,uv,i32(layers.x),max(color_lod,ALPHA_CUT_MIP_FLOOR)).a;
+        if (!checker && layers.x > 0u && layers.x < textureNumLayers(material_tex)) {
+            alpha = textureSampleLevel(material_tex,rt_material_sampler,uv,i32(layers.x),max(rt_color_lod(footprint, layers.x),ALPHA_CUT_MIP_FLOOR)).a;
         }
         cutoff = max(1e-6,hashed_alpha_hash(floor((ro+rd*tuv.x)*32.0)));
         if frame.dither.y > 0.5 {
@@ -364,7 +360,7 @@ fn rt_shade_candidate(base:u32,length_slots:u32,instance:u32,ray:Ray,
     var bn = vec3f(0.0);
     var map_n = vec3f(0.0,0.0,1.0);
     var has_tangent = false;
-    if ((layers.y > 0u && layers.y < textureNumLayers(rt_data_tex)) || flags.z!=0u) {
+    if ((layers.y > 0u && layers.y < textureNumLayers(material_data_tex)) || flags.z!=0u) {
         let local_t = rt_interpolate(proxies[base+tri.x+2u],proxies[base+tri.y+2u],proxies[base+tri.z+2u],bary);
         let x = inv[0].xyz;
         let y = inv[1].xyz;
@@ -377,8 +373,8 @@ fn rt_shade_candidate(base:u32,length_slots:u32,instance:u32,ray:Ray,
             tn = normalize(tangent);
             bn = normalize(cross(sn,tn))*sign(local_t.w)*sign(det);
             graph_ctx.tangent=tn;
-            if (!any_hit && layers.y>0u && layers.y<textureNumLayers(rt_data_tex)) {
-                map_n=textureSampleLevel(rt_data_tex,rt_material_sampler,uv,i32(layers.y),data_lod).rgb*2.0-1.0;
+            if (!any_hit && layers.y>0u && layers.y<textureNumLayers(material_data_tex)) {
+                map_n=textureSampleLevel(material_data_tex,rt_material_sampler,uv,i32(layers.y),rt_data_lod(footprint, layers.y)).rgb*2.0-1.0;
             }
         }
     }
@@ -386,7 +382,7 @@ fn rt_shade_candidate(base:u32,length_slots:u32,instance:u32,ray:Ray,
     var albedo = mat.rgb*tex.rgb;
     var emissive = albedo;
     var mr = vec2f(1.0);
-    let has_emissive_tex = layers.w > 0u && layers.w < textureNumLayers(rt_color_tex);
+    let has_emissive_tex = layers.w > 0u && layers.w < textureNumLayers(material_tex);
     if (!any_hit) {
         if (checker) {
             let p = ro+rd*best;
@@ -399,10 +395,10 @@ fn rt_shade_candidate(base:u32,length_slots:u32,instance:u32,ray:Ray,
         albedo *= color.rgb;
         emissive = albedo;
         if (has_emissive_tex) {
-            emissive = textureSampleLevel(rt_color_tex,rt_material_sampler,uv,i32(layers.w),color_lod).rgb;
+            emissive = textureSampleLevel(material_tex,rt_material_sampler,uv,i32(layers.w),rt_color_lod(footprint, layers.w)).rgb;
         }
-        if (layers.z > 0u && layers.z < textureNumLayers(rt_data_tex)) {
-            mr = textureSampleLevel(rt_data_tex,rt_material_sampler,uv,i32(layers.z),data_lod).gb;
+        if (layers.z > 0u && layers.z < textureNumLayers(material_data_tex)) {
+            mr = textureSampleLevel(material_data_tex,rt_material_sampler,uv,i32(layers.z),rt_data_lod(footprint, layers.z)).gb;
         }
     }
     let programs = array<u32,8>(graph_extra.x,graph_extra.z,graph_outputs.x,

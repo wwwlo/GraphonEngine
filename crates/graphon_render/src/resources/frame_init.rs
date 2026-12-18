@@ -1527,7 +1527,9 @@ impl FrameResources {
         // --- Лейауты -----------------------------------------------------
         let mut frame_entries = bgl_frame_entries();
         if texture_descriptor_table::supports_native_material_sampling(device) {
-            frame_entries.extend(texture_descriptor_table::native_material_layout_entries(8));
+            frame_entries.extend(texture_descriptor_table::native_material_layout_entries(
+                device, 8,
+            ));
         }
         let bgl_frame = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl frame"),
@@ -1535,9 +1537,17 @@ impl FrameResources {
         });
 
         // Тот же Frame-uniform для compute-стадий (fog scatter).
+        let mut compute_entries = bgl_frame_compute_entries();
+        if texture_descriptor_table::supports_native_material_sampling(device) {
+            let mut pools = texture_descriptor_table::native_material_layout_entries(device, 8);
+            for entry in &mut pools {
+                entry.visibility = wgpu::ShaderStages::COMPUTE;
+            }
+            compute_entries.extend(pools);
+        }
         let bgl_frame_compute = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl frame compute"),
-            entries: &bgl_frame_compute_entries(),
+            entries: &compute_entries,
         });
 
         // Геометрия (фаза 5): storage-инстансы + cull-буфер для vertex-пуллинга.
@@ -1562,7 +1572,9 @@ impl FrameResources {
 
         let mut shadow_vp_entries = bgl_shadow_vp_entries();
         if texture_descriptor_table::supports_native_material_sampling(device) {
-            shadow_vp_entries.extend(texture_descriptor_table::native_material_layout_entries(16));
+            shadow_vp_entries.extend(texture_descriptor_table::native_material_layout_entries(
+                device, 16,
+            ));
         }
         let bgl_shadow_vp = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl shadow vp"),
@@ -1574,8 +1586,9 @@ impl FrameResources {
         // теневого атласа (таргет пасса — биндинг дал бы feedback-ошибку).
         let mut shadow_sg_vp_entries = bgl_shadow_sg_vp_entries();
         if texture_descriptor_table::supports_native_material_sampling(device) {
-            shadow_sg_vp_entries
-                .extend(texture_descriptor_table::native_material_layout_entries(16));
+            shadow_sg_vp_entries.extend(texture_descriptor_table::native_material_layout_entries(
+                device, 16,
+            ));
         }
         let bgl_shadow_sg_vp = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl shadow sg vp"),
@@ -1633,7 +1646,9 @@ impl FrameResources {
         // альбедо-массив (зеркалит shaders/post_graph.wgsl).
         let mut sg_post_entries = bgl_sg_post_entries();
         if texture_descriptor_table::supports_native_material_sampling(device) {
-            sg_post_entries.extend(texture_descriptor_table::native_material_layout_entries(7));
+            sg_post_entries.extend(texture_descriptor_table::native_material_layout_entries(
+                device, 7,
+            ));
         }
         let bgl_sg_post = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl sg post"),
@@ -3016,6 +3031,7 @@ impl FrameResources {
             &material_tex_view,
             &material_data_tex_view,
             &material_sampler,
+            native_descriptors,
         );
         // Геометрия кадра: одна группа на все меши — динамический offset
         // ведёт биндинг на регион списка видимых своего меша (256-байтное

@@ -657,6 +657,11 @@ impl Renderer {
     pub fn foliage_gpu_buffers(&self) -> crate::foliage::FoliageGpuBuffers<'_> {
         self.resources.foliage_gpu.buffers()
     }
+    /// On-demand material texture diagnostics. Scans logical IDs after sync.
+    pub fn material_texture_memory(&self) -> crate::resources::MaterialTextureMemory {
+        self.resources.material_texture_memory()
+    }
+
     pub fn prep_breakdown(&self) -> PrepBreakdown {
         self.last_prep_breakdown
     }

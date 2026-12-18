@@ -3114,36 +3114,41 @@ impl FrameResources {
         color: &TextureView,
         data: &TextureView,
         sampler: &Sampler,
+        native_descriptors: &GpuTextureDescriptorTable,
     ) -> BindGroup {
+        let mut entries = vec![
+            BindGroupEntry {
+                binding: 0,
+                resource: frame.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: lights.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 3,
+                resource: BindingResource::TextureView(color),
+            },
+            BindGroupEntry {
+                binding: 4,
+                resource: BindingResource::Sampler(sampler),
+            },
+            BindGroupEntry {
+                binding: 5,
+                resource: post.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 6,
+                resource: BindingResource::TextureView(data),
+            },
+        ];
+        if native_descriptors.material_enabled() {
+            entries.extend(native_descriptors.material_bindings(8));
+        }
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("frame group compute"),
             layout,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: frame.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: lights.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: BindingResource::TextureView(color),
-                },
-                BindGroupEntry {
-                    binding: 4,
-                    resource: BindingResource::Sampler(sampler),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    resource: post.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 6,
-                    resource: BindingResource::TextureView(data),
-                },
-            ],
+            entries: &entries,
         })
     }
 

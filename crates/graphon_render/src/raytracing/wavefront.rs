@@ -165,6 +165,7 @@ impl Wavefront {
         if native.is_some() {
             source = crate::resources::native_ray_source(source);
         }
+        let source = crate::resources::ray_material_source(device, source);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("wavefront path tracer"),
             source: wgpu::ShaderSource::Wgsl(source.into()),

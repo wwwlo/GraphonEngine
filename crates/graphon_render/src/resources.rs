@@ -60,6 +60,7 @@ pub(crate) mod fog_spatial;
 mod frame_init;
 mod frame_types;
 mod getters;
+pub use getters::MaterialTextureMemory;
 mod groups;
 /// Размер Frame-uniform (см. Frame в shaders/*.wgsl):
 /// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev_view_proj + taa + fog + post +
@@ -270,6 +271,10 @@ pub(crate) fn native_ray_source(src: String) -> String {
         .replace("//%RT_NATIVE_DISPATCH%", "if (rt_enabled() && rt_native_map[0].x == 1u) { return rt_hardware_trace(ray, any_hit); }"))
 }
 
+pub(crate) fn ray_material_source(device: &Device, source: String) -> String {
+    native_material_source(device, source, NativeMaterialPass::Frame)
+}
+
 fn shader(device: &Device, label: &str, src: &str) -> wgpu::ShaderModule {
     let resolved = resolve_imports(src);
     let resolved = if crate::raytracing::wide_bvh_width() == 2 {
@@ -293,6 +298,7 @@ fn shader(device: &Device, label: &str, src: &str) -> wgpu::ShaderModule {
         resolved
     };
     let native_pass = match label {
+        _ if resolved.contains("fn rt_texture_lod(") => Some(NativeMaterialPass::Frame),
         "mesh.wgsl"
         | "mesh_forward.wgsl"
         | "mesh opaque forward geometry fill"
