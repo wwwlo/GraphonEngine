@@ -213,3 +213,16 @@ RTX 4070 Ti, Vulkan, `max_sampled_textures_per_shader_stage=128`, бюджет *
 - Это оптимизация **совместимых resident 2D textures**, не замена `GpuTextureDescriptorTable` и не обещание универсального runtime access для 3D/cube/depth/MSAA/storage. Требуются отдельные типизированные resource providers, capability checks, view/layout mappings и GPU-тесты для остальных форматов.
 
 Предыдущее замечание о полной зависимости от legacy WGSL rewriting остаётся актуальным; этот этап не отменяет её для native material sampler helper calls.
+
+## P0: Naga-typed native material call routing (18.12.2026)
+
+В текущем этапе устранено **текстовое распознавание вызовов** sampling и triplanar. Это именно Naga-типизированные правки исходных WGSL source spans, а не окончательный IR-to-IR rewriter.
+
+- `rewrite_typed_material_calls` парсит разрешённый WGSL **один раз** и определяет роль `Color`/`Data` по `naga::GlobalVariable` и существующему контракту binding slots. Он обрабатывает `naga::Expression::ImageSample` для `textureSample`, `textureSampleLevel`, `textureSampleBias`, `textureSampleGrad`, а также `naga::Expression::ImageQuery::NumLayers`. Правки применяются по `Naga Span` справа налево; именованные builtin-вызовы больше не ищутся подстрокой по всему файлу.
+- Для `sg_triplanar`, `sg_triplanar_lod`, `sg_triplanar_bias`, `sg_triplanar_grad` используется обход `naga::Statement::Call` и `Expression::CallResult`. Меняются только вызовы, у которых первый аргумент является engine-owned GPU texture global соответствующей роли. Сторонние texture globals, объявления функций и комментарии не преобразуются.
+- WGSL trivia между callee и `(` обрабатывается с поддержкой вложенных блочных комментариев. Поиск `)` для `textureNumLayers` не считает скобки в однострочных и вложенных блочных комментариях. Незнакомые overloads (включая explicit offset), gather и depth compare не маршрутизируются насильно в несовместимые native helpers.
+- Удалены старые `replace_sampling_calls_with_bindings`, `rewrite_triplanar_calls`, `split_arguments` и повторные текстовые циклы для обычных выборок. Вспомогательные методы `native_triplanar()`, генерация fixed native pool bindings и **специальные** замены размеров текстур в RT/hashed alpha по-прежнему используют подготовленные WGSL шаблоны и `source.replace`. Их полное устранение требует отдельного типизированного semantic lowering.
+
+**Проверки:** `cargo fmt -p graphon_render -- --check` — PASS; `cargo test -p graphon_render --lib -j 16 --quiet` — **1033 passed / 0 failed / 24 ignored**; `cargo build -p graphon_app --lib -j 16` в профиле Debug — PASS. Три принудительно запущенных `--ignored` hardware tests (`native_material_stock_pipeline_gpu_smoke`, `native_rgba8_stock_pipeline_gpu_smoke`, `native_dirty_fallback_upload_and_membership_remap_gpu`) — **3 PASS**. Release не запускался; аппаратный A/B FPS/CPU/GPU/VRAM и визуальные регрессии не выполнялись.
+
+**Не закрыто:** полная IR-native генерация шейдеров без текстовых fallback-трансформаций, произвольные slots и universal runtime bindings для 3D/Cube/Depth/MSAA/Storage, typed Post/Sky providers для этих классов, все виды device-loss/hot reload и perf parity.

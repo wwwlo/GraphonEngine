@@ -44,8 +44,15 @@ fn material_texture_bindings(
     source: &str,
     pass: NativeMaterialPass,
 ) -> Option<MaterialTextureBindings> {
-    use naga::{AddressSpace, ImageClass, ImageDimension, ScalarKind, TypeInner};
     let module = naga::front::wgsl::parse_str(source).ok()?;
+    material_texture_bindings_from_module(&module, pass)
+}
+
+fn material_texture_bindings_from_module(
+    module: &naga::Module,
+    pass: NativeMaterialPass,
+) -> Option<MaterialTextureBindings> {
+    use naga::{AddressSpace, ImageClass, ImageDimension, ScalarKind, TypeInner};
     let group = match pass {
         NativeMaterialPass::Frame | NativeMaterialPass::Shadow => 0,
         NativeMaterialPass::PostSky => 1,
@@ -92,187 +99,328 @@ fn material_texture_bindings(
     Some(found)
 }
 
-/// Calls to graphon-native helpers receive the original fallback texture
-/// and sampler; this preserves sampler/clamp/bias/grad behaviour.
-fn rewrite_call(
-    name: &str,
-    arguments: &[&str],
-    bindings: &MaterialTextureBindings,
-) -> Option<String> {
-    let source = arguments.first().map(|arg| arg.trim())?;
-    let role = bindings.role(source)?;
-    let (function, expected) = match name {
-        "sg_triplanar" => ("graphon_native_triplanar", 7),
-        "sg_triplanar_lod" => ("graphon_native_triplanar_lod", 8),
-        "sg_triplanar_bias" => ("graphon_native_triplanar_bias", 8),
-        "sg_triplanar_grad" => ("graphon_native_triplanar_grad", 9),
-        "textureSample" => ("graphon_native_sample", 4),
-        "textureSampleLevel" => ("graphon_native_sample_level", 5),
-        "textureSampleBias" => ("graphon_native_sample_bias", 5),
-        "textureSampleGrad" => ("graphon_native_sample_grad", 6),
-        _ => return None,
-    };
-    if arguments.len() != expected {
-        return None;
-    }
-    Some(format!("{function}({role}u, {})", arguments.join(", ")))
+/// An edit at an exact Naga IR expression span. Naga's WGSL frontend
+/// records the *identifier* span for a builtin invocation, so replacing
+/// the identifier and inserting its native role after the opening '(' keeps
+/// arbitrarily nested arguments, comments and user identifiers untouched.
+#[derive(Clone, Debug)]
+struct NagaSourceEdit {
+    range: std::ops::Range<usize>,
+    replacement: String,
 }
 
-/// Split only top-level commas, not commas within expressions, array
-/// indices, or nested vec/matrix constructors. Shaders have no strings.
-fn split_arguments(source: &str) -> Vec<&str> {
-    let mut args = Vec::new();
-    let mut depth = 0i32;
-    let mut start = 0usize;
-    for (i, ch) in source.char_indices() {
-        match ch {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth -= 1,
-            ',' if depth == 0 => {
-                args.push(source[start..i].trim());
-                start = i + 1;
+/// WGSL allows whitespace and comments between the callee and '('.
+/// Only advance through syntax trivia, never a later unrelated call.
+fn wgsl_call_open(source: &str, from: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut i = from;
+    loop {
+        while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        if bytes.get(i..i + 2) == Some(b"//") {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
             }
-            _ => {}
+        } else if bytes.get(i..i + 2) == Some(b"/*") {
+            i += 2;
+            let mut depth = 1u32;
+            while depth != 0 {
+                if bytes.get(i..i + 2) == Some(b"/*") {
+                    depth += 1;
+                    i += 2;
+                } else if bytes.get(i..i + 2) == Some(b"*/") {
+                    depth -= 1;
+                    i += 2;
+                } else if i < bytes.len() {
+                    i += 1;
+                } else {
+                    return None;
+                }
+            }
+        } else {
+            return (bytes.get(i) == Some(&b'(')).then_some(i);
         }
     }
-    if !source[start..].trim().is_empty() {
-        args.push(source[start..].trim());
-    }
-    args
 }
 
-fn find_call_end(source: &str, open: usize) -> Option<usize> {
-    let mut depth = 0i32;
-    for (offset, ch) in source[open..].char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(open + offset);
+/// Find calls to the project's triplanar helper through Naga's typed
+/// Statement::Call arguments and CallResult source spans. The helper
+/// definition itself is NOT rewritten, and a call forwarding a texture
+/// parameter or a non-material resource is left alone.
+fn collect_typed_triplanar_calls(
+    source: &str,
+    module: &naga::Module,
+    function: &naga::Function,
+    block: &naga::Block,
+    bindings: &MaterialTextureBindings,
+    edits: &mut Vec<NagaSourceEdit>,
+) -> Option<usize> {
+    use naga::{Expression, Statement};
+    let mut rewritten = 0;
+    for statement in block.iter() {
+        match statement {
+            Statement::Call {
+                function: target,
+                arguments,
+                result: Some(result),
+            } => {
+                let Some(name) = module.functions[*target].name.as_deref() else {
+                    continue;
+                };
+                let (replacement, arity) = match name {
+                    "sg_triplanar" => ("graphon_native_triplanar", 7),
+                    "sg_triplanar_lod" => ("graphon_native_triplanar_lod", 8),
+                    "sg_triplanar_bias" => ("graphon_native_triplanar_bias", 8),
+                    "sg_triplanar_grad" => ("graphon_native_triplanar_grad", 9),
+                    _ => continue,
+                };
+                if arguments.len() != arity {
+                    continue;
+                }
+                let Expression::GlobalVariable(texture) =
+                    function.expressions[*arguments.first()?]
+                else {
+                    continue;
+                };
+                let Some(texture_name) = module.global_variables[texture].name.as_deref() else {
+                    continue;
+                };
+                let Some(role) = bindings.role(texture_name) else {
+                    continue;
+                };
+                let span = function.expressions.get_span(*result).to_range()?;
+                let slice = source.get(span.clone())?;
+                if !slice.starts_with(name) {
+                    // Unexpected frontend span: do not guess a source offset.
+                    return None;
+                }
+                let name_span = span.start..span.start + name.len();
+                let open = wgsl_call_open(source, name_span.end)?;
+                edits.push(NagaSourceEdit {
+                    range: name_span,
+                    replacement: replacement.into(),
+                });
+                edits.push(NagaSourceEdit {
+                    range: open + 1..open + 1,
+                    replacement: format!("{role}u, "),
+                });
+                rewritten += 1;
+            }
+            Statement::Block(child) => {
+                rewritten += collect_typed_triplanar_calls(
+                    source, module, function, child, bindings, edits,
+                )?;
+            }
+            Statement::If { accept, reject, .. } => {
+                rewritten += collect_typed_triplanar_calls(
+                    source, module, function, accept, bindings, edits,
+                )?;
+                rewritten += collect_typed_triplanar_calls(
+                    source, module, function, reject, bindings, edits,
+                )?;
+            }
+            Statement::Loop {
+                body, continuing, ..
+            } => {
+                rewritten +=
+                    collect_typed_triplanar_calls(source, module, function, body, bindings, edits)?;
+                rewritten += collect_typed_triplanar_calls(
+                    source, module, function, continuing, bindings, edits,
+                )?;
+            }
+            Statement::Switch { cases, .. } => {
+                for case in cases {
+                    rewritten += collect_typed_triplanar_calls(
+                        source, module, function, &case.body, bindings, edits,
+                    )?;
                 }
             }
             _ => {}
         }
     }
-    None
+    Some(rewritten)
 }
 
-#[cfg(test)]
-fn replace_sampling_calls(source: &str) -> (String, usize) {
-    replace_sampling_calls_with_bindings(
-        source,
-        &MaterialTextureBindings {
-            color: Some("material_tex".into()),
-            data: Some("material_data_tex".into()),
-        },
-    )
-}
-
-fn replace_sampling_calls_with_bindings(
+/// Convert the actual Naga ImageSample and ImageQuery operations that use
+/// an engine-owned material array. This does not depend on textual WGSL
+/// declarations or global string matching of textureSample* calls. Parsing
+/// happens once; unrecognized image sources and builtin overloads remain
+/// completely unchanged.
+fn rewrite_typed_material_calls(
     source: &str,
-    bindings: &MaterialTextureBindings,
-) -> (String, usize) {
-    const NAMES: [&str; 8] = [
-        "sg_triplanar_grad",
-        "sg_triplanar_bias",
-        "sg_triplanar_lod",
-        "sg_triplanar",
-        "textureSampleGrad",
-        "textureSampleLevel",
-        "textureSampleBias",
-        "textureSample",
-    ];
-    let mut output = String::with_capacity(source.len() + 256);
-    let mut cursor = 0usize;
-    let mut replaced = 0usize;
-    while cursor < source.len() {
-        let next = NAMES
-            .iter()
-            .filter_map(|name| {
-                source[cursor..]
-                    .find(name)
-                    .map(|delta| (cursor + delta, *name))
-            })
-            .min_by_key(|(index, _)| *index);
-        let Some((index, name)) = next else {
-            break;
-        };
-        let end = index + name.len();
-        if (index > 0
-            && (source.as_bytes()[index - 1].is_ascii_alphanumeric()
-                || source.as_bytes()[index - 1] == b'_'))
-            || (end < source.len()
-                && (source.as_bytes()[end].is_ascii_alphanumeric()
-                    || source.as_bytes()[end] == b'_'))
-        {
-            output.push_str(&source[cursor..end]);
-            cursor = end;
-            continue;
+    pass: NativeMaterialPass,
+) -> Option<(String, usize, MaterialTextureBindings)> {
+    use naga::{Expression, ImageQuery, SampleLevel};
+    let module = naga::front::wgsl::parse_str(source).ok()?;
+    let bindings = material_texture_bindings_from_module(&module, pass)?;
+    let mut edits = Vec::<NagaSourceEdit>::new();
+    let mut converted = 0usize;
+
+    for function in module
+        .functions
+        .iter()
+        .map(|(_, f)| f)
+        .chain(module.entry_points.iter().map(|ep| &ep.function))
+    {
+        for (expr_handle, expr) in function.expressions.iter() {
+            let (image, is_sample) = match expr {
+                Expression::ImageSample {
+                    image,
+                    gather: None,
+                    depth_ref: None,
+                    offset: None,
+                    ..
+                } => (*image, true),
+                Expression::ImageQuery {
+                    image,
+                    query: ImageQuery::NumLayers,
+                } => (*image, false),
+                _ => continue,
+            };
+            let Expression::GlobalVariable(global_handle) = function.expressions[image] else {
+                // Texture parameters passed into custom helper functions
+                // have no fixed material role at definition time.
+                continue;
+            };
+            let name = module.global_variables[global_handle].name.as_deref()?;
+            let Some(role) = bindings.role(name) else {
+                continue;
+            };
+            let span = function.expressions.get_span(expr_handle).to_range()?;
+            let builtin = source.get(span.clone())?;
+            let open = wgsl_call_open(source, span.end)?;
+            if is_sample {
+                let Expression::ImageSample { level, .. } = expr else {
+                    unreachable!();
+                };
+                let replacement = match (builtin, level) {
+                    ("textureSample", SampleLevel::Auto) => "graphon_native_sample",
+                    ("textureSampleLevel", SampleLevel::Exact(_) | SampleLevel::Zero) => {
+                        "graphon_native_sample_level"
+                    }
+                    ("textureSampleBias", SampleLevel::Bias(_)) => "graphon_native_sample_bias",
+                    ("textureSampleGrad", SampleLevel::Gradient { .. }) => {
+                        "graphon_native_sample_grad"
+                    }
+                    _ => continue,
+                };
+                edits.push(NagaSourceEdit {
+                    range: span,
+                    replacement: replacement.into(),
+                });
+                edits.push(NagaSourceEdit {
+                    range: open + 1..open + 1,
+                    replacement: format!("{role}u, "),
+                });
+            } else if builtin == "textureNumLayers" {
+                let close = find_call_end(source, open)?;
+                let desc = if role == 0 {
+                    "graphon_native_color_desc"
+                } else {
+                    "graphon_native_data_desc"
+                };
+                edits.push(NagaSourceEdit {
+                    range: span.start..close + 1,
+                    replacement: format!("{desc}[0].slot_plus_one"),
+                });
+            } else {
+                continue;
+            }
+            converted += 1;
         }
-        let open = end
-            + source[end..]
-                .find(|ch: char| !ch.is_whitespace())
-                .unwrap_or(source.len() - end);
-        if source.as_bytes().get(open) != Some(&b'(') {
-            output.push_str(&source[cursor..end]);
-            cursor = end;
-            continue;
-        }
-        let Some(close) = find_call_end(source, open) else {
-            output.push_str(&source[cursor..end]);
-            cursor = end;
-            continue;
-        };
-        let args = split_arguments(&source[open + 1..close]);
-        if let Some(replacement) = rewrite_call(name, &args, bindings) {
-            output.push_str(&source[cursor..index]);
-            output.push_str(&replacement);
-            cursor = close + 1;
-            replaced += 1;
-        } else {
-            output.push_str(&source[cursor..end]);
-            cursor = end;
-        }
+        converted += collect_typed_triplanar_calls(
+            source,
+            &module,
+            function,
+            &function.body,
+            &bindings,
+            &mut edits,
+        )?;
     }
-    output.push_str(&source[cursor..]);
-    (output, replaced)
+    // Apply from right to left so all ranges keep their original Naga
+    // offsets. Insertions at '(' occur after the callee replacement.
+    edits.sort_unstable_by(|a, b| b.range.start.cmp(&a.range.start));
+    let mut output = source.to_owned();
+    for edit in edits {
+        output.replace_range(edit.range, &edit.replacement);
+    }
+    Some((output, converted, bindings))
+}
+
+/// Find the matching WGSL call ')' without interpreting parentheses in
+/// line or nested block comments as syntax. The Naga span supplies the
+/// exact opening offset; this scan never searches for a callee by name.
+fn find_call_end(source: &str, open: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    if bytes.get(open) != Some(&b'(') {
+        return None;
+    }
+    let mut i = open;
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        if bytes.get(i..i + 2) == Some(b"//") {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes.get(i..i + 2) == Some(b"/*") {
+            i += 2;
+            let mut comments = 1usize;
+            while comments > 0 {
+                if bytes.get(i..i + 2) == Some(b"/*") {
+                    comments += 1;
+                    i += 2;
+                } else if bytes.get(i..i + 2) == Some(b"*/") {
+                    comments -= 1;
+                    i += 2;
+                } else if i < bytes.len() {
+                    i += 1;
+                } else {
+                    return None;
+                }
+            }
+            continue;
+        }
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 pub fn native_material_source(device: &Device, source: String, pass: NativeMaterialPass) -> String {
     if !supports_native_material_sampling(device) {
         return source;
     }
-    // Inspect Naga globals rather than matching formatted WGSL declarations.
-    // Only the engine-owned binding contract can opt into native pool routing.
-    let Some(bindings) = material_texture_bindings(&source, pass) else {
+    // Naga identifies both the engine resource and each actual builtin
+    // image operation. Perform all edits at their original source spans;
+    // no repeated textual textureSample* search, including nested calls.
+    let Some((mut output, count, bindings)) = rewrite_typed_material_calls(&source, pass) else {
         return source;
     };
-    let (mut output, count) = replace_sampling_calls_with_bindings(&source, &bindings);
     if count == 0 {
         return output;
     }
-    // Nested material calls inside UV/lod expressions must also be resolved.
-    // Once rewritten, graphon_native_* cannot match a textureSample prefix.
-    loop {
-        let (next, count) = replace_sampling_calls_with_bindings(&output, &bindings);
-        if count == 0 {
-            break;
-        }
-        output = next;
-    }
-    // Layer count in Shader Graph codegen and shadow alpha passes is the
-    // *logical* library length. The compact RGBA fallback contains only
-    // unsupported layers and must never clamp native logical IDs.
-    for (role, name, descriptor) in [
-        (0, bindings.color.as_deref(), "graphon_native_color_desc"),
-        (1, bindings.data.as_deref(), "graphon_native_data_desc"),
+    // Logical layer count queries were replaced by Naga ImageQuery::NumLayers,
+    // including renamed bindings and arbitrary WGSL whitespace/comments.
+    // Remaining RT footprints need an explicit per-pixel logical layer.
+    for (role, name) in [
+        (0, bindings.color.as_deref()),
+        (1, bindings.data.as_deref()),
     ] {
         let Some(tex) = name else { continue };
-        output = output.replace(
-            &format!("textureNumLayers({tex})"),
-            &format!("{descriptor}[0].slot_plus_one"),
-        );
         // Ray footprints are in UV units. Each logical texture has its
         // own native dimensions and mip chain.
         if output.contains("fn rt_texture_lod(") {
@@ -380,32 +528,83 @@ mod tests {
     use super::*;
 
     #[test]
-    fn triplanar_routes_all_projections_by_material_role() {
+    fn naga_image_spans_expose_calls() {
+        let source = r#"
+@group(0) @binding(3) var material_tex: texture_2d_array<f32>;
+@group(0) @binding(5) var samp: sampler;
+fn f(uv: vec2f) -> vec4f {
+    return textureSampleLevel(material_tex, samp, uv, 1, 0.0) +
+        textureSampleLevel(material_tex, samp, uv, 2, 1.0);
+}
+"#;
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        let spans = module
+            .functions
+            .iter()
+            .flat_map(|(_, func)| {
+                func.expressions.iter().filter_map(|(handle, expr)| {
+                    matches!(expr, naga::Expression::ImageSample { .. })
+                        .then(|| source.get(func.expressions.get_span(handle).to_range()?))
+                        .flatten()
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(spans, ["textureSampleLevel", "textureSampleLevel"]);
+        let (output, count, _) = rewrite_typed_material_calls(source, NativeMaterialPass::Frame)
+            .expect("Naga typed image rewrite");
+        assert_eq!(count, 2);
+        assert_eq!(output.matches("graphon_native_sample_level(0u,").count(), 2);
+    }
+
+    #[test]
+    fn triplanar_routes_all_projections_by_typed_material_role() {
         let helpers = super::native_triplanar();
         assert_eq!(helpers.matches("role, t,").count(), 12);
-        for (suffix, extra) in [
-            ("", ""),
-            ("_bias", ", bias"),
-            ("_lod", ", lod"),
-            ("_grad", ", dx, dy"),
+        let source = r#"
+@group(1) @binding(3) var material_tex: texture_2d_array<f32>;
+@group(1) @binding(5) var material_data_tex: texture_2d_array<f32>;
+@group(1) @binding(6) var sample_state: sampler;
+@group(1) @binding(12) var terrain: texture_2d_array<f32>;
+fn sg_triplanar(t: texture_2d_array<f32>, s: sampler, a: f32, b: f32, c: f32, d: f32, e: f32) -> vec4f {
+    return vec4f(0.0);
+}
+fn sg_triplanar_lod(t: texture_2d_array<f32>, s: sampler, a: f32, b: f32, c: f32, d: f32, e: f32, f: f32) -> vec4f {
+    return vec4f(0.0);
+}
+fn sg_triplanar_bias(t: texture_2d_array<f32>, s: sampler, a: f32, b: f32, c: f32, d: f32, e: f32, f: f32) -> vec4f {
+    return vec4f(0.0);
+}
+fn sg_triplanar_grad(t: texture_2d_array<f32>, s: sampler, a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, g: f32) -> vec4f {
+    return vec4f(0.0);
+}
+@fragment
+fn fs() -> @location(0) vec4f {
+    let a = sg_triplanar(material_tex, sample_state, 1., 2., 3., 4., 5.);
+    let b = sg_triplanar_lod(material_data_tex, sample_state, 1., 2., 3., 4., 5., 6.);
+    let c = sg_triplanar_bias(material_tex, sample_state, 1., 2., 3., 4., 5., 6.);
+    let d = sg_triplanar_grad(material_data_tex, sample_state, 1., 2., 3., 4., 5., 6., 7.);
+    let e = sg_triplanar(terrain, sample_state, 1., 2., 3., 4., 5.);
+    // sg_triplanar(material_tex, sample_state, 1., 2., 3., 4., 5.)
+    return a + b + c + d + e;
+}
+"#;
+        let (output, count, _) = rewrite_typed_material_calls(source, NativeMaterialPass::PostSky)
+            .expect("typed Naga custom function calls");
+        assert_eq!(count, 4);
+        for (function, role, texture) in [
+            ("graphon_native_triplanar", 0, "material_tex"),
+            ("graphon_native_triplanar_lod", 1, "material_data_tex"),
+            ("graphon_native_triplanar_bias", 0, "material_tex"),
+            ("graphon_native_triplanar_grad", 1, "material_data_tex"),
         ] {
-            for (texture, role) in [
-                ("material_tex", "0u"),
-                ("material_data_tex", "1u"),
-                ("terrain", ""),
-            ] {
-                let call = format!("sg_triplanar{suffix}({texture}, s, 4, p, n, 1., 4.{extra},)");
-                let (out, count) = super::replace_sampling_calls(&call);
-                if role.is_empty() {
-                    assert_eq!(out, call);
-                } else {
-                    assert_eq!(count, 1);
-                    assert!(out.starts_with(&format!(
-                        "graphon_native_triplanar{suffix}({role}, {texture},"
-                    )));
-                }
-            }
+            assert!(
+                output.contains(&format!("{function}({role}u, {texture},")),
+                "{function}"
+            );
         }
+        assert!(output.contains("fn sg_triplanar("));
+        assert!(output.contains("sg_triplanar(terrain, sample_state"));
+        assert!(output.contains("// sg_triplanar(material_tex, sample_state"));
     }
 
     #[test]
@@ -970,29 +1169,46 @@ mod tests {
     }
 
     #[test]
-    fn only_material_array_samples_are_rewritten() {
-        let src = r#"
-let a = textureSample(material_tex, material_sampler, uv, clamp(i32(x), 0, 7));
-let b = textureSampleLevel(
-    material_data_tex, material_sampler_clamp, vec2f(uv.x, uv.y),
-    i32(y), select(0.0, 3.0, smooth));
-let c = textureSampleGrad(material_tex, material_sampler, uv, n, dpdx(uv), dpdy(uv));
-let d = textureSampleBias(material_data_tex, material_sampler, uv, n, bias);
-let e = textureSample(sky_tex, sky_sampler, uv);
-let f = textureDimensions(material_tex, 0);
+    fn only_typed_material_array_image_operations_are_rewritten() {
+        let source = r#"
+@group(1) @binding(3) var material_tex: texture_2d_array<f32>;
+@group(1) @binding(5) var material_data_tex: texture_2d_array<f32>;
+@group(1) @binding(6) var material_sampler: sampler;
+@group(1) @binding(12) var sky_tex: texture_2d<f32>;
+@group(1) @binding(13) var sky_sampler: sampler;
+@fragment
+fn fs() -> @location(0) vec4f {
+    let uv = vec2f(0.5, 0.5);
+    // Must NOT rewrite: textureSample(material_tex, material_sampler, uv, 99)
+    let a = textureSample(material_tex, material_sampler, uv, clamp(1, 0, 7));
+    let b = textureSampleLevel(
+        material_data_tex, material_sampler, vec2f(uv.x, uv.y),
+        i32(2), f32(textureNumLayers(material_tex /* ) /* nested ) */ still ) */)) * 0.01);
+    let c = textureSampleGrad(material_tex, material_sampler, uv, 3, dpdx(uv), dpdy(uv));
+    let d = textureSampleBias(material_data_tex, material_sampler, uv, 4, 0.2);
+    let e = textureSample(sky_tex, sky_sampler, uv);
+    // Explicit constant offsets have no native helper overload yet.
+    let f = textureSample(material_tex, material_sampler, uv, 2, vec2i(1, 1));
+    let dims = textureDimensions(material_tex, 0);
+    return a + b + c + d + e + f + vec4f(f32(dims.x));
+}
 "#;
-        let (output, n) = replace_sampling_calls(src);
-        assert_eq!(n, 4);
+        let (output, count, _) = rewrite_typed_material_calls(source, NativeMaterialPass::PostSky)
+            .expect("Naga must resolve engine material arrays");
+        assert_eq!(count, 5, "four samples plus NumLayers query");
         assert!(output.contains(
-            "graphon_native_sample(0u, material_tex, material_sampler, uv, clamp(i32(x), 0, 7))"
+            "graphon_native_sample(0u, material_tex, material_sampler, uv, clamp(1, 0, 7))"
         ));
-        assert!(output.contains("graphon_native_sample_level(1u, material_data_tex, material_sampler_clamp, vec2f(uv.x, uv.y), i32(y), select(0.0, 3.0, smooth))"));
-        assert!(output.contains("graphon_native_sample_grad(0u, material_tex, material_sampler, uv, n, dpdx(uv), dpdy(uv))"));
-        assert!(output.contains(
-            "graphon_native_sample_bias(1u, material_data_tex, material_sampler, uv, n, bias)"
-        ));
+        assert!(output.contains("graphon_native_sample_level(1u, "));
+        assert!(output.contains("f32(graphon_native_color_desc[0].slot_plus_one)"));
+        assert!(output.contains("graphon_native_sample_grad(0u, material_tex"));
+        assert!(output.contains("graphon_native_sample_bias(1u, material_data_tex"));
         assert!(output.contains("textureSample(sky_tex, sky_sampler, uv)"));
+        assert!(
+            output.contains("textureSample(material_tex, material_sampler, uv, 2, vec2i(1, 1))")
+        );
         assert!(output.contains("textureDimensions(material_tex, 0)"));
+        assert!(output.contains("// Must NOT rewrite: textureSample(material_tex"));
     }
 
     #[test]
@@ -1007,17 +1223,18 @@ var custom_data: texture_2d_array<f32>;
 
 @fragment
 fn fs() -> @location(0) vec4f {
-    return textureSampleLevel(custom_color, sample_state, vec2f(0.5), 2, 1.0);
+    return textureSampleLevel /* inner /* nested */ comment */ (custom_color, sample_state, vec2f(0.5), 2, 1.0);
 }
 "#;
         let bindings = material_texture_bindings(source, NativeMaterialPass::PostSky)
             .expect("typed Post/Sky engine texture bindings");
         assert_eq!(bindings.color.as_deref(), Some("custom_color"));
         assert_eq!(bindings.data.as_deref(), Some("custom_data"));
-        let (rewritten, calls) = replace_sampling_calls_with_bindings(source, &bindings);
+        let (rewritten, calls, _) =
+            rewrite_typed_material_calls(source, NativeMaterialPass::PostSky).unwrap();
         assert_eq!(calls, 1);
         assert!(rewritten.contains(
-            "graphon_native_sample_level(0u, custom_color, sample_state, vec2f(0.5), 2, 1.0)"
+            "graphon_native_sample_level /* inner /* nested */ comment */ (0u, custom_color, sample_state, vec2f(0.5), 2, 1.0)"
         ));
         assert!(!rewritten.contains("graphon_native_sample_level(1u"));
 
@@ -1049,23 +1266,30 @@ fn fs() -> @location(0) vec4f {
     }
 
     #[test]
-    fn stock_shaders_have_no_unsupported_material_sample_arity() {
-        for source in [
-            include_str!("../../../../shaders/mesh.wgsl"),
-            include_str!("../../../../shaders/mesh_forward.wgsl"),
-            include_str!("../../../../shaders/shadow.wgsl"),
-            include_str!("../../../../shaders/sg_shadow.wgsl"),
+    fn stock_shaders_route_material_samples_from_naga_expressions() {
+        for (source, pass) in [
+            (
+                include_str!("../../../../shaders/mesh.wgsl"),
+                NativeMaterialPass::Frame,
+            ),
+            (
+                include_str!("../../../../shaders/mesh_forward.wgsl"),
+                NativeMaterialPass::Frame,
+            ),
+            (
+                include_str!("../../../../shaders/shadow.wgsl"),
+                NativeMaterialPass::Shadow,
+            ),
+            (
+                include_str!("../../../../shaders/sg_shadow.wgsl"),
+                NativeMaterialPass::Shadow,
+            ),
         ] {
-            let (rewritten, n) = replace_sampling_calls(source);
-            assert!(n > 0);
+            let resolved = crate::resources::resolve_imports(source);
+            let (rewritten, count, _) =
+                rewrite_typed_material_calls(&resolved, pass).expect("stock Naga parsing");
+            assert!(count > 0, "expected material texture operations");
             assert!(rewritten.contains("graphon_native_sample"));
-            for line in rewritten.lines() {
-                if line.contains("textureSample(material_")
-                    || line.contains("textureSampleLevel(material_")
-                {
-                    panic!("unexpected material sample left in source: {line}");
-                }
-            }
         }
     }
 }
