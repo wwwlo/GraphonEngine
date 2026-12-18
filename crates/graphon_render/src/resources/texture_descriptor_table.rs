@@ -6,7 +6,10 @@
 //!   slot_plus_one (0 => fallback), physical_layer, format_code, mip_count.
 
 use super::physical_texture_pools::{PhysicalTexturePools, TextureRole};
-use std::{collections::BTreeSet, num::NonZeroU32};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
+};
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBindingType,
@@ -111,6 +114,50 @@ pub(crate) fn native_material_layout_entries(base: u32) -> Vec<BindGroupLayoutEn
     entries
 }
 
+/// Unoccupied native view binding. A sentinel, rather than a shorter slot
+/// array, keeps the physical slot of every surviving pool stable after
+/// retirement or reimport; the binding resolves to the dummy TextureView.
+const VACANT_NATIVE_POOL: u32 = u32::MAX;
+
+/// Pick the pools covering the largest number of *logical* material textures.
+/// A pool with many assets displaces a less-used pool even if that pool was
+/// bound previously. Ties prefer existing slots to avoid shader descriptor
+/// churn; pool ID is the final deterministic tie-breaker.
+///
+/// Preserve the slot index of every survivor and fill only the vacancies.
+/// Changing [A,B,C,D] to [A,E,C,D] touches only B's view and the descriptors
+/// of textures which genuinely changed native/fallback membership.
+fn rank_native_pool_slots(coverage: &BTreeMap<u32, usize>, previous: &[u32]) -> Vec<u32> {
+    let mut ranked: Vec<(u32, usize)> = coverage.iter().map(|(&id, &count)| (id, count)).collect();
+    ranked.sort_by(|(a_id, a_count), (b_id, b_count)| {
+        b_count
+            .cmp(a_count)
+            .then_with(|| previous.contains(b_id).cmp(&previous.contains(a_id)))
+            .then_with(|| a_id.cmp(b_id))
+    });
+    let mut chosen: BTreeSet<u32> = ranked
+        .iter()
+        .take(NATIVE_TEXTURE_SLOTS)
+        .map(|&(id, _)| id)
+        .collect();
+    let mut selected = vec![VACANT_NATIVE_POOL; NATIVE_TEXTURE_SLOTS];
+    for (slot, &id) in previous.iter().take(NATIVE_TEXTURE_SLOTS).enumerate() {
+        if chosen.remove(&id) {
+            selected[slot] = id;
+        }
+    }
+    for (id, _) in ranked {
+        if chosen.remove(&id) {
+            let empty = selected
+                .iter_mut()
+                .find(|slot| **slot == VACANT_NATIVE_POOL)
+                .expect("native pool slot must have a vacancy");
+            *empty = id;
+        }
+    }
+    selected
+}
+
 fn select_pools(
     pools: &PhysicalTexturePools,
     role: TextureRole,
@@ -121,21 +168,13 @@ fn select_pools(
     if !enabled {
         return Vec::new();
     }
-    let mut available = BTreeSet::new();
+    let mut coverage = BTreeMap::<u32, usize>::new();
     for index in 0..count {
         if let Some(loc) = pools.location(role, index as u32) {
-            available.insert(loc.pool);
+            *coverage.entry(loc.pool).or_default() += 1;
         }
     }
-    let mut selected: Vec<u32> = previous
-        .iter()
-        .copied()
-        .filter(|id| available.remove(id))
-        .collect();
-    let remaining = NATIVE_TEXTURE_SLOTS.saturating_sub(selected.len());
-    selected.extend(available.into_iter().take(remaining));
-    selected.truncate(NATIVE_TEXTURE_SLOTS);
-    selected
+    rank_native_pool_slots(&coverage, previous)
 }
 
 fn record_for(
@@ -595,7 +634,26 @@ impl GpuTextureDescriptorTable {
     ) -> DescriptorSyncStats {
         if self.counts() != (colors_count, data_count)
             || ((self.enabled || self.material_enabled)
-                && self.last_view_revision != pools.view_revision())
+                && (self.last_view_revision != pools.view_revision()
+                    // Reimports into an *existing* unbound pool may change
+                    // popularity without changing any TextureView. Re-rank on
+                    // asset changes, never on an unchanged frame.
+                    || self.color_slots
+                        != select_pools(
+                            pools,
+                            TextureRole::Color,
+                            colors_count,
+                            &self.color_slots,
+                            true,
+                        )
+                    || self.data_slots
+                        != select_pools(
+                            pools,
+                            TextureRole::Data,
+                            data_count,
+                            &self.data_slots,
+                            true,
+                        )))
             || (self.material_enabled
                 && color_ids.iter().any(|&id| {
                     let was_fallback = self
@@ -688,6 +746,47 @@ impl GpuTextureDescriptorTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popular_native_pools_displace_underused_sticky_pools() {
+        let coverage = BTreeMap::from([(1, 2), (2, 1), (3, 5), (4, 7), (5, 4)]);
+        // Cold start maximizes native material coverage instead of choosing
+        // the first four physical pool IDs.
+        assert_eq!(rank_native_pool_slots(&coverage, &[]), vec![4, 3, 5, 1]);
+        // Promote the popular new pool 5, but preserve indices for pools
+        // 1, 3 and 4: descriptor changes stay local to impacted assets.
+        assert_eq!(
+            rank_native_pool_slots(&coverage, &[1, 2, 3, 4]),
+            vec![1, 5, 3, 4]
+        );
+        assert_eq!(
+            rank_native_pool_slots(&coverage, &[1, 5, 3, 4]),
+            vec![1, 5, 3, 4],
+            "unchanged coverage must never reshuffle bound views"
+        );
+    }
+
+    #[test]
+    fn native_pool_ties_prefer_bound_slots_and_retirement_keeps_holes() {
+        let tied = BTreeMap::from([(2, 1), (3, 1), (4, 1), (7, 1), (9, 1)]);
+        assert_eq!(
+            rank_native_pool_slots(&tied, &[4, 3, 2, 9]),
+            vec![4, 3, 2, 9],
+            "a newly added equal-sized pool must not evict bound peers"
+        );
+        let reduced = BTreeMap::from([(4, 2), (2, 1)]);
+        assert_eq!(
+            rank_native_pool_slots(&reduced, &[4, 3, 2, 9]),
+            vec![4, VACANT_NATIVE_POOL, 2, VACANT_NATIVE_POOL]
+        );
+        let expanded = BTreeMap::from([(4, 2), (2, 1), (11, 6)]);
+        assert_eq!(
+            rank_native_pool_slots(&expanded, &[4, VACANT_NATIVE_POOL, 2, VACANT_NATIVE_POOL]),
+            vec![4, 11, 2, VACANT_NATIVE_POOL],
+            "a new pool should fill the hole rather than renumber survivors"
+        );
+    }
+
     #[test]
     fn record_layout_is_stable_little_endian() {
         let entry = GpuTextureDescriptor {
@@ -717,6 +816,349 @@ mod tests {
         for (i, entry) in compact.iter().skip(1).enumerate() {
             assert_eq!(entry.layer, i as u32);
         }
+    }
+
+    /// An oversubscribed role must bind the four most populated physical
+    /// pools, retain the slot of surviving pools, and rebuild descriptors
+    /// after a popularity change even when no native TextureView was replaced.
+    #[test]
+    #[ignore = "requires hardware GPU with BC texture sampling"]
+    fn native_pool_oversubscription_rebalances_without_view_reallocation_gpu() {
+        use crate::textures::{
+            NativeTextureFormat, NativeTextureMip, NativeTexturePayload, TextureLibrary,
+        };
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .expect("hardware GPU");
+        assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+        let bc = wgpu::Features::TEXTURE_COMPRESSION_BC;
+        if !adapter.features().contains(bc)
+            || adapter.limits().max_sampled_textures_per_shader_stage < 48
+        {
+            eprintln!("native BC/fixed material sampling unsupported");
+            return;
+        }
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("native pool oversubscription GPU test"),
+            required_features: bc,
+            required_limits: graphon_gfx::desktop_limits(&adapter),
+            ..Default::default()
+        }))
+        .expect("native pool device");
+        assert!(supports_native_material_sampling(&device));
+        let make_native = |format: NativeTextureFormat| {
+            let (block_width, block_height, block_bytes) = format.block_layout();
+            NativeTexturePayload {
+                format,
+                srgb: false,
+                mips: vec![NativeTextureMip {
+                    width: 4,
+                    height: 4,
+                    bytes: vec![
+                        0x55;
+                        (4u32.div_ceil(block_width) * 4u32.div_ceil(block_height)) as usize
+                            * block_bytes
+                    ],
+                }],
+            }
+        };
+        let mut colors = TextureLibrary::with_white_layer();
+        let data = TextureLibrary::with_white_layer();
+        let mut families = Vec::new();
+        // Five distinct physical pool keys, with only four available slots.
+        // Leave extra RGBA16F fallback assets so its native pool can hold
+        // four images without growing or replacing its view on reimport.
+        for (family_index, (format, count)) in [
+            (NativeTextureFormat::Bc1, 4),
+            (NativeTextureFormat::Bc3, 2),
+            (NativeTextureFormat::Bc4, 2),
+            (NativeTextureFormat::Bc5, 2),
+            (NativeTextureFormat::Rgba16Float, 4),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut ids = Vec::new();
+            for index in 0..count {
+                let id = colors.push(
+                    format!("native-slot-{format:?}-{index}"),
+                    &[15 + family_index as u8 * 45, 0, 0, 255],
+                    1,
+                    1,
+                );
+                assert!(colors.set_native_rgba_enabled(id, false));
+                colors
+                    .set_native_texture(id, Some(make_native(format)))
+                    .unwrap();
+                ids.push(id);
+            }
+            families.push(ids);
+        }
+        let mut pools = PhysicalTexturePools::default();
+        assert_eq!(
+            pools
+                .sync(&device, &queue, &colors, &data)
+                .uploaded_textures,
+            14
+        );
+        let physical: Vec<u32> = families
+            .iter()
+            .map(|ids| pools.location(TextureRole::Color, ids[0]).unwrap().pool)
+            .collect();
+        assert_eq!(physical.iter().copied().collect::<BTreeSet<_>>().len(), 5);
+        // Retire only the top two RGBA16F layers. The pool remains allocated
+        // at capacity four, with two resident textures (50% occupancy).
+        let retired = families[4][2..].to_vec();
+        for &id in &retired {
+            colors.set_native_texture(id, None).unwrap();
+        }
+        pools.sync_dirty(
+            &device,
+            &queue,
+            &colors,
+            &data,
+            &retired.iter().map(|id| *id as usize).collect::<Vec<_>>(),
+            &[],
+        );
+        let revision = pools.view_revision();
+
+        // Exercise the real material array upload/rebinding path alongside the
+        // standalone descriptor table: an unbound native RGBA16F texture must
+        // initially receive a compact fallback layer.
+        let mut frame = crate::resources::FrameResources::new(
+            &device,
+            TextureFormat::Bgra8UnormSrgb,
+            (64, 64),
+            (64, 64),
+            crate::passes::gbuffer::NormalsMode::default(),
+        );
+        frame.ensure_textures(&device, &queue, &colors, &data);
+        assert_eq!(
+            frame
+                .gpu_texture_descriptor(TextureRole::Color, families[4][0])
+                .unwrap()
+                .slot_plus_one,
+            0
+        );
+        assert_ne!(
+            frame
+                .gpu_texture_descriptor(TextureRole::Color, families[3][0])
+                .unwrap()
+                .slot_plus_one,
+            0
+        );
+
+        let legacy = device.create_texture(&TextureDescriptor {
+            label: Some("RGBA fallback for pool arbitration"),
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let legacy_view = legacy.create_view(&TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let mut table = GpuTextureDescriptorTable::new(&device);
+        let before = table.sync(
+            &device,
+            &queue,
+            &pools,
+            colors.len(),
+            data.len(),
+            &legacy_view,
+            &legacy_view,
+            &sampler,
+            false,
+        );
+        assert_eq!(before.native_count, 10);
+        assert_eq!(table.color_slots, physical[..4]);
+        for &id in &families[4][..2] {
+            assert_eq!(
+                table
+                    .descriptor(TextureRole::Color, id)
+                    .unwrap()
+                    .slot_plus_one,
+                0
+            );
+        }
+        let stable_bc3 = table
+            .descriptor(TextureRole::Color, families[1][0])
+            .unwrap();
+        let stable_bc4 = table
+            .descriptor(TextureRole::Color, families[2][0])
+            .unwrap();
+        let prior_slots = table.color_slots.clone();
+
+        // Both reimports use already allocated physical layers. Their pool
+        // allocations and TextureView revisions do not change at all.
+        let moved = families[0][..2].to_vec();
+        for &id in &moved {
+            colors
+                .set_native_texture(id, Some(make_native(NativeTextureFormat::Rgba16Float)))
+                .unwrap();
+        }
+        pools.sync_dirty(
+            &device,
+            &queue,
+            &colors,
+            &data,
+            &moved.iter().map(|id| *id as usize).collect::<Vec<_>>(),
+            &[],
+        );
+        assert_eq!(
+            pools.view_revision(),
+            revision,
+            "priority shifts must work without view recreation"
+        );
+        let updated = table.sync_dirty(
+            &device,
+            &queue,
+            &pools,
+            colors.len(),
+            data.len(),
+            &moved.iter().map(|id| *id as usize).collect::<Vec<_>>(),
+            &[],
+            &legacy_view,
+            &legacy_view,
+            &sampler,
+        );
+        assert!(updated.bind_group_rebuilt);
+        assert_eq!(updated.native_count, 10);
+        assert_eq!(&table.color_slots[..3], &prior_slots[..3]);
+        assert_eq!(table.color_slots[3], physical[4]);
+        assert_eq!(
+            table.descriptor(TextureRole::Color, families[1][0]),
+            Some(stable_bc3)
+        );
+        assert_eq!(
+            table.descriptor(TextureRole::Color, families[2][0]),
+            Some(stable_bc4)
+        );
+        for &id in &families[3] {
+            assert_eq!(
+                table
+                    .descriptor(TextureRole::Color, id)
+                    .unwrap()
+                    .slot_plus_one,
+                0,
+                "least-used native pool must become compact fallback"
+            );
+        }
+        for &id in families[4][..2].iter().chain(moved.iter()) {
+            assert_ne!(
+                table
+                    .descriptor(TextureRole::Color, id)
+                    .unwrap()
+                    .slot_plus_one,
+                0,
+                "promoted high-coverage pool must use native sampling"
+            );
+        }
+        let fallback_layers: Vec<u32> = (0..colors.len())
+            .filter_map(|id| table.descriptor(TextureRole::Color, id as u32))
+            .filter(|desc| desc.slot_plus_one == 0)
+            .map(|desc| desc.layer)
+            .collect();
+        assert_eq!(
+            fallback_layers,
+            (0..fallback_layers.len() as u32).collect::<Vec<_>>(),
+            "old native layers must repack into contiguous RGBA fallback"
+        );
+        let unchanged = table.sync(
+            &device,
+            &queue,
+            &pools,
+            colors.len(),
+            data.len(),
+            &legacy_view,
+            &legacy_view,
+            &sampler,
+            false,
+        );
+        assert_eq!(unchanged.buffer_writes, 0);
+        assert!(!unchanged.bind_group_rebuilt);
+
+        // A pool displacement must also refresh actual fallback RGBA pixels.
+        // The fallback count is unchanged; relying on array reallocation
+        // would miss this case, and the old layer could retain stale pixels.
+        let (color_uploads, _, _, _) = frame.ensure_textures(&device, &queue, &colors, &data);
+        assert!(
+            color_uploads > 0,
+            "displaced BC5 needs an RGBA fallback upload"
+        );
+        let bc5_id = families[3][0];
+        let fallback = frame
+            .gpu_texture_descriptor(TextureRole::Color, bc5_id)
+            .expect("displaced BC5 descriptor");
+        assert_eq!(fallback.slot_plus_one, 0);
+        assert_ne!(
+            frame
+                .gpu_texture_descriptor(TextureRole::Color, families[4][0])
+                .unwrap()
+                .slot_plus_one,
+            0
+        );
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("pool-arbitration fallback pixel readback"),
+            size: (crate::textures::TEXTURE_SIZE * crate::textures::TEXTURE_SIZE * 4) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("pool-arbitration fallback readback"),
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &frame.material_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: fallback.layer,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(crate::textures::TEXTURE_SIZE * 4),
+                    rows_per_image: Some(crate::textures::TEXTURE_SIZE),
+                },
+            },
+            wgpu::Extent3d {
+                width: crate::textures::TEXTURE_SIZE,
+                height: crate::textures::TEXTURE_SIZE,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        let pixels = slice.get_mapped_range().unwrap();
+        assert_eq!(
+            &pixels[..4],
+            &[150, 0, 0, 255],
+            "fallback layer must hold the displaced BC5 texture's original RGBA pixels"
+        );
+        drop(pixels);
+        buffer.unmap();
     }
 
     /// Hardware test of two distinct native BC pools, a legacy fallback,
@@ -1242,7 +1684,8 @@ fn production_smoke(@builtin(global_invocation_id) id: vec3u) {
                 .descriptor(TextureRole::Color, bc5_id)
                 .unwrap()
                 .slot_plus_one,
-            1
+            2,
+            "surviving BC5 pool keeps its original binding slot after BC1 retirement"
         );
     }
 }

@@ -68,6 +68,16 @@ TextureId + generation
 - Debug `cargo build -j 16 -p graphon_app`: успешно завершён после финальной проверки GPU capability guard, 18.12.2026; Release не собирался.
 - **Важное ограничение:** освобождение legacy fallback слоёв экономит их *allocation*, но RGBA8-текстура продолжает занимать память в native physical pool. Не следует трактовать снижение `legacy_rgba_reserved_bytes()` как равное снижение общей VRAM. Числа общей VRAM и FPS на `test_terrain` не измерялись.
 
+## Этап Native Pool Slot Arbitration (18.12.2026)
+
+- При доступных четырёх фиксированных native pool views на роль `Color`/`Data` таблица теперь выбирает пулы по **числу активных логических текстур**, а не по историческому порядку создания или прежней занятости слота. Это увеличивает долю material textures с native sampling при переполнении лимита пулов.
+- Если покрытие одинаковое, преимущество получает уже привязанный пул; затем меньший физический pool ID. Сохранившиеся пулы **сохраняют свои прежние индексы слотов**. Освободившиеся слоты отмечаются `VACANT_NATIVE_POOL` и привязываются к безопасному dummy `TextureView`, поэтому нет лишней массовой перенумерации descriptor records.
+- `GpuTextureDescriptorTable::sync_dirty` пересчитывает приоритет пулов **при изменении ассетов**, включая реимпорт в уже существующий физический пул, у которого `view_revision` не меняется. При изменении выбранных пулов выполняется полный remap логических дескрипторов, компактная переупаковка legacy fallback и необходимое обновление bind groups. Неизменные кадры не запускают дополнительное перераспределение.
+- Unit regression: `popular_native_pools_displace_underused_sticky_pools` и `native_pool_ties_prefer_bound_slots_and_retirement_keeps_holes`.
+- Hardware regression `native_pool_oversubscription_rebalances_without_view_reallocation_gpu`: пять BC1/BC3/BC4/BC5/RGBA16F пулов при четырёх слотах, горячий реимпорт без смены `TextureView`, стабильные оставшиеся слоты, корректная переупаковка fallback descriptors. Дополнительно через реальный `FrameResources::ensure_textures` и GPU readback проверены **исходные RGBA-пиксели вытесненной BC5-текстуры**, а не только метаданные.
+- Приёмка: `cargo fmt --all -- --check` — PASS; Debug `cargo test -j 16 -p graphon_render --lib` — **1 023 passed, 0 failed, 21 ignored**; восемь отдельно запущенных hardware GPU-тестов (новый и все семь предыдущих) — PASS, включая реальный pixel readback и legacy bindless. Debug `cargo build -j 16 -p graphon_app` — PASS, Release не запускался.
+- **Граница реализации:** все пять физических пулов пока могут одновременно оставаться в VRAM, даже если один из них обслуживается через RGBA fallback. Снижение количества fallback-текстур не равно гарантированному снижению общей VRAM. Устранение *неиспользуемой физической residency*, расширение лимита fixed views и полное удаление legacy bindings — отдельные последующие задачи.
+
 ## Подтверждённые границы покрытия
 
 - Fallback bindings по-прежнему нужны двум служебным RGBA-слоям, неполным/несовместимым mip-цепочкам, принудительно совместимым asset entries, превышению лимита четырёх выбранных native pools на роль и устройствам без fixed native sampling. Обычные полноценные RGBA8 mip chains теперь получают native residency. Полностью убрать legacy RGBA declarations из Post/Sky без нового универсального fallback-resource path ещё нельзя.
