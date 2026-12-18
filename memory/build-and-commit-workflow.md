@@ -25,3 +25,9 @@ metadata:
 - Не использовать `sed -i` между дисками: Git Bash temp+rename может занулить исходник. Для CRLF — redirect в другой файл и проверка размера.
 - Перед утверждением «пред-существующий failure» доказать чистым/stash прогоном. Stash и pop отдельными командами, затем проверить всё дерево; в стеке бывают чужие stash.
 - `.runtimes/` отслеживаются git; smoke `.meta` mtime шум не считать содержательным изменением, но uid не откатывать/пересоздавать автоматически.
+
+## Обновление 2026-12-18
+- CI в репозитории нет; гейт заменён локальными one-click скриптами: `forward_p0_validate.cmd` + `scripts/forward_p0_validate.ps1` (только `master`, чистое дерево, точный SHA, Debug-сборка, отдельные логи, `GRAPHON_P0_SKIP_UPDATE=1`), а также `download_and_checks_logs.cmd` и `fix_rust_format_like_build.cmd` (см. `docs/FORWARD_P0_VALIDATION.md`).
+- `cargo run -p graphon_app` без `--bin` неверен: в крейте 73 бинаря и нет `default-run`, нужен `--bin graphon_app`. `README.md`, `docs/GETTING_STARTED.md` и `AGENTS.md` в этом расходятся с фактом.
+- `logs/` отслеживается git (добавлено `4b99a685`); `.gitignore` игнорирует только `logs/forward_stage*.log`.
+- После 2026-12-08 префиксы коммитов (`feat(...)`, `fix(...)`) почти не используются, много коммитов с сообщением «1» — стиль сообщений фактически свободный.

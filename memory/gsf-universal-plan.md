@@ -17,6 +17,7 @@ metadata:
 - Handle types (sampler/texture) только параметры, не returns; texture handles не заворачиваются в `let`. Неизвестный WGSL type не должен молча становиться Scalar при расширении модели.
 - CustomExpr multi-output: код присваивает каждый output через `let {имя}=…;`; placeholders входов/выходов валидируются, outputs уникальны и отличаются от inputs, handle outputs запрещены. Legacy single output мигрируется idempotent.
 - Порядок signature inputs = возрастание node id; reorder меняет внутренние ids без потери edge indices. Output swap/remove перецепляет провода.
+- Актуально (2026-12-18): снапшот сигнатуры FunctionCall, глубина ≤8, TextureObject/SampleObject, multi-output через return-структуру `SgFnOut_<имя>`; тела функций входят в `structure_key` хэшами. Reverse WGSL multi-output FunctionCall остаётся открытым.
 
 ## Осознанно не сделано
 - 5.4 mini-render preview функции.

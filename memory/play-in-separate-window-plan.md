@@ -12,8 +12,8 @@ AskUserQuestion: пользователь ВЫБРАЛ in-process «второе
 вариант spawn player.exe — тот был почти бесплатным, но не выбран).
 
 **Статус:** план полностью составлен и представлен через ExitPlanMode, но вызов
-вернул Permission denied — реализация НЕ начата. При продолжении: план ниже готов
-к исполнению; возможно, пользователь хочет правки плана.
+вернул Permission denied — реализация НЕ начата (сверено 2026-12-18: код отсутствует).
+При продолжении: план ниже готов к исполнению, но ссылки на строки кода надо обновить.
 
 ## Выбранная архитектура
 
@@ -84,3 +84,10 @@ AskUserQuestion: пользователь ВЫБРАЛ in-process «второе
   а не копировать.
 - `World::new()` нельзя использовать для оболочки (демо-сцена + скан ассетов).
 - fmt-шум крейта не коммитить; живой редактор грязнит .meta (tasklist перед коммитом).
+
+## Обновление 2026-12-18 (сверка)
+- Не реализовано: `PlayWin`, `play_clone`, `PlayTarget`, `OpenPlayWindow` в `crates/` отсутствуют (grep по `.rs`).
+- Пути/строки плана устарели и требуют пересчёта: `World::snapshot/restore` — `world/play.rs:5402/5433`; `Renderer::render` — `crates/graphon_render/src/stage/renderer_service.rs:1575` (файл переехал из `graphon_app/src/stage`); `InputManager::new` — `input_map.rs:296`; попап `RibbonPopup::Play` — `ribbon.rs:2082`; `Job::Frame` — `render_thread.rs:53`; номера строк `app.rs` не соответствуют текущим (файл 2875 строк).
+- Архитектурные допущения подтверждены частично: `Renderer::render` по-прежнему target-agnostic (`target: &TextureView`, `target_size`) и возвращает `CommandBuffer`.
+- `Job::Frame` теперь несёт cloth/soft_body/rods-кадры; `play_snapshot` придётся протаскивать вместе с ними через coalesce.
+- В `app/hotkeys.rs` нет дефолта F7 и `RunEditorAction` — хоткей нового действия назначить перед реализацией.

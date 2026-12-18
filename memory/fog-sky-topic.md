@@ -38,8 +38,13 @@ metadata:
 - Основная стоимость при scale 2 была в `fog_apply`, не froxel scatter; кандидат — half-res apply + bilateral upsample.
 
 ## Открыто
-- **Живой A/B в редакторе после center-reprojection/8Z ещё не выполнен.** Headless GPU на точной закладке 1 зелёный, но пользовательского подтверждения нет. Набор изменений uncommitted — сверить git перед продолжением.
+- **Живой A/B в редакторе после center-reprojection/8Z ещё не выполнен.** Headless GPU на точной закладке 1 зелёный, но пользовательского подтверждения нет. Фикс закоммичен 2026-11-29 (`bcf688e3a`), дерево по fog чистое.
 - GI/PT/SSR fallbacks не видят HDRI/sky bake: при добавлении обязательно включить sky key в `gi_scene_key`/`pt_scene_key`.
 - HDRI mipmaps против horizon shimmer и IBL; PT продолжает procedural sky.
 - Blue noise вместо Halton/hash phases; volumetric shadow maps вместо point atlas sampling.
 - Отдельный perspective TAA projection-jitter дефект вынесен в [[taa-postfx-topic]]; он не исправлялся в fog fix.
+
+## Обновление 2026-12-18
+- Локальные объёмы: bounding-боксы и RGBA 3D-атласы; SG-ноды position/UVW; освещение берёт CSM и point-shadow. Self-shadow `shadow_steps` default 0 (clamp 8), `shadow_distance` default 8 м (0.1–100); солнце — CSM, локальные источники — максимум 2 дополнительных сэмпла.
+- Bindings: b5 sun atlas, b6 comparison sampler, b7 point atlas (`resources/volume.rs`, `volume_graph.wgsl`).
+- Открыто: half-res `fog_apply` с bilateral upsample не сделан; volumetric shadow maps вместо point-atlas; GI/PT/SSR fallback не видят sky bake — при добавлении нужен sky key в `gi_scene_key`/`pt_scene_key`.

@@ -74,3 +74,7 @@ metadata:
 - Hybrid contact RT now uses individual screen-miss compaction, bounded GPU batches, GPU-generated indirect dispatch and per-slot result array before filtering (no fragment RT). Reuses shared hardware/software any-hit.
 
 - GPU validation RTX 4070 Ti/Vulkan: screen+compact queue Software BVH and hardware-ray-query-enabled device smoke both exit 0; 869 render tests passed, 4 ignored, fmt check passed. Native TLAS population and perf not separately measured.
+
+## Обновление 2026-12-18
+- Contact Shadows: этапы 1–10 и hybrid wavefront валидированы на RTX 4070 Ti, byte-exact маски, 869 тестов (docs/CONTACT_SHADOWS.md §Validation). Tile 8×8 compute-компакция, компакция отдельных miss-лучей, GPU indirect dispatch, 5 слоёв R32Uint, без fragment RT; async — `GRAPHON_ASYNC_COMPUTE=1` + `GRAPHON_CONTACT_ASYNC=1`.
+- VGSF: `shadow_moments` с PrevFrame внутри `shadow_taa`, à-trous, R8 CSM resolve, contact combine; блок `dithering` независим от `denoiser`; strict camera resolve владеет temporal (docs/SHADOW_DENOISER.md). Открыты forward-node, alpha-hash, displacement, multi-light, CSM seam и semaphore-wait тесты; end-to-end speedup не доказан.

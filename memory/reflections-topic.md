@@ -27,5 +27,5 @@ metadata:
 - Живая проверка пользовательской сцены для roughness fallback, spatial/temporal/single-frame и threshold.
 - Надёжный perf denoise не установлен: GPU timers противоречивы; замерять в спокойной системе профилировщиком. Tile classification/quarter-res не реализованы.
 - На 11-28 коммит последних SSR-изменений не был подтверждён; при возврате сверить git, не считать старые «uncommitted» текущим состоянием.
-- Hi-Z рассчитан на MAX depth pyramid, но общая `depth_pyramid.wgsl` строит MIN для GTAO/occlusion. Нужен отдельный MAX buffer или раздельные каналы; глобально min→max менять нельзя.
+- Пункт «нужен отдельный MAX buffer» закрыт: независимая MAX Hi-Z из opaque depth уже есть для SSR и occlusion, MIN-пирамида AO не тронута (docs/OCCLUSION_CULLING.md stages 1–2, docs/RENDER_PIPELINE.md); глобально min→max менять нельзя.
 - Полный пространственный SVGF/NRD/PT À-Trous на SSR не переносить без отдельного обоснования; усиление history вместо denoise даёт ghosting.

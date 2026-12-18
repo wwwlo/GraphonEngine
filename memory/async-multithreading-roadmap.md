@@ -10,15 +10,15 @@ metadata:
 
 # CPU/GPU async roadmap
 
-Сжато 2026-11-29. Актуальный контракт — `docs/THREADING.md`.
+Сжато 2026-11-29. Актуальный контракт — `docs/THREADING.md`; профильные контракты разделены: `docs/GPU_DYNAMIC_TOPOLOGY.md`, `docs/SIMULATION_GPU_CANDIDATES.md`, `docs/SIMULATION_LOD_MIGRATION.md`.
 
 ## Реализовано
 - Этапы 0–5 закоммичены `a4031f3`: telemetry, background jobs, parallel encode opt-in, nonblocking previews и первые gates. Подробнее [[parallel-encode-plan]].
 - `5cffec5`: upload belt ring, Vulkan-first native async через vendor forks и первый content CPU package. Устойчивого speedup native async/content workers нет, defaults OFF.
 - `d00ec61`: persistent `wgpu::util::StagingBelt` принимает по умолчанию все aligned prepare/cull/graph/shadow writes; chunk 4 MiB. При Brave full encode p50 ~32→9 мс, no-scatter ~26→3.7 мс; image/native async parity и полный workspace suite зелёные.
 - Belt — защита от staging allocation/driver spikes, не универсальный speedup. Без внешней деградации возможен небольшой проигрыш. Egui VB/IB уже используют собственный persistent belt в vendored `egui-wgpu`; direct там только 16-byte uniform при изменении.
-- 2026-11-29, **uncommitted**: game UI NDC packing/VB/IB перенесены из `ui_overlay` в `Renderer::encode_frame` prepare до `FrameUploads::finish`; это покрывает legacy/split/native/parallel без передачи uploads в `FrameContext`. `UiDesignerBaker` получает собственный persistent belt; copies+bake в одном encoder, `finish_and_recall_on_submit` перед гарантированным submit. Atlas `write_texture` остаётся direct/event-driven.
-- `upload_belt_smoke` теперь создаёт реальный UI и проверяет маршрут VB/IB. До/после hash `e07f0c9ab5fe1235bb6b6d05ffa6359a` совпал; first-extra belt/direct 2→4 (две scene first-only + VB/IB), terrain: 85,4 МБ belt, direct=0, chunks stable. Suites: render 763+4 ignored, app 1306+7, ui 86; три UI GPU smoke, DEBUG build/clippy/fmt зелёные. Логи `artifacts/ui_staging_belt/`. Внешняя нагрузка сильно меняла timings — ускорение по ним не утверждать.
+- 2026-11-29, закоммичено `7007fcf4` (2026-11-29): game UI NDC packing/VB/IB перенесены из `ui_overlay` в `Renderer::encode_frame` prepare до `FrameUploads::finish`; это покрывает legacy/split/native/parallel без передачи uploads в `FrameContext`. `UiDesignerBaker` получает собственный persistent belt; copies+bake в одном encoder, `finish_and_recall_on_submit` перед гарантированным submit. Atlas `write_texture` остаётся direct/event-driven.
+- `upload_belt_smoke` теперь создаёт реальный UI и проверяет маршрут VB/IB. До/после hash `e07f0c9ab5fe1235bb6b6d05ffa6359a` совпал; first-extra belt/direct 2→4 (две scene first-only + VB/IB), terrain: 85,4 МБ belt, direct=0, chunks stable. Suites: render 763+4 ignored, app 1306+7, ui 86 (устарело: на 2026-12-13 `graphon_app --lib` — 1823 passed / 12 ignored, `graphon_simulation` — 31+ unit); три UI GPU smoke, DEBUG build/clippy/fmt зелёные. Логи `artifacts/ui_staging_belt/`. Внешняя нагрузка сильно меняла timings — ускорение по ним не утверждать.
 - Остался fresh `Vec` вершин в game UI prepare. Смежный CPU-мусор кадра: point-shadow `face_vps`/`face_ids` и planar shadow `sel/lists/args`; кандидаты на persistent scratch. Это не wgpu staging.
 
 ## Belt invariants
@@ -40,6 +40,7 @@ metadata:
    более дешёвый selective snapshot и reuse временных Vec/HashMap.
 4. Particles: pre-sorted curves/LUT, scratch sort, убрать clones; параллельный GPU writer только после CPU cleanup.
 5. Scatter/тени — [[scatter-grass-topic]].
+6. Кандидаты 12-12/12-13 — GPU-resident cloth topology/multigrid и независимые Simulation LOD-каналы: [[deformable-topic]], [[simulation-topic]].
 
 ## Не расширять без новых метрик
 Этапы 6–8 (глубокий frame pipeline, универсальный scheduler, новые native async ветки) не оправданы. `render_graph::Topology` не выражает WAR/WAW, Load/Store, subresources и temporal parity. Больше CB или сумма GPU ms не доказывает concurrency; нужны фактические overlap intervals и лучший p50/p95 при image parity.

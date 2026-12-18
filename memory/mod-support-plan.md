@@ -7,10 +7,10 @@ metadata:
   originSessionId: sess_595ac3e1-0c32-4fd8-8077-2dc0350f92e2
 ---
 
-# Поддержка модов (реализовано 2026-12-03, uncommitted)
+# Поддержка модов (реализовано 2026-12-03, закоммичено `b44cf2746`)
 
-Статус: рантайм-плеер (`Mode::Player`) реализован; редактор/Content Browser/Play,
-экспорт мода и архивы — не начаты. Коммита нет.
+Статус: рантайм-плеер (`Mode::Player`) закоммичен `b44cf2746` и описан в
+`docs/MODS.md`; редактор/Content Browser/Play, экспорт мода и архивы — не начаты.
 
 ## Зафиксированные решения (пользователь)
 - Моды: `<exe>/mods/<id>/`, отдельно от read-only `data/`.
@@ -57,7 +57,7 @@ metadata:
   GETTING_STARTED/README.
 
 ## Проверено
-- `cargo test -p graphon_app --lib` — 1494 passed, 8 ignored. В промежуточных
+- `cargo test -p graphon_app --lib` — 1494 passed, 8 ignored (число тестов с тех пор устарело, сверять с git). В промежуточных
   прогонах флакали известные `world::nla::tests::assigned_nla_persists_to_scene`
   и `world::save_data::tests::save_slots_list_latest_delete`; изолированно и на
   повторе зелёные.
@@ -68,8 +68,8 @@ metadata:
   override `scenes/demo.ges`, `стартовая сцена мода`, кадр отрендерен.
 
 ## Ограничения / дальше
-- Редактор моды не монтирует (Content Browser/Play), экспорт мода из UI нет.
-- Нет zip/pak, merge-патчей project.gproj/сцен, code-модов, mod manager,
+- Редактор моды не монтирует (Content Browser/Play), экспорта мода из UI и менеджера модов нет.
+- Нет zip/pak, merge-патчей project.gproj/сцен, code-модов,
   апдейтера/подписей.
 - Мод должен поставлять runtime-формы; runtime-only без `uids.map` не
   резолвится. `mods/<id>/project.gproj` — замена целиком, не merge.

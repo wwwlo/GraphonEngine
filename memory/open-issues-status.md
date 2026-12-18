@@ -1,7 +1,8 @@
 ---
 name: open-issues-status
 description: Актуальные perf/hardware расследования — Brave stalls, видео и
-  отдельный 1 Гц фриз
+  отдельный 1 Гц фриз; плюс статус приёмки P0/A-Life/GPU Visibility и
+  устаревшие AGENTS.md/GETTING_STARTED (2026-12-18)
 metadata:
   node_type: memory
   type: project
@@ -23,6 +24,14 @@ metadata:
 - Сигнатура: каждые ~1 с пачка 2–3 кадров, UI/encode/prep/submit растут синхронно; GPU busy почти не меняется, DWM чист. Task Manager и NetLimiter A/B оправданы; LatencyMon чист, вероятен blocking syscall.
 - Внутренние fps log/occl stats/watcher исключены. Прежняя WPR не поймала активный фриз.
 - Нужна WPR именно во время подтверждённых PresentMon пачек; трассу проверять на target PID и наличие симптома. Разбор — [[etw-tracerpt-parsing-traps]].
+
+## Обновление 2026-12-18
+- AGENTS.md устарел по составу: карта перечисляет 8 крейтов, в `Cargo.toml` 13 — нет `graphon_deform`, `graphon_simulation`, `graphon_simulation_gpu`, `graphon_navigation`, `graphon_alife`.
+- `docs/GETTING_STARTED.md` пишет «16 стадий кадра», фактически `default_stages()` — 67 стадий.
+- Forward P0 не принят (`docs/FORWARD_P0_VALIDATION.md` §2, §5, §8).
+- A-Life M6 Production Readiness: NOT RELEASE APPROVED.
+- Milestone GPU Visibility не принят (`docs/GPU_VISIBILITY_AUDIT_2026-12-16.md`).
+- В рабочем дереве 2026-12-18 идёт чужой незакоммиченный WIP в `crates/graphon_render/src/resources/` (на момент записи — `ensure.rs`, `physical_texture_pools.rs`, `texture_descriptor_table.rs`, `getters.rs`; набор файлов растёт, сверять `git status`). Не откатывать и не перезаписывать.
 
 ## Другие открытые симптомы
 - Периодические CPU 100%/~20 FPS: сначала установить процесс и поток через profiler; полупериод limiter/VSync тоже проверить. Прежний face-writes bug исправлен и не является текущим объяснением.

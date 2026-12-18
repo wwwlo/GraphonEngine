@@ -20,7 +20,9 @@ metadata:
 - `PrimitiveState::default().cull_mode == None`; двусторонние SG-материалы опираются на это. Не включать back-culling неявно; проверка `sg_two_sided_smoke`.
 - У `wgpu::TextureDescriptor` нет `mapped_at_creation`: upload через `queue.write_texture` в prepare.
 - Z-prepass реализован отдельной работой, см. [[depth-prepass-plan]]; старая запись о заглушке недействительна.
-- Particle depth: перед color всегда `rt.depth → depth_fade` для любой видимой системы, включая distortion-only; иначе в сценах без mesh-blend копия могла не существовать. `depth_write` пишет `rt.depth` и отдельный поздний depth-only проход в `depth_merged` с Load после стекла. Не копировать `rt.depth → depth_merged`: это стирает glass depth. Ранние SSR/GI не меняются задним числом, поздние DOF/debug читают merged.
+- Три глубины (docs/RENDER_PIPELINE.md, стадии 8c/8d): частицы тестируют и пишут `rt.particle_depth_test`, cutout — в `rt.depth_transparent`, `composite_depth_late` обновляет `rt.depth_merged`. `rt.depth` — единственный вход AO/SSR/GI/glass probe. Перед color всегда `rt.depth → depth_fade` для любой видимой системы, включая distortion-only. Не копировать `rt.depth → depth_merged`: это стирает glass depth. Ранние SSR/GI не меняются задним числом, поздние DOF/debug читают merged.
+- `default_stages()` — 67 стадий (2026-12-18); `docs/GETTING_STARTED.md` всё ещё пишет «16 стадий».
+- Forward-прозрачность, occlusion culling и RT вынесены в [[forward-rendering-topic]], [[raytracing-topic]] и [[native-gpu-textures-topic]].
 - Финальный scaling после фазы 5 (`935e0ce`): Catmull-Rom фазы 4 удалён; `render_scale < 1` использует FSR 1.0 EASU→RCAS, native — bilinear/passthrough, `> 1` — bilinear SSAA downsample→RCAS. Раздел фазы 4 в `RENDER_PIPELINE.md` исторический; README всё ещё ошибочно обещает Catmull-Rom и «фаза 4 начата».
 
 ## Открыто / требует сверки с текущим кодом

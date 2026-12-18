@@ -1,6 +1,6 @@
 ---
 name: github-upload-constraints
-description: GraphonEngine на GitHub — приватный wwwlo/GraphonEngine, master и origin/master на a3f7305; временная docs/github-readme удалена
+description: GraphonEngine на GitHub — приватный wwwlo/GraphonEngine, master и origin/master на 547f0262 (2026-12-18); CI удалён, локальные feature-ветки не отправлены
 metadata:
   node_type: memory
   type: project
@@ -21,6 +21,13 @@ metadata:
 
 2026-12-05: push `8374780..a3f7305 master -> master` успешно отправил `943c25e` (Particle hashed alpha), `e29343c` (Oren–Nayar/Cook–Torrance) и `a3f7305` (MaterialPass + исправления ревью). Локальный `master` совпадает с `origin/master` на `a3f7305`; изменённые игровые `.gmat/.meta` не вошли в коммит и остались локальными.
 
-**Why:** Незначительный рост `Normal test.blend` сделает последующие push невозможными без LFS или переписывания истории; опубликованная ветка содержит только закоммиченное состояние и может отставать от рабочего дерева.
+**Why:** Опубликованная ветка содержит только закоммиченное состояние и может отставать от рабочего дерева; единственная отправленная ветка — `master`.
+
+## Обновление 2026-12-18
+- `master` = `origin/master` = `547f0262` (2026-12-18), ahead/behind 0/0. Прежнее «удалённый head `a3f7305`» устарело.
+- `assets/meshes/Normal test.blend` перезаписан (`347f3b9c`) и теперь 89 349 байт — риск лимита GitHub 100 МиБ по нему больше не актуален. `.git` вырос примерно до 772 МБ (ранее ~633 МБ pack).
+- CI удалён 2026-12-12 коммитом `4b99a685`; каталога `.github` в репозитории нет.
+- Локально есть ветки и worktree: `feature/start-splash-screen` (Workspaces/worker-02), `feature/content-browser-20261214` (worker-03), `fix/water-p0` (worker-04), `feature/forward-pass-ordering` (worker-05), `feature/escape-room-editor-20261213` (worker-06), `feature/noise-texture-generator-20261217` (без worktree). На origin только `master`.
+- Правило про вызов `gh` по полному пути сохраняется.
 
 **How to apply:** Для GitHub CLI в Git Bash использовать полный путь выше, повторная авторизация не нужна, пока `gh auth status` её подтверждает. Перед push после изменения больших ассетов повторно проверять их размеры, особенно `Normal test.blend`; commit и push выполнять только по явной просьбе пользователя.

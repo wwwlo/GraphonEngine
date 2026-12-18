@@ -9,19 +9,23 @@ metadata:
 
 # ИИ (2026-12-02)
 
-Отдельного AI-модуля (behavior tree, GOAP, perception) в движке нет. ИИ
-собирается в редакторе из четырёх слоёв:
+Отдельного AI-модуля нет только в старом смысле: есть крейт `graphon_alife`
+(goap, cognition, needs, utility, knowledge, behavior, terrain) — актуальное
+описание в [[alife-topic]]. Разделы ниже — исторические записи 2026-12-02/03
+о стеке ИИ на behavior-графах:
 
 - **Логика** — `.geb` behavior-графы: типизированные exec/data-связи,
-  145 видов нод (116 ядро `core_registry` + 29 домен app; фиксирует
-  `combat_tests::registry_core_plus_domain_count`). Blackboard — переменные
+  149 видов нод ядра (было 145; 116 `core_registry` + 29 домен app; фиксирует
+  `combat_tests::registry_core_plus_domain_count`). Домен app — 11 групп,
+  включая `alife_nodes` и `simulation_nodes`. Blackboard — переменные
   графа (`vars`) + entity vars (`get/set-entity-var`) + групповые переменные
   отряда (`get/set-group-var`, `get/set-group-entity`); на сущность можно
   повесить список графов. `on-fixed-update` — фикс-шаг 1/60 после физики,
   `on-update` — покадрово (до физики; камерные — после). Подробности —
   [[behavior-graph-v2]].
-- **Движение** — навмеш `.genav` v2 (Recast-подобное запекание в
-  `crates/graphon_app/src/nav/`), A* по полигонам + funnel. Нода `move-to`
+- **Движение** — навмеш `.genav` v4 (было v2; Recast-подобное запекание
+  вынесено в `graphon_navigation`, в `crates/graphon_app/src/nav/` остался
+  фасад), A* по полигонам + funnel. Нода `move-to`
   строит путь через `BgHost::nav_path`, шагает капсульным контроллером,
   репланит при сдвиге цели >0.2 м; состояние пути — в `.gesave`.
 - **Бой/цели** — `chase` ищет ближайшую сущность по тегу
@@ -42,14 +46,21 @@ metadata:
   попадание ближе цели на запас (0.05 м), а не «попал в другой id».
 - `BgHost` отдаёт `entity_transform` (дефолт None); `World` — через
   `world_transform_of`; forward = `-z_axis`.
-- Все графы тикаются каждый render frame (`play_bg_tick`); троттлинга,
-  LOD и бюджета нет.
+- Троттлинг есть: `tick_interval` плюс дистанционный LOD
+  (`lod_distance`/`lod_interval`); Fixed-графы не троттлятся, пропущенные
+  события и `dt` накапливаются (docs/BEHAVIOR_GRAPHS.md §3 AI-LOD).
+- Crossing-aware ranking реализован: `rerank_by_crossings` и
+  `crossings_with_budget` в `graphon_behavior/src/arrange.rs`.
 - `find_by_tag_cached` кеширует по `tag_version`. Путь `nav_path` первым
   waypoint содержит поднятый старт (паритет MoveTo) — первый тик обычно
   только переключает индекс без шага.
 - `FakeHost` (graphon_behavior::testutil) двигает позицию сам при
   `move_character`, `ray` — один законсервированный ответ на все лучи;
   добавлено поле `nav_calls` для тестов реплана.
+
+- Отряды, групповые переменные, GOAP и экономика больше не «отсутствуют»:
+  persistent squads, фракции, экономика, торговля, территории, население и
+  квесты реализованы в `graphon_alife` ([[alife-topic]]).
 
 ## Статус реализации
 

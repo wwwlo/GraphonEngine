@@ -1,7 +1,7 @@
 ---
 name: sequence-timeline-plan
-description: Сценарный таймлайн .geseq — Э1–Э11, композиция и исправления UI
-  закоммичены 58ca3d5 2026-12-04; headless-тесты зелёные, живой smoke не выполнен
+description: Сценарный таймлайн .geseq — Э1–Э11, композиция, gameplay-рантайм
+  (SEQ_VERSION=3) и UI-исправления; тесты и e2e демо-сцены есть
 metadata:
   node_type: memory
   type: project
@@ -92,7 +92,7 @@ metadata:
 Проверки после фиксов: 40 panel-тестов, 127 sequence-тестов; полный app suite
 с `--test-threads=1` — 1654 passed, 8 ignored. fmt и clippy exit 0. Параллельный
 suite давал меняющиеся asset/UID-флейки, см. [[test-infra-cwd-and-temp]].
-Живой визуальный smoke не выполнен; проверка только headless/synthetic input.
+Живой визуальный smoke на момент записи 2026-12-04 не выполнялся; проверка была только headless/synthetic input. Позже добавлены демо-сцена и e2e-тест (см. «Обновление 2026-12-18»).
 
 ## Остатки / ограничения
 - Шаг линейки по-прежнему фиксирован 1 с/5 с; при сильном зуме со span <1 с
@@ -107,6 +107,11 @@ suite давал меняющиеся asset/UID-флейки, см. [[test-infra
 - `missing_audio_buffers` инвалидируется при реимпорте/импорте звука.
 - Физические тела и transform-трек конфликтуют: секвенция применяется
   последней (authoritative).
+
+## Обновление 2026-12-18
+- `SEQ_VERSION = 3` подтверждён кодом (`crates/graphon_app/src/sequence.rs`). Статус «живой smoke не выполнен» устарел: демо-сцена `cinematic_button.ges` и e2e-тест есть.
+- В master добавлены ноды `play/pause/resume/stop/seek-sequence`, события `on-sequence-*`, `bindings` по тегам v3, `autoplay: false` у sequence-ref.
+- Открыто: параллельные плееры, per-camera DoF/RT, сохранение транспорта и блокировок ввода в сейв.
 
 **Why:** постановочная in-game сцена разыгрывается таймлайном с
 многофайловыми тейками, roll, точным скрабом и композицией слоёв.

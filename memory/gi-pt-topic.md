@@ -1,6 +1,6 @@
 ---
 name: gi-pt-topic
-description: GI/PT/APV — gates, temporal history, актуальный proxy fallback и дефект RNG CPU-эталона
+description: GI/PT/APV — gates, temporal history, актуальный proxy fallback и late-resolve контракт
 metadata:
   node_type: memory
   type: project
@@ -21,9 +21,11 @@ metadata:
 - Основной GI-апсемпл — `gi_apply.wgsl::gi_filter`: 3×3 cross-bilateral по depth+normal+SSAO, радиус зависит от roughness. SG surface-путь использует упрощённый depth-only фильтр, Webray `indirect_apply` — обычный bilinear. Для Directional SH есть GPU fixtures на cross-ID/depth/normal rejection и тонкий proxy-окклюдер; это не гарантия отсутствия screen-space light leaks.
 - Текущий GI fallback: экранный hit читает scene LightBuffer; screen miss трассирует BVH аналитических ground/sphere/k-OBB proxies и шейдит hit через `proxy_direct_light` (NEE солнца/огней + ambient); полный miss получает процедурное небо. Старое проецирование proxy-hit обратно на экран удалено `474ab1f`, потому что читало радианс чужого пикселя. Формулировка `docs/RENDER_PIPELINE.md` фазы 4 про reprojection — историческая, не текущий контракт.
 - CPU `--bin pathtrace` — генератор PNG для захардкоженной сцены 640×360, 16 spp, 4 bounce, а не loader `.ges` и не автоматический parity-harness.
+- Late-resolve контракт: `custom_indirect` читает `gi_sh_filtered`, ранние варианты = 0 (docs/RENDER_GRAPH.md, этапы 8–9).
+- Лучевая трассировка описана в [[raytracing-topic]].
 
 ## Открыто
-- **Дефект CPU-эталона:** `pathtrace.rs::Rng::next_f32` дополнительно умножает результат на `0.5`, возвращая `[0, 0.5)` вместо `[0, 1)`. Это смещает cosine sampling, metal fuzz и pixel jitter; до полноценного исправления не использовать PNG как количественный эталон GI. Нужен тест распределения и затем parity-проверка.
+- **Дефект CPU-эталона исправлен:** `pathtrace.rs::Rng` больше не делит диапазон `[0,1)` пополам. CPU/GPU parity всё ещё открыт; PNG не использовать как количественный эталон до parity-проверки.
 - Падение после перевода APV bake в thread (11-05): нужны момент и хвост консоли. Гипотеза TDR; кандидат — chunk dispatch ~4k probes + poll. Временный обход: 64 rays/density 1/exclusion. Не объявлять причину без новых данных.
 - Shadow acne fix `n·sign(n·l)·2·texel` в `march_cascade` был uncommitted — сверить git.
 - Оптимизация/качество APV не начаты без отдельного выбора; probe pulse не считать живым освещением.

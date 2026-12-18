@@ -12,6 +12,7 @@ metadata:
 Закоммичено `dc5b31d`; default ON. Актуальные документы — `docs/RENDER_PIPELINE.md` и `docs/RENDER_GRAPH.md`.
 
 - Depth-only проход по deferred opaque после tessellate, до GBuffer; `fs_prepass` повторяет только alpha discard, targets пусты, depth Less+write. GBuffer использует Load и LessEqual, чтобы равная глубина не исчезала.
+- Prepass стоит до `shadow_cull`/CSM; Two-Phase opt-in расширяет его на forward opaque (docs/OCCLUSION_CULLING.md §5, `stage/frame_data.rs::default_stages`).
 - Debug override пропускает prepass и сохраняет Clear. Forward region не входит; fill depth остаётся в GBuffer.
 - Граф: prepass читает cull/tess geometry и пишет depth; GBuffer читает depth. Старое topology exemption удалено.
 - `World.z_prepass_enabled`, UI toggle в render graph panel, A/B `GRAPHON_Z_PREPASS=0`.

@@ -25,6 +25,11 @@ metadata:
 ## Многопроходные `.gmat` (2026-12-05, `a3f7305`)
 - Реализован `.gmat` v2 pass-list с `base_pass`, material-local targets и MaterialPass-шейдерами. Дефекты ревью `base_pass:false`, reorder закэшированных проходов, ресурсных нод и сохранения v1 исправлены; v1 централизованно мигрирует на v2 при загрузке/сохранении. Полные suites и расширенный GPU A/B-smoke зелёные. Коммит `a3f7305` отправлен в `origin/master`; изменённые игровые `.gmat/.meta` сознательно остались локальными. Архитектура, оставшиеся ограничения и проверки — в [[sg-topic]].
 
+## Обновление 2026-12-18
+- MaterialPass: стадии `material_passes_pre_light`/`post_light`/`post_fog`, `execution: geometry|fullscreen`, D2-таргеты (rgba16f…r32uint, depth32float_stencil8/depth24plus_stencil8), лимиты 128 pass-draw слотов и 128 значений SG-страниц, только главная камера; raw v1 — geometry-only. Открыто: нет MSAA/storage/3D; stencil-отсечение image-тестом не проверено; pass-only инстанс отсутствует в planar/probe/PT — `docs/MATERIAL_PASSES.md`.
+- Прозрачный пайплайн: глобально сортированный per-instance stream при Replace/refraction, Weighted Blended OIT для SG Alpha/Additive; `composite_depth = min(opaque, transparent)` — `docs/RENDER_PIPELINE.md`.
+- `.gtex`: коды 6/7/8 = BC6H unsigned/signed и BC7 (16 байт/блок), rustbcx 0.4.0, пресет `high`; нормали BC5, маски BC4, фолбэк RGBA16F; старые версии движка новые коды не читают — новые BC6H/BC7 runtime-файлы пересобрать для нового плеера (`docs/ASSETS.md`).
+
 ## Открыто / решения пользователя
 - `Новая сцена.ges`, surface `Material VC` (`tile_blend.gmat`): `weight_scale=1.5` отличается от asset 1.0; удалять override только с согласия, картинка изменится.
 - `rivers/water_lod/Water_boloto.gmat` — голый PBR без shader на части того же water mesh; не «чинить» молча.

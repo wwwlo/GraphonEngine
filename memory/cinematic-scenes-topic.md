@@ -1,7 +1,8 @@
 ---
 name: cinematic-scenes-topic
 description: Постановочные in-game сцены GE — секвенсор и UI-исправления
-  закоммичены 58ca3d5; открыт запуск .geseq из игры/графа; видео-вывод не относится
+  закоммичены 58ca3d5; gameplay-рантайм запуска .geseq влит в master
+  (a32b975f3, a68214161); видео-вывод не относится
 metadata:
   node_type: memory
   type: project
@@ -52,9 +53,11 @@ metadata:
 
 **How to apply:** при планировании постановочных сцен начинать с P0; не предлагать запись видео как часть задачи; сверять статус с [[animation-topic]], [[editor-ui-topic]] и [[taa-postfx-topic]].
 
-## Ветка feature/sequence-gameplay-runtime (2026-12-05)
+## Ветка feature/sequence-gameplay-runtime (2026-12-05) — влита в master
 
-Ветка, не master: ноды запуска/остановки/паузы/seek .geseq и lifecycle,
+Обновление 2026-12-18: ветки `feature/sequence-gameplay-runtime` больше нет; gameplay-рантайм в `master` (`a32b975f3`, `a68214161`), описан в `docs/SEQUENCES.md` §«Запуск из игры». Демо-сцена `cinematic_button.ges` и e2e-тест есть.
+
+Ниже — исходное состояние ветки, не master: ноды запуска/остановки/паузы/seek .geseq и lifecycle,
 автозапуск выключается через autoplay: false в ассете. Добавлен
 mesh.interactable с физическим лучом, дистанцией, action/prompt/one_shot,
 адресными событиями on-interact, focus-enter/exit и нодами чтения

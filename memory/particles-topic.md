@@ -9,12 +9,12 @@ metadata:
 
 # Система частиц
 
-## Текущее состояние (2026-12-04, этапы 1–6 и particle hashed alpha реализованы uncommitted)
+## Текущее состояние (2026-12-04, этапы 1–6 и particle hashed alpha закоммичены `943c25ed`)
 Демо — `assets/scenes/particle_vfx.ges`, GPU A/B — `cargo run -p graphon_app --bin vfx_smoke`, артефакты `artifacts/vfx_smoke_*.png`. Flame использует `bonfire_flame_1.png` (4×4, additive); Smoke — `smoke1.png`, `smoke1_nmap.png` и RG flow; HotAir — `hot_air_seq.png` и скалярную маску.
 
 - GPU-запись частицы — 112 Б / 28 f32: текущие параметры плюс `prev_pos` и предыдущие мировые оси квада. Оси запечены CPU с прошлыми size/rotation/stretch/camera basis, поэтому сортировка не требует стабильного particle id. Stretch использует планарную проекцию скорости, как VS.
 - Параметры системы — **80 Б / 20 f32**, максимум 16 систем. Первые 16 f32: слои/анимация/flags и `depth_write`, `cast_shadows`, `motion_vectors`, `alpha_cutoff`; пятый vec4 `hashing`, x=`alpha_hashed`. Обычные opt-in флаги default OFF и не сериализуются.
-- Alpha и additive без графов/variants идут одним instanced-draw с premultiplied `One / OneMinusSrcAlpha`; additive выводит alpha=0. CPU глобально сортирует отдельные частицы back-to-front; чисто additive-кадры не сортируются. Скрытые системы продолжают симуляцию.
+- Alpha и additive без графов/variants идут одним instanced-draw с premultiplied `One / OneMinusSrcAlpha`; additive выводит alpha=0. Прозрачность мешей теперь глобально сортированная плюс Weighted Blended OIT с resolve `forward_transparency_resolve` до TAA; в редакторе есть override `TransparencyMode` (10940bec, ccbb2125; docs/RENDER_PIPELINE.md). Скрытые системы продолжают симуляцию.
 - Flipbook — atlas-safe level 0 + inset; flow использует фазы `lifetime_t` и `lifetime_t+0.5` с triangular crossfade. Distortion идёт после `volumetric_fog`, до `forward_transparent`, через grab `fogged → scene_color`; собственный attachment не сэмплируется.
 - `.gecv` предзагружаются через `World::load_particle_curve_assets`; общий `ParticleParams::for_each_curve_asset` обслуживает preload и инспектор.
 
@@ -32,7 +32,7 @@ metadata:
 - `motion_vectors` пишет NDC-дельту из текущего/prev clip. Velocity attachment присутствует всегда, pipelines без motion имеют write mask NONE. Distortion не пишет depth/velocity/mask.
 - CSM/point shadows — opt-in; обычный путь cutout по `alpha_cutoff`, hashed — общий world hash/mip-floor. Soft/coverage/lighting в тенях не применяются, поэтому силуэт тени может быть плотнее view при soft/coverage<1. Point VS сохраняет настоящий clip position, FS пишет `length(world-light)/radius` через `@frag_depth`; `sel` виден fragment и выбирается по `point_face_offset`.
 
-## Quality hashed alpha для Alpha-частиц (реализовано 2026-12-04, uncommitted)
+## Quality hashed alpha для Alpha-частиц (реализовано 2026-12-04, закоммичено `943c25ed`)
 - Переиспользуется `shaders/alpha_hash.wgsl`: статический мировой scaled two-octave IGN `hashed_alpha_keep` и `alpha_cut_lod`; второго механизма нет. Общий mesh depth prepass на частицы не распространялся — их там не было.
 - `ParticleParams.alpha_hashed` действует только при `blend: alpha`, default false и опускается в YAML. Для Alpha производно включает `depth_write` и `motion_vectors`; Additive/Distortion игнорируют флаг. При смене blend с Alpha инспектор очищает скрытый флаг, чтобы он не остался в YAML и не включился неожиданно позже.
 - Main `ParticleVsOut` получил world varying. Hash применяется после particle color, SG alpha/coverage и soft/DepthFade. Выживший фрагмент возвращает `(color.rgb, 1)` — повторное premultiply на исходную alpha давало бы двойное ослабление. Все samples/derivatives выполняются до discard.
@@ -44,7 +44,7 @@ metadata:
 - `GRAPHON_PARTICLE_HASHED=1` — отдельный hashed smoke: автоматические depth/motion, TAA off/on, temporal mean против Alpha blend, velocity/depth A/B, caster on/off и **hashed-shadow против cutoff-shadow**, CSM+добавленный point light. С `GRAPHON_PARTICLE_SG=1` тот же сценарий идёт через SG. PNG — `artifacts/vfx_smoke_particle_hashed_*.png` и `vfx_smoke_particle_sg_hashed_*.png`.
 - Финальные метрики: built-in static TAA `0.003/255`, temporal mean vs Alpha `2.120/255`; SG `0.011/255` и `2.163/255`. Default, SG basic/extended, оба particle hashed и mesh `hashed_alpha_smoke` зелёные. Particle SG 18 тестов, app particles 33, WGSL/topology/serde/UI dock+floating, debug build, fmt и clippy libs+vfx зелёные.
 - Review закрыл mask semantics, скрытый UI-флаг и недостаточный shadow A/B. A/B diff сам по себе доказывает наличие эффекта, не правильность знака; финальные PNG просмотрены. TAA-off сохраняет ожидаемое видимое зерно.
-- `clippy --all-targets` блокируют старые `approx_constant` в gsgdump/mesh/sao; unrelated-код не исправлялся. Живой редактор вручную не запускался. Коммит не создавался.
+- `clippy --all-targets` больше не блокирует `approx_constant`: в `crates/` его нет (grep пуст). Живой редактор вручную не запускался.
 - Normal lighting по-прежнему sun+hemi либо custom graph, не полный PBR/point-light path. Random/Custom и Mesh particles не добавлены.
 - `assets/scenes/test_terrain.ges(.meta)` и чужие правки `particle_vfx.ges` не откатывать. См. [[running-editor-dirties-meta]].
 

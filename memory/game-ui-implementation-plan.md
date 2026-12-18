@@ -10,7 +10,7 @@ metadata:
 
 # Игровой UI
 
-Сжато 2026-11-29. Этапы 0–4 и 2v реализованы; старые пошаговые журналы удалены.
+Сжато 2026-11-29; сверено 2026-12-18. Этапы 0–7 и 2v реализованы; старые пошаговые журналы удалены.
 
 ## Архитектура
 - `graphon_ui` — renderer-neutral retained core `.gui`: anchors/offsets/pivot, LayoutBox (включая Grid), input/focus, text/atlas, animations, fragments. GPU batching и overlay pass находятся в `graphon_render`.
@@ -30,9 +30,19 @@ metadata:
 - `save_active_ui` централизует rel вкладок и remap Undo/Redo при первом save/Save As; ошибка Save As восстанавливает старый loaded. Guards active+stash работают в Play и F1-hidden и вызываются до early return кадра.
 - Clipboard исключает потомков любого выделенного предка. Canvas владеет copy/paste/delete/F только при hovered+visible; App не должен дублировать scene actions. Multi-edit переносит только изменённые поля; Tabs/Dropdown clamp selection после сокращения списка.
 
+## Обновление 2026-12-18
+- Style System (merge `ac943b6a`): `.gstyle`, `UiStyleSession`, `World::set_ui_theme`, `UiRuntime::set_style_theme`; `docs/UI_STYLE_SYSTEM.md`. State-правила только paint-only, порядок normal→checked→selected→focused→hover→pressed→disabled; `style.disabled` режет input/focus и вычищает transient-состояние.
+- Style Editor C: токены/классы/варианты/темы, undo на каждый лист, Save All и close-guard, computed inspector + Extract; миграция `ui_theme.yaml → .gstyle` идемпотентна (`ui_panel/style_editor.rs`).
+- Typed ViewModel `.guivm` v1: binding `one_way|two_way|one_time`, события `on_commit|property_changed|on_focus_lost`; журнал 1024, потеря ревизии → full resync (`docs/ui.md`).
+- Нативные ListView/GridView через `.guit` — этапы 5–7 (merge `ecaf5c84`, `docs/ui.md`). Виртуализация только для них: `overscan_rows` жёстко ≤32, Grid режет обе оси, `virtualization_stats`; строки и ячейки фиксированной высоты (`item_template.rs`).
+- Визуальный редактор `.guit`: nested-шаблоны, bindings, мини-канвас; Preview использует несохранённый шаблон; dirty `.guit` попадает в Save All (`ui_panel/collection_authoring.rs`).
+- GlassPanel читает LDR `sharpened`, гаусс 5×5, UV-refraction, SDF-кромка; перерисовывается каждый кадр, feedback-петель нет.
+- Vehicle HUD: read-only ViewModel, публикует World, очередь команд ≤32 на кузов, Advanced Mode через каталог действий (`docs/ui.md`).
+- Release gate Dynamic UI не пройден: ручные Play-сценарии и профилирование 10k+ не выполнены, переменная высота строк не поддерживается (`docs/DYNAMIC_UI_PRODUCTION_READINESS.md`).
+
 ## Открыто
-- Расширение дизайнера 11-25 (19 templates, hierarchy/timeline/resources/problems, Preview и document integrity) на момент записи было uncommitted; живой проход и native rfd Save As не проверены. Сверить git перед продолжением.
+- Расширение дизайнера 11-25 (19 templates, hierarchy/timeline/resources/problems, Preview и document integrity) закоммичено `85b5c6693`, описание — `docs/ui.md`; живой проход и native rfd Save As отдельно не подтверждены.
 - Видеодекодер для видеофона не реализован; 3D scene — текущая замена. Полноценный fade при `load-scene` вместо black panel+delay не сделан.
-- Box-select/copy ключей и curve editor; data-driven ListView; multiline TextInput; bold/italic RichText; non-rect masks.
+- Box-select/copy ключей и curve editor; multiline TextInput; bold/italic RichText; non-rect masks. Data-driven ListView закрыт (см. обновление ниже).
 - Preview events только журналятся, не исполняют PIE `.geb`; templates без DnD/delete UI; guides только Move; fragment drill-down не раскрывает source на месте.
 - Историческая запись «открытых хвостов нет» относилась к базовому runtime, не к перечисленным улучшениям дизайнера.

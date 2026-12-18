@@ -23,8 +23,8 @@ metadata:
 - Патент US10417813B2 учитывать при изменении hashed/temporal схемы.
 
 ## Открыто
-- **Perspective TAA jitter исправлен в ветке `fix/foliage-alpha-reconstruction-20261208`:** `projection_with_ndc_jitter` применяет смещение NDC ко всей w-строке матрицы — корректно для perspective и ortho. Добавлены модульные тесты обеих проекций; GPU-регрессии ещё требуют запуска.
-- SG alpha LOD: для `Grass/SpeedTree.gsg` в той же ветке добавлен отдельный alpha-сэмпл с регулируемым bias 0.75, RGB остаётся резким. Произвольные графы всё ещё не имеют автоматического alpha LOD floor; см. `docs/FOLIAGE_ALPHA.md`. Адаптивный history weight/post-denoise не выбраны.
+- **Perspective TAA jitter исправлен:** `projection_with_ndc_jitter` применяет смещение NDC ко всей w-строке матрицы — корректно для perspective и ortho; добавлены модульные тесты обеих проекций. Ветка `fix/foliage-alpha-reconstruction-20261208` слита в master (`ce3e0584`, `85daef6d`).
+- SG alpha LOD: для `Grass/SpeedTree.gsg` добавлен отдельный alpha-сэмпл с `alpha_mip_bias` по умолчанию 0.75 (0..2), RGB остаётся резким. Strict Two-Frame Resolve — default, full coverage и alternate phases — opt-in (docs/FOLIAGE_ALPHA.md). Произвольные графы всё ещё не имеют автоматического alpha LOD floor. Адаптивный history weight/post-denoise не выбраны.
 - Ручные прогоны hashed+TAA+DLAA+SMAA на `test_foliage.ges` и deferred+hashed по bookmarks.
 - Coverage-preserving alpha mipmaps в texture import; blue-noise 4D masks для shadow TAA/fade dither.
 - SAO: параметры samples/sharpness/fade, quality combo; stale `rt.sao` в debug view после выключения.
