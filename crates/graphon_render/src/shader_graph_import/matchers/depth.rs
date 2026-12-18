@@ -2,6 +2,42 @@
 //! uv (SceneDepth/TextureLoad), сырая compute-загрузка (DepthLoad/
 //! ChainLoad), число уровней пирамиды (textureNumLevels).
 use super::*;
+/// Reconstruct depth-fade as one node before the importer recursively lowers
+/// its two nested linear_depth() calls into synthetic nodes. Otherwise those
+/// temporary IDs can collide with legitimate vertex-stage Shader Graph IDs.
+pub(crate) fn match_depth_fade(
+    im: &mut BlockParse,
+    rhs: &Rhs,
+) -> Result<Option<Matched>, SgImportError> {
+    let Rhs::Call(name, args) = rhs else {
+        return Ok(None);
+    };
+    if name != "smoothstep" || args.len() != 3 || args[0].render() != "0.0" {
+        return Ok(None);
+    }
+    let Rhs::Call(max_name, max_args) = &args[1] else {
+        return Ok(None);
+    };
+    if max_name != "max" || max_args.len() != 2 || max_args[1].render() != "1e-5" {
+        return Ok(None);
+    }
+    let Rhs::Bin(op, scene, surface) = &args[2] else {
+        return Ok(None);
+    };
+    if op != "-"
+        || scene.render() != "linear_depth(textureLoad(g_depth, vec2i(in.pos.xy), 0))"
+        || surface.render() != "linear_depth(in.pos.z)"
+    {
+        return Ok(None);
+    }
+    let width = im.bind_slot(&max_args[0], "0.1", false)?;
+    Ok(Some(Matched {
+        kind: SgNodeKind::DepthFade,
+        in_ports: vec![width],
+        out_port: 0,
+        out_ty: (false, 1),
+    }))
+}
 
 pub(crate) fn match_depth(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>, SgImportError> {
     let Rhs::Call(name, args) = r else {

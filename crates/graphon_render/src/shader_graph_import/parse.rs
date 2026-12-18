@@ -752,7 +752,7 @@ impl BlockParse {
             if let Some(node) = self.nodes.iter_mut().find(|(nid, _, _)| *nid == id) {
                 if std::mem::discriminant(&node.1) != std::mem::discriminant(&m.kind) {
                     return Err(SgImportError::Inconsistent {
-                        reason: format!("узел {id} уже разобран другим видом"),
+                        reason: format!("узел {id} уже разобран другим видом: old={:?}; new={:?}; expression={}", node.1, m.kind, rhs.render()),
                     });
                 }
             } else {
@@ -762,6 +762,26 @@ impl BlockParse {
         }
         // Вложенные вызовы — отдельные узлы; верхнеуровневый остаётся
         // match_let'у (там id lhs и мерж много-выходных).
+        // Restore a single linear normal-map texture node for its six
+        // generated output projections (_0 .. _5) before recursively lowering
+        // the normalize() / vec4f() wrappers to independent math nodes.
+        let matched = match crate::shader_graph_import::match_depth_fade(self, &rhs)? {
+            Some(depth_fade) => Some(depth_fade),
+            None => crate::shader_graph_import::match_data_normal_texture(self, &rhs, port)?,
+        };
+        if let Some(m) = matched {
+            self.outs.insert((id, m.out_port), m.out_ty);
+            if let Some(node) = self.nodes.iter_mut().find(|(nid, _, _)| *nid == id) {
+                if std::mem::discriminant(&node.1) != std::mem::discriminant(&m.kind) {
+                    return Err(SgImportError::Inconsistent {
+                        reason: format!("normal texture node {id} changed kind across outputs"),
+                    });
+                }
+            } else {
+                self.nodes.push((id, m.kind, m.in_ports));
+            }
+            return Ok(());
+        }
         let top_is_fn = matches!(&rhs, Rhs::Call(n, _) if self.fn_defs.contains_key(n) || codegen_fn_arity(n).is_some());
         self.extract_calls_inner(&mut rhs, top_is_fn, false)?;
         self.extract_bit_ops(&mut rhs)?;
@@ -779,7 +799,7 @@ impl BlockParse {
                                     != std::mem::discriminant(&m.kind)
                                 {
                                     return Err(SgImportError::Inconsistent {
-                                        reason: format!("узел {id} уже разобран другим видом"),
+                                        reason: format!("узел {id} уже разобран другим видом: old={:?}; new={:?}; expression={}", node.1, m.kind, rhs.render()),
                                     });
                                 }
                             } else {
@@ -833,7 +853,12 @@ impl BlockParse {
             // Уже есть (второй выход той же ноды): вид обязан совпасть.
             if std::mem::discriminant(&node.1) != std::mem::discriminant(&m.kind) {
                 return Err(SgImportError::Inconsistent {
-                    reason: format!("узел {id} уже разобран другим видом"),
+                    reason: format!(
+                        "узел {id} уже разобран другим видом: old={:?}; new={:?}; expression={}",
+                        node.1,
+                        m.kind,
+                        rhs.render()
+                    ),
                 });
             }
         } else {

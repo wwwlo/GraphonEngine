@@ -393,9 +393,7 @@ fn screen_probe_roughness_emits_mip_lod() {
     );
     let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains(
-        "let sg2_0 = select(textureSampleLevel(scene_color, linear_sampler, sg2_1, clamp(sg1_0, 0.0, 1.0) * f32(textureNumLevels(scene_color) - 1u)).rgb, miss_radiance(dielectric_refract(unit_rd, geom_n, 1.0 / ior)), sg2_1.x < 0.0);"
-    ));
+    assert!(src.contains("let sg2_0 = select(textureSampleLevel(scene_color, linear_sampler, sg2_1, clamp(sg1_0, 0.0, 1.0) * f32(textureNumLevels(scene_color) - 1u)).rgb, miss_radiance(dielectric_refract(unit_rd, geom_n, 1.0 / ior)), sg2_1.x < 0.0);"));
     // Обратный импортёр возвращает ребро roughness на порт 2 и регенерация
     // сходится множеством строк (LOD-форма круглым путём не теряется).
     let export_src = fragment_source_export(GLASS_WGSL, &g, &super::super::NoFnSource).unwrap();
@@ -440,8 +438,8 @@ fn water_gsg_asset_codegen_validates() {
     // WATER_DEEP) с отражением; альфа из константы графа.
     assert!(src.contains("let sg66_hit = screen_probe"));
     assert!(src.contains("let sg67_hit = screen_probe"));
-    assert!(src.contains("dielectric_refract(unit_rd, sg60_0, 1.0 / sg_params.data[46].x)"));
-    assert!(src.contains("reflect(unit_rd, sg60_0)"));
+    assert!(src.contains("dielectric_refract(unit_rd, sg111_0, 1.0 / "));
+    assert!(src.contains("reflect(unit_rd, sg111_0)"));
     assert!(src.contains("miss_radiance(dielectric_refract"));
     // Хвост «размытие проб по roughness»: «Шероховатость материала»
     // (нода 85, roughness 0.5 из water.gmat) проведена в обе пробы —
@@ -455,10 +453,23 @@ fn water_gsg_asset_codegen_validates() {
     ));
     // Отражение — микс planar-ноды с SSR-пробой по её весу (Этап 9):
     // planar включён — цвет зеркала, выключен/uv вне кадра — проба.
-    assert!(src.contains("let sg70_0 = mix(sg82_0, sg84_0, sg64_0);"));
-    assert!(src.contains("let sg_glass_color = sg70_0;"));
-    assert!(src.contains("let sg74_0 = sg_params.data[1].x;"));
-    assert!(src.contains("let sg_glass_alpha = sg74_0;"));
+    assert!(src.contains("let sg70_0 = mix(sg133_0, sg84_0, sg142_0);"));
+    assert!(src.contains("let sg_glass_color = sg118_0;"));
+    assert!(src.contains("let sg74_0 = sg_params.data["));
+    assert!(src.contains("let sg_glass_alpha = sg122_0;"));
+    // Water extension: independently animated linear normal maps, shoreline
+    // foam/fade, Beer-Lambert absorption and a TIR mask for underwater views.
+    assert!(src.contains("let sg102_0 = normalize("));
+    assert!(src.contains("let sg103_0 = normalize("));
+    assert!(src.contains("let sg113_0 = smoothstep("));
+    assert!(src.contains("let sg120_0 = smoothstep("));
+    assert!(src.contains("let sg123_0 = linear_depth(textureLoad(g_depth,"));
+    assert!(src.contains("let sg132_0 = exp("));
+    assert!(src.contains("let sg140_0 = step("));
+    assert!(src.contains("let sg142_0 = max("));
+    assert!(src.contains("let sg118_0 = mix("));
+    assert!(src.contains("let sg122_0 = mix("));
+    assert!(src.contains("if (parallel_sq < 0.0)"));
     // One-tap экранное смещение (рефракция без марша): экранные UV +
     // нормаль волны xy·sila → один сэмпл scene_color; подмешивается к
     // преломлённой пробе по ручке distort_mix (0 = чистый марш).

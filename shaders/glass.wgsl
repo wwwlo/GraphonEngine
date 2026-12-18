@@ -119,10 +119,21 @@ fn vs_glass_deform_motion_reset(in: GlassMotionVsIn, @builtin(instance_index) ii
 
 // Снелл (зеркало pathtrace.wgsl / webray).
 fn dielectric_refract(uv: vec3f, n: vec3f, etai_over_etat: f32) -> vec3f {
-    let cos_theta = min(dot(-uv, n), 1.0);
-    let r_out_perp = etai_over_etat * (uv + cos_theta * n);
-    let r_out_para = -sqrt(abs(1.0 - dot(r_out_perp, r_out_perp))) * n;
-    return r_out_perp + r_out_para;
+    let incident = normalize(uv);
+    let source_normal = normalize(n);
+    let exiting = dot(incident, source_normal) > 0.0;
+    // Handles both graph probes (which pass 1/ior and an unoriented normal)
+    // and the base glass path (which has already oriented its normal/eta).
+    let normal = select(source_normal, -source_normal, exiting);
+    let eta = select(etai_over_etat, 1.0 / max(etai_over_etat, 1e-5), exiting);
+    let cos_theta = clamp(dot(-incident, normal), 0.0, 1.0);
+    let r_out_perp = eta * (incident + cos_theta * normal);
+    let parallel_sq = 1.0 - dot(r_out_perp, r_out_perp);
+    // Snell's window: total internal reflection on water-to-air exit.
+    if (parallel_sq < 0.0) {
+        return reflect(incident, normal);
+    }
+    return normalize(r_out_perp - sqrt(max(parallel_sq, 0.0)) * normal);
 }
 
 fn schlick_reflectance(cosine: f32, refraction_ratio: f32) -> f32 {

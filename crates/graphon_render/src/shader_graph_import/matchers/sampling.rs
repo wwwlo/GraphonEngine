@@ -2,6 +2,65 @@
 //! свизлом), textureSampleLevel, compute-загрузки (textureLoad по
 //! пикселю); SampleNormal; семейство texture_family.
 use super::*;
+// SG46: codegen emits a linear normal texture as several projections of the
+// *same* textureSample(material_data_tex, ...). Reconstruct every projection
+// as one typed texture node before recursive call extraction, otherwise the
+// normalize output becomes a distinct node kind from its alpha/RGBA outputs.
+fn find_data_sample(r: &Rhs) -> Option<&[Rhs]> {
+    match r {
+        Rhs::Call(name, args)
+            if name == "textureSample"
+                && args.len() == 4
+                && args[0].render() == "material_data_tex" =>
+        {
+            Some(args)
+        }
+        Rhs::Call(_, args) | Rhs::Ctor(_, args) => args.iter().find_map(find_data_sample),
+        Rhs::Bin(_, left, right) => find_data_sample(left).or_else(|| find_data_sample(right)),
+        Rhs::Comp(inner, _) | Rhs::Not(inner) | Rhs::BNot(inner) => find_data_sample(inner),
+        _ => None,
+    }
+}
+
+pub(crate) fn match_data_normal_texture(
+    im: &mut BlockParse,
+    rhs: &Rhs,
+    port: u32,
+) -> Result<Option<Matched>, SgImportError> {
+    let shape_ok = match (port, rhs) {
+        (0, Rhs::Call(name, _)) => name == "normalize",
+        (1, Rhs::Comp(_, mask)) => mask == "a",
+        (2, Rhs::Ctor(name, _)) => name == "vec4f",
+        (3, Rhs::Comp(_, mask)) => mask == "r",
+        (4, Rhs::Comp(_, mask)) => mask == "g",
+        (5, Rhs::Comp(_, mask)) => mask == "b",
+        _ => false,
+    };
+    if !shape_ok {
+        return Ok(None);
+    }
+    let Some(args) = find_data_sample(rhs) else {
+        return Ok(None);
+    };
+    // Only literal layers are constant/baked textures. Dynamic normal layers
+    // require explicit support for their own node representation.
+    if !matches!(&args[3], Rhs::Lit(_)) {
+        return Ok(None);
+    }
+    let mut matched = texture_family(im, args, port)?;
+    match &mut matched.kind {
+        SgNodeKind::ConstantTexture { ty, .. } | SgNodeKind::BakedTexture { ty, .. } => {
+            *ty = crate::shader_graph::SgTexType::Normal;
+        }
+        _ => return Ok(None),
+    }
+    matched.out_ty = match port {
+        0 => (false, 3),
+        2 => (false, 4),
+        _ => (false, 1),
+    };
+    Ok(Some(matched))
+}
 
 /// Equirect-окружение (SG26f): sg_env_sample(dir, LAYER) → запечённая
 /// нода (путь в WGSL не живёт — как у BakedTexture: слой 0 даёт

@@ -87,7 +87,25 @@ pub(crate) fn verify(
                 .collect()
         };
         let diff = if pairs.is_empty() {
-            format!("строк: {} ↔ {}", a.len(), b.len())
+            {
+                let missing: Vec<_> = a
+                    .iter()
+                    .filter(|line| !b.contains(line))
+                    .take(6)
+                    .cloned()
+                    .collect();
+                let extra: Vec<_> = b
+                    .iter()
+                    .filter(|line| !a.contains(line))
+                    .take(6)
+                    .cloned()
+                    .collect();
+                format!(
+                    "строк: {} ↔ {}; отсутствует: {missing:?}; добавлено: {extra:?}",
+                    a.len(),
+                    b.len()
+                )
+            }
         } else {
             pairs.join(" | ")
         };
