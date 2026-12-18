@@ -132,8 +132,7 @@ pub(crate) fn prepass_active(ctx: &FrameContext) -> bool {
     let shadow_depth = crate::passes::particles::shadow_depth_fade_required(ctx);
     shadow_depth
         || early_prepass_active(ctx)
-        || ((ctx.snapshot.z_prepass_enabled || ctx.snapshot.has_fade)
-            && ctx.snapshot.has_opaque
+        || ((ctx.snapshot.has_fade || (ctx.snapshot.z_prepass_enabled && ctx.snapshot.has_opaque))
             && !override_mode(ctx.snapshot.debug_view.mode()))
 }
 
@@ -173,6 +172,7 @@ pub fn run_late_depth(ctx: &mut FrameContext) {
 fn depth_prepass(ctx: &mut FrameContext, late: bool) {
     let shadow_depth_fade = crate::passes::particles::shadow_depth_fade_required(ctx);
     let early = early_prepass_active(ctx);
+    let include_forward = early || ctx.snapshot.has_fade;
     if !prepass_active(ctx) {
         ctx.note_skip("выкл тогглом / нет opaque / shadow DepthFade не нужен");
         return;
@@ -263,7 +263,7 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
                     },
                 );
             }
-            if early
+            if include_forward
                 && ctx
                     .resources
                     .cull_bucket_populated(m, l, CullRegion::Forward)
@@ -298,13 +298,11 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
     // попадают (params2.z, cull.wgsl) и рисуются gbuffer'ом по CPU-бакетам
     // — без них копия пуста. Дорисовываем бакеты дефолтных секций тем же
     // fs_prepass: fade-инстансы сами discard'ятся по params6.z (см. выше),
-    // SG-варианты с кастомным vertex не prepass'ятся (их глубины в копии
-    // нет — принятое ограничение, SG вне скоупа фичи). Гейт has_fade: без
+    // Для графов используем только проверенный early-depth вариант. Без
     // fade-материалов копия не снимается и полный проход не нужен (prepass
     // остаётся дешёвым GPU-region-only).
     if early || ctx.snapshot.has_fade || shadow_depth_fade {
-        // Forward uses a separate fill template; only default sections have
-        // a matching early pipeline. Unsupported variants stay in GBuffer.
+        // Unsupported graph variants stay in GBuffer.
         for (gd, is_forward) in ctx
             .resources
             .graph_draws()
@@ -314,12 +312,12 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
                 ctx.resources
                     .forward_graph_draws()
                     .iter()
-                    .filter(|_| early)
+                    .filter(|_| include_forward)
                     .map(|gd| (gd, true)),
             )
         {
             let default_section = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
-            let sg_depth = if !default_section && early {
+            let sg_depth = if !default_section && include_forward {
                 let variant = ctx.resources.surface_variant(gd.variant);
                 if is_forward {
                     variant
@@ -685,7 +683,7 @@ fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
     // варианта (masked-заливка: depth/velocity/mask). Нет варианта/пайплайн
     // не собрался — дефолтная fill-заливка (контур глубины дефолтным
     // материалом; forward_lit ниже всё равно перекроет цвет).
-    // Вариантные fill-пайплайны собраны на [frame, fwd_light, geometry_sg]
+    // Вариантные fill-пайплайны собраны на [frame, fwd_light, geometry_sg, fade]
     // (Э4 v2: fill-шаблон импортирует shading.wgsl — её декларации входят
     // в интерфейс и требуют светового набора на группе 1). Группу 1 биндит
     // КАЖДАЯ итерация: fwd_light для live_sg, geometry для дефолтных fill-
@@ -752,6 +750,7 @@ fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
         let live_sg = !default_section && pipes.is_some();
         if live_sg {
             pass.set_bind_group(1, ctx.resources.fwd_light_group(parity), &[]);
+            pass.set_bind_group(3, ctx.resources.fade_group(), &[]);
             pass.set_bind_group(
                 2,
                 ctx.resources.geometry_sg(),

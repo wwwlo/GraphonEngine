@@ -300,6 +300,8 @@ pub fn desktop_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
         .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(24)
         .max(4);
+    // Keep native texture-pool slot budgeting; Forward SG late resolve
+    // needs at least 35 fragment textures and falls back when unavailable.
     let sampled = limits.max_sampled_textures_per_shader_stage;
     limits.max_sampled_textures_per_shader_stage = if sampled >= 48 {
         sampled.min(32u32.saturating_add(requested.saturating_mul(4)))

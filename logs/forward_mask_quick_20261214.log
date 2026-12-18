@@ -1,0 +1,8 @@
+$env:RUST_LOG="warn,mesh_blend_smoke=info"; $env:GRAPHON_MESH_BLEND_FORWARD_SG="all"; .\target\debug\mesh_blend_smoke.exe
+[2026-12-14T06:37:10Z WARN  wgpu_hal::vulkan::instance] GENERAL [Loader Message (0x0)]
+        windows_read_data_files_in_registry: Registry lookup failed to get layer manifest files.
+[2026-12-14T06:37:10Z WARN  wgpu_hal::vulkan::instance]     objects: (type: INSTANCE, hndl: 0x682ea0, name: ?)
+[2026-12-14T06:37:14Z INFO  mesh_blend_smoke] Forward mask: kept=110308 holes=5805
+[2026-12-14T06:37:14Z INFO  mesh_blend_smoke] зоны: контакт on/off diff=3974, верх diff=0; forced↔on diff=123; паритет тоггла=0.076 (шум 0.055)
+[2026-12-14T06:37:14Z INFO  mesh_blend_smoke] mesh_blend_smoke: OK; PNG — artifacts/mesh_blend_all_forward
+exit=0

@@ -61,6 +61,8 @@ CSM/point-shadow не используют camera-only отбрасывание.
   локальные и контактные тени, AO, пробы). Resolve получает также те же
   экранные ресурсы, что custom_indirect, включая SH, mask и GBuffer1.
   Чтение gi_applied в этой паре обозначает Load целевого mip.
+  GBuffer, Forward Opaque Base и Forward Opaque Resolve читают
+  depth_fade после fade_depth_copy для mesh-blend coverage.
   Forward P0 отделяет OpaqueDepth (`rt.depth`), TransparentDepth
   (`rt.depth_transparent`) и CompositeDepth (`rt.depth_merged`).
   `glass_depth` очищает/рисует только прозрачную глубину, а

@@ -367,9 +367,13 @@ impl RenderTargets {
     /// Small Forward-only group: do not bind unrelated GI/depth inputs.
     pub(crate) fn prepare_forward_vgsf(&mut self, device: &Device, layout: &BindGroupLayout) {
         let make_group = |views: [&TextureView; 5]| {
-            let entries: [_; 5] = std::array::from_fn(|i| BindGroupEntry {
-                binding: 12 + i as u32,
-                resource: BindingResource::TextureView(views[i]),
+            let entries: [_; 6] = std::array::from_fn(|i| BindGroupEntry {
+                binding: if i == 0 { 0 } else { 11 + i as u32 },
+                resource: BindingResource::TextureView(if i == 0 {
+                    &self.depth_fade
+                } else {
+                    views[i - 1]
+                }),
             });
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some("SG forward VGSF"),
@@ -542,8 +546,9 @@ impl RenderTargets {
                 shadow_views[2],
                 &self.shadow_vis,
                 history,
+                &self.depth_fade,
             ];
-            let entries: [_; 17] = std::array::from_fn(|i| BindGroupEntry {
+            let entries: [_; 18] = std::array::from_fn(|i| BindGroupEntry {
                 binding: i as u32,
                 resource: BindingResource::TextureView(views[i]),
             });

@@ -1,0 +1,24 @@
+﻿$env:RUST_LOG="warn,mesh_blend_smoke=info"; $env:GRAPHON_MESH_BLEND_FORWARD_SG="limited"; .\target\debug\mesh_blend_smoke.exe
+[2026-12-14T06:46:02Z WARN  wgpu_hal::vulkan::instance] GENERAL [Loader Message (0x0)]
+    	windows_read_data_files_in_registry: Registry lookup failed to get layer manifest files.
+[2026-12-14T06:46:02Z WARN  wgpu_hal::vulkan::instance] 	objects: (type: INSTANCE, hndl: 0x2a289a0, name: ?)
+[2026-12-14T06:46:03Z INFO  mesh_blend_smoke] fragment texture limit=32
+[2026-12-14T06:46:05Z WARN  graphon_render::resources::ensure] sg 2144203467775480463@0 Forward resolve unavailable, keeping base: needs 35 sampled textures, device allows 32
+[2026-12-14T06:46:06Z INFO  mesh_blend_smoke] Forward opaque resolve=false
+[2026-12-14T06:46:06Z INFO  mesh_blend_smoke] Forward mask: kept=114696 holes=5897
+[2026-12-14T06:46:06Z INFO  mesh_blend_smoke] зоны: контакт on/off diff=4052, верх diff=0; forced↔on diff=135; паритет тоггла=0.082 (шум 0.061)
+[2026-12-14T06:46:06Z INFO  mesh_blend_smoke] mesh_blend_smoke: OK; PNG — artifacts/mesh_blend_limited
+exit=0
+$env:RUST_LOG="warn,mesh_blend_smoke=info"; $env:GRAPHON_MESH_BLEND_FORWARD_SG="motion"; .\target\debug\mesh_blend_smoke.exe
+[2026-12-14T06:46:07Z WARN  wgpu_hal::vulkan::instance] GENERAL [Loader Message (0x0)]
+    	windows_read_data_files_in_registry: Registry lookup failed to get layer manifest files.
+[2026-12-14T06:46:07Z WARN  wgpu_hal::vulkan::instance] 	objects: (type: INSTANCE, hndl: 0x21d4ea0, name: ?)
+[2026-12-14T06:46:07Z INFO  mesh_blend_smoke] fragment texture limit=524288
+[2026-12-14T06:46:10Z INFO  mesh_blend_smoke::motion] offset=Vec3(0.0, 0.0, 0.0) morph=0 reset=true visible=110308 moving=0
+[2026-12-14T06:46:10Z INFO  mesh_blend_smoke::motion] offset=Vec3(0.125, 0.0, 0.0) morph=0 reset=false visible=114696 moving=114696
+[2026-12-14T06:46:10Z INFO  mesh_blend_smoke::motion] offset=Vec3(0.0, 0.0, 0.0) morph=0 reset=true visible=110308 moving=0
+[2026-12-14T06:46:10Z INFO  mesh_blend_smoke::motion] offset=Vec3(0.0, 0.0, 0.0) morph=1 reset=false visible=114696 moving=114696
+[2026-12-14T06:46:10Z INFO  mesh_blend_smoke::motion] offset=Vec3(0.0, 0.0, 0.0) morph=1 reset=false visible=114696 moving=0
+[2026-12-14T06:46:10Z INFO  mesh_blend_smoke::motion] offset=Vec3(0.0, 0.0, 0.0) morph=0 reset=true visible=110308 moving=0
+[2026-12-14T06:46:10Z INFO  mesh_blend_smoke::motion] Forward motion OK
+exit=0

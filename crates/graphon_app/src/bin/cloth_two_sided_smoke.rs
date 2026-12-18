@@ -180,8 +180,9 @@ fn write_png(path: &std::path::Path, bgra: &[u8]) {
     writer.write_image_data(&flat).expect("png data");
 }
 
-fn make_world(yaml: &str, reg: &AssetRegistry, shadows: bool) -> World {
-    let scene = SceneData::from_ges_str(yaml, reg).expect("встроенная сцена");
+fn make_world(yaml: &str, reg: &AssetRegistry, shadows: bool, forward: bool) -> World {
+    let mut scene = SceneData::from_ges_str(yaml, reg).expect("встроенная сцена");
+    scene.objects[0].material.forward = forward;
     let mut world = World::from_scene_in(&scene, reg);
     // GI/TAA/автоэкспозиция выкл: кадры детерминированы, пробы не
     // нормализуются. Тени — по сценарию: сцены просвета в тени гоняются с
@@ -249,23 +250,29 @@ fn main() {
     };
 
     // 1. Флип: солнце со стороны камеры, бэкфейс освещён как лицевая.
-    let mut flip_world = make_world(&scene_yaml(SUN_FRONT, 0.4, false), &reg, false);
+    let forward = std::env::var("GRAPHON_FORWARD_OPAQUE_SMOKE").as_deref() == Ok("1");
+    println!("Two-sided cloth forward={forward}");
+    let mut flip_world = make_world(&scene_yaml(SUN_FRONT, 0.4, false), &reg, false, forward);
     let flip = render(&mut flip_world, 2);
     // 2/3. Backlight: солнце за стеной; «Пропускание» 0.4 против 0.
-    let mut base_world = make_world(&scene_yaml(SUN_BACK, 0.0, false), &reg, false);
+    let mut base_world = make_world(&scene_yaml(SUN_BACK, 0.0, false), &reg, false, forward);
     let base = render(&mut base_world, 2);
-    let mut trans_world = make_world(&scene_yaml(SUN_BACK, 0.4, false), &reg, false);
+    let mut trans_world = make_world(&scene_yaml(SUN_BACK, 0.4, false), &reg, false, forward);
     let trans = render(&mut trans_world, 2);
     // 4/5. Просвет в тени: тени включены, ткань кастует тень как обычно.
     // Чистая карточка светится (марш смещает отвёрнутый от солнца приёмник
     // К солнцу — своя глубина не перекрывает), с посторонним окклюдером
     // между солнцем и тканью — гаснет.
-    let mut noccl_world = make_world(&scene_yaml(SUN_BACK, 0.4, false), &reg, true);
+    let mut noccl_world = make_world(&scene_yaml(SUN_BACK, 0.4, false), &reg, true, forward);
     let noccl = render(&mut noccl_world, 90);
-    let mut occl_world = make_world(&scene_yaml(SUN_BACK, 0.4, true), &reg, true);
+    let mut occl_world = make_world(&scene_yaml(SUN_BACK, 0.4, true), &reg, true, forward);
     let occl = render(&mut occl_world, 90);
 
-    let out = std::path::Path::new("artifacts");
+    let out = std::path::Path::new(if forward {
+        "artifacts/cloth_forward"
+    } else {
+        "artifacts"
+    });
     std::fs::create_dir_all(out).expect("artifacts/");
     write_png(&out.join("cloth_flip.png"), &flip);
     write_png(&out.join("cloth_backlight_off.png"), &base);

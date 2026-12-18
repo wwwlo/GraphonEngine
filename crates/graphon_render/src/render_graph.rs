@@ -1545,11 +1545,17 @@ fn build_topology() -> Topology {
         EdgeKind::SameFrame,
     );
     for pass in ["forward_opaque_base", "forward_opaque_resolve"] {
-        for res in ["shadow_hist", "local_shadow_mask", "ssao", "probe_cubes"] {
+        for res in [
+            "shadow_hist",
+            "local_shadow_mask",
+            "ssao",
+            "probe_cubes",
+            "depth_fade",
+        ] {
             r(&mut topo, pass, res, EdgeKind::SameFrame);
         }
     }
-    for res in ["contact_sun", "contact_local", "depth_fade"] {
+    for res in ["contact_sun", "contact_local"] {
         r(&mut topo, "forward_opaque_base", res, EdgeKind::SameFrame);
     }
     w(&mut topo, "forward_opaque_base", "light_buffer");
@@ -2389,6 +2395,7 @@ mod tests {
         let topo = topology();
         let chain = [
             ("fade_depth_copy", "depth_fade", "forward_opaque_base"),
+            ("fade_depth_copy", "depth_fade", "forward_opaque_resolve"),
             ("shadow_taa", "shadow_hist", "forward_opaque_resolve"),
             ("shadow_taa", "contact_sun", "forward_opaque_resolve"),
             ("ssr_accumulate", "ssr_delta", "forward_opaque_resolve"),

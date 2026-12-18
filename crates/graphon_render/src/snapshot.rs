@@ -102,8 +102,8 @@ pub struct MaterialSnapshot {
     /// Mesh blend (depth fade): дистанция в метрах, на которой покрытие
     /// альфы гасится у пересечения с чужой геометрией (растворение через
     /// hashed-альфу; рекомендован режим alpha_hashed). 0 — выключен.
-    /// Едет в Object.params6.z. Deferred-путь: инстанс исключается из
-    /// Z-prepass (fs_prepass discard), gbuffer сэмплирует копию
+    /// Едет в Object.params6.z. В обоих opaque-путях инстанс исключается из
+    /// Z-prepass (fs_prepass discard), а fill/gbuffer сэмплирует копию
     /// prepass-глубины (стадия fade_depth_copy). Тени фейд НЕ повторяют
     /// (силуэт тени полный) — принятое ограничение.
     pub fade_distance: f32,
@@ -1779,9 +1779,9 @@ pub struct RenderSnapshot {
     /// Gates the opaque depth prepass; transparent-only scenes must not
     /// trigger empty opaque indirect draws.
     pub has_opaque: bool,
-    /// Contains at least one base-pass, non-transparent Deferred instance
-    /// with positive mesh-blend fade_distance. Enables fade_depth_copy and
-    /// forces the opaque depth prepass.
+    /// Contains at least one base-pass, non-transparent opaque instance
+    /// (Deferred or Forward) with positive mesh-blend fade_distance.
+    /// Enables fade_depth_copy and forces the opaque depth prepass.
     pub has_fade: bool,
     /// Z-prepass (depth_prepass): depth-only проход по Opaque-региону
     /// перед gbuffer (ранний z-reject по overdraw gbuffer). Выключено →

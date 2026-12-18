@@ -1,0 +1,15 @@
+﻿$env:CARGO_MANIFEST_DIR=(Resolve-Path crates/graphon_app).Path; $messages=cargo build -q -p graphon_app --lib --message-format=json | ForEach-Object {ConvertFrom-Json $_}; $deps=$messages | Where-Object { $_.reason -eq "compiler-artifact" -and $_.target.name -in @("graphon_app","graphon_render","graphon_gfx","graphon_deform","wgpu","glam","pollster") }; $flags=@(); foreach($dep in $deps){$lib=$dep.filenames | Where-Object { $_ -like "*.rlib" } | Select-Object -First 1; if($lib){$flags+="--extern"; $flags+=($dep.target.name+"="+$lib)}}; foreach($msg in $messages){foreach($path in $msg.linked_paths){if($path){$flags+="-L"; $flags+=$path}}}; rustc --test --edition=2021 crates/graphon_app/tests/deformable_stage14.rs -L dependency=target/debug/deps @flags -o artifacts/forward_stage14.exe
+exit=0
+if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}; .\artifacts\forward_stage14.exe --include-ignored --test-threads=1 --nocapture
+
+running 3 tests
+test stage14_cpu_split_changes_vertex_and_index_topology ... ok
+test stage14_dynamic_split_renders_through_stage22 ... split positions=[[-0.5, 0.0, -0.5, 1.0], [-0.375, 0.0, -0.5, 1.0], [-0.375, 0.0, -0.375, 1.0], [-0.5, 0.0, -0.375, 1.0], [-0.5, 0.0, -0.5, 1.0]] camera=Mat4 { x_axis: Vec4(8.742278e-8, -0.34570548, 0.93834305, 0.0), y_axis: Vec4(0.0, 0.938343, 0.3457055, 0.0), z_axis: Vec4(-0.99999994, -3.0222534e-8, 8.203256e-8, 0.0), w_axis: Vec4(-8.305164e-7, -0.8445072, -10.435363, 1.0) }
+cloth forward=true model=Mat4 { x_axis: Vec4(1.0, 0.0, 0.0, 0.0), y_axis: Vec4(0.0, 1.0, 0.0, 0.0), z_axis: Vec4(0.0, 0.0, 1.0, 0.0), w_axis: Vec4(0.0, 0.0, 0.0, 1.0) } transparent=false base=true sectioned=true
+Forward split cloth pixels=2
+ok
+test stage14_scene_play_collects_dynamic_tearing ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.70s
+
+exit=0

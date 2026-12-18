@@ -1615,9 +1615,8 @@ vs_nrm = sg_shared.normal;
         })?;
         out = composed.source.clone();
     }
-    // The full late-screen group uses b0 for GI. Keep the dormant
-    // mesh-blend resource at b17; the selected fs_forward_planar entry
-    // never samples it, so no additional bind-group slot is required.
+    // The late-screen group uses b0 for GI and b17 for the same
+    // prepass depth as the Forward fill and base passes.
     if forward_screen_late {
         out = out.replace(
             "@group(3) @binding(0) var fade_depth: texture_depth_2d;",

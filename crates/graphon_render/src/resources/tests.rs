@@ -1088,6 +1088,20 @@ fn alpha_hash_mask_bit_plumbed() {
     }
 }
 
+#[test]
+fn forward_mesh_blend_uses_faded_coverage_in_guides_and_color() {
+    let fill = crate::shader_graph::MESH_FORWARD_FILL_WGSL;
+    let color = crate::shader_graph::MESH_FORWARD_WGSL;
+    for shader in [fill, color] {
+        assert!(shader.contains("forward_mesh_fade(fade_depth, object.params6.z, in.pos)"));
+        assert!(shader.contains("object.params3.w > 0.0 || object.params6.z > 0.0"));
+    }
+    assert!(fill.contains("guide_alpha_keep(coverage, in.world)"));
+    assert!(fill.contains("dither_guide_mask(mask_val, coverage, in.world)"));
+    assert!(fill.contains("coverage < object.params3.w"));
+    assert!(color.contains("frame_hashed_alpha_keep(sg_alpha * fade, in.world)"));
+}
+
 /// Particle hashed alpha использует тот же мировой хэш и mip-floor, что mesh.
 /// Color/depth/motion/merged делят particle_fragment_color, а выделенный
 /// depth+motion entry пишет velocity и бит 30 только для выживших фрагментов.

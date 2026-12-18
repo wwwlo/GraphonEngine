@@ -1,18 +1,6 @@
-// Forward depth-fill для masked-заливки gbuffer (пасс forward_lit, 2026-11-11):
-// SG-инстансы render_path=Forward рисуются в gbuffer-пассе ЭТИМ шейдером —
-// материал + alpha-срез (для контура глубины), дёшево: без шейдинга. Пишутся
-// velocity (TAA), mask (id-валидация) и gbuffer1 — oct-нормаль view +
-// roughness (Э2 v2: GTAO, normal-offset марша теней и TAA-валидация читают
-// нормаль листвы, а не фоновую; gbuffer0/2 остаются фоновыми —
-// deferred-мусор под forward-пикселями перекрывается forward_lit). Тело
-// материала — между маркерами %SG_BEGIN%/%SG_END% (кодоген заменяет блоком
-// графа, как у mesh.wgsl/mesh_forward.wgsl); без графа дефолтное тело =
-// семантика mesh_forward.wgsl.
-//
-// Биндинги: группа 0 — кадровая; группа 1 — световой набор shading.wgsl
-// (не читается fill-эпилогом, но декларации живут в импорте — биндим тот
-// же набор); группа 2 — геометрия (bgl_geometry_sg для графовых ресурсов).
-
+// Forward SG geometry fill writes opaque depth, velocity, identity, all
+// three GBuffer targets and the SSS profile. Group 3 holds the prepass
+// depth copy used by mesh blend, matching the main-camera color passes.
 #import "common.wgsl"
 #import "objects.wgsl"
 #import "morph.wgsl"
@@ -28,6 +16,8 @@
 @group(0) @binding(4) var material_sampler: sampler;
 @group(0) @binding(7) var material_sampler_clamp: sampler;
 @group(0) @binding(6) var material_data_tex: texture_2d_array<f32>;
+
+@group(3) @binding(0) var fade_depth: texture_depth_2d;
 
 struct VsIn {
     @location(0) pos: vec3f,
@@ -288,12 +278,13 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
     //%SG_END%
 
     // Срез альфы — как mesh_forward.wgsl (cutoff | hashed по params6).
-    if (object.params3.w > 0.0) {
+    let coverage = sg_alpha * forward_mesh_fade(fade_depth, object.params6.z, in.pos);
+    if (object.params3.w > 0.0 || object.params6.z > 0.0) {
         if (object.params6.y > 0.5) {
-            if (!guide_alpha_keep(sg_alpha, in.world)) {
+            if (!guide_alpha_keep(coverage, in.world)) {
                 discard;
             }
-        } else if (sg_alpha < object.params3.w) {
+        } else if (coverage < object.params3.w) {
             discard;
         }
     }
@@ -323,10 +314,10 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
     var mask_val = (bitcast<u32>(object.params4.w) << 1u) | MASK_BIT_FORWARD;
     // Биты 25..29 — код reflection-пробы объекта (паритет mesh.wgsl).
     mask_val |= (bitcast<u32>(object.params6.w) & MASK_PROBE_MASK) << MASK_PROBE_SHIFT;
-    if (object.params3.w > 0.0 && object.params6.y > 0.5) {
+    if ((object.params3.w > 0.0 || object.params6.z > 0.0) && object.params6.y > 0.5) {
         mask_val |= MASK_BIT_ALPHA_HASH;
     }
-    out.mask = vec4u(dither_guide_mask(mask_val, sg_alpha, in.world));
+    out.mask = vec4u(dither_guide_mask(mask_val, coverage, in.world));
     out.sss_profile = pack_sss_profile(
         sg_subsurface_weight, sg_subsurface_color,
         sg_subsurface_radius, sg_thickness,

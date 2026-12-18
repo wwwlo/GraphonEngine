@@ -4206,10 +4206,15 @@ impl FrameResources {
         let source = if forward {
             // Replace stochastic hashed coverage by its phase-invariant opaque
             // core before extracting the real material alpha path.
-            let conservative = source.replace(
-                "if (!guide_alpha_keep(sg_alpha, in.world))",
-                "if (sg_alpha < 1.0)",
-            );
+            let conservative = source
+                .replace(
+                    "let coverage = sg_alpha * forward_mesh_fade(fade_depth, object.params6.z, in.pos);",
+                    "let coverage = sg_alpha;",
+                )
+                .replace(
+                    "if (!guide_alpha_keep(coverage, in.world))",
+                    "if (coverage < 1.0)",
+                );
             let signature = "@fragment\nfn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> ForwardFillOut {";
             let (prefix, body) = conservative.split_once(signature)?;
             let (alpha, _) = body.split_once("// gbuffer1 (Э2 v2): нормаль листвы")?;
@@ -4576,6 +4581,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 Some(&self.bgl_frame),
                 Some(&self.bgl_forward_light),
                 Some(&self.bgl_geometry_sg),
+                Some(&self.bgl_fade),
             ],
             immediate_size: 0,
         });
@@ -4673,10 +4679,8 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 lit_module,
                 &lit_layout,
                 "vs_mesh",
-                // SG forward — без mesh blend (fade_depth живёт на группе 3,
-                // которой нет в 3-групповом layout варианта): entry без
-                // fade, см. mesh_forward.wgsl::fs_forward_planar.
-                "fs_forward_planar",
+                // Mesh blend coverage uses the shared depth copy in group 3.
+                "fs_forward",
                 &lit_targets,
                 lit_depth.clone(),
                 false,
@@ -4685,7 +4689,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 lit_module,
                 &lit_layout,
                 "vs_mesh_skinned",
-                "fs_forward_planar",
+                "fs_forward",
                 &lit_targets,
                 lit_depth,
                 true,
@@ -4740,7 +4744,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 },
                 fragment: Some(FragmentState {
                     module,
-                    entry_point: Some("fs_forward_planar"),
+                    entry_point: Some("fs_forward"),
                     targets: &targets,
                     compilation_options: Default::default(),
                 }),
@@ -4813,31 +4817,50 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let pipes = self.build_forward_sg_pipes(device, &lit_module, &fill_module, label, state);
         match captured_validation_error(device, guard) {
-            Some(_) => None,
+            Some(error) => {
+                log::warn!("{label} Forward fill/base: {error}");
+                None
+            }
             None => {
                 let mut pipes = pipes;
                 if crate::shader_graph::graph_requires_forward_late_resolve(graph, fns) {
-                    if let Ok(late_source) = crate::shader_graph::forward_fragment_late_source_with(
-                        graph, statics, fns, custom,
-                    ) {
-                        if crate::shader_graph::validate_wgsl(&late_source).is_ok() {
-                            let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
-                            let module = device.create_shader_module(ShaderModuleDescriptor {
-                                label: Some(&format!("{label} fwd late")),
-                                source: ShaderSource::Wgsl(
-                                    native_material_source(
-                                        device,
-                                        resolve_imports(&late_source),
-                                        NativeMaterialPass::Frame,
-                                    )
-                                    .into(),
-                                ),
-                            });
-                            let late =
-                                self.build_forward_late_sg_pipes(device, &module, label, state);
-                            if captured_validation_error(device, guard).is_none() {
-                                pipes.late = Some(late);
-                            }
+                    let compile = || -> Result<_, String> {
+                        let needed = forward_resolve_sampled_textures();
+                        let available = device.limits().max_sampled_textures_per_shader_stage;
+                        if available < needed {
+                            return Err(format!(
+                                "needs {needed} sampled textures, device allows {available}"
+                            ));
+                        }
+                        let source = crate::shader_graph::forward_fragment_late_source_with(
+                            graph, statics, fns, custom,
+                        )
+                        .map_err(|error| error.to_string())?;
+                        crate::shader_graph::validate_wgsl(&source)?;
+                        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                        let module = device.create_shader_module(ShaderModuleDescriptor {
+                            label: Some(&format!("{label} fwd late")),
+                            source: ShaderSource::Wgsl(
+                                native_material_source(
+                                    device,
+                                    resolve_imports(&source),
+                                    NativeMaterialPass::Frame,
+                                )
+                                .into(),
+                            ),
+                        });
+                        let late = self.build_forward_late_sg_pipes(device, &module, label, state);
+                        if let Some(error) = captured_validation_error(device, guard) {
+                            return Err(error);
+                        }
+                        Ok(late)
+                    };
+                    match compile() {
+                        Ok(late) => pipes.late = Some(late),
+                        Err(error) => {
+                            log::warn!(
+                                "{label} Forward resolve unavailable, keeping base: {error}"
+                            );
                         }
                     }
                 }

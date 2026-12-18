@@ -1202,14 +1202,14 @@ impl World {
             if !instance.material.base_pass || instance.transparent {
                 continue;
             }
+            // Both Deferred and Forward opaque mesh-blend receivers require
+            // prepass depth and fade_depth_copy; transparent geometry does not.
+            // The master switch already zeroes fade_distance before extraction.
+            has_fade |= instance.material.fade_distance > 0.0;
             if instance.material.forward {
                 has_forward = true;
             } else {
                 has_opaque = true;
-                // Mesh blend: the master switch has already zeroed fade
-                // distance before extraction. A faded opaque receiver needs
-                // depth_prepass plus fade_depth_copy even without Forward.
-                has_fade |= instance.material.fade_distance > 0.0;
             }
             if has_forward && has_opaque && has_fade {
                 break;
@@ -3029,6 +3029,24 @@ fn scatter_point_model(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forward_only_mesh_blend_requests_depth_copy() {
+        let mut scene = crate::scene::SceneData::demo();
+        scene.objects.retain(|o| o.name == "Пол");
+        scene.instances.clear();
+        let material = &mut scene.objects[0].material;
+        material.forward = true;
+        material.fade_distance = 0.5;
+        material.alpha_hashed = true;
+        let mut world = World::from_scene(&scene);
+        world.mesh_blend_enabled = true;
+        let snapshot = world.extract(1.0, 50.0, 0.1, 100.0);
+        assert!(snapshot.has_forward && snapshot.has_fade);
+        assert!(!snapshot.has_opaque);
+        world.mesh_blend_enabled = false;
+        assert!(!world.extract(1.0, 50.0, 0.1, 100.0).has_fade);
+    }
 
     #[test]
     fn hidden_particle_system_keeps_records_but_is_not_visible() {

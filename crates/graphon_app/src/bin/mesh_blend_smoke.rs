@@ -21,6 +21,9 @@ use graphon_app::scene::{new_scene_id, SceneData, SceneMaterial, SceneObject};
 use graphon_app::world::World;
 use graphon_render::Renderer;
 
+#[path = "mesh_blend_smoke/motion.rs"]
+mod motion;
+
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
 const FOV_DEG: f32 = 50.0;
@@ -47,6 +50,14 @@ fn render_rgba(
     let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
     let commands = renderer.render(device, queue, &snapshot, view, (WIDTH, HEIGHT), false);
     queue.submit([commands]);
+    let mut rgba = read_pixels(device, queue, target);
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    rgba
+}
+
+fn read_pixels(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture) -> Vec<u8> {
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("mesh_blend readback"),
         size: (WIDTH * HEIGHT * 4) as u64,
@@ -85,14 +96,37 @@ fn render_rgba(
         .expect("poll");
     rx.recv().expect("map callback").expect("map");
     let mapped = readback.slice(..).get_mapped_range().expect("range");
-    let mut out = vec![0u8; (WIDTH * HEIGHT * 4) as usize];
-    for (dst, src) in out.chunks_exact_mut(4).zip(mapped.chunks_exact(4)) {
-        dst[0] = src[2];
-        dst[1] = src[1];
-        dst[2] = src[0];
-        dst[3] = src[3];
+    mapped.to_vec()
+}
+
+fn read_mask(device: &wgpu::Device, queue: &wgpu::Queue, renderer: &Renderer) -> Vec<u8> {
+    let (texture, format, size) = renderer.readback_source("material mask").expect("mask");
+    assert_eq!(size, (WIDTH, HEIGHT));
+    assert_eq!(format, wgpu::TextureFormat::R32Uint);
+    read_pixels(device, queue, &texture)
+}
+
+// Only the cube uses hashed alpha. Compare identity and coverage independently
+// of lighting, post-processing noise and the floor render path.
+fn check_forward_mask(solid: &[u8], faded: &[u8]) {
+    const FORWARD: u32 = 1 << 31;
+    const HASH: u32 = 1 << 30;
+    const ID: u32 = 0x01ff_fffe;
+    let mut kept = 0;
+    let mut holes = 0;
+    for (before, after) in solid.chunks_exact(4).zip(faded.chunks_exact(4)) {
+        let before = u32::from_le_bytes(before.try_into().unwrap());
+        let after = u32::from_le_bytes(after.try_into().unwrap());
+        if after & HASH != 0 {
+            assert_ne!(after & FORWARD, 0);
+            assert_eq!(before & ID, after & ID);
+            kept += 1;
+        } else if before & ID != after & ID {
+            holes += 1;
+        }
     }
-    out
+    log::info!("Forward mask: kept={kept} holes={holes}");
+    assert!(kept > holes && holes > 1000, "missing faded coverage");
 }
 
 fn save_png(path: &Path, rgba: &[u8]) {
@@ -153,7 +187,22 @@ fn series(
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    let dir = std::path::Path::new("artifacts/mesh_blend");
+    let mode = std::env::var("GRAPHON_MESH_BLEND_FORWARD_SG").unwrap_or_default();
+    let forward_floor = mode == "all";
+    let limited = mode == "limited";
+    let late = mode == "late" || limited;
+    let forward_graph = mode == "1" || forward_floor || late || mode == "motion";
+    let dir = std::path::Path::new(if limited {
+        "artifacts/mesh_blend_limited"
+    } else if late {
+        "artifacts/mesh_blend_late"
+    } else if forward_floor {
+        "artifacts/mesh_blend_all_forward"
+    } else if forward_graph {
+        "artifacts/mesh_blend_forward_sg"
+    } else {
+        "artifacts/mesh_blend"
+    });
     std::fs::create_dir_all(dir).expect("artifacts/mesh_blend");
 
     // ── Сцена: земля-шахматка из демо + красный куб, утопленный на 0.5 м. ──
@@ -163,6 +212,7 @@ fn main() {
     scene.particles.clear();
     scene.instances.clear();
     scene.objects.retain(|o| o.name == "Пол");
+    scene.objects[0].material.forward = forward_floor;
     scene.objects.push(SceneObject {
         nav_source: false,
         sound_surfaces: Default::default(),
@@ -183,11 +233,17 @@ fn main() {
         rot_z: 0.0,
         scale: [2.0, 2.0, 2.0],
         material: SceneMaterial {
-            albedo: [0.75, 0.08, 0.08],
+            // Green fallback cannot pass the red silhouette check if SG failed.
+            albedo: if forward_graph {
+                [0.08, 0.75, 0.08]
+            } else {
+                [0.75, 0.08, 0.08]
+            },
             roughness: 0.85,
             // Fade-only hashed: cutoff = 0 — гейт среза взводится по
             // params6.z (новая ветка alpha_cut).
             alpha_hashed: true,
+            forward: forward_graph,
             fade_distance: FADE,
             ..Default::default()
         },
@@ -221,6 +277,50 @@ fn main() {
         "fade_distance пережил from_scene (to_material)"
     );
     assert!(world.instances[idx].instance.material.alpha_hashed);
+    if forward_graph {
+        use graphon_render::shader_graph::{SgEdge, SgNode, SgNodeKind};
+        let mut graph = graphon_render::ShaderGraph::new_surface("mesh blend coverage");
+        graph.nodes.push(SgNode::new(
+            2,
+            [0.0; 2],
+            SgNodeKind::ConstantColor {
+                value: [0.75, 0.08, 0.08],
+            },
+        ));
+        graph.edges.push(SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0,
+        });
+        if late {
+            // Exercise the current-frame screen layout with SSR disabled.
+            graph
+                .nodes
+                .push(SgNode::new(3, [0.0; 2], SgNodeKind::SampleSsr));
+            graph.edges.push(SgEdge {
+                from_node: 3,
+                from_port: 0,
+                to_node: 1,
+                to_port: 3,
+            });
+            graph.set_vertex_module_source(Some(
+                "fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {
+                    var result = graphon_vertex_identity(v);
+                    result.position.x += 0.125;
+                    return result;
+                }",
+            ));
+        }
+        let uid = new_scene_id();
+        world.shader_graphs.insert(uid, graph);
+        let object = &mut world.instances[idx].instance;
+        object.material.shader = uid;
+        for surface in object.surface_mats.values_mut() {
+            surface.material.shader = uid;
+        }
+        world.touch();
+    }
 
     // Мутация fade между сериями: рендер идёт через МАТЕРИАЛИЗОВАННЫЙ
     // surface-оверрайд (materialize_surface_materials клонирует базовый
@@ -242,9 +342,18 @@ fn main() {
         ..Default::default()
     }))
     .expect("нет GPU-адаптера");
+    let mut required_limits = graphon_gfx::desktop_limits(&adapter);
+    if limited {
+        // Reproduce the previous desktop device limit on the same GPU.
+        required_limits.max_sampled_textures_per_shader_stage = 32;
+    }
+    log::info!(
+        "fragment texture limit={}",
+        required_limits.max_sampled_textures_per_shader_stage
+    );
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("mesh_blend device"),
-        required_limits: graphon_gfx::desktop_limits(&adapter),
+        required_limits,
         ..Default::default()
     }))
     .expect("нет устройства");
@@ -283,6 +392,11 @@ fn main() {
 
     // (1) fade вкл (дефолт мира).
     pose(&mut world);
+    if mode == "motion" {
+        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        motion::check(snapshot, &device, &queue, &mut renderer, &view);
+        return;
+    }
     let fade_on = series(
         &mut world,
         &device,
@@ -293,6 +407,20 @@ fn main() {
         10,
     );
     save_png(&dir.join("fade_on.png"), &fade_on);
+    if forward_graph {
+        let report = renderer.take_frame_report().expect("frame report");
+        let ran = |pass: &str| {
+            report
+                .stages
+                .iter()
+                .any(|stage| stage.sub_passes.iter().any(|name| name == pass))
+        };
+        assert!(ran("forward lit"));
+        let resolved = ran("forward opaque resolve");
+        log::info!("Forward opaque resolve={resolved}");
+        assert_eq!(resolved, late && !limited, "unexpected SG resolve");
+    }
+    let faded_mask = forward_graph.then(|| read_mask(&device, &queue, &renderer));
 
     // (2) fade выкл мутацией материала (fade_distance = 0).
     set_fade(&mut world, idx, 0.0);
@@ -307,6 +435,9 @@ fn main() {
         6,
     );
     save_png(&dir.join("fade_off.png"), &fade_off);
+    if let Some(mask) = faded_mask {
+        check_forward_mask(&read_mask(&device, &queue, &renderer), &mask);
+    }
     // Контрольная пара того же состояния — собственный шум temporal-стека
     // (GI/SSR-аккумуляторы) для толеранса паритета в (в).
     let fade_off_b = series(
@@ -410,5 +541,5 @@ fn main() {
         "при z_prepass_enabled=false фейд сломан: diff={forced_vs_on}"
     );
 
-    log::info!("mesh_blend_smoke: OK; PNG — artifacts/mesh_blend/");
+    log::info!("mesh_blend_smoke: OK; PNG — {}", dir.display());
 }

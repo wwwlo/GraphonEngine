@@ -606,6 +606,18 @@ fn guide_alpha_keep(alpha: f32, world: vec3f) -> bool {
     return frame_hashed_alpha_keep(alpha, world);
 }
 
+// Shared coverage ramp for Forward SG fill, base and late resolve.
+fn forward_mesh_fade(depth_map: texture_depth_2d, fd: f32, frag_pos: vec4f) -> f32 {
+    if (fd <= 0.0) {
+        return 1.0;
+    }
+    let d = textureLoad(depth_map, vec2i(frag_pos.xy), 0);
+    if (d >= 1.0) {
+        return 1.0;
+    }
+    return clamp((linear_depth(d) - linear_depth(frag_pos.z)) / fd, 0.0, 1.0);
+}
+
 fn dither_guide_mask(mask: u32, alpha: f32, world: vec3f) -> u32 {
     if frame.dither.z < 0.5 { return mask; }
     var result = mask & 0xc1fffffeu;

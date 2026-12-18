@@ -39,22 +39,6 @@
 // fade_depth не объявляет — неиспользуемый биндинг не требуется).
 @group(3) @binding(0) var fade_depth: texture_depth_2d;
 
-// Mesh blend (depth fade): линейная рампа покрытия по разнице view-глубин
-// (паритет с mesh.wgsl — тот же хелпер, та же копия глубины). Fade-инстансы
-// forward-пути в prepass не попадают вовсе (регион Forward), self-hit нет.
-// textureLoad — без производных, ветка по params6.z легальна.
-fn mesh_blend_fade(object: Object, frag_pos: vec4f) -> f32 {
-    let fd = object.params6.z;
-    if (fd <= 0.0) {
-        return 1.0;
-    }
-    let d = textureLoad(fade_depth, vec2i(frag_pos.xy), 0);
-    if (d >= 1.0) {
-        return 1.0;
-    }
-    return clamp((linear_depth(d) - linear_depth(frag_pos.z)) / fd, 0.0, 1.0);
-}
-
 struct VsIn {
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
@@ -201,7 +185,7 @@ fn fs_forward(in: VsOutForward, @builtin(front_facing) ff: bool) -> @location(0)
     // fs_forward_planar не ссылается на fade_depth, и его 3-групповой
     // layout (planar-зеркало, SG forward-варианты) остаётся валидным.
     let object = instances[in.obj];
-    let fade = mesh_blend_fade(object, in.pos);
+    let fade = forward_mesh_fade(fade_depth, object.params6.z, in.pos);
     return fs_forward_impl(in, ff, fade);
 }
 

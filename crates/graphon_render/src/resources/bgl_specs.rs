@@ -1987,8 +1987,27 @@ pub(super) fn bgl_sg_screen_indirect_entries() -> Vec<BindGroupLayoutEntry> {
         color_tex_entry(14, false), // penumbra / hit distance
         color_tex_entry(15, false), // raw CSM visibility
         color_tex_entry(16, false), // combined resolved visibility
+        depth_tex_entry(17),        // Forward late mesh blend
     ]
 }
+/// wgpu validates every layout entry, including unused shader bindings.
+pub(super) fn forward_resolve_sampled_textures() -> u32 {
+    [
+        bgl_frame_entries(),
+        bgl_forward_light_entries(),
+        bgl_geometry_sg_entries(),
+        bgl_sg_screen_indirect_entries(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|entry| {
+        entry.visibility.contains(wgpu::ShaderStages::FRAGMENT)
+            && matches!(entry.ty, BindingType::Texture { .. })
+    })
+    .map(|entry| entry.count.map_or(1, |count| count.get()))
+    .sum()
+}
+
 /// `bgl ssr fallback` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_ssr_fallback_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
@@ -2691,9 +2710,15 @@ mod tests {
     ];
 
     #[test]
+    fn forward_resolve_accounts_for_all_fragment_textures() {
+        assert_eq!(forward_resolve_sampled_textures(), 2 + 10 + 5 + 18);
+    }
+
+    #[test]
     fn vgsf_late_layout_has_unique_bindings() {
         let entries = bgl_sg_screen_indirect_entries();
-        assert_eq!(entries.len(), 17);
+        assert_eq!(entries.len(), 18);
+        assert_eq!(entries[17], depth_tex_entry(17));
         for binding in 12..=16 {
             let entry = entries.iter().find(|e| e.binding == binding).unwrap();
             assert_eq!(entry.visibility, wgpu::ShaderStages::FRAGMENT);

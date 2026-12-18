@@ -198,7 +198,18 @@ fn main() {
     });
 
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
-    let scene = SceneData::from_ges_str(SCENE_YAML, &reg).expect("встроенная сцена");
+    let forward = std::env::var("GRAPHON_FORWARD_OPAQUE_SMOKE").as_deref() == Ok("1");
+    let opaque_scene = |yaml: &str| {
+        let mut scene = SceneData::from_ges_str(yaml, &reg).expect("opaque tessellation scene");
+        if forward {
+            for object in &mut scene.objects {
+                object.material.forward = true;
+            }
+        }
+        scene
+    };
+    println!("Opaque tessellation forward={forward}");
+    let scene = opaque_scene(SCENE_YAML);
     let mut world = World::from_scene_in(&scene, &reg);
     // Изоляция геометрии: пост-эффекты/накопления не нужны — кадры серии
     // должны быть бит-в-бит повторяемыми.
@@ -212,7 +223,11 @@ fn main() {
     world.fog_enabled = false;
     world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
 
-    let artifacts = std::path::Path::new("artifacts/tess_smoke");
+    let artifacts = std::path::Path::new(if forward {
+        "artifacts/tess_smoke_forward"
+    } else {
+        "artifacts/tess_smoke"
+    });
     std::fs::create_dir_all(artifacts).expect("artifacts dir");
 
     // Серия B: плоскость без тесселяции (базовая геометрия). Материал
@@ -319,7 +334,7 @@ fn main() {
       texture_height: { uid: 844778974777449484, path: \"textures/tess_bumps_p.png\" }",
         1,
     );
-    let scene_e = SceneData::from_ges_str(&yaml_e, &reg).expect("сцена E");
+    let scene_e = opaque_scene(&yaml_e);
     let mut world_e = World::from_scene_in(&scene_e, &reg);
     // Эффекты ВКЛЮЧЕНЫ (как в screenshot-бине: дефолты мира) — серия E
     // тестирует stage2+texture именно в этой конфигурации.
@@ -371,7 +386,7 @@ fn main() {
     // Серия E2: пересоздание мира при живом рендерере (как screenshot-бин:
     // он грузит сцену заново для каждого debug-вида). Если тесс-состояние
     // залипает по старым буферам — здесь осколки.
-    let scene_e2 = SceneData::from_ges_str(&yaml_e, &reg).expect("сцена E2");
+    let scene_e2 = opaque_scene(&yaml_e);
     let mut world_e2 = World::from_scene_in(&scene_e2, &reg);
     world_e2.shadows_enabled = false;
     world_e2.taa_enabled = false;
@@ -407,7 +422,7 @@ fn main() {
     // Серия E3: 6 миров подряд (как screenshot-бин: мир на каждый debug-вид) —
     // залипание состояний/поколений при многократной перезагрузке.
     for round in 0..6 {
-        let scene_r = SceneData::from_ges_str(&yaml_e, &reg).expect("сцена E3");
+        let scene_r = opaque_scene(&yaml_e);
         let mut world_r = World::from_scene_in(&scene_r, &reg);
         world_r.shadows_enabled = false;
         world_r.taa_enabled = false;
@@ -443,7 +458,7 @@ fn main() {
     // Серия E4: debug-view override (режим 44) между рендерами — как
     // screenshot-бин, перебирающий виды на одном рендерере.
     {
-        let scene_r = SceneData::from_ges_str(&yaml_e, &reg).expect("сцена E4");
+        let scene_r = opaque_scene(&yaml_e);
         let mut world_r = World::from_scene_in(&scene_r, &reg);
         world_r.shadows_enabled = false;
         world_r.taa_enabled = false;

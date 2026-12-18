@@ -28,6 +28,11 @@ fn play_tearing_world() -> (World, u64, graphon_render::mesh::MeshId) {
         .expect("repository asset root");
     let registry = AssetRegistry::scan(Path::new(ASSETS_ROOT));
     let mut scene = SceneData::demo();
+    // Isolate the split surface from the other demo meshes and particles.
+    scene.objects.truncate(1);
+    scene.instances.clear();
+    scene.particles.clear();
+    scene.decals.clear();
     let object = scene.objects.first_mut().expect("demo object");
     let entity = object.id;
     object.mesh = "file:assets/deformables/presets/cloth.gltf#cloth".into();
@@ -214,6 +219,7 @@ fn stage14_dynamic_split_renders_through_stage22() {
 
     // First exercise the real Stage 14 Play owner and damage-capable solver
     // allocation. At t=0 no fracture is required for this initialization gate.
+    world.set_free_camera(glam::vec3(0.0, 1.5, 0.5), glam::Vec3::ZERO);
     let mut snapshot = world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 100.0);
     snapshot.time_s = 0.0;
     let mut runtime = ClothGpuRuntime::default();
@@ -241,6 +247,10 @@ fn stage14_dynamic_split_renders_through_stage22() {
         normals.push([v[3], v[4], v[5], 0.0]);
         tangents.push([v[8], v[9], v[10], v[11]]);
     }
+    println!(
+        "split positions={positions:?} camera={:?}",
+        snapshot.camera.view
+    );
     let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
     let make = |label: &str, data: &[[f32; 4]]| {
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -315,4 +325,73 @@ fn stage14_dynamic_split_renders_through_stage22() {
         pollster::block_on(modifier_validation.pop()).is_none(),
         "fractured cloth post-modifier must validate across raster, shadow, motion and RT"
     );
+
+    // Reuse the published split and post-solver modifier on the Forward path.
+    // The test surface is the only Forward object. Read its actual coverage,
+    // since an empty draw would pass wgpu validation as well.
+    for instance in &mut snapshot.instances {
+        instance.material.forward = instance.mesh == frame.mesh;
+        println!(
+            "cloth forward={} model={:?} transparent={} base={} sectioned={}",
+            instance.material.forward,
+            instance.model,
+            instance.transparent,
+            instance.material.base_pass,
+            instance.sectioned
+        );
+    }
+    snapshot.has_forward = snapshot.instances.iter().any(|i| i.material.forward);
+    assert!(snapshot.has_forward);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    queue.submit([renderer.render(&device, &queue, &snapshot, &view, SIZE, false)]);
+    let report = renderer.take_frame_report().expect("Forward frame report");
+    for name in ["forward lit", "deformable per-vertex motion"] {
+        assert!(
+            report
+                .stages
+                .iter()
+                .any(|stage| stage.sub_passes.iter().any(|pass| pass == name)),
+            "missing {name}"
+        );
+    }
+    let (mask, format, size) = renderer.readback_source("material mask").expect("mask");
+    assert_eq!(format, wgpu::TextureFormat::R32Uint);
+    assert_eq!(size, SIZE);
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("split cloth mask"),
+        size: u64::from(SIZE.0 * SIZE.1 * 4),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        mask.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(SIZE.0 * 4),
+                rows_per_image: None,
+            },
+        },
+        mask.size(),
+    );
+    queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    readback
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    assert_eq!(
+        pollster::block_on(validation.pop()).map(|e| e.to_string()),
+        None
+    );
+    rx.recv().unwrap().unwrap();
+    let mapped = readback.slice(..).get_mapped_range().unwrap();
+    let covered = mapped
+        .chunks_exact(4)
+        .filter(|pixel| pixel[3] & 0x80 != 0)
+        .count();
+    println!("Forward split cloth pixels={covered}");
+    assert!(covered > 0, "missing Forward split cloth");
 }

@@ -212,6 +212,18 @@ HDR Post Processing / Tone Mapping / UI / Present
 - Критерий: карта зависимостей, список циклов/рисков и воспроизводимый baseline (либо явно зарегистрированный blocker).
 
 ### Этап 2. Forward Geometry Prepass
+
+14.12.2026 — этап открыт. Исправлена потеря покрытия mesh blend у Forward
+при нулевом cutoff и отсутствии Deferred. В `mesh_blend_smoke` режимы
+`GRAPHON_MESH_BLEND_FORWARD_SG=1` и `all` проверяют Deferred и Forward пол,
+маску R32Uint, сохранение ID, отключение mesh blend и принудительный prepass.
+Режимы `late` и `limited` проверяют граф со смещением вершин и нодой SSR
+при выключенном SSR, с нативным лимитом текстур и с лимитом 32.
+Отдельно проверены статическая двусторонняя ткань и тесселяция
+(`GRAPHON_FORWARD_OPAQUE_SMOKE=0/1` для `cloth_two_sided_smoke` и
+`tess_smoke`), паритет фаз hashed alpha на листве. Остаётся GPU-проверка
+анимированного skin/morph, динамической ткани и смены топологии.
+
 - [ ] Гарантировать корректные depth, normal, roughness, metallic, albedo/F0, motion vectors, object ID/mask, material classification и параметры indirect для всех нужных потребителей; не требовать полного G-Buffer, если достаточно компактного контракта.
 - [ ] Согласовать Alpha Test/Hash, LOD, Skinning, Morph, Cloth, Tessellation, Vertex Displacement и пользовательские vertex-варианты между depth/fill/shading/shadow.
 - Критерий: достоверные данные Forward в SSR/GI/AO/temporal без ложных пикселей и расхождения покрытия.

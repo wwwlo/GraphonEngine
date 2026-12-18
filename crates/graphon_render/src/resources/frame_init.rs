@@ -1087,7 +1087,11 @@ impl FrameResources {
 
         let bgl_sg_forward_vgsf = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl SG forward VGSF"),
-            entries: &bgl_sg_screen_indirect_entries()[12..],
+            entries: &[
+                bgl_fade_entries().as_slice(),
+                &bgl_sg_screen_indirect_entries()[12..17],
+            ]
+            .concat(),
         });
 
         let mut result = Self {

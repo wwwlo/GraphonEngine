@@ -1,0 +1,4 @@
+﻿$env:CARGO_MANIFEST_DIR=(Resolve-Path crates/graphon_app).Path; $messages=cargo build -q -p graphon_app --lib --message-format=json | ForEach-Object {ConvertFrom-Json $_}; $deps=$messages | Where-Object { $_.reason -eq "compiler-artifact" -and $_.target.name -in @("graphon_app","graphon_render","graphon_gfx","graphon_deform","wgpu","glam","pollster") }; $flags=@(); foreach($dep in $deps){$lib=$dep.filenames | Where-Object { $_ -like "*.rlib" } | Select-Object -First 1; if($lib){$flags+="--extern"; $flags+=($dep.target.name+"="+$lib)}}; foreach($msg in $messages){foreach($path in $msg.linked_paths){if($path){$flags+="-L"; $flags+=$path}}}; rustc --test --edition=2021 crates/graphon_app/tests/deformable_stage14.rs -L dependency=target/debug/deps @flags -o artifacts/forward_stage14.exe
+exit=0
+if ($LASTEXITCODE -eq 0) { .\artifacts\forward_stage14.exe --include-ignored --test-threads=1 --nocapture }
+exit=101
