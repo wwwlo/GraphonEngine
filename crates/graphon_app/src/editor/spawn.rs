@@ -1492,28 +1492,14 @@ fn texture_layer_of_libs(
     if let Some(layer) = loaded {
         return layer;
     }
-    let Ok((rgba, w, h, mips)) = crate::texture_import::load_texture_for_library(key) else {
+    let Ok(asset) = crate::texture_import::load_material_asset(key) else {
         log::warn!("текстура {key}: файл не читается — слой не назначен");
         return 0;
     };
     let len = if data {
-        crate::texture_import::push_texture_into_library(
-            textures_data,
-            key.to_string(),
-            &rgba,
-            w,
-            h,
-            &mips,
-        )
+        textures_data.push_asset(asset)
     } else {
-        crate::texture_import::push_texture_into_library(
-            textures,
-            key.to_string(),
-            &rgba,
-            w,
-            h,
-            &mips,
-        )
+        textures.push_asset(asset)
     };
     log::info!("текстура {key} добавлена в библиотеку (спавн)");
     len

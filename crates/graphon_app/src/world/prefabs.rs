@@ -649,17 +649,10 @@ impl World {
                 if textures.id_of(tex_ref).is_some() {
                     continue;
                 }
-                match crate::texture_import::load_texture_for_library(tex_ref) {
-                    Ok((rgba, w, h, mips)) => {
-                        log::info!("текстура «{tex_ref}»: {w}×{h} → слой {}", textures.len());
-                        crate::texture_import::push_texture_into_library(
-                            &mut *textures,
-                            tex_ref.to_string(),
-                            &rgba,
-                            w,
-                            h,
-                            &mips,
-                        );
+                match crate::texture_import::load_material_asset(tex_ref) {
+                    Ok(asset) => {
+                        log::info!("текстура «{tex_ref}» → слой {}", textures.len());
+                        textures.push_asset(asset);
                     }
                     Err(e) => log::warn!("{e} — материал останется без текстуры"),
                 }
@@ -671,17 +664,10 @@ impl World {
                 if textures.id_of(tex_ref).is_some() {
                     continue;
                 }
-                match crate::texture_import::load_texture_for_library(tex_ref) {
-                    Ok((rgba, w, h, mips)) => {
-                        log::info!("карта «{tex_ref}»: {w}×{h} → data-слой {}", textures.len());
-                        crate::texture_import::push_texture_into_library(
-                            &mut *textures,
-                            tex_ref.to_string(),
-                            &rgba,
-                            w,
-                            h,
-                            &mips,
-                        );
+                match crate::texture_import::load_material_asset(tex_ref) {
+                    Ok(asset) => {
+                        log::info!("карта «{tex_ref}» → data-слой {}", textures.len());
+                        textures.push_asset(asset);
                     }
                     Err(e) => log::warn!("{e} — материал останется без data-карты"),
                 }

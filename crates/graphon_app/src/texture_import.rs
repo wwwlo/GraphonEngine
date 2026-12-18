@@ -8,10 +8,7 @@
 //! смены uid: реимпорт пересобирает `.gtex`, ссылки живут.
 //!
 //! shortcut: HDR-исходники (.exr) ресайзятся и мипятся box-фильтром без
-//! sharpen/blur (f32-варианты фильтров не писаны); BC7/BC6H и мобильные
-//! ASTC/ETC не кодируются — «Высокое качество» совпадает с обычным;
-//! апгрейд — крейт-энкодер и f32-фильтры, когда понадобится HDR-пайплайн
-//! в материалах (сейчас HDR — только небо).
+//! sharpen/blur. Высокое качество включает BC7 и BC6H для подходящих карт.
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +17,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset_ids::{self, MetaRecord};
 use crate::tex_codec::{self, GtexFormat, GtexImage, GtexLevel, MipFilter};
+use graphon_render::textures::{
+    NativeTextureFormat, NativeTextureMip, NativeTexturePayload, TextureAsset, TexturePixels,
+};
 
 /// Версия правил tex-конверсии: правка пайплайна (контейнер/кодеки/семантика
 /// пресетов) — bump, старые `.gtex` перегенерируются по .meta.
@@ -208,6 +208,13 @@ pub fn tex_settings_fingerprint(s: &TextureSettings) -> u64 {
     bytes.push(u8::from(s.invert_g));
     bytes.push(u8::from(s.gamma_mips));
     bytes.extend_from_slice(s.quality.as_bytes());
+    // Only invalidate imports whose high-quality codec changed.
+    if matches!(
+        target_format(s, false),
+        GtexFormat::Bc6hUfloat | GtexFormat::Bc7
+    ) {
+        bytes.extend_from_slice(b"bc67-v1");
+    }
     fnv1a(&bytes)
 }
 
@@ -514,11 +521,16 @@ fn target_format(settings: &TextureSettings, has_alpha: bool) -> GtexFormat {
         return GtexFormat::Rgba8;
     }
     if settings.preset() == TexPreset::Hdr {
-        return GtexFormat::Rgba16f;
+        return if settings.quality == "high" && !has_alpha {
+            GtexFormat::Bc6hUfloat
+        } else {
+            GtexFormat::Rgba16f
+        };
     }
     match settings.preset() {
         TexPreset::Normal => GtexFormat::Bc5,
         TexPreset::Ao | TexPreset::Parallax | TexPreset::Mask => GtexFormat::Bc4,
+        _ if settings.quality == "high" => GtexFormat::Bc7,
         TexPreset::Shading | TexPreset::Specular => GtexFormat::Bc3,
         _ => {
             if has_alpha {
@@ -537,10 +549,35 @@ pub fn build_gtex(source: &Path, settings: &TextureSettings) -> Result<GtexImage
     let srgb = settings.effective_srgb();
     let (raw_levels, w, h) = source_levels(source, settings)?;
     let has_alpha = raw_levels.first().is_some_and(|(_, _, d)| match d {
-        TexData::U8(data) => data.chunks_exact(4).any(|p| p[3] < 250),
-        TexData::F32(data) => data.iter().skip(3).step_by(4).any(|a| *a < 0.98),
+        TexData::U8(data) => data.chunks_exact(4).any(|p| {
+            if preset == TexPreset::Hdr {
+                p[3] != 255
+            } else {
+                p[3] < 250
+            }
+        }),
+        TexData::F32(data) => data.iter().skip(3).step_by(4).any(|a| {
+            if preset == TexPreset::Hdr {
+                *a != 1.0
+            } else {
+                *a < 0.98
+            }
+        }),
     });
-    let format = target_format(settings, has_alpha);
+    let mut format = target_format(settings, has_alpha);
+    if format == GtexFormat::Bc6hUfloat
+        && raw_levels
+            .iter()
+            .any(|(_, _, d)| matches!(d,TexData::F32(f) if f.iter().any(|v|*v<0.)))
+    {
+        format = GtexFormat::Bc6hFloat;
+    }
+    if (w % 4 != 0 || h % 4 != 0)
+        && matches!(format, GtexFormat::Bc6hFloat | GtexFormat::Bc6hUfloat)
+    {
+        format = GtexFormat::Rgba16f;
+    }
+    let srgb = srgb && !matches!(format, GtexFormat::Bc6hFloat | GtexFormat::Bc6hUfloat);
     let levels = raw_levels
         .into_iter()
         .map(|(lw, lh, data)| {
@@ -549,6 +586,13 @@ pub fn build_gtex(source: &Path, settings: &TextureSettings) -> Result<GtexImage
                 (GtexFormat::Rgba8, TexData::F32(f)) => f32_to_u8(&f),
                 (GtexFormat::Rgba16f, TexData::F32(f)) => f32_to_f16(&f),
                 (GtexFormat::Rgba16f, TexData::U8(bytes)) => u8_to_f16(&bytes),
+                (GtexFormat::Bc6hUfloat | GtexFormat::Bc6hFloat, data) => {
+                    let f = match data {
+                        TexData::F32(f) => f,
+                        TexData::U8(b) => b.into_iter().map(|v| v as f32 / 255.).collect(),
+                    };
+                    tex_codec::encode_bc6h(&f, lw, lh, format == GtexFormat::Bc6hFloat)
+                }
                 (_, data) => {
                     let bytes = match data {
                         TexData::U8(bytes) => bytes,
@@ -558,6 +602,7 @@ pub fn build_gtex(source: &Path, settings: &TextureSettings) -> Result<GtexImage
                         GtexFormat::Bc1 => tex_codec::encode_bc1(&bytes, lw, lh),
                         GtexFormat::Bc3 => tex_codec::encode_bc3(&bytes, lw, lh),
                         GtexFormat::Bc4 => tex_codec::encode_bc4(&bytes, lw, lh),
+                        GtexFormat::Bc7 => tex_codec::encode_bc7(&bytes, lw, lh),
                         _ => tex_codec::encode_bc5(&bytes, lw, lh),
                     }
                 }
@@ -842,18 +887,24 @@ pub fn ensure_gtex(source: &Path) -> Result<PathBuf, String> {
 
 /// Декод уровня `.gtex` в RGBA8 (BC-блоки/16f → байты библиотеки).
 pub fn decode_level_rgba8(format: GtexFormat, level: &GtexLevel) -> Vec<u8> {
-    let (w, h) = (level.width, level.height);
+    decode_pixels(format, level.width, level.height, &level.data)
+}
+
+fn decode_pixels(format: GtexFormat, w: u32, h: u32, bytes: &[u8]) -> Vec<u8> {
     match format {
         GtexFormat::Rgba8 => {
-            let mut data = level.data.clone();
+            let mut data = bytes.to_vec();
             data.resize((w * h * 4) as usize, 255);
             data
         }
-        GtexFormat::Rgba16f => tex_codec::decode_rgba16f_to_rgba8(&level.data, w, h),
-        GtexFormat::Bc1 => tex_codec::decode_bc1(&level.data, w, h),
-        GtexFormat::Bc3 => tex_codec::decode_bc3(&level.data, w, h),
-        GtexFormat::Bc4 => tex_codec::decode_bc4(&level.data, w, h),
-        GtexFormat::Bc5 => tex_codec::decode_bc5(&level.data, w, h),
+        GtexFormat::Rgba16f => tex_codec::decode_rgba16f_to_rgba8(bytes, w, h),
+        GtexFormat::Bc1 => tex_codec::decode_bc1(bytes, w, h),
+        GtexFormat::Bc3 => tex_codec::decode_bc3(bytes, w, h),
+        GtexFormat::Bc4 => tex_codec::decode_bc4(bytes, w, h),
+        GtexFormat::Bc5 => tex_codec::decode_bc5(bytes, w, h),
+        GtexFormat::Bc6hFloat | GtexFormat::Bc6hUfloat | GtexFormat::Bc7 => {
+            tex_codec::decode_bc67(format, bytes, w, h)
+        }
     }
 }
 
@@ -883,6 +934,10 @@ pub fn load_texture_at(
         return crate::gltf::load_png_rgba(&resolved.to_string_lossy())
             .map(|(rgba, w, h)| (rgba, w, h, Vec::new()));
     }
+    Ok(decode_for_library(&read_runtime(resolved)?))
+}
+
+fn read_runtime(resolved: &Path) -> Result<GtexImage, String> {
     // Б1 (билд): source не входит в data/ — читаем готовый .gtex из
     // .runtimes; uid — uids.map (Б6), фолбэк — .meta-сайдкар (старые билды).
     if !resolved.is_file() {
@@ -896,12 +951,12 @@ pub fn load_texture_at(
         let image = tex_codec::read_gtex(&gtex).ok_or_else(|| {
             format!("{gtex:?}: битый/отсутствующий .gtex (источника в билде нет)")
         })?;
-        return Ok(decode_for_library(&image));
+        return Ok(image);
     }
     let gtex_path = ensure_gtex(resolved)?;
     let image =
         tex_codec::read_gtex(&gtex_path).ok_or_else(|| format!("{gtex_path:?}: битый .gtex"))?;
-    Ok(decode_for_library(&image))
+    Ok(image)
 }
 
 /// Готов ли существующий runtime `.gtex` к чтению без пересборки и записи
@@ -947,35 +1002,31 @@ fn runtime_settings(resolved: &Path) -> Option<(asset_ids::MetaRecord, TextureSe
     Some((record, settings, gtex))
 }
 
-/// Read the unmodified runtime mip blocks for native physical GPU pools.
-/// The legacy RGBA decode remains the rendering fallback until Shader Graph
-/// descriptors are switched to the logical->physical mapping.
-pub fn native_texture_for_library(
-    key: &str,
-) -> Option<graphon_render::textures::NativeTexturePayload> {
-    native_texture_at(&crate::gltf::resolve_asset_path(key))
+pub fn load_material_asset(key: &str) -> Result<TextureAsset, String> {
+    load_material_asset_at(key, &crate::gltf::resolve_asset_path(key))
 }
 
-pub fn native_texture_at(
-    resolved: &Path,
-) -> Option<graphon_render::textures::NativeTexturePayload> {
-    use graphon_render::textures::{NativeTextureFormat, NativeTextureMip, NativeTexturePayload};
-    let ext = resolved.extension()?.to_str()?.to_ascii_lowercase();
+pub fn load_material_asset_at(key: &str, resolved: &Path) -> Result<TextureAsset, String> {
+    let ext = resolved
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if !SOURCE_EXTS.contains(&ext.as_str()) {
-        return None;
+        let (rgba, w, h, _) = load_texture_at(resolved)?;
+        return Ok(TextureAsset::from_rgba(key.into(), &rgba, w, h));
     }
-    let gtex_path = if resolved.is_file() {
-        let (record, settings, runtime) = runtime_settings(resolved)?;
-        if !tex_runtime_fresh(&record, &settings, &runtime) {
-            return None;
-        }
-        runtime
-    } else {
-        let uid = asset_ids::global_uid_of(resolved)
-            .or_else(|| asset_ids::read_meta(resolved).map(|meta| meta.uid))?;
-        runtime_gtex_path(resolved, uid)
-    };
-    let image = tex_codec::read_gtex(&gtex_path)?;
+    asset_from_image(key, read_runtime(resolved)?)
+}
+
+fn asset_from_image(key: &str, image: GtexImage) -> Result<TextureAsset, String> {
+    // Unaligned BC bases cannot be allocated by wgpu. Keep the CPU route
+    // for legacy imports using original (non-block-aligned) resolution.
+    if image.format.bytes_per_block_px().1 == 16 && (image.width % 4 != 0 || image.height % 4 != 0)
+    {
+        let (rgba, w, h, _) = decode_for_library(&image);
+        return Ok(TextureAsset::from_rgba(key.into(), &rgba, w, h));
+    }
     let format = match image.format {
         GtexFormat::Rgba8 => NativeTextureFormat::Rgba8,
         GtexFormat::Rgba16f => NativeTextureFormat::Rgba16Float,
@@ -983,6 +1034,9 @@ pub fn native_texture_at(
         GtexFormat::Bc3 => NativeTextureFormat::Bc3,
         GtexFormat::Bc4 => NativeTextureFormat::Bc4,
         GtexFormat::Bc5 => NativeTextureFormat::Bc5,
+        GtexFormat::Bc6hFloat => NativeTextureFormat::Bc6hFloat,
+        GtexFormat::Bc6hUfloat => NativeTextureFormat::Bc6hUfloat,
+        GtexFormat::Bc7 => NativeTextureFormat::Bc7,
     };
     let native = NativeTexturePayload {
         format,
@@ -997,89 +1051,104 @@ pub fn native_texture_at(
             })
             .collect(),
     };
-    native.validate().ok()?;
-    Some(native)
+    TextureAsset::encoded(key.into(), native, decode_native)
+        .map(|asset| asset.with_hdr_fallback(decode_hdr_payload))
+        .map_err(|e| format!("{key}: {e}"))
 }
 
-/// Insert a texture into the logical library and retain the original encoded
-/// bytes in the same slot. A missing/stale runtime simply uses RGBA fallback.
-pub fn push_texture_into_library(
-    library: &mut graphon_render::textures::TextureLibrary,
-    name: String,
-    rgba: &[u8],
-    width: u32,
-    height: u32,
-    mips: &[(u32, u32, Vec<u8>)],
-) -> u32 {
-    let native = native_texture_for_library(&name);
-    let id = library.push_mips(name, rgba, width, height, mips);
-    if let Some(native) = native {
-        if let Err(error) = library.set_native_texture(id, Some(native)) {
-            log::warn!("native physical texture rejected for layer {id}: {error}");
-        }
+fn decode_hdr_payload(payload: &NativeTexturePayload) -> NativeTexturePayload {
+    let signed = payload.format == NativeTextureFormat::Bc6hFloat;
+    let mips = payload
+        .mips
+        .iter()
+        .map(|m| {
+            let mut bytes = vec![0; m.width as usize * m.height as usize * 8];
+            let cols = m.width.div_ceil(4);
+            for (index, block) in m.bytes.chunks_exact(16).enumerate() {
+                let rgb = rustbcx::bc6h::unpack_bc6h_half(block.try_into().unwrap(), signed);
+                for (i, [r, g, b]) in rgb.into_iter().enumerate() {
+                    let x = index as u32 % cols * 4 + i as u32 % 4;
+                    let y = index as u32 / cols * 4 + i as u32 / 4;
+                    if x < m.width && y < m.height {
+                        let offset = ((y * m.width + x) * 8) as usize;
+                        for (dst, channel) in bytes[offset..offset + 8]
+                            .chunks_exact_mut(2)
+                            .zip([r, g, b, 0x3c00])
+                        {
+                            dst.copy_from_slice(&channel.to_le_bytes());
+                        }
+                    }
+                }
+            }
+            NativeTextureMip {
+                width: m.width,
+                height: m.height,
+                bytes,
+            }
+        })
+        .collect();
+    NativeTexturePayload {
+        format: NativeTextureFormat::Rgba16Float,
+        srgb: false,
+        mips,
     }
-    id
 }
 
-/// Hot-reimport preserves its logical ID and changes/retires physical residency
-/// according to the new encoded format without leaking old pool slots.
-pub fn replace_texture_in_library(
-    library: &mut graphon_render::textures::TextureLibrary,
-    layer: usize,
-    name: &str,
-    rgba: &[u8],
-    width: u32,
-    height: u32,
-    mips: &[(u32, u32, Vec<u8>)],
-) -> bool {
-    let native = native_texture_for_library(name);
-    if !library.replace_layer_mips(layer, rgba, width, height, mips) {
-        return false;
-    }
-    if let Some(native) = native {
-        if let Err(error) = library.set_native_texture(layer as u32, Some(native)) {
-            log::warn!("native physical texture reimport rejected for layer {layer}: {error}");
-        }
-    }
-    true
+fn decode_native(payload: &NativeTexturePayload) -> TexturePixels {
+    let format = match payload.format {
+        NativeTextureFormat::Rgba8 => GtexFormat::Rgba8,
+        NativeTextureFormat::Rgba16Float => GtexFormat::Rgba16f,
+        NativeTextureFormat::Bc1 => GtexFormat::Bc1,
+        NativeTextureFormat::Bc3 => GtexFormat::Bc3,
+        NativeTextureFormat::Bc4 => GtexFormat::Bc4,
+        NativeTextureFormat::Bc5 => GtexFormat::Bc5,
+        NativeTextureFormat::Bc6hUfloat => GtexFormat::Bc6hUfloat,
+        NativeTextureFormat::Bc6hFloat => GtexFormat::Bc6hFloat,
+        NativeTextureFormat::Bc7 => GtexFormat::Bc7,
+    };
+    let (rgba, _, _, mips) = decode_chain(
+        format,
+        payload
+            .mips
+            .iter()
+            .map(|m| (m.width, m.height, m.bytes.as_slice())),
+    );
+    TexturePixels::from_mips(rgba, &mips)
 }
 
 fn decode_for_library(image: &GtexImage) -> (Vec<u8>, u32, u32, Vec<(u32, u32, Vec<u8>)>) {
-    let idx = image
-        .levels
-        .iter()
-        .position(|l| l.width.max(l.height) <= LIB_SIZE)
-        .unwrap_or(image.levels.len().saturating_sub(1));
-    let level = &image.levels[idx];
-    let base = decode_level_rgba8(image.format, level);
-    // Суб-уровни .gtex годятся для массива, только если base — ровно 512²
-    // и вся цепочка точно половинится (POT-привод).
-    if level.width == LIB_SIZE && level.height == LIB_SIZE {
-        let mut mips = Vec::new();
-        let (mut w, mut h) = (LIB_SIZE, LIB_SIZE);
-        let mut ok = true;
-        for l in &image.levels[idx + 1..] {
-            w /= 2;
-            h /= 2;
-            if l.width == w && l.height == h {
-                mips.push((w, h, decode_level_rgba8(image.format, l)));
-            } else {
-                ok = false;
-                break;
-            }
-        }
-        if ok && !mips.is_empty() {
-            return (base, LIB_SIZE, LIB_SIZE, mips);
-        }
+    decode_chain(
+        image.format,
+        image
+            .levels
+            .iter()
+            .map(|m| (m.width, m.height, m.data.as_slice())),
+    )
+}
+
+fn decode_chain<'a>(
+    format: GtexFormat,
+    mut levels: impl Iterator<Item = (u32, u32, &'a [u8])>,
+) -> (Vec<u8>, u32, u32, Vec<(u32, u32, Vec<u8>)>) {
+    let mut level = levels.next().expect("validated GTEX has a base level");
+    while level.0.max(level.1) > LIB_SIZE {
+        let Some(next) = levels.next() else { break };
+        level = next;
     }
-    // Нестандартный размер — апскейл до LIB_SIZE² (как прежний ресемплинг
-    // библиотеки), цепочку догенерирует рендер.
-    let base = if level.width != LIB_SIZE || level.height != LIB_SIZE {
-        tex_codec::resize_rgba(&base, level.width, level.height, LIB_SIZE, LIB_SIZE, false)
-    } else {
-        base
-    };
-    (base, LIB_SIZE, LIB_SIZE, Vec::new())
+    let (w, h, bytes) = level;
+    let base = decode_pixels(format, w, h, bytes);
+    if w != LIB_SIZE || h != LIB_SIZE {
+        return (
+            tex_codec::resize_rgba(&base, w, h, LIB_SIZE, LIB_SIZE, false),
+            LIB_SIZE,
+            LIB_SIZE,
+            Vec::new(),
+        );
+    }
+    let mips = levels
+        .map(|(w, h, bytes)| (w, h, decode_pixels(format, w, h, bytes)))
+        .collect();
+    (base, LIB_SIZE, LIB_SIZE, mips)
 }
 
 #[cfg(test)]
@@ -1098,6 +1167,227 @@ mod tests {
         let path = tmp.join(name);
         std::fs::write(&path, out).unwrap();
         path
+    }
+
+    fn high_quality_images(tmp: &Path) -> [GtexImage; 2] {
+        let png = write_png(tmp, "test.png", &[255, 0, 0, 128].repeat(64), 8, 8);
+        let hdr = tmp.join("test.hdr");
+        image::codecs::hdr::HdrEncoder::new(std::fs::File::create(&hdr).unwrap())
+            .encode(&[image::Rgb([4.0, 2.0, 0.5]); 64], 8, 8)
+            .unwrap();
+        let settings = TextureSettings {
+            quality: "high".into(),
+            ..Default::default()
+        };
+        let color = build_gtex(&png, &settings).unwrap();
+        let hdr = build_gtex(
+            &hdr,
+            &TextureSettings {
+                preset: "hdr".into(),
+                ..settings
+            },
+        )
+        .unwrap();
+        assert_eq!(color.format, GtexFormat::Bc7);
+        assert_eq!(hdr.format, GtexFormat::Bc6hUfloat);
+        [color, hdr]
+    }
+
+    #[test]
+    fn native_high_quality_roundtrip_merge_and_reload() {
+        use graphon_render::textures::TextureLibrary;
+        let tmp = std::env::temp_dir().join(format!("gtex67_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let [color, hdr] = high_quality_images(&tmp);
+        let path = tmp.join("color.gtex");
+        tex_codec::write_gtex(&path, &color).unwrap();
+        let mut library = TextureLibrary::with_white_layer();
+        let asset = asset_from_image("color", tex_codec::read_gtex(&path).unwrap()).unwrap();
+        assert!(!asset.has_cpu_pixels());
+        assert_eq!(
+            asset.native.as_ref().unwrap().mips[0].bytes,
+            color.levels[0].data
+        );
+        let id = library.push_asset(asset) as usize;
+        let mut merged = TextureLibrary::with_white_layer();
+        let other = merged.merge_from(&library)[id] as usize;
+        assert!(!library.asset(id).has_cpu_pixels());
+        assert!(merged.asset(other).rgba[3].abs_diff(128) <= 2);
+        assert!(library.asset(id).has_cpu_pixels());
+        let generation = library.generation(id);
+        tex_codec::write_gtex(&path, &hdr).unwrap();
+        assert!(library.replace_asset(
+            id,
+            asset_from_image("color", tex_codec::read_gtex(&path).unwrap()).unwrap()
+        ));
+        assert_ne!(generation, library.generation(id));
+        assert!(!library.asset(id).has_cpu_pixels());
+        let decoded = decode_hdr_payload(library.asset(id).native.as_ref().unwrap());
+        decoded.validate().unwrap();
+        let red = tex_codec::f16_from_bits(u16::from_le_bytes(
+            decoded.mips[0].bytes[..2].try_into().unwrap(),
+        ));
+        assert!((red - 4.).abs() < 0.2);
+        assert_eq!(library.asset(id).rgba[3], 255);
+        assert!(merged.asset(other).rgba[3].abs_diff(128) <= 2);
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn native_signed_hdr_preserves_negative_values() {
+        let bytes = tex_codec::encode_bc6h(&[-2., 4., 0.5, 1.].repeat(16), 4, 4, true);
+        let pixel = rustbcx::bc6h::unpack_bc6h_float(bytes.as_slice().try_into().unwrap(), true)[0];
+        assert!((pixel[0] + 2.).abs() < 0.2 && (pixel[1] - 4.).abs() < 0.2);
+        assert_eq!(
+            GtexFormat::from_u32(GtexFormat::Bc6hFloat.as_u32()),
+            Some(GtexFormat::Bc6hFloat)
+        );
+    }
+
+    #[test]
+    #[ignore = "requires hardware GPU with BC"]
+    fn native_bc67_gpu() {
+        use graphon_render::resources::{
+            physical_texture_pools::PhysicalTexturePools, TextureRole,
+        };
+        use graphon_render::textures::TextureLibrary;
+        let tmp = std::env::temp_dir().join(format!("gtex_gpu_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut library = TextureLibrary::with_white_layer();
+        for (i, image) in high_quality_images(&tmp).into_iter().enumerate() {
+            library.push_asset(asset_from_image(&i.to_string(), image).unwrap());
+        }
+        let adapter = pollster::block_on(wgpu::Instance::default().request_adapter(
+            &wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+        assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+        for bc in [true, false] {
+            let (device, queue) =
+                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                    required_features: if bc {
+                        wgpu::Features::TEXTURE_COMPRESSION_BC
+                    } else {
+                        wgpu::Features::empty()
+                    },
+                    required_limits: graphon_gfx::desktop_limits(&adapter),
+                    ..Default::default()
+                }))
+                .unwrap();
+            let mut pools = PhysicalTexturePools::default();
+            let data = TextureLibrary::with_white_layer();
+            assert_eq!(
+                pools
+                    .sync(&device, &queue, &library, &data)
+                    .uploaded_textures,
+                2
+            );
+            assert_eq!(
+                pools.sync(&device, &queue, &library, &data).uploaded_bytes,
+                0
+            );
+            let color = pools.location(TextureRole::Color, 2).unwrap();
+            let hdr = pools.location(TextureRole::Color, 3).unwrap();
+            assert_eq!(
+                color.format,
+                if bc {
+                    wgpu::TextureFormat::Bc7RgbaUnormSrgb
+                } else {
+                    wgpu::TextureFormat::Rgba8UnormSrgb
+                }
+            );
+            assert_eq!(
+                hdr.format,
+                if bc {
+                    wgpu::TextureFormat::Bc6hRgbUfloat
+                } else {
+                    wgpu::TextureFormat::Rgba16Float
+                }
+            );
+            assert_eq!(library.asset(2).has_cpu_pixels(), !bc);
+            assert!(!library.asset(3).has_cpu_pixels());
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(
+                    r#"
+                @group(0) @binding(0) var color: texture_2d_array<f32>;
+                @group(0) @binding(1) var hdr: texture_2d_array<f32>;
+                @group(0) @binding(2) var<storage, read_write> result: array<vec4f,2>;
+                @compute @workgroup_size(8,8)
+                fn sample_blocks(@builtin(global_invocation_id) id:vec3u) {
+                    if (id.x==0u && id.y==0u) {
+                        result[0]=textureLoad(color,vec2i(0),0,0);
+                        result[1]=textureLoad(hdr,vec2i(0),0,3);
+                    }
+                }
+            "#
+                    .into(),
+                ),
+            });
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: None,
+                layout: None,
+                module: &module,
+                entry_point: Some("sample_blocks"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let buffer = |usage| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: None,
+                    size: 32,
+                    usage,
+                    mapped_at_creation: false,
+                })
+            };
+            let output = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+            let readback = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(
+                            pools.view(color.pool).unwrap(),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(pools.view(hdr.pool).unwrap()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: output.as_entire_binding(),
+                    },
+                ],
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, 32);
+            queue.submit([encoder.finish()]);
+            let slice = readback.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |result| result.unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let values: Vec<_> = slice
+                .get_mapped_range()
+                .unwrap()
+                .chunks_exact(4)
+                .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
+                .collect();
+            eprintln!("BC enabled={bc}, samples={values:?}");
+            assert!(values[0] > 0.95 && (values[3] - 0.5).abs() < 0.03);
+            assert!((values[4] - 4.).abs() < 0.2);
+        }
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     fn red_rgba(w: u32, h: u32) -> Vec<u8> {
@@ -1284,6 +1574,12 @@ mod tests {
         assert!(gtex.exists());
         // Билд: источник не копируется — остаются .meta и .gtex.
         std::fs::remove_file(&png).unwrap();
+        let native = load_material_asset_at("grid", &png).unwrap();
+        assert!(!native.has_cpu_pixels());
+        assert_eq!(
+            native.native.as_ref().unwrap().format,
+            NativeTextureFormat::Bc1
+        );
         let (rgba, w, h, _mips) = load_texture_at(&png).expect("runtime-only загрузка");
         assert_eq!((w, h), (LIB_SIZE, LIB_SIZE), "апскейл до 512² как обычно");
         assert_eq!(rgba.len(), (LIB_SIZE * LIB_SIZE * 4) as usize);

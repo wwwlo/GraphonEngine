@@ -495,36 +495,22 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         if loaded.is_some() {
             return;
         }
-        match crate::texture_import::load_texture_for_library(key) {
-            Ok((rgba, w, h, mips)) => {
+        match crate::texture_import::load_material_asset(key) {
+            Ok(asset) => {
                 let len = if data {
                     self.textures_data.len()
                 } else {
                     self.textures.len()
                 };
                 log::info!(
-                    "текстура «{key}»: {w}×{h} → слой {}{}",
+                    "текстура «{key}» → слой {}{}",
                     len,
                     if data { " (data)" } else { "" }
                 );
                 if data {
-                    crate::texture_import::push_texture_into_library(
-                        std::sync::Arc::make_mut(&mut self.textures_data),
-                        key.to_string(),
-                        &rgba,
-                        w,
-                        h,
-                        &mips,
-                    );
+                    std::sync::Arc::make_mut(&mut self.textures_data).push_asset(asset);
                 } else {
-                    crate::texture_import::push_texture_into_library(
-                        std::sync::Arc::make_mut(&mut self.textures),
-                        key.to_string(),
-                        &rgba,
-                        w,
-                        h,
-                        &mips,
-                    );
+                    std::sync::Arc::make_mut(&mut self.textures).push_asset(asset);
                 }
             }
             Err(e) => log::warn!("{e} — материал останется без текстуры"),

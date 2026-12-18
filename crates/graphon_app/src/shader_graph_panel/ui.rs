@@ -1676,16 +1676,9 @@ pub(crate) fn snarl_ui(
                         // Догрузка в библиотеку мира: иначе нода запечётся
                         // белым слоем 0 (как у assign_texture_to_selected).
                         if world.textures.id_of(&drag.key).is_none() {
-                            match crate::texture_import::load_texture_for_library(&drag.key) {
-                                Ok((rgba, w, h, mips)) => {
-                                    crate::texture_import::push_texture_into_library(
-                                        std::sync::Arc::make_mut(&mut world.textures),
-                                        drag.key.clone(),
-                                        &rgba,
-                                        w,
-                                        h,
-                                        &mips,
-                                    );
+                            match crate::texture_import::load_material_asset(&drag.key) {
+                                Ok(asset) => {
+                                    std::sync::Arc::make_mut(&mut world.textures).push_asset(asset);
                                     world.touch();
                                 }
                                 Err(e) => log::warn!("текстура {}: {e}", drag.key),

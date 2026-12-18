@@ -122,23 +122,85 @@ impl NativeTexturePayload {
     }
 }
 
-/// Один текстурный ассет: RGBA8, уже [`TEXTURE_SIZE`]², + мип-цепочка ниже
-/// (256² … 1², по 4 байта/пиксель).
+/// CPU compatibility chain. Native assets materialize it only on first use.
+pub struct TexturePixels {
+    pub rgba: Vec<u8>,
+    pub mips: Vec<Vec<u8>>,
+}
+
+impl TexturePixels {
+    pub fn from_mips(base: Vec<u8>, mips: &[(u32, u32, Vec<u8>)]) -> Self {
+        assert_eq!(base.len(), (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize);
+        let (rgba, mips) = resized_with_mips(base, mips);
+        Self { rgba, mips }
+    }
+}
+
 #[derive(Clone)]
 pub struct TextureAsset {
-    /// Имя из сцены (путь файла) — ключ библиотеки.
     pub name: String,
-    pub rgba: Vec<u8>,
-    /// Уровни ниже базового: 9 записей (256², 128², …, 1²).
-    pub mips: Vec<Vec<u8>>,
-    /// Original block-compressed or native high-precision mip chain for the
-    /// physical GPU pool; RGBA8 remains available until descriptor routing
-    /// and Shader Graph sampling are migrated.
+    pixels: std::sync::Arc<std::sync::OnceLock<TexturePixels>>,
+    decode: Option<fn(&NativeTexturePayload) -> TexturePixels>,
+    pub(crate) hdr_fallback: Option<fn(&NativeTexturePayload) -> NativeTexturePayload>,
     pub native: Option<std::sync::Arc<NativeTexturePayload>>,
-    /// Allow direct upload of the existing RGBA8 mip chain to a native
-    /// physical texture pool. No second CPU mip chain is allocated.
-    /// Engine sentinel layers keep the compatibility path enabled.
     pub native_rgba_enabled: bool,
+}
+
+impl TextureAsset {
+    pub fn encoded(
+        name: String,
+        payload: NativeTexturePayload,
+        decode: fn(&NativeTexturePayload) -> TexturePixels,
+    ) -> Result<Self, &'static str> {
+        payload.validate()?;
+        Ok(Self {
+            name,
+            pixels: Default::default(),
+            decode: Some(decode),
+            hdr_fallback: None,
+            native: Some(std::sync::Arc::new(payload)),
+            native_rgba_enabled: true,
+        })
+    }
+
+    pub fn with_hdr_fallback(
+        mut self,
+        decoder: fn(&NativeTexturePayload) -> NativeTexturePayload,
+    ) -> Self {
+        self.hdr_fallback = Some(decoder);
+        self
+    }
+
+    pub fn has_cpu_pixels(&self) -> bool {
+        self.pixels.get().is_some()
+    }
+
+    pub fn from_rgba(name: String, rgba: &[u8], w: u32, h: u32) -> Self {
+        let base = TextureLibrary::resized(rgba, w, h);
+        let mips = gen_mip_chain(&base);
+        Self::decoded(name, base, mips, true)
+    }
+
+    fn decoded(name: String, rgba: Vec<u8>, mips: Vec<Vec<u8>>, native_rgba_enabled: bool) -> Self {
+        Self {
+            name,
+            pixels: std::sync::Arc::new(TexturePixels { rgba, mips }.into()),
+            decode: None,
+            hdr_fallback: None,
+            native: None,
+            native_rgba_enabled,
+        }
+    }
+}
+
+impl std::ops::Deref for TextureAsset {
+    type Target = TexturePixels;
+    fn deref(&self) -> &Self::Target {
+        self.pixels.get_or_init(|| {
+            let decode = self.decode.expect("encoded texture decoder");
+            decode(self.native.as_deref().expect("encoded texture payload"))
+        })
+    }
 }
 
 /// Библиотека текстур: слой текстурного массива = индекс + 1 (0 — белый).
@@ -215,20 +277,8 @@ impl TextureLibrary {
         let missing_mips = gen_mip_chain(&missing);
         let mut library = Self {
             assets: vec![
-                TextureAsset {
-                    name: "white".into(),
-                    rgba: white.clone(),
-                    mips: gen_mip_chain(&white),
-                    native: None,
-                    native_rgba_enabled: false,
-                },
-                TextureAsset {
-                    name: MISSING_TEXTURE_NAME.into(),
-                    rgba: missing,
-                    mips: missing_mips,
-                    native: None,
-                    native_rgba_enabled: false,
-                },
+                TextureAsset::decoded("white".into(), white.clone(), gen_mip_chain(&white), false),
+                TextureAsset::decoded(MISSING_TEXTURE_NAME.into(), missing, missing_mips, false),
             ],
             vacant: Default::default(),
             generations: vec![
@@ -296,9 +346,7 @@ impl TextureLibrary {
         };
         let resized = Self::resized(rgba, w, h);
         let (base, chain) = resized_with_mips(resized, mips);
-        asset.rgba = base;
-        asset.mips = chain;
-        asset.native = None;
+        *asset = TextureAsset::decoded(asset.name.clone(), base, chain, asset.native_rgba_enabled);
         if let Some(g) = self.generations.get_mut(index) {
             *g = crate::next_asset_generation();
         }
@@ -323,6 +371,14 @@ impl TextureLibrary {
             .assets
             .get_mut(layer as usize)
             .ok_or("invalid texture layer")?;
+        if asset.decode.is_some() {
+            if native.is_none() {
+                let _ = &asset.rgba;
+                asset.decode = None;
+            } else {
+                asset.pixels = Default::default();
+            }
+        }
         asset.native = native.map(std::sync::Arc::new);
         self.generations[layer as usize] = crate::next_asset_generation();
         self.mark_gpu_dirty(layer as usize);
@@ -348,13 +404,20 @@ impl TextureLibrary {
     }
 
     fn push_base(&mut self, name: String, base: Vec<u8>, mips: Vec<Vec<u8>>) -> u32 {
-        let asset = TextureAsset {
-            name,
-            rgba: base,
-            mips,
-            native: None,
-            native_rgba_enabled: true,
-        };
+        self.push_asset(TextureAsset::decoded(name, base, mips, true))
+    }
+
+    pub fn replace_asset(&mut self, index: usize, asset: TextureAsset) -> bool {
+        if index >= self.assets.len() || self.vacant.contains(&index) {
+            return false;
+        }
+        self.assets[index] = asset;
+        self.generations[index] = crate::next_asset_generation();
+        self.mark_gpu_dirty(index);
+        true
+    }
+
+    pub fn push_asset(&mut self, asset: TextureAsset) -> u32 {
         let generation = crate::next_asset_generation();
         let index = if let Some(index) = self.vacant.pop_first() {
             self.assets[index] = asset;
@@ -379,16 +442,9 @@ impl TextureLibrary {
             if other.vacant.contains(&i) {
                 continue;
             }
-            remap[i] = self.id_of(&asset.name).unwrap_or_else(|| {
-                let id = self.push_base(asset.name.clone(), asset.rgba.clone(), asset.mips.clone());
-                if let Some(native) = asset.native.as_ref() {
-                    let _ = self.set_native_texture(id, Some(native.as_ref().clone()));
-                }
-                if !asset.native_rgba_enabled {
-                    let _ = self.set_native_rgba_enabled(id, false);
-                }
-                id
-            });
+            remap[i] = self
+                .id_of(&asset.name)
+                .unwrap_or_else(|| self.push_asset(asset.clone()));
         }
         remap
     }
@@ -412,13 +468,8 @@ impl TextureLibrary {
             {
                 continue;
             }
-            self.assets[i] = TextureAsset {
-                name: format!("@retired/{i}"),
-                rgba: Vec::new(),
-                mips: Vec::new(),
-                native: None,
-                native_rgba_enabled: false,
-            };
+            self.assets[i] =
+                TextureAsset::decoded(format!("@retired/{i}"), Vec::new(), Vec::new(), false);
             self.generations[i] = crate::next_asset_generation();
             self.vacant.insert(i);
             self.mark_gpu_dirty(i);

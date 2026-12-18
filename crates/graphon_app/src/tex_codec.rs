@@ -1,10 +1,7 @@
 //! Кодек runtime-текстур `.gtex` (аналог `.texture` Unigine): контейнер,
 //! привод к степени двойки, генерация мип-цепочек (фильтры Box/Point/
-//! Combine/Sharpen/Blur) и BC-сжатие (BC1/BC3/BC4/BC5 — настольные форматы
-//! GPU; BC7/BC6H и мобильные ASTC/ETC не кодируются — см. shortcut в
-//! `texture_import::TexQuality`). Файл — чистая математика над байтами,
-//! без устройства и ассетов: app декодирует source, кодирует `.gtex` и
-//! обратно отдаёт рендеру готовый RGBA (graphon_render остаётся без кодеков).
+//! Combine/Sharpen/Blur) и BC1/3/4/5/6H/7. Декодирование для CPU выполняется
+//! по запросу, рендер получает исходные блоки.
 //!
 //! Контейнер (little-endian): `GTEX` | version | format | flags
 //! (bit0 sRGB, bit1 invert_g применён) | width | height | уровни
@@ -31,6 +28,9 @@ pub enum GtexFormat {
     Bc4,
     /// Два канала (нормали XY в RG, ATI2).
     Bc5,
+    Bc6hUfloat,
+    Bc6hFloat,
+    Bc7,
 }
 
 impl GtexFormat {
@@ -42,6 +42,9 @@ impl GtexFormat {
             GtexFormat::Bc3 => 3,
             GtexFormat::Bc4 => 4,
             GtexFormat::Bc5 => 5,
+            Self::Bc6hUfloat => 6,
+            Self::Bc6hFloat => 7,
+            Self::Bc7 => 8,
         }
     }
 
@@ -53,6 +56,9 @@ impl GtexFormat {
             3 => GtexFormat::Bc3,
             4 => GtexFormat::Bc4,
             5 => GtexFormat::Bc5,
+            6 => Self::Bc6hUfloat,
+            7 => Self::Bc6hFloat,
+            8 => Self::Bc7,
             _ => return None,
         })
     }
@@ -63,7 +69,9 @@ impl GtexFormat {
             GtexFormat::Rgba8 => (4, 1),
             GtexFormat::Rgba16f => (8, 1),
             GtexFormat::Bc1 | GtexFormat::Bc4 => (8, 16),
-            GtexFormat::Bc3 | GtexFormat::Bc5 => (16, 16),
+            GtexFormat::Bc3 | GtexFormat::Bc5 | Self::Bc6hUfloat | Self::Bc6hFloat | Self::Bc7 => {
+                (16, 16)
+            }
         }
     }
 }
@@ -137,9 +145,12 @@ fn parse_gtex(bytes: &[u8]) -> Option<(GtexImage, usize)> {
     let format = GtexFormat::from_u32(u32_at(8))?;
     let flags = u32_at(12);
     let (width, height, count) = (u32_at(16), u32_at(20), u32_at(24));
+    if width == 0 || height == 0 || count == 0 || count > width.max(height).ilog2() + 1 {
+        return None;
+    }
     let mut pos = 28usize;
     let mut levels = Vec::with_capacity(count as usize);
-    for _ in 0..count {
+    for mip in 0..count {
         if pos + 16 > bytes.len() {
             return None;
         }
@@ -149,7 +160,16 @@ fn parse_gtex(bytes: &[u8]) -> Option<(GtexImage, usize)> {
         );
         let size = u64::from_le_bytes(bytes[pos + 8..pos + 16].try_into().unwrap()) as usize;
         pos += 16;
-        if pos + size > bytes.len() {
+        let (block_bytes, pixels) = format.bytes_per_block_px();
+        let side = if pixels == 1 { 1 } else { 4 };
+        let expected = (w.div_ceil(side) as usize)
+            .checked_mul(h.div_ceil(side) as usize)?
+            .checked_mul(block_bytes)?;
+        if w != (width >> mip).max(1)
+            || h != (height >> mip).max(1)
+            || size != expected
+            || size > bytes.len() - pos
+        {
             return None;
         }
         levels.push(GtexLevel {
@@ -604,6 +624,72 @@ fn block_px(rgba: &[u8], w: u32, h: u32, bx: u32, by: u32, x: u32, y: u32) -> [u
     let py = (by * 4 + y).min(h - 1);
     let i = ((py * w + px) * 4) as usize;
     [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+}
+
+pub fn encode_bc7(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let encoder = rustbcx::bc7enc::Bc7Enc::new();
+    let params = rustbcx::bc7enc::CompressBlockParams::default();
+    let mut bytes = Vec::new();
+    for by in 0..h.div_ceil(4) {
+        for bx in 0..w.div_ceil(4) {
+            let pixels =
+                std::array::from_fn(|i| block_px(rgba, w, h, bx, by, i as u32 % 4, i as u32 / 4));
+            let mut block = [0; 16];
+            encoder.compress_block(&mut block, &pixels, &params);
+            bytes.extend_from_slice(&block);
+        }
+    }
+    bytes
+}
+
+pub fn encode_bc6h(rgba: &[f32], w: u32, h: u32, signed: bool) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for by in 0..h.div_ceil(4) {
+        for bx in 0..w.div_ceil(4) {
+            let pixels = std::array::from_fn(|i| {
+                let x = (bx * 4 + i as u32 % 4).min(w - 1);
+                let y = (by * 4 + i as u32 / 4).min(h - 1);
+                let offset = ((y * w + x) * 4) as usize;
+                rgba[offset..offset + 4].try_into().unwrap()
+            });
+            let mut block = [0; 16];
+            if signed {
+                rustbcx::bc6h_enc::encode_bc6hs(&mut block, &pixels);
+            } else {
+                rustbcx::bc6h_enc::encode_bc6hu(&mut block, &pixels);
+            }
+            bytes.extend_from_slice(&block);
+        }
+    }
+    bytes
+}
+
+pub fn decode_bc67(format: GtexFormat, data: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let mut rgba = vec![0; (w * h * 4) as usize];
+    let cols = w.div_ceil(4);
+    for (index, bytes) in data.chunks_exact(16).enumerate() {
+        let block = bytes.try_into().unwrap();
+        let mut pixels = [[0; 4]; 16];
+        if format == GtexFormat::Bc7 {
+            rustbcx::bc7decomp::unpack_bc7(block, &mut pixels);
+        } else {
+            pixels = rustbcx::bc6h::unpack_bc6h_float(block, format == GtexFormat::Bc6hFloat).map(
+                |rgb| {
+                    let [r, g, b] = rgb.map(|v| (v * 255.).round() as u8);
+                    [r, g, b, 255]
+                },
+            );
+        }
+        for (i, pixel) in pixels.iter().enumerate() {
+            let x = (index as u32 % cols) * 4 + i as u32 % 4;
+            let y = (index as u32 / cols) * 4 + i as u32 / 4;
+            if x < w && y < h {
+                let offset = ((y * w + x) * 4) as usize;
+                rgba[offset..offset + 4].copy_from_slice(pixel);
+            }
+        }
+    }
+    rgba
 }
 
 /// BC1 (DXT1): 8 байт на блок — c0/c1 (565) + 16 индексов по 2 бита.
@@ -1111,7 +1197,7 @@ mod tests {
             levels: vec![GtexLevel {
                 width: 16,
                 height: 16,
-                data: vec![7u8; 64],
+                data: vec![7u8; 256],
             }],
         };
         write_gtex(&path, &image).expect("запись");
@@ -1119,7 +1205,10 @@ mod tests {
         assert_eq!(back.format, GtexFormat::Bc5);
         assert!(back.invert_g);
         assert_eq!(back.levels.len(), 1);
-        assert_eq!(back.levels[0].data, vec![7u8; 64]);
+        assert_eq!(back.levels[0].data, vec![7u8; 256]);
+        let mut malformed = std::fs::read(&path).unwrap();
+        malformed[36..44].copy_from_slice(&64u64.to_le_bytes());
+        assert!(parse_gtex(&malformed).is_none());
         std::fs::remove_dir_all(&tmp).ok();
     }
 

@@ -182,30 +182,12 @@ impl PhysicalPool {
                         // wgpu validates compressed copy extents against
                         // physical block-rounded mip dimensions, not the
                         // virtual dimensions (2x2/1x1 BC mips are 4x4).
-                        width: (self.key.width >> mip).max(
-                            if matches!(
-                                self.key.format,
-                                TextureFormat::Rgba8Unorm
-                                    | TextureFormat::Rgba8UnormSrgb
-                                    | TextureFormat::Rgba16Float
-                            ) {
-                                1
-                            } else {
-                                4
-                            },
-                        ),
-                        height: (self.key.height >> mip).max(
-                            if matches!(
-                                self.key.format,
-                                TextureFormat::Rgba8Unorm
-                                    | TextureFormat::Rgba8UnormSrgb
-                                    | TextureFormat::Rgba16Float
-                            ) {
-                                1
-                            } else {
-                                4
-                            },
-                        ),
+                        width: (self.key.width >> mip)
+                            .max(1)
+                            .next_multiple_of(self.key.format.block_dimensions().0),
+                        height: (self.key.height >> mip)
+                            .max(1)
+                            .next_multiple_of(self.key.format.block_dimensions().1),
                         depth_or_array_layers: self.capacity,
                     },
                 );
@@ -247,19 +229,7 @@ impl PhysicalPool {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("physical texture pool shrink migration"),
         });
-        let (block_width, block_height) = match self.key.format {
-            TextureFormat::Bc1RgbaUnorm
-            | TextureFormat::Bc1RgbaUnormSrgb
-            | TextureFormat::Bc3RgbaUnorm
-            | TextureFormat::Bc3RgbaUnormSrgb
-            | TextureFormat::Bc4RUnorm
-            | TextureFormat::Bc5RgUnorm
-            | TextureFormat::Bc6hRgbUfloat
-            | TextureFormat::Bc6hRgbFloat
-            | TextureFormat::Bc7RgbaUnorm
-            | TextureFormat::Bc7RgbaUnormSrgb => (4, 4),
-            _ => (1, 1),
-        };
+        let (block_width, block_height) = self.key.format.block_dimensions();
         for mip in 0..self.key.mip_count {
             encoder.copy_texture_to_texture(
                 TexelCopyTextureInfo {
@@ -275,8 +245,10 @@ impl PhysicalPool {
                     aspect: wgpu::TextureAspect::All,
                 },
                 Extent3d {
-                    width: (self.key.width >> mip).max(block_width),
-                    height: (self.key.height >> mip).max(block_height),
+                    width: (self.key.width >> mip).max(1).next_multiple_of(block_width),
+                    height: (self.key.height >> mip)
+                        .max(1)
+                        .next_multiple_of(block_height),
                     depth_or_array_layers: self.next_layer,
                 },
             );
@@ -331,8 +303,8 @@ impl PhysicalPool {
                 Extent3d {
                     // Required by wgpu's block-aligned texture-copy
                     // validator, including terminal BC mip levels.
-                    width: level.width.max(block_width),
-                    height: level.height.max(block_height),
+                    width: level.width.next_multiple_of(block_width),
+                    height: level.height.next_multiple_of(block_height),
                     depth_or_array_layers: 1,
                 },
             );
@@ -654,10 +626,27 @@ impl PhysicalTexturePools {
             LogicalState::Fallback { generation },
         );
         let asset = library.asset(index);
-        let native = asset
-            .native
-            .as_deref()
-            .filter(|image| Self::supports(device, image));
+        let source = asset.native.as_deref();
+        let mut native = source.filter(|image| Self::supports(device, image));
+        let hdr;
+        if let (None, Some(image), Some(decode)) = (native, source, asset.hdr_fallback) {
+            if matches!(
+                image.format,
+                NativeTextureFormat::Bc6hUfloat | NativeTextureFormat::Bc6hFloat
+            ) && !device
+                .features()
+                .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+                && image.base_extent().0.max(image.base_extent().1)
+                    <= device.limits().max_texture_dimension_2d
+            {
+                hdr = decode(image);
+                if Self::supports(device, &hdr) {
+                    native = Some(&hdr);
+                    stats.fallback_textures += 1;
+                    log::info!("{}: BC6H unavailable, using RGBA16F", asset.name);
+                }
+            }
+        }
         // Native compressed payloads take precedence. Ordinary RGBA8
         // textures and decoded unsupported formats may use the same physical
         // descriptor path without retaining a duplicate CPU payload.

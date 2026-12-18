@@ -695,29 +695,13 @@ impl World {
             log::info!("реимпорт {rel}: текстура не загружена — обновлена запись");
             return Ok(());
         }
-        let (rgba, w, h, mips) = crate::texture_import::load_texture_at(path)
+        let asset = crate::texture_import::load_material_asset_at(&name, path)
             .map_err(|e| format!("реимпорт {rel}: {e}"))?;
         if let Some(layer) = color {
-            crate::texture_import::replace_texture_in_library(
-                Arc::make_mut(&mut self.textures),
-                layer as usize,
-                &name,
-                &rgba,
-                w,
-                h,
-                &mips,
-            );
+            Arc::make_mut(&mut self.textures).replace_asset(layer as usize, asset.clone());
         }
         if let Some(layer) = data {
-            crate::texture_import::replace_texture_in_library(
-                Arc::make_mut(&mut self.textures_data),
-                layer as usize,
-                &name,
-                &rgba,
-                w,
-                h,
-                &mips,
-            );
+            Arc::make_mut(&mut self.textures_data).replace_asset(layer as usize, asset);
         }
         self.refresh_asset_record_in(root, rel);
         self.touch();

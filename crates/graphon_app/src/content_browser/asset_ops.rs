@@ -579,16 +579,9 @@ pub(crate) fn assign_drag_to_slot(
             EntitySlot::FogVolume(index) => {
                 let key = format!("{ROOT}/{}", drag.key);
                 if world.textures.id_of(&key).is_none() {
-                    let (rgba, w, h, mips) = crate::texture_import::load_texture_for_library(&key)
+                    let asset = crate::texture_import::load_material_asset(&key)
                         .map_err(|e| e.to_string())?;
-                    crate::texture_import::push_texture_into_library(
-                        Arc::make_mut(&mut world.textures),
-                        key.clone(),
-                        &rgba,
-                        w,
-                        h,
-                        &mips,
-                    );
+                    Arc::make_mut(&mut world.textures).push_asset(asset);
                 }
                 let before = world
                     .get_entity(slot)
@@ -1148,24 +1141,17 @@ pub(crate) fn assign_texture_to_selected(
     let layer = match world.textures.id_of(&name) {
         Some(layer) => layer,
         None => {
-            let (rgba, w, h, mips) = match crate::texture_import::load_texture_for_library(&name) {
+            let asset = match crate::texture_import::load_material_asset(&name) {
                 Ok(data) => data,
                 Err(e) => {
                     log::warn!("текстура {rel}: {e}");
                     return;
                 }
             };
-            crate::texture_import::push_texture_into_library(
-                Arc::make_mut(&mut world.textures),
-                name,
-                &rgba,
-                w,
-                h,
-                &mips,
-            );
+            let id = Arc::make_mut(&mut world.textures).push_asset(asset);
             world.touch();
             log::info!("текстура {rel} добавлена в библиотеку");
-            (world.textures.len() - 1) as u32
+            id
         }
     };
     session.assign_texture(world, layer);
@@ -1432,16 +1418,9 @@ pub(crate) fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) 
         AssetKind::Texture => {
             // Импорт текстур (по образцу Unigine): .gtex собирается сразу
             // (пресет постфикса фиксируется в .meta), слой — в библиотеку.
-            match crate::texture_import::load_texture_for_library(&format!("{ROOT}/{rel}")) {
-                Ok((rgba, w, h, mips)) => {
-                    crate::texture_import::push_texture_into_library(
-                        Arc::make_mut(&mut world.textures),
-                        format!("{ROOT}/{rel}"),
-                        &rgba,
-                        w,
-                        h,
-                        &mips,
-                    );
+            match crate::texture_import::load_material_asset(&format!("{ROOT}/{rel}")) {
+                Ok(asset) => {
+                    Arc::make_mut(&mut world.textures).push_asset(asset);
                 }
                 Err(e) => {
                     log::warn!("импорт {rel}: {e}");
