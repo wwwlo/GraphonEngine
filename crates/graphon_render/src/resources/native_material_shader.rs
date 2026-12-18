@@ -243,6 +243,99 @@ fn collect_typed_triplanar_calls(
     Some(rewritten)
 }
 
+/// Resolve a query's logical material layer from the nearest typed
+/// ImageSample of the *same* texture in this function. That covers alpha
+/// cutout in Mesh/Forward/Shadow/Particles without relying on fixed variable
+/// names or an unrelated query in another function. RT footprint helpers
+/// have no sample, so use their explicitly declared logical-layer argument.
+fn logical_layer_identifier(
+    function: &naga::Function,
+    handle: naga::Handle<naga::Expression>,
+) -> Option<String> {
+    use naga::Expression;
+    if let Some(name) = function.named_expressions.get(&handle) {
+        return Some(name.clone());
+    }
+    match function.expressions[handle] {
+        Expression::Load { pointer } => logical_layer_identifier(function, pointer),
+        Expression::As { expr, .. } => logical_layer_identifier(function, expr),
+        Expression::LocalVariable(local) => function.local_variables[local].name.clone(),
+        Expression::FunctionArgument(index) => function
+            .arguments
+            .get(index as usize)
+            .and_then(|argument| argument.name.clone()),
+        _ => None,
+    }
+}
+
+fn material_query_layer(
+    function: &naga::Function,
+    image: naga::Handle<naga::Expression>,
+    query_start: usize,
+) -> Option<String> {
+    use naga::Expression;
+    // A single WGSL global may have multiple distinct expression handles
+    // in the function arena. Compare the typed GlobalVariable identity,
+    // never the use-site expression handle.
+    let Expression::GlobalVariable(query_global) = function.expressions[image] else {
+        return None;
+    };
+    let sample_layer = function
+        .expressions
+        .iter()
+        .filter_map(|(handle, expression)| {
+            let Expression::ImageSample {
+                image: sampled_image,
+                array_index: Some(array_index),
+                ..
+            } = expression
+            else {
+                return None;
+            };
+            let Expression::GlobalVariable(sample_global) = function.expressions[*sampled_image]
+            else {
+                return None;
+            };
+            if sample_global != query_global {
+                return None;
+            }
+            let name = logical_layer_identifier(function, *array_index)?;
+            let span = function.expressions.get_span(handle).to_range()?;
+            Some((span.start.abs_diff(query_start), name))
+        })
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, name)| name);
+    if sample_layer.is_some() {
+        return sample_layer;
+    }
+    // RT LOD queries are in helpers that receive a logical layer but do
+    // not sample in the same function. A *declared argument* is required;
+    // never guess a local identifier based on the rendering pass.
+    function
+        .arguments
+        .iter()
+        .find(|argument| argument.name.as_deref() == Some("layer"))
+        .and_then(|argument| argument.name.clone())
+}
+
+/// The source span of a Naga image-query mip expression provides the exact
+/// input to preserve for physical-pool dimensions. No textual query pattern
+/// or forced base mip is necessary.
+fn image_query_mip(
+    source: &str,
+    function: &naga::Function,
+    level: Option<naga::Handle<naga::Expression>>,
+) -> Option<String> {
+    match level {
+        None => Some("0u".into()),
+        Some(expression) => {
+            let range = function.expressions.get_span(expression).to_range()?;
+            let text = source.get(range)?.trim();
+            (!text.is_empty()).then(|| format!("u32({text})"))
+        }
+    }
+}
+
 /// Convert the actual Naga ImageSample and ImageQuery operations that use
 /// an engine-owned material array. This does not depend on textual WGSL
 /// declarations or global string matching of textureSample* calls. Parsing
@@ -275,7 +368,7 @@ fn rewrite_typed_material_calls(
                 } => (*image, true),
                 Expression::ImageQuery {
                     image,
-                    query: ImageQuery::NumLayers,
+                    query: ImageQuery::NumLayers | ImageQuery::NumLevels | ImageQuery::Size { .. },
                 } => (*image, false),
                 _ => continue,
             };
@@ -314,19 +407,39 @@ fn rewrite_typed_material_calls(
                     range: open + 1..open + 1,
                     replacement: format!("{role}u, "),
                 });
-            } else if builtin == "textureNumLayers" {
-                let close = find_call_end(source, open)?;
-                let desc = if role == 0 {
-                    "graphon_native_color_desc"
-                } else {
-                    "graphon_native_data_desc"
+            } else {
+                let Expression::ImageQuery { query, .. } = expr else {
+                    unreachable!();
                 };
+                let replacement = match (builtin, query) {
+                    ("textureNumLayers", ImageQuery::NumLayers) => {
+                        let desc = if role == 0 {
+                            "graphon_native_color_desc"
+                        } else {
+                            "graphon_native_data_desc"
+                        };
+                        format!("{desc}[0].slot_plus_one")
+                    }
+                    ("textureDimensions", ImageQuery::Size { level }) => {
+                        let Some(layer) = material_query_layer(function, image, span.start) else {
+                            continue;
+                        };
+                        let mip = image_query_mip(source, function, *level)?;
+                        format!("graphon_native_dimensions({role}u, {name}, i32({layer}), {mip})")
+                    }
+                    ("textureNumLevels", ImageQuery::NumLevels) => {
+                        let Some(layer) = material_query_layer(function, image, span.start) else {
+                            continue;
+                        };
+                        format!("graphon_native_levels({role}u, {name}, i32({layer}))")
+                    }
+                    _ => continue,
+                };
+                let close = find_call_end(source, open)?;
                 edits.push(NagaSourceEdit {
                     range: span.start..close + 1,
-                    replacement: format!("{desc}[0].slot_plus_one"),
+                    replacement,
                 });
-            } else {
-                continue;
             }
             converted += 1;
         }
@@ -407,47 +520,15 @@ pub fn native_material_source(device: &Device, source: String, pass: NativeMater
     // Naga identifies both the engine resource and each actual builtin
     // image operation. Perform all edits at their original source spans;
     // no repeated textual textureSample* search, including nested calls.
-    let Some((mut output, count, bindings)) = rewrite_typed_material_calls(&source, pass) else {
+    let Some((mut output, count, _bindings)) = rewrite_typed_material_calls(&source, pass) else {
         return source;
     };
     if count == 0 {
         return output;
     }
-    // Logical layer count queries were replaced by Naga ImageQuery::NumLayers,
-    // including renamed bindings and arbitrary WGSL whitespace/comments.
-    // Remaining RT footprints need an explicit per-pixel logical layer.
-    for (role, name) in [
-        (0, bindings.color.as_deref()),
-        (1, bindings.data.as_deref()),
-    ] {
-        let Some(tex) = name else { continue };
-        // Ray footprints are in UV units. Each logical texture has its
-        // own native dimensions and mip chain.
-        if output.contains("fn rt_texture_lod(") {
-            output = output.replace(
-                &format!("textureDimensions({tex},0),textureNumLevels({tex})"),
-                &format!("graphon_native_dimensions({role}u, {tex}, i32(layer), 0u), graphon_native_levels({role}u, {tex}, i32(layer))"),
-            );
-        }
-    }
-    // Hashed alpha LOD must use physical dimensions. Without this, a
-    // 4K native cutout paired with a legacy 512x512 copy differs between
-    // G-Buffer, depth and shadow when minified or magnified.
-    let alpha_layer = match pass {
-        NativeMaterialPass::Frame | NativeMaterialPass::Shadow
-            if source.contains("system.hashing.x > 0.5 && color_layer > 0") =>
-        {
-            "color_layer"
-        }
-        NativeMaterialPass::Frame | NativeMaterialPass::PostSky => "layer",
-        NativeMaterialPass::Shadow => "layer_c",
-    };
-    if let Some(color_tex) = bindings.color.as_deref() {
-        output = output.replace(
-            &format!("vec2f(textureDimensions({color_tex}, 0))"),
-            &format!("vec2f(graphon_native_dimensions(0u, {color_tex}, {alpha_layer}, 0u))"),
-        );
-    }
+    // Size and mip queries now use typed ImageQuery operations and the
+    // logical layer of the corresponding material sample or RT argument.
+    // There are no textual RT/alpha dimension substitutions in this path.
     if output.contains("graphon_native_triplanar") {
         output.push_str(&native_triplanar());
     }
@@ -1209,6 +1290,87 @@ fn fs() -> @location(0) vec4f {
         );
         assert!(output.contains("textureDimensions(material_tex, 0)"));
         assert!(output.contains("// Must NOT rewrite: textureSample(material_tex"));
+    }
+
+    #[test]
+    fn typed_physical_dimensions_follow_per_sample_logical_layers() {
+        let source = r#"
+@group(0) @binding(3) var tex_color: texture_2d_array<f32>;
+@group(0) @binding(6) var tex_data: texture_2d_array<f32>;
+@group(0) @binding(7) var samp: sampler;
+fn mesh_alpha(uv: vec2f) -> vec4f {
+    let layer = i32(3);
+    let dimensions = textureDimensions(tex_color /* ) nested /* ) */ */, 0);
+    let alpha = textureSampleLevel(tex_color, samp, uv, layer, 0.0);
+    return alpha + vec4f(vec2f(dimensions), 0.0, 0.0);
+}
+fn particle_alpha(uv: vec2f) -> vec4f {
+    let layer = i32(1);
+    let color_layer = i32(5);
+    let dimensions = textureDimensions (tex_color, 0);
+    let alpha = textureSampleLevel(tex_color, samp, uv, color_layer, 0.0);
+    return alpha + vec4f(vec2f(dimensions), 0.0, 0.0);
+}
+fn shadow_alpha(uv: vec2f) -> vec4f {
+    let layer = i32(9);
+    let layer_c = max(min(layer, 4), 0);
+    let dimensions = textureDimensions(tex_color, 0);
+    let alpha = textureSampleLevel(tex_color, samp, uv, layer_c, 0.0);
+    return alpha + vec4f(vec2f(dimensions), 0.0, 0.0);
+}
+fn rt_color_lod(layer: u32) -> vec2u {
+    let dimensions = textureDimensions(tex_color, 0);
+    let levels = textureNumLevels(tex_color);
+    return dimensions + vec2u(levels);
+}
+fn rt_data_lod(layer: u32) -> vec2u {
+    let dimensions = textureDimensions(tex_data, 0);
+    let levels = textureNumLevels(tex_data);
+    return dimensions + vec2u(levels);
+}
+fn no_layer() -> vec2u {
+    return textureDimensions(tex_color, 0);
+}
+"#;
+        let (output, _, _) = rewrite_typed_material_calls(source, NativeMaterialPass::Frame)
+            .expect("Naga typed material image queries");
+        assert_eq!(
+            output
+                .matches("graphon_native_dimensions(0u, tex_color, i32(layer),")
+                .count(),
+            2,
+            "mesh alpha and RT color must use the material layer"
+        );
+        assert_eq!(
+            output
+                .matches("graphon_native_dimensions(0u, tex_color, i32(color_layer),")
+                .count(),
+            1,
+            "particle cutout must use its color layer, not a local layer with another role"
+        );
+        assert_eq!(
+            output
+                .matches("graphon_native_dimensions(0u, tex_color, i32(layer_c),")
+                .count(),
+            1,
+            "shadow cutout must use the clamped alpha layer"
+        );
+        assert_eq!(
+            output
+                .matches("graphon_native_dimensions(1u, tex_data, i32(layer),")
+                .count(),
+            1
+        );
+        assert!(output.contains("graphon_native_levels(0u, tex_color, i32(layer))"));
+        assert!(output.contains("graphon_native_levels(1u, tex_data, i32(layer))"));
+        assert!(
+            output.contains("return textureDimensions(tex_color, 0);"),
+            "queries without a determinable logical layer are never rewritten"
+        );
+        assert!(
+            !output.contains("/* ) nested /* ) */ */"),
+            "the entire image query, including comments in its argument list, must be replaced"
+        );
     }
 
     #[test]
