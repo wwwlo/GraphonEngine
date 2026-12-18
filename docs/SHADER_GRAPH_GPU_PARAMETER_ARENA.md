@@ -64,6 +64,24 @@ Do not encode IDs outside this range or raw u32 bits as f32.
   >16-parameter graph. All shader classes and GPU consumers need migration
   before enabling the new storage path in production.
 
+## Opt-in WGSL Storage codegen (2026-12-18)
+
+- `fragment_source_storage_with` generates Surface/Glass WGSL from the
+  existing Shader Graph using explicit `SgStorageParameterBindings`.
+  The legacy `fragment_source` and all production pipeline constructors keep
+  the fixed SG8 uniform-page contract until their bind groups migrate.
+- The new code path removes the 16-row **codegen** rejection only when storage
+  is explicitly selected. It reads `sg_dynamic_param(u32(object.params5.w), row)`
+  and resolves scalar, vector, color, boolean, array and texture descriptor
+  indices from `SgParameterLayout`. The adjacent texture UV transform and
+  buffered constants use the compiled storage-layout offsets, rather than
+  the legacy fixed `SG_TEX_TRANSFORM_BASE`/`SG_CONST_BASE` positions.
+- Tests validate the generated WGSL with 17, 64 and 256 named parameters,
+  plus a mixed array/texture layout; older SG8 output retains its previous
+  bytes and 16-row limit. The opt-in entry point intentionally does **not**
+  create or connect GPU resources and must not be used by production passes
+  before their layout and MaterialId transport are implemented.
+
 ## Production integration boundary
 
 The following pieces remain outside this infrastructure and must be converted
