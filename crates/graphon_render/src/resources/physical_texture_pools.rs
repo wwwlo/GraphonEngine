@@ -1,11 +1,10 @@
-//! Physical GPU texture-array pools. This stage preserves native .gtex blocks
-//! without changing the Shader Graph's legacy RGBA8 descriptor contract.
-//! The logical->physical map is deliberately explicit so the next descriptor
-//! table stage can consume it without reassigning material texture IDs.
+//! Native GPU texture-array pools for original .gtex mip blocks and existing
+//! decoded RGBA8 mip chains. Descriptor IDs never depend on physical location,
+//! and native RGBA8 uploads borrow the current CPU pixels without cloning them.
 
 use std::collections::BTreeSet;
 
-use crate::textures::{NativeTextureFormat, NativeTexturePayload, TextureLibrary};
+use crate::textures::{NativeTextureFormat, NativeTexturePayload, TextureAsset, TextureLibrary};
 use wgpu::{
     Device, Extent3d, Origin3d, Queue, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture,
     TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
@@ -75,8 +74,22 @@ impl PoolKey {
         }
     }
 
-    fn max_capacity(&self, image: &NativeTexturePayload, device: &Device) -> u32 {
-        (MAX_POOL_BYTES / image.encoded_bytes().max(1))
+    fn rgba8(role: TextureRole) -> Self {
+        Self {
+            role,
+            format: if role == TextureRole::Color {
+                TextureFormat::Rgba8UnormSrgb
+            } else {
+                TextureFormat::Rgba8Unorm
+            },
+            width: crate::textures::TEXTURE_SIZE,
+            height: crate::textures::TEXTURE_SIZE,
+            mip_count: crate::textures::TEXTURE_MIP_LEVELS,
+        }
+    }
+
+    fn max_capacity(&self, encoded_bytes: u64, device: &Device) -> u32 {
+        (MAX_POOL_BYTES / encoded_bytes.max(1))
             .max(1)
             .min(device.limits().max_texture_array_layers as u64) as u32
     }
@@ -326,6 +339,67 @@ impl PhysicalPool {
         }
         image.encoded_bytes()
     }
+
+    /// Reuse the RGBA8 bytes already held by TextureLibrary. This uploads
+    /// exactly the existing mip chain, with no second CPU-side image cache
+    /// and without allocating a legacy RGBA array slice.
+    fn upload_rgba(&self, queue: &Queue, layer: u32, asset: &TextureAsset) -> u64 {
+        let mut uploaded = 0u64;
+        for (mip, bytes) in std::iter::once(&asset.rgba)
+            .chain(asset.mips.iter())
+            .enumerate()
+        {
+            let width = (crate::textures::TEXTURE_SIZE >> mip).max(1);
+            let height = width;
+            queue.write_texture(
+                TexelCopyTextureInfo {
+                    texture: &self.texture,
+                    mip_level: mip as u32,
+                    origin: Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: layer,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytes,
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+                Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            uploaded += bytes.len() as u64;
+        }
+        uploaded
+    }
+}
+
+/// Validate the full CPU mip chain before attempting an RGBA native upload.
+/// Incomplete assets remain on the existing compatibility path.
+fn rgba8_payload_bytes(asset: &TextureAsset) -> Option<u64> {
+    if !asset.native_rgba_enabled
+        || asset.mips.len() != (crate::textures::TEXTURE_MIP_LEVELS - 1) as usize
+    {
+        return None;
+    }
+    let mut total = 0u64;
+    for (mip, bytes) in std::iter::once(&asset.rgba)
+        .chain(asset.mips.iter())
+        .enumerate()
+    {
+        let width = (crate::textures::TEXTURE_SIZE >> mip).max(1) as usize;
+        if bytes.len() != width * width * 4 {
+            return None;
+        }
+        total += bytes.len() as u64;
+    }
+    Some(total)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -528,9 +602,9 @@ impl PhysicalTexturePools {
         device: &Device,
         queue: &Queue,
         key: PoolKey,
-        image: &NativeTexturePayload,
+        encoded_bytes: u64,
     ) -> (u32, u32) {
-        let limit = key.max_capacity(image, device);
+        let limit = key.max_capacity(encoded_bytes, device);
         let id = self.pools.iter().position(|pool| {
             pool.as_ref()
                 .is_some_and(|p| p.key == key && p.can_allocate(limit))
@@ -579,13 +653,29 @@ impl PhysicalTexturePools {
             &mut self.states_mut(role)[index],
             LogicalState::Fallback { generation },
         );
-        let native = library.asset(index).native.as_ref();
-        let Some(image) = native.filter(|image| Self::supports(device, image)) else {
+        let asset = library.asset(index);
+        let native = asset
+            .native
+            .as_deref()
+            .filter(|image| Self::supports(device, image));
+        // Native compressed payloads take precedence. Ordinary RGBA8
+        // textures and decoded unsupported formats may use the same physical
+        // descriptor path without retaining a duplicate CPU payload.
+        // A bindless-capable but fixed-sampling-limited adapter still uses
+        // legacy material arrays. Avoid allocating a redundant RGBA8 pool.
+        let rgba_bytes = (native.is_none()
+            && super::texture_descriptor_table::supports_native_material_sampling(device))
+        .then(|| rgba8_payload_bytes(asset))
+        .flatten();
+        let (key, payload_bytes) = if let Some(image) = native {
+            (PoolKey::from_native(role, image), image.encoded_bytes())
+        } else if let Some(bytes) = rgba_bytes {
+            (PoolKey::rgba8(role), bytes)
+        } else {
             self.release(prior);
-            stats.fallback_textures += usize::from(native.is_some());
+            stats.fallback_textures += usize::from(asset.native.is_some());
             return;
         };
-        let key = PoolKey::from_native(role, image);
         let existing = match prior {
             LogicalState::Native { pool, layer, .. }
                 if self
@@ -602,12 +692,16 @@ impl PhysicalTexturePools {
             existing
         } else {
             self.release(prior);
-            self.acquire(device, queue, key, image)
+            self.acquire(device, queue, key, payload_bytes)
         };
         let entry = self.pools[pool as usize]
             .as_ref()
             .expect("physical pool upload destination");
-        stats.uploaded_bytes += entry.upload(queue, layer, image);
+        stats.uploaded_bytes += if let Some(image) = native {
+            entry.upload(queue, layer, image)
+        } else {
+            entry.upload_rgba(queue, layer, asset)
+        };
         stats.uploaded_textures += 1;
         self.states_mut(role)[index] = LogicalState::Native {
             generation,
@@ -684,6 +778,194 @@ mod tests {
     }
 
     #[test]
+    fn native_rgba8_uses_existing_cpu_mips_without_cloning() {
+        let mut library = TextureLibrary::with_white_layer();
+        assert_eq!(rgba8_payload_bytes(library.asset(0)), None);
+        let id = library.push("procedural-rgba".into(), &[255, 0, 0, 255], 1, 1);
+        let asset = library.asset(id as usize);
+        assert!(
+            asset.native.is_none(),
+            "must not create a second CPU payload"
+        );
+        let bytes = rgba8_payload_bytes(asset).expect("complete RGBA8 mip chain");
+        assert_eq!(
+            bytes,
+            (0..crate::textures::TEXTURE_MIP_LEVELS)
+                .map(|mip| {
+                    let side = (crate::textures::TEXTURE_SIZE >> mip).max(1) as u64;
+                    side * side * 4
+                })
+                .sum::<u64>()
+        );
+        assert!(library.set_native_rgba_enabled(id, false));
+        assert_eq!(rgba8_payload_bytes(library.asset(id as usize)), None);
+        assert!(library.set_native_rgba_enabled(id, true));
+        assert!(library.replace_layer(id as usize, &[0, 255, 0, 255], 1, 1));
+        assert_eq!(rgba8_payload_bytes(library.asset(id as usize)), Some(bytes));
+    }
+
+    #[test]
+    #[ignore = "requires hardware GPU with default low-tier sampled texture limit"]
+    fn native_rgba8_limited_device_avoids_duplicate_gpu_upload() {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .expect("hardware GPU adapter");
+        assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            ..Default::default()
+        }))
+        .expect("default-limit GPU device");
+        assert!(
+            !crate::resources::texture_descriptor_table::supports_native_material_sampling(&device),
+            "this test requires default limits below fixed native material sampling"
+        );
+        let mut color = TextureLibrary::with_white_layer();
+        let data = TextureLibrary::with_white_layer();
+        let id = color.push("low-tier-rgba".into(), &[255, 0, 0, 255], 1, 1);
+        assert!(rgba8_payload_bytes(color.asset(id as usize)).is_some());
+        let mut pools = PhysicalTexturePools::default();
+        let updates = pools.sync(&device, &queue, &color, &data);
+        assert_eq!(updates.uploaded_textures, 0);
+        assert_eq!(pools.pool_count(), 0);
+        assert!(pools.location(TextureRole::Color, id).is_none());
+        assert_eq!(pools.reserved_bytes(), 0);
+    }
+
+    #[test]
+    #[ignore = "requires hardware GPU"]
+    fn native_rgba8_residency_upload_hot_reload_and_retirement_gpu() {
+        use wgpu::{BufferDescriptor, BufferUsages, MapMode, PollType, TexelCopyBufferInfo};
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .expect("hardware GPU adapter");
+        assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+        assert!(adapter.limits().max_sampled_textures_per_shader_stage >= 48);
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: graphon_gfx::desktop_limits(&adapter),
+            ..Default::default()
+        }))
+        .expect("GPU device");
+        assert!(
+            crate::resources::texture_descriptor_table::supports_native_material_sampling(&device)
+        );
+        let mut color = TextureLibrary::with_white_layer();
+        let mut data = TextureLibrary::with_white_layer();
+        let color_id = color.push("procedural-red".into(), &[255, 32, 16, 255], 1, 1);
+        let data_id = data.push("procedural-data".into(), &[64, 128, 255, 255], 1, 1);
+        let mut pools = PhysicalTexturePools::default();
+        let initial = pools.sync(&device, &queue, &color, &data);
+        assert_eq!(initial.uploaded_textures, 2);
+        assert!(color.asset(color_id as usize).native.is_none());
+        let color_location = pools.location(TextureRole::Color, color_id).unwrap();
+        let data_location = pools.location(TextureRole::Data, data_id).unwrap();
+        assert_eq!(color_location.format, TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(data_location.format, TextureFormat::Rgba8Unorm);
+        assert_ne!(color_location.pool, data_location.pool);
+
+        fn read_first_pixel(
+            device: &Device,
+            queue: &Queue,
+            pools: &PhysicalTexturePools,
+            location: PhysicalTextureLocation,
+        ) -> [u8; 4] {
+            let buffer = device.create_buffer(&BufferDescriptor {
+                label: Some("native RGBA8 GPU readback"),
+                size: (crate::textures::TEXTURE_SIZE * crate::textures::TEXTURE_SIZE * 4) as u64,
+                usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let texture = &pools.pools[location.pool as usize]
+                .as_ref()
+                .unwrap()
+                .texture;
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("native RGBA8 readback encoder"),
+            });
+            encoder.copy_texture_to_buffer(
+                TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: location.layer,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(crate::textures::TEXTURE_SIZE * 4),
+                        rows_per_image: Some(crate::textures::TEXTURE_SIZE),
+                    },
+                },
+                Extent3d {
+                    width: crate::textures::TEXTURE_SIZE,
+                    height: crate::textures::TEXTURE_SIZE,
+                    depth_or_array_layers: 1,
+                },
+            );
+            queue.submit([encoder.finish()]);
+            let slice = buffer.slice(..);
+            let (tx, rx) = std::sync::mpsc::channel();
+            slice.map_async(MapMode::Read, move |result| tx.send(result).unwrap());
+            device.poll(PollType::wait_indefinitely()).unwrap();
+            rx.recv().unwrap().unwrap();
+            let mapped = slice.get_mapped_range().unwrap();
+            let pixel: [u8; 4] = mapped[..4].try_into().unwrap();
+            drop(mapped);
+            buffer.unmap();
+            pixel
+        }
+
+        assert_eq!(
+            read_first_pixel(&device, &queue, &pools, color_location),
+            [255, 32, 16, 255]
+        );
+        assert_eq!(
+            read_first_pixel(&device, &queue, &pools, data_location),
+            [64, 128, 255, 255]
+        );
+        let revision = pools.view_revision();
+        assert!(color.replace_layer(color_id as usize, &[0, 255, 0, 255], 1, 1));
+        let updated = pools.sync_dirty(&device, &queue, &color, &data, &[color_id as usize], &[]);
+        assert_eq!(updated.uploaded_textures, 1);
+        assert_eq!(
+            pools.location(TextureRole::Color, color_id),
+            Some(color_location)
+        );
+        assert_eq!(pools.view_revision(), revision);
+        assert_eq!(
+            read_first_pixel(&device, &queue, &pools, color_location),
+            [0, 255, 0, 255]
+        );
+        assert!(color.set_native_rgba_enabled(color_id, false));
+        pools.sync_dirty(&device, &queue, &color, &data, &[color_id as usize], &[]);
+        assert!(pools.location(TextureRole::Color, color_id).is_none());
+        assert_eq!(
+            pools.location(TextureRole::Data, data_id),
+            Some(data_location)
+        );
+        assert!(color.set_native_rgba_enabled(color_id, true));
+        pools.sync_dirty(&device, &queue, &color, &data, &[color_id as usize], &[]);
+        let restored = pools.location(TextureRole::Color, color_id).unwrap();
+        assert_eq!(restored.format, TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(
+            read_first_pixel(&device, &queue, &pools, restored),
+            [0, 255, 0, 255]
+        );
+    }
+
+    #[test]
     #[ignore = "requires hardware BC-capable GPU"]
     fn native_bc_pools_gpu_upload_and_reimport() {
         let instance = wgpu::Instance::default();
@@ -714,6 +996,7 @@ mod tests {
             crate::textures::TEXTURE_SIZE,
             crate::textures::TEXTURE_SIZE,
         );
+        assert!(color.set_native_rgba_enabled(id, false));
         color
             .set_native_texture(id, Some(image(NativeTextureFormat::Bc1, true)))
             .unwrap();
@@ -789,6 +1072,7 @@ mod tests {
                 crate::textures::TEXTURE_SIZE,
                 crate::textures::TEXTURE_SIZE,
             );
+            assert!(color.set_native_rgba_enabled(id, false));
             color
                 .set_native_texture(id, Some(image(NativeTextureFormat::Bc1, false)))
                 .unwrap();

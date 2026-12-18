@@ -233,6 +233,144 @@ pub fn native_material_source(device: &Device, source: String, pass: NativeMater
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires hardware GPU with fixed native material sampling"]
+    fn native_rgba8_stock_pipeline_gpu_smoke() {
+        use crate::resources::physical_texture_pools::TextureRole;
+        use crate::textures::TextureLibrary;
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .expect("hardware GPU");
+        assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+        if adapter.limits().max_sampled_textures_per_shader_stage < 48 {
+            eprintln!("fixed native material sampling not supported by this adapter");
+            return;
+        }
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("native RGBA8 stock material smoke"),
+            required_limits: graphon_gfx::desktop_limits(&adapter),
+            ..Default::default()
+        }))
+        .expect("hardware device");
+        assert!(super::supports_native_material_sampling(&device));
+        let mut resources = crate::resources::FrameResources::new(
+            &device,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            (64, 64),
+            (64, 64),
+            crate::passes::gbuffer::NormalsMode::default(),
+        );
+        let mut colors = TextureLibrary::with_white_layer();
+        let mut data = TextureLibrary::with_white_layer();
+        let color_id = colors.push("procedural-native-color".into(), &[255, 0, 0, 255], 1, 1);
+        let data_id = data.push("procedural-native-data".into(), &[128, 128, 255, 255], 1, 1);
+        assert!(colors.asset(color_id as usize).native.is_none());
+        assert!(data.asset(data_id as usize).native.is_none());
+        let before = resources.legacy_rgba_reserved_bytes();
+        let (_, _, bytes, resized) = resources.ensure_textures(&device, &queue, &colors, &data);
+        assert!(bytes > 0 && resized > 0);
+        let desc_color = resources
+            .gpu_texture_descriptor(TextureRole::Color, color_id)
+            .unwrap();
+        let desc_data = resources
+            .gpu_texture_descriptor(TextureRole::Data, data_id)
+            .unwrap();
+        assert_ne!(
+            desc_color.slot_plus_one, 0,
+            "ordinary RGBA color must be native"
+        );
+        assert_ne!(
+            desc_data.slot_plus_one, 0,
+            "ordinary RGBA data must be native"
+        );
+        assert_eq!(
+            resources.material_tex_layers, 2,
+            "only reserved compatibility sentinels"
+        );
+        assert_eq!(resources.material_data_tex_layers, 2);
+        assert!(resources.legacy_rgba_reserved_bytes() < before);
+        assert!(resources.native_texture_pool_reserved_bytes() > 0);
+        assert_eq!(resources.legacy_rgba_compatibility_duplicate_bytes(), 0);
+
+        let graph = crate::shader_graph::ShaderGraph::new_surface("native rgba8 smoke");
+        let generated =
+            crate::shader_graph::fragment_source(crate::shader_graph::MESH_WGSL, Some(&graph))
+                .expect("surface shader");
+        let native = native_material_source(
+            &device,
+            crate::resources::resolve_imports(&generated),
+            NativeMaterialPass::Frame,
+        );
+        assert!(native.contains("graphon_native_sample"));
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("native RGBA8 surface pipeline"),
+            source: wgpu::ShaderSource::Wgsl(native.into()),
+        });
+        let (_pipeline, _skinned) = resources.build_surface_pipelines(
+            &device,
+            &module,
+            "native RGBA8 stock pipeline",
+            crate::shader_graph::SgRenderState::default(),
+        );
+
+        assert!(colors.replace_layer(color_id as usize, &[0, 255, 0, 255], 1, 1));
+        resources.upload_texture_layers_subset(
+            &device,
+            &queue,
+            &colors,
+            &data,
+            &[color_id as usize],
+            &[],
+        );
+        assert_eq!(
+            resources.gpu_texture_descriptor(TextureRole::Color, color_id),
+            Some(desc_color),
+            "hot reload within the RGBA8 pool must keep logical->physical mapping"
+        );
+
+        assert!(colors.set_native_rgba_enabled(color_id, false));
+        resources.upload_texture_layers_subset(
+            &device,
+            &queue,
+            &colors,
+            &data,
+            &[color_id as usize],
+            &[],
+        );
+        assert_eq!(
+            resources
+                .gpu_texture_descriptor(TextureRole::Color, color_id)
+                .unwrap()
+                .slot_plus_one,
+            0,
+            "forced compatibility path must remain functional"
+        );
+        assert_eq!(resources.material_tex_layers, 3);
+
+        assert!(colors.set_native_rgba_enabled(color_id, true));
+        resources.upload_texture_layers_subset(
+            &device,
+            &queue,
+            &colors,
+            &data,
+            &[color_id as usize],
+            &[],
+        );
+        assert_ne!(
+            resources
+                .gpu_texture_descriptor(TextureRole::Color, color_id)
+                .unwrap()
+                .slot_plus_one,
+            0
+        );
+        assert_eq!(resources.material_tex_layers, 2);
+    }
+
     #[test]
     #[ignore = "requires hardware GPU with native BC sampling"]
     fn native_material_stock_pipeline_gpu_smoke() {
@@ -280,6 +418,10 @@ mod tests {
         let data = TextureLibrary::with_white_layer();
         let native_id = colors.push("gpu-bc1".into(), &rgba, 4, 4);
         let fallback_id = colors.push("gpu-png".into(), &rgba, 4, 4);
+        // Keep this legacy compatibility smoke independent from the new
+        // native RGBA8 route; the latter has its own hardware test.
+        assert!(colors.set_native_rgba_enabled(fallback_id, false));
+        assert!(colors.set_native_rgba_enabled(native_id, false));
         let native_payload = NativeTexturePayload {
             format: NativeTextureFormat::Bc1,
             srgb: false,

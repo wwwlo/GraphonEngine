@@ -1,12 +1,12 @@
-//! Текстуры материалов (этап 7b): библиотека декодированных RGBA-изображений.
+//! Библиотека материал-текстур со стабильными логическими TextureId.
 //!
-//! Рендер держит ОДНУ texture_2d_array (слой 0 — белый «нет текстуры»,
-//! дальше — текстуры сцены); материал ссылается на слой через
-//! `MaterialSnapshot.texture` (поле info.w записи инстанса). Все слои одной
-//! размерности [`TEXTURE_SIZE`]² (текстурные массивы wgpu требуют одинаковых
-//! размеров — при загрузке делается nearest-ресемплинг), ёмкость массива
-//! растёт с библиотекой до лимита устройства. Приложение декодирует файлы
-//! (PNG) и кладёт готовые RGBA-пиксели — graphon_render остаётся без кодеков.
+//! Native GPU sampling использует PhysicalTexturePools с исходными блоками
+//! .gtex либо существующими RGBA8 mip-цепочками; TextureId не является номером
+//! физического слоя. Для устройств с ограничениями GPU и неподдерживаемых
+//! текстур сохраняются компактные compatibility texture_2d_array.
+//! RGBA8 совместимость использует [`TEXTURE_SIZE`]² и ближайший ресемплинг,
+//! тогда как native .gtex сохраняет исходные разрешения и mip-цепочки.
+//! Приложение выполняет импорт/декодирование; рендер не зависит от кодеков.
 
 /// Сторона квадратной текстуры материала.
 pub const TEXTURE_SIZE: u32 = 512;
@@ -135,6 +135,10 @@ pub struct TextureAsset {
     /// physical GPU pool; RGBA8 remains available until descriptor routing
     /// and Shader Graph sampling are migrated.
     pub native: Option<std::sync::Arc<NativeTexturePayload>>,
+    /// Allow direct upload of the existing RGBA8 mip chain to a native
+    /// physical texture pool. No second CPU mip chain is allocated.
+    /// Engine sentinel layers keep the compatibility path enabled.
+    pub native_rgba_enabled: bool,
 }
 
 /// Библиотека текстур: слой текстурного массива = индекс + 1 (0 — белый).
@@ -216,12 +220,14 @@ impl TextureLibrary {
                     rgba: white.clone(),
                     mips: gen_mip_chain(&white),
                     native: None,
+                    native_rgba_enabled: false,
                 },
                 TextureAsset {
                     name: MISSING_TEXTURE_NAME.into(),
                     rgba: missing,
                     mips: missing_mips,
                     native: None,
+                    native_rgba_enabled: false,
                 },
             ],
             vacant: Default::default(),
@@ -323,12 +329,31 @@ impl TextureLibrary {
         Ok(())
     }
 
+    /// Opt out of native RGBA8 residency for consumers that explicitly need
+    /// the compatibility array (and for fallback-path regression tests).
+    pub fn set_native_rgba_enabled(&mut self, layer: u32, enabled: bool) -> bool {
+        let index = layer as usize;
+        if self.vacant.contains(&index) {
+            return false;
+        }
+        let Some(asset) = self.assets.get_mut(index) else {
+            return false;
+        };
+        if asset.native_rgba_enabled != enabled {
+            asset.native_rgba_enabled = enabled;
+            self.generations[index] = crate::next_asset_generation();
+            self.mark_gpu_dirty(index);
+        }
+        true
+    }
+
     fn push_base(&mut self, name: String, base: Vec<u8>, mips: Vec<Vec<u8>>) -> u32 {
         let asset = TextureAsset {
             name,
             rgba: base,
             mips,
             native: None,
+            native_rgba_enabled: true,
         };
         let generation = crate::next_asset_generation();
         let index = if let Some(index) = self.vacant.pop_first() {
@@ -358,6 +383,9 @@ impl TextureLibrary {
                 let id = self.push_base(asset.name.clone(), asset.rgba.clone(), asset.mips.clone());
                 if let Some(native) = asset.native.as_ref() {
                     let _ = self.set_native_texture(id, Some(native.as_ref().clone()));
+                }
+                if !asset.native_rgba_enabled {
+                    let _ = self.set_native_rgba_enabled(id, false);
                 }
                 id
             });
@@ -389,6 +417,7 @@ impl TextureLibrary {
                 rgba: Vec::new(),
                 mips: Vec::new(),
                 native: None,
+                native_rgba_enabled: false,
             };
             self.generations[i] = crate::next_asset_generation();
             self.vacant.insert(i);

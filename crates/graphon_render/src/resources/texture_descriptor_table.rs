@@ -771,6 +771,11 @@ mod tests {
         // Keep a second BC1 logical texture alive so retiring bc1_id
         // changes one descriptor without destroying the physical pool.
         let keep_bc1_id = colors.push("bc1-keep".to_owned(), &base, TEXTURE_SIZE, TEXTURE_SIZE);
+        // This regression explicitly exercises the legacy fallback after
+        // BC retirement, independently from RGBA8 native residency.
+        for id in [bc1_id, bc5_id, keep_bc1_id] {
+            assert!(colors.set_native_rgba_enabled(id, false));
+        }
         let make_native = |format, bytes| NativeTexturePayload {
             format,
             srgb: false,
