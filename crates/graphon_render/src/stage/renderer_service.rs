@@ -90,6 +90,15 @@ pub struct PrepBreakdown {
     pub graph_instances: u32,
     pub shadow_graph_instances: u32,
     pub graph_bucket_ms: f32,
+    pub graph_membership_checked: u32,
+    pub graph_membership_changed_groups: u32,
+    pub graph_membership_full: bool,
+    pub graph_cpu_visibility_checked: u32,
+    pub cull_eligibility_checked: u32,
+    pub cull_eligibility_upload_bytes: u64,
+    pub graph_source_compared_words: u64,
+    pub graph_source_upload_bytes: u64,
+    pub graph_source_upload_ranges: u32,
     pub graph_upload_bytes: u64,
     pub graph_upload_ranges: u32,
 }
@@ -276,20 +285,14 @@ pub struct Renderer {
     pub(crate) graph_pages_scratch: Vec<f32>,
     pub(crate) graph_pages_had_content: bool,
     pub(crate) graph_pages_scratch_had_content: bool,
-    pub(crate) graph_region_cache: Vec<u32>,
-    pub(crate) graph_region_scratch: Vec<u32>,
-    // The cull buffer is recreated when either capacity grows.
-    pub(crate) graph_region_layout: (u64, u64),
+    pub(super) graph_sources: super::bucket_membership::ResidentBucketSources,
     /// Immutable shadow allocation populations; refreshed from extraction dirty events.
     pub(crate) shadow_caster_counts: resources::ShadowCasterCountsCache,
     /// Per-mesh/region canonical PBR capacities, changed only by the instance journal.
     pub(crate) pbr_slot_population: resources::PbrSlotPopulationCache,
-    /// A blank region cannot be referenced by any draw; skip the full
-    /// multi-megabyte dirty-page comparison until graph buckets reappear.
-    pub(crate) graph_region_had_draws: bool,
-    // Scratch and cache swap each frame; track whether the scratch allocation
-    // contains live indices from two frames ago before reusing its contents.
-    pub(crate) graph_region_scratch_had_draws: bool,
+    pub(super) graph_membership: super::bucket_membership::BucketMembership,
+    pub(super) graph_eligibility: super::bucket_membership::ResidentCullEligibility,
+    pub(super) graph_eligibility_meshes: std::sync::Weak<MeshLibrary>,
     pub(crate) scratch_surface_params: Vec<u32>,
     pub(crate) scratch_material_params: Vec<u32>,
     pub(crate) scratch_surface_params_changed: Vec<bool>,
@@ -578,13 +581,12 @@ impl Renderer {
             graph_pages_scratch: Vec::new(),
             graph_pages_had_content: false,
             graph_pages_scratch_had_content: false,
-            graph_region_cache: Vec::new(),
-            graph_region_scratch: Vec::new(),
-            graph_region_layout: (0, 0),
+            graph_sources: Default::default(),
             shadow_caster_counts: Default::default(),
             pbr_slot_population: Default::default(),
-            graph_region_had_draws: false,
-            graph_region_scratch_had_draws: false,
+            graph_membership: Default::default(),
+            graph_eligibility: Default::default(),
+            graph_eligibility_meshes: Default::default(),
             scratch_surface_params: Vec::new(),
             scratch_material_params: Vec::new(),
             scratch_surface_params_changed: Vec::new(),

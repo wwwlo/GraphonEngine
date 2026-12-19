@@ -190,15 +190,9 @@ fn install(world: &mut World) {
     }
 }
 
-fn render_once(
-    world: &mut World,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    renderer: &mut Renderer,
-    target_view: &wgpu::TextureView,
-) -> Vec<u8> {
+fn smoke_target(device: &wgpu::Device) -> wgpu::Texture {
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
-    let target = device.create_texture(&wgpu::TextureDescriptor {
+    device.create_texture(&wgpu::TextureDescriptor {
         label: Some("material pass smoke target"),
         size: wgpu::Extent3d {
             width: WIDTH,
@@ -211,24 +205,20 @@ fn render_once(
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
-    });
-    let view = target.create_view(&Default::default());
+    })
+}
+
+fn read_target(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture) -> Vec<u8> {
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("material pass smoke readback"),
         size: (WIDTH * HEIGHT * 4) as u64,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let _ = target_view;
-    for _ in 0..9 {
-        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands = renderer.render(device, queue, &snapshot, &view, (WIDTH, HEIGHT), false);
-        queue.submit([commands]);
-    }
     let mut encoder = device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
-            texture: &target,
+            texture: target,
             mip_level: 0,
             origin: wgpu::Origin3d::ZERO,
             aspect: wgpu::TextureAspect::All,
@@ -263,6 +253,150 @@ fn render_once(
     bytes
 }
 
+fn render_once(
+    world: &mut World,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    target_view: &wgpu::TextureView,
+) -> Vec<u8> {
+    let target = smoke_target(device);
+    let view = target.create_view(&Default::default());
+    let _ = target_view;
+    for _ in 0..9 {
+        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        let commands = renderer.render(device, queue, &snapshot, &view, (WIDTH, HEIGHT), false);
+        queue.submit([commands]);
+    }
+    read_target(device, queue, &target)
+}
+
+/// A second real renderer discards only the extracted journal. It therefore
+/// rebuilds membership from the snapshot on every frame, while both GPU
+/// renderers receive the same camera, noise phase and graph assets.
+fn compare_bucket_frame(
+    world: &mut World,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    warm: &mut Renderer,
+    rebuild: &mut Renderer,
+) -> (Vec<u8>, graphon_render::stage::PrepBreakdown) {
+    let a = smoke_target(device);
+    let b = smoke_target(device);
+    let av = a.create_view(&Default::default());
+    let bv = b.create_view(&Default::default());
+    let mut first = None;
+    for frame in 0..9 {
+        let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        let commands = warm.render(device, queue, &snapshot, &av, (WIDTH, HEIGHT), false);
+        queue.submit([commands]);
+        first.get_or_insert(warm.prep_breakdown());
+        snapshot.foliage = Default::default();
+        let commands = rebuild.render(device, queue, &snapshot, &bv, (WIDTH, HEIGHT), false);
+        queue.submit([commands]);
+        assert!(rebuild.prep_breakdown().graph_membership_full);
+        if frame == 0 {
+            let first_a = read_target(device, queue, &a);
+            let first_b = read_target(device, queue, &b);
+            assert_bucket_pixels(&first_a, &first_b);
+        }
+    }
+    let warm_pixels = read_target(device, queue, &a);
+    let rebuilt_pixels = read_target(device, queue, &b);
+    assert_bucket_pixels(&warm_pixels, &rebuilt_pixels);
+    assert_eq!(warm.prep_breakdown().graph_membership_checked, 0);
+    (warm_pixels, first.expect("sampled edited membership frame"))
+}
+
+fn assert_bucket_pixels(warm: &[u8], rebuilt: &[u8]) {
+    let changed = warm.chunks_exact(4).zip(rebuilt.chunks_exact(4)).filter(|(x, y)| x != y).count();
+    assert_eq!(changed, 0, "incremental versus rebuilt membership changed {changed} pixels");
+}
+
+fn run_bucket_deltas(device: &wgpu::Device, queue: &wgpu::Queue) {
+    let mut world = World::new();
+    world.set_demo_time(1.15);
+    for _ in 0..60 {
+        world.update(1.0 / 60.0);
+    }
+    install(&mut world);
+
+    let size = (WIDTH, HEIGHT);
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let mut warm = Renderer::new(device, format, size, 1.0);
+    let mut rebuild = Renderer::new(device, format, size, 1.0);
+    let (before, first) = compare_bucket_frame(&mut world, device, queue, &mut warm, &mut rebuild);
+    assert!(first.graph_membership_full);
+
+    // Remove a leaf, reorder the surviving canonical slots and append a
+    // different identity. Change the added object's material and caster bit.
+    let leaf = world
+        .instances
+        .iter()
+        .position(|candidate| {
+            !world
+                .instances
+                .iter()
+                .any(|other| other.parent == Some(candidate.id))
+        })
+        .expect("demo scene leaf");
+    let mut added = world.instances.remove(leaf);
+    let fresh_id = 0xF21E_0000_0000_0140;
+    assert!(!world.instances.iter().any(|object| object.id == fresh_id));
+    added.id = fresh_id;
+    added.parent = None;
+    added.local =
+        glam::Mat4::from_translation(glam::vec3(1.1, 0.3, 0.0)) * added.instance.transform;
+    added.instance.material_asset = 0;
+    added.instance.surface_mats.clear();
+    added.instance.cast_shadows = !added.instance.cast_shadows;
+    world.instances.rotate_left(1);
+    world.instances.push(added);
+    world.recompute_hierarchy();
+    world.touch();
+    let (edited, edits) = compare_bucket_frame(&mut world, device, queue, &mut warm, &mut rebuild);
+    assert!(
+        !edits.graph_membership_full,
+        "a contiguous object edit may not trigger a full rebuild"
+    );
+    assert!(edits.graph_membership_checked > 0 && edits.graph_membership_changed_groups > 0);
+    assert!(
+        before != edited,
+        "geometry/material mutation was not visible"
+    );
+    println!(
+        "BUCKET DELTA exact: add/remove/remap + material/caster, checked={} groups={}",
+        edits.graph_membership_checked, edits.graph_membership_changed_groups
+    );
+
+    // Simulate an in-memory shader reload under the same asset UID. Never
+    // write the editor's actual .gsg or change its preferences.
+    let graph = world
+        .shader_graphs
+        .get_mut(&PASS_SHADER_UID)
+        .expect("coat writer");
+    let SgNodeKind::MaterialPassOutput { outputs, .. } = &mut graph.nodes[0].kind else {
+        panic!("coat writer output")
+    };
+    outputs[0].default = "vec4f(0.0, 0.85, 0.25, 1.0)".into();
+    world.invalidate_sg_identity_cache();
+    world.touch();
+    let (reloaded, refresh) =
+        compare_bucket_frame(&mut world, device, queue, &mut warm, &mut rebuild);
+    assert!(
+        refresh.graph_membership_full,
+        "pipeline generation must refresh its bindings"
+    );
+    assert!(
+        edited != reloaded,
+        "the replacement shader did not reach actual rendering"
+    );
+    println!(
+        "BUCKET DELTA exact: warm shader reload equals rebuilt membership, checked={}",
+        refresh.graph_membership_checked
+    );
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -277,6 +411,9 @@ fn main() {
         ..Default::default()
     }))
     .expect("device");
+    if std::env::var("GRAPHON_BUCKET_MEMBERSHIP_SMOKE").as_deref() == Ok("1") {
+        run_bucket_deltas(&device, &queue);
+    }
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
     let placeholder = device.create_texture(&wgpu::TextureDescriptor {

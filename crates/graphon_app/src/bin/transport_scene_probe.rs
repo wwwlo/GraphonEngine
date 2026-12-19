@@ -145,7 +145,7 @@ fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     assert!(
         args.len() == 3,
-        "transport_scene_probe cornell|terrain|terrain-ssrtgi-first static|light|occluder|sky|cut OUTDIR"
+        "transport_scene_probe cornell|terrain|terrain-ssrtgi-first|terrain-raster-first static|light|occluder|sky|cut OUTDIR"
     );
     let (fixture, change, out) = (args[0].as_str(), args[1].as_str(), PathBuf::from(&args[2]));
     assert!(matches!(
@@ -162,9 +162,10 @@ fn main() {
             | "shadow"
             | "overlap"
     ));
-    let terrain_first = fixture == "terrain-ssrtgi-first";
+    let raster_first = fixture == "terrain-raster-first";
+    let terrain_first = raster_first || fixture == "terrain-ssrtgi-first";
     let terrain = match fixture {
-        "terrain" | "terrain-ssrtgi-first" => true,
+        "terrain" | "terrain-ssrtgi-first" | "terrain-raster-first" => true,
         "cornell" | "cornell-tri" | "cornell-volume" => false,
         _ => panic!("invalid fixture"),
     };
@@ -182,7 +183,7 @@ fn main() {
     let s = SceneData::from_ges_str(&source, &registry).unwrap();
     let mut world = World::from_scene_in(&s, &registry);
     let ssrtgi_fixture =
-        terrain_first.then(|| ssrtgi::Fixture::configure(&mut world, path, change));
+        terrain_first.then(|| ssrtgi::Fixture::configure(&mut world, path, change, raster_first));
     if fixture == "terrain" {
         world.apply_editor_camera_prefs(&SceneCameraPrefs {
             free_cam: true,
@@ -236,6 +237,7 @@ fn main() {
     if let Some(page) = ssrtgi_audit.as_deref() {
         assert!(
             terrain_first
+                && !raster_first
                 && diagnostics
                 && audit.is_none()
                 && matches!(page, "paths" | "closest" | "shadow")
@@ -379,7 +381,7 @@ fn main() {
     }
     let mut passes = String::from("frame,stage,pass,ms\n");
     let mut host = String::from(
-        "frame,serial_ms,extract_ms,encode_ms,submit_ms,cull_data_ms,graph_bucket_ms,proxy_rebuilt\n",
+        "frame,serial_ms,extract_ms,encode_ms,submit_ms,cull_data_ms,graph_bucket_ms,proxy_rebuilt,graph_membership_checked,graph_membership_changed_groups,graph_membership_full,graph_cpu_visibility_checked,graph_source_upload_bytes,graph_source_upload_ranges,graph_source_compared_words,cull_eligibility_checked,cull_eligibility_upload_bytes\n",
     );
     let live_ssrtgi = ssrtgi_fixture
         .as_ref()
@@ -478,7 +480,7 @@ fn main() {
         let mut s = world.extract(w as f32 / h as f32, fov, near, far);
         let extract_ms = extract_start.elapsed().as_secs_f32() * 1e3;
         if terrain_first {
-            ssrtgi::validate(&s, directional_pivot);
+            ssrtgi::validate(&s, directional_pivot, raster_first);
         }
         // Only the synthetic workload ensures the transport consumer is enabled.
         // Authored terrain never overrides render stages or asset bindings.
@@ -619,10 +621,19 @@ fn main() {
             let prep = r.prep_breakdown();
             let serial_ms = start.elapsed().as_secs_f32() * 1e3;
             host.push_str(&format!(
-                "{i},{serial_ms:.6},{extract_ms:.6},{encode_ms:.6},{submit_ms:.6},{:.6},{:.6},{}\n",
+                "{i},{serial_ms:.6},{extract_ms:.6},{encode_ms:.6},{submit_ms:.6},{:.6},{:.6},{},{},{},{},{},{},{},{},{},{}\n",
                 prep.cull_data_ms,
                 prep.graph_bucket_ms,
-                u8::from(prep.gi_proxy_rebuilt)
+                u8::from(prep.gi_proxy_rebuilt),
+                prep.graph_membership_checked,
+                prep.graph_membership_changed_groups,
+                u8::from(prep.graph_membership_full),
+                prep.graph_cpu_visibility_checked,
+                prep.graph_source_upload_bytes,
+                prep.graph_source_upload_ranges,
+                prep.graph_source_compared_words,
+                prep.cull_eligibility_checked,
+                prep.cull_eligibility_upload_bytes,
             ));
         }
         if reference && i >= warmup {

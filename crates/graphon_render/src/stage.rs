@@ -20,6 +20,7 @@ use crate::resources::{
 };
 use crate::snapshot::{InstanceSnapshot, RenderSnapshot, MAX_POINT_LIGHTS};
 
+mod bucket_membership;
 mod encode_plan;
 /// Workgroup compute-куллинга (зеркалит shaders/cull.wgsl).
 // === этап R6: механический вынос без изменения логики ===

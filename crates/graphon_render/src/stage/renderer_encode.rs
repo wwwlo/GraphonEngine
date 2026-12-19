@@ -1,5 +1,6 @@
 //! Renderer: cull-данные графов, энкод стадий, геттеры таргетов (этап R6: механический вынос из stage.rs без изменения логики).
 use super::*;
+use super::bucket_membership::{self, DrawBucket, EligibilitySchema, MembershipSchema};
 
 // Compare complete GPU pages so uploads never split a slot or material page.
 // Bitwise comparison is required: shader parameters may contain encoded u32.
@@ -186,6 +187,45 @@ where
             }
         })
     });
+}
+
+
+/// Replace variants already have sorted immutable members; keep their GPU
+/// source chunk identities. Only blend-ordered variants require a global
+/// per-view sort across different materials and geometry.
+fn plan_material_geometry(
+    buckets: &[DrawBucket],
+    order_dependent: impl Fn(usize) -> bool,
+    depth: impl Fn(u32) -> f32,
+) -> Vec<DrawBucket> {
+    let mut variants = std::collections::BTreeMap::<usize, Vec<&DrawBucket>>::new();
+    for bucket in buckets {
+        variants.entry(bucket.0).or_default().push(bucket);
+    }
+    let mut result = Vec::with_capacity(buckets.len());
+    for (variant, mut buckets) in variants {
+        if !order_dependent(variant) {
+            buckets.sort_by_key(|bucket| (bucket.1, bucket.2, bucket.3, bucket.4));
+            result.extend(buckets.into_iter().map(|bucket| bucket.clone()));
+            continue;
+        }
+        let mut ordered: Vec<MaterialPassInstance> = buckets.into_iter().flat_map(|bucket| {
+            let measure = &depth;
+            bucket.5.iter().copied().map(move |instance| {
+                (bucket.0, bucket.1, bucket.2, bucket.3, bucket.4, instance, measure(instance))
+            })
+        }).collect();
+        sort_material_pass_instances(&mut ordered, |_| true);
+        let key = |instance: &MaterialPassInstance| {
+            (instance.0, instance.1, instance.2, instance.3, instance.4)
+        };
+        for run in ordered.chunk_by(|lhs, rhs| key(lhs) == key(rhs)) {
+            let (variant, mesh, section, params, lod) = key(&run[0]);
+            let ids = std::sync::Arc::new(run.iter().map(|item| item.5).collect());
+            result.push((variant, mesh, section, params, lod, ids));
+        }
+    }
+    result
 }
 
 /// Срез рендерера для одного диапазона стадий (этап 4). Все поля `Sync`:
@@ -1123,25 +1163,6 @@ impl Renderer {
             std::collections::HashSet::new()
         };
         self.occl_skipped = 0;
-        let mut buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
-        let mut glass_buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
-        let mut fwd_buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
-        // Теневые бакеты кастующих SG-инстансов: рисуются теневыми
-        // SG-пайплайнами (per-графный срез альфы) из shadow.rs/point_shadow.rs;
-        // cs_shadow_cull их из списков отсекает — двойного дро нет.
-        let mut shadow_buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
-        let mut mp_buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
-        // Fullscreen-pass исполняется один раз на материал/pass. Значение —
-        // (params_key, representative instance, mesh, lod); instance нужен
-        // общему geometry_sg-контракту (object/material параметры).
-        let mut mp_fullscreen: std::collections::BTreeMap<usize, (u64, u32, u32, u8)> =
-            std::collections::BTreeMap::new();
-        let mut bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
-        let mut glass_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
-        let mut fwd_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
-        let mut shadow_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
-        let mut mp_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
-        let material_pipeline_of = &resolved_assets.material_pipeline_of;
         let material_pass_visibility = &resolved_assets.material_pass_visibility;
         // Camera-only frustum + far-plane cull на тех же bounds, что пишет
         // cs_cull. Тени уже собраны выше и не фильтруются. Planar и capture
@@ -1165,12 +1186,30 @@ impl Renderer {
         } else {
             (Vec::new(), Vec::new())
         };
-        let eligibility: Vec<u32> = snapshot
-            .instances
-            .iter()
-            .take(self.resources.instance_capacity as usize)
-            .enumerate()
-            .map(|(i, inst)| {
+        let mesh_source = std::sync::Arc::downgrade(&snapshot.meshes);
+        if !self.graph_eligibility_meshes.ptr_eq(&mesh_source) {
+            self.graph_eligibility.invalidate();
+            self.graph_eligibility_meshes = mesh_source;
+        }
+        // CPU-skinned and GPU-deformed bounds may change without a per-object
+        // transform event. Keep full current-frame validation there, as well
+        // as in tessellation and two-phase GPU dynamic bounds paths.
+        let static_eligibility = (!two_phase
+            && !self.resources.deformable_gpu.has_published()
+            && snapshot.skin_palette.is_empty()
+            && self.tess_plan.is_empty()).then_some(EligibilitySchema {
+                scene: snapshot.scene_serial,
+                asset_associations: resolved_assets.revision,
+                mesh_sequence: snapshot.meshes.gpu_change_sequence(),
+                mesh_count: mesh_count as u64,
+                instance_capacity: self.resources.instance_capacity,
+            });
+        self.last_prep_breakdown.cull_eligibility_checked = self.graph_eligibility.sync(
+            static_eligibility,
+            snapshot.foliage.instance_changes(&snapshot.instances),
+            cpu_instance_slots,
+            |i| {
+                let inst = &snapshot.instances[i];
                 let gpu_bound = gpu_bounds.get(i).copied().unwrap_or(false);
                 let cpu_bound = self
                     .frame_bounds
@@ -1191,224 +1230,110 @@ impl Renderer {
                     && base_safe
                     && material_pass_safe;
                 u32::from(safe)
-            })
-            .collect();
-        if !eligibility.is_empty() {
-            uploads.write_buffer(
-                self.resources.cull_buffer(),
-                (resources::cull_phase_words_base(
-                    mesh_count as u64,
-                    self.resources.instance_capacity,
-                ) + resources::CULL_PHASE_HEADER_WORDS
-                    + 5 * self.resources.instance_capacity)
-                    * 4,
-                cluster_bytes(&eligibility),
-            );
+            },
+        );
+        let eligibility = self.graph_eligibility.words();
+        let eligibility_offset = (resources::cull_phase_words_base(
+            mesh_count as u64,
+            self.resources.instance_capacity,
+        ) + resources::CULL_PHASE_HEADER_WORDS + 5 * self.resources.instance_capacity) * 4;
+        for (start, words) in self.graph_eligibility.dirty_regions() {
+            uploads.write_buffer(self.resources.cull_buffer(), eligibility_offset + start as u64 * 4, cluster_bytes(words));
+            self.last_prep_breakdown.cull_eligibility_upload_bytes += words.len() as u64 * 4;
         }
         if trace_cull {
             trace_parts.push(("shader_setup", trace_mark.elapsed().as_secs_f32() * 1000.0));
             trace_mark = Instant::now();
         }
         let bucket_start = Instant::now();
-        // MaterialPass keys are persistent. Resolve the stable key directly
-        // against the pipeline cache below instead of allocating a mirrored
-        // Vec<Vec<Option<usize>>> every frame.
-        // Pure canonical PBR requires no CPU Shader Graph/MaterialPass bucket
-        // iteration: all visible lists are already generated by gpu_cull.
-        if !canonical_pbr_only {
-            for (i, inst) in snapshot
-                .instances
-                .iter()
-                .enumerate()
-                .take(self.resources.instance_capacity as usize)
-            {
-                // Opaque PBR without sections or a custom MaterialPass is drawn
-                // by the GPU indirect path, including its shadow membership.
-                // Avoid a redundant CPU frustum/LOD/material walk for every
-                // grass blade when no graph bucket can reference this instance.
-                if inst.material.shader == 0
-                    && !inst.sectioned
-                    && !inst.transparent
-                    && !material_pipeline_of.contains_key(&inst.material.material_asset)
-                {
-                    continue;
+        let membership_work = self.graph_membership.sync(
+            MembershipSchema {
+                scene: snapshot.scene_serial,
+                associations: resolved_assets.revision,
+                shaders: snapshot.scene_asset_shader_revision,
+                custom_layout: snapshot.custom_params.layout.layout_hash(),
+                surface_slots: self.resources.surface_variants.len(),
+            },
+            &snapshot.instances[..cpu_instance_slots],
+            snapshot.foliage.instance_changes(&snapshot.instances),
+            |instance| bucket_membership::classify(instance, snapshot, &self.resources, &resolved_assets),
+        );
+        self.last_prep_breakdown.graph_membership_checked = membership_work.checked;
+        self.last_prep_breakdown.graph_membership_changed_groups = membership_work.changed_groups;
+        self.last_prep_breakdown.graph_membership_full = membership_work.full;
+
+        // Only legacy camera-dependent consumers have a CPU visibility
+        // projection. Do not mix it with the scene's structural membership.
+        let mut visibility = Vec::new();
+        let mut visibility_checked = 0;
+        let mut frustum_culled = 0;
+        let mut occlusion_culled = 0;
+        let filter = if camera_cull || !occluded_ids.is_empty() {
+            visibility.resize(cpu_instance_slots, 2u8);
+            Some(|id: u32| {
+                let i = id as usize;
+                if visibility[i] != 2 {
+                    return visibility[i] != 0;
                 }
-                let safe_bounds = eligibility.get(i).copied() == Some(1);
-                let dynamic_mesh = self.resources.deformable_gpu.is_registered(inst.mesh)
-                    || snapshot.meshes.skin_of(inst.mesh).is_some()
-                    || !inst.morph_weights.is_empty();
-                // Уровень инстанса (49e): бакет ключуется им — дро рисует свой
-                // диапазон (секция, уровень).
-                let (lod, _) = self.frame_lods.get(i).copied().unwrap_or((0, false));
-                // Main-camera Two-Phase buckets contain every candidate and are
-                // expanded to all baked LOD draw slots below. GPU compaction picks
-                // exactly one slot using the selected LOD. Shadow/planar paths keep
-                // their camera-specific CPU LOD.
-                let camera_lod = if gpu_lod { 0 } else { lod };
-                let is_sg = inst.material.shader != 0;
-                // Обычные PBR без секций рисует indirect-путь cull'а, но
-                // pass-list материала (если он есть) всё равно обязан получить
-                // CPU-бакеты — `shader == 0`/`sectioned == false` не должны
-                // отсекать MaterialPass.
-                let cpu_base_draw = is_sg || inst.sectioned || inst.transparent;
-                // SG11b: вариант выбирает стат-ключ инстанса; у секции с
-                // дефолтным PBR варианта нет — рисует gbuffer/glass-пайплайн.
-                let (vi, params_key) = if is_sg {
-                    let Some(&vi) = self
-                        .resources
-                        .surface_variant_of
-                        .get(&(inst.material.shader, inst.material.sg_statics_key))
-                    else {
-                        continue;
-                    };
-                    (vi, inst.material.sg_params_key)
-                } else if cpu_base_draw {
-                    (
-                        resources::DEFAULT_PIPELINE_VARIANT,
-                        pbr_bucket_key(&inst.material),
-                    )
-                } else {
-                    (resources::DEFAULT_PIPELINE_VARIANT, 0)
-                };
-                // Теневой бакет — ДО окклюзионного скипа: тень объекта не
-                // совпадает с фрустумом/окклюзией камеры (каст вне кадра).
-                if is_sg && inst.material.base_pass && inst.cast_shadows {
-                    let key = (vi, inst.mesh.0, inst.section, params_key, lod);
-                    let idx = match shadow_bucket_of.get(&key) {
-                        Some(&idx) => idx,
-                        None => {
-                            shadow_buckets.push((
-                                vi,
-                                inst.mesh.0,
-                                inst.section,
-                                key.3,
-                                lod,
-                                Vec::new(),
-                            ));
-                            shadow_bucket_of.insert(key, shadow_buckets.len() - 1);
-                            shadow_buckets.len() - 1
-                        }
-                    };
-                    shadow_buckets[idx].5.push(i as u32);
-                }
-                if camera_cull && safe_bounds {
-                    let scatter_visibility = snapshot.camera_visibility.get(i).copied();
+                visibility_checked += 1;
+                let inst = &snapshot.instances[i];
+                let safe = eligibility.get(i).copied() == Some(1);
+                let mut visible = true;
+                if camera_cull && safe {
+                    let dynamic = self.resources.deformable_gpu.is_registered(inst.mesh)
+                        || snapshot.meshes.skin_of(inst.mesh).is_some()
+                        || !inst.morph_weights.is_empty();
+                    let scatter = snapshot.camera_visibility.get(i).copied();
                     let outside = if inst.material.shader != 0
-                        && !dynamic_mesh
-                        && scatter_visibility.is_some_and(|visibility| visibility != u8::MAX)
+                        && !dynamic
+                        && scatter.is_some_and(|flag| flag != u8::MAX)
                     {
-                        scatter_visibility == Some(0)
+                        scatter == Some(0)
                     } else {
                         self.frame_bounds.get(i).is_some_and(|bounds| {
                             camera_frustum.as_ref().is_some_and(|frustum| {
-                                !frustum.contains_sphere(
-                                    Vec3::from_array([bounds[0], bounds[1], bounds[2]]),
-                                    bounds[3],
-                                )
+                                !frustum.contains_sphere(Vec3::from_array([bounds[0], bounds[1], bounds[2]]), bounds[3])
                             })
                         })
                     };
                     if outside {
-                        self.last_prep_breakdown.graph_frustum_culled += 1;
-                        continue;
+                        frustum_culled += 1;
+                        visible = false;
                     }
                 }
-                if safe_bounds && !dynamic_mesh && occluded_ids.contains(&inst.object_id) {
-                    self.occl_skipped += 1;
-                    continue; // окклюзирован — бакет не собираем, дро нет
-                }
-                // Класс графа делит бакеты: Surface — gbuffer-непрозрачные,
-                // Glass — forward-прозрачные (extract не пускает граф не в свой
-                // класс, здесь просто раскладываем по прозрачности).
-                // Непрозрачный forward (render_path=Forward, 2026-11-11):
-                // третий список — его shading делает пасс forward_lit поверх
-                // gi_applied, gbuffer рисует только masked-заливку (вариант
-                // несёт forward-пайплайны). SG и секции с дефолтным PBR.
-                // Pass-list материала: каждый видимый pass даёт свой draw-бакет.
-                // Базовая поверхность рисуется отдельно (base_pass=false её
-                // отключает на extract-стороне).
-                if let Some(&mpi) = material_pipeline_of.get(&inst.material.material_asset) {
-                    let pipeline = &snapshot.material_pipelines[mpi];
-                    for (pass_index, p) in pipeline.passes.iter().enumerate() {
-                        let Some(vi) = resolved_assets
-                            .material_variant_keys
-                            .get(mpi)
-                            .and_then(|passes| passes.get(pass_index))
-                            .and_then(Option::as_ref)
-                            .and_then(|key| self.resources.material_pass_variant_of.get(key))
-                            .copied()
-                        else {
-                            continue;
-                        };
-                        if p.layout.execution == crate::material_pass::PassExecution::Fullscreen {
-                            mp_fullscreen.entry(vi).or_insert((
-                                p.params_key,
-                                i as u32,
-                                inst.mesh.0,
-                                lod,
-                            ));
-                            continue;
-                        }
-                        let bucket_key = (vi, inst.mesh.0, inst.section, p.params_key, camera_lod);
-                        let idx = match mp_bucket_of.get(&bucket_key) {
-                            Some(&idx) => idx,
-                            None => {
-                                mp_buckets.push((
-                                    vi,
-                                    inst.mesh.0,
-                                    inst.section,
-                                    p.params_key,
-                                    camera_lod,
-                                    Vec::new(),
-                                ));
-                                mp_bucket_of.insert(bucket_key, mp_buckets.len() - 1);
-                                mp_buckets.len() - 1
-                            }
-                        };
-                        mp_buckets[idx].5.push(i as u32);
+                if visible && safe && occluded_ids.contains(&inst.object_id) {
+                    let dynamic = self.resources.deformable_gpu.is_registered(inst.mesh)
+                        || snapshot.meshes.skin_of(inst.mesh).is_some()
+                        || !inst.morph_weights.is_empty();
+                    if !dynamic {
+                        occlusion_culled += 1;
+                        visible = false;
                     }
                 }
-                if !inst.material.base_pass {
-                    continue; // pass-list уже собран выше; базовые color/depth не рисуем
-                }
-                if !cpu_base_draw {
-                    continue; // opaque PBR без секций остаётся на indirect-пути cull'а
-                }
-                let (list, index_of, key) = if inst.transparent {
-                    (
-                        &mut glass_buckets,
-                        &mut glass_bucket_of,
-                        (vi, inst.mesh.0, inst.section, params_key, camera_lod),
-                    )
-                } else if inst.material.forward {
-                    (
-                        &mut fwd_buckets,
-                        &mut fwd_bucket_of,
-                        (vi, inst.mesh.0, inst.section, params_key, camera_lod),
-                    )
-                } else {
-                    (
-                        &mut buckets,
-                        &mut bucket_of,
-                        (vi, inst.mesh.0, inst.section, params_key, camera_lod),
-                    )
-                };
-                let idx = match index_of.get(&key) {
-                    Some(&idx) => idx,
-                    None => {
-                        list.push((vi, inst.mesh.0, inst.section, key.3, camera_lod, Vec::new()));
-                        index_of.insert(key, list.len() - 1);
-                        list.len() - 1
-                    }
-                };
-                list[idx].5.push(i as u32);
-            }
-        }
+                visibility[i] = u8::from(visible);
+                visible
+            })
+        } else {
+            None
+        };
+        let bucket_membership::ProjectedBuckets {
+            opaque: mut buckets, forward: mut fwd_buckets, glass: mut glass_buckets,
+            shadow: shadow_buckets, material: mut mp_buckets, fullscreen: mp_fullscreen,
+        } = bucket_membership::project(
+            &self.graph_membership,
+            gpu_lod,
+            |mesh| snapshot.meshes.asset(MeshId(mesh)).lod_count() <= 1,
+            |id| self.frame_lods.get(id as usize).map_or(0, |&(lod, _)| lod),
+            filter,
+        );
+        self.last_prep_breakdown.graph_cpu_visibility_checked = visibility_checked;
+        self.last_prep_breakdown.graph_frustum_culled = frustum_culled;
+        self.occl_skipped = occlusion_culled;
         if gpu_lod {
             // CPU only registers the material/section group. Duplicate its
             // source membership for each baked LOD draw slot; the GPU camera
             // compactor selects exactly one slot per visible instance.
-            let expand_gpu_lod_buckets = |list: &mut Vec<(usize, u32, u32, u64, u8, Vec<u32>)>| {
+            let expand_gpu_lod_buckets = |list: &mut Vec<DrawBucket>| {
                 let source = std::mem::take(list);
                 for (variant, mesh, section, key, _lod, indices) in source {
                     let lod_count = snapshot
@@ -1463,17 +1388,8 @@ impl Renderer {
             .iter()
             .map(|(id, st)| (id.0, st.effective_n2))
             .collect();
-        let mut region = std::mem::take(&mut self.graph_region_scratch);
-        region.resize(
-            (resources::MAX_GRAPH_DRAWS
-                + resources::MAX_SHADOW_GRAPH_DRAWS
-                + resources::MAX_MATERIAL_PASS_DRAWS)
-                * resources::GRAPH_SLOT_ENTRIES as usize,
-            0,
-        );
-        if !graph_dirty_upload || self.graph_region_scratch_had_draws {
-            region.fill(0);
-        }
+        let graph_layout = (mesh_count as u64, self.resources.instance_capacity);
+        self.graph_sources.begin(graph_layout);
         // One 16-byte command per procedural SG draw chunk. A follow-up
         // compute pass fills the camera/shadow graph index lists on the GPU.
         let mut procedural_graph_spans: Vec<crate::procedural_scatter::ScatterGraphSpan> =
@@ -1518,7 +1434,7 @@ impl Renderer {
                 .unwrap_or(f32::NEG_INFINITY)
         };
         for bucket in &mut glass_buckets {
-            crate::draw_list::sort_transparent_indices(&mut bucket.5, camera_depth);
+            crate::draw_list::sort_transparent_indices(std::sync::Arc::make_mut(&mut bucket.5).as_mut_slice(), camera_depth);
         }
         let has_refractive_glass = glass_buckets.iter().any(|(variant, ..)| {
             *variant == resources::DEFAULT_PIPELINE_VARIANT
@@ -1610,7 +1526,7 @@ impl Renderer {
                 } else {
                     resources::GRAPH_SLOT_ENTRIES as usize
                 };
-                for chunk in indices.chunks(chunk_size) {
+                for (chunk_index, chunk) in indices.chunks(chunk_size).enumerate() {
                     if slot >= resources::MAX_GRAPH_DRAWS {
                         log::warn!(
                             "граф-слоты исчерпаны ({}): хвост кадра не нарисован",
@@ -1618,9 +1534,7 @@ impl Renderer {
                         );
                         break;
                     }
-                    region[slot * resources::GRAPH_SLOT_ENTRIES as usize
-                        ..slot * resources::GRAPH_SLOT_ENTRIES as usize + chunk.len()]
-                        .copy_from_slice(chunk);
+                    self.graph_sources.stage_shared(slot, indices, chunk_index * chunk_size, chunk.len());
                     // Transparent chunks have already been sorted by view z;
                     // the first member is their farthest surviving candidate.
                     // Opaque/Forward bucket keys keep their previous meaning.
@@ -1783,6 +1697,7 @@ impl Renderer {
                         slot,
                         self.resources.instance_capacity,
                     );
+                    self.graph_sources.mark_gpu(slot);
                     procedural_graph_spans.push(crate::procedural_scatter::ScatterGraphSpan {
                         first_object: snapshot.instances.len() as u32,
                         first_candidate: tile.slots[0] + local,
@@ -1954,7 +1869,8 @@ impl Renderer {
             } else {
                 None
             };
-            for chunk in indices.chunks(resources::GRAPH_SLOT_ENTRIES as usize) {
+            let chunk_size = resources::GRAPH_SLOT_ENTRIES as usize;
+            for (chunk_index, chunk) in indices.chunks(chunk_size).enumerate() {
                 if shadow_slot >= resources::MAX_SHADOW_GRAPH_DRAWS {
                     log::warn!(
                         "теневые граф-слоты исчерпаны ({}): хвост не нарисован",
@@ -1963,9 +1879,7 @@ impl Renderer {
                     break 'shadow;
                 }
                 let region_slot = resources::MAX_GRAPH_DRAWS + shadow_slot;
-                region[region_slot * resources::GRAPH_SLOT_ENTRIES as usize
-                    ..region_slot * resources::GRAPH_SLOT_ENTRIES as usize + chunk.len()]
-                    .copy_from_slice(chunk);
+                self.graph_sources.stage_shared(region_slot, indices, chunk_index * chunk_size, chunk.len());
                 let page = resources::SG_SHADOW_PARAM_BASE + shadow_slot;
                 self.resources
                     .shadow_graph_draws
@@ -2067,6 +1981,7 @@ impl Renderer {
                         shadow_slot,
                         self.resources.instance_capacity,
                     );
+                    self.graph_sources.mark_gpu(resources::MAX_GRAPH_DRAWS + shadow_slot);
                     procedural_graph_spans.push(crate::procedural_scatter::ScatterGraphSpan {
                         first_object: snapshot.instances.len() as u32,
                         first_candidate: tile.slots[0] + local,
@@ -2097,62 +2012,22 @@ impl Renderer {
                 }
             }
         }
-        // MaterialPass: порядок alpha/premultiplied должен быть корректен
-        // не только между draw-чанками, но и внутри instanced draw. Поэтому
-        // сначала разворачиваем бакеты до отдельных инстансов, сортируем
-        // blended-варианты глобально back-to-front, а затем снова батчим
-        // только соседние записи с одинаковым draw-state.
-        let mut mp_instances: Vec<MaterialPassInstance> = Vec::new();
-        for (vi, mesh, section, key, lod, indices) in &mp_buckets {
-            for &instance in indices {
-                let depth = snapshot
-                    .instances
-                    .get(instance as usize)
-                    .map(|inst| {
-                        (inst.model.w_axis.truncate() - snapshot.camera.position).length_squared()
-                    })
-                    .unwrap_or(0.0);
-                mp_instances.push((*vi, *mesh, *section, *key, *lod, instance, depth));
-            }
-        }
-        sort_material_pass_instances(&mut mp_instances, |vi| {
-            self.resources
-                .material_pass_variants
-                .get(vi)
-                .is_some_and(|v| {
-                    v.layout
-                        .colors
-                        .iter()
-                        .any(|c| c.blend != wgpu::BlendState::REPLACE)
-                })
-        });
+        let material_depth = |index: u32| {
+            snapshot.instances.get(index as usize).map(|instance| {
+                (instance.model.w_axis.truncate() - snapshot.camera.position).length_squared()
+            }).unwrap_or(0.0)
+        };
+        let draw_batches = plan_material_geometry(&mp_buckets, |vi| {
+            self.resources.material_pass_variants.get(vi).is_some_and(|variant| {
+                variant.layout.colors.iter().any(|color| color.blend != wgpu::BlendState::REPLACE)
+            })
+        }, material_depth);
 
         let mut mp_slot = 0usize;
         let mut mp_camera_slots = 0usize;
         let mut mp_page_of: HashMap<(usize, u64), usize> = HashMap::new();
         let mut mp_page_next = 0usize;
-        let mut cursor = 0usize;
-        'mp: while cursor < mp_instances.len() {
-            let first = mp_instances[cursor];
-            let (vi, mesh, section, key, lod, _, depth) = first;
-            let max_end = (cursor + resources::GRAPH_SLOT_ENTRIES as usize).min(mp_instances.len());
-            let mut end = cursor + 1;
-            while end < max_end {
-                let next = mp_instances[end];
-                if (next.0, next.1, next.2, next.3, next.4) != (vi, mesh, section, key, lod) {
-                    break;
-                }
-                end += 1;
-            }
-
-            if mp_slot >= resources::MAX_MATERIAL_PASS_DRAWS {
-                log::warn!(
-                    "MaterialPass-слоты исчерпаны ({}): хвост не нарисован",
-                    resources::MAX_MATERIAL_PASS_DRAWS
-                );
-                break 'mp;
-            }
-
+        'mp: for (vi, mesh, section, key, lod, indices) in draw_batches {
             let asset = snapshot.meshes.asset(crate::mesh::MeshId(mesh));
             let base_range = |level: usize| {
                 if level == 0 {
@@ -2189,14 +2064,14 @@ impl Renderer {
                 (None, l) => base_range(l as usize),
             };
 
-            let region_slot =
-                resources::MAX_GRAPH_DRAWS + resources::MAX_SHADOW_GRAPH_DRAWS + mp_slot;
-            let dst = &mut region[region_slot * resources::GRAPH_SLOT_ENTRIES as usize
-                ..region_slot * resources::GRAPH_SLOT_ENTRIES as usize + (end - cursor)];
-            for (dst, item) in dst.iter_mut().zip(&mp_instances[cursor..end]) {
-                *dst = item.5;
-            }
-
+            let chunk_size = resources::GRAPH_SLOT_ENTRIES as usize;
+            for (chunk_index, chunk) in indices.chunks(chunk_size).enumerate() {
+                if mp_slot >= resources::MAX_MATERIAL_PASS_DRAWS {
+                    log::warn!("MaterialPass slots exhausted ({}): draw tail omitted", resources::MAX_MATERIAL_PASS_DRAWS);
+                    break 'mp;
+                }
+                let region_slot = resources::MAX_GRAPH_DRAWS + resources::MAX_SHADOW_GRAPH_DRAWS + mp_slot;
+                self.graph_sources.stage_shared(region_slot, &indices, chunk_index * chunk_size, chunk.len());
             let page = *mp_page_of.entry((vi, key)).or_insert_with(|| {
                 let p = resources::SG_MATERIAL_PASS_PARAM_BASE + mp_page_next;
                 mp_page_next += 1;
@@ -2215,11 +2090,11 @@ impl Renderer {
                         self.resources.instance_capacity,
                     ),
                     params_offset: resources::sg_params_page_offset(page),
-                    count: (end - cursor) as u32,
+                    count: chunk.len() as u32,
                     first_index,
                     index_count,
                     lod,
-                    depth,
+                    depth: material_depth(chunk[0]),
                     camera_slot: two_phase
                         .then_some((surface_camera_slots + mp_camera_slots) as u32),
                 });
@@ -2232,8 +2107,8 @@ impl Renderer {
                         .copy_from_slice(src);
                 }
             }
-            mp_slot += 1;
-            cursor = end;
+                mp_slot += 1;
+            }
         }
 
         // Fullscreen MaterialPass: один синтетический slot на pass/material.
@@ -2255,7 +2130,7 @@ impl Renderer {
             }
             let region_slot =
                 resources::MAX_GRAPH_DRAWS + resources::MAX_SHADOW_GRAPH_DRAWS + mp_slot;
-            region[region_slot * resources::GRAPH_SLOT_ENTRIES as usize] = instance;
+            self.graph_sources.stage(region_slot, &[instance]);
 
             let page = *mp_page_of.entry((vi, key)).or_insert_with(|| {
                 let p = resources::SG_MATERIAL_PASS_PARAM_BASE + mp_page_next;
@@ -2475,50 +2350,23 @@ impl Renderer {
         self.graph_pages_had_content = graph_pages_have_content;
         self.graph_pages_scratch = std::mem::replace(&mut self.graph_pages_cache, pages);
 
-        // A cull buffer reallocation invalidates its GPU mirror even if all
-        // membership indices are unchanged.
-        let layout = (mesh_count as u64, self.resources.instance_capacity);
-        if self.graph_region_layout != layout {
-            self.graph_region_cache.clear();
-            self.graph_region_layout = layout;
+        let graph_offset = resources::cull_graph_words_base(graph_layout.0, graph_layout.1) * 4;
+        if !graph_dirty_upload {
+            self.graph_sources.force_full_upload();
         }
-        let graph_offset =
-            resources::cull_graph_words_base(mesh_count as u64, self.resources.instance_capacity)
-                * 4;
-        let region_has_draws = !self.resources.graph_draws.is_empty()
-            || !self.resources.forward_graph_draws.is_empty()
-            || !self.resources.glass_graph_draws.is_empty()
-            || !self.resources.planar_glass_draws.is_empty()
-            || !self.resources.shadow_graph_draws.is_empty()
-            || !self.resources.material_pass_draws.is_empty();
-        // On scenes without graph draws this region is never consumed by a
-        // shader. Skip scanning the entire GPU membership table every frame.
-        // On the transition from occupied to empty, clear prior slots once.
-        if !graph_dirty_upload || region_has_draws || self.graph_region_had_draws {
-            let previous_region = if graph_dirty_upload {
-                self.graph_region_cache.as_slice()
-            } else {
-                &[]
-            };
-            for range in dirty_graph_pages(
-                previous_region,
-                &region,
-                resources::GRAPH_SLOT_ENTRIES as usize,
-                |a, b| a == b,
-            ) {
-                uploads.write_buffer(
-                    self.resources.cull_buffer(),
-                    graph_offset + range.start as u64 * 4,
-                    cluster_bytes(&region[range.clone()]),
-                );
-                self.last_prep_breakdown.graph_upload_bytes += (range.len() * 4) as u64;
-                self.last_prep_breakdown.graph_upload_ranges += 1;
-            }
+        self.last_prep_breakdown.graph_source_compared_words = self.graph_sources.compared_words;
+        for (start, words) in self.graph_sources.dirty_regions() {
+            uploads.write_buffer(
+                self.resources.cull_buffer(),
+                graph_offset + start as u64 * 4,
+                cluster_bytes(words),
+            );
+            let bytes = (words.len() * 4) as u64;
+            self.last_prep_breakdown.graph_source_upload_bytes += bytes;
+            self.last_prep_breakdown.graph_source_upload_ranges += 1;
+            self.last_prep_breakdown.graph_upload_bytes += bytes;
+            self.last_prep_breakdown.graph_upload_ranges += 1;
         }
-        // After the later cache/scratch swap, scratch receives the previous
-        // frame's region and may need clearing when reused two frames later.
-        self.graph_region_scratch_had_draws = self.graph_region_had_draws;
-        self.graph_region_had_draws = region_has_draws;
         // Слоты фильтра vs_shadow: слот m = mesh m (identity), по 64 слова —
         // пишутся один раз на размер библиотеки.
         if self.shadow_ids_written < mesh_count {
@@ -2879,9 +2727,7 @@ impl Renderer {
                 // incorrect mask from the default zero-filled indices.
                 procedural_shadow_bounds[draw_index - procedural_shadow_start]
             } else {
-                let from = (resources::MAX_GRAPH_DRAWS + draw_index)
-                    * resources::GRAPH_SLOT_ENTRIES as usize;
-                let ids = &region[from..from + gd.count as usize];
+                let ids = self.graph_sources.slot(resources::MAX_GRAPH_DRAWS + draw_index, gd.count as usize);
                 shadow_graph_bounds(ids, &snapshot.instances, &self.frame_bounds, &safe_graphs)
             };
             self.resources
@@ -2895,7 +2741,6 @@ impl Renderer {
             0,
             cluster_bytes(&shadow_args),
         );
-        self.graph_region_scratch = std::mem::replace(&mut self.graph_region_cache, region);
         self.resources.set_frame_shadow_slots(
             section_base,
             total_slots as u64,
@@ -3467,4 +3312,29 @@ mod shadow_group_tests {
         );
         assert_eq!(shadow_graph_volume_mask(Some((Vec3::ZERO, 0.5)), &[]), 0);
     }
+}
+
+#[cfg(test)]
+mod persistent_material_batch_tests {
+    use super::*;
+
+    #[test]
+    fn replace_material_batches_borrow_persistent_source_without_sorting_indices() {
+        let first = std::sync::Arc::new(vec![2, 4, 6]);
+        let second = std::sync::Arc::new(vec![0, 1]);
+        let input = vec![(3, 5, 0, 1, 0, first.clone()), (3, 2, 0, 1, 0, second.clone())];
+        let out = plan_material_geometry(&input, |_| false, |_| panic!("Replace does not sort depth"));
+        assert_eq!(out.iter().map(|x| x.1).collect::<Vec<_>>(), [2, 5]);
+        assert!(std::sync::Arc::ptr_eq(&out[0].5, &second));
+        assert!(std::sync::Arc::ptr_eq(&out[1].5, &first));
+    }
+
+    #[test]
+    fn blended_material_batches_keep_global_back_to_front_runs() {
+        let input = vec![(3, 1, 0, 1, 0, std::sync::Arc::new(vec![0, 1])), (3, 1, 0, 2, 0, std::sync::Arc::new(vec![2]))];
+        let out = plan_material_geometry(&input, |_| true, |id| [9.0, 1.0, 5.0][id as usize]);
+        assert_eq!(out.iter().map(|b| (b.3, b.5.as_slice())).collect::<Vec<_>>(),
+                   [(1, &[0][..]), (2, &[2][..]), (1, &[1][..])]);
+    }
+
 }

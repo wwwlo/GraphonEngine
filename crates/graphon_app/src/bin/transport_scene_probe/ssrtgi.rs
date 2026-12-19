@@ -18,7 +18,7 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
-    pub(super) fn configure(world: &mut World, path: &str, change: &str) -> Self {
+    pub(super) fn configure(world: &mut World, path: &str, change: &str, raster: bool) -> Self {
         let file = std::env::var_os("GRAPHON_SETTINGS")
             .expect("pass a copy of the editor settings with the saved camera bookmarks");
         assert!(Path::new(&file).is_file(), "GRAPHON_SETTINGS must exist");
@@ -31,11 +31,10 @@ impl Fixture {
         world.apply_render_prefs(&prefs.render);
         world.editor_cam_near = prefs.editor_cam.near.max(0.001);
         world.editor_cam_far = prefs.editor_cam.far.max(prefs.editor_cam.near + 0.1);
-        assert!(
-            world.gi_mode == GiMode::Ssrtgi,
-            "fixture requires SSRTGI RGB"
-        );
+        let expected = if raster { GiMode::Off } else { GiMode::Ssrtgi };
+        assert_eq!(world.gi_mode, expected, "terrain fixture GI preference");
         let live = std::env::var_os("TRANSPORT_SSRTGI_PIVOT_CONFIG").map(|path| {
+            assert!(!raster, "RGB settings pivots require the SSRTGI fixture");
             assert_eq!(
                 change, "static",
                 "only independent static controls can share a pivot"
@@ -92,15 +91,15 @@ impl Fixture {
     }
 }
 
-pub(super) fn validate(s: &RenderSnapshot, directional_pivot: bool) {
+pub(super) fn validate(s: &RenderSnapshot, directional_pivot: bool, raster: bool) {
     assert!(
-        s.gi_enabled
+        s.gi_enabled != raster
             && s.directional_gi_enabled == directional_pivot
             && !s.indirect_enabled
             && !s.probe_gi
             && s.render_scale == 1.0
             && !s.ray_backend.uses_triangles(),
-        "fixture requires RGB SSRTGI (except the SH pivot), Proxy BVH, native render scale"
+        "fixture requires its selected GI mode, Proxy BVH and native render scale"
     );
 }
 

@@ -1,0 +1,1015 @@
+//! Structural draw candidates shared by the camera and shadow projections.
+//!
+//! Frame-varying visibility, transforms and LOD are not part of a bucket key.
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use crate::snapshot::{InstanceChangeBatch, InstanceSnapshot};
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum BucketPurpose {
+    Opaque,
+    Forward,
+    Glass,
+    Shadow,
+    MaterialGeometry,
+    MaterialFullscreen,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct BucketKey {
+    pub purpose: BucketPurpose,
+    pub variant: usize,
+    pub mesh: u32,
+    pub section: u32,
+    pub params: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct MembershipSchema {
+    pub scene: u64,
+    pub associations: u64,
+    pub shaders: u64,
+    pub custom_layout: u64,
+    pub surface_slots: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct MembershipWork {
+    pub checked: u32,
+    pub changed_groups: u32,
+    pub full: bool,
+}
+
+#[derive(Default)]
+struct MemberSlot {
+    object_id: u64,
+    keys: Vec<BucketKey>,
+}
+
+#[derive(Default)]
+pub(super) struct BucketMembership {
+    schema: Option<MembershipSchema>,
+    revision: u64,
+    slots: Vec<MemberSlot>,
+    groups: BTreeMap<BucketKey, Arc<Vec<u32>>>,
+}
+
+impl BucketMembership {
+    pub(super) fn sync(
+        &mut self,
+        schema: MembershipSchema,
+        instances: &[InstanceSnapshot],
+        changes: Option<&InstanceChangeBatch>,
+        mut classify: impl FnMut(&InstanceSnapshot) -> Vec<BucketKey>,
+    ) -> MembershipWork {
+        let changes = changes.filter(|batch| batch.revision != 0);
+        let same_schema = self.schema == Some(schema);
+        if same_schema
+            && changes.is_some_and(|batch| batch.revision == self.revision)
+            && self.slots.len() == instances.len()
+        {
+            return MembershipWork::default();
+        }
+        let Some(changes) = changes.filter(|batch| {
+            same_schema
+                && self.revision != 0
+                && batch.revision == self.revision.wrapping_add(1)
+                && self.accepts_delta(instances, batch)
+        }) else {
+            return self.rebuild(
+                schema,
+                changes.map_or(0, |batch| batch.revision),
+                instances,
+                classify,
+            );
+        };
+        use crate::snapshot::InstanceChange as Change;
+        const STRUCTURAL: u8 = Change::CREATED
+            | Change::REMOVED
+            | Change::MESH
+            | Change::MATERIAL
+            | Change::VISIBILITY;
+        let old_count = self.slots.len();
+        self.slots
+            .resize_with(old_count.max(instances.len()), MemberSlot::default);
+        let mut delta: BTreeMap<BucketKey, Vec<(u32, usize)>> = BTreeMap::new();
+        let mut checked = 0;
+        for event in changes.events.iter() {
+            if event.index < old_count
+                && event.flags & STRUCTURAL == 0
+                && self.slots[event.index].object_id == event.object_id
+            {
+                continue;
+            }
+            let old = &mut self.slots[event.index];
+            let keys = if let Some(instance) = instances.get(event.index) {
+                checked += 1;
+                old.object_id = instance.object_id;
+                classify(instance)
+            } else {
+                Vec::new()
+            };
+            // The input is a multiset: identical pass keys may still denote
+            // more than one geometry occurrence. Keep their old draw count.
+            if old.keys != keys {
+                let mut counts = BTreeMap::<BucketKey, (usize, usize)>::new();
+                for &key in &old.keys {
+                    counts.entry(key).or_default().0 += 1;
+                }
+                for &key in &keys {
+                    counts.entry(key).or_default().1 += 1;
+                }
+                for (key, (previous, next)) in counts {
+                    if previous != next {
+                        delta
+                            .entry(key)
+                            .or_default()
+                            .push((event.index as u32, next));
+                    }
+                }
+                old.keys = keys;
+            }
+        }
+        self.slots.truncate(instances.len());
+        let changed_groups = delta.len() as u32;
+        for (key, edits) in delta {
+            // Patch only touched groups. Merge in index order instead of
+            // shifting a large vector separately for each inserted member.
+            let previous = self.groups.remove(&key).unwrap_or_default();
+            let mut merged = Vec::with_capacity(previous.len().saturating_add(edits.len()));
+            let mut remaining = previous.iter().copied().peekable();
+            for (slot, count) in edits {
+                while remaining.peek().is_some_and(|value| *value < slot) {
+                    merged.push(remaining.next().expect("peeked member"));
+                }
+                while remaining.peek() == Some(&slot) {
+                    remaining.next();
+                }
+                merged.extend(std::iter::repeat_n(slot, count));
+            }
+            merged.extend(remaining);
+            if !merged.is_empty() {
+                self.groups.insert(key, Arc::new(merged));
+            }
+        }
+        self.revision = changes.revision;
+        MembershipWork {
+            checked,
+            changed_groups,
+            full: false,
+        }
+    }
+
+    fn accepts_delta(&self, instances: &[InstanceSnapshot], changes: &InstanceChangeBatch) -> bool {
+        use crate::snapshot::InstanceChange as Change;
+        let old_count = self.slots.len();
+        let new_count = instances.len();
+        let mut tail_edits = 0;
+        let mut previous = None;
+        for event in changes.events.iter() {
+            if previous.is_some_and(|index| index >= event.index) {
+                return false;
+            }
+            previous = Some(event.index);
+            if let Some(next) = instances.get(event.index) {
+                if next.object_id != event.object_id {
+                    return false;
+                }
+                if event.index >= old_count {
+                    if event.flags & Change::CREATED == 0 {
+                        return false;
+                    }
+                    tail_edits += 1;
+                }
+            } else if self.slots.get(event.index).is_some_and(|old| {
+                old.object_id == event.object_id && event.flags & Change::REMOVED != 0
+            }) {
+                tail_edits += 1;
+            } else {
+                return false;
+            }
+        }
+        tail_edits == old_count.abs_diff(new_count)
+    }
+
+    fn rebuild(
+        &mut self,
+        schema: MembershipSchema,
+        revision: u64,
+        instances: &[InstanceSnapshot],
+        mut classify: impl FnMut(&InstanceSnapshot) -> Vec<BucketKey>,
+    ) -> MembershipWork {
+        self.groups.clear();
+        self.slots.clear();
+        for (index, instance) in instances.iter().enumerate() {
+            let keys = classify(instance);
+            for &key in &keys {
+                Arc::make_mut(self.groups.entry(key).or_default()).push(index as u32);
+            }
+            self.slots.push(MemberSlot {
+                object_id: instance.object_id,
+                keys,
+            });
+        }
+        self.schema = Some(schema);
+        self.revision = revision;
+        MembershipWork {
+            checked: instances.len() as u32,
+            changed_groups: self.groups.len() as u32,
+            full: true,
+        }
+    }
+
+    pub(super) fn groups(&self) -> impl Iterator<Item = (BucketKey, &Arc<Vec<u32>>)> {
+        self.groups.iter().map(|(key, group)| (*key, group))
+    }
+}
+
+pub(super) type DrawBucket = (usize, u32, u32, u64, u8, Arc<Vec<u32>>);
+
+#[derive(Default)]
+pub(super) struct ProjectedBuckets {
+    pub opaque: Vec<DrawBucket>,
+    pub forward: Vec<DrawBucket>,
+    pub glass: Vec<DrawBucket>,
+    pub shadow: Vec<DrawBucket>,
+    pub material: Vec<DrawBucket>,
+    pub fullscreen: BTreeMap<usize, (u64, u32, u32, u8)>,
+}
+
+impl BucketKey {
+    fn draw(self, lod: u8, members: Arc<Vec<u32>>) -> DrawBucket {
+        (
+            self.variant,
+            self.mesh,
+            self.section,
+            self.params,
+            lod,
+            members,
+        )
+    }
+}
+
+/// Project the journal-owned topology onto the current draw path. Validated
+/// camera compaction consumes unchanged source lists directly. Ordered passes
+/// and other legacy consumers project only their existing candidates.
+pub(super) fn project(
+    membership: &BucketMembership,
+    gpu_lod: bool,
+    mut single_lod: impl FnMut(u32) -> bool,
+    mut frame_lod: impl FnMut(u32) -> u8,
+    mut camera_visible: Option<impl FnMut(u32) -> bool>,
+) -> ProjectedBuckets {
+    use BucketPurpose::*;
+    let mut result = ProjectedBuckets::default();
+    for (key, members) in membership.groups() {
+        let shadow = key.purpose == Shadow;
+        let filter = !shadow && camera_visible.is_some();
+        let fixed_lod = (!shadow && gpu_lod) || single_lod(key.mesh);
+        if key.purpose == MaterialFullscreen {
+            if let Some(&slot) = members
+                .iter()
+                .find(|&&id| camera_visible.as_mut().is_none_or(|visible| visible(id)))
+            {
+                let representative = (
+                    key.params,
+                    slot,
+                    key.mesh,
+                    if fixed_lod { 0 } else { frame_lod(slot) },
+                );
+                let entry = result
+                    .fullscreen
+                    .entry(key.variant)
+                    .or_insert(representative);
+                if entry.1 > slot {
+                    *entry = representative;
+                }
+            }
+            continue;
+        }
+        let output = match key.purpose {
+            Opaque => &mut result.opaque,
+            Forward => &mut result.forward,
+            Glass => &mut result.glass,
+            Shadow => &mut result.shadow,
+            MaterialGeometry => &mut result.material,
+            MaterialFullscreen => unreachable!(),
+        };
+        if fixed_lod {
+            // The common case keeps both the source allocation and its order.
+            let rejected = filter
+                .then(|| {
+                    let visible = camera_visible.as_mut().expect("camera filter selected");
+                    members.iter().position(|&id| !visible(id))
+                })
+                .flatten();
+            if let Some(first) = rejected {
+                let visible = camera_visible.as_mut().expect("camera filter selected");
+                let visible_members: Vec<_> = members[..first]
+                    .iter()
+                    .copied()
+                    .chain(
+                        members[first + 1..]
+                            .iter()
+                            .copied()
+                            .filter(|&id| visible(id)),
+                    )
+                    .collect();
+                if !visible_members.is_empty() {
+                    output.push(key.draw(0, Arc::new(visible_members)));
+                }
+            } else {
+                output.push(key.draw(0, Arc::clone(members)));
+            }
+        } else {
+            // Legacy multi-LOD projection. It only splits dynamic draw
+            // visibility, not membership or material identity.
+            let mut buckets: [Vec<u32>; crate::resources::CULL_LOD_MAX as usize] =
+                std::array::from_fn(|_| Vec::new());
+            for &id in members.iter() {
+                if filter && !camera_visible.as_mut().expect("camera filter selected")(id) {
+                    continue;
+                }
+                buckets[frame_lod(id) as usize].push(id);
+            }
+            for (lod, visible_members) in buckets.into_iter().enumerate() {
+                if !visible_members.is_empty() {
+                    output.push(key.draw(lod as u8, Arc::new(visible_members)));
+                }
+            }
+        }
+    }
+
+    // Preserve the previous first-visible-instance order, including ties in
+    // the downstream ordered glass/MaterialPass sorts.
+    for draws in [
+        &mut result.opaque,
+        &mut result.forward,
+        &mut result.glass,
+        &mut result.shadow,
+        &mut result.material,
+    ] {
+        draws.sort_by_key(|entry| (entry.5[0], entry.0, entry.1, entry.2, entry.3));
+    }
+    result
+}
+
+pub(super) fn classify(
+    instance: &InstanceSnapshot,
+    snapshot: &crate::snapshot::RenderSnapshot,
+    resources: &crate::resources::FrameResources,
+    associations: &super::scene_asset_database::SceneAssetAssociations,
+) -> Vec<BucketKey> {
+    use BucketPurpose::*;
+    let material = &instance.material;
+    let shader_graph = material.shader != 0;
+    let grouped_base = shader_graph || instance.sectioned || instance.transparent;
+    let pipeline = associations
+        .material_pipeline_of
+        .get(&material.material_asset)
+        .copied();
+    if !grouped_base && pipeline.is_none() {
+        return Vec::new();
+    }
+    let variant = if shader_graph {
+        let Some(&variant) = resources
+            .surface_variant_of
+            .get(&(material.shader, material.sg_statics_key))
+        else {
+            return Vec::new();
+        };
+        variant
+    } else {
+        crate::resources::DEFAULT_PIPELINE_VARIANT
+    };
+    let make = |purpose, variant, params| BucketKey {
+        purpose,
+        variant,
+        mesh: instance.mesh.0,
+        section: instance.section,
+        params,
+    };
+    let mut keys = Vec::new();
+    if grouped_base && material.base_pass {
+        let params = if shader_graph {
+            material.sg_params_key
+        } else {
+            super::pbr_bucket_key(material)
+        };
+        let purpose = if instance.transparent {
+            Glass
+        } else if material.forward {
+            Forward
+        } else {
+            Opaque
+        };
+        keys.push(make(purpose, variant, params));
+        if shader_graph && instance.cast_shadows {
+            keys.push(make(Shadow, variant, params));
+        }
+    }
+    if let Some(index) = pipeline {
+        for (pass_index, pass) in snapshot.material_pipelines[index].passes.iter().enumerate() {
+            let Some(pass_variant) = associations
+                .material_variant_keys
+                .get(index)
+                .and_then(|passes| passes.get(pass_index))
+                .and_then(Option::as_ref)
+                .and_then(|key| resources.material_pass_variant_of.get(key))
+                .copied()
+            else {
+                continue;
+            };
+            let purpose =
+                if pass.layout.execution == crate::material_pass::PassExecution::Fullscreen {
+                    MaterialFullscreen
+                } else {
+                    MaterialGeometry
+                };
+            keys.push(make(purpose, pass_variant, pass.params_key));
+        }
+    }
+    keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        mesh::MeshId,
+        snapshot::{InstanceChange, MaterialSnapshot},
+    };
+
+    fn item(id: u64, mesh: u32) -> InstanceSnapshot {
+        InstanceSnapshot {
+            mesh: MeshId(mesh),
+            model: glam::Mat4::IDENTITY,
+            prev_model: glam::Mat4::IDENTITY,
+            material: MaterialSnapshot::default(),
+            transparent: false,
+            cast_shadows: true,
+            skin_base: 0,
+            section: u32::MAX,
+            sectioned: false,
+            object_id: id,
+            lod_override: None,
+            morph_weights: Vec::new(),
+            refl_probe: 0,
+        }
+    }
+
+    fn key(purpose: BucketPurpose, mesh: u32, params: u64) -> BucketKey {
+        BucketKey {
+            purpose,
+            variant: 17,
+            mesh,
+            section: u32::MAX,
+            params,
+        }
+    }
+
+    fn classify(i: &InstanceSnapshot) -> Vec<BucketKey> {
+        let base = if i.transparent {
+            BucketPurpose::Glass
+        } else {
+            BucketPurpose::Opaque
+        };
+        let mut keys = vec![key(base, i.mesh.0, i.material.sg_params_key)];
+        if i.cast_shadows {
+            keys.push(key(
+                BucketPurpose::Shadow,
+                i.mesh.0,
+                i.material.sg_params_key,
+            ));
+        }
+        if i.material.sg_params_key != 0 {
+            keys.push(key(
+                BucketPurpose::MaterialGeometry,
+                i.mesh.0,
+                i.material.sg_params_key,
+            ));
+            keys.push(key(
+                BucketPurpose::MaterialFullscreen,
+                i.mesh.0,
+                i.material.sg_params_key,
+            ));
+        }
+        keys
+    }
+
+    fn batch(revision: u64, events: &[(usize, u64, u8)]) -> InstanceChangeBatch {
+        InstanceChangeBatch {
+            revision,
+            events: events
+                .iter()
+                .map(|&(index, object_id, flags)| InstanceChange {
+                    index,
+                    object_id,
+                    flags,
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        }
+    }
+
+    #[test]
+    fn stable_and_transform_only_frames_keep_the_same_member_storage() {
+        let mut cache = BucketMembership::default();
+        let mut items = vec![item(1, 1), item(2, 1), item(3, 0)];
+        let schema = MembershipSchema {
+            scene: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            cache
+                .sync(schema, &items, Some(&batch(1, &[])), classify)
+                .checked,
+            3
+        );
+        let before = cache
+            .groups()
+            .map(|(k, v)| (k, Arc::clone(v)))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            cache.sync(schema, &items, Some(&batch(2, &[])), |_| panic!(
+                "camera-only frame classified instances"
+            )),
+            MembershipWork::default()
+        );
+        items[0].model = glam::Mat4::from_translation(glam::Vec3::X);
+        assert_eq!(
+            cache.sync(
+                schema,
+                &items,
+                Some(&batch(
+                    3,
+                    &[(0, 1, InstanceChange::TRANSFORM | InstanceChange::BOUNDS)]
+                )),
+                |_| panic!("transform altered membership")
+            ),
+            MembershipWork::default()
+        );
+        for (key, members) in cache.groups() {
+            assert!(Arc::ptr_eq(members, &before[&key]));
+        }
+    }
+
+    #[test]
+    fn replacement_and_removal_patch_only_affected_groups() {
+        let mut cache = BucketMembership::default();
+        let schema = MembershipSchema {
+            scene: 1,
+            ..Default::default()
+        };
+        let mut items = vec![item(10, 0), item(20, 1), item(30, 2)];
+        cache.sync(schema, &items, Some(&batch(1, &[])), classify);
+        let unchanged_key = key(BucketPurpose::Opaque, 0, 0);
+        let unaffected = cache
+            .groups()
+            .find(|(k, _)| *k == unchanged_key)
+            .unwrap()
+            .1
+            .clone();
+
+        items[1] = item(40, 4);
+        items[1].transparent = true;
+        items[1].cast_shadows = false;
+        items[1].material.sg_params_key = 123;
+        items.pop();
+        let work = cache.sync(
+            schema,
+            &items,
+            Some(&batch(
+                2,
+                &[
+                    (
+                        1,
+                        40,
+                        InstanceChange::CREATED
+                            | InstanceChange::REMOVED
+                            | InstanceChange::MATERIAL
+                            | InstanceChange::VISIBILITY,
+                    ),
+                    (2, 30, InstanceChange::REMOVED),
+                ],
+            )),
+            classify,
+        );
+        assert!(!work.full);
+        assert_eq!(work.checked, 1);
+        let groups = cache.groups().collect::<BTreeMap<_, _>>();
+        assert!(Arc::ptr_eq(groups[&unchanged_key], &unaffected));
+        assert_eq!(groups[&key(BucketPurpose::Glass, 4, 123)].as_slice(), [1]);
+        assert_eq!(
+            groups[&key(BucketPurpose::MaterialGeometry, 4, 123)].as_slice(),
+            [1]
+        );
+        assert_eq!(
+            groups[&key(BucketPurpose::MaterialFullscreen, 4, 123)].as_slice(),
+            [1]
+        );
+        assert!(!groups
+            .keys()
+            .any(|k| matches!(k.mesh, 1 | 2) || k.mesh == 4 && k.purpose == BucketPurpose::Shadow));
+
+        items.push(item(50, 0));
+        let work = cache.sync(
+            schema,
+            &items,
+            Some(&batch(3, &[(2, 50, InstanceChange::CREATED)])),
+            classify,
+        );
+        assert!(!work.full);
+        assert_eq!(work.checked, 1);
+        assert_eq!(
+            cache
+                .groups()
+                .find(|(k, _)| *k == unchanged_key)
+                .unwrap()
+                .1
+                .as_slice(),
+            [0, 2]
+        );
+    }
+
+    #[test]
+    fn camera_projection_cannot_remove_an_offscreen_shadow_caster() {
+        let mut cache = BucketMembership::default();
+        let mut a = item(1, 0);
+        let mut b = item(2, 0);
+        a.material.sg_params_key = 1;
+        b.material.sg_params_key = 2;
+        cache.sync(
+            MembershipSchema::default(),
+            &[a, b],
+            Some(&batch(1, &[])),
+            classify,
+        );
+        let frame = project(
+            &cache,
+            false,
+            |_| false,
+            |id| id as u8,
+            Some(|slot| slot == 1),
+        );
+        assert_eq!(frame.opaque.len(), 1);
+        assert_eq!(frame.opaque[0].5.as_slice(), [1]);
+        assert_eq!(frame.shadow.len(), 2);
+        assert_eq!(frame.shadow[0].4, 0);
+        assert_eq!(frame.shadow[0].5.as_slice(), [0]);
+        assert_eq!(frame.shadow[1].4, 1);
+        assert_eq!(frame.shadow[1].5.as_slice(), [1]);
+        assert_eq!(frame.fullscreen.len(), 1);
+        assert_eq!(frame.fullscreen[&17], (2, 1, 0, 1));
+    }
+
+    #[test]
+    fn journal_gap_and_binding_revision_resynchronize() {
+        let mut cache = BucketMembership::default();
+        let schema = MembershipSchema {
+            scene: 1,
+            ..Default::default()
+        };
+        let mut items = vec![item(1, 0), item(2, 1)];
+        cache.sync(schema, &items, Some(&batch(1, &[])), classify);
+        items.swap(0, 1);
+        assert!(
+            cache
+                .sync(schema, &items, Some(&batch(3, &[])), classify)
+                .full
+        );
+        let key_before = key(BucketPurpose::Opaque, 0, 0);
+        assert_eq!(
+            cache
+                .groups()
+                .find(|(k, _)| *k == key_before)
+                .unwrap()
+                .1
+                .as_slice(),
+            [1]
+        );
+        let changed = MembershipSchema {
+            custom_layout: 2,
+            ..schema
+        };
+        assert!(
+            cache
+                .sync(changed, &items, Some(&batch(4, &[])), classify)
+                .full
+        );
+    }
+}
+
+// Cull arena source slots are resident until they are overwritten or the
+// buffer is recreated. Inactive tails are never read by the indirect draws.
+const WORDS_PER_SLOT: usize = crate::resources::GRAPH_SLOT_ENTRIES as usize;
+const DRAW_SLOTS: usize = crate::resources::MAX_GRAPH_DRAWS
+    + crate::resources::MAX_SHADOW_GRAPH_DRAWS
+    + crate::resources::MAX_MATERIAL_PASS_DRAWS;
+
+struct SharedChunk {
+    source: std::sync::Weak<Vec<u32>>,
+    start: usize,
+    len: usize,
+}
+
+#[derive(Default)]
+pub(super) struct ResidentBucketSources {
+    layout: Option<(u64, u64)>,
+    words: Vec<u32>,
+    // Zero = unknown (new buffer or a GPU procedural writer).
+    known_prefix: Vec<u16>,
+    shared_chunks: Vec<Option<SharedChunk>>,
+    pub compared_words: u64,
+    dirty: Vec<std::ops::Range<usize>>,
+}
+
+impl ResidentBucketSources {
+    pub(super) fn begin(&mut self, layout: (u64, u64)) {
+        self.dirty.clear();
+        self.compared_words = 0;
+        if self.layout != Some(layout) {
+            self.known_prefix.resize(DRAW_SLOTS, 0);
+            self.known_prefix.fill(0);
+            self.shared_chunks.clear();
+            self.shared_chunks.resize_with(DRAW_SLOTS, || None);
+            self.layout = Some(layout);
+        }
+    }
+
+    pub(super) fn stage_shared(
+        &mut self,
+        slot: usize,
+        source: &Arc<Vec<u32>>,
+        start: usize,
+        len: usize,
+    ) {
+        // A retained Weak keeps this address from being reused by another
+        // allocation. Arc::make_mut also detaches the Weak before mutation.
+        // An unchanged structural chunk needs no linear prefix comparison.
+        if self.shared_chunks[slot].as_ref().is_some_and(|chunk| {
+            chunk.source.as_ptr() == Arc::as_ptr(source) && chunk.start == start && chunk.len >= len
+        }) {
+            return;
+        }
+        self.stage(slot, &source[start..start + len]);
+        self.shared_chunks[slot] = Some(SharedChunk {
+            source: Arc::downgrade(source),
+            start,
+            len,
+        });
+    }
+
+    pub(super) fn stage(&mut self, slot: usize, source: &[u32]) {
+        assert!(source.len() <= WORDS_PER_SLOT);
+        if source.is_empty() {
+            return;
+        }
+        let start = slot * WORDS_PER_SLOT;
+        let end = start + source.len();
+        self.shared_chunks[slot] = None;
+        let known = self.known_prefix[slot] as usize;
+        if known >= source.len() {
+            self.compared_words += source.len() as u64;
+            if &self.words[start..end] == source {
+                return;
+            }
+        }
+        self.words.resize(DRAW_SLOTS * WORDS_PER_SLOT, 0);
+        self.words[start..end].copy_from_slice(source);
+        self.known_prefix[slot] = known.max(source.len()) as u16;
+        if let Some(last) = self.dirty.last_mut() {
+            if last.end == start {
+                last.end = end;
+                return;
+            }
+        }
+        self.dirty.push(start..end);
+    }
+
+    pub(super) fn mark_gpu(&mut self, slot: usize) {
+        self.known_prefix[slot] = 0;
+        self.shared_chunks[slot] = None;
+    }
+
+    pub(super) fn slot(&self, slot: usize, count: usize) -> &[u32] {
+        assert!(count <= self.known_prefix[slot] as usize);
+        let start = slot * WORDS_PER_SLOT;
+        &self.words[start..start + count]
+    }
+
+    pub(super) fn force_full_upload(&mut self) {
+        self.words.resize(DRAW_SLOTS * WORDS_PER_SLOT, 0);
+        self.dirty.clear();
+        self.dirty.push(0..self.words.len());
+    }
+
+    pub(super) fn dirty_regions(&self) -> impl Iterator<Item = (usize, &[u32])> {
+        self.dirty
+            .iter()
+            .map(|range| (range.start, &self.words[range.clone()]))
+    }
+}
+
+#[cfg(test)]
+mod gpu_source_tests {
+    use super::*;
+    #[test]
+    fn resident_slots_stage_only_new_or_changed_live_prefixes() {
+        let mut arena = ResidentBucketSources::default();
+        arena.begin((10, 1024));
+        arena.stage(2, &[1, 4, 8]);
+        arena.stage(3, &[2, 6]);
+        assert_eq!(arena.dirty, [512..515, 768..770]);
+        arena.begin((10, 1024));
+        arena.stage(2, &[1, 4]);
+        arena.stage(3, &[2, 7]);
+        assert_eq!(arena.dirty, [768..770]);
+        assert_eq!(arena.slot(3, 2), [2, 7]);
+    }
+
+    #[test]
+    fn unchanged_shared_chunks_need_no_linear_comparison() {
+        let mut arena = ResidentBucketSources::default();
+        let mut source = Arc::new(vec![2, 4, 9]);
+        arena.begin((1, 16));
+        arena.stage_shared(0, &source, 1, 2);
+        arena.begin((1, 16));
+        arena.stage_shared(0, &source, 1, 2);
+        assert!(arena.dirty.is_empty());
+        assert_eq!(arena.compared_words, 0);
+        Arc::make_mut(&mut source)[1] = 6;
+        arena.stage_shared(0, &source, 1, 2);
+        assert_eq!(arena.dirty, [0..2]);
+        assert_eq!(arena.slot(0, 2), [6, 9]);
+    }
+
+    #[test]
+    fn cull_resize_and_gpu_to_cpu_slot_reuse_force_upload() {
+        let mut arena = ResidentBucketSources::default();
+        arena.begin((10, 1024));
+        arena.stage(0, &[5]);
+        arena.begin((10, 1024));
+        arena.mark_gpu(0);
+        arena.begin((10, 1024));
+        arena.stage(0, &[5]);
+        assert_eq!(arena.dirty, [0..1]);
+        arena.begin((11, 1024));
+        arena.stage(0, &[5]);
+        assert_eq!(arena.dirty, [0..1]);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct EligibilitySchema {
+    pub scene: u64,
+    pub asset_associations: u64,
+    pub mesh_sequence: u64,
+    pub mesh_count: u64,
+    pub instance_capacity: u64,
+}
+
+/// Static bounds eligibility is not the visibility result. The latter must
+/// still be recomputed for the current view and depth history.
+#[derive(Default)]
+pub(super) struct ResidentCullEligibility {
+    schema: Option<EligibilitySchema>,
+    revision: u64,
+    data: Vec<u32>,
+    dirty: Vec<std::ops::Range<usize>>,
+}
+
+impl ResidentCullEligibility {
+    pub(super) fn invalidate(&mut self) {
+        self.schema = None;
+        self.revision = 0;
+    }
+
+    pub(super) fn sync(
+        &mut self,
+        static_schema: Option<EligibilitySchema>,
+        changes: Option<&InstanceChangeBatch>,
+        count: usize,
+        mut eligible: impl FnMut(usize) -> u32,
+    ) -> u32 {
+        self.dirty.clear();
+        let same = static_schema.is_some()
+            && self.schema == static_schema
+            && self.data.len() == count
+            && self.revision != 0;
+        if same && changes.is_some_and(|batch| batch.revision == self.revision) {
+            return 0;
+        }
+        let delta = changes.filter(|batch| {
+            same && batch.revision == self.revision.wrapping_add(1)
+                && batch.events.iter().all(|edit| edit.index < count)
+                && batch
+                    .events
+                    .windows(2)
+                    .all(|pair| pair[0].index < pair[1].index)
+        });
+        let Some(delta) = delta else {
+            self.data.clear();
+            self.data.extend((0..count).map(eligible));
+            if count != 0 {
+                self.dirty.push(0..count);
+            }
+            self.schema = static_schema;
+            self.revision = changes.map_or(0, |batch| batch.revision);
+            return count as u32;
+        };
+        for edit in delta.events.iter() {
+            let at = edit.index;
+            let value = eligible(at);
+            if self.data[at] == value {
+                continue;
+            }
+            self.data[at] = value;
+            if let Some(last) = self.dirty.last_mut() {
+                if last.end == at {
+                    last.end += 1;
+                    continue;
+                }
+            }
+            self.dirty.push(at..at + 1);
+        }
+        self.revision = delta.revision;
+        delta.events.len() as u32
+    }
+
+    pub(super) fn words(&self) -> &[u32] {
+        &self.data
+    }
+
+    pub(super) fn dirty_regions(&self) -> impl Iterator<Item = (usize, &[u32])> {
+        self.dirty
+            .iter()
+            .map(|range| (range.start, &self.data[range.clone()]))
+    }
+}
+
+#[cfg(test)]
+mod eligibility_tests {
+    use super::*;
+    use crate::snapshot::InstanceChange;
+    fn batch(revision: u64, indices: &[usize]) -> InstanceChangeBatch {
+        InstanceChangeBatch {
+            revision,
+            events: indices
+                .iter()
+                .map(|&index| InstanceChange {
+                    index,
+                    object_id: index as u64 + 1,
+                    flags: InstanceChange::BOUNDS,
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        }
+    }
+
+    #[test]
+    fn stable_mask_has_no_cpu_walk_and_invalid_bounds_patch_only_one_gpu_word() {
+        let mut mask = ResidentCullEligibility::default();
+        let initial = Some(EligibilitySchema::default());
+        let mut bounds = [1.0f32, 4.0, 3.0];
+        let first = mask.sync(initial, Some(&batch(1, &[])), 3, |i| {
+            u32::from(bounds[i].is_finite())
+        });
+        assert_eq!(first, 3);
+        assert_eq!(mask.dirty, [0..3]);
+        assert_eq!(
+            mask.sync(initial, Some(&batch(2, &[])), 3, |_| panic!(
+                "camera is not eligibility invalidation"
+            )),
+            0
+        );
+        assert!(mask.dirty.is_empty());
+        bounds[1] = f32::INFINITY;
+        assert_eq!(
+            mask.sync(initial, Some(&batch(3, &[1])), 3, |i| u32::from(
+                bounds[i].is_finite()
+            )),
+            1
+        );
+        assert_eq!(mask.data, [1, 0, 1]);
+        assert_eq!(mask.dirty, [1..2]);
+    }
+
+    #[test]
+    fn unknown_dynamic_runtime_mesh_change_and_gap_force_revalidation() {
+        let mut mask = ResidentCullEligibility::default();
+        let a = Some(EligibilitySchema::default());
+        let b = Some(EligibilitySchema {
+            mesh_sequence: 2,
+            ..EligibilitySchema::default()
+        });
+        mask.sync(a, Some(&batch(1, &[])), 2, |_| 1);
+        assert_eq!(mask.sync(None, Some(&batch(2, &[])), 2, |_| 0), 2);
+        assert_eq!(mask.data, [0, 0]);
+        assert_eq!(mask.sync(a, Some(&batch(3, &[])), 2, |_| 1), 2);
+        assert_eq!(mask.sync(b, Some(&batch(4, &[])), 2, |i| i as u32), 2);
+        assert_eq!(mask.sync(b, Some(&batch(6, &[])), 2, |_| 0), 2);
+        assert_eq!(mask.dirty, [0..2]);
+    }
+}
