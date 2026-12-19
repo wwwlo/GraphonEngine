@@ -1,5 +1,6 @@
 //! Explicit diagnostic copies. No staging, readback or GPU waits on the frame path.
 use crate::Renderer;
+use graphon_runtime_config::Key as RuntimeKey;
 
 impl Renderer {
     /// Create an empty diagnostic history at a later RNG/ping-pong index. This
@@ -10,10 +11,7 @@ impl Renderer {
         size: (u32, u32),
         sample_index: u64,
     ) -> Self {
-        assert_eq!(
-            std::env::var("GRAPHON_TRANSPORT_DIAGNOSTICS").as_deref(),
-            Ok("1")
-        );
+        assert!(RuntimeKey::TransportDiagnostics.enabled());
         let mut r = Self::new(device, format, size, 1.0);
         r.frame_index = sample_index;
         r

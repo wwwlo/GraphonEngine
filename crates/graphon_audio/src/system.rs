@@ -21,6 +21,7 @@
 //! только при изменении (диф по `PartialEq`), сенды/фильтры источников —
 //! каждый кадр (живые параметры).
 
+use graphon_runtime_config::Key as RuntimeKey;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
@@ -359,10 +360,7 @@ impl AudioSystem {
 
     /// Открывает выбранный выход, с откатом на системный при ошибке.
     pub fn new_with_device(name: Option<&str>) -> Self {
-        let device = if std::env::var("GRAPHON_AUDIO")
-            .map(|v| v.trim().eq_ignore_ascii_case("off"))
-            .unwrap_or(false)
-        {
+        let device = if !RuntimeKey::Audio.enabled() {
             log::info!("аудио: отключено (GRAPHON_AUDIO=off)");
             None
         } else {

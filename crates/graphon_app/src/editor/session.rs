@@ -402,6 +402,7 @@ pub struct EditorSession {
     /// Окно «Настройки» редактора показано (лента «Файл» → «настройки»):
     /// рамка окна ОС, вьюпорт, открытость панелей, каскады теней.
     pub settings_open: bool,
+    pub(crate) runtime_settings: super::runtime_settings_ui::State,
     pub dithering_open: bool,
     pub blue_noise_generator: Option<crate::blue_noise::ui::WindowState>,
     /// Окно «Проект» показано (лента «Игра» → «проект▾» → «Параметры

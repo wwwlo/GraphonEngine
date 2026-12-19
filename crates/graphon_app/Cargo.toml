@@ -9,6 +9,7 @@ name = "graphon_app"
 path = "src/main.rs"
 
 [dependencies]
+graphon_runtime_config = { path = "../graphon_runtime_config" }
 rustbcx = "=0.4.0"
 graphon_navigation = { path = "../graphon_navigation" }
 graphon_simulation = { path = "../graphon_simulation" }

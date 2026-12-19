@@ -4,6 +4,7 @@ use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
 use super::*;
 use crate::passes::gbuffer::{self, NormalsMode};
 use crate::snapshot::DitheringSettings;
+use graphon_runtime_config::Key as RuntimeKey;
 use wgpu::{Color, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, StoreOp};
 
 type Target = (Texture, TextureView);
@@ -17,8 +18,8 @@ struct Layer {
 
 impl Layer {
     fn new(device: &Device, size: (u32, u32), normal: TextureFormat) -> Self {
-        let shared = graphon_gfx::device_has_async_compute(device)
-            && std::env::var("GRAPHON_DITHER_ASYNC").as_deref() == Ok("1");
+        let shared =
+            graphon_gfx::device_has_async_compute(device) && RuntimeKey::DitherAsync.enabled();
         let target = |label, format| {
             rt_texture_with_sharing(device, label, format, size, TextureUsages::COPY_SRC, shared)
         };
@@ -90,8 +91,7 @@ impl DitherCamera {
             TextureFormat::Rgba16Float,
             size,
             TextureUsages::COPY_SRC,
-            graphon_gfx::device_has_async_compute(device)
-                && std::env::var("GRAPHON_DITHER_ASYNC").as_deref() == Ok("1"),
+            graphon_gfx::device_has_async_compute(device) && RuntimeKey::DitherAsync.enabled(),
         );
         let guide_uniforms = std::array::from_fn(|_| {
             uniform_buffer(device, "dither guide Frame", FRAME_UNIFORM_SIZE)

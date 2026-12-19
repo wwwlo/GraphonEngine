@@ -1,8 +1,9 @@
 //! Device-local trace shader and pipeline variants. Compile only on demand.
 use super::{ray_cache::PersistentRayCache, *};
+use graphon_runtime_config::Key as RuntimeKey;
 use std::sync::{
-    Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
+    Arc, OnceLock,
 };
 
 #[derive(Clone)]
@@ -215,8 +216,8 @@ impl RayPipeline<RenderPipeline> {
     ) -> Self {
         let device = device.clone();
         // SSRTGI work instrumentation is opt-in and only in the RGB trace pass.
-        let audit = std::env::var("GRAPHON_SSRTGI_AUDIT").unwrap_or_default();
-        let page: &[(&str, f64)] = match (entry, audit.as_str()) {
+        let audit = RuntimeKey::SsrtgiAudit.text();
+        let page: &[(&str, f64)] = match (entry, audit.as_ref()) {
             ("fs_gi_trace", "paths") => &[("PT_AUDIT_PAGE", 4.0)],
             ("fs_gi_trace", "closest") => &[("PT_AUDIT_PAGE", 3.0)],
             ("fs_gi_trace", "shadow") => &[("PT_AUDIT_PAGE", 5.0)],

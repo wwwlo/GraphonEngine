@@ -13,6 +13,7 @@
 //! ДО записи .gem; отпечаток sidecar живёт в `.meta` (`runtime.paint`),
 //! правка/создание/удаление sidecar устаревает конверсию боково.
 
+use graphon_runtime_config::Key as RuntimeKey;
 use std::path::{Path, PathBuf};
 
 use graphon_render::gem;
@@ -782,20 +783,14 @@ pub(crate) fn apply_event_sidecar(
 /// каналы клипов на равномерную сетку (ротации затем октэдрально SNORM16).
 /// Не задана — клипы как есть.
 fn gesk_resample_hz() -> Option<f32> {
-    std::env::var("GRAPHON_GESK_RESAMPLE")
-        .ok()
-        .and_then(|v| v.trim().parse::<f32>().ok())
-        .filter(|hz| *hz > 0.0)
+    RuntimeKey::GeskResample.number()
 }
 
 /// Clips for .gesk/.gean conversion. Optional resampling and key
 /// reduction happen on a copy: source/editor keys stay untouched.
 fn clips_for_write(clips: &[graphon_render::anim::Clip]) -> Vec<graphon_render::anim::Clip> {
     let hz = gesk_resample_hz();
-    let tolerance = std::env::var("GRAPHON_GESK_KEY_TOLERANCE")
-        .ok()
-        .and_then(|v| v.trim().parse::<f32>().ok())
-        .filter(|v| v.is_finite() && *v >= 0.0);
+    let tolerance = RuntimeKey::GeskTolerance.number();
     if hz.is_none() && tolerance.is_none() {
         return clips.to_vec();
     }

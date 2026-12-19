@@ -1,5 +1,6 @@
 //! Driver pipeline cache. Only local, application-generated cache bytes are
 //! accepted; never load cache files from projects, downloads or assets.
+use graphon_runtime_config::Key as RuntimeKey;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -89,7 +90,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 impl PersistentRayCache {
     pub(super) fn open(device: &Device, shader_hash: u64) -> Option<Self> {
-        if std::env::var("GRAPHON_RT_CACHE").as_deref() == Ok("0")
+        if !RuntimeKey::RtCache.enabled()
             || !device.features().contains(wgpu::Features::PIPELINE_CACHE)
         {
             return None;

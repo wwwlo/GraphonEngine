@@ -1,5 +1,6 @@
 //! Software ray query arena appended to the legacy proxy scene.
 //! Offsets are relative vec4 slots, integer fields are bit-packed u32.
+use graphon_runtime_config::Key as RuntimeKey;
 use std::collections::HashMap;
 
 use glam::Vec3;
@@ -1752,7 +1753,7 @@ impl RaySceneCache {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         proxy_key.hash(&mut h);
-        std::env::var_os("GRAPHON_GPU_BVH").hash(&mut h);
+        RuntimeKey::GpuBvh.enabled().hash(&mut h);
         snapshot.custom_params.layout.layout_hash().hash(&mut h);
         for (index, inst) in snapshot
             .instances
@@ -2268,9 +2269,9 @@ impl RayTracingBackend {
     }
     /// Legacy automation override; normal editor runs use the persisted choice.
     pub fn resolved(self) -> Self {
-        match std::env::var("GRAPHON_TRIANGLE_GI").as_deref() {
-            Ok("1") => Self::SoftwareTriangles,
-            Ok("0") => Self::Proxy,
+        match RuntimeKey::TriangleGi.external() {
+            Some(graphon_runtime_config::Value::Bool(true)) => Self::SoftwareTriangles,
+            Some(graphon_runtime_config::Value::Bool(false)) => Self::Proxy,
             _ => self,
         }
     }
@@ -2332,7 +2333,7 @@ pub(crate) fn scene_key(snapshot: &RenderSnapshot, proxy_key: u64, enabled: bool
     proxy_key.hash(&mut h);
     enabled.hash(&mut h);
     if enabled {
-        std::env::var_os("GRAPHON_GPU_BVH").hash(&mut h);
+        RuntimeKey::GpuBvh.enabled().hash(&mut h);
         snapshot.custom_params.layout.layout_hash().hash(&mut h);
         for graph in &snapshot.surface_graphs {
             material_graph::graph_variant(graph).hash(&mut h);
@@ -2535,5 +2536,5 @@ pub(crate) fn occlusion_gpu_bounds_needed(snapshot: &RenderSnapshot) -> bool {
 /// Opt-in while the shared raster/RT path is awaiting on-device validation.
 pub(crate) fn shared_deformation_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("GRAPHON_SHARED_DEFORM").is_some_and(|v| v == "1"))
+    *ENABLED.get_or_init(|| RuntimeKey::SharedDeform.enabled())
 }

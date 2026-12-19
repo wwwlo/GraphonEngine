@@ -3,6 +3,7 @@
 //! of the final image. No CPU readback or per-pixel CPU work.
 use super::*;
 use crate::snapshot::{FogVolumeSnapshot, RenderSnapshot, SgFrameGraph};
+use graphon_runtime_config::Key as RuntimeKey;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const SEGMENT_SHADER: &str = include_str!("../../../../../shaders/volume_segment.wgsl");
@@ -133,7 +134,7 @@ fn key(
 
 impl SegmentCache {
     pub(super) fn new(device: &Device) -> Option<Self> {
-        if std::env::var("GRAPHON_VOLUME_TRANSPORT_REUSE").as_deref() != Ok("1")
+        if !RuntimeKey::VolumeReuse.enabled()
             || device.limits().max_bind_groups < 3
             || device.limits().max_color_attachment_bytes_per_sample < 24
         {
@@ -317,7 +318,7 @@ impl SegmentCache {
     }
 
     fn allocate(&self, device: &Device, size: (u32, u32)) -> SegmentTextures {
-        let diagnostics = std::env::var("GRAPHON_TRANSPORT_DIAGNOSTICS").as_deref() == Ok("1");
+        let diagnostics = RuntimeKey::TransportDiagnostics.enabled();
         let extra = if diagnostics {
             TextureUsages::COPY_SRC
         } else {

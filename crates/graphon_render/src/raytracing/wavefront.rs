@@ -2,6 +2,7 @@
 //! bucket sorting; GPU indirect dispatches only visit compacted active rays.
 use crate::resources::FrameResources;
 use crate::stage::FrameContext;
+use graphon_runtime_config::Key as RuntimeKey;
 use wgpu::util::DeviceExt;
 
 const MAX_TILE: u32 = 131_072;
@@ -30,11 +31,11 @@ const ENTRY_POINTS: [&str; 11] = [
 ];
 
 pub(crate) fn enabled() -> bool {
-    std::env::var_os("GRAPHON_RT_WAVEFRONT").is_some_and(|v| v == "1")
+    RuntimeKey::RtWavefront.enabled()
 }
 
 fn validation_enabled() -> bool {
-    std::env::var_os("GRAPHON_RT_WAVEFRONT_VALIDATE").is_some_and(|v| v == "1")
+    RuntimeKey::RtWavefrontValidate.enabled()
 }
 
 pub(crate) struct WavefrontRuntime {
@@ -293,9 +294,7 @@ impl Wavefront {
         h: u32,
         pixels: u32,
     ) {
-        let sort = u32::from(
-            std::env::var_os("GRAPHON_RT_RAY_SORT").as_deref() != Some(std::ffi::OsStr::new("0")),
-        );
+        let sort = u32::from(RuntimeKey::RtRaySort.enabled());
         encoder.clear_buffer(&self.control, VALIDATION_OFFSET, Some(16));
         let mut first = 0;
         while first < pixels {

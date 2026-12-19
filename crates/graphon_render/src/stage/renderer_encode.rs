@@ -1,6 +1,7 @@
 //! Renderer: cull-данные графов, энкод стадий, геттеры таргетов (этап R6: механический вынос из stage.rs без изменения логики).
-use super::*;
 use super::bucket_membership::{self, DrawBucket, EligibilitySchema, MembershipSchema};
+use super::*;
+use graphon_runtime_config::Key as RuntimeKey;
 
 // Compare complete GPU pages so uploads never split a slot or material page.
 // Bitwise comparison is required: shader parameters may contain encoded u32.
@@ -189,7 +190,6 @@ where
     });
 }
 
-
 /// Replace variants already have sorted immutable members; keep their GPU
 /// source chunk identities. Only blend-ordered variants require a global
 /// per-view sort across different materials and geometry.
@@ -209,12 +209,23 @@ fn plan_material_geometry(
             result.extend(buckets.into_iter().map(|bucket| bucket.clone()));
             continue;
         }
-        let mut ordered: Vec<MaterialPassInstance> = buckets.into_iter().flat_map(|bucket| {
-            let measure = &depth;
-            bucket.5.iter().copied().map(move |instance| {
-                (bucket.0, bucket.1, bucket.2, bucket.3, bucket.4, instance, measure(instance))
+        let mut ordered: Vec<MaterialPassInstance> = buckets
+            .into_iter()
+            .flat_map(|bucket| {
+                let measure = &depth;
+                bucket.5.iter().copied().map(move |instance| {
+                    (
+                        bucket.0,
+                        bucket.1,
+                        bucket.2,
+                        bucket.3,
+                        bucket.4,
+                        instance,
+                        measure(instance),
+                    )
+                })
             })
-        }).collect();
+            .collect();
         sort_material_pass_instances(&mut ordered, |_| true);
         let key = |instance: &MaterialPassInstance| {
             (instance.0, instance.1, instance.2, instance.3, instance.4)
@@ -747,9 +758,7 @@ impl Renderer {
         snapshot: &RenderSnapshot,
         csm: &[crate::csm::Cascade],
     ) {
-        static TRACE_CULL_PARTS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let trace_cull = *TRACE_CULL_PARTS
-            .get_or_init(|| std::env::var("GRAPHON_CULL_PROFILE_DETAIL").as_deref() == Ok("1"));
+        let trace_cull = RuntimeKey::CullProfileDetail.enabled();
         let mut trace_mark = Instant::now();
         let mut trace_parts: Vec<(&'static str, f32)> = Vec::new();
         // Cull-буфер: заголовок (mesh_count) + indirect-аргументы каждый
@@ -1205,7 +1214,7 @@ impl Renderer {
         // cs_cull. Тени уже собраны выше и не фильтруются. Planar и capture
         // проб читают эти же бакеты другими камерами — там отсев отключаем.
         let camera_cull = !two_phase
-            && std::env::var("GRAPHON_SCATTER_CULL").as_deref() != Ok("0")
+            && RuntimeKey::ScatterCull.enabled()
             && !snapshot.planar.enabled
             && self.resources.probe_capture_slot < 0;
         let camera_frustum = camera_cull
@@ -1234,13 +1243,14 @@ impl Renderer {
         let static_eligibility = (!two_phase
             && !self.resources.deformable_gpu.has_published()
             && snapshot.skin_palette.is_empty()
-            && self.tess_plan.is_empty()).then_some(EligibilitySchema {
-                scene: snapshot.scene_serial,
-                asset_associations: resolved_assets.revision,
-                mesh_sequence: snapshot.meshes.gpu_change_sequence(),
-                mesh_count: mesh_count as u64,
-                instance_capacity: self.resources.instance_capacity,
-            });
+            && self.tess_plan.is_empty())
+        .then_some(EligibilitySchema {
+            scene: snapshot.scene_serial,
+            asset_associations: resolved_assets.revision,
+            mesh_sequence: snapshot.meshes.gpu_change_sequence(),
+            mesh_count: mesh_count as u64,
+            instance_capacity: self.resources.instance_capacity,
+        });
         self.last_prep_breakdown.cull_eligibility_checked = self.graph_eligibility.sync(
             static_eligibility,
             snapshot.foliage.instance_changes(&snapshot.instances),
@@ -1270,12 +1280,17 @@ impl Renderer {
             },
         );
         let eligibility = self.graph_eligibility.words();
-        let eligibility_offset = (resources::cull_phase_words_base(
-            mesh_count as u64,
-            self.resources.instance_capacity,
-        ) + resources::CULL_PHASE_HEADER_WORDS + 5 * self.resources.instance_capacity) * 4;
+        let eligibility_offset =
+            (resources::cull_phase_words_base(mesh_count as u64, self.resources.instance_capacity)
+                + resources::CULL_PHASE_HEADER_WORDS
+                + 5 * self.resources.instance_capacity)
+                * 4;
         for (start, words) in self.graph_eligibility.dirty_regions() {
-            uploads.write_buffer(self.resources.cull_buffer(), eligibility_offset + start as u64 * 4, cluster_bytes(words));
+            uploads.write_buffer(
+                self.resources.cull_buffer(),
+                eligibility_offset + start as u64 * 4,
+                cluster_bytes(words),
+            );
             self.last_prep_breakdown.cull_eligibility_upload_bytes += words.len() as u64 * 4;
         }
         if trace_cull {
@@ -1293,7 +1308,9 @@ impl Renderer {
             },
             &snapshot.instances[..cpu_instance_slots],
             snapshot.foliage.instance_changes(&snapshot.instances),
-            |instance| bucket_membership::classify(instance, snapshot, &self.resources, &resolved_assets),
+            |instance| {
+                bucket_membership::classify(instance, snapshot, &self.resources, &resolved_assets)
+            },
         );
         self.last_prep_breakdown.graph_membership_checked = membership_work.checked;
         self.last_prep_breakdown.graph_membership_changed_groups = membership_work.changed_groups;
@@ -1329,7 +1346,10 @@ impl Renderer {
                     } else {
                         self.frame_bounds.get(i).is_some_and(|bounds| {
                             camera_frustum.as_ref().is_some_and(|frustum| {
-                                !frustum.contains_sphere(Vec3::from_array([bounds[0], bounds[1], bounds[2]]), bounds[3])
+                                !frustum.contains_sphere(
+                                    Vec3::from_array([bounds[0], bounds[1], bounds[2]]),
+                                    bounds[3],
+                                )
                             })
                         })
                     };
@@ -1354,8 +1374,12 @@ impl Renderer {
             None
         };
         let bucket_membership::ProjectedBuckets {
-            opaque: mut buckets, forward: mut fwd_buckets, glass: mut glass_buckets,
-            shadow: shadow_buckets, material: mut mp_buckets, fullscreen: mp_fullscreen,
+            opaque: mut buckets,
+            forward: mut fwd_buckets,
+            glass: mut glass_buckets,
+            shadow: shadow_buckets,
+            material: mut mp_buckets,
+            fullscreen: mp_fullscreen,
         } = bucket_membership::project(
             &self.graph_membership,
             gpu_lod,
@@ -1403,7 +1427,7 @@ impl Renderer {
         // пост-цепочки — после слотов. Заполняются из снапшота по (uid, key).
         // Profiling switch: restore unconditional graph uploads to compare
         // driver/synchronization cost against the incremental path.
-        let graph_dirty_upload = std::env::var("GRAPHON_GRAPH_DIRTY_UPLOAD").as_deref() != Ok("0");
+        let graph_dirty_upload = RuntimeKey::GraphDirtyUpload.enabled();
         let page_floats = crate::shader_graph::SG_PARAMS_PAGE_FLOATS;
         let mut pages = std::mem::take(&mut self.graph_pages_scratch);
         pages.resize(resources::SG_PARAMS_PAGES * page_floats, 0.0);
@@ -1471,7 +1495,10 @@ impl Renderer {
                 .unwrap_or(f32::NEG_INFINITY)
         };
         for bucket in &mut glass_buckets {
-            crate::draw_list::sort_transparent_indices(std::sync::Arc::make_mut(&mut bucket.5).as_mut_slice(), camera_depth);
+            crate::draw_list::sort_transparent_indices(
+                std::sync::Arc::make_mut(&mut bucket.5).as_mut_slice(),
+                camera_depth,
+            );
         }
         let has_refractive_glass = glass_buckets.iter().any(|(variant, ..)| {
             *variant == resources::DEFAULT_PIPELINE_VARIANT
@@ -1571,7 +1598,12 @@ impl Renderer {
                         );
                         break;
                     }
-                    self.graph_sources.stage_shared(slot, indices, chunk_index * chunk_size, chunk.len());
+                    self.graph_sources.stage_shared(
+                        slot,
+                        indices,
+                        chunk_index * chunk_size,
+                        chunk.len(),
+                    );
                     // Transparent chunks have already been sorted by view z;
                     // the first member is their farthest surviving candidate.
                     // Opaque/Forward bucket keys keep their previous meaning.
@@ -1916,7 +1948,12 @@ impl Renderer {
                     break 'shadow;
                 }
                 let region_slot = resources::MAX_GRAPH_DRAWS + shadow_slot;
-                self.graph_sources.stage_shared(region_slot, indices, chunk_index * chunk_size, chunk.len());
+                self.graph_sources.stage_shared(
+                    region_slot,
+                    indices,
+                    chunk_index * chunk_size,
+                    chunk.len(),
+                );
                 let page = resources::SG_SHADOW_PARAM_BASE + shadow_slot;
                 self.resources
                     .shadow_graph_draws
@@ -2018,7 +2055,8 @@ impl Renderer {
                         shadow_slot,
                         self.resources.instance_capacity,
                     );
-                    self.graph_sources.mark_gpu(resources::MAX_GRAPH_DRAWS + shadow_slot);
+                    self.graph_sources
+                        .mark_gpu(resources::MAX_GRAPH_DRAWS + shadow_slot);
                     procedural_graph_spans.push(crate::procedural_scatter::ScatterGraphSpan {
                         first_object: snapshot.instances.len() as u32,
                         first_candidate: tile.slots[0] + local,
@@ -2050,15 +2088,30 @@ impl Renderer {
             }
         }
         let material_depth = |index: u32| {
-            snapshot.instances.get(index as usize).map(|instance| {
-                (instance.model.w_axis.truncate() - snapshot.camera.position).length_squared()
-            }).unwrap_or(0.0)
+            snapshot
+                .instances
+                .get(index as usize)
+                .map(|instance| {
+                    (instance.model.w_axis.truncate() - snapshot.camera.position).length_squared()
+                })
+                .unwrap_or(0.0)
         };
-        let draw_batches = plan_material_geometry(&mp_buckets, |vi| {
-            self.resources.material_pass_variants.get(vi).is_some_and(|variant| {
-                variant.layout.colors.iter().any(|color| color.blend != wgpu::BlendState::REPLACE)
-            })
-        }, material_depth);
+        let draw_batches = plan_material_geometry(
+            &mp_buckets,
+            |vi| {
+                self.resources
+                    .material_pass_variants
+                    .get(vi)
+                    .is_some_and(|variant| {
+                        variant
+                            .layout
+                            .colors
+                            .iter()
+                            .any(|color| color.blend != wgpu::BlendState::REPLACE)
+                    })
+            },
+            material_depth,
+        );
 
         let mut mp_slot = 0usize;
         let mut mp_camera_slots = 0usize;
@@ -2104,46 +2157,55 @@ impl Renderer {
             let chunk_size = resources::GRAPH_SLOT_ENTRIES as usize;
             for (chunk_index, chunk) in indices.chunks(chunk_size).enumerate() {
                 if mp_slot >= resources::MAX_MATERIAL_PASS_DRAWS {
-                    log::warn!("MaterialPass slots exhausted ({}): draw tail omitted", resources::MAX_MATERIAL_PASS_DRAWS);
+                    log::warn!(
+                        "MaterialPass slots exhausted ({}): draw tail omitted",
+                        resources::MAX_MATERIAL_PASS_DRAWS
+                    );
                     break 'mp;
                 }
-                let region_slot = resources::MAX_GRAPH_DRAWS + resources::MAX_SHADOW_GRAPH_DRAWS + mp_slot;
-                self.graph_sources.stage_shared(region_slot, &indices, chunk_index * chunk_size, chunk.len());
-            let page = *mp_page_of.entry((vi, key)).or_insert_with(|| {
-                let p = resources::SG_MATERIAL_PASS_PARAM_BASE + mp_page_next;
-                mp_page_next += 1;
-                p
-            });
-            let shader = self.resources.material_pass_variants[vi].shader;
-            let page_src = page_of_entry.get(&(shader, key)).copied();
-            self.resources
-                .material_pass_draws
-                .push(resources::MaterialPassDraw {
-                    variant: vi,
-                    mesh,
-                    byte_offset: resources::cull_material_pass_slot_bytes(
-                        mesh_count as u64,
-                        mp_slot,
-                        self.resources.instance_capacity,
-                    ),
-                    params_offset: resources::sg_params_page_offset(page),
-                    count: chunk.len() as u32,
-                    first_index,
-                    index_count,
-                    lod,
-                    depth: material_depth(chunk[0]),
-                    camera_slot: two_phase
-                        .then_some((surface_camera_slots + mp_camera_slots) as u32),
+                let region_slot =
+                    resources::MAX_GRAPH_DRAWS + resources::MAX_SHADOW_GRAPH_DRAWS + mp_slot;
+                self.graph_sources.stage_shared(
+                    region_slot,
+                    &indices,
+                    chunk_index * chunk_size,
+                    chunk.len(),
+                );
+                let page = *mp_page_of.entry((vi, key)).or_insert_with(|| {
+                    let p = resources::SG_MATERIAL_PASS_PARAM_BASE + mp_page_next;
+                    mp_page_next += 1;
+                    p
                 });
-            if two_phase {
-                mp_camera_slots += 1;
-            }
-            if let Some(src) = page_src {
-                if page < resources::SG_PARAMS_PAGES {
-                    pages[page * page_floats..page * page_floats + page_floats]
-                        .copy_from_slice(src);
+                let shader = self.resources.material_pass_variants[vi].shader;
+                let page_src = page_of_entry.get(&(shader, key)).copied();
+                self.resources
+                    .material_pass_draws
+                    .push(resources::MaterialPassDraw {
+                        variant: vi,
+                        mesh,
+                        byte_offset: resources::cull_material_pass_slot_bytes(
+                            mesh_count as u64,
+                            mp_slot,
+                            self.resources.instance_capacity,
+                        ),
+                        params_offset: resources::sg_params_page_offset(page),
+                        count: chunk.len() as u32,
+                        first_index,
+                        index_count,
+                        lod,
+                        depth: material_depth(chunk[0]),
+                        camera_slot: two_phase
+                            .then_some((surface_camera_slots + mp_camera_slots) as u32),
+                    });
+                if two_phase {
+                    mp_camera_slots += 1;
                 }
-            }
+                if let Some(src) = page_src {
+                    if page < resources::SG_PARAMS_PAGES {
+                        pages[page * page_floats..page * page_floats + page_floats]
+                            .copy_from_slice(src);
+                    }
+                }
                 mp_slot += 1;
             }
         }
@@ -2277,7 +2339,7 @@ impl Renderer {
                 && !crate::passes::gbuffer::override_mode(snapshot.debug_view.mode())
                 && super::encode_plan::stage_skip(
                     snapshot.debug_view,
-                    std::env::var("GRAPHON_SG_SKIP").ok().as_deref(),
+                    Some(RuntimeKey::SgSkip.text().as_ref()),
                     "material_passes_pre_light",
                 )
                 .is_none()
@@ -2622,10 +2684,9 @@ impl Renderer {
         // Six point-light faces are costly for dense grass. Use the existing
         // low-poly blade LOD instead of defaulting every point face to LOD0.
         // Can be set to zero for a before/after benchmark.
-        let point_grass_shadow_lod: usize = std::env::var("GRAPHON_GRASS_POINT_SHADOW_LOD")
-            .ok()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(2);
+        let point_grass_shadow_lod: usize = RuntimeKey::GrassPointShadowLod
+            .integer()
+            .expect("point grass shadow LOD") as usize;
         // Each point-shadow cubemap face uses the same base mesh ranges and
         // LOD policy. Only GPU visibility differs per face. Build the first
         // face's indirect slot geometry once, then copy its template for the
@@ -2764,7 +2825,9 @@ impl Renderer {
                 // incorrect mask from the default zero-filled indices.
                 procedural_shadow_bounds[draw_index - procedural_shadow_start]
             } else {
-                let ids = self.graph_sources.slot(resources::MAX_GRAPH_DRAWS + draw_index, gd.count as usize);
+                let ids = self
+                    .graph_sources
+                    .slot(resources::MAX_GRAPH_DRAWS + draw_index, gd.count as usize);
                 shadow_graph_bounds(ids, &snapshot.instances, &self.frame_bounds, &safe_graphs)
             };
             self.resources
@@ -2880,9 +2943,13 @@ impl Renderer {
             .as_ref()
             .is_some_and(|timer| timestamp_requested || timer.used_slots() > 0);
         let timestamp_supported = self.gpu_timer.is_some();
-        let mut timestamp_status = if !timestamp_supported { "unavailable" } else if !gpu_active {
+        let mut timestamp_status = if !timestamp_supported {
+            "unavailable"
+        } else if !gpu_active {
             "disabled"
-        } else { "no_pairs" };
+        } else {
+            "no_pairs"
+        };
         let origin = (self.profiler_stream_id, self.frame_index);
         let prep_pairs = std::mem::take(&mut self.gpu_prep_pairs);
         let last = plan.len().saturating_sub(1);
@@ -2905,7 +2972,7 @@ impl Renderer {
         let contact_async = compute_range.is_some()
             && !dither_async
             && self.resources.contact_shadows.async_ready()
-            && std::env::var("GRAPHON_CONTACT_ASYNC").as_deref() == Ok("1")
+            && RuntimeKey::ContactAsync.enabled()
             && ["depth_pyramid", "shadow_taa", "deferred_light"]
                 .into_iter()
                 .all(|name| {
@@ -2994,15 +3061,17 @@ impl Renderer {
                     timestamp_status = status;
                 } else {
                     let start = Instant::now();
-                    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("graphon frame timer tail"),
-                    });
+                    let mut encoder =
+                        device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("graphon frame timer tail"),
+                        });
                     self.last_encode_breakdown.encoder_create_ms +=
                         start.elapsed().as_secs_f32() * 1000.0;
                     let start = Instant::now();
                     let keys = frame_pass_keys(&encoded, &plan.ranges, prep_pairs);
                     timestamp_status = timer.finish_frame_tagged(&mut encoder, keys, Some(origin));
-                    self.last_encode_breakdown.timer_finish_ms += start.elapsed().as_secs_f32() * 1000.0;
+                    self.last_encode_breakdown.timer_finish_ms +=
+                        start.elapsed().as_secs_f32() * 1000.0;
                     let start = Instant::now();
                     timer_tail = Some(encoder.finish());
                     let elapsed = start.elapsed().as_secs_f32() * 1000.0;
@@ -3114,7 +3183,8 @@ impl Renderer {
                     if let Some(timer) = self.gpu_timer.as_mut() {
                         let keys =
                             crate::render_graph::keys_by_pair(std::mem::take(&mut pair_keys));
-                        timestamp_status = timer.finish_frame_tagged(&mut encoder, keys, Some(origin));
+                        timestamp_status =
+                            timer.finish_frame_tagged(&mut encoder, keys, Some(origin));
                     }
                 }
                 self.last_encode_breakdown.timer_finish_ms +=
@@ -3150,9 +3220,14 @@ impl Renderer {
             report.merge_range(encoded.report(), range.clone());
         }
         report.profiler_stream_id = self.profiler_stream_id;
-        let context = report.webray_context.get_or_insert(crate::profiler_export::WebRayContext {
-            mode: "off", path: "off", audit: "off", ..Default::default()
-        });
+        let context = report
+            .webray_context
+            .get_or_insert(crate::profiler_export::WebRayContext {
+                mode: "off",
+                path: "off",
+                audit: "off",
+                ..Default::default()
+            });
         let config = &self.resources.webray_profile;
         context.timestamp_requested = timestamp_requested;
         context.timestamp_supported = timestamp_supported;
@@ -3165,17 +3240,38 @@ impl Renderer {
         context.temporal_enabled = snapshot.pt_temporal_enabled;
         context.accumulation_enabled = snapshot.pt_accum_enabled;
         context.denoise_enabled = snapshot.pt_denoise_enabled;
-        context.native_instances = self.native_ray_scene_instances().try_into().unwrap_or(u32::MAX);
-        let triangles = snapshot.ray_backend.uses_triangles() && self.ray_scene.header[2].to_bits() != 0;
-        context.backend = if context.path == "off" { "off" } else if triangles && context.native_instances != 0 {
+        context.native_instances = self
+            .native_ray_scene_instances()
+            .try_into()
+            .unwrap_or(u32::MAX);
+        let triangles =
+            snapshot.ray_backend.uses_triangles() && self.ray_scene.header[2].to_bits() != 0;
+        context.backend = if context.path == "off" {
+            "off"
+        } else if triangles && context.native_instances != 0 {
             "hardware_triangles"
-        } else if triangles { "software_triangles" } else { "proxy_bvh" };
+        } else if triangles {
+            "software_triangles"
+        } else {
+            "proxy_bvh"
+        };
         if context.mode == "indirect_gi" {
-            let eligible = self.transport_prev.as_ref().is_some_and(|h| h.frame == self.frame_index);
+            let eligible = self
+                .transport_prev
+                .as_ref()
+                .is_some_and(|h| h.frame == self.frame_index);
             context.adaptive_active = config.adaptive_requested && eligible;
-            context.reuse_active = self.resources.transport_publisher.as_ref().is_some_and(|p| p.is_enabled());
+            context.reuse_active = self
+                .resources
+                .transport_publisher
+                .as_ref()
+                .is_some_and(|p| p.is_enabled());
             context.history_valid = eligible && self.profiler_transport_prior;
-            (context.paths_min, context.paths_max) = if context.adaptive_active { (1, 7) } else { (4, 4) };
+            (context.paths_min, context.paths_max) = if context.adaptive_active {
+                (1, 7)
+            } else {
+                (4, 4)
+            };
             context.max_closest_per_path = 4;
         } else if context.mode == "camera_pt" {
             context.paths_min = 1;
@@ -3387,8 +3483,12 @@ mod persistent_material_batch_tests {
     fn replace_material_batches_borrow_persistent_source_without_sorting_indices() {
         let first = std::sync::Arc::new(vec![2, 4, 6]);
         let second = std::sync::Arc::new(vec![0, 1]);
-        let input = vec![(3, 5, 0, 1, 0, first.clone()), (3, 2, 0, 1, 0, second.clone())];
-        let out = plan_material_geometry(&input, |_| false, |_| panic!("Replace does not sort depth"));
+        let input = vec![
+            (3, 5, 0, 1, 0, first.clone()),
+            (3, 2, 0, 1, 0, second.clone()),
+        ];
+        let out =
+            plan_material_geometry(&input, |_| false, |_| panic!("Replace does not sort depth"));
         assert_eq!(out.iter().map(|x| x.1).collect::<Vec<_>>(), [2, 5]);
         assert!(std::sync::Arc::ptr_eq(&out[0].5, &second));
         assert!(std::sync::Arc::ptr_eq(&out[1].5, &first));
@@ -3396,10 +3496,16 @@ mod persistent_material_batch_tests {
 
     #[test]
     fn blended_material_batches_keep_global_back_to_front_runs() {
-        let input = vec![(3, 1, 0, 1, 0, std::sync::Arc::new(vec![0, 1])), (3, 1, 0, 2, 0, std::sync::Arc::new(vec![2]))];
+        let input = vec![
+            (3, 1, 0, 1, 0, std::sync::Arc::new(vec![0, 1])),
+            (3, 1, 0, 2, 0, std::sync::Arc::new(vec![2])),
+        ];
         let out = plan_material_geometry(&input, |_| true, |id| [9.0, 1.0, 5.0][id as usize]);
-        assert_eq!(out.iter().map(|b| (b.3, b.5.as_slice())).collect::<Vec<_>>(),
-                   [(1, &[0][..]), (2, &[2][..]), (1, &[1][..])]);
+        assert_eq!(
+            out.iter()
+                .map(|b| (b.3, b.5.as_slice()))
+                .collect::<Vec<_>>(),
+            [(1, &[0][..]), (2, &[2][..]), (1, &[1][..])]
+        );
     }
-
 }

@@ -746,6 +746,30 @@ pub struct SceneCameraPrefs {
     pub orbit_yaw: f32,
 }
 
+/// Existing Behavior Runtime controls persist without a second advanced value.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct BehaviorRuntimePrefs {
+    pub multithreading: bool,
+    /// 0 = automatic CPU budget.
+    pub worker_threads: usize,
+}
+
+impl Default for BehaviorRuntimePrefs {
+    fn default() -> Self {
+        Self {
+            multithreading: true,
+            worker_threads: 0,
+        }
+    }
+}
+
+impl BehaviorRuntimePrefs {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Пользовательские настройки редактора.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct EditorSettings {
@@ -804,6 +828,13 @@ pub struct EditorSettings {
     /// Рендер-переключатели главного окна и debug-режим кадра.
     #[serde(default)]
     pub render: RenderPrefs,
+    #[serde(
+        default,
+        skip_serializing_if = "graphon_runtime_config::Overrides::is_empty"
+    )]
+    pub runtime: graphon_runtime_config::Overrides,
+    #[serde(default, skip_serializing_if = "BehaviorRuntimePrefs::is_default")]
+    pub behavior_runtime: BehaviorRuntimePrefs,
     /// Ребинды редакторских хоткеев (см. editor_hotkeys): имя действия →
     /// аккорды. Хранятся только отличия от дефолтной карты; пустой список
     /// = действие отвязано. Рабочая копия — в сессии (как editor_cam),
@@ -1486,5 +1517,57 @@ mod tests {
         let back = EditorSettings::load_from(&path).expect("загрузка");
         assert_eq!(back.favorite_nodes, s.favorite_nodes);
         assert!(back.is_node_favorite(&SgNodeKind::Multiply));
+    }
+}
+
+#[cfg(test)]
+mod runtime_settings_tests {
+    use super::*;
+    use graphon_runtime_config::{Key, Value};
+
+    #[test]
+    fn old_yaml_does_not_change_runtime_defaults() {
+        let prefs: EditorSettings =
+            serde_yaml_ng::from_str("render: {render_scale: 0.75}").unwrap();
+        assert_eq!(prefs.render.render_scale, 0.75);
+        assert!(prefs.runtime.is_empty());
+        assert_eq!(prefs.behavior_runtime, BehaviorRuntimePrefs::default());
+        let serialized = serde_yaml_ng::to_string(&prefs).unwrap();
+        assert!(!serialized.lines().any(|line| line.starts_with("runtime:")));
+    }
+
+    #[test]
+    fn runtime_round_trip_is_typed_and_does_not_replace_existing_scale() {
+        let mut prefs = EditorSettings::default();
+        prefs.render.render_scale = 0.75;
+        prefs.behavior_runtime.worker_threads = 4;
+        prefs
+            .runtime
+            .set(Key::EncodeThreads, Value::Integer(4))
+            .unwrap();
+        prefs
+            .runtime
+            .set(Key::ParallelEncode, Value::Bool(true))
+            .unwrap();
+        assert!(prefs
+            .runtime
+            .set(Key::RenderScale, Value::Float(1.0))
+            .is_err());
+
+        let serialized = serde_yaml_ng::to_string(&prefs).unwrap();
+        assert!(serialized.contains("GRAPHON_ENCODE_THREADS: 4"));
+        assert!(serialized.contains("GRAPHON_PARALLEL_ENCODE: true"));
+        assert_eq!(
+            serde_yaml_ng::from_str::<EditorSettings>(&serialized).unwrap(),
+            prefs
+        );
+    }
+
+    #[test]
+    fn malformed_runtime_section_does_not_lose_unrelated_prefs() {
+        let prefs: EditorSettings =
+            serde_yaml_ng::from_str("render: {render_scale: 0.75}\nruntime: [bad, 42]").unwrap();
+        assert_eq!(prefs.render.render_scale, 0.75);
+        assert!(prefs.runtime.is_empty());
     }
 }

@@ -1,9 +1,5 @@
-//! Окно «Настройки» редактора: единая точка правки editor_settings.yaml
-//! из UI — рамка окна ОС (`native_frame`, применяется при пересоздании
-//! окна), вьюпорт (сетка/значки/фрустумы/оси/HUD), открытость панелей и
-//! каскады теней (единственный рендер-тумблер без UI). Правки применяются
-//! немедленно — в live-состояние сессии/мира, как у всего остального UI
-//! редактора; на диск сливает App::sync_settings при выходе.
+//! Окно настроек редактора. Основные настройки и отдельный каталог
+//! параметров запуска используют ту же рабочую копию сессии.
 
 use super::*;
 
@@ -32,9 +28,23 @@ pub(crate) fn settings_window_ui(
         // 760 — запас под выбор цвета навмеша и нижнюю секцию «Панели».
         .default_size([340.0, 760.0])
         .show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| settings_body_ui(ui, world, session));
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut session.runtime_settings.advanced, false, "Основные");
+                ui.selectable_value(
+                    &mut session.runtime_settings.advanced,
+                    true,
+                    "Дополнительно",
+                );
+            });
+            ui.separator();
+            if session.runtime_settings.advanced {
+                super::runtime_settings_ui::show(ui, world, session);
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt("basic_settings")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| settings_body_ui(ui, world, session));
+            }
         });
     session.settings_open = open;
 }
@@ -140,17 +150,22 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
         .id_salt("settings_behavior_runtime_section")
         .default_open(false)
         .show(ui, |ui| {
-            ui.checkbox(
+            let mt_external = graphon_runtime_config::Key::BehaviorMt.external().is_some();
+            let threads_external = graphon_runtime_config::Key::BehaviorThreads.external().is_some();
+            ui.add_enabled(!mt_external, egui::Checkbox::new(
                 &mut world.behavior_multithreading,
                 "Многопоточное исполнение",
-            )
+            ))
             .on_hover_text(
                 "Параллельно исполняются только планы с доказанным LOCAL/Read-Only доступом; остальные автоматически остаются serial",
             );
+            if mt_external {
+                ui.small("Управляется переменной GRAPHON_BEHAVIOR_MT.");
+            }
             ui.small("Deterministic barriers: включены");
 
             let mut worker_target = world.behavior_worker_threads;
-            ui.add_enabled_ui(!world.playing, |ui| {
+            ui.add_enabled_ui(!world.playing && !threads_external, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Worker threads:");
                     egui::ComboBox::from_id_salt("behavior_worker_threads")
@@ -174,8 +189,10 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             if worker_target != world.behavior_worker_threads {
                 let _ = world.set_behavior_worker_threads(worker_target);
             }
-            if world.playing {
-                ui.small("Число worker'ов меняется вне Play");
+            if threads_external {
+                ui.small("Управляется переменной GRAPHON_BEHAVIOR_THREADS.");
+            } else if world.playing {
+                ui.small("Число потоков меняется вне Play.");
             }
 
             ui.add_enabled_ui(!world.playing, |ui| {
@@ -227,7 +244,13 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             {
                 session.grid_step = step;
             }
-            ui.checkbox(&mut session.show_icons, "Значки сущностей");
+            ui.add_enabled(
+                graphon_runtime_config::Key::Icons.external().is_none(),
+                egui::Checkbox::new(&mut session.show_icons, "Значки сущностей"),
+            );
+            if graphon_runtime_config::Key::Icons.external().is_some() {
+                ui.small("Управляется переменной GRAPHON_ICONS.");
+            }
             ui.checkbox(&mut session.show_icon_labels, "Подписи имён у значков");
             ui.checkbox(&mut session.show_camera_frustums, "Фрустумы камер");
             ui.checkbox(&mut session.gizmo_local, "Локальные оси гизмо");
@@ -258,6 +281,15 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             )
             .on_hover_text("Взгляд свободной камеры: радиан на пиксель мыши");
         });
+    egui::CollapsingHeader::new("Горячие клавиши")
+        .id_salt("settings_hotkeys_section")
+        .default_open(false)
+        .show(ui, |ui| {
+            // Ребиндимая карта (editor_hotkeys): поиск, группы, чипы
+            // аккордов с захватом. Секция длинная (~50 действий) — по
+            // умолчанию свёрнута, чтобы окно не разрасталось.
+            crate::editor_hotkeys::settings_section_ui(ui, session);
+        });
     egui::CollapsingHeader::new("Панели")
         .id_salt("settings_panels_section")
         .default_open(true)
@@ -284,15 +316,6 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             ui.checkbox(&mut session.profiler_open, WIN_PROFILER);
             ui.checkbox(&mut session.audio_mixer_open, WIN_AUDIO_MIXER);
             ui.checkbox(&mut session.curve_editor_open, WIN_CURVE);
-        });
-    egui::CollapsingHeader::new("Горячие клавиши")
-        .id_salt("settings_hotkeys_section")
-        .default_open(false)
-        .show(ui, |ui| {
-            // Ребиндимая карта (editor_hotkeys): поиск, группы, чипы
-            // аккордов с захватом. Секция длинная (~50 действий) — по
-            // умолчанию свёрнута, чтобы окно не разрасталось.
-            crate::editor_hotkeys::settings_section_ui(ui, session);
         });
 }
 

@@ -1,6 +1,7 @@
 //! Optional diffuse-GI link history. The first W*H float4s remain raw PT samples.
 //! A bounded suffix uses the same storage binding (no extra per-stage slots).
 use super::pt_accum_size;
+use graphon_runtime_config::Key as RuntimeKey;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wgpu::util::DeviceExt;
 use wgpu::{Buffer, BufferDescriptor, BufferUsages, Device};
@@ -38,7 +39,7 @@ fn capacity(size: (u32, u32), limit: u64, enable: bool) -> u64 {
 }
 
 pub(crate) fn adaptive_enabled() -> bool {
-    std::env::var("GRAPHON_GI_ADAPTIVE").as_deref() == Ok("1")
+    RuntimeKey::GiAdaptive.enabled()
 }
 
 // Two banks, three vec4s per pixel. Never create an oversized storage binding.
@@ -55,9 +56,11 @@ fn adaptive_capacity(size: (u32, u32), limit: u64) -> u64 {
 
 pub(crate) fn new_sample(device: &Device, size: (u32, u32)) -> Buffer {
     let limits = device.limits();
-    let enable = std::env::var("GRAPHON_TRANSPORT_REUSE").as_deref() == Ok("1");
-    let diag = std::env::var("GRAPHON_TRANSPORT_DIAGNOSTICS").as_deref() == Ok("1");
-    let limit = limits.max_buffer_size.min(u64::from(limits.max_storage_buffer_binding_size));
+    let enable = RuntimeKey::TransportReuse.enabled();
+    let diag = RuntimeKey::TransportDiagnostics.enabled();
+    let limit = limits
+        .max_buffer_size
+        .min(u64::from(limits.max_storage_buffer_binding_size));
     let bytes = if adaptive_enabled() {
         adaptive_capacity(size, limit)
     } else {
@@ -178,7 +181,10 @@ mod tests {
         let bytes = 7 * base + 16;
         assert_eq!(adaptive_capacity(size, bytes), bytes);
         assert_eq!(adaptive_capacity(size, bytes - 1), base);
-        assert_eq!(adaptive_capacity((3840, 2160), u64::MAX), pt_accum_size((3840, 2160)));
+        assert_eq!(
+            adaptive_capacity((3840, 2160), u64::MAX),
+            pt_accum_size((3840, 2160))
+        );
     }
 
     #[test]

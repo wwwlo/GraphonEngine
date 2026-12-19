@@ -3,6 +3,8 @@
 //! Region -> parent -> leaf -> instance ranges are contiguous and independent
 //! of the camera. The GPU traversal consumes these tables directly.
 
+use graphon_runtime_config::Key as RuntimeKey;
+
 #[path = "foliage_shadow.rs"]
 mod shadow;
 
@@ -28,23 +30,22 @@ pub(crate) struct FoliageDensitySettings {
 
 impl FoliageDensitySettings {
     pub(crate) fn from_env(screen_height: u32) -> Self {
-        fn bounded_env(name: &str, fallback: f32, min: f32, max: f32) -> f32 {
-            std::env::var(name)
-                .ok()
-                .and_then(|value| value.parse::<f32>().ok())
-                .filter(|value| value.is_finite())
-                .map_or(fallback, |value| value.clamp(min, max))
-        }
-        let enabled = std::env::var("GRAPHON_FOLIAGE_DENSITY_LOD").as_deref() != Ok("0");
+        let enabled = RuntimeKey::FoliageDensity.enabled();
         Self {
             screen_height: screen_height.max(1) as f32,
-            start_radius_px: bounded_env("GRAPHON_FOLIAGE_DENSITY_START_PX", 4.0, 0.5, 64.0),
+            start_radius_px: RuntimeKey::FoliageDensityStart
+                .number()
+                .expect("foliage density start radius"),
             min_density: if enabled {
-                bounded_env("GRAPHON_FOLIAGE_DENSITY_MIN", 0.25, 0.125, 1.0)
+                RuntimeKey::FoliageDensityMin
+                    .number()
+                    .expect("minimum foliage density")
             } else {
                 1.0
             },
-            slew_per_frame: bounded_env("GRAPHON_FOLIAGE_DENSITY_SLEW", 0.08, 0.005, 0.5),
+            slew_per_frame: RuntimeKey::FoliageDensitySlew
+                .number()
+                .expect("foliage density slew"),
         }
     }
 }

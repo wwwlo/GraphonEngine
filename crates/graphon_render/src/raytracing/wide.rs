@@ -1,6 +1,7 @@
 //! GPU wide-BVH traversal cache. BVH2 remains the authoritative source
 //! for geometry, refit, native RT, and escape-link debugging.
 use super::{words, Slot};
+use graphon_runtime_config::Key as RuntimeKey;
 use wgpu::util::DeviceExt;
 
 const MAGIC: u32 = 0x47525739;
@@ -8,9 +9,9 @@ const END: u32 = u32::MAX;
 
 pub fn wide_bvh_width() -> u32 {
     static WIDTH: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *WIDTH.get_or_init(|| match std::env::var("GRAPHON_RT_BVH_WIDTH").as_deref() {
-        Ok("4") => 4,
-        Ok("8") => 8,
+    *WIDTH.get_or_init(|| match RuntimeKey::RtWidth.text().as_ref() {
+        "4" => 4,
+        "8" => 8,
         _ => 2,
     })
 }

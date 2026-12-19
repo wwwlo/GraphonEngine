@@ -6,6 +6,7 @@ use crate::{
     shader_graph::{self, SgKind, ShaderGraph},
     snapshot::{FrameFnSource, RenderSnapshot, SgFrameGraph},
 };
+use graphon_runtime_config::Key as RuntimeKey;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use wgpu::util::DeviceExt;
@@ -109,8 +110,7 @@ fn vertex_generation(key: PipelineKey, params: &[f32], record: &[f32], epoch: Op
 }
 
 fn frame_rebuild_enabled() -> bool {
-    super::shared_deformation_enabled()
-        && std::env::var_os("GRAPHON_DEFORM_REBUILD_FRAME").is_some_and(|v| v == "1")
+    super::shared_deformation_enabled() && RuntimeKey::DeformRebuild.enabled()
 }
 
 /// Explicit normal/tangent outputs (including default overrides) take

@@ -4,6 +4,7 @@
 //! Раскладка uniform'ов зеркалит шейдеры (см. shaders/*.wgsl); размеры — константы
 //! ниже, WGSL-структуры обязаны совпадать с ними побайтно.
 
+use graphon_runtime_config::Key as RuntimeKey;
 use std::collections::HashMap;
 
 use wgpu::{
@@ -269,7 +270,7 @@ pub(crate) fn resolve_ray_source(src: &str, triangles: bool) -> String {
         triangles,
     )
     .unwrap_or_else(|error| panic!("RT shader #import: {error}"));
-    if triangles && std::env::var("GRAPHON_RT_SEGMENT_MASKS").as_deref() == Ok("1") {
+    if triangles && RuntimeKey::RtSegmentMasks.enabled() {
         out = out.replace(
             "const RT_SEGMENT_MASKS: bool = false;",
             "const RT_SEGMENT_MASKS: bool = true;",

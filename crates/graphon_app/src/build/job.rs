@@ -7,6 +7,7 @@
 //! Всё, что происходит со сборкой, дублируется в лог (консоль редактора):
 //! клик по кнопке без открытого окна «Проект» больше не «молчит».
 
+use graphon_runtime_config::Key as RuntimeKey;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -206,6 +207,7 @@ pub fn start(
     let openal = PathBuf::from("vendor/openal-soft/OpenAL32.dll");
     let repo = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let cancel_thread = job.cancel.clone();
+    let debug_player = RuntimeKey::BuildDebug.enabled();
     std::thread::spawn(move || {
         run_build(
             &mon,
@@ -218,6 +220,7 @@ pub fn start(
             &openal,
             &repo,
             run_after,
+            debug_player,
         );
     });
     Some(job)
@@ -248,6 +251,7 @@ fn run_build(
     openal: &Path,
     repo: &Path,
     run_after: bool,
+    debug_player: bool,
 ) {
     let out_dir = repo.join(project.build.output_dir());
     push_log(mon, format!("папка сборки: {}", out_dir.display()));
@@ -324,12 +328,11 @@ fn run_build(
     // Папка target/{debug,release} и имя cargo-профиля различаются:
     // у cargo отладочный профиль — «dev» (а папка — target/debug).
     // GRAPHON_BUILD_DEBUG=1 — быстрая проверка пайплайна без release.
-    let (profile_dir, cargo_profile): (&str, &str) =
-        if std::env::var("GRAPHON_BUILD_DEBUG").as_deref() == Ok("1") {
-            ("debug", "dev")
-        } else {
-            ("release", "release")
-        };
+    let (profile_dir, cargo_profile): (&str, &str) = if debug_player {
+        ("debug", "dev")
+    } else {
+        ("release", "release")
+    };
     if let Ok(mut m) = mon.lock() {
         m.status = BuildStatus::Running("плеер");
     }
@@ -337,7 +340,7 @@ fn run_build(
     if compile_skippable(repo, profile_dir) {
         push_log(mon, "плеер: код не менялся — сборка пропущена".to_string());
     } else {
-        match cargo_command(repo) {
+        match cargo_command(repo, cargo_profile) {
             Ok(mut cmd) => {
                 cmd.current_dir(repo)
                     .args([
@@ -476,7 +479,7 @@ fn stream_cargo_log(mon: &Arc<Mutex<BuildMonitor>>, s: impl std::io::Read + Send
 
 /// cargo из PATH (%CARGO%, PATH, ~/.cargo/bin) — shim'и rustup в Git Bash
 /// неполные (AGENTS.md), для плеера это не важно, для сборки — критично.
-fn cargo_command(repo: &Path) -> Result<Command, String> {
+fn cargo_command(repo: &Path, profile: &str) -> Result<Command, String> {
     if let Ok(c) = std::env::var("CARGO") {
         if !c.is_empty() {
             return Ok(Command::new(c));
@@ -499,11 +502,7 @@ fn cargo_command(repo: &Path) -> Result<Command, String> {
     Err(format!(
         "cargo не найден (PATH, %CARGO%, ~/.cargo/bin) — соберите плеер вручную: \
          cargo build --profile {} -p graphon_app --bin player (в {})",
-        if std::env::var("GRAPHON_BUILD_DEBUG").as_deref() == Ok("1") {
-            "dev"
-        } else {
-            "release"
-        },
+        profile,
         repo.display()
     ))
 }

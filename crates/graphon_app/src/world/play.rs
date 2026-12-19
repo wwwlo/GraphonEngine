@@ -5,6 +5,7 @@
 
 use super::*;
 use graphon_behavior::registry::BgWorldFields;
+use graphon_runtime_config::Key as RuntimeKey;
 
 /// Куда пишется поза камеры-сущности из скрипта (35b): активная камера
 /// Play живёт в play_cam (её пишет и fly-полёт, и camera-look-at) —
@@ -5954,14 +5955,9 @@ fn capture_nla_pins(
 /// 0/1 — тоже serial (без MT workers). N > 1 клампится в 2..4: больше
 /// четырёх островных воркеров на типовых сценах Play прибыли не дают.
 fn physics_threads_from_env() -> usize {
-    match std::env::var("GRAPHON_PHYS_THREADS") {
-        Ok(raw) => match raw.trim().parse::<usize>() {
-            Ok(n) if n > 1 => n.clamp(2, 4),
-            Ok(_) => 1,
-            Err(_) => 1,
-        },
-        Err(_) => 1,
-    }
+    RuntimeKey::PhysicsThreads
+        .integer()
+        .expect("physics worker count") as usize
 }
 
 /// Маршрут UI-события (путь элемента → target сущность + путь в data).

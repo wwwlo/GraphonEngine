@@ -53,6 +53,7 @@ mod menus;
 pub mod navmesh_overlay;
 pub mod probe_overlay;
 mod project_window;
+mod runtime_settings_ui;
 mod scatter_window;
 mod scene_io;
 mod scenes;
@@ -265,6 +266,7 @@ pub fn test_session() -> EditorSession {
         console_open: false,
         anim_open: true,
         settings_open: false,
+        runtime_settings: Default::default(),
         dithering_open: false,
         blue_noise_generator: None,
         window_prefs: Default::default(),

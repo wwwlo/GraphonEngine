@@ -1,4 +1,5 @@
 //! GPU Morton sorting and radix topology build in a preallocated BLAS arena.
+use graphon_runtime_config::Key as RuntimeKey;
 use wgpu::util::DeviceExt;
 
 #[derive(Clone, Copy, Debug)]
@@ -68,10 +69,7 @@ struct AdaptivePipelines {
 
 impl GpuBlasBuilder {
     pub fn new(device: &wgpu::Device) -> Self {
-        Self::with_hybrid(
-            device,
-            std::env::var_os("GRAPHON_GPU_HLBVH").is_some_and(|v| v == "1"),
-        )
+        Self::with_hybrid(device, RuntimeKey::GpuHlbvh.enabled())
     }
 
     /// Legacy reference path for GPU parity and performance fixtures.

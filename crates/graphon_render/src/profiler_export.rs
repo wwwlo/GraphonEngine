@@ -1,6 +1,7 @@
 //! Source-frame facts only. GPU durations come from the originating resolved
 //! query pairs, never from the most recently displayed UI timings.
 use crate::render_graph::PassKey;
+use graphon_runtime_config::Key as RuntimeKey;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
@@ -51,13 +52,13 @@ pub struct WebRayContext {
 }
 
 pub(crate) fn audit_page_from_env() -> &'static str {
-    if std::env::var("GRAPHON_TRANSPORT_DIAGNOSTICS").as_deref() != Ok("1") {
+    if !RuntimeKey::TransportDiagnostics.enabled() {
         return "off";
     }
-    match std::env::var("GRAPHON_PATH_AUDIT").as_deref() {
-        Ok("work") => "work",
-        Ok("rays") => "rays",
-        Ok("proxy") => "proxy",
+    match RuntimeKey::PathAudit.text().as_ref() {
+        "work" => "work",
+        "rays" => "rays",
+        "proxy" => "proxy",
         _ => "off",
     }
 }

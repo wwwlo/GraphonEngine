@@ -1,6 +1,7 @@
 //! Рантайм-фаза ensure_*: ёмкости, варианты поверхностей, аплоады текстур/мешей (этап R2: механический вынос из resources.rs без изменения логики).
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout, upload_fog_tex};
 use super::*;
+use graphon_runtime_config::Key as RuntimeKey;
 
 impl FrameResources {
     /// geometry group — при росте пересоздаётся только она.
@@ -1155,7 +1156,8 @@ impl FrameResources {
                 mapped_at_creation: false,
             });
             self.pt_sample = super::transport_links::new_sample(device, internal);
-            self.transport_publisher = super::transport_links::Publisher::new(device, &self.pt_sample, internal);
+            self.transport_publisher =
+                super::transport_links::Publisher::new(device, &self.pt_sample, internal);
             // Накопители PT следуют размеру внутреннего кадра (сброс при
             // ресайзе допустим: счётчики обнулятся вместе с буферами).
             for (label, slot) in [
@@ -3178,7 +3180,7 @@ impl FrameResources {
             Err(e) => return Self::error_variant(uid, static_key, e.to_string()),
         };
         // ВРЕМЕННАЯ диагностика: дамп рантайм-исходника варианта.
-        if std::env::var("GRAPHON_SG_DUMP_VARIANT").as_deref() == Ok("1") {
+        if RuntimeKey::SgDump.enabled() {
             let _ = std::fs::create_dir_all("artifacts");
             let _ = std::fs::write(
                 format!("artifacts/sg_variant_{uid:016x}_{static_key}.wgsl"),
@@ -3186,23 +3188,23 @@ impl FrameResources {
             );
         }
         // ВРЕМЕННАЯ диагностика: нормаль в альбедо для unlit-вью.
-        let src = if std::env::var("GRAPHON_SG_DEBUG_NORMAL").as_deref() == Ok("1") {
+        let src = if RuntimeKey::SgNormal.enabled() {
             src.replace(
                 "out.gbuffer0 = vec4f(sg_albedo, select(1.0, rough, frame.normals.x > 0.5));",
                 "out.gbuffer0 = vec4f(geom_n * 0.5 + vec3f(0.5), select(1.0, rough, frame.normals.x > 0.5));",
             )
-        } else if std::env::var("GRAPHON_SG_DEBUG_MARKER").as_deref() == Ok("1") {
+        } else if RuntimeKey::SgMarker.enabled() {
             // Маркер: SG-вариант пишет в z-канал g1 значение 0.77 (197/255).
             src.replace(
                 "out.gbuffer1 = pack_gbuffer1(n_view, rough, in.pos.xy);",
                 "out.gbuffer1 = vec4f(oct_encode(normalize(n_view)), 0.77, 1.0);",
             )
-        } else if std::env::var("GRAPHON_SG_DEBUG_GEOMN").as_deref() == Ok("1") {
+        } else if RuntimeKey::SgGeomN.enabled() {
             src.replace(
                 "out.gbuffer1 = pack_gbuffer1(n_view, rough, in.pos.xy);",
                 "out.gbuffer1 = vec4f(oct_encode(geom_n), clamp(sg_rough, 0.045, 1.0), 1.0);",
             )
-        } else if std::env::var("GRAPHON_SG_DEBUG_NOOCT").as_deref() == Ok("1") {
+        } else if RuntimeKey::SgNoOct.enabled() {
             src.replace(
                 "out.gbuffer1 = pack_gbuffer1(n_view, rough, in.pos.xy);",
                 "out.gbuffer1 = vec4f(normalize(n_view) * 0.5 + vec3f(0.5), clamp(sg_rough, 0.045, 1.0), 1.0);",

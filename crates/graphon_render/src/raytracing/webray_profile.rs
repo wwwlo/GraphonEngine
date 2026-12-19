@@ -2,6 +2,7 @@
 //! The default megakernel remains the shipping path. Never infer timings
 //! inside that dispatch from another renderer or from CPU encoding time.
 use crate::{resources::FrameResources, stage::FrameContext};
+use graphon_runtime_config::Key as RuntimeKey;
 use std::sync::{atomic::Ordering, Mutex, OnceLock};
 const PATHS: u32 = 4;
 const INTERSECTIONS: u32 = 4;
@@ -22,10 +23,6 @@ const ENTRIES: [&str; 7] = [
 const WGSL: &str = include_str!("../../../../shaders/webray_profile.wgsl");
 const BASE: &str = include_str!("../../../../shaders/pathtrace.wgsl");
 
-fn on(key: &str) -> bool {
-    std::env::var_os(key).is_some_and(|v| v == "1")
-}
-
 pub(crate) struct Runtime {
     pub(crate) requested: bool,
     pub(crate) adaptive_requested: bool,
@@ -42,15 +39,16 @@ impl Runtime {
     pub fn new(device: &wgpu::Device) -> Self {
         let audit_page = crate::profiler_export::audit_page_from_env();
         Self {
-            requested: on("GRAPHON_WEBRAY_PROFILE"),
-            adaptive_requested: on("GRAPHON_GI_ADAPTIVE"),
-            reuse_requested: on("GRAPHON_TRANSPORT_REUSE"),
+            requested: RuntimeKey::WebrayProfile.enabled(),
+            adaptive_requested: RuntimeKey::GiAdaptive.enabled(),
+            reuse_requested: RuntimeKey::TransportReuse.enabled(),
             audit_page,
             audit_export: crate::profiler_audit::AuditReducer::new(device, audit_page),
-            proxy_breakdown: on("GRAPHON_WEBRAY_PROXY_BREAKDOWN"),
-            compatible: !on("GRAPHON_TRANSPORT_REUSE")
-                && !on("GRAPHON_GI_ADAPTIVE")
-                && std::env::var_os("GRAPHON_PATH_AUDIT").is_none(),
+            proxy_breakdown: RuntimeKey::WebrayProxyBreakdown.enabled(),
+            compatible: !RuntimeKey::TransportReuse.enabled()
+                && !RuntimeKey::GiAdaptive.enabled()
+                && !RuntimeKey::PathAudit.externally_present()
+                && RuntimeKey::PathAudit.text() == "off",
             device: device.clone(),
             variants: Default::default(),
             scratch: Default::default(),

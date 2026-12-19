@@ -1598,6 +1598,7 @@ dependencies = [
  "graphon_navigation",
  "graphon_physics",
  "graphon_render",
+ "graphon_runtime_config",
  "graphon_simulation",
  "graphon_simulation_gpu",
  "graphon_ui",
@@ -1623,6 +1624,7 @@ name = "graphon_audio"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "graphon_runtime_config",
  "hound",
  "log",
  "symphonia",
@@ -1660,6 +1662,7 @@ dependencies = [
 name = "graphon_gfx"
 version = "0.1.0"
 dependencies = [
+ "graphon_runtime_config",
  "pollster 1.0.1",
  "wgpu",
 ]
@@ -1669,6 +1672,7 @@ name = "graphon_jolt"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "graphon_runtime_config",
  "log",
  "serde",
  "serde_json",
@@ -1703,6 +1707,7 @@ dependencies = [
  "bevy_mikktspace",
  "glam",
  "graphon_gfx",
+ "graphon_runtime_config",
  "graphon_ui",
  "log",
  "lz4_flex",
@@ -1711,6 +1716,14 @@ dependencies = [
  "serde",
  "serde_yaml_ng",
  "wgpu",
+]
+
+[[package]]
+name = "graphon_runtime_config"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_yaml_ng",
 ]
 
 [[package]]

@@ -4,6 +4,7 @@
 //! (этап R4: механический вынос из world.rs без изменения логики)
 
 use super::*;
+use graphon_runtime_config::Key as RuntimeKey;
 
 impl World {
     /// Мировая ТОЧКА партикл-системы (значки редактора, этап 26):
@@ -743,7 +744,7 @@ impl World {
             std::mem::take(&mut self.scatter_model_cache.borrow_mut().snapshots);
         instance_snaps.begin(self.mesh_blend_enabled);
         let scatter_view_proj = proj * view;
-        let scatter_camera_culling = std::env::var("GRAPHON_SCATTER_CULL").as_deref() != Ok("0");
+        let scatter_camera_culling = RuntimeKey::ScatterCull.enabled();
         let render_models = self.play_render_models();
         let mut render_cache = self.play_render_cache.borrow_mut();
         if render_cache.serial != self.play_render_serial {
@@ -969,10 +970,7 @@ impl World {
                 let models = scatter_models.get(&(i, GRASS_MODEL_LAYER));
                 let visibility = models
                     .as_ref()
-                    .filter(|_| {
-                        scatter_camera_culling
-                            && std::env::var("GRAPHON_FOLIAGE_GPU_CULL").as_deref() == Ok("0")
-                    })
+                    .filter(|_| scatter_camera_culling && !RuntimeKey::FoliageGpuCull.enabled())
                     .map(|set| scatter_camera_visibility(set, scatter_view_proj));
                 let species = [(
                     graphon_render::mesh::MeshId::BLADE,
@@ -1089,10 +1087,7 @@ impl World {
                     let models = scatter_models.get(&(i, li));
                     let visibility = models
                         .as_ref()
-                        .filter(|_| {
-                            scatter_camera_culling
-                                && std::env::var("GRAPHON_FOLIAGE_GPU_CULL").as_deref() == Ok("0")
-                        })
+                        .filter(|_| scatter_camera_culling && !RuntimeKey::FoliageGpuCull.enabled())
                         .map(|set| scatter_camera_visibility(set, scatter_view_proj));
                     let reuse = instance_snaps.reuse_batch(
                         (o.id, li),
@@ -1882,22 +1877,26 @@ struct ScatterHierarchyConfig {
 
 impl ScatterHierarchyConfig {
     fn from_env() -> Self {
-        let read = |key: &str, fallback: u32| {
-            std::env::var(key)
-                .ok()
-                .and_then(|v| v.parse::<u32>().ok())
-                .unwrap_or(fallback)
-        };
-        let leaf_m = read("GRAPHON_FOLIAGE_LEAF_M", 4).clamp(1, 128);
-        let parent_m = read("GRAPHON_FOLIAGE_PARENT_M", 16).clamp(leaf_m, 1024);
+        let leaf_m = RuntimeKey::FoliageLeafM
+            .integer()
+            .expect("foliage leaf size");
+        let parent_m = RuntimeKey::FoliageParentM
+            .integer()
+            .expect("foliage parent size")
+            .max(leaf_m);
         let parent_cells = parent_m.div_ceil(leaf_m);
         let effective_parent_m = leaf_m * parent_cells;
-        let region_m = read("GRAPHON_FOLIAGE_REGION_M", 128).clamp(effective_parent_m, 8192);
+        let region_m = RuntimeKey::FoliageRegionM
+            .integer()
+            .expect("foliage region size")
+            .max(effective_parent_m);
         Self {
             leaf_m,
             parent_cells: parent_cells as i32,
             region_cells: region_m.div_ceil(effective_parent_m) as i32,
-            leaf_budget: read("GRAPHON_FOLIAGE_LEAF_BUDGET", 128).clamp(64, 256) as usize,
+            leaf_budget: RuntimeKey::FoliageLeafBudget
+                .integer()
+                .expect("foliage leaf budget") as usize,
         }
     }
 }
@@ -2028,7 +2027,7 @@ impl ScatterSnapshotCache {
         self.current.clear();
         self.instance_changes.clear();
         // Full reconstruction is retained as a profiling / regression reference.
-        if std::env::var("GRAPHON_FOLIAGE_SNAPSHOT_CACHE").as_deref() == Ok("0") {
+        if !RuntimeKey::FoliageSnapshot.enabled() {
             self.previous.clear();
             self.changed = true;
             self.instances = Default::default();
@@ -2762,7 +2761,7 @@ fn build_scatter_model_set_with_identity(
 fn scatter_camera_visibility(set: &ScatterModelSet, view_proj: Mat4) -> Vec<u8> {
     // Opt-out for reproducible A/B benchmark against per-point culling.
     // Both paths produce identical masks; no GPU/scene-format change.
-    if std::env::var("GRAPHON_SCATTER_CLUSTER").as_deref() == Ok("0") {
+    if !RuntimeKey::ScatterCluster.enabled() {
         let frustum = graphon_render::passes::cull::Frustum::from_view_proj(view_proj);
         return set
             .point_bounds
@@ -2898,16 +2897,14 @@ fn animation_lod_for(
 fn animation_lod_config() -> (f32, f32, bool) {
     static CONFIG: std::sync::OnceLock<(f32, f32, bool)> = std::sync::OnceLock::new();
     *CONFIG.get_or_init(|| {
-        let meters = |name: &str, default: f32| -> f32 {
-            std::env::var(name)
-                .ok()
-                .and_then(|v| v.parse::<f32>().ok())
-                .filter(|v| v.is_finite() && *v >= 1.0)
-                .unwrap_or(default)
-        };
-        let near = meters("GRAPHON_ANIM_LOD_NEAR", 20.0);
-        let mid = meters("GRAPHON_ANIM_LOD_MID", 50.0).max(near);
-        let enabled = std::env::var("GRAPHON_ANIM_LOD").as_deref() != Ok("0");
+        let near = RuntimeKey::AnimLodNear
+            .number()
+            .expect("near animation LOD");
+        let mid = RuntimeKey::AnimLodMid
+            .number()
+            .expect("mid animation LOD")
+            .max(near);
+        let enabled = RuntimeKey::AnimLod.enabled();
         (near * near, mid * mid, enabled)
     })
 }
@@ -2916,11 +2913,9 @@ fn animation_lod_config() -> (f32, f32, bool) {
 /// последовательный путь; общий бюджет ограничен четырьмя дополнительными
 /// потоками, чтобы main/render/background не oversubscribe'или CPU.
 fn extract_thread_count() -> usize {
-    std::env::var("GRAPHON_EXTRACT_THREADS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .map(|n| n.clamp(1, 4))
-        .unwrap_or(1)
+    RuntimeKey::ExtractThreads
+        .integer()
+        .expect("extract worker count") as usize
 }
 
 /// Мировая матрица куста по точке поля (Э1, расселение): трансформ

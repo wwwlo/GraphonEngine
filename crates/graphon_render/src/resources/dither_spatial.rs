@@ -4,6 +4,7 @@ use super::shadow_denoiser::{params_buffer, sampled, storage, uniform};
 use super::shadow_tiles::{array_view, list_entry, ShadowTiles};
 use super::*;
 use crate::snapshot::DitheringSettings;
+use graphon_runtime_config::Key as RuntimeKey;
 use wgpu::{
     Color, ComputePassDescriptor, LoadOp, Operations, RenderPassColorAttachment,
     RenderPassDescriptor, StoreOp,
@@ -63,8 +64,8 @@ impl DitherSpatial {
         hdr: TextureFormat,
         settings: DitheringSettings,
     ) -> Self {
-        let shared = graphon_gfx::device_has_async_compute(device)
-            && std::env::var("GRAPHON_DITHER_ASYNC").as_deref() == Ok("1");
+        let shared =
+            graphon_gfx::device_has_async_compute(device) && RuntimeKey::DitherAsync.enabled();
         let target = |label, format| {
             rt_texture_with_sharing(device, label, format, size, TextureUsages::COPY_SRC, shared)
         };
@@ -86,9 +87,8 @@ impl DitherSpatial {
         } else {
             0
         };
-        let use_sparse = settings.adaptive_tiles
-            && iterations > 0
-            && std::env::var("GRAPHON_DITHER_DENSE_REFERENCE").as_deref() != Ok("1");
+        let use_sparse =
+            settings.adaptive_tiles && iterations > 0 && !RuntimeKey::DitherDense.enabled();
         let scratch_target = |label| {
             rt_texture_with_sharing(
                 device,
@@ -269,8 +269,7 @@ impl DitherSpatial {
                 copy: pipeline("cs_copy"),
                 variance_group: group(&stats),
                 seed_group: group(&coverage_seed),
-                use_sparse: use_sparse
-                    && std::env::var("GRAPHON_DITHER_NATIVE_SPARSE").as_deref() == Ok("1"),
+                use_sparse: use_sparse && RuntimeKey::DitherSparse.enabled(),
                 hdr: pipeline("cs_hdr_dense"),
                 coverage: pipeline("cs_coverage_dense"),
                 hdr_groups: groups(&scratch),

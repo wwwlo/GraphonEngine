@@ -4,6 +4,7 @@
 //! Слой сознательно узкий: wgpu сам является RHI, мы лишь фиксируем
 //! правила инициализации (high-performance адаптер, sRGB свопчейн).
 
+use graphon_runtime_config::Key as RuntimeKey;
 use wgpu::{
     AdapterInfo, CommandEncoder, CurrentSurfaceTexture, Device, Queue, Surface,
     SurfaceConfiguration, Texture, TextureFormat,
@@ -161,7 +162,7 @@ pub struct Gfx {
 /// Включён ли opt-in async compute (`GRAPHON_ASYNC_COMPUTE=1`, default off).
 /// Единственный переключатель: глобального backend-флага нет.
 pub fn async_compute_requested() -> bool {
-    std::env::var("GRAPHON_ASYNC_COMPUTE").as_deref() == Ok("1")
+    RuntimeKey::AsyncCompute.enabled()
 }
 
 /// true — устройство открыто с выделенной compute-очередью. Ресурсы,
@@ -295,11 +296,9 @@ pub fn desktop_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
     limits.max_color_attachment_bytes_per_sample = 64;
     // Frame and Post/Sky may both be present in one pipeline. Budget two
     // roles in each, independently of support for binding arrays.
-    let requested = std::env::var("GRAPHON_NATIVE_POOL_SLOTS")
-        .ok()
-        .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(24)
-        .max(4);
+    let requested = RuntimeKey::NativePoolSlots
+        .integer()
+        .expect("native pool budget");
     // Keep native texture-pool slot budgeting; Forward SG late resolve
     // needs at least 35 fragment textures and falls back when unavailable.
     let sampled = limits.max_sampled_textures_per_shader_stage;
@@ -317,11 +316,9 @@ pub fn desktop_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
 /// сохраняет её для диагностики, не снимая остальные DEBUG-проверки.
 fn indirect_validation_policy(
     mut flags: wgpu::InstanceFlags,
-    explicit_wgpu_override: bool,
+    enabled: bool,
 ) -> wgpu::InstanceFlags {
-    if !explicit_wgpu_override {
-        flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
-    }
+    flags.set(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL, enabled);
     flags
 }
 
@@ -336,10 +333,8 @@ impl Gfx {
         // все включённые, выбор адаптера — wgpu (HighPerformance + поверхность).
         // Дефолтный new_without_display_handle() env НЕ читает.
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-        descriptor.flags = indirect_validation_policy(
-            descriptor.flags,
-            std::env::var_os("WGPU_VALIDATION_INDIRECT_CALL").is_some(),
-        );
+        descriptor.flags =
+            indirect_validation_policy(descriptor.flags, RuntimeKey::ValidateIndirect.enabled());
         let instance = wgpu::Instance::new(descriptor);
         let surface = instance
             .create_surface(window)
@@ -398,7 +393,7 @@ impl Gfx {
         // Opt-in native async compute: только явный флаг и реальная
         // dedicated compute-семья. Без флага — прежний request_device и
         // побайтно прежнее устройство; глобального backend-переключателя нет.
-        if std::env::var("GRAPHON_RT_CACHE").as_deref() != Ok("0") {
+        if RuntimeKey::RtCache.enabled() {
             required_features |= adapter.features() & wgpu::Features::PIPELINE_CACHE;
         }
         // Optional deformable compute tiers; FP32 remains available on every device.
@@ -427,7 +422,7 @@ impl Gfx {
         };
         let async_requested = async_compute_requested();
         let async_supported = adapter.async_compute_supported();
-        let hardware_requested = std::env::var_os("GRAPHON_HARDWARE_RT").is_some_and(|v| v == "1");
+        let hardware_requested = RuntimeKey::HardwareRt.enabled();
         let native = if hardware_requested
             && adapter
                 .features()

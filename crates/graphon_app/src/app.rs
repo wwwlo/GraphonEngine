@@ -20,6 +20,7 @@
 //! `Space` — пауза анимаций, `P` — фото в artifacts/, `T` —
 //! авто-серия (тень вкл/выкл + 4 сдвига с фото после каждого).
 
+use graphon_runtime_config::Key as RuntimeKey;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -359,7 +360,6 @@ struct App {
 
 impl App {
     fn new(mode: Mode) -> Self {
-        let mut world = World::new();
         // Последняя сцена (этап 27): GRAPHON_SCENE сильнее настроек; файла
         // на диске нет — штатный фолбэк на demo.ges внутри World::new уже
         // сработал. Реестр — тот же, что у Ctrl+O (uid-ссылки резолвятся
@@ -371,6 +371,10 @@ impl App {
             // дефолтная геометрия окна и вывода.
             crate::editor_settings::EditorSettings::default()
         };
+        if mode == Mode::Editor {
+            graphon_runtime_config::install_editor(&settings.runtime);
+        }
+        let mut world = World::new();
         // Восстановление последней сцены — редакторская фича; плеер стартует
         // из стартовой сцены проекта (load_start_scene ниже).
         if mode == Mode::Editor && std::env::var("GRAPHON_SCENE").is_err() {
@@ -415,6 +419,12 @@ impl App {
             // секции совпадают с константами загрузки — пустая секция ничего
             // не меняет.
             world.apply_render_prefs(&settings.render);
+            if RuntimeKey::BehaviorMt.external().is_none() {
+                world.behavior_multithreading = settings.behavior_runtime.multithreading;
+            }
+            if RuntimeKey::BehaviorThreads.external().is_none() {
+                let _ = world.set_behavior_worker_threads(settings.behavior_runtime.worker_threads);
+            }
         }
         // Плеер: стартовая сцена проекта (GRAPHON_SCENE обработал мир выше)
         // и конфиг окна/вывода из player.cfg (Б5).
@@ -668,6 +678,16 @@ impl App {
         current.saved_searches = editor.session.browser.settings.saved_searches.clone();
         current.ui = editor.session.ui_snapshot();
         current.viewport = editor.session.viewport_snapshot();
+        if RuntimeKey::Icons.external().is_some() {
+            current.viewport.show_icons = self.settings.viewport.show_icons;
+        }
+        current.runtime = editor.session.runtime_settings.overrides.clone();
+        if RuntimeKey::BehaviorMt.external().is_none() {
+            current.behavior_runtime.multithreading = self.world.behavior_multithreading;
+        }
+        if RuntimeKey::BehaviorThreads.external().is_none() {
+            current.behavior_runtime.worker_threads = self.world.behavior_worker_threads;
+        }
         current.last_scene = if editor.session.scene_path.is_empty() {
             None
         } else {
@@ -1639,9 +1659,12 @@ impl ApplicationHandler for App {
 
         // Стартовый масштаб кадра (RenderPrefs; дальше — живой, через
         // snapshot). Env бьёт преф: дебаг/бисект без правки настроек.
-        let render_scale = std::env::var("GRAPHON_SCALE")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
+        let render_scale = RuntimeKey::RenderScale
+            .external()
+            .and_then(|value| match value {
+                graphon_runtime_config::Value::Float(value) => Some(value),
+                _ => None,
+            })
             .unwrap_or(self.settings.render.render_scale);
         // Surface обязан родиться на главном потоке (raw-хендлы окна).
         let (instance, surface) = graphon_gfx::Gfx::create_surface(window.clone());
@@ -1732,6 +1755,7 @@ impl ApplicationHandler for App {
             // живого окна, native_frame/mode забираются отсюда. Само окно
             // сеем тоже — рантайм-переключение режима из секции «Окно».
             editor.session.window_prefs = self.settings.window.clone();
+            editor.session.runtime_settings.overrides = self.settings.runtime.clone();
             editor.session.audio_output_device = self.settings.audio_output_device.clone();
             editor.session.audio_output_active =
                 self.audio.device().map(|device| device.device_name.clone());
@@ -1745,7 +1769,7 @@ impl ApplicationHandler for App {
         // GRAPHON_ICONS) сильнее пользовательских настроек — смоки детерминированы.
         if let Some(editor) = &mut self.editor {
             let panel_env = std::env::var("GRAPHON_PANEL").is_ok();
-            let icons_env = std::env::var("GRAPHON_ICONS").is_ok();
+            let icons_env = RuntimeKey::Icons.external().is_some();
             editor.session.apply_ui_settings(
                 &self.settings.ui,
                 &self.settings.viewport,

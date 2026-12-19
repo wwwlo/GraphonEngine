@@ -4,6 +4,7 @@
 //! (этап R2a: механический вынос из editor.rs без изменения логики)
 
 use super::*;
+use graphon_runtime_config::Key as RuntimeKey;
 
 /// Готовые к отрисовке примитивы UI одного кадра: owned-данные (Send),
 /// ничего не ссылается на Context/State главного потока.
@@ -170,6 +171,7 @@ impl EditorUi {
                 console_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("console"),
                 anim_open: true,
                 settings_open: false,
+                runtime_settings: Default::default(),
                 dithering_open: false,
                 blue_noise_generator: None,
                 project_open: false,
@@ -209,7 +211,7 @@ impl EditorUi {
                 grass_gesture: 0,
                 scatter_noise_cache: Default::default(),
                 // Значки сущностей (этап 26): GRAPHON_ICONS=0 — A/B-смоук.
-                show_icons: std::env::var("GRAPHON_ICONS").as_deref() != Ok("0"),
+                show_icons: RuntimeKey::Icons.enabled(),
                 show_icon_labels: false,
                 show_camera_frustums: true,
                 show_skeleton: true,

@@ -1,5 +1,6 @@
 //! Конструирование FrameResources: new + create_layouts/shaders/pipelines/buffers (этап R2: механический вынос из resources.rs без изменения логики).
 use super::*;
+use graphon_runtime_config::Key as RuntimeKey;
 mod pipelines_editor;
 mod pipelines_geometry;
 mod pipelines_light;
@@ -2070,13 +2071,13 @@ impl FrameResources {
         // подмена констант шейдера на уровне пайплайна. Значение по
         // умолчанию — новый путь; =0 — прежняя форма (паритет картинки).
         let mut ssr_src = include_str!("../../../../shaders/ssr.wgsl").to_string();
-        if std::env::var("GRAPHON_SSR_HIZ").as_deref() == Ok("0") {
+        if !RuntimeKey::SsrHiz.enabled() {
             ssr_src = ssr_src.replace(
                 "const SSR_HIZ: bool = true;",
                 "const SSR_HIZ: bool = false;",
             );
         }
-        if std::env::var("GRAPHON_SSR_VNDF").as_deref() == Ok("0") {
+        if !RuntimeKey::SsrVndf.enabled() {
             ssr_src = ssr_src.replace(
                 "const SSR_VNDF: bool = true;",
                 "const SSR_VNDF: bool = false;",
@@ -2086,7 +2087,7 @@ impl FrameResources {
         // Лёгкий пространственный денойз и variance-clamp истории SSR.
         // =0 — прежний temporal-only путь для A/B качества и GPU-замера.
         let mut ssr_acc_src = include_str!("../../../../shaders/ssr_accumulate.wgsl").to_string();
-        if std::env::var("GRAPHON_SSR_SPATIAL").as_deref() == Ok("0") {
+        if !RuntimeKey::SsrSpatial.enabled() {
             let replaced = ssr_acc_src.replace(
                 "const SSR_SPATIAL: bool = true;",
                 "const SSR_SPATIAL: bool = false;",
@@ -2192,7 +2193,7 @@ impl FrameResources {
         );
         let mut ssr_fallback_src =
             include_str!("../../../../shaders/ssr_fallback.wgsl").to_string();
-        if std::env::var("GRAPHON_SSR_VNDF").as_deref() == Ok("0") {
+        if !RuntimeKey::SsrVndf.enabled() {
             let replaced = ssr_fallback_src.replace(
                 "const SSR_VNDF: bool = true;",
                 "const SSR_VNDF: bool = false;",
@@ -2206,13 +2207,23 @@ impl FrameResources {
         let ssr_fallback_shader = RayShader::new(device, "ssr_fallback.wgsl", &ssr_fallback_src);
         let pt_source = include_str!("../../../../shaders/pathtrace.wgsl");
         let pt_shader = if super::transport_links::adaptive_enabled() {
-            RayShader::new(device, "pathtrace.wgsl", &pt_source.replace(
-                "const PT_ADAPTIVE_GI: bool = false;", "const PT_ADAPTIVE_GI: bool = true;",
-            ))
-        } else if std::env::var("GRAPHON_TRANSPORT_REUSE").as_deref() == Ok("1") {
-            RayShader::new(device, "pathtrace.wgsl", &pt_source.replace(
-                "const PT_TRANSPORT_LINKS: bool = false;", "const PT_TRANSPORT_LINKS: bool = true;",
-            ))
+            RayShader::new(
+                device,
+                "pathtrace.wgsl",
+                &pt_source.replace(
+                    "const PT_ADAPTIVE_GI: bool = false;",
+                    "const PT_ADAPTIVE_GI: bool = true;",
+                ),
+            )
+        } else if RuntimeKey::TransportReuse.enabled() {
+            RayShader::new(
+                device,
+                "pathtrace.wgsl",
+                &pt_source.replace(
+                    "const PT_TRANSPORT_LINKS: bool = false;",
+                    "const PT_TRANSPORT_LINKS: bool = true;",
+                ),
+            )
         } else {
             RayShader::new(device, "pathtrace.wgsl", pt_source)
         };

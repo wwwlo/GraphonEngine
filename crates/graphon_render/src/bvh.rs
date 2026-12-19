@@ -12,6 +12,8 @@
 pub const LEAF_SIZE: usize = 4;
 
 /// AABB в мировых координатах.
+use graphon_runtime_config::Key as RuntimeKey;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Aabb {
     pub min: [f32; 3],
@@ -45,12 +47,11 @@ impl ProxyBvhOptions {
     pub(crate) fn runtime() -> Self {
         static OPTIONS: std::sync::OnceLock<ProxyBvhOptions> = std::sync::OnceLock::new();
         *OPTIONS.get_or_init(|| {
-            let enabled = |name| std::env::var_os(name).is_some_and(|v| v == "1");
             let options = Self {
-                near_first: enabled("GRAPHON_PROXY_BVH_NEAR_FIRST"),
-                sah: enabled("GRAPHON_PROXY_BVH_SAH"),
-                threaded: enabled("GRAPHON_PROXY_BVH_THREADED"),
-                vector_box: enabled("GRAPHON_PROXY_BVH_VECTOR_BOX"),
+                near_first: RuntimeKey::ProxyNearFirst.enabled(),
+                sah: RuntimeKey::ProxySah.enabled(),
+                threaded: RuntimeKey::ProxyThreaded.enabled(),
+                vector_box: RuntimeKey::ProxyVectorBox.enabled(),
             };
             assert!(
                 !options.threaded || !options.near_first,

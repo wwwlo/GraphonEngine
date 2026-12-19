@@ -4,6 +4,7 @@
 //! (этап R4: механический вынос из world.rs без изменения логики)
 
 use super::*;
+use graphon_runtime_config::Key as RuntimeKey;
 
 /// Серийник миров ([`World::scene_serial`]): каждый from_scene_in выдаёт
 /// следующий номер. Загрузка/создание сцены всегда меняет pt_scene_key
@@ -80,6 +81,8 @@ impl World {
     /// Commit staged runtime without rerunning scene migrations or resetting audio.
     pub(super) fn install_prepared_world(&mut self, prepared: Self) {
         let render = self.render_prefs();
+        let behavior_mt = self.behavior_multithreading;
+        let behavior_threads = self.behavior_worker_threads;
         let asset_db = std::mem::take(&mut self.asset_db);
         // Проект — не контент сцены: переживает замену (как ассет-база).
         let project = std::mem::take(&mut self.project);
@@ -91,6 +94,8 @@ impl World {
         *self = prepared;
         self.sequence_record_pending = sequence_record_pending;
         self.apply_render_prefs(&render);
+        self.behavior_multithreading = behavior_mt;
+        let _ = self.set_behavior_worker_threads(behavior_threads);
         self.asset_db = asset_db;
         self.project = project;
         self.project_load_error = project_error;
@@ -471,12 +476,8 @@ impl World {
             view_camera: None,
             playing: false,
             play_bg: Default::default(),
-            behavior_multithreading: std::env::var("GRAPHON_BEHAVIOR_MT")
-                .map(|v| !matches!(v.as_str(), "0" | "false" | "off"))
-                .unwrap_or(true),
-            behavior_force_parallel: std::env::var("GRAPHON_BEHAVIOR_FORCE_PARALLEL")
-                .map(|v| matches!(v.as_str(), "1" | "true" | "on"))
-                .unwrap_or(false),
+            behavior_multithreading: RuntimeKey::BehaviorMt.enabled(),
+            behavior_force_parallel: RuntimeKey::BehaviorForce.enabled(),
             behavior_worker_threads: 0,
             behavior_executor: crate::background::BatchExecutor::new(
                 crate::background::default_behavior_worker_count(),

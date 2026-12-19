@@ -12,6 +12,7 @@
 //! кадр, а не в цикле стадий: диапазоны получают готовый ответ.
 
 use super::*;
+use graphon_runtime_config::Key as RuntimeKey;
 
 /// Максимум диапазонов (и воркеров): больше — только дробит пассы, которые
 /// и так связаны общим CPU-состоянием кадра.
@@ -527,16 +528,14 @@ impl FrameCommands {
 /// Сколько диапазонов просит окружение (`GRAPHON_ENCODE_THREADS`, 1..=8).
 /// Мусор/0 — legacy (один CB). Читается раз на кадр.
 pub fn encode_threads_from_env() -> usize {
-    std::env::var("GRAPHON_ENCODE_THREADS")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .unwrap_or(1)
-        .clamp(1, MAX_ENCODE_THREADS)
+    RuntimeKey::EncodeThreads
+        .integer()
+        .expect("encoder range count") as usize
 }
 
 /// Включены ли scoped-воркеры (`GRAPHON_PARALLEL_ENCODE=1`, по умолчанию off).
 pub fn parallel_encode_from_env() -> bool {
-    std::env::var("GRAPHON_PARALLEL_ENCODE").as_deref() == Ok("1")
+    RuntimeKey::ParallelEncode.enabled()
 }
 
 /// Непрерывные диапазоны `0..count` на `parts` частей в каноническом порядке:
@@ -594,9 +593,9 @@ impl EncodePlan {
     ) -> Self {
         let mut skips = Vec::with_capacity(stage_names.len());
         // `GRAPHON_SG_SKIP` читаем один раз за кадр, не на стадию.
-        let sg_skip = std::env::var("GRAPHON_SG_SKIP").ok();
+        let sg_skip = RuntimeKey::SgSkip.text();
         for name in stage_names {
-            skips.push(stage_skip(debug_view, sg_skip.as_deref(), name));
+            skips.push(stage_skip(debug_view, Some(sg_skip.as_ref()), name));
         }
         enforce_forward_transparency_dependencies(stage_names, &mut skips);
         enforce_composite_depth_dependencies(stage_names, &mut skips);

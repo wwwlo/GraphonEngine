@@ -1,5 +1,6 @@
 //! Renderer: подготовка кадра — CSM, запись frame-uniforms, аплоад ассетов (этап R6: механический вынос из stage.rs без изменения логики).
 use super::*;
+use graphon_runtime_config::Key as RuntimeKey;
 
 /// Раскладывает палитры прошлого кадра в текущую skin_base-разметку и
 /// запоминает текущие блоки для следующего кадра. Новый объект, смена размера
@@ -695,7 +696,7 @@ impl Renderer {
             );
         }
         // ВРЕМЕННАЯ диагностика: полный дамп кадрового униформа.
-        if std::env::var("GRAPHON_DUMP_RAW").as_deref() == Ok("1") {
+        if RuntimeKey::RawDump.enabled() {
             let _ = std::fs::create_dir_all("artifacts");
             let _ = std::fs::write(
                 "artifacts/raw_frame.bin",
@@ -1144,7 +1145,7 @@ impl Renderer {
             ]);
         }
         // ВРЕМЕННАЯ диагностика: дамп буфера огней/кластеров.
-        if std::env::var("GRAPHON_DUMP_RAW").as_deref() == Ok("1") {
+        if RuntimeKey::RawDump.enabled() {
             let _ = std::fs::create_dir_all("artifacts");
             let _ = std::fs::write(
                 "artifacts/raw_lights.bin",
@@ -1308,7 +1309,7 @@ impl Renderer {
         view_proj: Mat4,
         screen_height: u32,
     ) {
-        let foliage_tables = if std::env::var("GRAPHON_FOLIAGE_GPU_STORAGE").as_deref() == Ok("0") {
+        let foliage_tables = if !RuntimeKey::FoliageGpuStorage.enabled() {
             None
         } else {
             snapshot.foliage.tables(&snapshot.instances)
@@ -1567,9 +1568,9 @@ impl Renderer {
         // moved: консервативно не тестируем свежий объект.
         let instance_start = Instant::now();
         self.instance_database.begin_frame();
-        let gpu_culling_available = std::env::var("GRAPHON_FOLIAGE_GPU_CULL").as_deref() != Ok("0")
-            && self.resources.foliage_gpu.supports_gpu_cull();
-        let cluster_camera_cull = std::env::var("GRAPHON_SCATTER_CULL").as_deref() != Ok("0")
+        let gpu_culling_available =
+            RuntimeKey::FoliageGpuCull.enabled() && self.resources.foliage_gpu.supports_gpu_cull();
+        let cluster_camera_cull = RuntimeKey::ScatterCull.enabled()
             && !snapshot.planar.enabled
             && self.resources.probe_capture_slot < 0
             && !snapshot.occlusion.two_phase
@@ -1631,7 +1632,7 @@ impl Renderer {
                 .ptr_eq(&std::sync::Arc::downgrade(&snapshot.meshes))
             && !snapshot.reset_history
             && !self.resources.deformable_gpu.is_active()
-            && std::env::var("GRAPHON_INSTANCE_DIRTY_UPLOAD").as_deref() != Ok("0");
+            && RuntimeKey::InstanceDirtyUpload.enabled();
         let raster_morphs = if reuse_incremental {
             crate::raster_morph::RasterMorphFrame {
                 data: Vec::new(),
@@ -2047,8 +2048,7 @@ impl Renderer {
             self.gpu_cluster_cull_last_frame = gpu_now; // Pages avoid a queue write per blade while preserving unchanged
                                                         // records in the existing GPU storage across frames. Bitwise equality
                                                         // is required: some floating-point lanes carry packed integer bits.
-            let force_full = std::env::var("GRAPHON_INSTANCE_DIRTY_UPLOAD").as_deref() == Ok("0")
-                || restore_gpu_markers;
+            let force_full = !RuntimeKey::InstanceDirtyUpload.enabled() || restore_gpu_markers;
             let ranges = dirty_instance_flag_ranges(
                 instance_count,
                 &self.scratch_instance_changed,
@@ -2470,9 +2470,7 @@ impl Renderer {
             );
             self.ray_scene.configure_tessellation(
                 &self.resources,
-                triangle_enabled
-                    && (occlusion_gpu_bounds
-                        || std::env::var_os("GRAPHON_RT_TESS").is_some_and(|v| v == "1")),
+                triangle_enabled && (occlusion_gpu_bounds || RuntimeKey::RtTess.enabled()),
             );
             let proxy_key = if ray_consumers {
                 gi_proxy_key(snapshot)
@@ -2524,7 +2522,7 @@ impl Renderer {
                 self.ray_scene.set_gpu_build(
                     self.ray_scene.has_displacement()
                         || self.resources.deformable_gpu.is_active()
-                        || std::env::var_os("GRAPHON_GPU_BVH").is_some_and(|v| v == "1"),
+                        || RuntimeKey::GpuBvh.enabled(),
                 );
                 let triangle_ready = self.ray_scene.prepare(
                     snapshot,

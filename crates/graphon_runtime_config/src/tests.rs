@@ -1,0 +1,120 @@
+use super::*;
+
+fn state(prefs: &Overrides, overrides: &[(&str, &str)]) -> RuntimeConfig {
+    RuntimeConfig::with_env(prefs, |name| {
+        overrides
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, raw)| raw.into())
+    })
+}
+
+#[test]
+fn encoding_changes_at_frame_boundary_and_persists_but_device_changes_wait() {
+    let mut prefs = Overrides::default();
+    let config = state(&prefs, &[]);
+    assert_eq!(config.encoding_policy(), (1, false));
+    prefs.set(Key::ParallelEncode, Value::Bool(true)).unwrap();
+    config.apply_live(Key::ParallelEncode, &prefs);
+    for n in [2, 4] {
+        prefs.set(Key::EncodeThreads, Value::Integer(n)).unwrap();
+        assert!(config.apply_live(Key::EncodeThreads, &prefs));
+        assert_eq!(config.encoding_policy(), (n as usize, true));
+        assert_eq!(state(&prefs, &[]).encoding_policy(), (n as usize, true));
+    }
+    prefs.set(Key::HardwareRt, Value::Bool(true)).unwrap();
+    assert!(!config.apply_live(Key::HardwareRt, &prefs));
+    assert!(config.is_pending(Key::HardwareRt, &prefs));
+    assert_eq!(
+        state(&prefs, &[]).current(Key::HardwareRt).value,
+        Value::Bool(true)
+    );
+}
+
+#[test]
+fn external_launch_is_visible_and_blocks_live_changes_without_overwriting_saved() {
+    let mut prefs = Overrides::default();
+    prefs.set(Key::EncodeThreads, Value::Integer(2)).unwrap();
+    let config = state(
+        &prefs,
+        &[
+            ("GRAPHON_ENCODE_THREADS", " 4 "),
+            ("GRAPHON_INPUT_TRACE", "0"),
+        ],
+    );
+    let current = config.current(Key::EncodeThreads);
+    assert_eq!(current.source, Source::Environment);
+    assert_eq!(current.value, Value::Integer(4));
+    assert_eq!(prefs.get(Key::EncodeThreads), Some(Value::Integer(2)));
+    assert!(!config.is_pending(Key::EncodeThreads, &prefs));
+    prefs.set(Key::InputTrace, Value::Bool(true)).unwrap();
+    assert!(!config.apply_live(Key::InputTrace, &prefs));
+    assert_eq!(config.current(Key::InputTrace).value, Value::Bool(false));
+}
+
+#[test]
+fn malformed_env_and_prefs_do_not_hide_valid_config_or_enable_features() {
+    let prefs: Overrides = serde_yaml_ng::from_str(
+        "GRAPHON_ENCODE_THREADS: 999\nGRAPHON_FOLIAGE_DENSITY_MIN: .nan\nGRAPHON_PARALLEL_ENCODE: {bad: true}\nGRAPHON_DUMP_RAW: false\nFUTURE_KEY: [4, 5]\n",
+    ).unwrap();
+    let config = state(&prefs, &[("GRAPHON_ENCODE_THREADS", "several")]);
+    assert!(config.invalid_environment(Key::EncodeThreads));
+    assert_eq!(config.current(Key::EncodeThreads).value, Value::Integer(8));
+    assert_eq!(
+        config.current(Key::FoliageDensityMin),
+        Effective::default_for(Key::FoliageDensityMin)
+    );
+    assert_eq!(config.current(Key::ParallelEncode).source, Source::Default);
+    assert_eq!(config.current(Key::RawDump).value, Value::Bool(false));
+    let saved = serde_yaml_ng::to_string(&prefs).unwrap();
+    assert!(saved.contains("GRAPHON_ENCODE_THREADS: 8"));
+    assert!(!saved.contains("GRAPHON_PARALLEL_ENCODE"));
+    assert!(!saved.contains("FUTURE_KEY"));
+}
+
+#[test]
+fn live_settings_apply_per_key_and_reset_without_restart() {
+    let mut prefs = Overrides::default();
+    let config = state(&prefs, &[]);
+    prefs
+        .set(Key::CullProfileDetail, Value::Bool(true))
+        .unwrap();
+    assert!(config.apply_live(Key::CullProfileDetail, &prefs));
+    assert_eq!(config.current(Key::CullProfileDetail).source, Source::Saved);
+    assert!(!config.is_pending(Key::CullProfileDetail, &prefs));
+    prefs.reset(Key::CullProfileDetail);
+    assert!(config.apply_live(Key::CullProfileDetail, &prefs));
+    assert_eq!(
+        config.current(Key::CullProfileDetail),
+        Effective::default_for(Key::CullProfileDetail)
+    );
+}
+
+#[test]
+fn incompatible_proxy_modes_cannot_panic_on_restart() {
+    let mut prefs = Overrides::default();
+    prefs.set(Key::ProxyNearFirst, Value::Bool(true)).unwrap();
+    prefs.set(Key::ProxyThreaded, Value::Bool(true)).unwrap();
+    let config = state(&prefs, &[]);
+    assert_eq!(
+        config.current(Key::ProxyNearFirst).source,
+        Source::Constrained
+    );
+    assert_eq!(
+        config.current(Key::ProxyNearFirst).value,
+        Value::Bool(false)
+    );
+    assert_eq!(config.current(Key::ProxyThreaded).value, Value::Bool(true));
+    let env = state(&prefs, &[("GRAPHON_PROXY_BVH_NEAR_FIRST", "1")]);
+    assert_eq!(env.current(Key::ProxyNearFirst).value, Value::Bool(true));
+    assert_eq!(env.current(Key::ProxyThreaded).value, Value::Bool(false));
+    assert_eq!(env.current(Key::ProxyThreaded).source, Source::Constrained);
+}
+
+#[test]
+fn affinity_has_no_unchecked_shift_or_empty_ranges() {
+    assert_eq!(parse_affinity("0-2,63"), Some(0b111 | 1 << 63));
+    for raw in ["64", "7-2", "7, ", "-2", "x", "1,,2"] {
+        assert_eq!(parse_affinity(raw), None, "{raw}");
+    }
+}

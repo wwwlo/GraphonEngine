@@ -1,5 +1,6 @@
 //! Renderer: конструктор, окклюзия, превью, отчёты, render (этап R6: механический вынос из stage.rs без изменения логики).
 use super::*;
+use graphon_runtime_config::Key as RuntimeKey;
 
 /// Детализация CPU-подготовки для `scatter_perf_smoke`; не является настройкой
 /// рендера и не влияет на кадр.
@@ -558,8 +559,7 @@ impl Renderer {
             scatter_gpu: None,
             scatter_metrics: Default::default(),
             frame_index: 0,
-            directional_sh_requested: std::env::var("GRAPHON_GI_DIRECTIONAL_SH").as_deref()
-                == Ok("1"),
+            directional_sh_requested: RuntimeKey::DirectionalSh.enabled(),
             lod_state: std::collections::HashMap::new(),
             prev_models: std::collections::HashMap::new(),
             prev_decal_models: std::collections::HashMap::new(),
@@ -656,9 +656,9 @@ impl Renderer {
                 .contains(wgpu::Features::TIMESTAMP_QUERY)
                 .then(|| crate::gpu_timer::GpuTimer::new(device)),
             gpu_prep_pairs: Vec::new(),
-            upload_belt: (std::env::var("GRAPHON_UPLOAD_BELT").as_deref() != Ok("0"))
+            upload_belt: (RuntimeKey::UploadBelt.text() != "0")
                 .then(|| wgpu::util::StagingBelt::new(device.clone(), UPLOAD_BELT_CHUNK_BYTES)),
-            upload_belt_all_writes: std::env::var("GRAPHON_UPLOAD_BELT").as_deref() != Ok("large"),
+            upload_belt_all_writes: RuntimeKey::UploadBelt.text() != "large",
         }
     }
 
@@ -752,14 +752,14 @@ impl Renderer {
 
     /// Optional startup prewarm; normal startup compiles only active passes.
     pub fn prewarm_requested_ray_pipelines(&self, device: &Device) {
-        match std::env::var("GRAPHON_RT_PREWARM").as_deref() {
-            Ok("proxy") => {
+        match RuntimeKey::RtPrewarm.text().as_ref() {
+            "proxy" => {
                 drop(self.prewarm_ray_pipelines(device, false));
             }
-            Ok("triangles" | "1") => {
+            "triangles" => {
                 drop(self.prewarm_ray_pipelines(device, true));
             }
-            Ok("all") => {
+            "all" => {
                 drop(self.prewarm_ray_pipelines(device, false));
                 drop(self.prewarm_ray_pipelines(device, true));
             }
@@ -776,9 +776,7 @@ impl Renderer {
         plan: &EncodePlan,
         directional: bool,
     ) {
-        if !snapshot.ray_backend.uses_triangles()
-            || std::env::var("GRAPHON_RT_ASYNC").as_deref() == Ok("0")
-        {
+        if !snapshot.ray_backend.uses_triangles() || !RuntimeKey::RtAsync.enabled() {
             return;
         }
         let active = |name| {
@@ -1690,12 +1688,11 @@ impl Renderer {
         photo: bool,
     ) -> Vec<CommandBuffer> {
         let stage_names: Vec<&'static str> = self.stages.iter().map(|s| s.name).collect();
-        let plan = EncodePlan::new(
-            &stage_names,
-            snapshot.debug_view,
-            encode_threads_from_env(),
-            parallel_encode_from_env(),
+        let (threads, parallel) = graphon_runtime_config::editor_runtime().map_or_else(
+            || (encode_threads_from_env(), parallel_encode_from_env()),
+            |config| config.encoding_policy(),
         );
+        let plan = EncodePlan::new(&stage_names, snapshot.debug_view, threads, parallel);
         self.encode_frame(
             device,
             queue,
@@ -1817,7 +1814,7 @@ impl Renderer {
             && settings.full_coverage
             && settings.spatial
             && settings.atrous_iterations > 0
-            && std::env::var("GRAPHON_DITHER_ASYNC").as_deref() == Ok("1")
+            && RuntimeKey::DitherAsync.enabled()
         {
             if let Some(late) = FrameSchedule::dither(&stage_names) {
                 schedule = late;
@@ -1932,9 +1929,14 @@ impl Renderer {
         // не тронуты, сброс накопителей не нужен. GRAPHON_NORMALS_MODE
         // (rgba8_oct/rg16_oct/rgb10a2_xyz) — отладочный форс поверх настроек
         // (A/B без правки YAML, смок-проверка режимов).
-        let normals_mode = std::env::var("GRAPHON_NORMALS_MODE")
-            .ok()
-            .and_then(|v| crate::passes::gbuffer::NormalsMode::from_key(&v))
+        let normals_mode = RuntimeKey::NormalsMode
+            .external()
+            .and_then(|value| match value {
+                graphon_runtime_config::Value::Text(key) => {
+                    crate::passes::gbuffer::NormalsMode::from_key(&key)
+                }
+                _ => None,
+            })
             .unwrap_or(snapshot.normals_mode);
         // Temporal group holds the normal view; recreate on normal-format changes.
         if self.resources.normals_mode != normals_mode {
@@ -2164,7 +2166,7 @@ impl Renderer {
             &self.resources.gi_proxy_buffer,
             snapshot,
         );
-        if compute.is_some() && std::env::var("GRAPHON_CONTACT_ASYNC").as_deref() == Ok("1") {
+        if compute.is_some() && RuntimeKey::ContactAsync.enabled() {
             self.resources
                 .contact_shadows
                 .init_async_targets(device, queue);

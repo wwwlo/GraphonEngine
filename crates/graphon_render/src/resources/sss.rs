@@ -2,6 +2,7 @@
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
 use super::*;
 use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
+use graphon_runtime_config::Key as RuntimeKey;
 use std::collections::HashSet;
 
 const DIFFUSE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
@@ -242,7 +243,7 @@ impl SssDiffusion {
         );
         let targets = SssTargets::new(device, rt, &blur_layout);
         Self {
-            enabled: std::env::var("GRAPHON_SSS").ok().as_deref() != Some("0"),
+            enabled: RuntimeKey::Sss.enabled(),
             graph_cache: SssGraphCache::default(),
             split_pipeline,
             horizontal_pipeline,

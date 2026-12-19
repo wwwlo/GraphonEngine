@@ -5,6 +5,7 @@
 //! дедуплицируется, latest-wins отменяет предыдущую работу и помечает её ответ
 //! устаревшим. GPU-объекты и ссылки на `World` сюда не передаются.
 
+use graphon_runtime_config::Key as RuntimeKey;
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -22,10 +23,8 @@ pub fn default_nav_worker_count() -> usize {
 }
 
 pub fn default_behavior_worker_count() -> usize {
-    if let Ok(value) = std::env::var("GRAPHON_BEHAVIOR_THREADS") {
-        if let Ok(count) = value.parse::<usize>() {
-            return count.clamp(1, 32);
-        }
+    if let Some(count) = RuntimeKey::BehaviorThreads.integer() {
+        return count as usize;
     }
     let nav = default_nav_worker_count();
     std::thread::available_parallelism()

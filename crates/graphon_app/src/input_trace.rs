@@ -6,12 +6,11 @@
 //! гейт-срез на ПКМ-press (interact_pos, верхний слой в точке, флаги
 //! wants/over/using) и `dump_areas` (все egui-Area с прямоугольниками).
 
-use std::sync::OnceLock;
+use graphon_runtime_config::Key as RuntimeKey;
 
-/// Трасса включена (`GRAPHON_INPUT_TRACE=1`). Читается один раз.
+/// Трасса включена в настройках или внешним GRAPHON_INPUT_TRACE=1.
 pub fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GRAPHON_INPUT_TRACE").as_deref() == Ok("1"))
+    RuntimeKey::InputTrace.enabled()
 }
 
 /// Известные Id Area (создатели в коде) — для читаемости дампа.

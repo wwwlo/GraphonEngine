@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/graphon_gfx",
+    "crates/graphon_runtime_config",
     "crates/graphon_render",
     "crates/graphon_audio",
     "crates/graphon_physics",

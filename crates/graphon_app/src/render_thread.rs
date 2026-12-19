@@ -3,6 +3,7 @@
 //! submit → present) — в выделенном. Мир и рендер разделены каналом:
 //! по нему летит только [`Job`] с owned-снапшотом, без ссылок и локов.
 
+use graphon_runtime_config::Key as RuntimeKey;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -548,9 +549,9 @@ fn boost_thread_priority() {
             GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
             THREAD_PRIORITY_HIGHEST,
         };
-        let level = match std::env::var("GRAPHON_THREAD_PRIO").as_deref() {
-            Ok("0") => return,
-            Ok("2") => THREAD_PRIORITY_HIGHEST,
+        let level = match RuntimeKey::ThreadPriority.text().as_ref() {
+            "0" => return,
+            "2" => THREAD_PRIORITY_HIGHEST,
             _ => THREAD_PRIORITY_ABOVE_NORMAL,
         };
         let ok = unsafe { SetThreadPriority(GetCurrentThread(), level) };
@@ -571,10 +572,7 @@ fn pin_thread_affinity() {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
-        let Some(mask) = std::env::var("GRAPHON_THREAD_AFFINITY")
-            .ok()
-            .and_then(|spec| parse_affinity(&spec))
-        else {
+        let Some(mask) = parse_affinity(&RuntimeKey::ThreadAffinity.text()) else {
             return;
         };
         let prev = unsafe { SetThreadAffinityMask(GetCurrentThread(), mask as usize) };
@@ -590,23 +588,7 @@ fn pin_thread_affinity() {
 /// маску. Границы и пустые куски — ошибка: опечатка не должна тихо пинить
 /// не к тем ядрам.
 fn parse_affinity(spec: &str) -> Option<u64> {
-    let mut mask = 0u64;
-    for part in spec.split(',') {
-        let (lo, hi) = match part.trim().split_once('-') {
-            Some((a, b)) => (a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?),
-            None => {
-                let a = part.trim().parse::<u32>().ok()?;
-                (a, a)
-            }
-        };
-        if hi < lo || hi >= 64 {
-            return None;
-        }
-        for i in lo..=hi {
-            mask |= 1 << i;
-        }
-    }
-    (mask != 0).then_some(mask)
+    graphon_runtime_config::parse_affinity(spec)
 }
 
 /// Маска → «0-3, 8» (для лога).
@@ -1344,7 +1326,9 @@ fn run(
         if let Some([occluded, overflow, early, outside, recovered, candidates]) =
             renderer.service_occlusion_stats(&gfx.device, &gfx.queue, occl_due)
         {
-            log::info!("GPU occlusion: early={early}, candidates={candidates}, recovered={recovered}, final_occluded={occluded}, frustum={outside}, overflow={overflow}");
+            log::info!(
+                "GPU occlusion: early={early}, candidates={candidates}, recovered={recovered}, final_occluded={occluded}, frustum={outside}, overflow={overflow}"
+            );
         }
         // Миниатюра ресурса для панели «Конвейер» (RG-d): copy ставится сразу,
         // map/decode подбираются следующими кадрами без блокировки. На

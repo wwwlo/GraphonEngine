@@ -1,6 +1,7 @@
 //! Persistent GPU procedural scatter generation. The normal rendering path never
 //! maps generated records to the CPU. Tile descriptions, not per-blade matrices,
 //! are the CPU input; outputs use the canonical Object ABI shared by all passes.
+use graphon_runtime_config::Key as RuntimeKey;
 use std::mem::size_of;
 use std::num::NonZeroU64;
 use wgpu::{
@@ -1209,8 +1210,7 @@ impl GpuScatter {
     ) -> Result<Option<wgpu::CommandBuffer>, String> {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         // A/B switch for hardware parity and cost measurements. Default ON.
-        if !*ENABLED
-            .get_or_init(|| std::env::var("GRAPHON_SCATTER_TILE_CULL").as_deref() != Ok("0"))
+        if !*ENABLED.get_or_init(|| RuntimeKey::ScatterTileCull.enabled())
             || !self.last.has_camera_cullable_tiles()
             || self.total_generated == 0
         {

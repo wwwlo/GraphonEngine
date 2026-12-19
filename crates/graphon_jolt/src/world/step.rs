@@ -1,5 +1,6 @@
 //! impl PhysicsSystem: шаг физики (step_impl), параллельный солвер островов, CCD, события контактов, сон (этап R11: механический вынос из world.rs без изменения логики).
 use super::*;
+use graphon_runtime_config::Key as RuntimeKey;
 
 impl PhysicsSystem {
     pub fn new(gravity: Vec3) -> Self {
@@ -1987,7 +1988,7 @@ impl PhysicsSystem {
         for (dir, is_linear, idx) in joint_channels(j.kind, axis_world) {
             let (a, b) = two_mut(bodies, ba, bb);
             // ЭКСПЕРИМЕНТ: трассировка первых шагов маятника.
-            if std::env::var("JOLT_TRACE").is_ok() && idx < 3 {
+            if RuntimeKey::JoltTrace.enabled() && idx < 3 {
                 eprintln!(
                     "  ch{idx} lin={is_linear} dir={dir:?} cdot_in={:?} acc0={} | va={:?} wa={:?} vb={:?} wb={:?} ra={:?} rb={:?}",
                     if is_linear {
@@ -2148,7 +2149,7 @@ impl PhysicsSystem {
                 let acc = (acc0 + (w_rel - w_target) / k).clamp(-max_imp, max_imp);
                 j.motor_acc = acc;
                 let lam = acc - acc0;
-                if std::env::var("JOLT_TRACE").is_ok() {
+                if RuntimeKey::JoltTrace.enabled() {
                     eprintln!(
                         "  motor θ={theta:.4} w_rel={w_rel:.4} target={w_target:.4} lam={lam:.5}"
                     );
@@ -2314,7 +2315,7 @@ impl PhysicsSystem {
             let acc = (acc0 + (cdot + bias) / k_soft).clamp(-max_imp, max_imp);
             j.spring_acc = acc;
             let lam = acc - acc0;
-            if std::env::var("JOLT_TRACE").is_ok() {
+            if RuntimeKey::JoltTrace.enabled() {
                 eprintln!(
                     "  spring ψ={psi:.4} cdot={cdot:.4} bias={bias:.4} g={g:.3} lam={lam:.5}"
                 );

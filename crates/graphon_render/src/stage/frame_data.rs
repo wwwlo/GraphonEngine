@@ -1,5 +1,6 @@
 //! Кадровые данные: FrameContext, Stage/default_stages, билдеры uniform-параметров, инстансов, LOD, кластеров света (этап R6: механический вынос из stage.rs без изменения логики).
 use super::*;
+use graphon_runtime_config::Key as RuntimeKey;
 
 pub const CULL_WORKGROUP: u32 = 64;
 
@@ -1052,7 +1053,11 @@ pub(crate) fn build_frame_uniform(
     v4(
         &mut u,
         if snapshot.ssao.enabled && !planar {
-            if needs_rtao(snapshot) { 2.0 } else { 1.0 }
+            if needs_rtao(snapshot) {
+                2.0
+            } else {
+                1.0
+            }
         } else {
             0.0
         },
@@ -1918,7 +1923,11 @@ pub(crate) fn object_id_hash(id: u64) -> u32 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     let h = (z ^ (z >> 31)) as u32 & 0x00FF_FFFF;
-    if h == 0 { 1 } else { h }
+    if h == 0 {
+        1
+    } else {
+        h
+    }
 }
 
 /// Блоки кастомных параметров (42a поверхностного набора, 42b
@@ -1993,9 +2002,7 @@ pub(crate) fn write_custom_param_blocks(
 /// Содержимое прокси нужно не только SSRTGI: SSR fallback, Webray и ряд
 /// debug-видов читают тот же BVH независимо от `gi_enabled`.
 pub(crate) fn needs_rtao(snapshot: &RenderSnapshot) -> bool {
-    snapshot.ssao.enabled
-        && snapshot.ray_backend.uses_triangles()
-        && std::env::var_os("GRAPHON_RTAO").is_some_and(|v| v == "1")
+    snapshot.ssao.enabled && snapshot.ray_backend.uses_triangles() && RuntimeKey::Rtao.enabled()
 }
 /// Whether the RGB/SH GI pass can actually reach the triangle traversal.
 /// The black-output and APV-only paths use the lightweight variant.

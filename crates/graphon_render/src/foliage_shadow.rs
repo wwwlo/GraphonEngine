@@ -6,11 +6,13 @@
 //! per-(volume, mesh/section) compaction and indirect draw.
 
 use super::*;
+use graphon_runtime_config::Key as RuntimeKey;
 use wgpu::{BufferUsages, ShaderStages};
 
 // Four hierarchy dispatches cost more than the saved per-object shadow tests
 // on modest foliage populations. Keep the existing per-object fast path by
 // default; large workloads and explicit experiments can enable the hierarchy.
+#[cfg(test)]
 const DEFAULT_MIN_SHADOW_INSTANCES: u32 = 32_768;
 
 // A fused leaf dispatch needs one workgroup per leaf. A device with fewer
@@ -28,13 +30,11 @@ fn shadow_hierarchy_policy(instances: u32, mode: Option<&str>, minimum: u32) -> 
 }
 
 pub(super) fn should_run_shadow_hierarchy(instances: u32) -> bool {
-    let mode = std::env::var("GRAPHON_FOLIAGE_SHADOW_CULL").ok();
-    let minimum = std::env::var("GRAPHON_FOLIAGE_SHADOW_MIN_INSTANCES")
-        .ok()
-        .and_then(|value| value.parse::<u32>().ok())
-        .filter(|&value| value > 0)
-        .unwrap_or(DEFAULT_MIN_SHADOW_INSTANCES);
-    shadow_hierarchy_policy(instances, mode.as_deref(), minimum)
+    let mode = RuntimeKey::FoliageShadowCull.text();
+    let minimum = RuntimeKey::FoliageShadowMin
+        .integer()
+        .expect("foliage shadow minimum");
+    shadow_hierarchy_policy(instances, Some(&mode), minimum)
 }
 
 pub(super) struct ShadowCull {
@@ -243,7 +243,7 @@ impl ShadowCull {
         self.enabled = false;
         self.group = None;
         self.fused = false;
-        if std::env::var("GRAPHON_FOLIAGE_SHADOW_CULL").as_deref() == Ok("0")
+        if RuntimeKey::FoliageShadowCull.text() == "0"
             || self.pipelines.is_none()
             || volumes == 0
             || volumes > crate::resources::MAX_SHADOW_VOLUMES as u32
@@ -258,9 +258,7 @@ impl ShadowCull {
         self.fused = shadow_fused_policy(
             counts.leaves,
             limits.max_compute_workgroups_per_dimension,
-            std::env::var("GRAPHON_FOLIAGE_SHADOW_FUSED")
-                .ok()
-                .as_deref(),
+            (!RuntimeKey::FoliageShadowFused.enabled()).then_some("0"),
         );
         let object_count = object_count as u64;
         let state_rows =
