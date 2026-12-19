@@ -31,6 +31,7 @@ fn rt_hardware_trace(ray:Ray,any_hit:bool)->TriangleHit {
         RayDesc(0u,ray.mask,ray.t_min,ray.t_max,ray.origin,ray.direction));
     while(rayQueryProceed(&rq)){
         let candidate=rayQueryGetCandidateIntersection(&rq);
+        if PT_AUDIT_PAGE == 2u { pt_audit_rays.w++; }
         if(candidate.kind==RAY_QUERY_INTERSECTION_TRIANGLE &&
            rt_native_shade(ray,candidate,true).t>0.0){
             rayQueryConfirmIntersection(&rq);

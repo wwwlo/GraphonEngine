@@ -8,9 +8,39 @@ use graphon_render::{
 use wgpu::{util::DeviceExt, Device, Queue};
 
 const TEST: &str = r#"
-@group(1) @binding(10) var<storage, read_write> results: array<vec4f, 23>;
+@group(1) @binding(10) var<storage, read_write> results: array<vec4f, 215>;
+// Compare with the real (unfiltered) TLAS/BLAS and material acceptance.
+// The fixture contains animated/refitted mesh poses, graph alpha cutouts,
+// sections and non-shadow casters. Misses must never become shadows.
+fn test_segment(k:u32) {
+    var cut=rt_segment_frontier();
+    let up=vec3f(0,1,0);
+    var ray=rt_ray(vec3f(f32((k*17u)%53u)-7.0,0,f32(i32(k%7u)-3)*0.22),
+        normalize(vec3f(f32(i32(k%5u)-2)*0.016,1.0,0.0)),f32(1u+k%11u),RT_SHADOW_MASK);
+    switch k {
+        case 0u: {ray=rt_ray(vec3f(-1000,0,0),up,8.,RT_SHADOW_MASK);}
+        case 1u: {ray=rt_ray(vec3f(0,0,0),up,4.,RT_SHADOW_MASK);}
+        case 2u: {ray=rt_ray(vec3f(0,0,0),up,6.,RT_SHADOW_MASK);}
+        case 3u: {ray=rt_ray(vec3f(10,0,0),up,4.,RT_SHADOW_MASK);}
+        case 4u: {ray=rt_ray(vec3f(30,0,0),up,4.,RT_SHADOW_MASK);}
+        case 5u: {ray=rt_ray(vec3f(35,0,0),up,10.,RT_GEOMETRY_MASK);}
+        case 6u: {ray=rt_ray(vec3f(40,0,0),up,10.,RT_GEOMETRY_MASK);}
+        case 7u: {ray=rt_ray(vec3f(0,5,0),up,0.1,RT_SHADOW_MASK);}
+        case 8u: {ray=rt_ray(vec3f(0.5,0,0.5),up,5.,RT_SHADOW_MASK);}
+        case 9u: {ray.t_max=1e30;}
+        case 10u: {cut.count=5u;}
+        case 11u: {cut.count=0u;}
+        default: {}
+    }
+    let mask=rt_segment_candidates(ray,&cut);
+    let exact=rt_trace_impl(ray,true,true);
+    let filtered=rt_trace_seeded(ray,true,true,cut.roots,mask);
+    results[23u+k]=vec4f(select(0.,1.,exact.t>0.),select(0.,1.,filtered.t>0.),
+        select(f32(mask),-1.,mask==RT_END),f32(exact.traversal.x)-f32(filtered.traversal.x));
+}
 @compute @workgroup_size(1)
-fn test_triangles() {
+fn test_triangles(@builtin(global_invocation_id) id:vec3u) {
+    if id.x>0u {test_segment(id.x-1u);return;}
     let up = vec3f(0.0,1.0,0.0);
     let ro = vec3f(0.0);
     let h = trace_surface(rt_ray(ro,up,10.0,RT_GEOMETRY_MASK));
@@ -642,7 +672,8 @@ pub(super) fn fixture(
         "Triangle query fixture pipeline created in {:.2}s",
         start.elapsed().as_secs_f64()
     );
-    const SIZE: u64 = 23 * 16;
+    const SEGMENTS: u32 = 192;
+    const SIZE: u64 = (23 + SEGMENTS as u64) * 16;
     let out = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("triangle query results"),
         size: SIZE,
@@ -761,7 +792,7 @@ pub(super) fn fixture(
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &frame, &[]);
         pass.set_bind_group(1, &group, &[]);
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.dispatch_workgroups(1 + SEGMENTS, 1, 1);
     }
     encoder.copy_buffer_to_buffer(&out, 0, &read, 0, SIZE);
     queue.submit([encoder.finish()]);
@@ -810,8 +841,79 @@ pub(super) fn fixture(
             "triangle case {i}: {actual:?} != {want:?}"
         );
     }
+    let mut classes = [0; 3]; // certified clear, subset, exact fallback
+    let mut tlas_visits_saved = 0i32;
+    for (i, lane) in mapped[23 * 16..].chunks_exact(16).enumerate() {
+        let v = std::array::from_fn::<_, 4, _>(|j| {
+            f32::from_ne_bytes(lane[4 * j..4 * j + 4].try_into().unwrap())
+        });
+        assert_eq!(v[0], v[1], "segment {i}: filtered/reference {v:?}");
+        if i < 8 {
+            assert_eq!(v[1], [0., 0., 1., 0., 0., 1., 1., 0.][i]);
+        }
+        if (9..=11).contains(&i) {
+            assert_eq!(v[2], -1., "range/capacity fallback {i}");
+        }
+        let class = if v[2] < 0. {
+            2
+        } else if v[2] == 0. {
+            0
+        } else {
+            1
+        };
+        classes[class] += 1;
+        tlas_visits_saved += v[3] as i32;
+    }
+    assert!(
+        classes.iter().all(|n| *n > 0),
+        "fixture lacks class: {classes:?}"
+    );
+    println!("Segment queries: {SEGMENTS} GPU parity; clear/subset/fallback={classes:?}; TLAS visits saved={tlas_visits_saved}");
     drop(mapped);
     read.unmap();
+    // Frame two: move the actual opaque shadow caster from x=0 to x=-1000.
+    // Upload its inverse (for material/BLAS rays) and the matching affine row
+    // (for TLAS refit), then query the new tree without re-creating pipelines.
+    let mut top = tlas[0];
+    top.force_rebuild = false;
+    let packed = read_slots(device, queue, &scene);
+    let base = top.scene[0] as usize;
+    let records = base + top.instance_base as usize;
+    let caster = (0..top.scene[3] as usize)
+        .find(|i| packed[records + i * 10 + 4][3].to_bits() == 2)
+        .expect("fixture shadow caster");
+    let inv_pos = records + caster * 10 + 3;
+    let row = base + top.scene[1] as usize + top.nodes as usize * 3 + caster * 3;
+    queue.write_buffer(&scene, (inv_pos * 16) as u64, &1000f32.to_ne_bytes());
+    queue.write_buffer(&scene, (row * 16 + 12) as u64, &(-1000f32).to_ne_bytes());
+    let mut encoder = device.create_command_encoder(&Default::default());
+    builder.encode(device, &mut encoder, &scene, &[top]);
+    if let Some(plan) = &wide_plan {
+        graphon_render::raytracing::WideBuilder::new(device).encode(
+            device,
+            &mut encoder,
+            &scene,
+            1,
+            plan,
+        );
+    }
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &frame, &[]);
+        pass.set_bind_group(1, &group, &[]);
+        pass.dispatch_workgroups(1 + SEGMENTS, 1, 1);
+    }
+    queue.submit([encoder.finish()]);
+    let shifted = read_slots(device, queue, &out);
+    for (i, v) in shifted[23..].iter().enumerate() {
+        assert_eq!(v[0], v[1], "after moving the opaque plane: segment {i}");
+    }
+    assert_eq!(shifted[23][1], 1., "formerly empty ray must now hit");
+    assert_eq!(shifted[25][1], 0., "vacated ray must no longer hit");
+    println!(
+        "Moved opaque plane: {SEGMENTS} GPU parity after TLAS refit; clear->hit and hit->clear"
+    );
     println!("Triangle BLAS/TLAS GPU: 23/23 PASS (GPU bounds refit, range, transforms, alpha, sections, shared edges, long graph/GSF/static params/explicit LOD-Grad-Bias, normals/custom lighting, skin/morph, cone LOD)");
 }
 

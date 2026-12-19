@@ -2,7 +2,7 @@
 use wgpu::{util::DeviceExt, Device, Queue};
 
 const TEST: &str = r#"
-@group(1) @binding(10) var<storage, read_write> results: array<vec4f, 8>;
+@group(1) @binding(10) var<storage, read_write> results: array<vec4f, 10>;
 @compute @workgroup_size(1)
 fn test_proxy() {
     let ro = vec3f(0.0, 0.0, 0.0);
@@ -27,6 +27,16 @@ fn test_proxy() {
     results[7] = vec4f(f32(thin.id), select(0.0,1.0,proxy_visible(receiver,forward,2.0)),
         select(0.0,1.0,proxy_visible(receiver,forward,0.9)),
         hit_proxies_bounded(receiver,forward,0.9).t);
+    // The thin divider must extinguish the red light, not illuminate it.
+    // The very same divider *behind* an emitter must not change its energy.
+    var light=PointLight(vec4f(receiver+forward*2.0,4.0),vec4f(1,0,0,0),vec4f(0),vec4f(0));
+    let blocked=proxy_punctual_incident(receiver,forward,receiver+0.01*forward,light);
+    light.pos_radius=vec4f(receiver+forward*0.5,4.0);
+    let clear=proxy_punctual_incident(receiver,forward,receiver+0.01*forward,light);
+    results[8]=vec4f(blocked.r,clear);
+    // Inspect the +Z face with a tangential direction: face-forward must not
+    // hide confusion between the local X and Z signs in the normal routine.
+    results[9]=vec4f(proxy_hit_normal(1u,vec3f(2.8,0.0,0.5),vec3f(1,0,0)),0.0);
 }
 "#;
 
@@ -94,7 +104,7 @@ pub(super) fn fixture(device: &Device, queue: &Queue) {
         compilation_options: Default::default(),
         cache: None,
     });
-    const SIZE: u64 = 8 * 16;
+    const SIZE: u64 = 10 * 16;
     let output = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("proxy results"),
         size: SIZE,
@@ -152,6 +162,8 @@ pub(super) fn fixture(device: &Device, queue: &Queue) {
         [1.0, 0.0, 0.6, 0.7],
         [0.97, -1.0, 0.0, 0.0],
         [2.0, 1.0, 0.0, -1.0],
+        [0.0, (1.0 - 0.25 / 16.0) * (1.0 - 0.25 / 16.0), 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
     ];
     for (i, (lane, want)) in mapped.chunks_exact(16).zip(expected).enumerate() {
         let actual: Vec<f32> = lane
@@ -168,5 +180,5 @@ pub(super) fn fixture(device: &Device, queue: &Queue) {
     }
     drop(mapped);
     readback.unmap();
-    println!("Bounded proxy range / mixed primitive normal / thin wall / legacy parity: 8/8 PASS");
+    println!("Bounded proxy range / mixed primitive normal / thin wall / legacy parity / punctual NEE polarity / mixed-ID Z face: 10/10 PASS");
 }

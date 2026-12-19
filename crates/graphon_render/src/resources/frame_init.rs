@@ -1249,6 +1249,7 @@ impl FrameResources {
             ssr_fallback_pipeline,
             pt_trace_pipeline,
             wavefront: crate::raytracing::wavefront::WavefrontRuntime::new(device),
+            webray_profile: crate::raytracing::webray_profile::Runtime::new(device),
             pt_resolve_pipeline,
             pt_filter_pipeline,
             pt_post_pipeline,
@@ -1321,6 +1322,7 @@ impl FrameResources {
             pt_filter_a,
             pt_filter_b,
             pt_filter_params,
+            transport_publisher: super::transport_links::Publisher::new(device, &pt_sample, size),
             pt_sample,
             frame_group,
             post_groups,
@@ -2202,11 +2204,18 @@ impl FrameResources {
             ssr_fallback_src = replaced;
         }
         let ssr_fallback_shader = RayShader::new(device, "ssr_fallback.wgsl", &ssr_fallback_src);
-        let pt_shader = RayShader::new(
-            device,
-            "pathtrace.wgsl",
-            include_str!("../../../../shaders/pathtrace.wgsl"),
-        );
+        let pt_source = include_str!("../../../../shaders/pathtrace.wgsl");
+        let pt_shader = if super::transport_links::adaptive_enabled() {
+            RayShader::new(device, "pathtrace.wgsl", &pt_source.replace(
+                "const PT_ADAPTIVE_GI: bool = false;", "const PT_ADAPTIVE_GI: bool = true;",
+            ))
+        } else if std::env::var("GRAPHON_TRANSPORT_REUSE").as_deref() == Ok("1") {
+            RayShader::new(device, "pathtrace.wgsl", &pt_source.replace(
+                "const PT_TRANSPORT_LINKS: bool = false;", "const PT_TRANSPORT_LINKS: bool = true;",
+            ))
+        } else {
+            RayShader::new(device, "pathtrace.wgsl", pt_source)
+        };
         let indirect_apply_shader = shader(
             device,
             "indirect_apply.wgsl",
@@ -2819,12 +2828,7 @@ impl FrameResources {
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        let pt_sample = device.create_buffer(&BufferDescriptor {
-            label: Some("pt sample"),
-            size: pt_accum_size(size),
-            usage: BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
+        let pt_sample = super::transport_links::new_sample(device, size);
         // Рабочие буферы денойза à-trous (царапина кадра, НЕ ping-pong по
         // кадрам): цепочка итераций pt_sample→a→b→a→b, cs_resolve всегда
         // читает b (identity-режим тоже пишет в b).

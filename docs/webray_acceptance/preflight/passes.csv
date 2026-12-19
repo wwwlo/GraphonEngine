@@ -1,0 +1,681 @@
+frame,stage,pass,ms
+4,0,"cull early",0.017472
+4,2,"depth_prepass",0.185344
+4,2,"current MAX Hi-Z mip 0",0.010368
+4,2,"current MAX Hi-Z mip 1",0.007360
+4,2,"current MAX Hi-Z mip 2",0.004224
+4,2,"current MAX Hi-Z mip 3",0.004384
+4,2,"current MAX Hi-Z mip 4",0.004000
+4,2,"current MAX Hi-Z mip 5",0.004704
+4,2,"current MAX Hi-Z mip 6",0.004320
+4,2,"current MAX Hi-Z mip 7",0.003808
+4,2,"current MAX Hi-Z mip 8",0.004256
+4,2,"current MAX Hi-Z mip 9",0.004576
+4,2,"current MAX Hi-Z mip 10",0.004384
+4,6,"foliage shadow hierarchy",0.006144
+4,6,"shadow cull",0.008608
+4,7,"shadow cascade 0",0.444416
+4,7,"shadow cascade 1",0.277504
+4,7,"shadow cascade 2",0.216064
+4,7,"shadow cascade 3",0.140288
+4,12,"gbuffer",0.530432
+4,15,"transparent depth",0.002048
+4,16,"composite depth",0.011264
+4,17,"history MAX Hi-Z mip 0",0.010304
+4,17,"history MAX Hi-Z mip 1",0.007040
+4,17,"history MAX Hi-Z mip 2",0.004608
+4,17,"history MAX Hi-Z mip 3",0.004032
+4,17,"history MAX Hi-Z mip 4",0.004096
+4,17,"history MAX Hi-Z mip 5",0.004032
+4,17,"history MAX Hi-Z mip 6",0.004640
+4,17,"history MAX Hi-Z mip 7",0.004832
+4,17,"history MAX Hi-Z mip 8",0.004992
+4,17,"history MAX Hi-Z mip 9",0.004384
+4,17,"history MAX Hi-Z mip 10",0.004608
+4,17,"depth pyramid seed",0.010624
+4,17,"depth pyramid downsample 1",0.005728
+4,17,"depth pyramid downsample 2",0.004000
+4,17,"depth pyramid downsample 3",0.003424
+4,17,"depth pyramid downsample 4",0.004064
+4,17,"depth pyramid downsample 5",0.003488
+4,17,"depth pyramid downsample 6",0.003744
+4,17,"depth pyramid downsample 7",0.003456
+4,17,"depth pyramid downsample 8",0.003904
+4,17,"depth pyramid downsample 9",0.003360
+4,22,"shadow march",0.094208
+4,22,"shadow blur h",0.016288
+4,22,"shadow blur v",0.014336
+4,22,"shadow taa",0.019456
+4,22,"contact shadow combine",0.010240
+4,26,"deferred light",0.026624
+4,27,"sky graph bake",0.020480
+4,28,"sky",0.008192
+4,29,"forward lit",0.316416
+4,30,"indirect apply",0.013312
+4,31,"ssr",0.058368
+4,31,"ssr zero",0.004032
+4,31,"ssr compact",0.013472
+4,31,"ssr fallback",0.291520
+4,32,"ssr accumulate",0.029696
+4,33,"gi trace",0.002048
+4,34,"gi apply",0.056320
+4,40,"fog scatter",0.077152
+4,40,"fog apply",0.244736
+4,43,"scene color copy",0.006144
+4,45,"global transparent sort",0.003072
+4,45,"global transparent sort",0.002048
+4,46,"transparency resolve",0.007168
+4,50,"taa",0.043008
+4,51,"pathtrace trace",1095.828735
+4,51,"pathtrace filter",0.614240
+4,51,"pathtrace resolve",0.119552
+4,51,"pathtrace post",0.177568
+4,54,"bloom down 0",0.012288
+4,54,"bloom down 1",0.004096
+4,54,"bloom down 2",0.002048
+4,54,"bloom down 3",0.002048
+4,54,"bloom down 4",0.003072
+4,55,"bloom up 0",0.003072
+4,55,"bloom up 1",0.002048
+4,55,"bloom up 2",0.003072
+4,55,"bloom up 3",0.006144
+4,58,"post composite",0.015360
+4,59,"dlaa edge",0.017408
+4,60,"dlaa fuse",0.028672
+4,64,"cas sharpen",0.018432
+4,66,"blit passthrough",0.007168
+5,0,"cull early",0.018080
+5,2,"depth_prepass",0.184320
+5,2,"current MAX Hi-Z mip 0",0.010144
+5,2,"current MAX Hi-Z mip 1",0.006720
+5,2,"current MAX Hi-Z mip 2",0.005120
+5,2,"current MAX Hi-Z mip 3",0.005088
+5,2,"current MAX Hi-Z mip 4",0.004128
+5,2,"current MAX Hi-Z mip 5",0.004128
+5,2,"current MAX Hi-Z mip 6",0.003584
+5,2,"current MAX Hi-Z mip 7",0.004032
+5,2,"current MAX Hi-Z mip 8",0.004608
+5,2,"current MAX Hi-Z mip 9",0.004000
+5,2,"current MAX Hi-Z mip 10",0.003712
+5,6,"foliage shadow hierarchy",0.006144
+5,6,"shadow cull",0.008992
+5,7,"shadow cascade 0",0.443392
+5,7,"shadow cascade 1",0.277504
+5,7,"shadow cascade 2",0.216064
+5,7,"shadow cascade 3",0.140288
+5,12,"gbuffer",0.525312
+5,15,"transparent depth",0.003072
+5,16,"composite depth",0.011264
+5,17,"history MAX Hi-Z mip 0",0.010112
+5,17,"history MAX Hi-Z mip 1",0.007392
+5,17,"history MAX Hi-Z mip 2",0.004704
+5,17,"history MAX Hi-Z mip 3",0.005088
+5,17,"history MAX Hi-Z mip 4",0.004320
+5,17,"history MAX Hi-Z mip 5",0.004704
+5,17,"history MAX Hi-Z mip 6",0.004032
+5,17,"history MAX Hi-Z mip 7",0.004480
+5,17,"history MAX Hi-Z mip 8",0.004544
+5,17,"history MAX Hi-Z mip 9",0.004096
+5,17,"history MAX Hi-Z mip 10",0.003680
+5,17,"depth pyramid seed",0.011040
+5,17,"depth pyramid downsample 1",0.005504
+5,17,"depth pyramid downsample 2",0.004704
+5,17,"depth pyramid downsample 3",0.004224
+5,17,"depth pyramid downsample 4",0.003872
+5,17,"depth pyramid downsample 5",0.003360
+5,17,"depth pyramid downsample 6",0.003616
+5,17,"depth pyramid downsample 7",0.003776
+5,17,"depth pyramid downsample 8",0.004416
+5,17,"depth pyramid downsample 9",0.003872
+5,22,"shadow march",0.093184
+5,22,"shadow blur h",0.015360
+5,22,"shadow blur v",0.014336
+5,22,"shadow taa",0.018432
+5,22,"contact shadow combine",0.010240
+5,26,"deferred light",0.026624
+5,27,"sky graph bake",0.020480
+5,28,"sky",0.008192
+5,29,"forward lit",0.320512
+5,30,"indirect apply",0.013312
+5,31,"ssr",0.058368
+5,31,"ssr zero",0.002496
+5,31,"ssr compact",0.013856
+5,31,"ssr fallback",0.314432
+5,32,"ssr accumulate",0.028672
+5,33,"gi trace",0.002048
+5,34,"gi apply",0.056320
+5,40,"fog scatter",0.078464
+5,40,"fog apply",0.245760
+5,43,"scene color copy",0.006144
+5,45,"global transparent sort",0.003072
+5,45,"global transparent sort",0.002048
+5,46,"transparency resolve",0.008192
+5,50,"taa",0.043008
+5,51,"pathtrace trace",1104.507446
+5,51,"pathtrace filter",0.686784
+5,51,"pathtrace resolve",0.152384
+5,51,"pathtrace post",0.188448
+5,54,"bloom down 0",0.014336
+5,54,"bloom down 1",0.003072
+5,54,"bloom down 2",0.002048
+5,54,"bloom down 3",0.003072
+5,54,"bloom down 4",0.002048
+5,55,"bloom up 0",0.002048
+5,55,"bloom up 1",0.003072
+5,55,"bloom up 2",0.003072
+5,55,"bloom up 3",0.007168
+5,58,"post composite",0.015360
+5,59,"dlaa edge",0.017408
+5,60,"dlaa fuse",0.028672
+5,64,"cas sharpen",0.018432
+5,66,"blit passthrough",0.007168
+6,0,"cull early",0.017344
+6,2,"depth_prepass",0.184320
+6,2,"current MAX Hi-Z mip 0",0.010272
+6,2,"current MAX Hi-Z mip 1",0.006688
+6,2,"current MAX Hi-Z mip 2",0.003968
+6,2,"current MAX Hi-Z mip 3",0.004256
+6,2,"current MAX Hi-Z mip 4",0.004160
+6,2,"current MAX Hi-Z mip 5",0.004384
+6,2,"current MAX Hi-Z mip 6",0.004064
+6,2,"current MAX Hi-Z mip 7",0.003872
+6,2,"current MAX Hi-Z mip 8",0.004544
+6,2,"current MAX Hi-Z mip 9",0.003904
+6,2,"current MAX Hi-Z mip 10",0.004480
+6,6,"foliage shadow hierarchy",0.006144
+6,6,"shadow cull",0.008832
+6,7,"shadow cascade 0",0.444416
+6,7,"shadow cascade 1",0.275456
+6,7,"shadow cascade 2",0.215040
+6,7,"shadow cascade 3",0.141312
+6,12,"gbuffer",0.527360
+6,15,"transparent depth",0.002048
+6,16,"composite depth",0.011264
+6,17,"history MAX Hi-Z mip 0",0.010272
+6,17,"history MAX Hi-Z mip 1",0.007424
+6,17,"history MAX Hi-Z mip 2",0.004224
+6,17,"history MAX Hi-Z mip 3",0.004288
+6,17,"history MAX Hi-Z mip 4",0.003744
+6,17,"history MAX Hi-Z mip 5",0.004544
+6,17,"history MAX Hi-Z mip 6",0.004160
+6,17,"history MAX Hi-Z mip 7",0.004352
+6,17,"history MAX Hi-Z mip 8",0.004992
+6,17,"history MAX Hi-Z mip 9",0.004608
+6,17,"history MAX Hi-Z mip 10",0.004224
+6,17,"depth pyramid seed",0.011552
+6,17,"depth pyramid downsample 1",0.005536
+6,17,"depth pyramid downsample 2",0.004832
+6,17,"depth pyramid downsample 3",0.004800
+6,17,"depth pyramid downsample 4",0.004224
+6,17,"depth pyramid downsample 5",0.003296
+6,17,"depth pyramid downsample 6",0.003808
+6,17,"depth pyramid downsample 7",0.004064
+6,17,"depth pyramid downsample 8",0.004096
+6,17,"depth pyramid downsample 9",0.003936
+6,22,"shadow march",0.094208
+6,22,"shadow blur h",0.015360
+6,22,"shadow blur v",0.014336
+6,22,"shadow taa",0.019392
+6,22,"contact shadow combine",0.010240
+6,26,"deferred light",0.026624
+6,27,"sky graph bake",0.020480
+6,28,"sky",0.007168
+6,29,"forward lit",0.317440
+6,30,"indirect apply",0.013312
+6,31,"ssr",0.059360
+6,31,"ssr zero",0.002976
+6,31,"ssr compact",0.013280
+6,31,"ssr fallback",0.334304
+6,32,"ssr accumulate",0.028672
+6,33,"gi trace",0.003072
+6,34,"gi apply",0.057344
+6,40,"fog scatter",0.078016
+6,40,"fog apply",0.246784
+6,43,"scene color copy",0.006144
+6,45,"global transparent sort",0.003072
+6,45,"global transparent sort",0.002048
+6,46,"transparency resolve",0.008192
+6,50,"taa",0.041984
+6,51,"pathtrace trace",963.286316
+6,51,"pathtrace filter",0.614592
+6,51,"pathtrace resolve",0.125600
+6,51,"pathtrace post",0.177344
+6,54,"bloom down 0",0.012288
+6,54,"bloom down 1",0.003072
+6,54,"bloom down 2",0.002048
+6,54,"bloom down 3",0.002048
+6,54,"bloom down 4",0.002048
+6,55,"bloom up 0",0.003072
+6,55,"bloom up 1",0.003072
+6,55,"bloom up 2",0.003072
+6,55,"bloom up 3",0.006144
+6,58,"post composite",0.015360
+6,59,"dlaa edge",0.017408
+6,60,"dlaa fuse",0.029696
+6,64,"cas sharpen",0.019456
+6,66,"blit passthrough",0.007168
+7,0,"cull early",0.018176
+7,2,"depth_prepass",0.185344
+7,2,"current MAX Hi-Z mip 0",0.010752
+7,2,"current MAX Hi-Z mip 1",0.007040
+7,2,"current MAX Hi-Z mip 2",0.005024
+7,2,"current MAX Hi-Z mip 3",0.004512
+7,2,"current MAX Hi-Z mip 4",0.004320
+7,2,"current MAX Hi-Z mip 5",0.004224
+7,2,"current MAX Hi-Z mip 6",0.005248
+7,2,"current MAX Hi-Z mip 7",0.004608
+7,2,"current MAX Hi-Z mip 8",0.004704
+7,2,"current MAX Hi-Z mip 9",0.005152
+7,2,"current MAX Hi-Z mip 10",0.004224
+7,6,"foliage shadow hierarchy",0.006144
+7,6,"shadow cull",0.011168
+7,7,"shadow cascade 0",0.445440
+7,7,"shadow cascade 1",0.276480
+7,7,"shadow cascade 2",0.215040
+7,7,"shadow cascade 3",0.141312
+7,12,"gbuffer",0.531456
+7,15,"transparent depth",0.002048
+7,16,"composite depth",0.012288
+7,17,"history MAX Hi-Z mip 0",0.009984
+7,17,"history MAX Hi-Z mip 1",0.006944
+7,17,"history MAX Hi-Z mip 2",0.004352
+7,17,"history MAX Hi-Z mip 3",0.004800
+7,17,"history MAX Hi-Z mip 4",0.004224
+7,17,"history MAX Hi-Z mip 5",0.003840
+7,17,"history MAX Hi-Z mip 6",0.004352
+7,17,"history MAX Hi-Z mip 7",0.004128
+7,17,"history MAX Hi-Z mip 8",0.004256
+7,17,"history MAX Hi-Z mip 9",0.004832
+7,17,"history MAX Hi-Z mip 10",0.004480
+7,17,"depth pyramid seed",0.010848
+7,17,"depth pyramid downsample 1",0.005568
+7,17,"depth pyramid downsample 2",0.004640
+7,17,"depth pyramid downsample 3",0.004000
+7,17,"depth pyramid downsample 4",0.004224
+7,17,"depth pyramid downsample 5",0.003168
+7,17,"depth pyramid downsample 6",0.003872
+7,17,"depth pyramid downsample 7",0.003456
+7,17,"depth pyramid downsample 8",0.003808
+7,17,"depth pyramid downsample 9",0.003776
+7,22,"shadow march",0.093184
+7,22,"shadow blur h",0.014336
+7,22,"shadow blur v",0.015360
+7,22,"shadow taa",0.019392
+7,22,"contact shadow combine",0.010240
+7,26,"deferred light",0.040960
+7,27,"sky graph bake",0.020480
+7,28,"sky",0.008192
+7,29,"forward lit",0.317440
+7,30,"indirect apply",0.013312
+7,31,"ssr",0.056320
+7,31,"ssr zero",0.003008
+7,31,"ssr compact",0.013952
+7,31,"ssr fallback",0.325568
+7,32,"ssr accumulate",0.029696
+7,33,"gi trace",0.002048
+7,34,"gi apply",0.056320
+7,40,"fog scatter",0.077824
+7,40,"fog apply",0.245760
+7,43,"scene color copy",0.006144
+7,45,"global transparent sort",0.003072
+7,45,"global transparent sort",0.002048
+7,46,"transparency resolve",0.008192
+7,50,"taa",0.043008
+7,51,"pathtrace trace",1103.113159
+7,51,"pathtrace filter",0.695040
+7,51,"pathtrace resolve",0.156096
+7,51,"pathtrace post",0.177408
+7,54,"bloom down 0",0.012288
+7,54,"bloom down 1",0.004096
+7,54,"bloom down 2",0.003072
+7,54,"bloom down 3",0.002048
+7,54,"bloom down 4",0.003072
+7,55,"bloom up 0",0.003072
+7,55,"bloom up 1",0.003072
+7,55,"bloom up 2",0.004096
+7,55,"bloom up 3",0.007168
+7,58,"post composite",0.016384
+7,59,"dlaa edge",0.017408
+7,60,"dlaa fuse",0.029696
+7,64,"cas sharpen",0.018432
+7,66,"blit passthrough",0.008192
+8,0,"cull early",0.017760
+8,2,"depth_prepass",0.184320
+8,2,"current MAX Hi-Z mip 0",0.010080
+8,2,"current MAX Hi-Z mip 1",0.006976
+8,2,"current MAX Hi-Z mip 2",0.004864
+8,2,"current MAX Hi-Z mip 3",0.004288
+8,2,"current MAX Hi-Z mip 4",0.003744
+8,2,"current MAX Hi-Z mip 5",0.004544
+8,2,"current MAX Hi-Z mip 6",0.004128
+8,2,"current MAX Hi-Z mip 7",0.004064
+8,2,"current MAX Hi-Z mip 8",0.004896
+8,2,"current MAX Hi-Z mip 9",0.004320
+8,2,"current MAX Hi-Z mip 10",0.004256
+8,6,"foliage shadow hierarchy",0.006144
+8,6,"shadow cull",0.008608
+8,7,"shadow cascade 0",0.445440
+8,7,"shadow cascade 1",0.277504
+8,7,"shadow cascade 2",0.215040
+8,7,"shadow cascade 3",0.142336
+8,12,"gbuffer",0.527360
+8,15,"transparent depth",0.002048
+8,16,"composite depth",0.011264
+8,17,"history MAX Hi-Z mip 0",0.010176
+8,17,"history MAX Hi-Z mip 1",0.006432
+8,17,"history MAX Hi-Z mip 2",0.004832
+8,17,"history MAX Hi-Z mip 3",0.004352
+8,17,"history MAX Hi-Z mip 4",0.004352
+8,17,"history MAX Hi-Z mip 5",0.004224
+8,17,"history MAX Hi-Z mip 6",0.004000
+8,17,"history MAX Hi-Z mip 7",0.004608
+8,17,"history MAX Hi-Z mip 8",0.004288
+8,17,"history MAX Hi-Z mip 9",0.004768
+8,17,"history MAX Hi-Z mip 10",0.004256
+8,17,"depth pyramid seed",0.010496
+8,17,"depth pyramid downsample 1",0.005568
+8,17,"depth pyramid downsample 2",0.004736
+8,17,"depth pyramid downsample 3",0.004288
+8,17,"depth pyramid downsample 4",0.004480
+8,17,"depth pyramid downsample 5",0.003392
+8,17,"depth pyramid downsample 6",0.004288
+8,17,"depth pyramid downsample 7",0.003968
+8,17,"depth pyramid downsample 8",0.003840
+8,17,"depth pyramid downsample 9",0.003712
+8,22,"shadow march",0.093184
+8,22,"shadow blur h",0.015360
+8,22,"shadow blur v",0.014336
+8,22,"shadow taa",0.019456
+8,22,"contact shadow combine",0.010240
+8,26,"deferred light",0.026624
+8,27,"sky graph bake",0.020480
+8,28,"sky",0.008192
+8,29,"forward lit",0.330752
+8,30,"indirect apply",0.013312
+8,31,"ssr",0.053248
+8,31,"ssr zero",0.002912
+8,31,"ssr compact",0.013888
+8,31,"ssr fallback",0.375776
+8,32,"ssr accumulate",0.028672
+8,33,"gi trace",0.002048
+8,34,"gi apply",0.055296
+8,40,"fog scatter",0.075808
+8,40,"fog apply",0.244736
+8,43,"scene color copy",0.006144
+8,45,"global transparent sort",0.002048
+8,45,"global transparent sort",0.002048
+8,46,"transparency resolve",0.007168
+8,50,"taa",0.043008
+8,51,"pathtrace trace",967.968140
+8,51,"pathtrace filter",0.627328
+8,51,"pathtrace resolve",0.117824
+8,51,"pathtrace post",0.177248
+8,54,"bloom down 0",0.012288
+8,54,"bloom down 1",0.003072
+8,54,"bloom down 2",0.003072
+8,54,"bloom down 3",0.003072
+8,54,"bloom down 4",0.003072
+8,55,"bloom up 0",0.003072
+8,55,"bloom up 1",0.003072
+8,55,"bloom up 2",0.004096
+8,55,"bloom up 3",0.007168
+8,58,"post composite",0.016384
+8,59,"dlaa edge",0.017408
+8,60,"dlaa fuse",0.029696
+8,64,"cas sharpen",0.018432
+8,66,"blit passthrough",0.007168
+9,0,"cull early",0.018368
+9,2,"depth_prepass",0.184320
+9,2,"current MAX Hi-Z mip 0",0.010592
+9,2,"current MAX Hi-Z mip 1",0.006464
+9,2,"current MAX Hi-Z mip 2",0.004640
+9,2,"current MAX Hi-Z mip 3",0.004064
+9,2,"current MAX Hi-Z mip 4",0.004896
+9,2,"current MAX Hi-Z mip 5",0.004352
+9,2,"current MAX Hi-Z mip 6",0.004256
+9,2,"current MAX Hi-Z mip 7",0.004544
+9,2,"current MAX Hi-Z mip 8",0.004352
+9,2,"current MAX Hi-Z mip 9",0.004800
+9,2,"current MAX Hi-Z mip 10",0.003616
+9,6,"foliage shadow hierarchy",0.006144
+9,6,"shadow cull",0.008896
+9,7,"shadow cascade 0",0.445440
+9,7,"shadow cascade 1",0.278528
+9,7,"shadow cascade 2",0.217088
+9,7,"shadow cascade 3",0.140288
+9,12,"gbuffer",0.530432
+9,15,"transparent depth",0.002048
+9,16,"composite depth",0.012288
+9,17,"history MAX Hi-Z mip 0",0.009536
+9,17,"history MAX Hi-Z mip 1",0.006656
+9,17,"history MAX Hi-Z mip 2",0.004992
+9,17,"history MAX Hi-Z mip 3",0.004064
+9,17,"history MAX Hi-Z mip 4",0.003968
+9,17,"history MAX Hi-Z mip 5",0.004736
+9,17,"history MAX Hi-Z mip 6",0.004416
+9,17,"history MAX Hi-Z mip 7",0.004320
+9,17,"history MAX Hi-Z mip 8",0.004768
+9,17,"history MAX Hi-Z mip 9",0.004320
+9,17,"history MAX Hi-Z mip 10",0.003648
+9,17,"depth pyramid seed",0.011040
+9,17,"depth pyramid downsample 1",0.005376
+9,17,"depth pyramid downsample 2",0.004128
+9,17,"depth pyramid downsample 3",0.004416
+9,17,"depth pyramid downsample 4",0.004096
+9,17,"depth pyramid downsample 5",0.004128
+9,17,"depth pyramid downsample 6",0.003904
+9,17,"depth pyramid downsample 7",0.003872
+9,17,"depth pyramid downsample 8",0.003840
+9,17,"depth pyramid downsample 9",0.003904
+9,22,"shadow march",0.094208
+9,22,"shadow blur h",0.015360
+9,22,"shadow blur v",0.014336
+9,22,"shadow taa",0.019392
+9,22,"contact shadow combine",0.010144
+9,26,"deferred light",0.026624
+9,27,"sky graph bake",0.020480
+9,28,"sky",0.008192
+9,29,"forward lit",0.316416
+9,30,"indirect apply",0.013312
+9,31,"ssr",0.059392
+9,31,"ssr zero",0.002848
+9,31,"ssr compact",0.013888
+9,31,"ssr fallback",0.314400
+9,32,"ssr accumulate",0.028672
+9,33,"gi trace",0.001024
+9,34,"gi apply",0.056320
+9,40,"fog scatter",0.077408
+9,40,"fog apply",0.244736
+9,43,"scene color copy",0.005120
+9,45,"global transparent sort",0.002048
+9,45,"global transparent sort",0.001024
+9,46,"transparency resolve",0.008192
+9,50,"taa",0.043008
+9,51,"pathtrace trace",1100.134766
+9,51,"pathtrace filter",0.625856
+9,51,"pathtrace resolve",0.125408
+9,51,"pathtrace post",0.177088
+9,54,"bloom down 0",0.012288
+9,54,"bloom down 1",0.003072
+9,54,"bloom down 2",0.003072
+9,54,"bloom down 3",0.002048
+9,54,"bloom down 4",0.002048
+9,55,"bloom up 0",0.003072
+9,55,"bloom up 1",0.002048
+9,55,"bloom up 2",0.003072
+9,55,"bloom up 3",0.007168
+9,58,"post composite",0.016384
+9,59,"dlaa edge",0.017408
+9,60,"dlaa fuse",0.028672
+9,64,"cas sharpen",0.019456
+9,66,"blit passthrough",0.008192
+10,0,"cull early",0.018112
+10,2,"depth_prepass",0.184320
+10,2,"current MAX Hi-Z mip 0",0.010272
+10,2,"current MAX Hi-Z mip 1",0.007040
+10,2,"current MAX Hi-Z mip 2",0.004320
+10,2,"current MAX Hi-Z mip 3",0.003968
+10,2,"current MAX Hi-Z mip 4",0.003776
+10,2,"current MAX Hi-Z mip 5",0.004224
+10,2,"current MAX Hi-Z mip 6",0.004544
+10,2,"current MAX Hi-Z mip 7",0.004224
+10,2,"current MAX Hi-Z mip 8",0.004896
+10,2,"current MAX Hi-Z mip 9",0.004352
+10,2,"current MAX Hi-Z mip 10",0.004384
+10,6,"foliage shadow hierarchy",0.006144
+10,6,"shadow cull",0.008928
+10,7,"shadow cascade 0",0.444416
+10,7,"shadow cascade 1",0.276480
+10,7,"shadow cascade 2",0.216064
+10,7,"shadow cascade 3",0.141312
+10,12,"gbuffer",0.526336
+10,15,"transparent depth",0.002048
+10,16,"composite depth",0.012288
+10,17,"history MAX Hi-Z mip 0",0.010400
+10,17,"history MAX Hi-Z mip 1",0.006880
+10,17,"history MAX Hi-Z mip 2",0.004704
+10,17,"history MAX Hi-Z mip 3",0.003776
+10,17,"history MAX Hi-Z mip 4",0.004608
+10,17,"history MAX Hi-Z mip 5",0.005024
+10,17,"history MAX Hi-Z mip 6",0.004160
+10,17,"history MAX Hi-Z mip 7",0.004096
+10,17,"history MAX Hi-Z mip 8",0.004576
+10,17,"history MAX Hi-Z mip 9",0.003936
+10,17,"history MAX Hi-Z mip 10",0.003552
+10,17,"depth pyramid seed",0.010944
+10,17,"depth pyramid downsample 1",0.005920
+10,17,"depth pyramid downsample 2",0.004224
+10,17,"depth pyramid downsample 3",0.004544
+10,17,"depth pyramid downsample 4",0.004192
+10,17,"depth pyramid downsample 5",0.003168
+10,17,"depth pyramid downsample 6",0.003808
+10,17,"depth pyramid downsample 7",0.003776
+10,17,"depth pyramid downsample 8",0.003840
+10,17,"depth pyramid downsample 9",0.003680
+10,22,"shadow march",0.094208
+10,22,"shadow blur h",0.015360
+10,22,"shadow blur v",0.014336
+10,22,"shadow taa",0.019456
+10,22,"contact shadow combine",0.010240
+10,26,"deferred light",0.026624
+10,27,"sky graph bake",0.020480
+10,28,"sky",0.008192
+10,29,"forward lit",0.322560
+10,30,"indirect apply",0.013312
+10,31,"ssr",0.056160
+10,31,"ssr zero",0.002848
+10,31,"ssr compact",0.013824
+10,31,"ssr fallback",0.307296
+10,32,"ssr accumulate",0.029696
+10,33,"gi trace",0.002048
+10,34,"gi apply",0.056320
+10,40,"fog scatter",0.078208
+10,40,"fog apply",0.246784
+10,43,"scene color copy",0.006144
+10,45,"global transparent sort",0.003072
+10,45,"global transparent sort",0.001024
+10,46,"transparency resolve",0.008192
+10,50,"taa",0.041984
+10,51,"pathtrace trace",972.382080
+10,51,"pathtrace filter",0.616576
+10,51,"pathtrace resolve",0.127360
+10,51,"pathtrace post",0.176416
+10,54,"bloom down 0",0.013312
+10,54,"bloom down 1",0.003072
+10,54,"bloom down 2",0.002048
+10,54,"bloom down 3",0.003072
+10,54,"bloom down 4",0.002048
+10,55,"bloom up 0",0.002048
+10,55,"bloom up 1",0.003072
+10,55,"bloom up 2",0.003072
+10,55,"bloom up 3",0.007168
+10,58,"post composite",0.021504
+10,59,"dlaa edge",0.017408
+10,60,"dlaa fuse",0.029696
+10,64,"cas sharpen",0.018432
+10,66,"blit passthrough",0.007168
+11,0,"cull early",0.018912
+11,2,"depth_prepass",0.184320
+11,2,"current MAX Hi-Z mip 0",0.010016
+11,2,"current MAX Hi-Z mip 1",0.006880
+11,2,"current MAX Hi-Z mip 2",0.004864
+11,2,"current MAX Hi-Z mip 3",0.004864
+11,2,"current MAX Hi-Z mip 4",0.005248
+11,2,"current MAX Hi-Z mip 5",0.004576
+11,2,"current MAX Hi-Z mip 6",0.004064
+11,2,"current MAX Hi-Z mip 7",0.004320
+11,2,"current MAX Hi-Z mip 8",0.004352
+11,2,"current MAX Hi-Z mip 9",0.004352
+11,2,"current MAX Hi-Z mip 10",0.004864
+11,6,"foliage shadow hierarchy",0.006144
+11,6,"shadow cull",0.009184
+11,7,"shadow cascade 0",0.445440
+11,7,"shadow cascade 1",0.276480
+11,7,"shadow cascade 2",0.217088
+11,7,"shadow cascade 3",0.141312
+11,12,"gbuffer",0.525312
+11,15,"transparent depth",0.002048
+11,16,"composite depth",0.012288
+11,17,"history MAX Hi-Z mip 0",0.010816
+11,17,"history MAX Hi-Z mip 1",0.007616
+11,17,"history MAX Hi-Z mip 2",0.004128
+11,17,"history MAX Hi-Z mip 3",0.004288
+11,17,"history MAX Hi-Z mip 4",0.004224
+11,17,"history MAX Hi-Z mip 5",0.004416
+11,17,"history MAX Hi-Z mip 6",0.004672
+11,17,"history MAX Hi-Z mip 7",0.004288
+11,17,"history MAX Hi-Z mip 8",0.005216
+11,17,"history MAX Hi-Z mip 9",0.004064
+11,17,"history MAX Hi-Z mip 10",0.005216
+11,17,"depth pyramid seed",0.010464
+11,17,"depth pyramid downsample 1",0.005408
+11,17,"depth pyramid downsample 2",0.004352
+11,17,"depth pyramid downsample 3",0.004096
+11,17,"depth pyramid downsample 4",0.003872
+11,17,"depth pyramid downsample 5",0.003808
+11,17,"depth pyramid downsample 6",0.004128
+11,17,"depth pyramid downsample 7",0.004288
+11,17,"depth pyramid downsample 8",0.004128
+11,17,"depth pyramid downsample 9",0.004320
+11,22,"shadow march",0.094208
+11,22,"shadow blur h",0.016224
+11,22,"shadow blur v",0.015360
+11,22,"shadow taa",0.019456
+11,22,"contact shadow combine",0.010240
+11,26,"deferred light",0.026624
+11,27,"sky graph bake",0.020480
+11,28,"sky",0.008192
+11,29,"forward lit",0.316416
+11,30,"indirect apply",0.013312
+11,31,"ssr",0.058368
+11,31,"ssr zero",0.003200
+11,31,"ssr compact",0.014464
+11,31,"ssr fallback",0.575808
+11,32,"ssr accumulate",0.034816
+11,33,"gi trace",0.002048
+11,34,"gi apply",0.058368
+11,40,"fog scatter",0.080192
+11,40,"fog apply",0.247712
+11,43,"scene color copy",0.007168
+11,45,"global transparent sort",0.003072
+11,45,"global transparent sort",0.002048
+11,46,"transparency resolve",0.008192
+11,50,"taa",0.043008
+11,51,"pathtrace trace",1097.340088
+11,51,"pathtrace filter",0.689600
+11,51,"pathtrace resolve",0.159872
+11,51,"pathtrace post",0.178560
+11,54,"bloom down 0",0.012288
+11,54,"bloom down 1",0.003072
+11,54,"bloom down 2",0.003072
+11,54,"bloom down 3",0.003072
+11,54,"bloom down 4",0.003072
+11,55,"bloom up 0",0.002048
+11,55,"bloom up 1",0.003072
+11,55,"bloom up 2",0.004096
+11,55,"bloom up 3",0.007168
+11,58,"post composite",0.015360
+11,59,"dlaa edge",0.017408
+11,60,"dlaa fuse",0.029696
+11,64,"cas sharpen",0.018432
+11,66,"blit passthrough",0.007168

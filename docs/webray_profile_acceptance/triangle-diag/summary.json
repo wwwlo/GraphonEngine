@@ -1,0 +1,165 @@
+{
+  "frames": 4,
+  "timestamps_per_frame": 38,
+  "metrics": {
+    "raygen": {
+      "median_ms": 0.056431999999999996,
+      "p95_nearest_rank_ms": 0.056992
+    },
+    "traversal bounce 0": {
+      "median_ms": 1.904128,
+      "p95_nearest_rank_ms": 1.9962560000000003
+    },
+    "shading bounce 0": {
+      "median_ms": 0.947104,
+      "p95_nearest_rank_ms": 1.115648
+    },
+    "traversal bounce 1": {
+      "median_ms": 2.275296,
+      "p95_nearest_rank_ms": 2.3963520000000003
+    },
+    "shading bounce 1": {
+      "median_ms": 0.8848479999999999,
+      "p95_nearest_rank_ms": 1.101248
+    },
+    "traversal bounce 2": {
+      "median_ms": 1.976464,
+      "p95_nearest_rank_ms": 2.049856
+    },
+    "shading bounce 2": {
+      "median_ms": 0.8518079999999999,
+      "p95_nearest_rank_ms": 1.092096
+    },
+    "traversal bounce 3": {
+      "median_ms": 2.167056,
+      "p95_nearest_rank_ms": 2.268384
+    },
+    "shading bounce 3": {
+      "median_ms": 0.872048,
+      "p95_nearest_rank_ms": 0.8858240000000001
+    },
+    "sample reduction": {
+      "median_ms": 0.005264,
+      "p95_nearest_rank_ms": 0.005856
+    },
+    "temporal accumulation": {
+      "median_ms": 0.009087999999999999,
+      "p95_nearest_rank_ms": 0.009376
+    },
+    "secondary bounces (subtotal, included above)": {
+      "median_ms": 9.068016,
+      "p95_nearest_rank_ms": 9.557472
+    },
+    "38 timed passes total": {
+      "median_ms": 11.868928,
+      "p95_nearest_rank_ms": 12.421248
+    },
+    "whole GPU frame (separate)": {
+      "median_ms": 13.194752,
+      "p95_nearest_rank_ms": 13.633536
+    }
+  },
+  "fixture": "cornell-tri",
+  "native_requested": false,
+  "diagnostics": true,
+  "order": [
+    "fused",
+    "staged"
+  ],
+  "warmup_frames": 3,
+  "git_head": "5be2cb7d58ebff179784fba0217515426f074a00",
+  "probe_sha256": "e4ffc82fc42f2843bce6915f2b7deca625e9f6b25a141347f4dd57be5f1ada99",
+  "capture_parity": [
+    {
+      "frame": 4,
+      "raw": {
+        "pixels": 57600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 52408,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "pt_display": {
+        "pixels": 57600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 52408,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "screen": {
+        "pixels": 57600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 57600,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      }
+    },
+    {
+      "frame": 5,
+      "raw": {
+        "pixels": 57600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 52415,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "pt_display": {
+        "pixels": 57600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 52415,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "screen": {
+        "pixels": 57600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 57600,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      }
+    },
+    {
+      "frame": 6,
+      "raw": {
+        "pixels": 57600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 52404,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "pt_display": {
+        "pixels": 57600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 52404,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "screen": {
+        "pixels": 57600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 57600,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      }
+    }
+  ],
+  "fused": {
+    "pathtrace trace": {
+      "median_ms": 30.468784499999998,
+      "p95_nearest_rank_ms": 31.930817
+    },
+    "pathtrace resolve": {
+      "median_ms": 0.008032,
+      "p95_nearest_rank_ms": 0.009216
+    }
+  }
+}

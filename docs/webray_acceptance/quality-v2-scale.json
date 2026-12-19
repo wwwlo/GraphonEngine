@@ -1,0 +1,110 @@
+[
+  {
+    "trial": "1",
+    "adaptive": "false",
+    "internal": "1280x720",
+    "stage": "whole_frame",
+    "n": 10,
+    "p50": 190.86592000000002,
+    "p95": 197.727232
+  },
+  {
+    "trial": "1",
+    "adaptive": "false",
+    "internal": "1280x720",
+    "stage": "pathtrace trace",
+    "n": 10,
+    "p50": 185.8137435,
+    "p95": 192.69722
+  },
+  {
+    "trial": "1",
+    "adaptive": "false",
+    "internal": "640x360",
+    "stage": "whole_frame",
+    "n": 10,
+    "p50": 147.876864,
+    "p95": 151.778304
+  },
+  {
+    "trial": "1",
+    "adaptive": "false",
+    "internal": "640x360",
+    "stage": "pathtrace trace",
+    "n": 10,
+    "p50": 144.75003049999998,
+    "p95": 148.610565
+  },
+  {
+    "trial": "2",
+    "adaptive": "false",
+    "internal": "1280x720",
+    "stage": "whole_frame",
+    "n": 10,
+    "p50": 191.502848,
+    "p95": 201.018368
+  },
+  {
+    "trial": "2",
+    "adaptive": "false",
+    "internal": "1280x720",
+    "stage": "pathtrace trace",
+    "n": 10,
+    "p50": 186.5003965,
+    "p95": 196.007675
+  },
+  {
+    "trial": "2",
+    "adaptive": "false",
+    "internal": "640x360",
+    "stage": "whole_frame",
+    "n": 10,
+    "p50": 147.30598400000002,
+    "p95": 150.247424
+  },
+  {
+    "trial": "2",
+    "adaptive": "false",
+    "internal": "640x360",
+    "stage": "pathtrace trace",
+    "n": 10,
+    "p50": 144.149666,
+    "p95": 147.07402
+  },
+  {
+    "trial": "3",
+    "adaptive": "false",
+    "internal": "1280x720",
+    "stage": "whole_frame",
+    "n": 10,
+    "p50": 191.14496,
+    "p95": 200.756224
+  },
+  {
+    "trial": "3",
+    "adaptive": "false",
+    "internal": "1280x720",
+    "stage": "pathtrace trace",
+    "n": 10,
+    "p50": 186.1591645,
+    "p95": 195.734695
+  },
+  {
+    "trial": "3",
+    "adaptive": "false",
+    "internal": "640x360",
+    "stage": "whole_frame",
+    "n": 10,
+    "p50": 148.931584,
+    "p95": 150.8352
+  },
+  {
+    "trial": "3",
+    "adaptive": "false",
+    "internal": "640x360",
+    "stage": "pathtrace trace",
+    "n": 10,
+    "p50": 145.783722,
+    "p95": 147.657349
+  }
+]

@@ -38,7 +38,8 @@ pub fn run(ctx: &mut FrameContext) {
         // втором — в одной области видимости wgpu запретил бы такие usages.
         let resources = ctx.resources;
         let wavefront = pt_mode && resources.wavefront.encode(ctx);
-        if !wavefront {
+        let split_resolve = if pt_mode { None } else { resources.webray_profile.encode(ctx) };
+        if !wavefront && split_resolve.is_none() {
             let stamp = ctx.gpu_stamp_compute("pathtrace trace");
             let mut c = ctx
                 .encoder
@@ -57,6 +58,13 @@ pub fn run(ctx: &mut FrameContext) {
                 c.set_bind_group(2, &native.group, &[]);
             }
             c.dispatch_workgroups(groups.0, groups.1, 1);
+        }
+        // A separate storage scope publishes only this frame's freshly traced
+        // samples. The previous bank was read above; no queue readback or stalls.
+        if !pt_mode {
+            if let Some(publisher) = &resources.transport_publisher {
+                if publisher.is_enabled() { publisher.publish(ctx); }
+            }
         }
         // Денойз à-trous (порядок Unigine «денойз → temporal»): 4 итерации
         // шагами 1/2/4/8 при включённом флаге, одна identity-копия (sample→b)
@@ -88,7 +96,10 @@ pub fn run(ctx: &mut FrameContext) {
             }
         }
         {
-            let stamp = ctx.gpu_stamp_compute("pathtrace resolve");
+            let stamp = match split_resolve {
+                Some(reserved) => Some(reserved.begin(ctx)),
+                None => ctx.gpu_stamp_compute("pathtrace resolve"),
+            };
             let mut c = ctx
                 .encoder
                 .begin_compute_pass(&wgpu::ComputePassDescriptor {

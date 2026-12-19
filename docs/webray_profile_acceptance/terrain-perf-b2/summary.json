@@ -1,0 +1,204 @@
+{
+  "frames": 8,
+  "timestamps_per_frame": 38,
+  "metrics": {
+    "raygen": {
+      "min_ms": 1.065024,
+      "median_ms": 1.068576,
+      "max_ms": 1.075584,
+      "p95_nearest_rank_ms": 1.075584
+    },
+    "traversal bounce 0": {
+      "min_ms": 33.123808,
+      "median_ms": 37.566608,
+      "max_ms": 47.103488,
+      "p95_nearest_rank_ms": 47.103488
+    },
+    "shading bounce 0": {
+      "min_ms": 3.9432,
+      "median_ms": 4.661808000000001,
+      "max_ms": 5.004192,
+      "p95_nearest_rank_ms": 5.004192
+    },
+    "traversal bounce 1": {
+      "min_ms": 46.943872000000006,
+      "median_ms": 67.3408795,
+      "max_ms": 67.766945,
+      "p95_nearest_rank_ms": 67.766945
+    },
+    "shading bounce 1": {
+      "min_ms": 25.656384000000003,
+      "median_ms": 31.562288,
+      "max_ms": 36.076512,
+      "p95_nearest_rank_ms": 36.076512
+    },
+    "traversal bounce 2": {
+      "min_ms": 33.321343999999996,
+      "median_ms": 33.61928,
+      "max_ms": 40.050976,
+      "p95_nearest_rank_ms": 40.050976
+    },
+    "shading bounce 2": {
+      "min_ms": 3.6398080000000004,
+      "median_ms": 3.655648,
+      "max_ms": 3.689152,
+      "p95_nearest_rank_ms": 3.689152
+    },
+    "traversal bounce 3": {
+      "min_ms": 32.111647999999995,
+      "median_ms": 45.910656,
+      "max_ms": 66.11817500000001,
+      "p95_nearest_rank_ms": 66.11817500000001
+    },
+    "shading bounce 3": {
+      "min_ms": 25.308832000000002,
+      "median_ms": 26.132272,
+      "max_ms": 30.564576000000002,
+      "p95_nearest_rank_ms": 30.564576000000002
+    },
+    "sample reduction": {
+      "min_ms": 0.168832,
+      "median_ms": 0.169184,
+      "max_ms": 0.169824,
+      "p95_nearest_rank_ms": 0.169824
+    },
+    "temporal accumulation": {
+      "min_ms": 0.104768,
+      "median_ms": 0.10783999999999999,
+      "max_ms": 0.110912,
+      "p95_nearest_rank_ms": 0.110912
+    },
+    "secondary bounces (subtotal, included above)": {
+      "min_ms": 173.71152,
+      "median_ms": 208.3046075,
+      "max_ms": 237.58899200000002,
+      "p95_nearest_rank_ms": 237.58899200000002
+    },
+    "38 timed passes total": {
+      "min_ms": 212.117472,
+      "median_ms": 255.49257550000002,
+      "max_ms": 284.125536,
+      "p95_nearest_rank_ms": 284.125536
+    },
+    "whole GPU frame (separate)": {
+      "min_ms": 217.179136,
+      "median_ms": 261.037056,
+      "max_ms": 289.62304,
+      "p95_nearest_rank_ms": 289.62304
+    }
+  },
+  "timeline": [
+    {
+      "frame": 8,
+      "staged_38_ms": 212.117472,
+      "staged_whole_ms": 217.179136,
+      "raygen_ms": 1.065024,
+      "traversal_all_ms": 152.230304,
+      "shading_all_ms": 58.548224000000005,
+      "secondary_subset_ms": 173.71152,
+      "fused_trace_ms": 981.927917,
+      "fused_whole_ms": 987.954176
+    },
+    {
+      "frame": 9,
+      "staged_38_ms": 263.508257,
+      "staged_whole_ms": 268.981248,
+      "raygen_ms": 1.075584,
+      "traversal_all_ms": 188.124193,
+      "shading_all_ms": 74.028576,
+      "secondary_subset_ms": 223.45603300000002,
+      "fused_trace_ms": 1098.731323,
+      "fused_whole_ms": 1104.022528
+    },
+    {
+      "frame": 10,
+      "staged_38_ms": 255.26361400000002,
+      "staged_whole_ms": 260.762624,
+      "raygen_ms": 1.0682559999999999,
+      "traversal_all_ms": 187.66380600000002,
+      "shading_all_ms": 66.255456,
+      "secondary_subset_ms": 208.038654,
+      "fused_trace_ms": 317.265747,
+      "fused_whole_ms": 322.7648
+    },
+    {
+      "frame": 11,
+      "staged_38_ms": 255.721537,
+      "staged_whole_ms": 261.311488,
+      "raygen_ms": 1.068928,
+      "traversal_all_ms": 188.415297,
+      "shading_all_ms": 65.95939200000001,
+      "secondary_subset_ms": 208.570561,
+      "fused_trace_ms": 961.954468,
+      "fused_whole_ms": 967.733248
+    },
+    {
+      "frame": 12,
+      "staged_38_ms": 256.634336,
+      "staged_whole_ms": 261.807104,
+      "raygen_ms": 1.068416,
+      "traversal_all_ms": 180.866592,
+      "shading_all_ms": 74.423872,
+      "secondary_subset_ms": 216.50451199999998,
+      "fused_trace_ms": 1099.195679,
+      "fused_whole_ms": 1104.62464
+    },
+    {
+      "frame": 13,
+      "staged_38_ms": 247.415327,
+      "staged_whole_ms": 252.534784,
+      "raygen_ms": 1.068736,
+      "traversal_all_ms": 179.760959,
+      "shading_all_ms": 66.30515199999999,
+      "secondary_subset_ms": 193.958431,
+      "fused_trace_ms": 968.595337,
+      "fused_whole_ms": 974.422016
+    },
+    {
+      "frame": 14,
+      "staged_38_ms": 284.125536,
+      "staged_whole_ms": 289.62304,
+      "raygen_ms": 1.070816,
+      "traversal_all_ms": 208.36489600000002,
+      "shading_all_ms": 74.41408,
+      "secondary_subset_ms": 237.58899200000002,
+      "fused_trace_ms": 1090.549561,
+      "fused_whole_ms": 1096.0384
+    },
+    {
+      "frame": 15,
+      "staged_38_ms": 248.374336,
+      "staged_whole_ms": 253.633536,
+      "raygen_ms": 1.066976,
+      "traversal_all_ms": 180.870496,
+      "shading_all_ms": 66.156864,
+      "secondary_subset_ms": 207.577248,
+      "fused_trace_ms": 964.856995,
+      "fused_whole_ms": 970.6752
+    }
+  ],
+  "fixture": "terrain",
+  "native_requested": false,
+  "diagnostics": false,
+  "order": [
+    "staged",
+    "fused"
+  ],
+  "warmup_frames": 8,
+  "git_head": "5be2cb7d58ebff179784fba0217515426f074a00",
+  "probe_sha256": "e4ffc82fc42f2843bce6915f2b7deca625e9f6b25a141347f4dd57be5f1ada99",
+  "fused": {
+    "pathtrace trace": {
+      "min_ms": 317.265747,
+      "median_ms": 975.261627,
+      "max_ms": 1099.195679,
+      "p95_nearest_rank_ms": 1099.195679
+    },
+    "pathtrace resolve": {
+      "min_ms": 0.122272,
+      "median_ms": 0.125712,
+      "max_ms": 0.145056,
+      "p95_nearest_rank_ms": 0.145056
+    }
+  }
+}

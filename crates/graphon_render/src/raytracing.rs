@@ -17,6 +17,7 @@ mod gpu_tess;
 pub mod hardware;
 mod material_graph;
 pub(crate) mod wavefront;
+pub(crate) mod webray_profile;
 mod wide;
 pub use gpu_build::{GpuBlasBuilder, GpuBuildJob};
 pub use gpu_refit::{GpuBlasRefit, GpuSkinJobs};

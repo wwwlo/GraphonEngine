@@ -1,0 +1,335 @@
+frame,stage,pass,ms
+4,0,"cull early",0.005440
+4,2,"depth_prepass",0.001024
+4,6,"foliage shadow hierarchy",0.005120
+4,6,"shadow cull",0.007872
+4,8,"point shadow face 0",0.016384
+4,8,"point shadow face 1",0.010240
+4,8,"point shadow face 2",0.010240
+4,8,"point shadow face 3",0.013312
+4,8,"point shadow face 4",0.006144
+4,8,"point shadow face 5",0.010240
+4,12,"gbuffer",0.015360
+4,16,"composite depth",0.002048
+4,17,"depth pyramid seed",0.004064
+4,17,"depth pyramid downsample 1",0.003904
+4,17,"depth pyramid downsample 2",0.003040
+4,17,"depth pyramid downsample 3",0.003584
+4,17,"depth pyramid downsample 4",0.004096
+4,17,"depth pyramid downsample 5",0.003392
+4,17,"depth pyramid downsample 6",0.003744
+4,17,"depth pyramid downsample 7",0.004192
+4,20,"gtao main",0.044416
+4,20,"gtao denoise",0.005664
+4,20,"gtao denoise final",0.005344
+4,22,"contact shadow combine",0.004096
+4,26,"deferred light",0.009216
+4,28,"sky",0.001024
+4,30,"indirect apply",0.003072
+4,31,"ssr",0.005120
+4,31,"ssr zero",0.002752
+4,31,"ssr compact",0.003584
+4,31,"ssr fallback",0.008736
+4,32,"ssr accumulate",0.011264
+4,33,"gi trace",0.001024
+4,34,"gi apply",0.012288
+4,40,"fog scatter",0.006528
+4,40,"fog apply",0.025600
+4,50,"taa",0.005120
+4,51,"pathtrace trace",0.506592
+4,51,"transport link publish",0.004192
+4,51,"pathtrace filter",0.077088
+4,51,"pathtrace resolve",0.007904
+4,51,"pathtrace post",0.034368
+4,54,"bloom down 0",0.003072
+4,54,"bloom down 1",0.002048
+4,54,"bloom down 2",0.003072
+4,54,"bloom down 3",0.003072
+4,54,"bloom down 4",0.002048
+4,55,"bloom up 0",0.002048
+4,55,"bloom up 1",0.002048
+4,55,"bloom up 2",0.002048
+4,55,"bloom up 3",0.003072
+4,58,"post composite",0.003072
+4,59,"dlaa edge",0.002048
+4,60,"dlaa fuse",0.004096
+4,64,"cas sharpen",0.003072
+4,66,"blit passthrough",0.002048
+5,0,"cull early",0.005536
+5,2,"depth_prepass",0.001024
+5,6,"foliage shadow hierarchy",0.005120
+5,6,"shadow cull",0.007872
+5,8,"point shadow face 0",0.016384
+5,8,"point shadow face 1",0.010240
+5,8,"point shadow face 2",0.010240
+5,8,"point shadow face 3",0.012288
+5,8,"point shadow face 4",0.006144
+5,8,"point shadow face 5",0.010240
+5,12,"gbuffer",0.015360
+5,16,"composite depth",0.002048
+5,17,"depth pyramid seed",0.004256
+5,17,"depth pyramid downsample 1",0.003904
+5,17,"depth pyramid downsample 2",0.003232
+5,17,"depth pyramid downsample 3",0.003712
+5,17,"depth pyramid downsample 4",0.004064
+5,17,"depth pyramid downsample 5",0.003328
+5,17,"depth pyramid downsample 6",0.003712
+5,17,"depth pyramid downsample 7",0.003200
+5,20,"gtao main",0.044608
+5,20,"gtao denoise",0.005440
+5,20,"gtao denoise final",0.006144
+5,22,"contact shadow combine",0.004096
+5,26,"deferred light",0.010240
+5,28,"sky",0.001024
+5,30,"indirect apply",0.003072
+5,31,"ssr",0.005120
+5,31,"ssr zero",0.002496
+5,31,"ssr compact",0.003936
+5,31,"ssr fallback",0.007968
+5,32,"ssr accumulate",0.011264
+5,33,"gi trace",0.002048
+5,34,"gi apply",0.012288
+5,40,"fog scatter",0.006656
+5,40,"fog apply",0.028672
+5,50,"taa",0.005120
+5,51,"pathtrace trace",0.483584
+5,51,"transport link publish",0.004288
+5,51,"pathtrace filter",0.076800
+5,51,"pathtrace resolve",0.008128
+5,51,"pathtrace post",0.034304
+5,54,"bloom down 0",0.004096
+5,54,"bloom down 1",0.002048
+5,54,"bloom down 2",0.002048
+5,54,"bloom down 3",0.002048
+5,54,"bloom down 4",0.002048
+5,55,"bloom up 0",0.002048
+5,55,"bloom up 1",0.003072
+5,55,"bloom up 2",0.003072
+5,55,"bloom up 3",0.003072
+5,58,"post composite",0.003072
+5,59,"dlaa edge",0.002048
+5,60,"dlaa fuse",0.003072
+5,64,"cas sharpen",0.003072
+5,66,"blit passthrough",0.001024
+6,0,"cull early",0.005440
+6,2,"depth_prepass",0.001024
+6,6,"foliage shadow hierarchy",0.006144
+6,6,"shadow cull",0.007744
+6,8,"point shadow face 0",0.017408
+6,8,"point shadow face 1",0.010240
+6,8,"point shadow face 2",0.010240
+6,8,"point shadow face 3",0.012288
+6,8,"point shadow face 4",0.005120
+6,8,"point shadow face 5",0.010240
+6,12,"gbuffer",0.015360
+6,16,"composite depth",0.002048
+6,17,"depth pyramid seed",0.004000
+6,17,"depth pyramid downsample 1",0.003168
+6,17,"depth pyramid downsample 2",0.002816
+6,17,"depth pyramid downsample 3",0.003552
+6,17,"depth pyramid downsample 4",0.003104
+6,17,"depth pyramid downsample 5",0.003648
+6,17,"depth pyramid downsample 6",0.003360
+6,17,"depth pyramid downsample 7",0.003904
+6,20,"gtao main",0.044192
+6,20,"gtao denoise",0.005376
+6,20,"gtao denoise final",0.005216
+6,22,"contact shadow combine",0.004960
+6,26,"deferred light",0.010240
+6,28,"sky",0.002048
+6,30,"indirect apply",0.003072
+6,31,"ssr",0.005120
+6,31,"ssr zero",0.002400
+6,31,"ssr compact",0.003840
+6,31,"ssr fallback",0.008096
+6,32,"ssr accumulate",0.011264
+6,33,"gi trace",0.001024
+6,34,"gi apply",0.012288
+6,40,"fog scatter",0.005568
+6,40,"fog apply",0.025600
+6,50,"taa",0.005120
+6,51,"pathtrace trace",0.504448
+6,51,"transport link publish",0.004480
+6,51,"pathtrace filter",0.077152
+6,51,"pathtrace resolve",0.007872
+6,51,"pathtrace post",0.034560
+6,54,"bloom down 0",0.003072
+6,54,"bloom down 1",0.002048
+6,54,"bloom down 2",0.002048
+6,54,"bloom down 3",0.002048
+6,54,"bloom down 4",0.002048
+6,55,"bloom up 0",0.002048
+6,55,"bloom up 1",0.003072
+6,55,"bloom up 2",0.003072
+6,55,"bloom up 3",0.003072
+6,58,"post composite",0.003072
+6,59,"dlaa edge",0.003072
+6,60,"dlaa fuse",0.004096
+6,64,"cas sharpen",0.003072
+6,66,"blit passthrough",0.002048
+7,0,"cull early",0.005696
+7,6,"foliage shadow hierarchy",0.006144
+7,6,"shadow cull",0.008000
+7,8,"point shadow face 0",0.017408
+7,8,"point shadow face 1",0.009216
+7,8,"point shadow face 2",0.009216
+7,8,"point shadow face 3",0.013312
+7,8,"point shadow face 4",0.006144
+7,8,"point shadow face 5",0.010240
+7,12,"gbuffer",0.018432
+7,16,"composite depth",0.002048
+7,17,"depth pyramid seed",0.004288
+7,17,"depth pyramid downsample 1",0.003712
+7,17,"depth pyramid downsample 2",0.003488
+7,17,"depth pyramid downsample 3",0.004544
+7,17,"depth pyramid downsample 4",0.004352
+7,17,"depth pyramid downsample 5",0.003776
+7,17,"depth pyramid downsample 6",0.004160
+7,17,"depth pyramid downsample 7",0.003808
+7,20,"gtao main",0.045344
+7,20,"gtao denoise",0.005888
+7,20,"gtao denoise final",0.005536
+7,22,"contact shadow combine",0.006048
+7,26,"deferred light",0.012288
+7,28,"sky",0.002048
+7,30,"indirect apply",0.002048
+7,31,"ssr",0.006144
+7,31,"ssr zero",0.002912
+7,31,"ssr compact",0.004704
+7,31,"ssr fallback",0.009888
+7,32,"ssr accumulate",0.012288
+7,33,"gi trace",0.001024
+7,34,"gi apply",0.013312
+7,40,"fog scatter",0.007360
+7,40,"fog apply",0.034816
+7,50,"taa",0.005120
+7,51,"pathtrace trace",0.498528
+7,51,"transport link publish",0.005024
+7,51,"pathtrace filter",0.078656
+7,51,"pathtrace resolve",0.007712
+7,51,"pathtrace post",0.035392
+7,54,"bloom down 0",0.003072
+7,54,"bloom down 1",0.002048
+7,54,"bloom down 2",0.002048
+7,54,"bloom down 3",0.003072
+7,54,"bloom down 4",0.002048
+7,55,"bloom up 0",0.002048
+7,55,"bloom up 1",0.002048
+7,55,"bloom up 2",0.002048
+7,55,"bloom up 3",0.003072
+7,58,"post composite",0.003072
+7,59,"dlaa edge",0.003072
+7,60,"dlaa fuse",0.004096
+7,64,"cas sharpen",0.003072
+7,66,"blit passthrough",0.003072
+8,0,"cull early",0.005888
+8,2,"depth_prepass",0.001024
+8,6,"foliage shadow hierarchy",0.006144
+8,6,"shadow cull",0.008256
+8,8,"point shadow face 0",0.017408
+8,8,"point shadow face 1",0.009216
+8,8,"point shadow face 2",0.010240
+8,8,"point shadow face 3",0.013312
+8,8,"point shadow face 4",0.006144
+8,8,"point shadow face 5",0.010240
+8,12,"gbuffer",0.019456
+8,16,"composite depth",0.003072
+8,17,"depth pyramid seed",0.004576
+8,17,"depth pyramid downsample 1",0.004352
+8,17,"depth pyramid downsample 2",0.004416
+8,17,"depth pyramid downsample 3",0.003648
+8,17,"depth pyramid downsample 4",0.003840
+8,17,"depth pyramid downsample 5",0.003360
+8,17,"depth pyramid downsample 6",0.004032
+8,17,"depth pyramid downsample 7",0.004224
+8,20,"gtao main",0.045920
+8,20,"gtao denoise",0.005760
+8,20,"gtao denoise final",0.005472
+8,22,"contact shadow combine",0.005120
+8,26,"deferred light",0.012288
+8,28,"sky",0.002048
+8,30,"indirect apply",0.002048
+8,31,"ssr",0.006144
+8,31,"ssr zero",0.002880
+8,31,"ssr compact",0.004160
+8,31,"ssr fallback",0.009728
+8,32,"ssr accumulate",0.013312
+8,33,"gi trace",0.002048
+8,34,"gi apply",0.012288
+8,40,"fog scatter",0.007200
+8,40,"fog apply",0.033792
+8,50,"taa",0.006144
+8,51,"pathtrace trace",0.511296
+8,51,"transport link publish",0.004704
+8,51,"pathtrace filter",0.077856
+8,51,"pathtrace resolve",0.008032
+8,51,"pathtrace post",0.036224
+8,54,"bloom down 0",0.002048
+8,54,"bloom down 1",0.002048
+8,54,"bloom down 2",0.003072
+8,54,"bloom down 3",0.003072
+8,54,"bloom down 4",0.003072
+8,55,"bloom up 0",0.002048
+8,55,"bloom up 1",0.002048
+8,55,"bloom up 2",0.002048
+8,55,"bloom up 3",0.003072
+8,58,"post composite",0.004096
+8,59,"dlaa edge",0.002048
+8,60,"dlaa fuse",0.004096
+8,64,"cas sharpen",0.004096
+8,66,"blit passthrough",0.002048
+9,0,"cull early",0.005312
+9,6,"foliage shadow hierarchy",0.006144
+9,6,"shadow cull",0.007456
+9,8,"point shadow face 0",0.017408
+9,8,"point shadow face 1",0.010240
+9,8,"point shadow face 2",0.010240
+9,8,"point shadow face 3",0.013312
+9,8,"point shadow face 4",0.006144
+9,8,"point shadow face 5",0.009216
+9,12,"gbuffer",0.015360
+9,16,"composite depth",0.002048
+9,17,"depth pyramid seed",0.004288
+9,17,"depth pyramid downsample 1",0.003136
+9,17,"depth pyramid downsample 2",0.003808
+9,17,"depth pyramid downsample 3",0.003392
+9,17,"depth pyramid downsample 4",0.002944
+9,17,"depth pyramid downsample 5",0.003712
+9,17,"depth pyramid downsample 6",0.003392
+9,17,"depth pyramid downsample 7",0.003232
+9,20,"gtao main",0.044128
+9,20,"gtao denoise",0.005856
+9,20,"gtao denoise final",0.005760
+9,22,"contact shadow combine",0.005120
+9,26,"deferred light",0.009216
+9,28,"sky",0.002048
+9,30,"indirect apply",0.002048
+9,31,"ssr",0.005120
+9,31,"ssr zero",0.002336
+9,31,"ssr compact",0.003936
+9,31,"ssr fallback",0.008832
+9,32,"ssr accumulate",0.011264
+9,33,"gi trace",0.001024
+9,34,"gi apply",0.012288
+9,40,"fog scatter",0.006080
+9,40,"fog apply",0.033792
+9,50,"taa",0.005120
+9,51,"pathtrace trace",0.502880
+9,51,"transport link publish",0.004256
+9,51,"pathtrace filter",0.076832
+9,51,"pathtrace resolve",0.008000
+9,51,"pathtrace post",0.033920
+9,54,"bloom down 0",0.003072
+9,54,"bloom down 1",0.003072
+9,54,"bloom down 2",0.003072
+9,54,"bloom down 3",0.002048
+9,54,"bloom down 4",0.002048
+9,55,"bloom up 0",0.002048
+9,55,"bloom up 1",0.002048
+9,55,"bloom up 2",0.002048
+9,55,"bloom up 3",0.003072
+9,58,"post composite",0.003072
+9,59,"dlaa edge",0.002048
+9,60,"dlaa fuse",0.004096
+9,64,"cas sharpen",0.003072
+9,66,"blit passthrough",0.001024

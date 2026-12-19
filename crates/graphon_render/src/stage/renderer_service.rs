@@ -180,6 +180,7 @@ pub struct Renderer {
     pub(crate) prev_csm: Option<[Mat4; 4]>,
     /// Ключ кадра для reset накопления path tracer'а: камера + режим.
     pub(crate) pt_prev_key: Option<u64>,
+    pub(crate) transport_prev: Option<crate::resources::transport_links::History>,
     /// Ключ кадра для reset накопителя SSRTGI (камера всегда в ключе —
     /// накопление статичное, см. gi_scene_key).
     pub(crate) gi_prev_key: Option<u64>,
@@ -609,6 +610,7 @@ impl Renderer {
             last_size_generation: 0,
             prev_csm: None,
             pt_prev_key: None,
+            transport_prev: None,
             ssr_acc_prev_key: None,
             gi_prev_key: None,
             gi_sh_prev_key: None,
@@ -830,6 +832,7 @@ impl Renderer {
         self.prev_camera_fwd = None;
         self.pyramid_valid = false;
         self.pt_prev_key = None;
+        self.transport_prev = None;
         self.gi_prev_key = None;
         self.gi_sh_prev_key = None;
         self.gi_proxy_cache.key = None;
@@ -1218,7 +1221,7 @@ impl Renderer {
         &self,
         label: &str,
     ) -> Option<(wgpu::Texture, wgpu::TextureFormat, (u32, u32))> {
-        self.resources.rt.readback_source(label)
+        self.resources.rt.readback_source(label).or_else(|| self.resources.volume_runtime.readback(label))
     }
 
     /// Превью меша для Content Browser (этап 9c): рендер в оффскрин 128²

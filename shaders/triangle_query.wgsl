@@ -467,6 +467,7 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
         sp -= 1u;
         let current = stack[sp];
         if (current == RT_END || current >= length_slots || length_slots-current < 3u) { continue; }
+        if PT_AUDIT_PAGE == 1u { pt_audit_work.z++; }
         if (count_stats) { hit.traversal.y+=1u; }
         let n = base + current;
         let v0 = proxies[n];
@@ -507,6 +508,7 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
             let a = proxies[base+tri.x];
             let b = proxies[base+tri.y];
             let c = proxies[base+tri.z];
+            if PT_AUDIT_PAGE == 1u { pt_audit_work.w++; }
             if (count_stats) { hit.traversal.z+=1u; }
             let tuv = rt_triangle(lo,ld,a.xyz,b.xyz,c.xyz,ray.t_min,best);
             if (tuv.x <= 0.0) { continue; }
@@ -523,7 +525,78 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
     return hit;
 }
 
-fn rt_trace_impl(ray: Ray, any_hit: bool,count_stats:bool) -> TriangleHit {
+// A frontier is a complete cut of this dispatch's binary TLAS, not a list
+// of objects. A leaf or a subtree which did not fit stays in the cut. Four
+// bits therefore cover arbitrarily large scenes without dropping geometry.
+// Loaded once per shaded receiver and reused by its finite punctual segments.
+const RT_SEGMENT_MASKS: bool = false;
+struct RtSegmentFrontier {
+    roots: vec4u,
+    low: array<vec3f,4>,
+    high: array<vec3f,4>,
+    count: u32,
+}
+
+fn rt_frontier_split(base:u32, slots:u32, at:u32, cut:ptr<function,RtSegmentFrontier>) -> bool {
+    let n=(*cut).roots[at];
+    if n>=slots || slots-n<3u {return false;}
+    if bitcast<u32>(proxies[base+n+2u].x)!=0u {return true;}
+    let left=n+3u;
+    if left>=slots || slots-left<3u {return false;}
+    let right=bitcast<u32>(proxies[base+left].w);
+    if right<=left || right>=slots || slots-right<3u || (*cut).count>=4u {return false;}
+    (*cut).roots[at]=left;
+    (*cut).roots[(*cut).count]=right;
+    (*cut).count+=1u;
+    return true;
+}
+
+fn rt_segment_frontier() -> RtSegmentFrontier {
+    var cut:RtSegmentFrontier;
+    if !rt_enabled() {return cut;}
+    let base=rt_base();
+    let h=bitcast<vec4u>(proxies[base]);
+    cut.roots.x=h.y;
+    cut.count=1u;
+    var ok=rt_frontier_split(base,h.z,0u,&cut);
+    if ok && cut.count==2u {
+        // Split the original children, not their newly appended grandchildren.
+        ok=rt_frontier_split(base,h.z,1u,&cut);
+        if ok {ok=rt_frontier_split(base,h.z,0u,&cut);}
+    }
+    if !ok {cut.count=0u; return cut;}
+    for(var i=0u;i<cut.count;i++) {
+        let n=base+cut.roots[i];
+        cut.low[i]=proxies[n].xyz;
+        cut.high[i]=proxies[n+1u].xyz;
+        if !all(cut.low[i]<=cut.high[i]) {cut.count=0u;break;}
+    }
+    return cut;
+}
+
+// Only strict separation on a world axis is a proof. Equality, thin boxes,
+// diagonal overlap, non-finite math and unbounded rays are never clear by
+// assumption. Pad the endpoint multiply/add including cancellation; take
+// the convex hull with the original (already biased) origin, not t_min.
+fn rt_segment_candidates(ray:Ray,cut:ptr<function,RtSegmentFrontier>) -> u32 {
+    if (*cut).count==0u || (*cut).count>4u || !(ray.t_max>ray.t_min && ray.t_max<1e12) || ray.t_min<0.0 {return RT_END;}
+    let delta=ray.direction*ray.t_max;
+    let start=ray.origin;
+    let end=start+delta;
+    let magnitude=max(abs(start),abs(delta));
+    if !all(magnitude<vec3f(1e12)) || !all(abs(end)<vec3f(1e12)) {return RT_END;}
+    let pad=magnitude*2e-6+vec3f(1e-5);
+    let lo=min(start,end)-pad;
+    let hi=max(start,end)+pad;
+    var mask=0u;
+    for(var i=0u;i<(*cut).count;i++) {
+        if !any(hi<(*cut).low[i]) && !any(lo>(*cut).high[i]) {mask|=1u<<i;}
+    }
+    // With no pruning the ordinary near-first traversal is cheaper.
+    return select(mask,RT_END, mask==((1u<<(*cut).count)-1u));
+}
+
+fn rt_trace_seeded(ray:Ray, any_hit:bool, count_stats:bool, roots:vec4u, mask:u32) -> TriangleHit {
     let ro = ray.origin;
     let rd = ray.direction;
     let limit = ray.t_max;
@@ -533,8 +606,15 @@ fn rt_trace_impl(ray: Ray, any_hit: bool,count_stats:bool) -> TriangleHit {
     let base = rt_base();
     let header = bitcast<vec4u>(proxies[base]);
     var stack: array<u32,RT_STACK_SIZE>;
-    var sp = 1u;
-    stack[0] = header.y;
+    var sp=0u;
+    if mask==RT_END {
+        stack[0]=header.y;
+        sp=1u;
+    } else {
+        for(var i=0u;i<4u;i++) {
+            if (mask&(1u<<i))!=0u {stack[sp]=roots[i];sp++;}
+        }
+    }
     let wide_tree=rt_wide_tree(base,header.z,header.y);
     var stats=vec3u(0u);
     var best = limit;
@@ -542,6 +622,7 @@ fn rt_trace_impl(ray: Ray, any_hit: bool,count_stats:bool) -> TriangleHit {
         sp -= 1u;
         let current = stack[sp];
         if (current == RT_END || current >= header.z || header.z-current < 3u) { continue; }
+        if PT_AUDIT_PAGE == 1u { pt_audit_work.y++; }
         if (count_stats) { stats.x+=1u; }
         let n = base + current;
         let v0 = proxies[n];
@@ -585,6 +666,10 @@ fn rt_trace_impl(ray: Ray, any_hit: bool,count_stats:bool) -> TriangleHit {
     }
     hit.traversal=stats;
     return hit;
+}
+
+fn rt_trace_impl(ray:Ray,any_hit:bool,count_stats:bool)->TriangleHit {
+    return rt_trace_seeded(ray,any_hit,count_stats,vec4u(0u),RT_END);
 }
 
 // Debug-only ray casting of node-box edges. The twelve edge prisms
@@ -660,9 +745,13 @@ fn rt_debug_bounds(ray:Ray,blas:bool)->f32 {
     return select(-1.0,best,best<ray.t_max);
 }
 //%RT_NATIVE_MODULE%
-fn rt_trace(ray:Ray,any_hit:bool)->TriangleHit {
+fn rt_trace_masked(ray:Ray,any_hit:bool,roots:vec4u,mask:u32)->TriangleHit {
+    if PT_AUDIT_PAGE == 2u && any_hit { pt_audit_rays.z++; }
     //%RT_NATIVE_DISPATCH%
-    return rt_trace_impl(ray,any_hit,false);
+    return rt_trace_seeded(ray,any_hit,false,roots,mask);
+}
+fn rt_trace(ray:Ray,any_hit:bool)->TriangleHit {
+    return rt_trace_masked(ray,any_hit,vec4u(0u),RT_END);
 }
 fn trace_closest(ray: Ray) -> TriangleHit { return rt_trace(ray,false); }
 fn trace_any(ray: Ray) -> bool { return rt_trace(ray,true).t > 0.0; }
@@ -670,9 +759,14 @@ fn trace_surface(ray: Ray) -> TriangleHit { return trace_closest(ray); }
 
 // Bit 0 is the sun, bits 1..32 are the punctual lights. Wavefront
 // resolves these visibility tests in its independent shadow queue.
-fn rt_light_occluded(ray:Ray,light:u32,mask:vec2u,precomputed:bool)->bool {
+fn rt_light_occluded(ray:Ray,light:u32,mask:vec2u,precomputed:bool,cut:ptr<function,RtSegmentFrontier>)->bool {
     if precomputed {return (mask[light/32u]&(1u<<(light%32u)))!=0u;}
-    return trace_any(ray);
+    var candidates=RT_END;
+    if RT_SEGMENT_MASKS && light>0u && (*cut).count>0u {
+        candidates=rt_segment_candidates(ray,cut);
+        if candidates==0u {return false;}
+    }
+    return rt_trace_masked(ray,true,(*cut).roots,candidates).t>0.0;
 }
 fn rt_direct_light(hit:TriangleHit,surface:vec3f)->vec3f {
     return rt_direct_light_visibility(hit,surface,vec2u(0u),false);
@@ -683,11 +777,13 @@ fn rt_direct_light_visibility(hit: TriangleHit, surface: vec3f, mask:vec2u, prec
     let n = hit.normal;
     let diffuse = hit.albedo*(1.0-hit.metallic);
     let origin = surface + hit.geometric_normal * 0.001;
+    var cut:RtSegmentFrontier;
+    if RT_SEGMENT_MASKS && !precomputed && frame.params.w>=1.5 {cut=rt_segment_frontier();}
     if (frame.sun_dir.w > 0.0) {
         let l = normalize(frame.sun_dir.xyz);
         let ndotl = max(dot(n,l),0.0);
         if (ndotl > 0.0 && dot(hit.geometric_normal,l) > 0.0 &&
-            !rt_light_occluded(Ray(origin,l,RT_MIN_T,1e30,RT_SHADOW_MASK,hit.cone_width,hit.cone_spread),0u,mask,precomputed)) {
+            !rt_light_occluded(Ray(origin,l,RT_MIN_T,1e30,RT_SHADOW_MASK,hit.cone_width,hit.cone_spread),0u,mask,precomputed,&cut)) {
             result += diffuse / PI * frame.sun_color.rgb * frame.sun_dir.w * ndotl;
         }
     }
@@ -700,7 +796,7 @@ fn rt_direct_light_visibility(hit: TriangleHit, surface: vec3f, mask:vec2u, prec
         let l = to_light / dist;
         let ndotl = max(dot(n,l),0.0);
         if (ndotl <= 0.0 || dot(hit.geometric_normal,l) <= 0.0) { continue; }
-        if (rt_light_occluded(Ray(origin,l,RT_MIN_T,dist,RT_SHADOW_MASK,hit.cone_width,hit.cone_spread),j+1u,mask,precomputed)) { continue; }
+        if (rt_light_occluded(Ray(origin,l,RT_MIN_T,dist,RT_SHADOW_MASK,hit.cone_width,hit.cone_spread),j+1u,mask,precomputed,&cut)) { continue; }
         result += diffuse / PI * ndotl * pl.color.rgb *
             point_light_falloff(dist,r) * spot_factor(pl,l);
     }

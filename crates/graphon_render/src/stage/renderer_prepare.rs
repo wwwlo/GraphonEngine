@@ -359,6 +359,7 @@ impl Renderer {
             view_proj,
             internal_size.1,
         );
+        self.prepare_transport_links(uploads, snapshot, internal_size);
         let scene_prepare_ms = scene_prepare_start.elapsed().as_secs_f32() * 1000.0;
         self.last_prep_breakdown.scene_dynamic_ms =
             (scene_prepare_ms - self.last_prep_breakdown.scene_assets_ms).max(0.0);
@@ -427,6 +428,60 @@ impl Renderer {
         }
 
         view_proj
+    }
+
+    /// Publish this frame's link validity after current scene assets and RT geometry are prepared.
+    fn prepare_transport_links(
+        &mut self,
+        uploads: &mut FrameUploads,
+        snapshot: &RenderSnapshot,
+        internal_size: (u32, u32),
+    ) {
+        let cam = &snapshot.camera;
+        let raw_bytes = crate::resources::pt_accum_size(internal_size);
+        if self.resources.pt_sample.size() > raw_bytes {
+            // Ordered upload before this frame's trace. No mapped history or GPU fence.
+            let key = super::scene_keys::transport_scene_key(snapshot)
+                ^ self.resources.material_data_tex_version.rotate_left(17);
+            // The currently PREPARED acceleration structure, including changes to
+            // BLAS/TLAS, tessellation/LOD and material bindings. Never hash instances
+            // or retain/clobber their immutable extraction storage for this cache.
+            let arena = self.gi_proxy_cache.key;
+            let fwd = (-cam.inv_view.z_axis.truncate()).normalize_or_zero();
+            let cut = self.prev_camera_pos.is_none_or(|p| p.distance(cam.position) > 5.0);
+            let adaptive = self.resources.transport_publisher.is_none();
+            let previously_active = self.transport_prev.is_some();
+            let eligible = (!adaptive || (snapshot.pt_temporal_enabled && snapshot.pt_accum_enabled))
+                && !snapshot.shadows.dithering.strict_camera() && arena.is_some()
+                && self.tess_plan.is_empty() && !self.ray_scene.has_displacement()
+                && !self.resources.deformable_gpu.is_active()
+                && snapshot.skin_palette.is_empty() && snapshot.surface_graphs.is_empty()
+                && snapshot.sky_graph.is_none()
+                && snapshot.debug_view != crate::debug_view::DebugView::PathTrace
+                && (snapshot.indirect_enabled || snapshot.debug_view == crate::debug_view::DebugView::Indirect);
+            if let Some(publisher) = &self.resources.transport_publisher {
+                publisher.set_enabled(eligible);
+            }
+            let have_prior = eligible && !cut && !snapshot.reset_history && self.prev_view_proj.is_some()
+                && self.transport_prev.as_ref().is_some_and(|prev| {
+                    prev.lighting == key && prev.frame.checked_add(1) == Some(self.frame_index)
+                        && Some(prev.geometry) == arena && prev.forward.dot(fwd) >= 0.5
+                });
+            self.transport_prev = arena.filter(|_| eligible).map(|geometry| crate::resources::transport_links::History {
+                lighting: key, geometry, frame: self.frame_index, forward: fwd,
+            });
+            // Exact small integers in float storage; wrapping never aliases a skipped frame
+            // because CPU independently checks the untruncated consecutive frame number.
+            let stamp = (self.frame_index & 0x0f_ffff) as f32;
+            let diag = self.resources.pt_sample.usage().contains(wgpu::BufferUsages::COPY_SRC);
+            uploads.write_buffer(&self.resources.pt_sample, raw_bytes, frame_uniform_as_bytes(
+                &[stamp, have_prior as u32 as f32,
+                    if adaptive && !eligible && previously_active { -1.0 } else { eligible as u32 as f32 },
+                    diag as u32 as f32],
+            ));
+        } else {
+            self.transport_prev = None;
+        }
     }
 
     /// Джиттер TAA, frame/lights uniform'ы, параметры пост-стека (Beautify)

@@ -1,0 +1,321 @@
+frame,stage,pass,ms
+8,51,WebRay raygen path 0,0.172864
+8,51,WebRay traversal path 0 bounce 0,21.523712
+8,51,WebRay shading path 0 bounce 0,1.645408
+8,51,WebRay traversal path 0 bounce 1,8.238400
+8,51,WebRay shading path 0 bounce 1,5.429120
+8,51,WebRay traversal path 0 bounce 2,8.408928
+8,51,WebRay shading path 0 bounce 2,0.913760
+8,51,WebRay traversal path 0 bounce 3,8.127744
+8,51,WebRay shading path 0 bounce 3,5.397536
+8,51,WebRay raygen path 1,0.300576
+8,51,WebRay traversal path 1 bounce 0,8.696160
+8,51,WebRay shading path 1 bounce 0,0.980352
+8,51,WebRay traversal path 1 bounce 1,28.750175
+8,51,WebRay shading path 1 bounce 1,10.166624
+8,51,WebRay traversal path 1 bounce 2,8.413248
+8,51,WebRay shading path 1 bounce 2,0.918880
+8,51,WebRay traversal path 1 bounce 3,14.577664
+8,51,WebRay shading path 1 bounce 3,9.955488
+8,51,WebRay raygen path 2,0.298816
+8,51,WebRay traversal path 2 bounce 0,8.583936
+8,51,WebRay shading path 2 bounce 0,0.979936
+8,51,WebRay traversal path 2 bounce 1,21.450464
+8,51,WebRay shading path 2 bounce 1,9.531616
+8,51,WebRay traversal path 2 bounce 2,8.252736
+8,51,WebRay shading path 2 bounce 2,0.913408
+8,51,WebRay traversal path 2 bounce 3,8.222016
+8,51,WebRay shading path 2 bounce 3,5.396736
+8,51,WebRay raygen path 3,0.297312
+8,51,WebRay traversal path 3 bounce 0,8.506912
+8,51,WebRay shading path 3 bounce 0,0.982432
+8,51,WebRay traversal path 3 bounce 1,28.758144
+8,51,WebRay shading path 3 bounce 1,10.189216
+8,51,WebRay traversal path 3 bounce 2,8.170176
+8,51,WebRay shading path 3 bounce 2,0.911040
+8,51,WebRay traversal path 3 bounce 3,21.395967
+8,51,WebRay shading path 3 bounce 3,10.015488
+8,51,WebRay sample reduction,0.170528
+8,51,WebRay accumulation,0.104832
+8,51,pathtrace filter,0.421856
+8,51,pathtrace post,0.179840
+9,51,WebRay raygen path 0,0.172512
+9,51,WebRay traversal path 0 bounce 0,8.498784
+9,51,WebRay shading path 0 bounce 0,1.208384
+9,51,WebRay traversal path 0 bounce 1,15.486112
+9,51,WebRay shading path 0 bounce 1,5.399776
+9,51,WebRay traversal path 0 bounce 2,15.345856
+9,51,WebRay shading path 0 bounce 2,0.907168
+9,51,WebRay traversal path 0 bounce 3,8.228128
+9,51,WebRay shading path 0 bounce 3,5.404960
+9,51,WebRay raygen path 1,0.297792
+9,51,WebRay traversal path 1 bounce 0,8.629536
+9,51,WebRay shading path 1 bounce 0,0.980064
+9,51,WebRay traversal path 1 bounce 1,14.969344
+9,51,WebRay shading path 1 bounce 1,10.328192
+9,51,WebRay traversal path 1 bounce 2,8.396448
+9,51,WebRay shading path 1 bounce 2,0.912448
+9,51,WebRay traversal path 1 bounce 3,14.802400
+9,51,WebRay shading path 1 bounce 3,5.396736
+9,51,WebRay raygen path 2,0.299232
+9,51,WebRay traversal path 2 bounce 0,15.370816
+9,51,WebRay shading path 2 bounce 0,1.631296
+9,51,WebRay traversal path 2 bounce 1,8.568832
+9,51,WebRay shading path 2 bounce 1,5.432160
+9,51,WebRay traversal path 2 bounce 2,8.656320
+9,51,WebRay shading path 2 bounce 2,0.921312
+9,51,WebRay traversal path 2 bounce 3,8.252384
+9,51,WebRay shading path 2 bounce 3,5.409920
+9,51,WebRay raygen path 3,0.299392
+9,51,WebRay traversal path 3 bounce 0,8.548928
+9,51,WebRay shading path 3 bounce 0,0.983936
+9,51,WebRay traversal path 3 bounce 1,29.181503
+9,51,WebRay shading path 3 bounce 1,10.119936
+9,51,WebRay traversal path 3 bounce 2,8.408000
+9,51,WebRay shading path 3 bounce 2,1.538432
+9,51,WebRay traversal path 3 bounce 3,15.024032
+9,51,WebRay shading path 3 bounce 3,5.038752
+9,51,WebRay sample reduction,0.183488
+9,51,WebRay accumulation,0.355616
+9,51,pathtrace filter,0.604064
+9,51,pathtrace post,0.182208
+10,51,WebRay raygen path 0,0.175712
+10,51,WebRay traversal path 0 bounce 0,8.549376
+10,51,WebRay shading path 0 bounce 0,0.983168
+10,51,WebRay traversal path 0 bounce 1,8.618304
+10,51,WebRay shading path 0 bounce 1,5.436032
+10,51,WebRay traversal path 0 bounce 2,8.142848
+10,51,WebRay shading path 0 bounce 2,0.915328
+10,51,WebRay traversal path 0 bounce 3,28.495199
+10,51,WebRay shading path 0 bounce 3,9.629664
+10,51,WebRay raygen path 1,0.295648
+10,51,WebRay traversal path 1 bounce 0,8.625344
+10,51,WebRay shading path 1 bounce 0,0.977952
+10,51,WebRay traversal path 1 bounce 1,21.387808
+10,51,WebRay shading path 1 bounce 1,10.318784
+10,51,WebRay traversal path 1 bounce 2,8.391616
+10,51,WebRay shading path 1 bounce 2,0.908320
+10,51,WebRay traversal path 1 bounce 3,8.754912
+10,51,WebRay shading path 1 bounce 3,9.708128
+10,51,WebRay raygen path 2,0.299264
+10,51,WebRay traversal path 2 bounce 0,8.536928
+10,51,WebRay shading path 2 bounce 0,0.982048
+10,51,WebRay traversal path 2 bounce 1,21.582464
+10,51,WebRay shading path 2 bounce 1,10.343008
+10,51,WebRay traversal path 2 bounce 2,8.622304
+10,51,WebRay shading path 2 bounce 2,0.913216
+10,51,WebRay traversal path 2 bounce 3,14.693728
+10,51,WebRay shading path 2 bounce 3,9.762592
+10,51,WebRay raygen path 3,0.298784
+10,51,WebRay traversal path 3 bounce 0,8.547744
+10,51,WebRay shading path 3 bounce 0,0.978592
+10,51,WebRay traversal path 3 bounce 1,15.140416
+10,51,WebRay shading path 3 bounce 1,13.712000
+10,51,WebRay traversal path 3 bounce 2,28.853344
+10,51,WebRay shading path 3 bounce 2,1.181184
+10,51,WebRay traversal path 3 bounce 3,8.262976
+10,51,WebRay shading path 3 bounce 3,5.388224
+10,51,WebRay sample reduction,0.170016
+10,51,WebRay accumulation,0.105824
+10,51,pathtrace filter,0.420640
+10,51,pathtrace post,0.177504
+11,51,WebRay raygen path 0,0.172512
+11,51,WebRay traversal path 0 bounce 0,8.456768
+11,51,WebRay shading path 0 bounce 0,0.982912
+11,51,WebRay traversal path 0 bounce 1,21.751265
+11,51,WebRay shading path 0 bounce 1,10.154816
+11,51,WebRay traversal path 0 bounce 2,8.208864
+11,51,WebRay shading path 0 bounce 2,0.914624
+11,51,WebRay traversal path 0 bounce 3,14.694784
+11,51,WebRay shading path 0 bounce 3,9.989984
+11,51,WebRay raygen path 1,0.303456
+11,51,WebRay traversal path 1 bounce 0,8.735104
+11,51,WebRay shading path 1 bounce 0,0.982848
+11,51,WebRay traversal path 1 bounce 1,21.772160
+11,51,WebRay shading path 1 bounce 1,10.404672
+11,51,WebRay traversal path 1 bounce 2,8.466368
+11,51,WebRay shading path 1 bounce 2,0.909440
+11,51,WebRay traversal path 1 bounce 3,14.885216
+11,51,WebRay shading path 1 bounce 3,9.990496
+11,51,WebRay raygen path 2,0.299488
+11,51,WebRay traversal path 2 bounce 0,8.551040
+11,51,WebRay shading path 2 bounce 0,0.990208
+11,51,WebRay traversal path 2 bounce 1,14.867168
+11,51,WebRay shading path 2 bounce 1,10.365152
+11,51,WebRay traversal path 2 bounce 2,8.359072
+11,51,WebRay shading path 2 bounce 2,0.913760
+11,51,WebRay traversal path 2 bounce 3,14.620768
+11,51,WebRay shading path 2 bounce 3,5.403872
+11,51,WebRay raygen path 3,0.299040
+11,51,WebRay traversal path 3 bounce 0,8.813760
+11,51,WebRay shading path 3 bounce 0,1.545600
+11,51,WebRay traversal path 3 bounce 1,8.627104
+11,51,WebRay shading path 3 bounce 1,5.432544
+11,51,WebRay traversal path 3 bounce 2,8.413984
+11,51,WebRay shading path 3 bounce 2,0.913920
+11,51,WebRay traversal path 3 bounce 3,8.212960
+11,51,WebRay shading path 3 bounce 3,5.416736
+11,51,WebRay sample reduction,0.168800
+11,51,WebRay accumulation,0.111360
+11,51,pathtrace filter,0.422720
+11,51,pathtrace post,0.178272
+12,51,WebRay raygen path 0,0.173760
+12,51,WebRay traversal path 0 bounce 0,21.643520
+12,51,WebRay shading path 0 bounce 0,1.254432
+12,51,WebRay traversal path 0 bounce 1,8.565952
+12,51,WebRay shading path 0 bounce 1,5.431328
+12,51,WebRay traversal path 0 bounce 2,8.435072
+12,51,WebRay shading path 0 bounce 2,0.938400
+12,51,WebRay traversal path 0 bounce 3,8.308704
+12,51,WebRay shading path 0 bounce 3,5.401088
+12,51,WebRay raygen path 1,0.299008
+12,51,WebRay traversal path 1 bounce 0,8.607424
+12,51,WebRay shading path 1 bounce 0,1.209504
+12,51,WebRay traversal path 1 bounce 1,15.555360
+12,51,WebRay shading path 1 bounce 1,5.405504
+12,51,WebRay traversal path 1 bounce 2,15.484992
+12,51,WebRay shading path 1 bounce 2,0.914176
+12,51,WebRay traversal path 1 bounce 3,8.247264
+12,51,WebRay shading path 1 bounce 3,5.394400
+12,51,WebRay raygen path 2,0.302240
+12,51,WebRay traversal path 2 bounce 0,8.542464
+12,51,WebRay shading path 2 bounce 0,0.982976
+12,51,WebRay traversal path 2 bounce 1,14.923520
+12,51,WebRay shading path 2 bounce 1,10.395168
+12,51,WebRay traversal path 2 bounce 2,8.341952
+12,51,WebRay shading path 2 bounce 2,0.909824
+12,51,WebRay traversal path 2 bounce 3,14.750880
+12,51,WebRay shading path 2 bounce 3,5.386112
+12,51,WebRay raygen path 3,0.300096
+12,51,WebRay traversal path 3 bounce 0,15.096192
+12,51,WebRay shading path 3 bounce 0,1.374912
+12,51,WebRay traversal path 3 bounce 1,15.422080
+12,51,WebRay shading path 3 bounce 1,5.420192
+12,51,WebRay traversal path 3 bounce 2,15.207040
+12,51,WebRay shading path 3 bounce 2,0.921664
+12,51,WebRay traversal path 3 bounce 3,8.092416
+12,51,WebRay shading path 3 bounce 3,5.409024
+12,51,WebRay sample reduction,0.169440
+12,51,WebRay accumulation,0.105632
+12,51,pathtrace filter,0.421472
+12,51,pathtrace post,0.178048
+13,51,WebRay raygen path 0,0.172896
+13,51,WebRay traversal path 0 bounce 0,8.336800
+13,51,WebRay shading path 0 bounce 0,1.345824
+13,51,WebRay traversal path 0 bounce 1,15.548704
+13,51,WebRay shading path 0 bounce 1,5.425216
+13,51,WebRay traversal path 0 bounce 2,8.179040
+13,51,WebRay shading path 0 bounce 2,0.910304
+13,51,WebRay traversal path 0 bounce 3,8.095808
+13,51,WebRay shading path 0 bounce 3,5.408672
+13,51,WebRay raygen path 1,0.299584
+13,51,WebRay traversal path 1 bounce 0,8.657728
+13,51,WebRay shading path 1 bounce 0,0.982944
+13,51,WebRay traversal path 1 bounce 1,14.972928
+13,51,WebRay shading path 1 bounce 1,10.383296
+13,51,WebRay traversal path 1 bounce 2,8.274592
+13,51,WebRay shading path 1 bounce 2,0.909504
+13,51,WebRay traversal path 1 bounce 3,14.522432
+13,51,WebRay shading path 1 bounce 3,5.388128
+13,51,WebRay raygen path 2,0.297536
+13,51,WebRay traversal path 2 bounce 0,8.396608
+13,51,WebRay shading path 2 bounce 0,1.380096
+13,51,WebRay traversal path 2 bounce 1,15.718080
+13,51,WebRay shading path 2 bounce 1,5.434112
+13,51,WebRay traversal path 2 bounce 2,8.391712
+13,51,WebRay shading path 2 bounce 2,0.921472
+13,51,WebRay traversal path 2 bounce 3,8.155872
+13,51,WebRay shading path 2 bounce 3,5.391968
+13,51,WebRay raygen path 3,0.296032
+13,51,WebRay traversal path 3 bounce 0,8.448224
+13,51,WebRay shading path 3 bounce 0,0.980736
+13,51,WebRay traversal path 3 bounce 1,21.767200
+13,51,WebRay shading path 3 bounce 1,10.379840
+13,51,WebRay traversal path 3 bounce 2,8.343840
+13,51,WebRay shading path 3 bounce 2,0.915008
+13,51,WebRay traversal path 3 bounce 3,14.818656
+13,51,WebRay shading path 3 bounce 3,9.721216
+13,51,WebRay sample reduction,0.168288
+13,51,WebRay accumulation,0.110336
+13,51,pathtrace filter,0.421248
+13,51,pathtrace post,0.177888
+14,51,WebRay raygen path 0,0.173760
+14,51,WebRay traversal path 0 bounce 0,8.430464
+14,51,WebRay shading path 0 bounce 0,0.984000
+14,51,WebRay traversal path 0 bounce 1,21.709087
+14,51,WebRay shading path 0 bounce 1,10.149504
+14,51,WebRay traversal path 0 bounce 2,8.256864
+14,51,WebRay shading path 0 bounce 2,0.911968
+14,51,WebRay traversal path 0 bounce 3,14.811616
+14,51,WebRay shading path 0 bounce 3,9.987200
+14,51,WebRay raygen path 1,0.294560
+14,51,WebRay traversal path 1 bounce 0,8.474144
+14,51,WebRay shading path 1 bounce 0,0.984032
+14,51,WebRay traversal path 1 bounce 1,15.293568
+14,51,WebRay shading path 1 bounce 1,5.091872
+14,51,WebRay traversal path 1 bounce 2,8.116288
+14,51,WebRay shading path 1 bounce 2,1.144864
+14,51,WebRay traversal path 1 bounce 3,7.905376
+14,51,WebRay shading path 1 bounce 3,5.048640
+14,51,WebRay raygen path 2,0.379648
+14,51,WebRay traversal path 2 bounce 0,8.221376
+14,51,WebRay shading path 2 bounce 0,0.987264
+14,51,WebRay traversal path 2 bounce 1,8.162784
+14,51,WebRay shading path 2 bounce 1,5.082912
+14,51,WebRay traversal path 2 bounce 2,7.867680
+14,51,WebRay shading path 2 bounce 2,0.920576
+14,51,WebRay traversal path 2 bounce 3,7.804416
+14,51,WebRay shading path 2 bounce 3,5.067680
+14,51,WebRay raygen path 3,0.297824
+14,51,WebRay traversal path 3 bounce 0,8.291200
+14,51,WebRay shading path 3 bounce 0,0.979616
+14,51,WebRay traversal path 3 bounce 1,8.139968
+14,51,WebRay shading path 3 bounce 1,5.094592
+14,51,WebRay traversal path 3 bounce 2,8.011648
+14,51,WebRay shading path 3 bounce 2,0.915648
+14,51,WebRay traversal path 3 bounce 3,7.889344
+14,51,WebRay shading path 3 bounce 3,5.042016
+14,51,WebRay sample reduction,0.167616
+14,51,WebRay accumulation,0.106304
+14,51,pathtrace filter,0.421056
+14,51,pathtrace post,0.180448
+15,51,WebRay raygen path 0,0.172704
+15,51,WebRay traversal path 0 bounce 0,8.049856
+15,51,WebRay shading path 0 bounce 0,0.982240
+15,51,WebRay traversal path 0 bounce 1,8.229248
+15,51,WebRay shading path 0 bounce 1,5.093600
+15,51,WebRay traversal path 0 bounce 2,8.011872
+15,51,WebRay shading path 0 bounce 2,0.909472
+15,51,WebRay traversal path 0 bounce 3,7.950848
+15,51,WebRay shading path 0 bounce 3,5.051712
+15,51,WebRay raygen path 1,0.299936
+15,51,WebRay traversal path 1 bounce 0,8.327968
+15,51,WebRay shading path 1 bounce 0,0.981024
+15,51,WebRay traversal path 1 bounce 1,8.128384
+15,51,WebRay shading path 1 bounce 1,5.083328
+15,51,WebRay traversal path 1 bounce 2,8.007328
+15,51,WebRay shading path 1 bounce 2,0.907072
+15,51,WebRay traversal path 1 bounce 3,7.919456
+15,51,WebRay shading path 1 bounce 3,5.052640
+15,51,WebRay raygen path 2,0.299392
+15,51,WebRay traversal path 2 bounce 0,8.763712
+15,51,WebRay shading path 2 bounce 0,0.988320
+15,51,WebRay traversal path 2 bounce 1,8.345248
+15,51,WebRay shading path 2 bounce 1,5.093632
+15,51,WebRay traversal path 2 bounce 2,7.984288
+15,51,WebRay shading path 2 bounce 2,0.914272
+15,51,WebRay traversal path 2 bounce 3,8.006144
+15,51,WebRay shading path 2 bounce 3,5.224736
+15,51,WebRay raygen path 3,0.298240
+15,51,WebRay traversal path 3 bounce 0,8.126816
+15,51,WebRay shading path 3 bounce 0,0.987520
+15,51,WebRay traversal path 3 bounce 1,8.168416
+15,51,WebRay shading path 3 bounce 1,5.096288
+15,51,WebRay traversal path 3 bounce 2,7.883360
+15,51,WebRay shading path 3 bounce 2,0.919744
+15,51,WebRay traversal path 3 bounce 3,7.976448
+15,51,WebRay shading path 3 bounce 3,5.080800
+15,51,WebRay sample reduction,0.167200
+15,51,WebRay accumulation,0.110208
+15,51,pathtrace filter,0.421600
+15,51,pathtrace post,0.179328

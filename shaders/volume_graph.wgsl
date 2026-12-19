@@ -159,11 +159,8 @@ fn volume_lighting(world: vec3f, rd: vec3f, g: f32, frag_pos: vec4f, frag_uv: ve
     return lighting;
 }
 
-@fragment
-fn fs_volume(in: VsOut) -> VolumeOut {
-    let dims=textureDimensions(g_depth);
-    let pix=vec2i(clamp(in.uv*vec2f(dims),vec2f(0.0),vec2f(dims)-vec2f(1.0)));
-    let depth=textureLoad(g_depth,pix,0);
+struct VolumeRay { ro: vec3f, rd: vec3f, scale: f32, start: f32, limit: f32, }
+fn volume_ray(in: VsOut) -> VolumeRay {
     // Reconstruct the pixel ray from the projection contract. In orthographic
     // mode each pixel has a different origin; the camera position is NOT the ray origin.
     let ray_view=frustum_ray_view(in.uv);
@@ -181,11 +178,19 @@ fn fs_volume(in: VsOut) -> VolumeOut {
 
     // Linear depth is view-space Z distance, not length along a perspective ray.
     // Convert by the ray's (unnormalized) view-space length for both camera types.
-    var t0=max(hit.x,max(frame.misc.x*ray_scale,0.0));
-    var t1=min(hit.y,frame.misc.y*ray_scale);
-    if (depth < 1.0) {
-        t1=min(t1,linear_depth(depth)*ray_scale);
-    }
+    return VolumeRay(ro,rd,ray_scale,max(hit.x,max(frame.misc.x*ray_scale,0.0)),min(hit.y,frame.misc.y*ray_scale));
+}
+
+fn volume_clipped_end(limit: f32, ray_scale: f32, depth: f32) -> f32 {
+    if (depth < 1.0) { return min(limit,linear_depth(depth)*ray_scale); }
+    return limit;
+}
+
+fn volume_integrate(in: VsOut, pix: vec2i, depth: f32, ray: VolumeRay) -> VolumeOut {
+    let ro=ray.ro;
+    let rd=ray.rd;
+    let t0=ray.start;
+    let t1=volume_clipped_end(ray.limit,ray.scale,depth);
     if (t1 <= t0) { return VolumeOut(vec4f(0.0),0.0); }
 
     let steps=clamp(i32(volume_params.settings.x+0.5),4,64);
@@ -214,4 +219,11 @@ fn fs_volume(in: VsOut) -> VolumeOut {
     }
     let opacity=clamp(1.0-trans,0.0,1.0);
     return VolumeOut(vec4f(radiance,opacity),opacity);
+}
+
+@fragment
+fn fs_volume(in: VsOut) -> VolumeOut {
+    let dims=textureDimensions(g_depth);
+    let pix=vec2i(clamp(in.uv*vec2f(dims),vec2f(0.0),vec2f(dims)-vec2f(1.0)));
+    return volume_integrate(in, pix, textureLoad(g_depth,pix,0),volume_ray(in));
 }

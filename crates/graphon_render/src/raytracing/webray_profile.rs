@@ -1,0 +1,327 @@
+//! Pass-boundary GPU timestamps for the actual G-buffer WebRay estimator.
+//! The default megakernel remains the shipping path. Never infer timings
+//! inside that dispatch from another renderer or from CPU encoding time.
+use crate::{resources::FrameResources, stage::FrameContext};
+use std::sync::{atomic::Ordering, Mutex, OnceLock};
+const PATHS: u32 = 4;
+const INTERSECTIONS: u32 = 4;
+const STAMPS: u32 = PATHS * (1 + 2 * INTERSECTIONS) + 2; // reduction and temporal resolve
+const PATH_BYTES: u64 = 80;
+const HIT_BYTES: u64 = 96;
+const MAX_SCRATCH: u64 = 256 << 20;
+const ENTRIES: [&str; 5] = [
+    "wr_first",
+    "wr_next",
+    "wr_intersect",
+    "wr_shade",
+    "wr_reduce",
+];
+const WGSL: &str = include_str!("../../../../shaders/webray_profile.wgsl");
+const BASE: &str = include_str!("../../../../shaders/pathtrace.wgsl");
+
+fn on(key: &str) -> bool {
+    std::env::var_os(key).is_some_and(|v| v == "1")
+}
+
+pub(crate) struct Runtime {
+    requested: bool,
+    compatible: bool,
+    device: wgpu::Device,
+    variants: [OnceLock<Result<Pipelines, String>>; 2],
+    scratch: Mutex<Option<Scratch>>,
+}
+impl Runtime {
+    pub fn new(device: &wgpu::Device) -> Self {
+        Self {
+            requested: on("GRAPHON_WEBRAY_PROFILE"),
+            compatible: !on("GRAPHON_TRANSPORT_REUSE")
+                && !on("GRAPHON_GI_ADAPTIVE")
+                && std::env::var_os("GRAPHON_PATH_AUDIT").is_none(),
+            device: device.clone(),
+            variants: Default::default(),
+            scratch: Default::default(),
+        }
+    }
+    /// Reserve all query pairs atomically so concurrent encoders cannot leave
+    /// half a breakdown reported as complete. Last pair times the real resolve.
+    pub fn encode<'a>(&self, ctx: &mut FrameContext<'a>) -> Option<ResolveStamp<'a>> {
+        if !self.requested {
+            return None;
+        }
+        if !self.compatible {
+            ctx.note_pass("WebRay detail unavailable: reuse/adaptive/audit active; fused trace");
+            return None;
+        }
+        let Some(timer) = ctx.gpu_timer else {
+            ctx.note_pass(
+                "WebRay detail unavailable: GPU timestamps disabled/unsupported; fused trace",
+            );
+            return None;
+        };
+        let (w, h) = ctx.target_size;
+        let pixels = u64::from(w) * u64::from(h);
+        if !fits(pixels, &self.device.limits()) || ctx.resources.rt.size != (w, h) {
+            ctx.note_pass("WebRay detail unavailable: scratch/target limit; fused trace");
+            return None;
+        }
+        let triangles = ctx.snapshot.ray_backend.uses_triangles();
+        let pipeline = self.variants[usize::from(triangles)].get_or_init(|| {
+            let result = Pipelines::new(&self.device, ctx.resources, triangles);
+            if let Err(e) = &result {
+                log::warn!("WebRay profile unavailable: {e}");
+            }
+            result
+        });
+        let Ok(p) = pipeline else {
+            ctx.note_pass("WebRay detail unavailable: pipeline validation; fused trace");
+            return None;
+        };
+        let Ok(mut next) = timer
+            .cursor
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |i| {
+                i.checked_add(STAMPS * 2).filter(|n| *n <= timer.capacity)
+            })
+        else {
+            ctx.note_pass("WebRay detail unavailable: timestamp capacity; fused trace");
+            return None;
+        };
+        let mut locked = self.scratch.lock().expect("WebRay profiler scratch");
+        if locked.as_ref().map(|s| s.pixels) != Some(pixels) {
+            *locked = Some(Scratch::new(&self.device, pixels));
+        }
+        let group = p.group(
+            &self.device,
+            ctx.resources,
+            locked.as_ref().expect("WebRay scratch"),
+        );
+        let mut dispatch = |stage: usize, label: String| {
+            let index = next;
+            next += 2;
+            ctx.report.note_pass_gpu(label.clone(), Some(index / 2));
+            let mut pass = ctx
+                .encoder
+                .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some(&label),
+                    timestamp_writes: Some(stamp(timer.query_set, index)),
+                });
+            pass.set_pipeline(&p.pipelines[stage]);
+            pass.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
+            pass.set_bind_group(1, &group, &[]);
+            if let Some(native) = &ctx.resources.native_rt {
+                pass.set_bind_group(2, &native.group, &[]);
+            }
+            pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+        };
+        for path in 0..PATHS {
+            dispatch(usize::from(path != 0), format!("WebRay raygen path {path}"));
+            for bounce in 0..INTERSECTIONS {
+                dispatch(2, format!("WebRay traversal path {path} bounce {bounce}"));
+                dispatch(3, format!("WebRay shading path {path} bounce {bounce}"));
+            }
+        }
+        dispatch(4, "WebRay sample reduction".into());
+        Some(ResolveStamp {
+            query: timer.query_set,
+            index: next,
+        })
+    }
+}
+pub(crate) struct ResolveStamp<'a> {
+    query: &'a wgpu::QuerySet,
+    index: u32,
+}
+impl<'a> ResolveStamp<'a> {
+    pub fn begin(self, ctx: &mut FrameContext<'a>) -> wgpu::ComputePassTimestampWrites<'a> {
+        ctx.report
+            .note_pass_gpu("WebRay accumulation", Some(self.index / 2));
+        stamp(self.query, self.index)
+    }
+}
+fn stamp(query_set: &wgpu::QuerySet, index: u32) -> wgpu::ComputePassTimestampWrites<'_> {
+    wgpu::ComputePassTimestampWrites {
+        query_set,
+        beginning_of_pass_write_index: Some(index),
+        end_of_pass_write_index: Some(index + 1),
+    }
+}
+fn fits(pixels: u64, l: &wgpu::Limits) -> bool {
+    let limit = l
+        .max_buffer_size
+        .min(u64::from(l.max_storage_buffer_binding_size));
+    pixels > 0 && pixels <= MAX_SCRATCH / (PATH_BYTES + HIT_BYTES) && pixels <= limit / HIT_BYTES
+}
+struct Scratch {
+    pixels: u64,
+    paths: wgpu::Buffer,
+    hits: wgpu::Buffer,
+}
+impl Scratch {
+    fn new(device: &wgpu::Device, pixels: u64) -> Self {
+        let buffer = |label, stride| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: pixels * stride,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            })
+        };
+        Self {
+            pixels,
+            paths: buffer("WebRay profiler paths", PATH_BYTES),
+            hits: buffer("WebRay profiler hits", HIT_BYTES),
+        }
+    }
+}
+struct Pipelines {
+    layout: wgpu::BindGroupLayout,
+    pipelines: Vec<wgpu::ComputePipeline>,
+}
+impl Pipelines {
+    fn new(device: &wgpu::Device, r: &FrameResources, triangles: bool) -> Result<Self, String> {
+        use wgpu::*;
+        let guard = device.push_error_scope(ErrorFilter::Validation);
+        let storage = |binding, read_only| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let tex = |binding, sample_type| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::COMPUTE,
+            ty: BindingType::Texture {
+                sample_type,
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let float = TextureSampleType::Float { filterable: false };
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("WebRay detailed profiler"),
+            entries: &[
+                tex(3, TextureSampleType::Depth),
+                tex(4, float),
+                tex(5, float),
+                storage(6, false),
+                storage(9, true),
+                storage(31, false),
+                storage(32, false),
+            ],
+        });
+        let native = r.native_rt.as_ref();
+        let layouts = crate::raytracing::hardware::trace_layouts(
+            &r.bgl_frame_compute,
+            &layout,
+            native.map(|n| &n.layout),
+        );
+        let pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("WebRay detailed profiler"),
+            bind_group_layouts: &layouts,
+            immediate_size: 0,
+        });
+        let mut src = crate::resources::resolve_ray_source(BASE, triangles);
+        src.push_str(WGSL);
+        if triangles && native.is_some() {
+            src = crate::resources::native_ray_source(src);
+        }
+        let src = crate::resources::ray_material_source(device, src);
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("WebRay staged GI"),
+            source: ShaderSource::Wgsl(src.into()),
+        });
+        let pipelines = ENTRIES
+            .into_iter()
+            .map(|entry| {
+                device.create_compute_pipeline(&ComputePipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&pl),
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            })
+            .collect();
+        if let Some(e) = crate::resources::captured_validation_error(device, guard) {
+            return Err(e);
+        }
+        Ok(Self { layout, pipelines })
+    }
+    fn group(&self, d: &wgpu::Device, r: &FrameResources, s: &Scratch) -> wgpu::BindGroup {
+        use wgpu::{BindGroupEntry as E, BindingResource::TextureView as V};
+        d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("WebRay G-buffer / paths"),
+            layout: &self.layout,
+            entries: &[
+                E {
+                    binding: 3,
+                    resource: V(&r.rt.depth),
+                },
+                E {
+                    binding: 4,
+                    resource: V(&r.rt.gbuffer0),
+                },
+                E {
+                    binding: 5,
+                    resource: V(&r.rt.gbuffer1),
+                },
+                E {
+                    binding: 6,
+                    resource: r.pt_sample.as_entire_binding(),
+                },
+                E {
+                    binding: 9,
+                    resource: r.gi_proxy_buffer.as_entire_binding(),
+                },
+                E {
+                    binding: 31,
+                    resource: s.paths.as_entire_binding(),
+                },
+                E {
+                    binding: 32,
+                    resource: s.hits.as_entire_binding(),
+                },
+            ],
+        })
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn webray_profile_stages_validate_proxy_software_and_native() {
+        for (triangles, native) in [(false, false), (true, false), (true, true)] {
+            let mut src = crate::resources::resolve_ray_source(BASE, triangles);
+            src.push_str(WGSL);
+            if native {
+                src = crate::resources::native_ray_source(src);
+            }
+            let module = naga::front::wgsl::parse_str(&src)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .expect("WebRay staged shader");
+            for entry in ENTRIES {
+                assert!(module.entry_points.iter().any(|e| e.name == entry));
+            }
+            assert!(src.contains(&format!("const PT_INDIRECT_RAYS: u32 = {PATHS}u;")));
+            assert!(src.contains(&format!("const MAX_BOUNCES: u32 = {INTERSECTIONS}u;")));
+        }
+    }
+    #[test]
+    fn webray_profile_scratch_and_query_budget_are_bounded() {
+        let l = wgpu::Limits::default();
+        assert!(fits(1280 * 720, &l));
+        assert!(!fits(0, &l));
+        assert!(!fits(3840 * 2160, &l));
+        assert_eq!(STAMPS, 38);
+    }
+}

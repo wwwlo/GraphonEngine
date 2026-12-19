@@ -1,0 +1,37 @@
+{
+  "source": "profiler_history(20261219-070705).csv",
+  "role": "user-provided historical context, not feature A/B",
+  "frames": [
+    2894,
+    3193
+  ],
+  "rows": 300,
+  "nonzero_gpu_pairs": 82,
+  "zero_gpu_rows_omitted_from_gpu_percentiles": 218,
+  "percentile": "nearest rank on positive values",
+  "gpu_ms": {
+    "p50": 653.35,
+    "p95": 795.721,
+    "max": 917.106
+  },
+  "st_path_trace_gpu": {
+    "p50": 645.294,
+    "p95": 787.976,
+    "max": 908.87
+  },
+  "all_300_zero": [
+    "rt_blas_count",
+    "rt_blas_nodes",
+    "rt_triangles",
+    "rt_tlas_nodes",
+    "rt_instances",
+    "rt_arena_bytes",
+    "rt_geometry_upload_bytes",
+    "rt_build_jobs"
+  ],
+  "frame_dt_ms_all_rows": {
+    "p50": 24.785,
+    "p95": 790.505
+  },
+  "limits": "No shader subpass costs, backend flag, scene, camera, scale or feature flags in this historical CSV."
+}

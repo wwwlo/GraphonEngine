@@ -1,0 +1,7 @@
+trial,frame,target,nonfinite_pixels,format,entire_target_bit_identical
+1,0006,fogged,138,Rg11b10Ufloat,True
+1,0006,light_buffer,136,Rg11b10Ufloat,True
+1,0007,fogged,156,Rg11b10Ufloat,True
+1,0007,light_buffer,147,Rg11b10Ufloat,True
+1,0009,fogged,158,Rg11b10Ufloat,True
+1,0009,light_buffer,147,Rg11b10Ufloat,True

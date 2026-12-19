@@ -1,0 +1,355 @@
+frame,stage,pass,ms
+3,0,"cull early",0.005088
+3,2,"depth_prepass",0.001024
+3,6,"foliage shadow hierarchy",0.005120
+3,6,"shadow cull",0.007616
+3,8,"point shadow face 0",0.016384
+3,8,"point shadow face 1",0.009216
+3,8,"point shadow face 2",0.009216
+3,8,"point shadow face 3",0.012288
+3,8,"point shadow face 4",0.006144
+3,8,"point shadow face 5",0.010240
+3,12,"gbuffer",0.007168
+3,16,"composite depth",0.001024
+3,17,"depth pyramid seed",0.003552
+3,17,"depth pyramid downsample 1",0.003360
+3,17,"depth pyramid downsample 2",0.003776
+3,17,"depth pyramid downsample 3",0.004160
+3,17,"depth pyramid downsample 4",0.003520
+3,17,"depth pyramid downsample 5",0.003808
+3,20,"gtao main",0.023776
+3,20,"gtao denoise",0.004896
+3,20,"gtao denoise final",0.004480
+3,22,"contact shadow combine",0.004096
+3,26,"deferred light",0.005120
+3,28,"sky",0.001024
+3,30,"indirect apply",0.002048
+3,31,"ssr",0.004096
+3,31,"ssr zero",0.002592
+3,31,"ssr compact",0.004032
+3,31,"ssr fallback",0.006720
+3,32,"ssr accumulate",0.005120
+3,33,"gi trace",0.002048
+3,34,"gi apply",0.006144
+3,40,"fog scatter",0.005920
+3,40,"fog apply",0.018432
+3,50,"taa",0.003072
+3,51,"WebRay raygen path 0",0.004128
+3,51,"WebRay traversal path 0 bounce 0",0.010080
+3,51,"WebRay shading path 0 bounce 0",0.011488
+3,51,"WebRay traversal path 0 bounce 1",0.009728
+3,51,"WebRay shading path 0 bounce 1",0.011552
+3,51,"WebRay traversal path 0 bounce 2",0.010240
+3,51,"WebRay shading path 0 bounce 2",0.011456
+3,51,"WebRay traversal path 0 bounce 3",0.010016
+3,51,"WebRay shading path 0 bounce 3",0.011104
+3,51,"WebRay raygen path 1",0.003648
+3,51,"WebRay traversal path 1 bounce 0",0.009856
+3,51,"WebRay shading path 1 bounce 0",0.011488
+3,51,"WebRay traversal path 1 bounce 1",0.010752
+3,51,"WebRay shading path 1 bounce 1",0.011520
+3,51,"WebRay traversal path 1 bounce 2",0.010208
+3,51,"WebRay shading path 1 bounce 2",0.011296
+3,51,"WebRay traversal path 1 bounce 3",0.010080
+3,51,"WebRay shading path 1 bounce 3",0.011328
+3,51,"WebRay raygen path 2",0.003968
+3,51,"WebRay traversal path 2 bounce 0",0.010176
+3,51,"WebRay shading path 2 bounce 0",0.011296
+3,51,"WebRay traversal path 2 bounce 1",0.010016
+3,51,"WebRay shading path 2 bounce 1",0.011392
+3,51,"WebRay traversal path 2 bounce 2",0.010336
+3,51,"WebRay shading path 2 bounce 2",0.011648
+3,51,"WebRay traversal path 2 bounce 3",0.010048
+3,51,"WebRay shading path 2 bounce 3",0.012064
+3,51,"WebRay raygen path 3",0.004320
+3,51,"WebRay traversal path 3 bounce 0",0.009632
+3,51,"WebRay shading path 3 bounce 0",0.011776
+3,51,"WebRay traversal path 3 bounce 1",0.010432
+3,51,"WebRay shading path 3 bounce 1",0.011424
+3,51,"WebRay traversal path 3 bounce 2",0.009696
+3,51,"WebRay shading path 3 bounce 2",0.011936
+3,51,"WebRay traversal path 3 bounce 3",0.009632
+3,51,"WebRay shading path 3 bounce 3",0.010880
+3,51,"WebRay sample reduction",0.003616
+3,51,"WebRay accumulation",0.005056
+3,51,"pathtrace filter",0.048544
+3,51,"pathtrace post",0.024992
+3,54,"bloom down 0",0.002048
+3,54,"bloom down 1",0.002048
+3,54,"bloom down 2",0.002048
+3,54,"bloom down 3",0.002048
+3,54,"bloom down 4",0.002048
+3,55,"bloom up 0",0.002048
+3,55,"bloom up 1",0.002048
+3,55,"bloom up 2",0.002048
+3,55,"bloom up 3",0.002048
+3,58,"post composite",0.002048
+3,59,"dlaa edge",0.001024
+3,60,"dlaa fuse",0.002048
+3,64,"cas sharpen",0.001024
+3,66,"blit passthrough",0.002048
+4,0,"cull early",0.005376
+4,6,"foliage shadow hierarchy",0.006144
+4,6,"shadow cull",0.007328
+4,8,"point shadow face 0",0.017408
+4,8,"point shadow face 1",0.010240
+4,8,"point shadow face 2",0.010240
+4,8,"point shadow face 3",0.013312
+4,8,"point shadow face 4",0.006144
+4,8,"point shadow face 5",0.010240
+4,12,"gbuffer",0.007168
+4,16,"composite depth",0.001024
+4,17,"depth pyramid seed",0.003264
+4,17,"depth pyramid downsample 1",0.002912
+4,17,"depth pyramid downsample 2",0.003680
+4,17,"depth pyramid downsample 3",0.004160
+4,17,"depth pyramid downsample 4",0.003520
+4,17,"depth pyramid downsample 5",0.003872
+4,20,"gtao main",0.023744
+4,20,"gtao denoise",0.004704
+4,20,"gtao denoise final",0.004480
+4,22,"contact shadow combine",0.004096
+4,26,"deferred light",0.005120
+4,28,"sky",0.002048
+4,30,"indirect apply",0.002048
+4,31,"ssr",0.005120
+4,31,"ssr zero",0.002912
+4,31,"ssr compact",0.003264
+4,31,"ssr fallback",0.007104
+4,32,"ssr accumulate",0.004096
+4,33,"gi trace",0.001024
+4,34,"gi apply",0.006144
+4,40,"fog scatter",0.006048
+4,40,"fog apply",0.019456
+4,50,"taa",0.004096
+4,51,"WebRay raygen path 0",0.004000
+4,51,"WebRay traversal path 0 bounce 0",0.010560
+4,51,"WebRay shading path 0 bounce 0",0.011712
+4,51,"WebRay traversal path 0 bounce 1",0.010368
+4,51,"WebRay shading path 0 bounce 1",0.011648
+4,51,"WebRay traversal path 0 bounce 2",0.010432
+4,51,"WebRay shading path 0 bounce 2",0.011744
+4,51,"WebRay traversal path 0 bounce 3",0.009568
+4,51,"WebRay shading path 0 bounce 3",0.011264
+4,51,"WebRay raygen path 1",0.003584
+4,51,"WebRay traversal path 1 bounce 0",0.010752
+4,51,"WebRay shading path 1 bounce 0",0.011488
+4,51,"WebRay traversal path 1 bounce 1",0.010112
+4,51,"WebRay shading path 1 bounce 1",0.011456
+4,51,"WebRay traversal path 1 bounce 2",0.010272
+4,51,"WebRay shading path 1 bounce 2",0.011328
+4,51,"WebRay traversal path 1 bounce 3",0.010048
+4,51,"WebRay shading path 1 bounce 3",0.011328
+4,51,"WebRay raygen path 2",0.004704
+4,51,"WebRay traversal path 2 bounce 0",0.009664
+4,51,"WebRay shading path 2 bounce 0",0.012064
+4,51,"WebRay traversal path 2 bounce 1",0.010432
+4,51,"WebRay shading path 2 bounce 1",0.011744
+4,51,"WebRay traversal path 2 bounce 2",0.010048
+4,51,"WebRay shading path 2 bounce 2",0.011424
+4,51,"WebRay traversal path 2 bounce 3",0.010016
+4,51,"WebRay shading path 2 bounce 3",0.011264
+4,51,"WebRay raygen path 3",0.004000
+4,51,"WebRay traversal path 3 bounce 0",0.009696
+4,51,"WebRay shading path 3 bounce 0",0.010880
+4,51,"WebRay traversal path 3 bounce 1",0.009696
+4,51,"WebRay shading path 3 bounce 1",0.011808
+4,51,"WebRay traversal path 3 bounce 2",0.009504
+4,51,"WebRay shading path 3 bounce 2",0.010784
+4,51,"WebRay traversal path 3 bounce 3",0.009888
+4,51,"WebRay shading path 3 bounce 3",0.010944
+4,51,"WebRay sample reduction",0.003584
+4,51,"WebRay accumulation",0.005536
+4,51,"pathtrace filter",0.048384
+4,51,"pathtrace post",0.025920
+4,54,"bloom down 0",0.003072
+4,54,"bloom down 1",0.002048
+4,54,"bloom down 2",0.002048
+4,54,"bloom down 3",0.002048
+4,54,"bloom down 4",0.002048
+4,55,"bloom up 0",0.003072
+4,55,"bloom up 1",0.003072
+4,55,"bloom up 2",0.002048
+4,55,"bloom up 3",0.003072
+4,58,"post composite",0.002048
+4,59,"dlaa edge",0.002048
+4,60,"dlaa fuse",0.001024
+4,64,"cas sharpen",0.002048
+4,66,"blit passthrough",0.001024
+5,0,"cull early",0.005120
+5,2,"depth_prepass",0.001024
+5,6,"foliage shadow hierarchy",0.006144
+5,6,"shadow cull",0.007360
+5,8,"point shadow face 0",0.017408
+5,8,"point shadow face 1",0.010240
+5,8,"point shadow face 2",0.009216
+5,8,"point shadow face 3",0.014336
+5,8,"point shadow face 4",0.007168
+5,8,"point shadow face 5",0.010240
+5,12,"gbuffer",0.007168
+5,16,"composite depth",0.001024
+5,17,"depth pyramid seed",0.003840
+5,17,"depth pyramid downsample 1",0.003360
+5,17,"depth pyramid downsample 2",0.003168
+5,17,"depth pyramid downsample 3",0.002912
+5,17,"depth pyramid downsample 4",0.003712
+5,17,"depth pyramid downsample 5",0.003296
+5,20,"gtao main",0.023616
+5,20,"gtao denoise",0.004608
+5,20,"gtao denoise final",0.004416
+5,22,"contact shadow combine",0.005056
+5,26,"deferred light",0.005120
+5,28,"sky",0.001024
+5,30,"indirect apply",0.001024
+5,31,"ssr",0.005024
+5,31,"ssr zero",0.002720
+5,31,"ssr compact",0.006080
+5,31,"ssr fallback",0.006720
+5,32,"ssr accumulate",0.005120
+5,33,"gi trace",0.001024
+5,34,"gi apply",0.006144
+5,40,"fog scatter",0.005536
+5,40,"fog apply",0.018432
+5,50,"taa",0.004096
+5,51,"WebRay raygen path 0",0.003808
+5,51,"WebRay traversal path 0 bounce 0",0.010016
+5,51,"WebRay shading path 0 bounce 0",0.011040
+5,51,"WebRay traversal path 0 bounce 1",0.009888
+5,51,"WebRay shading path 0 bounce 1",0.011968
+5,51,"WebRay traversal path 0 bounce 2",0.009696
+5,51,"WebRay shading path 0 bounce 2",0.011328
+5,51,"WebRay traversal path 0 bounce 3",0.009792
+5,51,"WebRay shading path 0 bounce 3",0.011328
+5,51,"WebRay raygen path 1",0.003936
+5,51,"WebRay traversal path 1 bounce 0",0.009952
+5,51,"WebRay shading path 1 bounce 0",0.011360
+5,51,"WebRay traversal path 1 bounce 1",0.009952
+5,51,"WebRay shading path 1 bounce 1",0.011200
+5,51,"WebRay traversal path 1 bounce 2",0.009952
+5,51,"WebRay shading path 1 bounce 2",0.011232
+5,51,"WebRay traversal path 1 bounce 3",0.010016
+5,51,"WebRay shading path 1 bounce 3",0.011296
+5,51,"WebRay raygen path 2",0.004032
+5,51,"WebRay traversal path 2 bounce 0",0.010240
+5,51,"WebRay shading path 2 bounce 0",0.011424
+5,51,"WebRay traversal path 2 bounce 1",0.010208
+5,51,"WebRay shading path 2 bounce 1",0.011328
+5,51,"WebRay traversal path 2 bounce 2",0.009792
+5,51,"WebRay shading path 2 bounce 2",0.011488
+5,51,"WebRay traversal path 2 bounce 3",0.009696
+5,51,"WebRay shading path 2 bounce 3",0.010848
+5,51,"WebRay raygen path 3",0.004224
+5,51,"WebRay traversal path 3 bounce 0",0.010400
+5,51,"WebRay shading path 3 bounce 0",0.011488
+5,51,"WebRay traversal path 3 bounce 1",0.009824
+5,51,"WebRay shading path 3 bounce 1",0.011456
+5,51,"WebRay traversal path 3 bounce 2",0.009760
+5,51,"WebRay shading path 3 bounce 2",0.011072
+5,51,"WebRay traversal path 3 bounce 3",0.009984
+5,51,"WebRay shading path 3 bounce 3",0.011328
+5,51,"WebRay sample reduction",0.002624
+5,51,"WebRay accumulation",0.005536
+5,51,"pathtrace filter",0.048448
+5,51,"pathtrace post",0.024448
+5,54,"bloom down 0",0.002048
+5,54,"bloom down 1",0.003072
+5,54,"bloom down 2",0.002048
+5,54,"bloom down 3",0.002048
+5,54,"bloom down 4",0.002048
+5,55,"bloom up 0",0.002048
+5,55,"bloom up 1",0.002048
+5,55,"bloom up 2",0.002048
+5,55,"bloom up 3",0.002048
+5,58,"post composite",0.002048
+5,59,"dlaa edge",0.001024
+5,60,"dlaa fuse",0.002048
+5,64,"cas sharpen",0.001024
+5,66,"blit passthrough",0.002048
+6,0,"cull early",0.004992
+6,6,"foliage shadow hierarchy",0.006144
+6,6,"shadow cull",0.007392
+6,8,"point shadow face 0",0.017408
+6,8,"point shadow face 1",0.010240
+6,8,"point shadow face 2",0.010240
+6,8,"point shadow face 3",0.013312
+6,8,"point shadow face 4",0.006144
+6,8,"point shadow face 5",0.010240
+6,12,"gbuffer",0.007168
+6,16,"composite depth",0.001024
+6,17,"depth pyramid seed",0.003328
+6,17,"depth pyramid downsample 1",0.003232
+6,17,"depth pyramid downsample 2",0.003424
+6,17,"depth pyramid downsample 3",0.002752
+6,17,"depth pyramid downsample 4",0.003136
+6,17,"depth pyramid downsample 5",0.003584
+6,20,"gtao main",0.023424
+6,20,"gtao denoise",0.004896
+6,20,"gtao denoise final",0.004384
+6,22,"contact shadow combine",0.005120
+6,26,"deferred light",0.005120
+6,28,"sky",0.001024
+6,30,"indirect apply",0.002048
+6,31,"ssr",0.004096
+6,31,"ssr zero",0.002624
+6,31,"ssr compact",0.003072
+6,31,"ssr fallback",0.006880
+6,32,"ssr accumulate",0.004096
+6,33,"gi trace",0.001024
+6,34,"gi apply",0.006144
+6,40,"fog scatter",0.005984
+6,40,"fog apply",0.019456
+6,50,"taa",0.003072
+6,51,"WebRay raygen path 0",0.004224
+6,51,"WebRay traversal path 0 bounce 0",0.010304
+6,51,"WebRay shading path 0 bounce 0",0.011424
+6,51,"WebRay traversal path 0 bounce 1",0.010080
+6,51,"WebRay shading path 0 bounce 1",0.011328
+6,51,"WebRay traversal path 0 bounce 2",0.009856
+6,51,"WebRay shading path 0 bounce 2",0.011360
+6,51,"WebRay traversal path 0 bounce 3",0.009696
+6,51,"WebRay shading path 0 bounce 3",0.010944
+6,51,"WebRay raygen path 1",0.004000
+6,51,"WebRay traversal path 1 bounce 0",0.010752
+6,51,"WebRay shading path 1 bounce 0",0.011424
+6,51,"WebRay traversal path 1 bounce 1",0.010048
+6,51,"WebRay shading path 1 bounce 1",0.011168
+6,51,"WebRay traversal path 1 bounce 2",0.010080
+6,51,"WebRay shading path 1 bounce 2",0.011264
+6,51,"WebRay traversal path 1 bounce 3",0.009952
+6,51,"WebRay shading path 1 bounce 3",0.011168
+6,51,"WebRay raygen path 2",0.003648
+6,51,"WebRay traversal path 2 bounce 0",0.010304
+6,51,"WebRay shading path 2 bounce 0",0.011488
+6,51,"WebRay traversal path 2 bounce 1",0.011008
+6,51,"WebRay shading path 2 bounce 1",0.011648
+6,51,"WebRay traversal path 2 bounce 2",0.009888
+6,51,"WebRay shading path 2 bounce 2",0.012000
+6,51,"WebRay traversal path 2 bounce 3",0.009504
+6,51,"WebRay shading path 2 bounce 3",0.011392
+6,51,"WebRay raygen path 3",0.003968
+6,51,"WebRay traversal path 3 bounce 0",0.010080
+6,51,"WebRay shading path 3 bounce 0",0.011936
+6,51,"WebRay traversal path 3 bounce 1",0.010624
+6,51,"WebRay shading path 3 bounce 1",0.011680
+6,51,"WebRay traversal path 3 bounce 2",0.010368
+6,51,"WebRay shading path 3 bounce 2",0.011232
+6,51,"WebRay traversal path 3 bounce 3",0.010016
+6,51,"WebRay shading path 3 bounce 3",0.011072
+6,51,"WebRay sample reduction",0.002816
+6,51,"WebRay accumulation",0.005216
+6,51,"pathtrace filter",0.048800
+6,51,"pathtrace post",0.025248
+6,54,"bloom down 0",0.002048
+6,54,"bloom down 1",0.002048
+6,54,"bloom down 2",0.002048
+6,54,"bloom down 3",0.002048
+6,54,"bloom down 4",0.001024
+6,55,"bloom up 0",0.002048
+6,55,"bloom up 1",0.002048
+6,55,"bloom up 2",0.002048
+6,55,"bloom up 3",0.002048
+6,58,"post composite",0.002048
+6,59,"dlaa edge",0.001024
+6,60,"dlaa fuse",0.002048
+6,64,"cas sharpen",0.001024
+6,66,"blit passthrough",0.001024

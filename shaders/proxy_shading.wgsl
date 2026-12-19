@@ -42,44 +42,48 @@ fn hit_proxies_bounded(ro: vec3f, rd: vec3f, max_distance: f32) -> ProxyHit {
     if (t < 0.0) {
         return ProxyHit(-1.0, vec3f(0.0), vec3f(0.0), vec3f(0.0), 0u);
     }
-    let p = ro + rd * t;
+    let mat=proxy_material(hit_id);
+    return ProxyHit(t,proxy_hit_normal(hit_id,ro+rd*t,rd),mat.albedo_metal.rgb,mat.emissive.rgb,hit_id);
+}
 
-    let header = proxies[0];
-    let num_spheres = u32(header.x);
-    let mat = proxy_material(hit_id);
-    if (hit_id < num_spheres) {
-        let sph = proxies[1u + hit_id];
-        var n = (p - sph.xyz) / sph.w;
-        if (dot(n, rd) > 0.0) {
-            n = -n;
-        }
-        return ProxyHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb, hit_id);
+// Both the proxy path tracer and GI/SSR use the same mixed sphere/OBB IDs.
+fn proxy_hit_normal(hit_id:u32,p:vec3f,rd:vec3f)->vec3f {
+    let spheres=u32(proxies[0].x);
+    var n:vec3f;
+    if hit_id<spheres {
+        let sph=proxies[1u+hit_id];
+        n=(p-sph.xyz)/sph.w;
+    } else {
+        let base=1u+spheres+(hit_id-spheres)*4u;
+        let inv=mat4x4f(proxies[base],proxies[base+1u],proxies[base+2u],proxies[base+3u]);
+        let lp=(inv*vec4f(p,1.0)).xyz;
+        var axis=select(0u,1u,abs(lp.y)>abs(lp.x));
+        if abs(lp.z)>abs(lp[axis]) {axis=2u;}
+        var local=vec3f(0.0);
+        local[axis]=select(-1.0,1.0,lp[axis]>0.0);
+        n=normalize((transpose(inv)*vec4f(local,0.0)).xyz);
     }
-
-    // OBB: нормаль — локальная ось входа (доминанта локальной точки).
-    let base = 1u + num_spheres + (hit_id - num_spheres) * 4u;
-    let inv = mat4x4<f32>(proxies[base], proxies[base + 1u], proxies[base + 2u], proxies[base + 3u]);
-    let lp = (inv * vec4f(p, 1.0)).xyz;
-    var axis = 0u;
-    var val = abs(lp.x);
-    if (abs(lp.y) > val) { axis = 1u; val = abs(lp.y); }
-    if (abs(lp.z) > val) { axis = 2u; val = abs(lp.z); }
-    let axis_comp = select(lp.x, select(lp.y, lp.z, axis == 2u), axis == 1u);
-    let sgn = select(-1.0, 1.0, axis_comp > 0.0);
-    var nl = vec3f(0.0);
-    if (axis == 0u) { nl.x = sgn; }
-    if (axis == 1u) { nl.y = sgn; }
-    if (axis == 2u) { nl.z = sgn; }
-    var n = normalize((transpose(inv) * vec4f(nl, 0.0)).xyz);
-    if (dot(n, rd) > 0.0) {
-        n = -n;
-    }
-    return ProxyHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb, hit_id);
+    return select(n,-n,dot(n,rd)>0.0);
 }
 
 // Прямая подсветка точки прокси-попадания: emissive + NEE солнца + NEE огней +
 // полусферный ambient — построчно то же direct_light, что в pathtrace.wgsl
 // (константы ambient — эталон pathtrace.rs, не frame).
+// Irradiance from a punctual emitter. Traversal returns true for a blocker,
+// not for visibility. Use the actual emitter endpoint after the origin bias.
+fn proxy_punctual_incident(surface:vec3f,n:vec3f,shadow_origin:vec3f,pl:PointLight)->vec3f {
+    let v=pl.pos_radius.xyz-surface;
+    let dist=length(v);
+    if !(dist>0.0 && dist<pl.pos_radius.w) {return vec3f(0.0);}
+    let l=v/dist;
+    let cosine=max(dot(n,l),0.0);
+    if cosine<=0.0 {return vec3f(0.0);}
+    let ray=pl.pos_radius.xyz-shadow_origin;
+    let limit=length(ray);
+    if limit>0.01 && proxy_visible(shadow_origin,ray/limit,limit) {return vec3f(0.0);}
+    return cosine*pl.color.rgb*point_light_falloff(dist,pl.pos_radius.w)*spot_factor(pl,l);
+}
+
 fn proxy_direct_light(hit: ProxyHit, surface: vec3f) -> vec3f {
     var result = hit.emissive;
 
@@ -97,23 +101,7 @@ fn proxy_direct_light(hit: ProxyHit, surface: vec3f) -> vec3f {
 
     let num_lights = u32(frame.params.w + 0.5);
     for (var j = 0u; j < num_lights; j++) {
-        let pl = point_lights[j];
-        let to_light = pl.pos_radius.xyz - surface;
-        let dist = length(to_light);
-        let r = pl.pos_radius.w;
-        if (dist >= r) {
-            continue;
-        }
-        let l = to_light / dist;
-        let ndotl = max(dot(n, l), 0.0);
-        if (ndotl <= 0.0) {
-            continue;
-        }
-        if (!proxy_visible(shadow_origin, l, dist)) {
-            continue;
-        }
-        result += (hit.albedo / PI) * ndotl * pl.color.rgb
-            * point_light_falloff(dist, r) * spot_factor(pl, l);
+        result += (hit.albedo / PI) * proxy_punctual_incident(surface,n,shadow_origin,point_lights[j]);
     }
 
     let hemi = mix(

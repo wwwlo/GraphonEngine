@@ -1,0 +1,17 @@
+frame,stage,pass,ms
+3,51,pathtrace trace,0.370944
+3,51,pathtrace filter,0.076864
+3,51,pathtrace resolve,0.007776
+3,51,pathtrace post,0.035200
+4,51,pathtrace trace,0.372384
+4,51,pathtrace filter,0.077440
+4,51,pathtrace resolve,0.007392
+4,51,pathtrace post,0.034240
+5,51,pathtrace trace,0.369984
+5,51,pathtrace filter,0.076544
+5,51,pathtrace resolve,0.008032
+5,51,pathtrace post,0.034176
+6,51,pathtrace trace,0.675072
+6,51,pathtrace filter,0.077152
+6,51,pathtrace resolve,0.008384
+6,51,pathtrace post,0.034016

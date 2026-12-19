@@ -1,0 +1,165 @@
+{
+  "frames": 4,
+  "timestamps_per_frame": 38,
+  "metrics": {
+    "raygen": {
+      "median_ms": 0.053184,
+      "p95_nearest_rank_ms": 0.054048
+    },
+    "traversal bounce 0": {
+      "median_ms": 0.10272,
+      "p95_nearest_rank_ms": 0.104448
+    },
+    "shading bounce 0": {
+      "median_ms": 0.11212799999999999,
+      "p95_nearest_rank_ms": 0.112544
+    },
+    "traversal bounce 1": {
+      "median_ms": 0.094304,
+      "p95_nearest_rank_ms": 0.09472
+    },
+    "shading bounce 1": {
+      "median_ms": 0.10444799999999999,
+      "p95_nearest_rank_ms": 0.422976
+    },
+    "traversal bounce 2": {
+      "median_ms": 0.091072,
+      "p95_nearest_rank_ms": 0.09139199999999999
+    },
+    "shading bounce 2": {
+      "median_ms": 0.10055999999999998,
+      "p95_nearest_rank_ms": 0.102016
+    },
+    "traversal bounce 3": {
+      "median_ms": 0.089168,
+      "p95_nearest_rank_ms": 0.284416
+    },
+    "shading bounce 3": {
+      "median_ms": 0.097472,
+      "p95_nearest_rank_ms": 0.099168
+    },
+    "sample reduction": {
+      "median_ms": 0.005056,
+      "p95_nearest_rank_ms": 0.005376
+    },
+    "temporal accumulation": {
+      "median_ms": 0.008064,
+      "p95_nearest_rank_ms": 0.008128
+    },
+    "secondary bounces (subtotal, included above)": {
+      "median_ms": 0.6733439999999999,
+      "p95_nearest_rank_ms": 0.897088
+    },
+    "38 timed passes total": {
+      "median_ms": 0.954304,
+      "p95_nearest_rank_ms": 1.1794879999999999
+    },
+    "whole GPU frame (separate)": {
+      "median_ms": 2.112512,
+      "p95_nearest_rank_ms": 2.378752
+    }
+  },
+  "fixture": "cornell",
+  "native_requested": false,
+  "diagnostics": true,
+  "order": [
+    "fused",
+    "staged"
+  ],
+  "warmup_frames": 3,
+  "git_head": "5be2cb7d58ebff179784fba0217515426f074a00",
+  "probe_sha256": "e4ffc82fc42f2843bce6915f2b7deca625e9f6b25a141347f4dd57be5f1ada99",
+  "capture_parity": [
+    {
+      "frame": 4,
+      "raw": {
+        "pixels": 57600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 52408,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "pt_display": {
+        "pixels": 57600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 52408,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "screen": {
+        "pixels": 57600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 57600,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      }
+    },
+    {
+      "frame": 5,
+      "raw": {
+        "pixels": 57600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 52415,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "pt_display": {
+        "pixels": 57600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 52415,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "screen": {
+        "pixels": 57600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 57600,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      }
+    },
+    {
+      "frame": 6,
+      "raw": {
+        "pixels": 57600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 52404,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "pt_display": {
+        "pixels": 57600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 52404,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "screen": {
+        "pixels": 57600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 57600,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      }
+    }
+  ],
+  "fused": {
+    "pathtrace trace": {
+      "median_ms": 0.371664,
+      "p95_nearest_rank_ms": 0.675072
+    },
+    "pathtrace resolve": {
+      "median_ms": 0.007904,
+      "p95_nearest_rank_ms": 0.008384
+    }
+  }
+}

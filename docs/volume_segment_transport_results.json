@@ -1,0 +1,1103 @@
+{
+  "exe_sha256": "5cb5e336e68c73ea866eb01407429ce9ead616fa06259f3998807491e3fa6e86",
+  "comparison": "Preserved marcher vs optional authored-volume segment replay in same Windows Debug executable. 4 warmup + 6 measured diagnostic frames, paired captures on frames 6, 7, 9. Performance in separate runs on medium, 6 warmup + 16 measured frames, order AB/BA/AB, explicit GPU timestamps and no texture readbacks.",
+  "viewport": [
+    320,
+    180
+  ],
+  "gpu": "NVIDIA GeForce RTX 4070 Ti",
+  "backend": "Vulkan",
+  "driver": "581.80",
+  "fixture": "directional_gi_cornell + transport_scene_probe/volume.rs: unshadowed authored medium except explicit shadow negative control",
+  "nominal_gpu_payload_bytes": 1382400,
+  "cases": {
+    "static": {
+      "0006": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.5884765386581421,
+        "depth_misses": 2548,
+        "pixels": 57600,
+        "accepted_emitting": 28124,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5196,
+        "fogged_sha256": "18d1f0ef46ca8235f8ecc6165e29d1fbe972921562b5cdd64d7231e13b08012c",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "1303eca4e89339e5fd4fd1a112cc6473254587d2e446bc3d78c3db8fbed4f549",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0007": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.5884765386581421,
+        "depth_misses": 2477,
+        "pixels": 57600,
+        "accepted_emitting": 28195,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5200,
+        "fogged_sha256": "cbce2032d8505dbdabfc27e7165cc7a415e0ca28ab4160df9db9b3a1f75c2047",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "c9af45d2ad9cd1f79bdeaee4ed4c875eb57525e8c3c5193b44097864e0e53995",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0009": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.5884765386581421,
+        "depth_misses": 0,
+        "pixels": 57600,
+        "accepted_emitting": 30672,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5196,
+        "fogged_sha256": "96342f1a3aa47676c14955c89f7c8cf9cdc708a9475fd8c18f10392e73f0da6f",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "14b5af9da2e1e944243a072b3466c5a3362b046a646079b679e894b6374e6fcc",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      }
+    },
+    "occluder": {
+      "0006": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.5884765386581421,
+        "depth_misses": 2548,
+        "pixels": 57600,
+        "accepted_emitting": 28124,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5196,
+        "fogged_sha256": "18d1f0ef46ca8235f8ecc6165e29d1fbe972921562b5cdd64d7231e13b08012c",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "1303eca4e89339e5fd4fd1a112cc6473254587d2e446bc3d78c3db8fbed4f549",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0007": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.5884765386581421,
+        "depth_misses": 2758,
+        "pixels": 57600,
+        "accepted_emitting": 27914,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5200,
+        "fogged_sha256": "d54b048f04fd638286dee2de00d60e95f47d32ca2b1aba62b133e4d2e027e9f3",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "cdf6d0101840028f737ea943c60267808edfb8acbf6101ac76a2132aa7f301c2",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0009": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.5884765386581421,
+        "depth_misses": 662,
+        "pixels": 57600,
+        "accepted_emitting": 30010,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5196,
+        "geometry_depth_changes": 750,
+        "geometry_extra_rejects": 662,
+        "geometry_reactive_changes": 655,
+        "fogged_sha256": "6e5f11284e118c02cf22d563569677abf024450da0180739eb8a44602887284d",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "6895b7ab0e094dbf890de74fdab6b695564b95afa1a3c36ec92f3994c2796d26",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      }
+    },
+    "medium": {
+      "0006": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.5884765386581421,
+        "depth_misses": 2548,
+        "pixels": 57600,
+        "accepted_emitting": 28124,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5196,
+        "fogged_sha256": "18d1f0ef46ca8235f8ecc6165e29d1fbe972921562b5cdd64d7231e13b08012c",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "1303eca4e89339e5fd4fd1a112cc6473254587d2e446bc3d78c3db8fbed4f549",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0007": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 27240,
+        "mode": "reference",
+        "fogged_sha256": "21fb351c10e31190724c74c56765cbbc80dabb56dfaa597ac7d3f0ec382322cb",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "cb8923add05ad8a1aabb3886a0eb924c00383864f882646000b36e14e5a927b4",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0009": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 27241,
+        "changed_fogged_vs_static": 35027,
+        "changed_mask_vs_static": 34660,
+        "mode": "replay",
+        "epoch": 2,
+        "emitting_pixels": 27450,
+        "max_opacity": 0.9341309666633606,
+        "depth_misses": 8738,
+        "pixels": 57600,
+        "accepted_emitting": 18746,
+        "certificate_counts": [
+          8508,
+          18942,
+          2619,
+          27531
+        ],
+        "sky_pixels": 5196,
+        "fogged_sha256": "85e0ec84cf1abc619bd048d327a1df2193daf3a86a9001113a612ae5717daab5",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "b978c33ca9e7581bb097eec0ea265b1a5273d144ee113f41376e34715d00e8a8",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      }
+    },
+    "zero": {
+      "0006": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 0,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.0,
+        "depth_misses": 2548,
+        "pixels": 57600,
+        "accepted_emitting": 28124,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5196,
+        "fogged_sha256": "1324de9e21e53cb62f2882a184c844ebbffd1203044315668cce4e1d54ea45a0",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "c72274a22cba2dcef62e0f62834446ee39b0cd95ad0faa27a89b3b49f48aa390",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0007": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 0,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.0,
+        "depth_misses": 2477,
+        "pixels": 57600,
+        "accepted_emitting": 28195,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5200,
+        "fogged_sha256": "08df8a1455bef4e5dda47e7fb1d2f869620c9cf18072298934dca53a36fbbe58",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "c72274a22cba2dcef62e0f62834446ee39b0cd95ad0faa27a89b3b49f48aa390",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0009": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 0,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.0,
+        "depth_misses": 0,
+        "pixels": 57600,
+        "accepted_emitting": 30672,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5196,
+        "fogged_sha256": "003df7ccaee1eee4ba8077223f8dadd8986f96c1f0ff583a6111932dd9a561f2",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "c72274a22cba2dcef62e0f62834446ee39b0cd95ad0faa27a89b3b49f48aa390",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      }
+    },
+    "thick": {
+      "0006": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30672,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.9979877471923828,
+        "depth_misses": 2548,
+        "pixels": 57600,
+        "accepted_emitting": 28124,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5196,
+        "fogged_sha256": "3d5777a60d43e307d41b89897245cd80cbf8fc13090b22bfda35a3f287bb5fc3",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "d14e457faff23825835da305510cf5ba6c4c26c397a5a6f537fba0bf88433f8c",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0007": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30672,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.9979877471923828,
+        "depth_misses": 2477,
+        "pixels": 57600,
+        "accepted_emitting": 28195,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5200,
+        "fogged_sha256": "78ca699ea192bbbe7128a7d04ac3e3757afab383b2b04f587258197379cc4d15",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "89a821e3bb9e9ca348138259ebbd5802eca5b3f2d817c68e45410468dc170bdf",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0009": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30672,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.9979877471923828,
+        "depth_misses": 0,
+        "pixels": 57600,
+        "accepted_emitting": 30672,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5196,
+        "fogged_sha256": "5e03b231c6173d2f99e41247eef473d8a108c11f79d3b3ba6130e610224d0c2f",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "2a69ac4a58f973518b1efca88f35c9d667bcc84c0a9b6de2ee99bdb494af011d",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      }
+    },
+    "light": {
+      "0006": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.5884765386581421,
+        "depth_misses": 2548,
+        "pixels": 57600,
+        "accepted_emitting": 28124,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5196,
+        "fogged_sha256": "18d1f0ef46ca8235f8ecc6165e29d1fbe972921562b5cdd64d7231e13b08012c",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "1303eca4e89339e5fd4fd1a112cc6473254587d2e446bc3d78c3db8fbed4f549",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0007": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "mode": "reference",
+        "fogged_sha256": "f73b79b96ddbfc34658fd51621a6994704dcec6c714e5fd6d61a0d6ba8221489",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "c9af45d2ad9cd1f79bdeaee4ed4c875eb57525e8c3c5193b44097864e0e53995",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0009": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "changed_fogged_vs_static": 48419,
+        "changed_mask_vs_static": 0,
+        "mode": "replay",
+        "epoch": 2,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.5883976221084595,
+        "depth_misses": 2469,
+        "pixels": 57600,
+        "accepted_emitting": 28203,
+        "certificate_counts": [
+          2453,
+          28219,
+          0,
+          26928
+        ],
+        "sky_pixels": 5196,
+        "fogged_sha256": "608809f259478b04295e5d79638105ce0efb4fb3228c69284cd4cc87ecc374fa",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "14b5af9da2e1e944243a072b3466c5a3362b046a646079b679e894b6374e6fcc",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      }
+    },
+    "cut": {
+      "0006": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.5884765386581421,
+        "depth_misses": 2548,
+        "pixels": 57600,
+        "accepted_emitting": 28124,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5196,
+        "fogged_sha256": "18d1f0ef46ca8235f8ecc6165e29d1fbe972921562b5cdd64d7231e13b08012c",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "1303eca4e89339e5fd4fd1a112cc6473254587d2e446bc3d78c3db8fbed4f549",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0007": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 57600,
+        "mode": "reference",
+        "fogged_sha256": "c8cf473dfac7cb8ac4d0dde42c97ea6d6af04b22d3f7a8070ea79c6471f58939",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "0a3b1e677280d52b026aca72f3022c2b401eb0e22a213a4327995501b9c2fe1d",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0009": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 57600,
+        "changed_fogged_vs_static": 57600,
+        "changed_mask_vs_static": 57549,
+        "mode": "replay",
+        "epoch": 2,
+        "emitting_pixels": 57600,
+        "max_opacity": 0.7530620694160461,
+        "depth_misses": 19725,
+        "pixels": 57600,
+        "accepted_emitting": 37875,
+        "certificate_counts": [
+          19621,
+          37979,
+          0,
+          0
+        ],
+        "sky_pixels": 0,
+        "fogged_sha256": "a5f702bd70c8134ce70f439d64a2902c4fdbc7744bda0ad500e6215b626dfc49",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "e4b6c4739367278a88eec4917408297fde683ab8c48debd4ee8ab9df8666a9fb",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      }
+    },
+    "dynamic": {
+      "0006": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30321,
+        "mode": "reference",
+        "fogged_sha256": "c36ff96adaa93b51c12154028284bbe02048e9fad2cf26b28d30f8342179dc72",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "1ce54be6bae1a63dd09fc4cfac361b5ab40dad66dfe244d73dd3af9b4a546267",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0007": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30316,
+        "mode": "reference",
+        "fogged_sha256": "9afcb686e6d0091c1eec874fa73ba118124448716c4f83cf9babc276012f1ebf",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "cbc762b45295112c3e0dcb126726e8e22eeca8bc91c3864a2c86f0277cfbbed8",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0009": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30316,
+        "changed_fogged_vs_static": 30483,
+        "changed_mask_vs_static": 29845,
+        "mode": "reference",
+        "fogged_sha256": "98ee8bbf1c2815f26a65de77bad699d4fc2204e6ebec37b9bfd7699818e6444d",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "66da35dfd512ce6d380101172a6c23cf8e340b6ccd1157b340f1d53773ece916",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      }
+    },
+    "shadow": {
+      "0006": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "mode": "reference",
+        "fogged_sha256": "5a8a606742477ca6fb6a9b2a6cc9df5d07878d5f789ba33cce65852f49d03653",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "1303eca4e89339e5fd4fd1a112cc6473254587d2e446bc3d78c3db8fbed4f549",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0007": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "mode": "reference",
+        "fogged_sha256": "7720153721aa9eaec8dde68d6da7462454c013e9254952e43a522aaad106bf33",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "c9af45d2ad9cd1f79bdeaee4ed4c875eb57525e8c3c5193b44097864e0e53995",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0009": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "changed_fogged_vs_static": 2441,
+        "changed_mask_vs_static": 0,
+        "mode": "reference",
+        "fogged_sha256": "873e387e60db1e41d3727cb7e31c3a9689403c936e4224c42c15c0a643dceb76",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "14b5af9da2e1e944243a072b3466c5a3362b046a646079b679e894b6374e6fcc",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      }
+    },
+    "sky": {
+      "0006": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.5884765386581421,
+        "depth_misses": 2548,
+        "pixels": 57600,
+        "accepted_emitting": 28124,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5196,
+        "fogged_sha256": "18d1f0ef46ca8235f8ecc6165e29d1fbe972921562b5cdd64d7231e13b08012c",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "1303eca4e89339e5fd4fd1a112cc6473254587d2e446bc3d78c3db8fbed4f549",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0007": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "mode": "reference",
+        "fogged_sha256": "804d209ae47c9d4cf990c37a8f30076749aa37a91efe841b70e7de64848bab6f",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "c9af45d2ad9cd1f79bdeaee4ed4c875eb57525e8c3c5193b44097864e0e53995",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      },
+      "0009": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "changed_fogged_vs_static": 52404,
+        "changed_mask_vs_static": 0,
+        "mode": "replay",
+        "epoch": 2,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.5883976221084595,
+        "depth_misses": 2469,
+        "pixels": 57600,
+        "accepted_emitting": 28203,
+        "certificate_counts": [
+          2453,
+          28219,
+          0,
+          26928
+        ],
+        "sky_pixels": 5196,
+        "fogged_sha256": "75598b8cfa40b77ec53ddb8d3f5c1630f6e436927e48e786961495c8e9fef674",
+        "fogged_matches_pre_certificate_reference": true,
+        "fog_reactive_mask_sha256": "14b5af9da2e1e944243a072b3466c5a3362b046a646079b679e894b6374e6fcc",
+        "fog_reactive_mask_matches_pre_certificate_reference": true
+      }
+    },
+    "overlap": {
+      "0006": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.5884765386581421,
+        "depth_misses": 2548,
+        "pixels": 57600,
+        "accepted_emitting": 28124,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5196,
+        "fogged_sha256": "ec244279ceaa04de43ab50b31dda27534fc6bcb6d0e080443db4415b49b6e565",
+        "fog_reactive_mask_sha256": "60ee312ddc0ccbdb0fb90ffeb4c7275e85327d4a320a33c6680bf86f431bda3f"
+      },
+      "0007": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.5884765386581421,
+        "depth_misses": 2477,
+        "pixels": 57600,
+        "accepted_emitting": 28195,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5200,
+        "fogged_sha256": "0d75326bef14315f57f5517f747251788ea2b07c4785215b2ea2e103f13eef0e",
+        "fog_reactive_mask_sha256": "1931eff8eb20457abe08049ed4edde322d6111a0fcab06fc132ffda45caddb0e"
+      },
+      "0009": {
+        "fogged_identical": true,
+        "fog_reactive_mask_identical": true,
+        "reactive_nonzero": 30406,
+        "changed_fogged_vs_static": 10505,
+        "changed_mask_vs_static": 8793,
+        "mode": "replay",
+        "epoch": 1,
+        "emitting_pixels": 30672,
+        "max_opacity": 0.5884765386581421,
+        "depth_misses": 0,
+        "pixels": 57600,
+        "accepted_emitting": 30672,
+        "certificate_counts": [
+          2424,
+          28248,
+          0,
+          26928
+        ],
+        "sky_pixels": 5196,
+        "fogged_sha256": "74e7274b60b4c2caf93627d8898ff61121c838179ca0a9e6cfef48f97be0461e",
+        "fog_reactive_mask_sha256": "175c3a5a2addf8477c6d708657ab74d7ce2bf39f2696b03eb55034a3db738f1e"
+      }
+    }
+  },
+  "perf": {
+    "0": {
+      "pooled": {
+        "sg volume": {
+          "n": 48,
+          "p50": 0.04608,
+          "p95": 0.0512
+        },
+        "sg volume steady": {
+          "n": 42,
+          "p50": 0.04608,
+          "p95": 0.0512
+        },
+        "volume GPU stage incl capture and apply ms": {
+          "n": 48,
+          "p50": 0.04608,
+          "p95": 0.0512
+        },
+        "volume on recapture frame ms": {
+          "n": 3,
+          "p50": 0.04096,
+          "p95": 0.04096
+        },
+        "all GPU frame ms": {
+          "n": 48,
+          "p50": 1.114112,
+          "p95": 1.343488
+        },
+        "steady frame ms": {
+          "n": 42,
+          "p50": 1.1136,
+          "p95": 1.150976
+        },
+        "change frame ms": {
+          "n": 3,
+          "p50": 1.15712,
+          "p95": 1.468416
+        },
+        "recapture frame ms": {
+          "n": 3,
+          "p50": 1.125376,
+          "p95": 1.334272
+        },
+        "WDDM process dedicated bytes": {
+          "n": 6,
+          "p50": 534487040.0,
+          "p95": 534487040
+        }
+      },
+      "per_trial": [
+        {
+          "sg volume": {
+            "n": 16,
+            "p50": 0.04608,
+            "p95": 0.0512
+          },
+          "sg volume steady": {
+            "n": 14,
+            "p50": 0.04608,
+            "p95": 0.0512
+          },
+          "volume GPU stage incl capture and apply ms": {
+            "n": 16,
+            "p50": 0.04608,
+            "p95": 0.0512
+          },
+          "volume on recapture frame ms": {
+            "n": 1,
+            "p50": 0.04096,
+            "p95": 0.04096
+          },
+          "all GPU frame ms": {
+            "n": 16,
+            "p50": 1.114112,
+            "p95": 1.15712
+          },
+          "steady frame ms": {
+            "n": 14,
+            "p50": 1.114112,
+            "p95": 1.13152
+          },
+          "change frame ms": {
+            "n": 1,
+            "p50": 1.15712,
+            "p95": 1.15712
+          },
+          "recapture frame ms": {
+            "n": 1,
+            "p50": 1.113088,
+            "p95": 1.113088
+          },
+          "WDDM process dedicated bytes": {
+            "n": 2,
+            "p50": 534487040.0,
+            "p95": 534487040
+          }
+        },
+        {
+          "sg volume": {
+            "n": 16,
+            "p50": 0.04608,
+            "p95": 0.0512
+          },
+          "sg volume steady": {
+            "n": 14,
+            "p50": 0.048128000000000004,
+            "p95": 0.0512
+          },
+          "volume GPU stage incl capture and apply ms": {
+            "n": 16,
+            "p50": 0.04608,
+            "p95": 0.0512
+          },
+          "volume on recapture frame ms": {
+            "n": 1,
+            "p50": 0.039936,
+            "p95": 0.039936
+          },
+          "all GPU frame ms": {
+            "n": 16,
+            "p50": 1.114112,
+            "p95": 1.47456
+          },
+          "steady frame ms": {
+            "n": 14,
+            "p50": 1.1136,
+            "p95": 1.47456
+          },
+          "change frame ms": {
+            "n": 1,
+            "p50": 1.117184,
+            "p95": 1.117184
+          },
+          "recapture frame ms": {
+            "n": 1,
+            "p50": 1.334272,
+            "p95": 1.334272
+          },
+          "WDDM process dedicated bytes": {
+            "n": 2,
+            "p50": 534487040.0,
+            "p95": 534487040
+          }
+        },
+        {
+          "sg volume": {
+            "n": 16,
+            "p50": 0.04608,
+            "p95": 0.0512
+          },
+          "sg volume steady": {
+            "n": 14,
+            "p50": 0.04608,
+            "p95": 0.0512
+          },
+          "volume GPU stage incl capture and apply ms": {
+            "n": 16,
+            "p50": 0.04608,
+            "p95": 0.0512
+          },
+          "volume on recapture frame ms": {
+            "n": 1,
+            "p50": 0.04096,
+            "p95": 0.04096
+          },
+          "all GPU frame ms": {
+            "n": 16,
+            "p50": 1.114112,
+            "p95": 1.468416
+          },
+          "steady frame ms": {
+            "n": 14,
+            "p50": 1.1136,
+            "p95": 1.343488
+          },
+          "change frame ms": {
+            "n": 1,
+            "p50": 1.468416,
+            "p95": 1.468416
+          },
+          "recapture frame ms": {
+            "n": 1,
+            "p50": 1.125376,
+            "p95": 1.125376
+          },
+          "WDDM process dedicated bytes": {
+            "n": 2,
+            "p50": 534487040.0,
+            "p95": 534487040
+          }
+        }
+      ]
+    },
+    "1": {
+      "pooled": {
+        "sg volume segment apply": {
+          "n": 45,
+          "p50": 0.023552,
+          "p95": 0.033792
+        },
+        "sg volume segment apply steady": {
+          "n": 42,
+          "p50": 0.024064000000000002,
+          "p95": 0.033792
+        },
+        "sg volume": {
+          "n": 3,
+          "p50": 0.050176,
+          "p95": 0.0512
+        },
+        "sg volume segment capture": {
+          "n": 3,
+          "p50": 0.04608,
+          "p95": 0.04608
+        },
+        "volume GPU stage incl capture and apply ms": {
+          "n": 48,
+          "p50": 0.026112,
+          "p95": 0.050176
+        },
+        "volume on recapture frame ms": {
+          "n": 3,
+          "p50": 0.048128000000000004,
+          "p95": 0.048128000000000004
+        },
+        "all GPU frame ms": {
+          "n": 48,
+          "p50": 1.1028479999999998,
+          "p95": 1.344512
+        },
+        "steady frame ms": {
+          "n": 42,
+          "p50": 1.097728,
+          "p95": 1.344512
+        },
+        "change frame ms": {
+          "n": 3,
+          "p50": 1.112064,
+          "p95": 1.117184
+        },
+        "recapture frame ms": {
+          "n": 3,
+          "p50": 1.122304,
+          "p95": 1.125376
+        },
+        "WDDM process dedicated bytes": {
+          "n": 6,
+          "p50": 534487040.0,
+          "p95": 534487040
+        }
+      },
+      "per_trial": [
+        {
+          "sg volume segment apply": {
+            "n": 15,
+            "p50": 0.023552,
+            "p95": 0.033792
+          },
+          "sg volume segment apply steady": {
+            "n": 14,
+            "p50": 0.024064000000000002,
+            "p95": 0.033792
+          },
+          "sg volume": {
+            "n": 1,
+            "p50": 0.050176,
+            "p95": 0.050176
+          },
+          "sg volume segment capture": {
+            "n": 1,
+            "p50": 0.045056,
+            "p95": 0.045056
+          },
+          "volume GPU stage incl capture and apply ms": {
+            "n": 16,
+            "p50": 0.026112,
+            "p95": 0.050176
+          },
+          "volume on recapture frame ms": {
+            "n": 1,
+            "p50": 0.048128,
+            "p95": 0.048128
+          },
+          "all GPU frame ms": {
+            "n": 16,
+            "p50": 1.101824,
+            "p95": 1.344512
+          },
+          "steady frame ms": {
+            "n": 14,
+            "p50": 1.0961919999999998,
+            "p95": 1.344512
+          },
+          "change frame ms": {
+            "n": 1,
+            "p50": 1.117184,
+            "p95": 1.117184
+          },
+          "recapture frame ms": {
+            "n": 1,
+            "p50": 1.125376,
+            "p95": 1.125376
+          },
+          "WDDM process dedicated bytes": {
+            "n": 2,
+            "p50": 534487040.0,
+            "p95": 534487040
+          }
+        },
+        {
+          "sg volume segment apply": {
+            "n": 15,
+            "p50": 0.024576,
+            "p95": 0.033792
+          },
+          "sg volume segment apply steady": {
+            "n": 14,
+            "p50": 0.024576,
+            "p95": 0.033792
+          },
+          "sg volume": {
+            "n": 1,
+            "p50": 0.050176,
+            "p95": 0.050176
+          },
+          "sg volume segment capture": {
+            "n": 1,
+            "p50": 0.04608,
+            "p95": 0.04608
+          },
+          "volume GPU stage incl capture and apply ms": {
+            "n": 16,
+            "p50": 0.026112,
+            "p95": 0.050176
+          },
+          "volume on recapture frame ms": {
+            "n": 1,
+            "p50": 0.048128000000000004,
+            "p95": 0.048128000000000004
+          },
+          "all GPU frame ms": {
+            "n": 16,
+            "p50": 1.104384,
+            "p95": 1.462272
+          },
+          "steady frame ms": {
+            "n": 14,
+            "p50": 1.097216,
+            "p95": 1.462272
+          },
+          "change frame ms": {
+            "n": 1,
+            "p50": 1.106944,
+            "p95": 1.106944
+          },
+          "recapture frame ms": {
+            "n": 1,
+            "p50": 1.120256,
+            "p95": 1.120256
+          },
+          "WDDM process dedicated bytes": {
+            "n": 2,
+            "p50": 534487040.0,
+            "p95": 534487040
+          }
+        },
+        {
+          "sg volume segment apply": {
+            "n": 15,
+            "p50": 0.023552,
+            "p95": 0.033792
+          },
+          "sg volume segment apply steady": {
+            "n": 14,
+            "p50": 0.023552,
+            "p95": 0.033792
+          },
+          "sg volume": {
+            "n": 1,
+            "p50": 0.0512,
+            "p95": 0.0512
+          },
+          "sg volume segment capture": {
+            "n": 1,
+            "p50": 0.04608,
+            "p95": 0.04608
+          },
+          "volume GPU stage incl capture and apply ms": {
+            "n": 16,
+            "p50": 0.025599999999999998,
+            "p95": 0.0512
+          },
+          "volume on recapture frame ms": {
+            "n": 1,
+            "p50": 0.048128000000000004,
+            "p95": 0.048128000000000004
+          },
+          "all GPU frame ms": {
+            "n": 16,
+            "p50": 1.101312,
+            "p95": 1.292288
+          },
+          "steady frame ms": {
+            "n": 14,
+            "p50": 1.098752,
+            "p95": 1.292288
+          },
+          "change frame ms": {
+            "n": 1,
+            "p50": 1.112064,
+            "p95": 1.112064
+          },
+          "recapture frame ms": {
+            "n": 1,
+            "p50": 1.122304,
+            "p95": 1.122304
+          },
+          "WDDM process dedicated bytes": {
+            "n": 2,
+            "p50": 534487040.0,
+            "p95": 534487040
+          }
+        }
+      ]
+    }
+  }
+}

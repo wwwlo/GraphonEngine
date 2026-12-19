@@ -23,6 +23,19 @@
 // обязаны биндить прокси на этот слот (gi_trace, ssr_fallback и pathtrace —
 // глядя на bgl_gi_trace / bgl_ssr_fallback / bgl_pt в resources.rs).
 
+// Off by default. Only the diagnostic cs_trace pipeline specializes this value.
+// Counters are private per invocation, never atomics shared by the frame.
+override PT_AUDIT_PAGE: u32 = 0u;
+var<private> pt_audit_work: vec4u; // packed depths, TLAS/proxy pops, BLAS pops, primitive tests
+var<private> pt_audit_rays: vec4u; // closest hits, misses, shadow calls, hardware candidates
+fn pt_audit_query(depth: u32, distance: f32) {
+    if PT_AUDIT_PAGE != 0u {
+        // At most four baseline GI samples at each depth, or one camera path.
+        pt_audit_work.x += 1u << (4u * depth);
+        if distance > 0.0 { pt_audit_rays.x++; } else { pt_audit_rays.y++; }
+    }
+}
+
 @group(1) @binding(9) var<storage, read> proxies: array<vec4f>;
 
 // Ближайшее попадание луча (МИР) по прокси-BVH; t > 0.01, промах −1.
@@ -52,6 +65,7 @@ fn proxy_trace_id_bounded(ro: vec3f, rd: vec3f, max_distance: f32, hit_id: ptr<f
     while (sp > 0u) {
         sp -= 1u;
         let n = stack[sp];
+        if PT_AUDIT_PAGE == 1u { pt_audit_work.y++; }
         let v0 = proxies[node_base + n * 2u];
         let v1 = proxies[node_base + n * 2u + 1u];
 
@@ -79,6 +93,7 @@ fn proxy_trace_id_bounded(ro: vec3f, rd: vec3f, max_distance: f32, hit_id: ptr<f
             let ids = proxies[node_base + n * 2u + 2u];
             for (var k = 0u; k < count; k++) {
                 let id = u32(ids[k]);
+                if PT_AUDIT_PAGE == 1u { pt_audit_work.w++; }
                 if (id < num_spheres) {
                     let sph = proxies[1u + id];
                     let oc = ro - sph.xyz;
@@ -169,6 +184,7 @@ fn proxy_material(id: u32) -> ProxyMat {
 // Any-hit для теневых лучей (NEE): true — между 0.01 и t_max есть блокер.
 // Тот же обход BVH, но с ранним выходом на первом попадании.
 fn proxy_visible(ro: vec3f, rd: vec3f, t_max: f32) -> bool {
+    if PT_AUDIT_PAGE == 2u { pt_audit_rays.z++; }
     let header = proxies[0];
     let num_spheres = u32(header.x);
     let num_boxes = u32(header.y);
@@ -190,6 +206,7 @@ fn proxy_visible(ro: vec3f, rd: vec3f, t_max: f32) -> bool {
     while (sp > 0u) {
         sp -= 1u;
         let n = stack[sp];
+        if PT_AUDIT_PAGE == 1u { pt_audit_work.y++; }
         let v0 = proxies[node_base + n * 2u];
         let v1 = proxies[node_base + n * 2u + 1u];
 
@@ -217,6 +234,7 @@ fn proxy_visible(ro: vec3f, rd: vec3f, t_max: f32) -> bool {
             let ids = proxies[node_base + n * 2u + 2u];
             for (var k = 0u; k < count; k++) {
                 let id = u32(ids[k]);
+                if PT_AUDIT_PAGE == 1u { pt_audit_work.w++; }
                 if (id < num_spheres) {
                     let sph = proxies[1u + id];
                     let oc = ro - sph.xyz;

@@ -34,6 +34,12 @@
 #import "common.wgsl"
 #import "triangle_query.wgsl"
 
+// Startup specialization; the exact default compiles out every link access.
+const PT_TRANSPORT_LINKS: bool = false;
+#import "transport_links.wgsl"
+const PT_ADAPTIVE_GI: bool = false;
+#import "adaptive_gi.wgsl"
+
 // Огни — та же uniform-раскладка, что в light.wgsl (group 0, bgl_frame_compute).
 // point_lights is supplied by the shared triangle/proxy shading module.
 
@@ -181,6 +187,7 @@ fn schlick_reflectance(cosine: f32, refraction_ratio: f32) -> f32 {
 // === Сцена ==================================================================
 
 struct PtHit {
+    identity: u32, // exact analytic instance index in the current scene
     t: f32,
     n: vec3f,
     albedo: vec3f,
@@ -201,46 +208,11 @@ fn hit_scene(ro: vec3f, rd: vec3f) -> PtHit {
     var hit_id: u32;
     let t = proxy_trace_id(ro, rd, &hit_id);
     if (t < 0.0) {
-        return PtHit(-1.0, vec3f(0.0), vec3f(0.0), vec3f(0.0), 0.0, 0.0, 0.0, 1.0);
+        return PtHit(0u, -1.0, vec3f(0.0), vec3f(0.0), vec3f(0.0), 0.0, 0.0, 0.0, 1.0);
     }
-    let p = ro + rd * t;
-
-    let header = proxies[0];
-    let num_spheres = u32(header.x);
     let mat = proxy_material(hit_id);
-    if (hit_id < num_spheres) {
-        let sph = proxies[1u + hit_id];
-        var n = (p - sph.xyz) / sph.w;
-        let inside = dot(n, rd) > 0.0;
-        if (inside) {
-            n = -n;
-        }
-        return PtHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb, mat.albedo_metal.w,
-            mat.emissive.w, mat.ext.x, mat.ext.y);
-    }
-
-    // OBB: нормаль — локальная ось входа; на поверхности бокса одна
-    // координата локальной точки ≈ ±0.5 — доминанта надёжна.
-    let num_boxes = u32(header.y);
-    let base = 1u + num_spheres + hit_id * 4u;
-    let inv = mat4x4<f32>(proxies[base], proxies[base + 1u], proxies[base + 2u], proxies[base + 3u]);
-    let lp = (inv * vec4f(p, 1.0)).xyz;
-    // Ось с максимальной |координатой| локальной точки.
-    var axis = 0u;
-    var val = abs(lp.x);
-    if (abs(lp.y) > val) { axis = 1u; val = abs(lp.y); }
-    if (abs(lp.z) > val) { axis = 2u; val = abs(lp.z); }
-    let axis_comp = select(lp.x, select(lp.y, lp.z, axis == 2u), axis == 1u);
-    var sgn = select(-1.0, 1.0, axis_comp > 0.0);
-    var nl = vec3f(0.0);
-    if (axis == 0u) { nl.x = sgn; }
-    if (axis == 1u) { nl.y = sgn; }
-    if (axis == 2u) { nl.z = sgn; }
-    var n = normalize((transpose(inv) * vec4f(nl, 0.0)).xyz);
-    if (dot(n, rd) > 0.0) {
-        n = -n;
-    }
-    return PtHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb, mat.albedo_metal.w,
+    let n = proxy_hit_normal(hit_id, ro + rd * t, rd);
+    return PtHit(hit_id, t, n, mat.albedo_metal.rgb, mat.emissive.rgb, mat.albedo_metal.w,
         mat.emissive.w, mat.ext.x, mat.ext.y);
 }
 
@@ -250,52 +222,7 @@ fn hit_scene(ro: vec3f, rd: vec3f) -> PtHit {
 // полусферный ambient. Общая для полного трассировщика и ветки непрямого
 // света; surface — точка попадания.
 fn direct_light(hit: PtHit, surface: vec3f) -> vec3f {
-    var result = hit.emissive;
-
-    let n = hit.n;
-    let shadow_origin = surface + n * 0.01;
-
-    // Солнце: NEE с теневым лучом.
-    // !proxy_visible: true = блокер на пути (не путать с CPU visible()).
-    if (frame.sun_dir.w > 0.0) {
-        let l = normalize(frame.sun_dir.xyz);
-        if (!proxy_visible(shadow_origin, l, 1e30)) {
-            let ndotl = max(dot(n, l), 0.0);
-            result += (hit.albedo / PI) * frame.sun_color.rgb * frame.sun_dir.w * ndotl;
-        }
-    }
-
-    // Точечные огни: NEE, квадратичное затухание (как light.wgsl).
-    let num_lights = u32(frame.params.w + 0.5);
-    for (var j = 0u; j < num_lights; j++) {
-        let pl = point_lights[j];
-        let to_light = pl.pos_radius.xyz - surface;
-        let dist = length(to_light);
-        let r = pl.pos_radius.w;
-        if (dist >= r) {
-            continue;
-        }
-        let l = to_light / dist;
-        let ndotl = max(dot(n, l), 0.0);
-        if (ndotl <= 0.0) {
-            continue;
-        }
-        if (!proxy_visible(shadow_origin, l, dist)) {
-            continue;
-        }
-        result += (hit.albedo / PI) * ndotl * pl.color.rgb
-            * point_light_falloff(dist, r) * spot_factor(pl, l);
-    }
-
-    // Полусферный ambient — константы эталона pathtrace.rs (не frame:
-    // эталон «без SSAO» фиксирует свои числа; зеркало world.rs ambient).
-    let hemi = mix(
-        vec3f(0.32, 0.26, 0.20) * 0.08,
-        vec3f(0.34, 0.46, 0.66) * 0.12,
-        n.y * 0.5 + 0.5,
-    );
-    result += hemi * hit.albedo;
-    return result;
+    return proxy_direct_light(ProxyHit(hit.t, hit.n, hit.albedo, hit.emissive, 0u), surface);
 }
 
 // Triangle transport uses the same scene/material API as GI and SSR.
@@ -350,6 +277,12 @@ fn pt_triangle_step(ray:ptr<function,Ray>,throughput:ptr<function,vec3f>,
 
 fn trace_triangle_path(ro0: vec3f, rd0: vec3f, state: ptr<function,u32>, budget:u32,
                        sun_scale:f32, initial_width:f32) -> vec3f {
+    var ignored: TransportContact;
+    return trace_triangle_link(ro0, rd0, state, budget, sun_scale, initial_width, &ignored);
+}
+
+fn trace_triangle_link(ro0: vec3f, rd0: vec3f, state: ptr<function,u32>, budget:u32,
+                       sun_scale:f32, initial_width:f32, contact: ptr<function,TransportContact>) -> vec3f {
     let projection=frame.view_proj*frame.inv_view;
     let spread=1.0/max(1.0,abs(projection[1].y)*frame.viewport.y);
     var ray=Ray(ro0,normalize(rd0),RT_MIN_T,1e30,RT_GEOMETRY_MASK,initial_width,spread);
@@ -358,6 +291,20 @@ fn trace_triangle_path(ro0: vec3f, rd0: vec3f, state: ptr<function,u32>, budget:
     var kind=0u;
     for (var bounce=0u; bounce<=budget; bounce+=1u) {
         let hit=trace_surface(ray);
+        pt_audit_query(bounce, hit.t);
+        if PT_TRANSPORT_LINKS && bounce == 0u && (*contact).collect_contact {
+            (*contact).t = select(0.0, hit.t, hit.t > 0.0 && hit.shading_model < 0.25
+                && hit.metallic <= 0.5 && hit.transmission <= 0.5 && all(hit.emissive == vec3f(0.0)));
+            (*contact).albedo = hit.albedo;
+            (*contact).material = transport_bsdf(hit.metallic, hit.roughness, 1u);
+            // This is the cone that pt_triangle_step propagates on the next bounce.
+            (*contact).cone = vec2f(hit.cone_width, max(ray.cone_spread, 0.25 * hit.roughness));
+            (*contact).identity = vec3u(hit.object_id,hit.primitive);
+            (*contact).normal = hit.normal;
+            if transport_confirm(contact, ro0 + normalize(rd0) * hit.t) {
+                return pt_sample[(*contact).candidate + 3u].rgb;
+            }
+        }
         if !pt_triangle_step(&ray,&throughput,&radiance,state,hit,sun_scale,&kind,vec2u(0u),false) {break;}
     }
     return radiance;
@@ -372,6 +319,7 @@ fn trace_path(ro0: vec3f, rd0: vec3f, state: ptr<function, u32>) -> vec3f {
 
     for (var bounce = 0u; bounce <= MAX_BOUNCES; bounce++) {
         let hit = hit_scene(ro, rd);
+        pt_audit_query(bounce, hit.t);
         if (hit.t < 0.0) {
             // Промах — небо; диск и гало солнца ×0.2 (как в pathtrace.rs).
             radiance += throughput * sky_radiance(rd, frame.sun_dir.w * 0.2);
@@ -447,10 +395,62 @@ fn indirect_term(pos: vec3f, n: vec3f, albedo: vec3f, state: ptr<function, u32>)
 // Трасса с ограниченным бюджетом бонсов (indirect-ветка не должна сходить
 // с ума по цене — ядро то же, что у камеры).
 fn trace_path_budget(ro0: vec3f, rd0: vec3f, state: ptr<function, u32>, budget: u32) -> vec3f {
+    var ignored: TransportContact;
+    return trace_path_link(ro0, rd0, state, budget, &ignored);
+}
+
+// One analytical bounce, shared by fused production WebRay and its staged profiler.
+fn pt_proxy_indirect_step(ro: ptr<function,vec3f>, rd: ptr<function,vec3f>,
+        throughput: ptr<function,vec3f>, radiance: ptr<function,vec3f>,
+        state: ptr<function,u32>, hit: PtHit) -> bool {
+    if (hit.t < 0.0) {
+        // Без солнечного диска (sun_scale = 0): прямое солнце уже
+        // добавлено NEE на каждом отскоке — диск в промахе это двойной
+        // учёт И главный файрфлай indirect-терма (редкий луч в диск
+        // pow(ca,420)*24 = белая искра). Небесный градиент и гало
+        // остаются — это корректный небесный свет.
+        (*radiance) += (*throughput) * sky_radiance((*rd), 0.0);
+        return false;
+    }
+    let surface = (*ro) + (*rd) * hit.t;
+    if (hit.transmission > 0.5) {
+        let unit_rd = normalize((*rd));
+        let eta = select(1.0 / hit.ior, hit.ior, dot(unit_rd, hit.n) > 0.0);
+        let cos_theta = min(dot(-unit_rd, hit.n), 1.0);
+        let sin_theta = sqrt(max(0.0, 1.0 - cos_theta * cos_theta));
+        let cannot_refract = eta * sin_theta > 1.0;
+        let refl_prob = schlick_reflectance(cos_theta, eta);
+        if (cannot_refract || refl_prob > random_float(state)) {
+            (*rd) = reflect(unit_rd, hit.n);
+        } else {
+            (*rd) = dielectric_refract(unit_rd, hit.n, eta);
+        }
+        (*ro) = surface;
+        return true;
+    }
+    (*radiance) += (*throughput) * direct_light(hit, surface);
+    if (hit.metal > 0.5) {
+        (*throughput) *= hit.albedo;
+        let reflected = reflect(normalize((*rd)), hit.n);
+        (*rd) = normalize(reflected + hit.roughness * random_unit_vector(state));
+        (*ro) = surface + hit.n * 0.01;
+    } else {
+        (*throughput) *= hit.albedo;
+        (*rd) = cosine_hemisphere(hit.n, state);
+        (*ro) = surface + hit.n * 0.01;
+    }
+    if (max((*throughput).x, max((*throughput).y, (*throughput).z)) < 0.01) {
+        return false;
+    }
+    return true;
+}
+
+fn trace_path_link(ro0: vec3f, rd0: vec3f, state: ptr<function, u32>, budget: u32,
+                   contact: ptr<function,TransportContact>) -> vec3f {
     if (rt_enabled()) {
         let projection=frame.view_proj*frame.inv_view;
         let width=abs((frame.view*vec4f(ro0,1.0)).z)/max(1.0,abs(projection[1].y)*frame.viewport.y);
-        return trace_triangle_path(ro0,rd0,state,budget,0.0,width);
+        return trace_triangle_link(ro0,rd0,state,budget,0.0,width,contact);
     }
     var ro = ro0;
     var rd = rd0;
@@ -459,45 +459,20 @@ fn trace_path_budget(ro0: vec3f, rd0: vec3f, state: ptr<function, u32>, budget: 
 
     for (var bounce = 0u; bounce <= budget; bounce++) {
         let hit = hit_scene(ro, rd);
-        if (hit.t < 0.0) {
-            // Без солнечного диска (sun_scale = 0): прямое солнце уже
-            // добавлено NEE на каждом отскоке — диск в промахе это двойной
-            // учёт И главный файрфлай indirect-терма (редкий луч в диск
-            // pow(ca,420)*24 = белая искра). Небесный градиент и гало
-            // остаются — это корректный небесный свет.
-            radiance += throughput * sky_radiance(rd, 0.0);
-            break;
-        }
-        let surface = ro + rd * hit.t;
-        if (hit.transmission > 0.5) {
-            let unit_rd = normalize(rd);
-            let eta = select(1.0 / hit.ior, hit.ior, dot(unit_rd, hit.n) > 0.0);
-            let cos_theta = min(dot(-unit_rd, hit.n), 1.0);
-            let sin_theta = sqrt(max(0.0, 1.0 - cos_theta * cos_theta));
-            let cannot_refract = eta * sin_theta > 1.0;
-            let refl_prob = schlick_reflectance(cos_theta, eta);
-            if (cannot_refract || refl_prob > random_float(state)) {
-                rd = reflect(unit_rd, hit.n);
-            } else {
-                rd = dielectric_refract(unit_rd, hit.n, eta);
+        pt_audit_query(bounce, hit.t);
+        if PT_TRANSPORT_LINKS && bounce == 0u && (*contact).collect_contact {
+            (*contact).t = select(0.0, hit.t, hit.t > 0.0
+                && hit.metal <= 0.5 && hit.transmission <= 0.5 && all(hit.emissive == vec3f(0.0)));
+            (*contact).albedo = hit.albedo;
+            (*contact).material = transport_bsdf(hit.metal, hit.roughness, 0u);
+            (*contact).cone = vec2f(0.0); // the analytical proxy does not sample mips
+            (*contact).identity = vec3u(hit.identity,0u,0u);
+            (*contact).normal = hit.n;
+            if transport_confirm(contact, ro0 + rd0 * hit.t) {
+                return pt_sample[(*contact).candidate + 3u].rgb;
             }
-            ro = surface;
-            continue;
         }
-        radiance += throughput * direct_light(hit, surface);
-        if (hit.metal > 0.5) {
-            throughput *= hit.albedo;
-            let reflected = reflect(normalize(rd), hit.n);
-            rd = normalize(reflected + hit.roughness * random_unit_vector(state));
-            ro = surface + hit.n * 0.01;
-        } else {
-            throughput *= hit.albedo;
-            rd = cosine_hemisphere(hit.n, state);
-            ro = surface + hit.n * 0.01;
-        }
-        if (max(throughput.x, max(throughput.y, throughput.z)) < 0.01) {
-            break;
-        }
+        if !pt_proxy_indirect_step(&ro, &rd, &throughput, &radiance, state, hit) { break; }
     }
     return radiance;
 }
@@ -518,6 +493,13 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3u) {
     // остальные режимы — непрямое освещение от видимой поверхности
     // (аддитивно в LightBuffer через indirect_apply.wgsl).
     var radiance: vec3f;
+    var status = 1.0;
+    let base = dims.x * dims.y;
+    var config = vec4f(0.0);
+    if (PT_TRANSPORT_LINKS || PT_ADAPTIVE_GI) && arrayLength(&pt_sample) > base {
+        config = pt_sample[base];
+        if config.w != 0.0 { status = 0.0; }
+    }
     if (u32(frame.params.y + 0.5) == 18u) {
         // Камерный луч с джиттером ±0.5 текселя (sample_square из webray).
         let jitter = vec2f(random_float(&rng), random_float(&rng)) - vec2f(0.5);
@@ -531,6 +513,14 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3u) {
     } else {
         let depth = textureLoad(g_depth, vec2i(px), 0);
         if (depth >= 1.0) {
+            // Sky cannot own a receiver. Clear the stamp even at the 20-bit wrap.
+            if PT_ADAPTIVE_GI && config.z > 0.0 {
+                pt_sample[agi_addr(dims, px, u32(config.x)) + 2u] = vec4f(0.0);
+            }
+            if PT_TRANSPORT_LINKS && config.z > 0.0 && all((px & vec2u(3u)) == vec2u(0u)) {
+                let slot = (px.x & 7u) / 4u + 2u * ((px.y & 7u) / 4u);
+                pt_sample[transport_record(dims, px / 8u, slot, u32(config.x) & 1u)] = vec4f(0.0);
+            }
             radiance = vec3f(0.0); // небо — непрямого вклада нет
         } else {
             // Центр текселя (без джиттера — точка приёмника стабильна по кадрам).
@@ -539,7 +529,18 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3u) {
             let g0 = textureLoad(g_albedo_ao, vec2i(px), 0);
             let g1 = textureLoad(g_normal_rough, vec2i(px), 0);
             let n = g1_normal_world(g1);
-            radiance = indirect_term(world, n, g0.rgb, &rng);
+            if PT_ADAPTIVE_GI && config.z > 0.0 {
+                let estimate = agi_indirect(px, dims, world, n, g0.rgb, &rng, config);
+                radiance = estimate.rgb;
+                if config.w != 0.0 { status = estimate.w; }
+            } else if PT_TRANSPORT_LINKS && config.z > 0.0 {
+                let sampled = transport_indirect(px, dims, world, n, g0.rgb, &rng, config);
+                radiance = sampled.rgb;
+                if config.w != 0.0 { status = sampled.w; }
+            } else {
+                radiance = indirect_term(world, n, g0.rgb, &rng);
+                if config.w != 0.0 { status = select(3.0, 20.0, PT_ADAPTIVE_GI); }
+            }
         }
     }
     if (any(!(abs(radiance) < vec3f(1.0e30)))) {
@@ -550,7 +551,10 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3u) {
         // в чёрный блок (тайлы при выключенном денойзе).
         radiance = vec3f(0.0);
     }
-    pt_sample[px.y * dims.x + px.x] = vec4f(radiance, 1.0);
+    pt_sample[px.y * dims.x + px.x] = vec4f(radiance, status);
+    // Diagnostic-only draw: the sample is counters, NOT a color or timing oracle.
+    if PT_AUDIT_PAGE == 1u { pt_sample[px.y * dims.x + px.x] = vec4f(pt_audit_work); }
+    if PT_AUDIT_PAGE == 2u { pt_sample[px.y * dims.x + px.x] = vec4f(pt_audit_rays); }
 }
 
 // === Пространственный денойз (à-trous, порядок Unigine «денойз → temporal») =
@@ -594,7 +598,22 @@ fn cs_filter_atrous(px: vec2i, idx: u32, dims: vec2u) {
     let hsq = filter_sq_hist[idx];
     let hw = max(hist.w, 1.0);
     let var_c = max(hsq.rgb / hw - (hist.rgb / hw) * (hist.rgb / hw), vec3f(0.0));
-    let sigma2_color = dot(var_c, vec3f(1.0)) / 3.0;
+    // A changed global transport epoch must not retain old lighting variance
+    // either. Pass the reset bit along the existing spatial scratch alpha;
+    // only the first pass binds the raw buffer/header. No stale RGB is read.
+    var reset_filter = false;
+    if PT_ADAPTIVE_GI {
+        if i32(filter_params.x) == 1 {
+            let count = dims.x * dims.y;
+            if arrayLength(&filter_in) > count {
+                let ctl = filter_in[count];
+                reset_filter = ctl.z < 0.0 || (ctl.z > 0.0 && ctl.y == 0.0);
+            }
+        } else {
+            reset_filter = filter_in[idx].w < 0.0;
+        }
+    }
+    let sigma2_color = select(dot(var_c, vec3f(1.0)) / 3.0, 0.0, reset_filter);
     let alb2 = max(dot(alb_c, alb_c) / 3.0, 1e-4);
     let inv_sigma2 = 1.0 / (sigma2_color / alb2 + 1e-2);
 
@@ -632,7 +651,7 @@ fn cs_filter_atrous(px: vec2i, idx: u32, dims: vec2u) {
     if (any(out != out)) {
         out = filter_in[idx].rgb; // NaN-защита
     }
-    filter_out[idx] = vec4f(out, 1.0);
+    filter_out[idx] = vec4f(out, select(1.0, -1.0, reset_filter));
 }
 
 @compute @workgroup_size(PT_WORKGROUP, PT_WORKGROUP)
@@ -733,6 +752,43 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
     var cur = pt_filtered[idx].rgb; // выход денойза (cs_filter), не сырой сэмпл
     if (any(!(abs(cur) < vec3f(1.0e30)))) {
         cur = vec3f(0.0);
+    }
+    // The adaptive estimator already accumulated fresh MC samples. Feeding it
+    // through another temporal EMA would double filter the same samples and
+    // leak stale energy after a receiver/lighting epoch changed. Keep the
+    // conventional history warm with just the current filtered estimate.
+    if PT_ADAPTIVE_GI && arrayLength(&pt_sample) > dims.x * dims.y {
+        let ctl = pt_sample[dims.x * dims.y];
+        let epoch_reset = ctl.z < 0.0 || (ctl.z > 0.0 && ctl.y == 0.0);
+        var used_prior = false;
+        var estimated_variance = vec3f(0.0);
+        if ctl.z > 0.0 {
+            let at = agi_addr(dims, gid.xy, u32(ctl.x));
+            let moments = pt_sample[at+2u];
+            let fresh_history = pt_sample[at+1u];
+            // All no-prior receivers launch exactly four rays (including
+            // rejected/no-ID/cold receivers). Only accepted estimates have
+            // effective mass >4. This condition is independent of diagnostics.
+            used_prior = pt_sample[at].w > 0.0 && moments.w == ctl.x+1.0
+                && fresh_history.w > f32(PT_INDIRECT_RAYS);
+            if used_prior {
+                let y = agi_luma(fresh_history.rgb);
+                let albedo = textureLoad(g_albedo_ao, px, 0).rgb;
+                estimated_variance = albedo*albedo*(max(0.0,moments.z-y*y)/fresh_history.w);
+            }
+        }
+        // A rejected receiver is an *independent* original four-ray sample,
+        // not an already integrated estimate. It must keep the original
+        // geometry-validated denoiser, except across global epoch changes.
+        if used_prior || epoch_reset {
+            accum_out[idx] = vec4f(cur, 1.0);
+            // Negative streak tags an already-integrated source: if a later
+            // frame falls back, never inject that source into its independent
+            // EMA. The spatial denoiser still sees a measured variance.
+            sq_out[idx] = vec4f(cur * cur + estimated_variance, select(0.0,-1.0,used_prior));
+            textureStore(pt_display, px, vec4f(cur, 1.0));
+            return;
+        }
     }
     let prev_here = accum[idx];
 
@@ -850,7 +906,8 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
                 // История с не-finite значением (наследие до finite-защиты
                 // cs_trace) недействительна: EMA из Inf/NaN не вылечивается,
                 // а вечно чёрный пиксель хуже потери одного кадра истории.
-                if (any(!(abs(prev.rgb) < vec3f(1.0e30))) || !(abs(prev.w) < 1.0e30)) {
+                if (any(!(abs(prev.rgb) < vec3f(1.0e30))) || !(abs(prev.w) < 1.0e30)
+                    || (PT_ADAPTIVE_GI && prev_sq.w < 0.0)) {
                     history_valid = false;
                 }
             }

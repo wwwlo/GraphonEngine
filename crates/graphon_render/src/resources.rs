@@ -68,6 +68,7 @@ mod groups;
 /// shadows + pt_temporal + sky + gi_accum + shadow_params + gtao + viewport.
 // === этап R2: механический вынос без изменения логики ===
 mod layout;
+pub(crate) mod transport_links;
 mod occlusion_hiz;
 pub mod physical_texture_pools;
 pub mod texture_descriptor_table;
@@ -112,6 +113,9 @@ const PROBE_SH_INITIAL: u64 = 4096;
 /// pub(crate): universal-импортёр (SG20a) раскрывает импорты с картой
 /// смещений строк — ошибки lowering указывают строки ИСХОДНИКА.
 pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
+    ("adaptive_gi.wgsl", include_str!("../../../shaders/adaptive_gi.wgsl")),
+    ("transport_links.wgsl", include_str!("../../../shaders/transport_links.wgsl")),
+    ("transport_hash.wgsl", include_str!("../../../shaders/transport_hash.wgsl")),
     ("common.wgsl", include_str!("../../../shaders/common.wgsl")),
     (
         "contact_lighting.wgsl",
@@ -252,6 +256,12 @@ pub(crate) fn resolve_ray_source(src: &str, triangles: bool) -> String {
         triangles,
     )
     .unwrap_or_else(|error| panic!("RT shader #import: {error}"));
+    if triangles && std::env::var("GRAPHON_RT_SEGMENT_MASKS").as_deref() == Ok("1") {
+        out = out.replace(
+            "const RT_SEGMENT_MASKS: bool = false;",
+            "const RT_SEGMENT_MASKS: bool = true;",
+        );
+    }
     if triangles && crate::raytracing::wide_bvh_width() == 2 {
         // Preserve the smaller private traversal stack and eliminate the
         // wide branch on default BVH2 pipelines. Cache keys hash the source.
@@ -270,6 +280,9 @@ pub(crate) fn resolve_ray_source(src: &str, triangles: bool) -> String {
 
 pub(crate) fn native_ray_source(src: String) -> String {
     format!("enable wgpu_ray_query;\n{}", src
+        // The native AS may have different/refitted geometry. Only its own
+        // traversal may certify visibility; never prune it with the SW TLAS.
+        .replace("const RT_SEGMENT_MASKS: bool = true;", "const RT_SEGMENT_MASKS: bool = false;")
         .replace("//%RT_NATIVE_MODULE%", include_str!("../../../shaders/triangle_hardware.wgsl"))
         .replace("//%RT_NATIVE_DISPATCH%", "if (rt_enabled() && rt_native_map[0].x == 1u) { return rt_hardware_trace(ray, any_hit); }"))
 }

@@ -1,0 +1,165 @@
+{
+  "frames": 4,
+  "timestamps_per_frame": 38,
+  "metrics": {
+    "raygen": {
+      "median_ms": 1.075312,
+      "p95_nearest_rank_ms": 1.269824
+    },
+    "traversal bounce 0": {
+      "median_ms": 44.469456,
+      "p95_nearest_rank_ms": 56.002239
+    },
+    "shading bounce 0": {
+      "median_ms": 4.43104,
+      "p95_nearest_rank_ms": 4.662208
+    },
+    "traversal bounce 1": {
+      "median_ms": 57.72536,
+      "p95_nearest_rank_ms": 67.361919
+    },
+    "shading bounce 1": {
+      "median_ms": 30.515952,
+      "p95_nearest_rank_ms": 36.644416
+    },
+    "traversal bounce 2": {
+      "median_ms": 39.597952,
+      "p95_nearest_rank_ms": 41.400319999999994
+    },
+    "shading bounce 2": {
+      "median_ms": 3.67792,
+      "p95_nearest_rank_ms": 3.687808
+    },
+    "traversal bounce 3": {
+      "median_ms": 46.357904500000004,
+      "p95_nearest_rank_ms": 66.293568
+    },
+    "shading bounce 3": {
+      "median_ms": 28.027536,
+      "p95_nearest_rank_ms": 38.848864
+    },
+    "sample reduction": {
+      "median_ms": 0.169856,
+      "p95_nearest_rank_ms": 0.171552
+    },
+    "temporal accumulation": {
+      "median_ms": 0.108864,
+      "p95_nearest_rank_ms": 0.1112
+    },
+    "secondary bounces (subtotal, included above)": {
+      "median_ms": 207.1301125,
+      "p95_nearest_rank_ms": 246.69670299999999
+    },
+    "38 timed passes total": {
+      "median_ms": 261.780736,
+      "p95_nearest_rank_ms": 293.766079
+    },
+    "whole GPU frame (separate)": {
+      "median_ms": 267.002368,
+      "p95_nearest_rank_ms": 299.154432
+    }
+  },
+  "fixture": "terrain",
+  "native_requested": false,
+  "diagnostics": true,
+  "order": [
+    "staged",
+    "fused"
+  ],
+  "warmup_frames": 3,
+  "git_head": "5be2cb7d58ebff179784fba0217515426f074a00",
+  "probe_sha256": "e4ffc82fc42f2843bce6915f2b7deca625e9f6b25a141347f4dd57be5f1ada99",
+  "capture_parity": [
+    {
+      "frame": 4,
+      "raw": {
+        "pixels": 921600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 403823,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "pt_display": {
+        "pixels": 921600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 403824,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "screen": {
+        "pixels": 921600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 921599,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      }
+    },
+    {
+      "frame": 5,
+      "raw": {
+        "pixels": 921600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 403043,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "pt_display": {
+        "pixels": 921600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 403045,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "screen": {
+        "pixels": 921600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 921597,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      }
+    },
+    {
+      "frame": 6,
+      "raw": {
+        "pixels": 921600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 403541,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "pt_display": {
+        "pixels": 921600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 403542,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "screen": {
+        "pixels": 921600,
+        "changed_pixels": 0,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 921599,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      }
+    }
+  ],
+  "fused": {
+    "pathtrace trace": {
+      "median_ms": 1105.5049439999998,
+      "p95_nearest_rank_ms": 1112.817627
+    },
+    "pathtrace resolve": {
+      "median_ms": 0.12608,
+      "p95_nearest_rank_ms": 0.132832
+    }
+  }
+}

@@ -100,7 +100,46 @@ fn volume_apply(ctx: &mut FrameContext) {
     if ctx.resources.volume_runtime.draws.is_empty() {
         return;
     }
-    let stamp = ctx.gpu_stamp("sg volume");
+    let runtime = &ctx.resources.volume_runtime;
+    let segments = runtime.segments();
+    if let Some((images, record, _)) = segments {
+        if !images.recorded.load(std::sync::atomic::Ordering::Relaxed) {
+            let stamp = ctx.gpu_stamp("sg volume segment capture");
+            let attachment = |view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: CLEAR_BLACK,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })
+            };
+            let mut capture = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("sg volume segment capture"),
+                color_attachments: &[attachment(&images.transport), attachment(&images.witness)],
+                depth_stencil_attachment: None,
+                timestamp_writes: stamp,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            capture.set_pipeline(record);
+            capture.set_bind_group(0, ctx.resources.frame_group(), &[]);
+            capture.set_bind_group(1, &runtime.draws[0].group, &[]);
+            capture.set_bind_group(2, &images.record_group, &[]);
+            capture.draw(0..3, 0..1);
+            drop(capture);
+            images
+                .recorded
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let stamp = ctx.gpu_stamp(if segments.is_some() {
+        "sg volume segment apply"
+    } else {
+        "sg volume"
+    });
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("sg volume"),
         color_attachments: &[
@@ -139,7 +178,16 @@ fn volume_apply(ctx: &mut FrameContext) {
         else {
             continue;
         };
-        pass.set_pipeline(pipeline);
+        if let Some((images, _, apply)) = segments.filter(|_| draw.replay) {
+            pass.set_pipeline(apply);
+            pass.set_bind_group(2, &images.apply_group, &[]);
+        } else {
+            pass.set_pipeline(pipeline);
+            // Do not keep a cached texture group bound on a non-cache pipeline.
+            if segments.is_some() {
+                pass.set_bind_group(2, None::<&wgpu::BindGroup>, &[]);
+            }
+        }
         pass.set_bind_group(1, &draw.group, &[]);
         pass.draw(0..3, 0..1);
     }

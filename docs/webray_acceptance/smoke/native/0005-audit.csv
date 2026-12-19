@@ -1,0 +1,6 @@
+frame,page,metric,count
+5,rays,pixels,3840
+5,rays,closest_hits,43247
+5,rays,closest_misses,5110
+5,rays,shadow_queries,59464
+5,rays,native_reported_candidates,69556

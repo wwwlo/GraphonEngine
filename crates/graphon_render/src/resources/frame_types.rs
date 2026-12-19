@@ -689,6 +689,7 @@ pub struct FrameResources {
     /// Path tracer (фаза 5d): прогрессивное накопление сэмплов.
     pub pt_trace_pipeline: RayPipeline<ComputePipeline>,
     pub(crate) wavefront: crate::raytracing::wavefront::WavefrontRuntime,
+    pub(crate) webray_profile: crate::raytracing::webray_profile::Runtime,
     pub pt_resolve_pipeline: wgpu::ComputePipeline,
     pub pt_filter_pipeline: wgpu::ComputePipeline,
     pub pt_post_pipeline: wgpu::ComputePipeline,
@@ -913,6 +914,7 @@ pub struct FrameResources {
     pub pt_filter_params: Buffer,
     /// Сэмпл текущего кадра (cs_trace → cs_resolve), слот = пиксель.
     pub pt_sample: Buffer,
+    pub(crate) transport_publisher: Option<super::transport_links::Publisher>,
     pub(crate) frame_group: BindGroup,
     pub(crate) material_sampler: Sampler,
     /// Сэмплер ClampToEdge (SG26e) для текстурных нод с флагом clamp.

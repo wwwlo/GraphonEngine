@@ -4,6 +4,7 @@
 //! to native texture_3d resources and cached by texture generation.
 
 use super::*;
+mod transport;
 use std::collections::HashMap;
 
 pub(crate) struct VolumeVariant {
@@ -11,12 +12,14 @@ pub(crate) struct VolumeVariant {
     pub(crate) static_key: u64,
     pub(crate) identity_hash: u64,
     pub(crate) pipeline: Option<RenderPipeline>,
+    segment: Option<transport::Pipelines>,
     pub(crate) error: Option<String>,
 }
 
 pub(crate) struct VolumeDraw {
     pub(crate) variant: usize,
     pub(crate) group: BindGroup,
+    pub(crate) replay: bool,
 }
 
 struct VolumeTextureGpu {
@@ -34,6 +37,7 @@ pub(crate) struct VolumeRuntime {
     layout: BindGroupLayout,
     sampler: Sampler,
     textures: HashMap<(u32, u32, u32), VolumeTextureGpu>,
+    segment_cache: Option<transport::SegmentCache>,
 }
 
 impl VolumeRuntime {
@@ -132,6 +136,7 @@ impl VolumeRuntime {
             layout,
             sampler,
             textures: HashMap::new(),
+            segment_cache: transport::SegmentCache::new(device),
         }
     }
 
@@ -154,6 +159,7 @@ impl VolumeRuntime {
         let label = format!("sg volume {}@{static_key:x}", entry.uid);
         let mut error = None;
         let mut pipeline = None;
+        let mut segment = None;
         let fns = crate::snapshot::FrameFnSource(fns);
         match crate::shader_graph::template_for(crate::shader_graph::SgKind::Volume).and_then(
             |(template, _)| {
@@ -167,10 +173,9 @@ impl VolumeRuntime {
                 .map_err(|e| e.to_string())
             },
         ) {
-            Ok(source) => {
-                if let Err(e) = crate::shader_graph::validate_wgsl(&source) {
-                    error = Some(e);
-                } else {
+            Ok(source) => match crate::shader_code::parse_and_validate(&source) {
+                Err(e) => error = Some(e),
+                Ok(ir) => {
                     let module = device.create_shader_module(ShaderModuleDescriptor {
                         label: Some(&label),
                         source: ShaderSource::Wgsl(resolve_imports(&source).into()),
@@ -200,6 +205,18 @@ impl VolumeRuntime {
                             operation: BlendOperation::Max,
                         },
                     };
+                    let targets = &[
+                        Some(ColorTargetState {
+                            format: gbuffer_spec::light_buffer_format(),
+                            blend: Some(color_blend),
+                            write_mask: ColorWrites::ALL,
+                        }),
+                        Some(ColorTargetState {
+                            format: TextureFormat::R8Unorm,
+                            blend: Some(mask_blend),
+                            write_mask: ColorWrites::RED,
+                        }),
+                    ];
                     let p = device.create_render_pipeline(&RenderPipelineDescriptor {
                         label: Some(&label),
                         layout: Some(&super::frame_init::pipeline_layout(
@@ -210,18 +227,7 @@ impl VolumeRuntime {
                         fragment: Some(FragmentState {
                             module: &module,
                             entry_point: Some("fs_volume"),
-                            targets: &[
-                                Some(ColorTargetState {
-                                    format: gbuffer_spec::light_buffer_format(),
-                                    blend: Some(color_blend),
-                                    write_mask: ColorWrites::ALL,
-                                }),
-                                Some(ColorTargetState {
-                                    format: TextureFormat::R8Unorm,
-                                    blend: Some(mask_blend),
-                                    write_mask: ColorWrites::RED,
-                                }),
-                            ],
+                            targets,
                             compilation_options: Default::default(),
                         }),
                         primitive: PrimitiveState::default(),
@@ -234,9 +240,19 @@ impl VolumeRuntime {
                         error = Some(e);
                     } else {
                         pipeline = Some(p);
+                        segment = self.segment_cache.as_ref().and_then(|cache| {
+                            cache.pipelines(
+                                device,
+                                frame_layout,
+                                &self.layout,
+                                &source,
+                                &ir,
+                                targets,
+                            )
+                        });
                     }
                 }
-            }
+            },
             Err(e) => error = Some(e),
         }
         if let Some(e) = &error {
@@ -247,6 +263,7 @@ impl VolumeRuntime {
             static_key,
             identity_hash: entry.identity_hash,
             pipeline,
+            segment,
             error,
         };
         // One active identity per graph UID. Replace the stale pipeline when
@@ -349,6 +366,8 @@ impl VolumeRuntime {
         sun_shadow_atlas: &TextureView,
         point_shadow_atlas: &TextureView,
         shadow_sampler: &Sampler,
+        size: (u32, u32),
+        full_size: (u32, u32),
         snapshot: &crate::snapshot::RenderSnapshot,
     ) {
         self.draws.clear();
@@ -458,8 +477,62 @@ impl VolumeRuntime {
                     },
                 ],
             });
-            self.draws.push(VolumeDraw { variant, group });
+            // At most one full-resolution segment cache per renderer. Later draws
+            // retain the original blend order and never allocate a cache per volume.
+            let replay = slot == 0
+                && self.variants[variant].segment.is_some()
+                && self.segment_cache.as_mut().is_some_and(|cache| {
+                    cache.ready(
+                        device,
+                        queue,
+                        snapshot,
+                        graph,
+                        volume,
+                        &words,
+                        snapshot.textures.generation(
+                            if (layer as usize) < snapshot.textures.len() {
+                                layer as usize
+                            } else {
+                                0
+                            },
+                        ),
+                        self.variants[variant].static_key,
+                        size,
+                        full_size,
+                    )
+                });
+            self.draws.push(VolumeDraw {
+                variant,
+                group,
+                replay,
+            });
         }
+        if self
+            .draws
+            .first()
+            .is_none_or(|d| self.variants[d.variant].segment.is_none())
+        {
+            if let Some(cache) = &mut self.segment_cache {
+                cache.reset();
+            }
+        }
+    }
+
+    pub(crate) fn readback(&self, label: &str) -> Option<(Texture, TextureFormat, (u32, u32))> {
+        self.segments()?.0.readback(label)
+    }
+
+    pub(crate) fn segments(
+        &self,
+    ) -> Option<(
+        &transport::SegmentTextures,
+        &RenderPipeline,
+        &RenderPipeline,
+    )> {
+        let first = self.draws.first().filter(|d| d.replay)?;
+        let p = self.variants.get(first.variant)?.segment.as_ref()?;
+        let images = self.segment_cache.as_ref()?.images.as_ref()?;
+        Some((images, &p.record, &p.apply))
     }
 }
 
@@ -561,6 +634,8 @@ pub(crate) fn prepare_volume_runtime(
         shadow_atlas_view,
         point_shadow_atlas_view,
         comparison_sampler,
+        rt.size,
+        rt.full_size,
         snapshot,
     );
 }

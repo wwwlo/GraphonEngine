@@ -62,6 +62,22 @@ pub(crate) fn gi_sh_scene_key(snapshot: &RenderSnapshot) -> u64 {
     gi_key(snapshot, true)
 }
 
+/// Changes affecting traced radiance, independent of user temporal-reset switches.
+/// The actual prepared RT geometry/material key and dynamic deformation are checked by the caller.
+pub(crate) fn transport_scene_key(s: &RenderSnapshot) -> u64 {
+    let mut k = gi_sh_scene_key(s);
+    for v in [s.meshes.gpu_change_sequence(), s.textures.gpu_change_sequence(),
+        s.textures_data.gpu_change_sequence(), s.scene_asset_shader_revision,
+        s.scene_asset_material_revision, s.shadows_enabled as u64, s.normals_mode as u64] {
+        k = (k ^ v).wrapping_mul(0x100000001b3);
+    }
+    for l in &s.lights {
+        k = (k ^ l.id).wrapping_mul(0x100000001b3);
+        k = (k ^ l.cast_shadows as u64).wrapping_mul(0x100000001b3);
+    }
+    k
+}
+
 fn gi_key(snapshot: &RenderSnapshot, reproject: bool) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     pub(crate) fn mix(h: &mut u64, v: u64) {

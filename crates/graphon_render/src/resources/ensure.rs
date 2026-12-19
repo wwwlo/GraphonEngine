@@ -1154,6 +1154,8 @@ impl FrameResources {
                 usage: BufferUsages::STORAGE,
                 mapped_at_creation: false,
             });
+            self.pt_sample = super::transport_links::new_sample(device, internal);
+            self.transport_publisher = super::transport_links::Publisher::new(device, &self.pt_sample, internal);
             // Накопители PT следуют размеру внутреннего кадра (сброс при
             // ресайзе допустим: счётчики обнулятся вместе с буферами).
             for (label, slot) in [
@@ -1161,7 +1163,6 @@ impl FrameResources {
                 ("pt accumulation b", &mut self.pt_accum_b),
                 ("pt second moment a", &mut self.pt_sq_a),
                 ("pt second moment b", &mut self.pt_sq_b),
-                ("pt sample", &mut self.pt_sample),
                 ("pt filter a", &mut self.pt_filter_a),
                 ("pt filter b", &mut self.pt_filter_b),
             ] {

@@ -1,0 +1,253 @@
+{
+  "frames": 4,
+  "timestamps_per_frame": 38,
+  "metrics": {
+    "raygen": {
+      "min_ms": 0.018208000000000002,
+      "median_ms": 0.018512,
+      "max_ms": 0.019264,
+      "p95_nearest_rank_ms": 0.019264
+    },
+    "traversal bounce 0": {
+      "min_ms": 0.043840000000000004,
+      "median_ms": 0.04528,
+      "max_ms": 0.045504,
+      "p95_nearest_rank_ms": 0.045504
+    },
+    "shading bounce 0": {
+      "min_ms": 0.061792,
+      "median_ms": 0.06272,
+      "max_ms": 0.06339199999999999,
+      "p95_nearest_rank_ms": 0.06339199999999999
+    },
+    "traversal bounce 1": {
+      "min_ms": 0.04352,
+      "median_ms": 0.043936,
+      "max_ms": 0.045536,
+      "p95_nearest_rank_ms": 0.045536
+    },
+    "shading bounce 1": {
+      "min_ms": 0.062528,
+      "median_ms": 0.062992,
+      "max_ms": 0.064128,
+      "p95_nearest_rank_ms": 0.064128
+    },
+    "traversal bounce 2": {
+      "min_ms": 0.042112,
+      "median_ms": 0.0432,
+      "max_ms": 0.043904,
+      "p95_nearest_rank_ms": 0.043904
+    },
+    "shading bounce 2": {
+      "min_ms": 0.061568,
+      "median_ms": 0.06296,
+      "max_ms": 0.064992,
+      "p95_nearest_rank_ms": 0.064992
+    },
+    "traversal bounce 3": {
+      "min_ms": 0.041952,
+      "median_ms": 0.042319999999999997,
+      "max_ms": 0.04396800000000001,
+      "p95_nearest_rank_ms": 0.04396800000000001
+    },
+    "shading bounce 3": {
+      "min_ms": 0.060927999999999996,
+      "median_ms": 0.062383999999999995,
+      "max_ms": 0.06464,
+      "p95_nearest_rank_ms": 0.06464
+    },
+    "sample reduction": {
+      "min_ms": 0.003168,
+      "median_ms": 0.0033280000000000002,
+      "max_ms": 0.003584,
+      "p95_nearest_rank_ms": 0.003584
+    },
+    "temporal accumulation": {
+      "min_ms": 0.005152,
+      "median_ms": 0.0056,
+      "max_ms": 0.005664,
+      "p95_nearest_rank_ms": 0.005664
+    },
+    "secondary bounces (subtotal, included above)": {
+      "min_ms": 0.316832,
+      "median_ms": 0.31876800000000005,
+      "max_ms": 0.320992,
+      "p95_nearest_rank_ms": 0.320992
+    },
+    "38 timed passes total": {
+      "min_ms": 0.450368,
+      "median_ms": 0.454496,
+      "max_ms": 0.456448,
+      "p95_nearest_rank_ms": 0.456448
+    },
+    "whole GPU frame (separate)": {
+      "min_ms": 1.444864,
+      "median_ms": 1.446912,
+      "max_ms": 1.44896,
+      "p95_nearest_rank_ms": 1.44896
+    }
+  },
+  "timeline": [
+    {
+      "frame": 3,
+      "staged_38_ms": 0.453184,
+      "staged_whole_ms": 1.444864,
+      "raygen_ms": 0.01824,
+      "traversal_all_ms": 0.17366399999999999,
+      "shading_all_ms": 0.252512,
+      "secondary_subset_ms": 0.317952,
+      "fused_trace_ms": 0.436992,
+      "fused_whole_ms": 1.28
+    },
+    {
+      "frame": 4,
+      "staged_38_ms": 0.450368,
+      "staged_whole_ms": 1.447936,
+      "raygen_ms": 0.019264,
+      "traversal_all_ms": 0.172224,
+      "shading_all_ms": 0.25024,
+      "secondary_subset_ms": 0.316832,
+      "fused_trace_ms": 0.42128,
+      "fused_whole_ms": 1.26976
+    },
+    {
+      "frame": 5,
+      "staged_38_ms": 0.455808,
+      "staged_whole_ms": 1.445888,
+      "raygen_ms": 0.018208000000000002,
+      "traversal_all_ms": 0.17670400000000003,
+      "shading_all_ms": 0.252064,
+      "secondary_subset_ms": 0.320992,
+      "fused_trace_ms": 0.432864,
+      "fused_whole_ms": 1.277952
+    },
+    {
+      "frame": 6,
+      "staged_38_ms": 0.456448,
+      "staged_whole_ms": 1.44896,
+      "raygen_ms": 0.018784,
+      "traversal_all_ms": 0.177216,
+      "shading_all_ms": 0.251264,
+      "secondary_subset_ms": 0.31958400000000003,
+      "fused_trace_ms": 0.436928,
+      "fused_whole_ms": 1.28512
+    }
+  ],
+  "fixture": "cornell-tri",
+  "native_requested": true,
+  "diagnostics": true,
+  "order": [
+    "fused",
+    "staged"
+  ],
+  "warmup_frames": 3,
+  "git_head": "5be2cb7d58ebff179784fba0217515426f074a00",
+  "probe_sha256": "f6cdb74286bc3d7dd861c831a7fafaedff2fe878338570fcc259c7f9716fc01a",
+  "capture_parity": [
+    {
+      "frame": 4,
+      "raw": {
+        "pixels": 3840,
+        "changed_pixels": 0,
+        "binary_exact": true,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 3725,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "pt_display": {
+        "pixels": 3840,
+        "changed_pixels": 0,
+        "binary_exact": true,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 3725,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "screen": {
+        "pixels": 3840,
+        "changed_pixels": 0,
+        "binary_exact": true,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 3840,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      }
+    },
+    {
+      "frame": 5,
+      "raw": {
+        "pixels": 3840,
+        "changed_pixels": 0,
+        "binary_exact": true,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 3728,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "pt_display": {
+        "pixels": 3840,
+        "changed_pixels": 0,
+        "binary_exact": true,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 3728,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "screen": {
+        "pixels": 3840,
+        "changed_pixels": 0,
+        "binary_exact": true,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 3840,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      }
+    },
+    {
+      "frame": 6,
+      "raw": {
+        "pixels": 3840,
+        "changed_pixels": 0,
+        "binary_exact": true,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 3725,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "pt_display": {
+        "pixels": 3840,
+        "changed_pixels": 0,
+        "binary_exact": true,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 3725,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      },
+      "screen": {
+        "pixels": 3840,
+        "changed_pixels": 0,
+        "binary_exact": true,
+        "alpha_exact": true,
+        "reference_nonzero_rgb_pixels": 3840,
+        "rgb_rmse": 0.0,
+        "rgb_max_abs": 0.0
+      }
+    }
+  ],
+  "capture_gate_exact": true,
+  "fused": {
+    "pathtrace trace": {
+      "min_ms": 0.42128,
+      "median_ms": 0.434896,
+      "max_ms": 0.436992,
+      "p95_nearest_rank_ms": 0.436992
+    },
+    "pathtrace resolve": {
+      "min_ms": 0.004992,
+      "median_ms": 0.005008,
+      "max_ms": 0.00528,
+      "p95_nearest_rank_ms": 0.00528
+    }
+  }
+}

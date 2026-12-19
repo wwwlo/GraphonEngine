@@ -1,0 +1,38 @@
+[
+  {
+    "trial": "1",
+    "adaptive": "false",
+    "internal": "320x180",
+    "stage": "whole_frame",
+    "n": 16,
+    "p50": 24.04608,
+    "p95": 24.810496
+  },
+  {
+    "trial": "1",
+    "adaptive": "false",
+    "internal": "320x180",
+    "stage": "pathtrace trace",
+    "n": 16,
+    "p50": 23.0640155,
+    "p95": 23.830816
+  },
+  {
+    "trial": "1",
+    "adaptive": "true",
+    "internal": "320x180",
+    "stage": "whole_frame",
+    "n": 16,
+    "p50": 23.54688,
+    "p95": 25.336832
+  },
+  {
+    "trial": "1",
+    "adaptive": "true",
+    "internal": "320x180",
+    "stage": "pathtrace trace",
+    "n": 16,
+    "p50": 22.541856,
+    "p95": 24.338465
+  }
+]

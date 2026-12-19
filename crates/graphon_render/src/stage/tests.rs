@@ -484,6 +484,29 @@ mod pt_scene_tests {
         }
     }
 
+    #[test]
+    fn transport_epoch_tracks_non_geometry_inputs_and_ignores_smooth_view_motion() {
+        let mut s = snap_with_cube(Mat4::IDENTITY);
+        let key = super::super::scene_keys::transport_scene_key;
+        let old = key(&s);
+        s.camera.view = Mat4::from_translation(Vec3::new(0.1, 0.0, 0.0));
+        assert_eq!(key(&s), old);
+        s.scene_asset_material_revision += 1;
+        assert_ne!(key(&s), old);
+        let a = key(&s);
+        s.scene_asset_shader_revision += 1;
+        assert_ne!(key(&s), a);
+        let b = key(&s);
+        s.sky_env_intensity += 0.25;
+        assert_ne!(key(&s), b);
+        let c = key(&s);
+        s.ambient_sky += Vec3::splat(0.1);
+        assert_ne!(key(&s), c);
+        let d = key(&s);
+        s.shadows_enabled = !s.shadows_enabled;
+        assert_ne!(key(&s), d);
+    }
+
     /// Ключ полного сброса temporal-накопителя webray: движение камеры его
     /// НЕ меняет (иначе история обнулялась бы в 1 spp шум при каждом повороте),
     /// а смена режима просмотра — меняет.

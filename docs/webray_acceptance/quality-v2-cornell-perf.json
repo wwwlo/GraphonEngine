@@ -1,0 +1,110 @@
+[
+  {
+    "trial": "1",
+    "adaptive": "false",
+    "internal": "320x180",
+    "stage": "whole_frame",
+    "n": 24,
+    "p50": 1.211392,
+    "p95": 1.215488
+  },
+  {
+    "trial": "1",
+    "adaptive": "false",
+    "internal": "320x180",
+    "stage": "pathtrace trace",
+    "n": 24,
+    "p50": 0.370592,
+    "p95": 0.373152
+  },
+  {
+    "trial": "1",
+    "adaptive": "true",
+    "internal": "320x180",
+    "stage": "whole_frame",
+    "n": 24,
+    "p50": 1.32352,
+    "p95": 1.338368
+  },
+  {
+    "trial": "1",
+    "adaptive": "true",
+    "internal": "320x180",
+    "stage": "pathtrace trace",
+    "n": 24,
+    "p50": 0.478192,
+    "p95": 0.492672
+  },
+  {
+    "trial": "2",
+    "adaptive": "false",
+    "internal": "320x180",
+    "stage": "whole_frame",
+    "n": 24,
+    "p50": 1.211904,
+    "p95": 1.216512
+  },
+  {
+    "trial": "2",
+    "adaptive": "false",
+    "internal": "320x180",
+    "stage": "pathtrace trace",
+    "n": 24,
+    "p50": 0.371872,
+    "p95": 0.375616
+  },
+  {
+    "trial": "2",
+    "adaptive": "true",
+    "internal": "320x180",
+    "stage": "whole_frame",
+    "n": 24,
+    "p50": 1.325056,
+    "p95": 1.335296
+  },
+  {
+    "trial": "2",
+    "adaptive": "true",
+    "internal": "320x180",
+    "stage": "pathtrace trace",
+    "n": 24,
+    "p50": 0.4788,
+    "p95": 0.489312
+  },
+  {
+    "trial": "3",
+    "adaptive": "false",
+    "internal": "320x180",
+    "stage": "whole_frame",
+    "n": 24,
+    "p50": 1.211904,
+    "p95": 1.217536
+  },
+  {
+    "trial": "3",
+    "adaptive": "false",
+    "internal": "320x180",
+    "stage": "pathtrace trace",
+    "n": 24,
+    "p50": 0.37048000000000003,
+    "p95": 0.37376
+  },
+  {
+    "trial": "3",
+    "adaptive": "true",
+    "internal": "320x180",
+    "stage": "whole_frame",
+    "n": 24,
+    "p50": 1.32608,
+    "p95": 1.339392
+  },
+  {
+    "trial": "3",
+    "adaptive": "true",
+    "internal": "320x180",
+    "stage": "pathtrace trace",
+    "n": 24,
+    "p50": 0.479296,
+    "p95": 0.4904
+  }
+]

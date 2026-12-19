@@ -512,6 +512,7 @@ fn main() {
         None | Some(
             "--fixtures-only"
                 | "--render-only"
+                | "--transport-visibility-only"
                 | "--lifecycle-only"
                 | "--pipelines-only"
                 | "--bvh-only"
@@ -572,6 +573,23 @@ fn main() {
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
     let scene = SceneData::from_ges_str(SCENE, &reg).expect("smoke scene");
     let mut world = World::from_scene_in(&scene, &reg);
+    if mode.as_deref() == Some("--transport-visibility-only") {
+        assert!(
+            matches!(
+                adapter.get_info().device_type,
+                wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+            ),
+            "transport visibility requires a physical GPU"
+        );
+        proxy::fixture(&device, &queue);
+        triangle::fixture(
+            &device,
+            &queue,
+            world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 80.0),
+            false,
+        );
+        return;
+    }
     if bvh_only {
         triangle::fixture(
             &device,

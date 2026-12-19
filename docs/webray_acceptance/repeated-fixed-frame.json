@@ -1,0 +1,74 @@
+[
+  {
+    "frame": 9,
+    "repeated_work_bytes_match": true,
+    "work_counters_sha256": "f0feb7725bf82bad94d75e71b5dff589be949c3decc4daaaf98d981dca33bc56",
+    "fused_ms_separate_uninstrumented_runs": {
+      "terrain-perf-a": 957.10553,
+      "terrain-perf-b2": 1098.731323,
+      "terrain-perf-c": 1107.348755
+    },
+    "pixels": 921600,
+    "covered": 403701,
+    "closest_depth_0": 1614804,
+    "closest_depth_1": 1151678,
+    "closest_depth_2": 891208,
+    "closest_depth_3": 691659,
+    "closest_depth_4": 0,
+    "tlas_or_proxy_nodes": 766427627,
+    "blas_nodes": 0,
+    "primitive_tests": 332101739,
+    "closest_hits": 3267729,
+    "closest_misses": 1081620,
+    "shadow_queries": 1640660,
+    "native_reported_candidates": 0
+  },
+  {
+    "frame": 10,
+    "repeated_work_bytes_match": true,
+    "work_counters_sha256": "0cc3f3292e30288fedb97f6635dbe5e5698dfc8eda6f1cb1e36c9d9f7a34517a",
+    "fused_ms_separate_uninstrumented_runs": {
+      "terrain-perf-a": 969.181213,
+      "terrain-perf-b2": 317.265747,
+      "terrain-perf-c": 1095.099121
+    },
+    "pixels": 921600,
+    "covered": 403010,
+    "closest_depth_0": 1612040,
+    "closest_depth_1": 1149679,
+    "closest_depth_2": 889307,
+    "closest_depth_3": 690946,
+    "closest_depth_4": 0,
+    "tlas_or_proxy_nodes": 767696260,
+    "blas_nodes": 0,
+    "primitive_tests": 335391211,
+    "closest_hits": 3262455,
+    "closest_misses": 1079517,
+    "shadow_queries": 1637909,
+    "native_reported_candidates": 0
+  },
+  {
+    "frame": 11,
+    "repeated_work_bytes_match": true,
+    "work_counters_sha256": "638bc65630d3d3a426bc5b36840d2b68053e37f03186e702d29b2ed80577f763",
+    "fused_ms_separate_uninstrumented_runs": {
+      "terrain-perf-a": 189.017212,
+      "terrain-perf-b2": 961.954468,
+      "terrain-perf-c": 1094.463257
+    },
+    "pixels": 921600,
+    "covered": 403379,
+    "closest_depth_0": 1613516,
+    "closest_depth_1": 1151615,
+    "closest_depth_2": 890635,
+    "closest_depth_3": 691084,
+    "closest_depth_4": 0,
+    "tlas_or_proxy_nodes": 766011406,
+    "blas_nodes": 0,
+    "primitive_tests": 332122462,
+    "closest_hits": 3266157,
+    "closest_misses": 1080693,
+    "shadow_queries": 1639264,
+    "native_reported_candidates": 0
+  }
+]

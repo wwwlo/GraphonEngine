@@ -1,0 +1,11 @@
+frame,page,metric,count
+6,work,pixels,921600
+6,work,covered,403542
+6,work,closest_depth_0,1614168
+6,work,closest_depth_1,1150840
+6,work,closest_depth_2,890077
+6,work,closest_depth_3,690651
+6,work,closest_depth_4,0
+6,work,tlas_or_proxy_nodes,763891662
+6,work,blas_nodes,0
+6,work,primitive_tests,329159408
