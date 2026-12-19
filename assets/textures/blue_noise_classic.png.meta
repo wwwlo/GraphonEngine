@@ -3,13 +3,19 @@ kind: Texture
 hash: 6733094849194233956
 size: 340
 mtime: 1797614048
+runtime:
+  hash: 6733094849194233956
+  settings: 13315150642671661378
+  tex: 1
 tex:
   preset: mask
-  srgb: false
   unchanged: true
-  quality: none
   mipmap: point
   resolution: original
+  srgb: false
+  invert_g: false
+  gamma_mips: true
+  quality: none
   blue_noise:
     generation_version: 1
     algorithm: classic
@@ -17,4 +23,25 @@ tex:
     layers: 64
     bit_depth: R8
     seed: 37
-    spectrum: {optimization_iterations: 256}
+    tileable: true
+    temporal_tileable: true
+    profile: balanced
+    spectrum:
+      low_frequency_suppression: 0.9
+      peak_frequency: 0.31
+      spectral_bandwidth: 0.17
+      spectral_slope: 0.25
+      isotropy: 1.0
+      anisotropy_direction: 0.0
+      anisotropy_strength: 0.0
+      optimization_iterations: 256
+      temporal_weight: 1.0
+      spatial_weight: 1.0
+    viewing:
+      distance_cm: 60.0
+      ppi: 96.0
+      display_width: 1920
+      display_height: 1080
+      luminance_cd_m2: 120.0
+      contrast: 0.5
+      amplitude: 0.05

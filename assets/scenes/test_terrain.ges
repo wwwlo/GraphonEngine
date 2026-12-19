@@ -106,8 +106,8 @@ settings:
     depth_bias: 0.35
     normal_bias: 1.05
     soft_shadows: true
-    blur_enabled: false
-    blur_radius: 4.0
+    blur_enabled: true
+    blur_radius: 7.1
   sky_mode: graph
   sky_env: textures/HDRI/blau_river_4k.exr
   sky_graph: shader_graphs/sky_demo.gsg
@@ -105386,13 +105386,13 @@ nodes:
     - 90.83539
     - -1.0129855
     - -39.53806
-    rot_x: 0.107699014
+    rot_x: 0.10769902
     rot_y: 0.011538344
     rot_z: 0.21325335
     scale:
     - 1.0
     - 1.0
-    - 0.9999961
+    - 0.99999607
   mesh:
     source:
       path: procedural:cube
@@ -105436,9 +105436,9 @@ nodes:
     - 100.01017
     - 1.3276224
     - -38.545086
-    rot_x: 0.016662711
-    rot_y: 0.00010550989
-    rot_z: 0.012663748
+    rot_x: 0.016662715
+    rot_y: 0.00010550992
+    rot_z: 0.012663752
   mesh:
     source:
       uid: 399668000712946540
@@ -105484,12 +105484,12 @@ nodes:
     - 0.66197693
     - -26.004217
     rot_x: 0.038610227
-    rot_y: 0.0012011394
-    rot_z: 0.06219095
+    rot_y: 0.0012011395
+    rot_z: 0.062190957
     scale:
     - 1.0
-    - 0.99999994
-    - 0.99999994
+    - 0.9999999
+    - 0.9999999
   mesh:
     source:
       uid: 2989666410496772636
