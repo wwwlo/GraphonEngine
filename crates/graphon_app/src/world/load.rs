@@ -775,6 +775,7 @@ impl World {
             gi_mode: GiMode::Webray,
             gi_accum_enabled: true,
             directional_gi: Default::default(),
+            ssrtgi: Default::default(),
             ray_backend: Default::default(),
             glass_enabled: true,
             transparency_mode: Default::default(),

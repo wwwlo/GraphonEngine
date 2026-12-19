@@ -5,15 +5,18 @@ use graphon_render::render_graph::PassKey;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Split {
-    // raygen[4], traversal[depth][path], shading[depth][path], reduction, accumulation.
-    slots: [Option<f32>; 38],
+    // raygen[4], traversal (or geometry)[16], shading[16], reduction,
+    // accumulation, and the optional proxy hit resolution[16].
+    slots: [Option<f32>; 54],
     seen: u64,
+    proxy_breakdown: bool,
 }
 impl Default for Split {
     fn default() -> Self {
         Self {
-            slots: [None; 38],
+            slots: [None; 54],
             seen: 0,
+            proxy_breakdown: false,
         }
     }
 }
@@ -33,12 +36,20 @@ impl Split {
         }
         let i = match (words.next()?, words.next()) {
             ("raygen", Some("path")) => index(words.next())?,
-            (kind @ ("traversal" | "shading"), Some("path")) => {
+            (
+                kind @ ("traversal" | "shading" | "proxy_geometry" | "proxy_hit_resolve"),
+                Some("path"),
+            ) => {
                 let path = index(words.next())?;
                 if words.next()? != "bounce" {
                     return None;
                 }
-                (if kind == "traversal" { 4 } else { 20 }) + index(words.next())? * 4 + path
+                let start = match kind {
+                    "shading" => 20,
+                    "proxy_hit_resolve" => 38,
+                    _ => 4,
+                };
+                start + index(words.next())? * 4 + path
             }
             ("sample", Some("reduction")) => 36,
             ("accumulation", None) => 37,
@@ -48,6 +59,7 @@ impl Split {
     }
     fn insert(&mut self, label: &str, ms: Option<f32>) {
         if let Some(i) = Self::index(label) {
+            self.proxy_breakdown |= label.starts_with("WebRay proxy_");
             let bit = 1u64 << i;
             // Expected exactly once in the staged renderer. An ambiguous duplicate
             // invalidates this slot and any aggregate requiring it.
@@ -58,16 +70,41 @@ impl Split {
     fn measured(&self) -> usize {
         self.slots.iter().flatten().count()
     }
+    fn traversal_range(&self, start: usize, end: usize) -> Option<f32> {
+        let geometry = sum_all(self.slots[start..end].iter().copied())?;
+        if self.proxy_breakdown {
+            Some(geometry + sum_all(self.slots[start + 34..end + 34].iter().copied())?)
+        } else {
+            Some(geometry)
+        }
+    }
+
+    fn proxy_phase(&self, hit_resolve: bool) -> Option<f32> {
+        if !self.proxy_breakdown {
+            return None;
+        }
+        let start = if hit_resolve { 38 } else { 4 };
+        sum_all(self.slots[start..start + 16].iter().copied())
+    }
+
     fn by_depth(&self, shading: bool, d: usize) -> Option<f32> {
         let start = (if shading { 20 } else { 4 }) + d * 4;
-        sum_all(self.slots[start..start + 4].iter().copied())
+        if shading {
+            sum_all(self.slots[start..start + 4].iter().copied())
+        } else {
+            self.traversal_range(start, start + 4)
+        }
     }
     fn totals(&self) -> [Option<f32>; 7] {
         let raygen = sum_all(self.slots[0..4].iter().copied());
-        let traversal = sum_all(self.slots[4..20].iter().copied());
+        let traversal = self.traversal_range(4, 20);
         let shade = sum_all(self.slots[20..36].iter().copied());
         // Secondary visits (d=1..3) form a subset, never an additional stage.
-        let secondary = sum_all(self.slots[8..20].iter().chain(&self.slots[24..36]).copied());
+        let secondary = sum_all([
+            self.traversal_range(8, 20),
+            sum_all(self.slots[24..36].iter().copied()),
+        ]);
+        let expected = if self.proxy_breakdown { 54 } else { 38 };
         [
             raygen,
             traversal,
@@ -75,7 +112,7 @@ impl Split {
             secondary,
             self.slots[36],
             self.slots[37],
-            sum_all(self.slots),
+            sum_all(self.slots[..expected].iter().copied()),
         ]
     }
 }
@@ -266,7 +303,7 @@ columns! { |s,c,g,totals,p,a|
     "webray_max_closest_per_path" => c.map(|c| c.max_closest_per_path),
     "webray_native_instances" => c.map(|c| c.native_instances),
     "webray_split_pairs" => g.map(|g| g.split.measured()),
-    "webray_split_expected_pairs" => c.filter(|c| c.path == "split").map(|_| 38),
+    "webray_split_expected_pairs" => c.filter(|c| c.path == "split").map(|_| if c.is_some_and(|c| c.proxy_breakdown) { 54 } else { 38 }),
     "webray_fused_trace_gpu_ms" => precise(g.and_then(|g| g.fused)),
     "webray_filter_gpu_ms" => precise(g.and_then(|g| g.filter)),
     "webray_resolve_gpu_ms" => precise(g.and_then(|g| g.resolve)),
@@ -318,6 +355,8 @@ columns! { |s,c,g,totals,p,a|
     "webray_audit_shadow_queries" => match a { Some(AuditCounters::Rays { shadow_queries, .. }) => Some(shadow_queries), _ => None },
     "webray_audit_native_candidates" => match a { Some(AuditCounters::Rays { native_reported_candidates, .. }) => Some(native_reported_candidates), _ => None },
     "gpu_async_graphics_join_gap_ms" => precise(g.and_then(|g| g.async_join_gap)),
+    "webray_proxy_geometry_gpu_ms" => precise(g.and_then(|g| g.split.proxy_phase(false))),
+    "webray_proxy_hit_resolve_gpu_ms" => precise(g.and_then(|g| g.split.proxy_phase(true))),
 }
 
 #[cfg(test)]
@@ -497,6 +536,38 @@ mod tests {
         assert_eq!(read(&csv, 1, "webray_audit_shadow_queries"), "5");
         assert_eq!(read(&csv, 1, "webray_audit_closest_depth_0"), "");
         assert_eq!(read(&csv, 2, "webray_audit_pixels"), "");
+    }
+
+    #[test]
+    fn webray_csv_proxy_split_partitions_geometry_and_hit_processing() {
+        let mut split = Split::default();
+        for path in 0..4 {
+            split.insert(&format!("WebRay raygen path {path}"), Some(0.25));
+            for d in 0..4 {
+                split.insert(
+                    &format!("WebRay proxy_geometry path {path} bounce {d}"),
+                    Some(2.0),
+                );
+                split.insert(
+                    &format!("WebRay proxy_hit_resolve path {path} bounce {d}"),
+                    Some(0.5),
+                );
+                split.insert(&format!("WebRay shading path {path} bounce {d}"), Some(1.0));
+            }
+        }
+        split.insert("WebRay sample reduction", Some(0.5));
+        split.insert("WebRay accumulation", Some(0.125));
+        assert_eq!(split.measured(), 54);
+        assert_eq!(split.proxy_phase(false), Some(32.0));
+        assert_eq!(split.proxy_phase(true), Some(8.0));
+        assert_eq!(split.totals()[1], Some(40.0));
+        assert_eq!(split.totals()[6], Some(57.625));
+        split.insert("WebRay proxy_hit_resolve path 0 bounce 0", Some(0.5));
+        assert_eq!(split.measured(), 53);
+        assert_eq!(split.proxy_phase(false), Some(32.0));
+        assert_eq!(split.proxy_phase(true), None);
+        assert_eq!(split.totals()[1], None);
+        assert_eq!(split.totals()[6], None);
     }
 
     #[test]

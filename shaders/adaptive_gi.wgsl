@@ -102,7 +102,7 @@ fn agi_proxy_blocked(a: vec3f, b: vec3f) -> bool {
         if !agi_box(a, d, lo.xyz, hi.xyz) { continue; }
         if lo.w >= 0.0 {
             if sp + 2u > 48u { return true; }
-            stack[sp] = u32(lo.w); stack[sp+1u] = u32(hi.w); sp += 2u;
+            stack[sp] = proxy_left_child(node, lo.w); stack[sp+1u] = u32(hi.w); sp += 2u;
         } else {
             let ids = proxies[base + node * 2u + 2u];
             for (var k=0u; k<u32(hi.w); k++) {

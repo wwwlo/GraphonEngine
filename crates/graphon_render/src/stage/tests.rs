@@ -1,8 +1,10 @@
 //! Тесты stage: pt_scene_tests (ключи сцен) + tests_41c (блоки кастомных параметров) (этап R6: механический вынос без изменения логики).
 
+mod proxy_bvh;
+
 #[test]
 fn camera_lod_changes_invalidate_only_affected_instance_records() {
-    use super::frame_data::{camera_lod_dirty_slots, InstanceRecordInput};
+    use super::frame_data::{InstanceRecordInput, camera_lod_dirty_slots};
 
     let record = |lod, forced| InstanceRecordInput {
         lod,
@@ -73,7 +75,7 @@ mod pt_scene_tests {
     #[test]
     fn simulation_mesh_lod_raster_rt_geometry_parity() {
         use crate::mesh::{MeshId, MeshLibrary, MeshLod};
-        use crate::simulation_mesh_lod::{select_simulation_mesh_lod, SimulationMeshQuality};
+        use crate::simulation_mesh_lod::{SimulationMeshQuality, select_simulation_mesh_lod};
         let mut meshes = MeshLibrary::procedural();
         let base = meshes.asset(MeshId::CUBE).cpu.clone();
         let base_triangles = base.indices.len() as u64 / 3;
@@ -288,19 +290,23 @@ mod pt_scene_tests {
         for job in &jobs {
             assert!(job.force_rebuild);
             let root = job.scene[1] as usize - 1;
-            assert!(cache.geometry()[root..root + job.nodes as usize * 3]
-                .iter()
-                .flatten()
-                .all(|v| v.to_bits() == 0));
+            assert!(
+                cache.geometry()[root..root + job.nodes as usize * 3]
+                    .iter()
+                    .flatten()
+                    .all(|v| v.to_bits() == 0)
+            );
         }
         let tlas = cache.tlas_build_job(1).unwrap();
         assert_eq!(tlas.nodes, 3);
         assert!(tlas.force_rebuild);
         let root = tlas.scene[1] as usize - cache.geometry().len() - 1;
-        assert!(cache.tail[root..root + 9]
-            .iter()
-            .flatten()
-            .all(|v| v.to_bits() == 0));
+        assert!(
+            cache.tail[root..root + 9]
+                .iter()
+                .flatten()
+                .all(|v| v.to_bits() == 0)
+        );
         snapshot.instances[1].model = Mat4::from_translation(Vec3::X * 2.0);
         assert!(cache.prepare(&snapshot, true, LIMIT, 16, false));
         let ranges = cache.geometry_upload_ranges(32, LIMIT);
@@ -327,10 +333,12 @@ mod pt_scene_tests {
         assert_eq!(cache.dirty_refit_jobs(1, &ranges).len(), 1);
         let ranges = cache.geometry_upload_ranges(48, LIMIT);
         assert!(cache.tlas_build_job(1).unwrap().force_rebuild);
-        assert!(cache
-            .build_jobs(1, &ranges, false)
-            .iter()
-            .all(|job| job.force_rebuild));
+        assert!(
+            cache
+                .build_jobs(1, &ranges, false)
+                .iter()
+                .all(|job| job.force_rebuild)
+        );
         // Switching the topology owner must not expose stale CPU/GPU nodes.
         cache.set_gpu_build(false);
         assert!(cache.prepare(&snapshot, true, LIMIT, 16, false));
@@ -457,6 +465,7 @@ mod pt_scene_tests {
             gi_accum_enabled: true,
             directional_gi_enabled: false,
             directional_gi: Default::default(),
+            ssrtgi: Default::default(),
             ray_backend: Default::default(),
             pt_reset_gi_switch: false,
             pt_reset_lights: false,
@@ -1236,6 +1245,123 @@ mod pt_scene_tests {
 
     /// gi_accum — последний vec4 uniform (после sky): x = вкл (SSRTGI
     /// активен И тогл накопления), y = сброс; не зависит от webray-флагов.
+    #[test]
+    fn ssrtgi_trace_only_history_invalidation_and_sanitization() {
+        use super::super::{gi_scene_key, gi_sh_scene_key};
+        use crate::snapshot::SsrtgiSettings;
+
+        let mut s = snap_with_cube(Mat4::IDENTITY);
+        s.gi_enabled = true;
+        s.indirect_enabled = false;
+        s.directional_gi_enabled = false;
+        s.probe_gi = false;
+        assert!(s.ssrtgi_rgb_active());
+        let d = s.ssrtgi;
+        let base_key = gi_scene_key(&s);
+        let sh_key = gi_sh_scene_key(&s);
+        for quality in [
+            SsrtgiSettings {
+                resolution_divisor: 2,
+                ..d
+            },
+            SsrtgiSettings {
+                rays_per_texel: 4,
+                ..d
+            },
+            SsrtgiSettings {
+                march_steps: 21,
+                ..d
+            },
+            SsrtgiSettings {
+                refinement_steps: 0,
+                ..d
+            },
+            SsrtgiSettings {
+                screen_distance: 3.0,
+                ..d
+            },
+            SsrtgiSettings {
+                surface_thickness: 1.0,
+                ..d
+            },
+            SsrtgiSettings {
+                proxy_fallback: false,
+                ..d
+            },
+            SsrtgiSettings {
+                proxy_trace_distance: Some(5.0),
+                ..d
+            },
+        ] {
+            s.ssrtgi = quality;
+            assert_ne!(gi_scene_key(&s), base_key, "{quality:?}");
+            assert_eq!(gi_sh_scene_key(&s), sh_key);
+        }
+        s.ssrtgi = SsrtgiSettings {
+            intensity: 0.0,
+            filter_radius: 0.0,
+            depth_tolerance: 1.0,
+            normal_sensitivity: 8.0,
+            ..d
+        };
+        assert_eq!(gi_scene_key(&s), base_key);
+        s.ssrtgi.proxy_fallback = false;
+        let off = gi_scene_key(&s);
+        s.ssrtgi.proxy_trace_distance = Some(8.0);
+        assert_eq!(
+            gi_scene_key(&s),
+            off,
+            "disabled fallback has no distance effect"
+        );
+
+        s.directional_gi_enabled = true;
+        let sh = gi_sh_scene_key(&s);
+        let sh_rgb_key = gi_scene_key(&s);
+        s.ssrtgi = SsrtgiSettings::default();
+        assert_eq!(gi_sh_scene_key(&s), sh);
+        assert_eq!(gi_scene_key(&s), sh_rgb_key);
+
+        let bad = SsrtgiSettings {
+            resolution_divisor: 3,
+            rays_per_texel: 0,
+            march_steps: 0,
+            refinement_steps: u32::MAX,
+            screen_distance: f32::NAN,
+            surface_thickness: -1.0,
+            proxy_trace_distance: Some(f32::INFINITY),
+            intensity: 90.0,
+            filter_radius: -1.0,
+            depth_tolerance: -1.0,
+            normal_sensitivity: f32::INFINITY,
+            ..d
+        }
+        .sanitized();
+        assert_eq!(
+            (
+                bad.resolution_divisor,
+                bad.rays_per_texel,
+                bad.march_steps,
+                bad.refinement_steps
+            ),
+            (4, 1, 4, 8)
+        );
+        assert_eq!(bad.screen_distance.to_bits(), d.screen_distance.to_bits());
+        assert_eq!(bad.surface_thickness, 0.0);
+        assert_eq!(
+            bad.fallback_limit(),
+            SsrtgiSettings::DEFAULT_LIMITED_PROXY_DISTANCE
+        );
+        assert_eq!(
+            (
+                bad.intensity,
+                bad.filter_radius,
+                bad.depth_tolerance,
+                bad.normal_sensitivity
+            ),
+            (8.0, 0.0, 0.01, 2.0)
+        );
+    }
+
     #[test]
     fn frame_uniform_gi_accum_reflects_flags() {
         let snap = snap_with_cube(Mat4::IDENTITY);
@@ -2180,10 +2306,12 @@ mod tests_41c {
         let mut records = vec![f32::NAN; instances.len() * record_floats];
         let mut bounds = vec![[f32::NAN; 4]; instances.len()];
         write_instance_records(&instances, &library, &inputs, &mut records, &mut bounds);
-        assert!(records
-            .iter()
-            .zip(&expected_records)
-            .all(|(a, b)| a.to_bits() == b.to_bits()));
+        assert!(
+            records
+                .iter()
+                .zip(&expected_records)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
         assert_eq!(bounds, expected_bounds);
 
         write_instance_records(
@@ -2248,10 +2376,12 @@ mod tests_41c {
             &mut optimized_dirty,
         );
         assert_eq!(repacked, 0);
-        assert!(optimized
-            .iter()
-            .zip(&records)
-            .all(|(a, b)| a.to_bits() == b.to_bits()));
+        assert!(
+            optimized
+                .iter()
+                .zip(&records)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
 
         // Camera visibility, mesh generation, and transform invalidate records.
         let mut rejected = inputs[1];

@@ -60,6 +60,11 @@ pub struct PrepBreakdown {
     pub cull_data_ms: f32,
     pub gi_key_ms: f32,
     pub gi_build_ms: f32,
+    /// Rebuild-only CPU BVH cost and topology; the full arena has other sections.
+    pub gi_proxy_bvh_ms: f32,
+    pub gi_proxy_bvh_nodes: u32,
+    pub gi_proxy_bvh_leaves: u32,
+    pub gi_proxy_bvh_depth: u32,
     pub gi_upload_ms: f32,
     pub instance_records_ms: f32,
     pub instance_pack_ms: f32,
@@ -648,9 +653,16 @@ impl Renderer {
     /// публикует в ячейку UI-потока. До первого render() — None.
     pub fn take_frame_report(&mut self) -> Option<crate::render_graph::FrameReport> {
         let mut report = self.pending_report.take()?;
-        report.resolved_profiler_audit = self.resources.webray_profile.audit_export.as_ref()
+        report.resolved_profiler_audit = self
+            .resources
+            .webray_profile
+            .audit_export
+            .as_ref()
             .and_then(|r| r.take(self.profiler_stream_id));
-        report.resolved_profiler_gpu = self.gpu_timer.as_mut().and_then(|t| t.resolved_sample.take());
+        report.resolved_profiler_gpu = self
+            .gpu_timer
+            .as_mut()
+            .and_then(|t| t.resolved_sample.take());
         report.prep_ms = self.last_prep_ms;
         report.prep_parts = self.last_prep_breakdown;
         report.encode_parts = self.last_encode_breakdown;
@@ -1231,7 +1243,10 @@ impl Renderer {
         &self,
         label: &str,
     ) -> Option<(wgpu::Texture, wgpu::TextureFormat, (u32, u32))> {
-        self.resources.rt.readback_source(label).or_else(|| self.resources.volume_runtime.readback(label))
+        self.resources
+            .rt
+            .readback_source(label)
+            .or_else(|| self.resources.volume_runtime.readback(label))
     }
 
     /// Превью меша для Content Browser (этап 9c): рендер в оффскрин 128²
@@ -1539,6 +1554,7 @@ impl Renderer {
             gi_accum_enabled: false,
             directional_gi_enabled: false,
             directional_gi: Default::default(),
+            ssrtgi: Default::default(),
             ray_backend: Default::default(),
             pt_reset_gi_switch: false,
             pt_reset_lights: false,
@@ -1865,6 +1881,8 @@ impl Renderer {
         self.prewarm_active_ray_pipelines(device, snapshot, plan, want_directional);
         let divisor = if want_directional {
             snapshot.directional_gi.sanitized().resolution_divisor
+        } else if snapshot.ssrtgi_rgb_active() {
+            snapshot.ssrtgi.sanitized().resolution_divisor
         } else {
             4
         };

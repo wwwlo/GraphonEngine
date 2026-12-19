@@ -2,8 +2,8 @@
 //! query pairs, never from the most recently displayed UI timings.
 use crate::render_graph::PassKey;
 use std::sync::{
-    Arc,
     atomic::{AtomicU64, Ordering},
+    Arc,
 };
 
 #[derive(Clone, Debug)]
@@ -29,6 +29,7 @@ pub struct WebRayContext {
     pub audit: &'static str,
     pub audit_capture: &'static str,
     pub profile_requested: bool,
+    pub proxy_breakdown: bool,
     pub timestamp_requested: bool,
     pub timestamp_supported: bool,
     pub timestamp_status: &'static str,
@@ -56,6 +57,7 @@ pub(crate) fn audit_page_from_env() -> &'static str {
     match std::env::var("GRAPHON_PATH_AUDIT").as_deref() {
         Ok("work") => "work",
         Ok("rays") => "rays",
+        Ok("proxy") => "proxy",
         _ => "off",
     }
 }

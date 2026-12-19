@@ -60,6 +60,15 @@ fn wr_first(@builtin(global_invocation_id) id:vec3u) { wr_generate(id.xy,true); 
 @compute @workgroup_size(8,8)
 fn wr_next(@builtin(global_invocation_id) id:vec3u) { wr_generate(id.xy,false); }
 
+fn wr_proxy_result(t: PtHit) -> WrHit {
+    var h: WrHit;
+    h.normal_t=vec4f(t.n,t.t);
+    h.albedo_metal=vec4f(t.albedo,t.metal);
+    h.emit_trans=vec4f(t.emissive,t.transmission);
+    h.rough_ior_cone=vec4f(t.roughness,t.ior,0.0,0.0);
+    return h;
+}
+
 fn wr_ray(p: WrPath)->Ray {
     return Ray(p.origin_width.xyz,p.direction_spread.xyz,RT_MIN_T,1e30,
                RT_GEOMETRY_MASK,p.origin_width.w,p.direction_spread.w);
@@ -81,13 +90,35 @@ fn wr_intersect(@builtin(global_invocation_id) id:vec3u) {
         h.custom_model=vec4f(t.custom_diffuse,t.shading_model);
         h.rough_ior_cone=vec4f(t.roughness,t.ior,t.cone_width,t.cone_spread);
     } else {
-        let t=hit_scene(p.origin_width.xyz,p.direction_spread.xyz);
-        h.normal_t=vec4f(t.n,t.t);
-        h.albedo_metal=vec4f(t.albedo,t.metal);
-        h.emit_trans=vec4f(t.emissive,t.transmission);
-        h.rough_ior_cone=vec4f(t.roughness,t.ior,0.0,0.0);
+        h=wr_proxy_result(hit_scene(p.origin_width.xyz,p.direction_spread.xyz));
     }
     wr_hits[i]=h;
+}
+
+// Proxy-only opt-in: reuse the first vec4 of the hit slot for (id, _, _, t)
+// between passes; no additional scratch allocation. Resolve overwrites it.
+@compute @workgroup_size(8,8)
+fn wr_proxy_geometry(@builtin(global_invocation_id) id: vec3u) {
+    let dims=textureDimensions(g_depth);
+    if any(id.xy>=dims) {return;}
+    let i=id.y*dims.x+id.x;
+    let p=wr_paths[i];
+    if p.info.y==0u {return;}
+    var proxy_id: u32;
+    let t=proxy_trace_id(p.origin_width.xyz,p.direction_spread.xyz,&proxy_id);
+    wr_hits[i].normal_t=vec4f(f32(proxy_id),0.0,0.0,t);
+}
+
+@compute @workgroup_size(8,8)
+fn wr_proxy_resolve(@builtin(global_invocation_id) id: vec3u) {
+    let dims=textureDimensions(g_depth);
+    if any(id.xy>=dims) {return;}
+    let i=id.y*dims.x+id.x;
+    let p=wr_paths[i];
+    if p.info.y==0u {return;}
+    let raw=wr_hits[i].normal_t;
+    wr_hits[i]=wr_proxy_result(resolve_proxy_hit(
+        p.origin_width.xyz,p.direction_spread.xyz,raw.w,u32(raw.x)));
 }
 
 @compute @workgroup_size(8,8)

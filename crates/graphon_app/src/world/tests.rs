@@ -4935,7 +4935,6 @@ fn directional_gi_render_prefs_round_trip_and_validation() {
     use graphon_render::raytracing::RayTracingBackend;
     use graphon_render::snapshot::DirectionalGiSettings;
     let mut world = World::new();
-    world.ray_backend = RayTracingBackend::SoftwareTriangles;
     world.gi_mode = GiMode::DirectionalSh;
     world.directional_gi = DirectionalGiSettings {
         resolution_divisor: 8,
@@ -4971,6 +4970,23 @@ fn directional_gi_render_prefs_round_trip_and_validation() {
     let old: crate::editor_settings::RenderPrefs = serde_yaml_ng::from_str("{}").unwrap();
     assert_eq!(old.directional_gi, DirectionalGiSettings::default());
     assert_eq!(old.ray_backend, RayTracingBackend::Proxy);
+}
+
+#[test]
+fn legacy_software_triangles_preference_falls_back_to_proxy() {
+    use graphon_render::raytracing::RayTracingBackend;
+    let prefs: crate::editor_settings::RenderPrefs =
+        serde_yaml_ng::from_str("ray_backend: software_triangles").unwrap();
+    assert_eq!(prefs.ray_backend, RayTracingBackend::SoftwareTriangles);
+
+    let mut world = World::new();
+    assert_eq!(world.ray_backend, RayTracingBackend::Proxy);
+    world.apply_render_prefs(&prefs);
+
+    assert_eq!(world.ray_backend, RayTracingBackend::Proxy);
+    assert_eq!(world.render_prefs().ray_backend, RayTracingBackend::Proxy);
+    let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
+    assert_eq!(snap.ray_backend, RayTracingBackend::Proxy);
 }
 
 #[test]

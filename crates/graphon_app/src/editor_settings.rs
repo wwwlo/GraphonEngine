@@ -564,6 +564,8 @@ pub struct RenderPrefs {
     #[serde(default)]
     pub directional_gi: graphon_render::snapshot::DirectionalGiSettings,
     #[serde(default)]
+    pub ssrtgi: graphon_render::snapshot::SsrtgiSettings,
+    #[serde(default)]
     pub ray_backend: graphon_render::raytracing::RayTracingBackend,
     /// Debug-режим кадра — ключ DebugView::as_str ("final", "unlit", …);
     /// восстанавливается поиском по DebugView::ALL, неизвестная строка
@@ -665,6 +667,7 @@ impl Default for RenderPrefs {
             gi_mode: default_gi_mode(),
             gi_accum_enabled: true,
             directional_gi: Default::default(),
+            ssrtgi: Default::default(),
             ray_backend: Default::default(),
             debug_view: default_debug_view(),
             gbuffer_normals: default_gbuffer_normals(),
@@ -1078,6 +1081,39 @@ mod tests {
     /// pt_temporal_max_frames ломал накопление PT; 0.0 для render_scale
     /// давал бы внутренний кадр нулевого размера; DLAA — третья нога связки
     /// hashed+TAA+DLAA, по умолчанию вкл).
+    #[test]
+    fn ssrtgi_old_yaml_defaults_and_render_pref_roundtrip() {
+        use graphon_render::snapshot::SsrtgiSettings;
+
+        let old: RenderPrefs = serde_yaml_ng::from_str("gi_mode: ssrtgi").unwrap();
+        assert_eq!(old.ssrtgi, SsrtgiSettings::default());
+        let d = old.ssrtgi;
+        assert_eq!(
+            (
+                d.resolution_divisor,
+                d.rays_per_texel,
+                d.march_steps,
+                d.refinement_steps
+            ),
+            (4, 1, 14, 4)
+        );
+        assert_eq!(d.screen_distance.to_bits(), (0.08_f32 * 196.0).to_bits());
+        assert_eq!(d.proxy_trace_distance, None);
+
+        let prefs: RenderPrefs = serde_yaml_ng::from_str(
+            "gi_mode: ssrtgi\nssrtgi:\n  resolution_divisor: 2\n  rays_per_texel: 4\n  proxy_trace_distance: 8.5\n  intensity: 1.75\n",
+        ).unwrap();
+        let mut world = crate::world::World::new();
+        world.apply_render_prefs(&prefs);
+        let s = world.extract(16.0 / 9.0, 50.0, 0.1, 500.0);
+        assert!(s.gi_enabled && !s.directional_gi_enabled && !s.probe_gi);
+        assert_eq!(s.ssrtgi, prefs.ssrtgi);
+        let saved = serde_yaml_ng::to_string(&world.render_prefs()).unwrap();
+        let reopened: RenderPrefs = serde_yaml_ng::from_str(&saved).unwrap();
+        assert_eq!(reopened.ssrtgi, prefs.ssrtgi);
+        assert_eq!(reopened.directional_gi, old.directional_gi);
+    }
+
     #[test]
     fn render_prefs_missing_keys_use_world_constants() {
         let prefs: RenderPrefs = serde_yaml_ng::from_str("{}").expect("пустой RenderPrefs");

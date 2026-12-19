@@ -1052,11 +1052,7 @@ pub(crate) fn build_frame_uniform(
     v4(
         &mut u,
         if snapshot.ssao.enabled && !planar {
-            if needs_rtao(snapshot) {
-                2.0
-            } else {
-                1.0
-            }
+            if needs_rtao(snapshot) { 2.0 } else { 1.0 }
         } else {
             0.0
         },
@@ -1203,8 +1199,37 @@ pub(crate) fn build_frame_uniform(
     if complementary_alpha {
         u.extend_from_slice(crate::resources::blue_noise::packed_blue_noise_words());
     } else {
-        u.resize((crate::resources::FRAME_UNIFORM_SIZE / 4) as usize, 0.0);
+        u.resize(
+            (crate::resources::FRAME_DITHER_UNIFORM_SIZE / 4) as usize,
+            0.0,
+        );
     }
+    let ssrtgi = snapshot.ssrtgi.sanitized();
+    v4(
+        &mut u,
+        ssrtgi.screen_distance,
+        ssrtgi.surface_thickness,
+        ssrtgi.march_steps as f32,
+        ssrtgi.refinement_steps as f32,
+    );
+    v4(
+        &mut u,
+        ssrtgi.rays_per_texel as f32,
+        ssrtgi.fallback_limit(),
+        ssrtgi.intensity,
+        ssrtgi.filter_radius,
+    );
+    v4(
+        &mut u,
+        ssrtgi.depth_tolerance,
+        ssrtgi.normal_sensitivity,
+        if !planar && snapshot.ssrtgi_rgb_active() {
+            1.0
+        } else {
+            0.0
+        },
+        0.0,
+    );
     debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);
     u
 }
@@ -1893,11 +1918,7 @@ pub(crate) fn object_id_hash(id: u64) -> u32 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     let h = (z ^ (z >> 31)) as u32 & 0x00FF_FFFF;
-    if h == 0 {
-        1
-    } else {
-        h
-    }
+    if h == 0 { 1 } else { h }
 }
 
 /// Блоки кастомных параметров (42a поверхностного набора, 42b
@@ -2095,16 +2116,24 @@ pub(crate) fn gi_proxy_key(snapshot: &RenderSnapshot) -> u64 {
 /// AABB × макс. масштаб оси) вместо k-OBB/AABB — SSR эту геометрию всё равно
 /// не видит (masked fill), сфера — дешёвое присутствие кроны для лучей.
 /// Раскладка зеркалится в shaders/gi_trace.wgsl и shaders/proxies.wgsl.
+#[cfg(test)]
 pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
-    // Два прохода — сначала все сферы, затем все боксы: id прокси в BVH
-    // обязан совпадать с секциями буфера (id < ns → сфера, иначе бокс
-    // id−ns). Порядок инстансов сцены смешан, поэтому один проход давал
-    // чужие id (латентный баг GI/SSR-фолбэков — path tracer его вскрыл).
+    build_gi_scene_with_options(snapshot, bvh::ProxyBvhOptions::default()).0
+}
+
+pub(crate) fn build_gi_scene_with_options(
+    snapshot: &RenderSnapshot,
+    options: bvh::ProxyBvhOptions,
+) -> (Vec<f32>, bvh::ProxyBvhStats, f32) {
+    // ID прокси — индекс его AABB в BVH и записи в упакованном буфере.
+    // Держим отдельные списки AABB: сферы (включая Forward) идут перед
+    // боксами независимо от порядка инстансов в снимке сцены.
     let mut spheres: Vec<[f32; 4]> = Vec::new();
     let mut sphere_mats: Vec<[f32; 4]> = Vec::new();
     let mut boxes: Vec<[f32; 4]> = Vec::new();
     let mut box_mats: Vec<[f32; 4]> = Vec::new();
-    let mut aabbs: Vec<Aabb> = Vec::new();
+    let mut sphere_aabbs: Vec<Aabb> = Vec::new();
+    let mut box_aabbs: Vec<Aabb> = Vec::new();
 
     // Материальная тройка прокси (webray-материалы, 2026-09-24):
     // [albedo, metal], [albedo·emissive, transmission], [roughness, ior, 0, 0]
@@ -2142,7 +2171,7 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
         sphere_mats.push(mat);
         sphere_mats.push(em);
         sphere_mats.push(ext);
-        aabbs.push(Aabb {
+        sphere_aabbs.push(Aabb {
             min: [c.x - r, c.y - r, c.z - r],
             max: [c.x + r, c.y + r, c.z + r],
         });
@@ -2183,7 +2212,7 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
             sphere_mats.push(mat);
             sphere_mats.push(em);
             sphere_mats.push(ext);
-            aabbs.push(Aabb {
+            sphere_aabbs.push(Aabb {
                 min: [center.x - r, center.y - r, center.z - r],
                 max: [center.x + r, center.y + r, center.z + r],
             });
@@ -2263,11 +2292,19 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
             box_mats.push(mat);
             box_mats.push(em);
             box_mats.push(ext);
-            aabbs.push(aabb);
+            box_aabbs.push(aabb);
         }
     }
 
-    let tree = bvh::build(&aabbs);
+    let mut aabbs = sphere_aabbs;
+    aabbs.extend(box_aabbs);
+    let start = std::time::Instant::now();
+    let tree = if options == bvh::ProxyBvhOptions::default() {
+        bvh::build(&aabbs)
+    } else {
+        bvh::build_proxy(&aabbs, options)
+    };
+    let bvh_ms = start.elapsed().as_secs_f32() * 1000.0;
     let mut v = Vec::with_capacity(
         4 + spheres.len() + boxes.len() + tree.nodes.len() + sphere_mats.len() + box_mats.len(),
     );
@@ -2287,7 +2324,7 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
             .chain(box_mats.iter())
             .flat_map(|m| m.iter().copied()),
     );
-    v
+    (v, tree.stats, bvh_ms)
 }
 
 /// Отбор огней в атлас точечных теней (38d): отмеченные cast_shadows,

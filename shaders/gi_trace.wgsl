@@ -80,6 +80,9 @@ struct TraceHit {
 
 // Глубина в текстурных uv с клампом к валидному текселю (uv на границе даёт
 // индекс ровно на dims). Небо (depth = 1) — не поверхность, проверяется отдельно.
+// Only page 4 uses these per-fragment audit counters.
+var<private> audit_screen_steps: vec2u;
+
 fn surface_depth(uv: vec2f) -> f32 {
     let dims = vec2f(textureDimensions(g_depth));
     let pix = clamp(vec2i(uv * dims), vec2i(0), vec2i(dims) - vec2i(1));
@@ -126,7 +129,31 @@ fn ray_below_both_surfaces(uv: vec2f, ray_z: f32) -> bool {
 
 // Экранный марш: состояние «перед/за поверхностью», пересечение только
 // спереди-назад (ближайший окклюдер), уточнение точки бисекцией.
-fn march_screen(p_view: vec3f, dir_view: vec3f, max_distance: f32) -> TraceHit {
+struct GiTraceQuality {
+    screen_distance: f32,
+    thickness: f32,
+    march_steps: u32,
+    refinement_steps: u32,
+    fallback_distance: f32,
+}
+
+fn rgb_trace_quality() -> GiTraceQuality {
+    if frame.ssrtgi_filter.z < 0.5 {
+        // Legacy ray debug when another GI mode is active.
+        return GiTraceQuality(RAY_MAX, RAY_THICKNESS, MARCH_STEPS, BISECTION_STEPS, 1e30);
+    }
+    let p = frame.ssrtgi_trace;
+    return GiTraceQuality(p.x, p.y, u32(p.z), u32(p.w), frame.ssrtgi_quality.y);
+}
+
+fn sh_trace_quality() -> GiTraceQuality {
+    let directional = frame.output.w > 0.5;
+    let distance = select(RAY_MAX, frame.normals.z, directional);
+    return GiTraceQuality(distance, RAY_THICKNESS, MARCH_STEPS, BISECTION_STEPS,
+                          select(1e30, distance, directional));
+}
+
+fn march_screen(p_view: vec3f, dir_view: vec3f, quality: GiTraceQuality) -> TraceHit {
     var hit: TraceHit;
     hit.uv = vec2f(-1.0);
     hit.dist = 0.0;
@@ -134,13 +161,15 @@ fn march_screen(p_view: vec3f, dir_view: vec3f, max_distance: f32) -> TraceHit {
 
     var prev_pos = p_view;
     var prev_t = 0.0;
-    for (var i = 1u; i <= MARCH_STEPS; i++) {
-        let t = max_distance * f32(i * i) / f32(MARCH_STEPS * MARCH_STEPS);
+    for (var i = 1u; i <= quality.march_steps; i++) {
+        let t = quality.screen_distance * f32(i * i)
+            / f32(quality.march_steps * quality.march_steps);
         let pos = p_view + dir_view * t;
         let uv = project_to_uv(pos);
         if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) {
             return hit; // луч ушёл за экран — дальше ищут прокси
         }
+        if PT_AUDIT_PAGE == 4u { audit_screen_steps.x++; }
         let d = surface_depth(uv);
         if (d >= 1.0) {
             prev_pos = pos; // небо — луч над сценой
@@ -149,13 +178,24 @@ fn march_screen(p_view: vec3f, dir_view: vec3f, max_distance: f32) -> TraceHit {
         }
         let surf_z = view_pos(uv, d).z;
         let step_len = t - prev_t;
-        let band = RAY_THICKNESS + step_len;
-        let crossed = prev_pos.z >= surf_z && pos.z < surf_z && surf_z - pos.z < band;
+        var band = quality.thickness + step_len;
+        var front = prev_pos.z >= surf_z;
+        if quality.thickness < RAY_THICKNESS {
+            // Restrict penetration relative to step length. Merely adding the
+            // slider to a full step would be redundant after the front test.
+            band = quality.thickness + step_len * (quality.thickness / RAY_THICKNESS);
+        } else if quality.thickness > RAY_THICKNESS && prev_t > 0.0 {
+            // A thicker layer permits the previous sample to be just below
+            // this depth. Never relax the test for the ray's own origin.
+            front = prev_pos.z >= surf_z - (quality.thickness - RAY_THICKNESS);
+        }
+        let crossed = front && pos.z < surf_z && surf_z - pos.z < band;
         if (crossed && ray_below_both_surfaces(uv, pos.z)) {
             // Бисекция: lo — перед поверхностью, hi — за.
             var lo = prev_t;
             var hi = t;
-            for (var b = 0u; b < BISECTION_STEPS; b++) {
+            for (var b = 0u; b < quality.refinement_steps; b++) {
+                if PT_AUDIT_PAGE == 4u { audit_screen_steps.y++; }
                 let mid_t = 0.5 * (lo + hi);
                 let mid = p_view + dir_view * mid_t;
                 let mid_uv = project_to_uv(mid);
@@ -189,8 +229,7 @@ fn hemisphere_random(pixel: vec2u) -> vec2f {
     return (round(encoded * 255.0) + vec2f(0.5)) / 256.0;
 }
 
-fn hemisphere_direction(n_world: vec3f, pixel: vec2u) -> vec3f {
-    let u = hemisphere_random(pixel);
+fn hemisphere_direction(n_world: vec3f, u: vec2f) -> vec3f {
     let r = sqrt(u.x);
     let phi = 6.2831853 * u.y;
     let up = select(vec3f(0.0, 0.0, 1.0), vec3f(1.0, 0.0, 0.0), abs(n_world.z) > 0.9);
@@ -288,8 +327,8 @@ fn proxy_scene_viz(uv: vec2f, mode:i32) -> vec3f {
 
 // Дебаг gi_hits: зелёный — экранное попадание, синий — прокси, красный —
 // небо; к дальним тон светлее (тепловая полоса по дистанции).
-fn hit_viz(hit: TraceHit) -> vec3f {
-    let heat = clamp(hit.dist / RAY_MAX, 0.0, 1.0);
+fn hit_viz(hit: TraceHit, screen_distance: f32) -> vec3f {
+    let heat = clamp(hit.dist / screen_distance, 0.0, 1.0);
     if (hit.source == HIT_SCREEN) {
         return mix(vec3f(0.1, 1.0, 0.2), vec3f(0.95, 0.95, 0.15), heat);
     }
@@ -305,25 +344,26 @@ struct GiRayResult {
 }
 
 // Shared screen -> BVH proxy -> sky transport, used by both trace variants.
-fn trace_gi_ray(p_view: vec3f, n_world: vec3f, dir: vec3f) -> GiRayResult {
+fn trace_gi_ray(p_view: vec3f, n_world: vec3f, dir: vec3f, quality: GiTraceQuality) -> GiRayResult {
     let dir_view = normalize((frame.view * vec4f(dir, 0.0)).xyz);
 
     // Экранный марш; промах — физическая подсветка прокси-попадания
     // (зеркало pathtrace.wgsl), и только полный промах — небо.
-    let max_distance = select(RAY_MAX, frame.normals.z, frame.output.w > 0.5);
-    var hit = march_screen(p_view, dir_view, max_distance);
+    var hit = march_screen(p_view, dir_view, quality);
     if (hit.uv.x >= 0.0) {
         hit.source = HIT_SCREEN;
         let radiance = textureSampleLevel(scene, linear_sampler, hit.uv, 0).rgb
             * edge_fade(hit.uv, EDGE_FADE);
         return GiRayResult(hit, radiance);
     }
+    if quality.fallback_distance <= 0.0 {
+        return GiRayResult(hit, sky_radiance(dir, 0.0));
+    }
     let ro = (frame.inv_view * vec4f(p_view, 1.0)).xyz + n_world * 0.01;
     let rd = normalize((frame.inv_view * vec4f(dir_view, 0.0)).xyz);
-    // Prune distant BVH nodes BEFORE resolving normals/materials. RGB retains
-    // its original unbounded fallback; the SH path uses its trace range.
+    // Apply the cutoff BEFORE BVH traversal, normals, and material resolve.
     if (rt_enabled()) {
-        var ray = rt_ray(ro, rd, select(1e30, max_distance, frame.output.w > 0.5), RT_GEOMETRY_MASK);
+        var ray = rt_ray(ro, rd, quality.fallback_distance, RT_GEOMETRY_MASK);
         let projection=frame.view_proj*frame.inv_view;
         // A primary pixel cone transported into the secondary ray.
         ray.cone_spread=1.0/max(1.0,abs(projection[1].y)*frame.viewport.y);
@@ -336,7 +376,7 @@ fn trace_gi_ray(p_view: vec3f, n_world: vec3f, dir: vec3f) -> GiRayResult {
         }
         return GiRayResult(hit, sky_radiance(dir, 0.0));
     }
-    let proxy = hit_proxies_bounded(ro, rd, select(1e30, max_distance, frame.output.w > 0.5));
+    let proxy = hit_proxies_bounded(ro, rd, quality.fallback_distance);
     if proxy.t > 0.0 {
         hit.source = HIT_PROXY;
         hit.dist = proxy.t;
@@ -344,6 +384,12 @@ fn trace_gi_ray(p_view: vec3f, n_world: vec3f, dir: vec3f) -> GiRayResult {
     }
     // Sky transport is evaluated only on actual misses.
     return GiRayResult(hit, sky_radiance(dir, 0.0));
+}
+
+// Exact integer transport through RGBA16Float for up to 2^21-1 work items.
+fn pack_gi_work(c: vec2u) -> vec4f {
+    return vec4f(f32(c.x & 1023u), f32(c.x >> 10u),
+                 f32(c.y & 1023u), f32(c.y >> 10u));
 }
 
 @fragment
@@ -386,16 +432,26 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
         return accumulate_gi(full_uv, out_probe);
     }
 
-    let dir = hemisphere_direction(n_world, vec2u(in.pos.xy));
+    let u = hemisphere_random(vec2u(in.pos.xy));
+    let dir = hemisphere_direction(n_world, u);
     if mode == 13 { return vec4f(0.5 + 0.5 * dir, 0.0); }
-    let ray = trace_gi_ray(p_view, n_world, dir);
+    let quality = rgb_trace_quality();
+    let ray = trace_gi_ray(p_view, n_world, dir, quality);
     let hit = ray.hit;
+    // Diagnostics continue to represent ray zero, like the direction view.
+    if PT_AUDIT_PAGE == 4u {
+        // 0 is no receiver; 1=sky, 2=screen, 3=proxy. NEE counts only
+        // actual bounded visibility queries, not rejected lights.
+        return vec4f(f32(hit.source + 1u), f32(pt_audit_rays.z), vec2f(audit_screen_steps));
+    }
+    if PT_AUDIT_PAGE == 3u { return pack_gi_work(pt_audit_proxy.xy); }
+    if PT_AUDIT_PAGE == 5u { return pack_gi_work(pt_audit_proxy.zw); }
     let raw_radiance = ray.radiance;
 
     // Расширенный дебаг: визуализация вместо радианса (w = 0 — в историю
     // не попадает; смена debug-вью в любом случае меняет ключ сброса).
     if (mode == 12) {
-        return vec4f(hit_viz(hit), 0.0);
+        return vec4f(hit_viz(hit, quality.screen_distance), 0.0);
     }
     if (mode == 14) {
         return vec4f(raw_radiance / (vec3f(1.0) + raw_radiance), 0.0); // Рейнхард-превью
@@ -406,11 +462,27 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
     // NaN/Inf в ¼-буфере протекает через gi_apply → туман → TAA (история
     // хранит их вечно), а блум раздувает пиксель в чёрный блок. w = 0
     // помечает кадр невалидным — накопление на следующем кадре сбрасывается.
-    var out = knee(raw_radiance);
-    if (any(!(abs(out) < vec3f(1.0e30)))) {
-        return vec4f(0.0);
+    let first = knee(raw_radiance);
+    let first_valid = all(abs(first) < vec3f(1.0e30));
+    let rays = select(1u, u32(frame.ssrtgi_quality.x), frame.ssrtgi_filter.z > 0.5);
+    if rays == 1u {
+        if !first_valid { return vec4f(0.0); }
+        return accumulate_gi(full_uv, first);
     }
-    return accumulate_gi(full_uv, out);
+    var sum = select(vec3f(0.0), first, first_valid);
+    var count = select(0.0, 1.0, first_valid);
+    for (var i = 1u; i < rays; i++) {
+        // Distinct Cranley-Patterson offsets of the unchanged ray-zero STBN seed.
+        let random = fract(u + f32(i) * vec2f(0.754877666, 0.569840296));
+        let next_dir = hemisphere_direction(n_world, random);
+        let sample = knee(trace_gi_ray(p_view, n_world, next_dir, quality).radiance);
+        if all(abs(sample) < vec3f(1.0e30)) {
+            sum += sample;
+            count += 1.0;
+        }
+    }
+    if count == 0.0 { return vec4f(0.0); }
+    return accumulate_gi(full_uv, sum / count);
 }
 
 // Directional stage 3: sample a geometric hemisphere reconstructed from
@@ -490,6 +562,7 @@ fn fs_gi_trace_directional(in: VsOut) -> GiDirectionalTraceOut {
     let geometric = gi_geometric_normal(pixel, p_view, dims, shading);
     let u = hemisphere_random(vec2u(in.pos.xy));
     let rays = u32(clamp(frame.normals.y, 1.0, 8.0));
+    let quality = sh_trace_quality();
     var sum: ShL1Irradiance;
     var rgb_sum = vec3f(0.0);
     var count = 0.0;
@@ -499,7 +572,7 @@ fn fs_gi_trace_directional(in: VsOut) -> GiDirectionalTraceOut {
         let random = fract(u + f32(ray) * vec2f(0.754877666, 0.569840296));
         let sample = gi_sh_hemisphere(geometric, random.x, 6.2831853 * random.y);
         if !(sample.pdf > 0.0 && all(abs(sample.direction) <= vec3f(1.01))) { continue; }
-        let traced = trace_gi_ray(p_view, geometric, sample.direction);
+        let traced = trace_gi_ray(p_view, geometric, sample.direction, quality);
         if !all(abs(traced.radiance) < vec3f(1.0e30)) { continue; }
         let radiance = knee(max(traced.radiance, vec3f(0.0)));
         let projected = sh_l1_convolve_cosine(sh_l1_project(radiance, sample.direction, sample.pdf));

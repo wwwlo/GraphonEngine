@@ -1480,6 +1480,98 @@ impl Default for ReflectionProbeSnapshot {
     }
 }
 
+/// Independent quality controls for screen-space RGB GI.
+///
+/// Missing fields in old editor preferences preserve the original shader's
+/// sampling, fallback, resolve and render-target size.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SsrtgiSettings {
+    pub resolution_divisor: u32,
+    pub rays_per_texel: u32,
+    pub march_steps: u32,
+    pub refinement_steps: u32,
+    pub screen_distance: f32,
+    pub surface_thickness: f32,
+    pub proxy_fallback: bool,
+    /// None means unlimited if fallback is enabled.
+    pub proxy_trace_distance: Option<f32>,
+    pub intensity: f32,
+    /// Multiplier of the roughness-dependent 3x3 footprint; zero uses its center.
+    pub filter_radius: f32,
+    pub depth_tolerance: f32,
+    pub normal_sensitivity: f32,
+}
+
+impl Default for SsrtgiSettings {
+    fn default() -> Self {
+        Self {
+            resolution_divisor: 4,
+            rays_per_texel: 1,
+            march_steps: 14,
+            refinement_steps: 4,
+            // Match the rounded product in the original WGSL, not 15.68f32.
+            screen_distance: 0.08_f32 * (14 * 14) as f32,
+            surface_thickness: 0.25,
+            proxy_fallback: true,
+            proxy_trace_distance: None,
+            intensity: 1.0,
+            filter_radius: 1.0,
+            depth_tolerance: 0.15,
+            normal_sensitivity: 2.0,
+        }
+    }
+}
+
+impl SsrtgiSettings {
+    pub const DEFAULT_LIMITED_PROXY_DISTANCE: f32 = 32.0;
+
+    pub fn sanitized(self) -> Self {
+        fn bounded(value: f32, min: f32, max: f32, fallback: f32) -> f32 {
+            if value.is_finite() {
+                value.clamp(min, max)
+            } else {
+                fallback
+            }
+        }
+
+        let d = Self::default();
+        Self {
+            resolution_divisor: if matches!(self.resolution_divisor, 1 | 2 | 4 | 8) {
+                self.resolution_divisor
+            } else {
+                d.resolution_divisor
+            },
+            rays_per_texel: if matches!(self.rays_per_texel, 1 | 2 | 4 | 8) {
+                self.rays_per_texel
+            } else {
+                d.rays_per_texel
+            },
+            march_steps: self.march_steps.clamp(4, 32),
+            refinement_steps: self.refinement_steps.min(8),
+            screen_distance: bounded(self.screen_distance, 0.5, 128.0, d.screen_distance),
+            surface_thickness: bounded(self.surface_thickness, 0.0, 4.0, d.surface_thickness),
+            proxy_trace_distance: self.proxy_trace_distance.map(|distance| {
+                bounded(distance, 0.25, 1024.0, Self::DEFAULT_LIMITED_PROXY_DISTANCE)
+            }),
+            intensity: bounded(self.intensity, 0.0, 8.0, d.intensity),
+            filter_radius: bounded(self.filter_radius, 0.0, 4.0, d.filter_radius),
+            depth_tolerance: bounded(self.depth_tolerance, 0.01, 1.0, d.depth_tolerance),
+            normal_sensitivity: bounded(self.normal_sensitivity, 0.0, 16.0, d.normal_sensitivity),
+            ..self
+        }
+    }
+
+    /// Effective shader cutoff: zero skips the geometry query altogether.
+    pub(crate) fn fallback_limit(self) -> f32 {
+        if self.proxy_fallback {
+            self.proxy_trace_distance.unwrap_or(1e30)
+        } else {
+            0.0
+        }
+    }
+}
+
 /// Directional SH quality controls. Old editor preferences deserialize defaults.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -1899,6 +1991,7 @@ pub struct RenderSnapshot {
     pub gi_accum_enabled: bool,
     pub directional_gi_enabled: bool,
     pub directional_gi: DirectionalGiSettings,
+    pub ssrtgi: SsrtgiSettings,
     pub ray_backend: crate::raytracing::RayTracingBackend,
     /// Полный сброс накопителя при смене GI-режима (indirect_enabled меняется).
     /// Дефолт вкл: ключ сцены геометрию GI не видит, без сброса старый
@@ -2001,6 +2094,13 @@ pub struct RenderSnapshot {
     /// Кастомные параметры кадра (42a/42b): layout + дефолты обоих наборов
     /// для буферов блоков и смещений нод «Параметры поверхности/материала».
     pub custom_params: SgCustomParamsFrame,
+}
+
+impl RenderSnapshot {
+    /// RGB screen-space GI rather than ProbeVolume, Directional SH or WebRay.
+    pub(crate) fn ssrtgi_rgb_active(&self) -> bool {
+        self.gi_enabled && !self.directional_gi_enabled && !self.probe_gi && !self.indirect_enabled
+    }
 }
 
 /// Многопроходный материал кадра: pass-chain одного `.gmat`, используемого

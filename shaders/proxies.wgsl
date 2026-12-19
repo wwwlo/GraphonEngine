@@ -8,7 +8,11 @@
 //   [1 .. 1+ns]          сферы (xyz центр, w радиус)
 //   [1+ns .. 1+ns+4nb]   боксы: по 4 vec4 (inv_model, column-major)
 //   далее                узлы BVH: интерьер [min, left], [max, right];
-//                        лист [min, -1], [max, count], [id0..id3], [пад]
+//                        лист [min, -1], [max, count], [id0..id3], [median ranks or pad]
+//   An opt-in left link carries the split axis in a fractional quarter.
+//   Threaded mode instead stores the subtree escape index in this slot.
+//   The implicit left child is node+1, the node count is the stop sentinel.
+//   Node size, right link and the section offsets never change.
 //   [proxies[0].w ..]    материалы: по 3 vec4 на прокси (сначала ns сфер,
 //                        потом nb боксов): [albedo.rgb, metal],
 //                        [emissive.rgb, transmission], [roughness, ior, 0, 0]
@@ -23,11 +27,16 @@
 // обязаны биндить прокси на этот слот (gi_trace, ssr_fallback и pathtrace —
 // глядя на bgl_gi_trace / bgl_ssr_fallback / bgl_pt в resources.rs).
 
-// Off by default. Only the diagnostic cs_trace pipeline specializes this value.
+// Off by default. Only the opt-in WebRay/SSRTGI diagnostic pipelines specialize it.
 // Counters are private per invocation, never atomics shared by the frame.
+const PROXY_NEAR_FIRST: bool = false;
+const PROXY_MEDIAN_RANKS: bool = false;
+const PROXY_THREADED: bool = false;
+const PROXY_VECTOR_BOX: bool = false;
 override PT_AUDIT_PAGE: u32 = 0u;
 var<private> pt_audit_work: vec4u; // packed depths, TLAS/proxy pops, BLAS pops, primitive tests
 var<private> pt_audit_rays: vec4u; // closest hits, misses, shadow calls, hardware candidates
+var<private> pt_audit_proxy: vec4u; // closest nodes/tests, shadow nodes/tests
 fn pt_audit_query(depth: u32, distance: f32) {
     if PT_AUDIT_PAGE != 0u {
         // At most four baseline GI samples at each depth, or one camera path.
@@ -38,10 +47,61 @@ fn pt_audit_query(depth: u32, distance: f32) {
 
 @group(1) @binding(9) var<storage, read> proxies: array<vec4f>;
 
+// Use PBRT's split-axis sign ordering. This never tests a child AABB
+// prematurely and leaves the existing slab test and stack capacity intact.
+fn proxy_children(left_link: f32, right_link: f32, rd: vec3f) -> vec2u {
+    let children = vec2u(u32(left_link), u32(right_link));
+    if PROXY_NEAR_FIRST {
+        let hint = u32(fract(left_link) * 4.0);
+        if hint != 0u && rd[hint - 1u] < 0.0 {
+            return children.yx;
+        }
+    }
+    return children;
+}
+
+// Opt-in OBB interval with the unchanged scalar division and parallel-axis
+// semantics. Keep parallel slabs unconstrained only if the origin is in them.
+fn proxy_box_interval(lo: vec3f, ld: vec3f) -> vec2f {
+    let parallel = abs(ld) < vec3f(1e-8);
+    if any(select(vec3<bool>(false), abs(lo) > vec3f(0.5), parallel)) {
+        return vec2f(1e30, -1e30);
+    }
+    let d = select(ld, vec3f(1.0), parallel);
+    let t0 = (vec3f(-0.5) - lo) / d;
+    let t1 = (vec3f(0.5) - lo) / d;
+    let a = select(min(t0, t1), vec3f(-1e30), parallel);
+    let b = select(max(t0, t1), vec3f(1e30), parallel);
+    return vec2f(max(-1e30, max(a.x, max(a.y, a.z))),
+                 min(1e30, min(b.x, min(b.y, b.z))));
+}
+
+// Use this accessor for ABI readers that do not use the shared walk.
+fn proxy_left_child(node: u32, link: f32) -> u32 {
+    return select(u32(link), node + 1u, PROXY_THREADED);
+}
+
+fn proxy_precedes(node_base: u32, order: u32, best_order: u32) -> bool {
+    if PROXY_MEDIAN_RANKS {
+        let a = proxies[node_base + (order >> 2u) * 2u + 3u][order & 3u];
+        let b = proxies[node_base + (best_order >> 2u) * 2u + 3u][best_order & 3u];
+        return a < b;
+    }
+    // Packed median nodes are in the original left-first DFS order.
+    return order < best_order;
+}
+
+fn proxy_closer(node_base: u32, t: f32, best_t: f32, order: u32, best_order: u32) -> bool {
+    return best_t < 0.0 || t < best_t
+        || ((PROXY_NEAR_FIRST || PROXY_MEDIAN_RANKS) && t == best_t
+            && proxy_precedes(node_base, order, best_order));
+}
+
 // Ближайшее попадание луча (МИР) по прокси-BVH; t > 0.01, промах −1.
 // В *hit_id пишется id прокси — нормали и материалы считаются снаружи по id.
 fn proxy_trace_id_bounded(ro: vec3f, rd: vec3f, max_distance: f32, hit_id: ptr<function, u32>) -> f32 {
     var best_t = -1.0;
+    var best_order = 0u;
     *hit_id = 0u;
 
     let header = proxies[0];
@@ -61,13 +121,27 @@ fn proxy_trace_id_bounded(ro: vec3f, rd: vec3f, max_distance: f32, hit_id: ptr<f
 
     var stack: array<u32, 48>;
     var sp = 1u;
-    stack[0] = 0u;
-    while (sp > 0u) {
-        sp -= 1u;
-        let n = stack[sp];
+    var next_node = 0u;
+    if !PROXY_THREADED { stack[0] = 0u; }
+    loop {
+        var n = next_node;
+        if PROXY_THREADED {
+            if n >= num_nodes { break; }
+        } else {
+            if sp == 0u { break; }
+            sp -= 1u;
+            n = stack[sp];
+        }
         if PT_AUDIT_PAGE == 1u { pt_audit_work.y++; }
         let v0 = proxies[node_base + n * 2u];
         let v1 = proxies[node_base + n * 2u + 1u];
+        let leaf = v0.w < 0.0;
+        if PROXY_THREADED {
+            // Advance past the subtree on a miss, or past a fixed-size leaf.
+            next_node = u32(select(v0.w, f32(n + 2u), leaf));
+        }
+
+        if PT_AUDIT_PAGE == 3u { pt_audit_proxy.x++; }
 
         // Slab-тест узла против текущего best_t.
         var t_min = 0.0;
@@ -87,13 +161,15 @@ fn proxy_trace_id_bounded(ro: vec3f, rd: vec3f, max_distance: f32, hit_id: ptr<f
             continue;
         }
 
-        if (v0.w < 0.0) {
+        if leaf {
             // Лист: сферы/боксы по инлайн-id.
             let count = u32(v1.w);
             let ids = proxies[node_base + n * 2u + 2u];
             for (var k = 0u; k < count; k++) {
                 let id = u32(ids[k]);
                 if PT_AUDIT_PAGE == 1u { pt_audit_work.w++; }
+                if PT_AUDIT_PAGE == 3u { pt_audit_proxy.y++; }
+                let order = (n << 2u) | k;
                 if (id < num_spheres) {
                     let sph = proxies[1u + id];
                     let oc = ro - sph.xyz;
@@ -104,8 +180,9 @@ fn proxy_trace_id_bounded(ro: vec3f, rd: vec3f, max_distance: f32, hit_id: ptr<f
                         continue;
                     }
                     let t = -b - sqrt(disc);
-                    if (t > 0.01 && t <= max_distance && (best_t < 0.0 || t < best_t)) {
+                    if (t > 0.01 && t <= max_distance && proxy_closer(node_base, t, best_t, order, best_order)) {
                         best_t = t;
+                        best_order = order;
                         *hit_id = id;
                     }
                 } else {
@@ -119,32 +196,41 @@ fn proxy_trace_id_bounded(ro: vec3f, rd: vec3f, max_distance: f32, hit_id: ptr<f
                     var b_min = -1e30;
                     var b_max = 1e30;
                     var ok = true;
-                    for (var a = 0; a < 3; a++) {
-                        let o = lo[a];
-                        let d = ld[a];
-                        if (abs(d) < 1e-8) {
-                            if (abs(o) > 0.5) { ok = false; }
-                            continue;
+                    if PROXY_VECTOR_BOX {
+                        let interval = proxy_box_interval(lo, ld);
+                        b_min = interval.x;
+                        b_max = interval.y;
+                    } else {
+                        for (var a = 0; a < 3; a++) {
+                            let o = lo[a];
+                            let d = ld[a];
+                            if (abs(d) < 1e-8) {
+                                if (abs(o) > 0.5) { ok = false; }
+                                continue;
+                            }
+                            let t0 = (-0.5 - o) / d;
+                            let t1 = (0.5 - o) / d;
+                            b_min = max(b_min, min(t0, t1));
+                            b_max = min(b_max, max(t0, t1));
                         }
-                        let t0 = (-0.5 - o) / d;
-                        let t1 = (0.5 - o) / d;
-                        b_min = max(b_min, min(t0, t1));
-                        b_max = min(b_max, max(t0, t1));
                     }
                     if (ok && b_max >= max(b_min, 0.01)) {
                         let t = max(b_min, 0.01);
-                        if (t <= max_distance && (best_t < 0.0 || t < best_t)) {
+                        if (t <= max_distance && proxy_closer(node_base, t, best_t, order, best_order)) {
                             best_t = t;
+                            best_order = order;
                             *hit_id = id;
                         }
                     }
                 }
             }
+        } else if PROXY_THREADED {
+            next_node = proxy_left_child(n, v0.w);
         } else {
-            // Интерьер: правый в стек первым — левый обработается раньше.
-            stack[sp] = u32(v1.w);
+            let children = proxy_children(v0.w, v1.w, rd);
+            stack[sp] = children.y;
             sp += 1u;
-            stack[sp] = u32(v0.w);
+            stack[sp] = children.x;
             sp += 1u;
         }
     }
@@ -184,7 +270,7 @@ fn proxy_material(id: u32) -> ProxyMat {
 // Any-hit для теневых лучей (NEE): true — между 0.01 и t_max есть блокер.
 // Тот же обход BVH, но с ранним выходом на первом попадании.
 fn proxy_visible(ro: vec3f, rd: vec3f, t_max: f32) -> bool {
-    if PT_AUDIT_PAGE == 2u { pt_audit_rays.z++; }
+    if PT_AUDIT_PAGE == 2u || PT_AUDIT_PAGE == 4u { pt_audit_rays.z++; }
     let header = proxies[0];
     let num_spheres = u32(header.x);
     let num_boxes = u32(header.y);
@@ -202,13 +288,27 @@ fn proxy_visible(ro: vec3f, rd: vec3f, t_max: f32) -> bool {
 
     var stack: array<u32, 48>;
     var sp = 1u;
-    stack[0] = 0u;
-    while (sp > 0u) {
-        sp -= 1u;
-        let n = stack[sp];
+    var next_node = 0u;
+    if !PROXY_THREADED { stack[0] = 0u; }
+    loop {
+        var n = next_node;
+        if PROXY_THREADED {
+            if n >= num_nodes { break; }
+        } else {
+            if sp == 0u { break; }
+            sp -= 1u;
+            n = stack[sp];
+        }
         if PT_AUDIT_PAGE == 1u { pt_audit_work.y++; }
         let v0 = proxies[node_base + n * 2u];
         let v1 = proxies[node_base + n * 2u + 1u];
+        let leaf = v0.w < 0.0;
+        if PROXY_THREADED {
+            // Advance past the subtree on a miss, or past a fixed-size leaf.
+            next_node = u32(select(v0.w, f32(n + 2u), leaf));
+        }
+
+        if PT_AUDIT_PAGE == 3u || PT_AUDIT_PAGE == 5u { pt_audit_proxy.z++; }
 
         // Slab-тест узла против [0, t_max].
         var t_min = 0.0;
@@ -228,13 +328,14 @@ fn proxy_visible(ro: vec3f, rd: vec3f, t_max: f32) -> bool {
             continue;
         }
 
-        if (v0.w < 0.0) {
+        if leaf {
             // Лист: сферы/боксы по инлайн-id.
             let count = u32(v1.w);
             let ids = proxies[node_base + n * 2u + 2u];
             for (var k = 0u; k < count; k++) {
                 let id = u32(ids[k]);
                 if PT_AUDIT_PAGE == 1u { pt_audit_work.w++; }
+                if PT_AUDIT_PAGE == 3u || PT_AUDIT_PAGE == 5u { pt_audit_proxy.w++; }
                 if (id < num_spheres) {
                     let sph = proxies[1u + id];
                     let oc = ro - sph.xyz;
@@ -259,25 +360,33 @@ fn proxy_visible(ro: vec3f, rd: vec3f, t_max: f32) -> bool {
                     var b_min = -1e30;
                     var b_max = 1e30;
                     var ok = true;
-                    for (var a = 0; a < 3; a++) {
-                        let o = lo[a];
-                        let d = ld[a];
-                        if (abs(d) < 1e-8) {
-                            if (abs(o) > 0.5) { ok = false; }
-                            continue;
+                    if PROXY_VECTOR_BOX {
+                        let interval = proxy_box_interval(lo, ld);
+                        b_min = interval.x;
+                        b_max = interval.y;
+                    } else {
+                        for (var a = 0; a < 3; a++) {
+                            let o = lo[a];
+                            let d = ld[a];
+                            if (abs(d) < 1e-8) {
+                                if (abs(o) > 0.5) { ok = false; }
+                                continue;
+                            }
+                            let t0 = (-0.5 - o) / d;
+                            let t1 = (0.5 - o) / d;
+                            b_min = max(b_min, min(t0, t1));
+                            b_max = min(b_max, max(t0, t1));
                         }
-                        let t0 = (-0.5 - o) / d;
-                        let t1 = (0.5 - o) / d;
-                        b_min = max(b_min, min(t0, t1));
-                        b_max = min(b_max, max(t0, t1));
                     }
                     if (ok && b_max >= max(b_min, 0.01) && b_min < t_max) {
                         return true;
                     }
                 }
             }
+        } else if PROXY_THREADED {
+            next_node = proxy_left_child(n, v0.w);
         } else {
-            // Интерьер: правый в стек первым — левый обработается раньше.
+            // Keep any-hit order fixed when benchmarking closest-hit ordering.
             stack[sp] = u32(v1.w);
             sp += 1u;
             stack[sp] = u32(v0.w);

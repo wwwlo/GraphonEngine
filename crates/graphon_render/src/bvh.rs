@@ -31,23 +31,97 @@ impl Aabb {
     }
 }
 
-/// Построенное дерево: узлы парами vec4 (см. модульный док).
+/// Process-scoped experimental settings, shared by the CPU packer and all
+/// shaders importing the analytical proxy ABI. Disabled unless opted in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProxyBvhOptions {
+    pub(crate) near_first: bool,
+    pub(crate) sah: bool,
+    pub(crate) threaded: bool,
+    pub(crate) vector_box: bool,
+}
+
+impl ProxyBvhOptions {
+    pub(crate) fn runtime() -> Self {
+        static OPTIONS: std::sync::OnceLock<ProxyBvhOptions> = std::sync::OnceLock::new();
+        *OPTIONS.get_or_init(|| {
+            let enabled = |name| std::env::var_os(name).is_some_and(|v| v == "1");
+            let options = Self {
+                near_first: enabled("GRAPHON_PROXY_BVH_NEAR_FIRST"),
+                sah: enabled("GRAPHON_PROXY_BVH_SAH"),
+                threaded: enabled("GRAPHON_PROXY_BVH_THREADED"),
+                vector_box: enabled("GRAPHON_PROXY_BVH_VECTOR_BOX"),
+            };
+            assert!(
+                !options.threaded || !options.near_first,
+                "threaded proxy BVH preserves left-first order and cannot use near-first"
+            );
+            options
+        })
+    }
+
+    pub(crate) fn specialize(self, source: &str) -> std::borrow::Cow<'_, str> {
+        use std::borrow::Cow;
+        let mut source = Cow::Borrowed(source);
+        if self.near_first {
+            source = Cow::Owned(source.replace(
+                "const PROXY_NEAR_FIRST: bool = false;",
+                "const PROXY_NEAR_FIRST: bool = true;",
+            ));
+        }
+        if self.sah {
+            source = Cow::Owned(source.replace(
+                "const PROXY_MEDIAN_RANKS: bool = false;",
+                "const PROXY_MEDIAN_RANKS: bool = true;",
+            ));
+        }
+        if self.threaded {
+            source = Cow::Owned(source.replace(
+                "const PROXY_THREADED: bool = false;",
+                "const PROXY_THREADED: bool = true;",
+            ));
+        }
+        if self.vector_box {
+            source = Cow::Owned(source.replace(
+                "const PROXY_VECTOR_BOX: bool = false;",
+                "const PROXY_VECTOR_BOX: bool = true;",
+            ));
+        }
+        source
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ProxyBvhStats {
+    pub(crate) nodes: u32,
+    pub(crate) leaves: u32,
+    pub(crate) max_depth: u32,
+}
+
+/// Built tree: interior two vec4 slots, leaf four. The legacy header count
+/// remains the end of the node index space, including inactive padding.
 pub struct FlatBvh {
     pub nodes: Vec<[f32; 4]>,
+    pub(crate) stats: ProxyBvhStats,
 }
 
 impl FlatBvh {
-    /// Число узлов (интерьер + лист).
     pub fn node_count(&self) -> usize {
         self.nodes.len() / 2
     }
 }
 
-/// Строит BVH над AABB. Пустой вход → дерево без узлов.
 pub fn build(aabbs: &[Aabb]) -> FlatBvh {
-    let mut nodes = Vec::new();
+    build_proxy(aabbs, ProxyBvhOptions::default())
+}
+
+pub(crate) fn build_proxy(aabbs: &[Aabb], options: ProxyBvhOptions) -> FlatBvh {
+    let mut tree = FlatBvh {
+        nodes: Vec::new(),
+        stats: ProxyBvhStats::default(),
+    };
     if aabbs.is_empty() {
-        return FlatBvh { nodes };
+        return tree;
     }
 
     let centroids: Vec<[f32; 3]> = aabbs
@@ -55,84 +129,149 @@ pub fn build(aabbs: &[Aabb]) -> FlatBvh {
         .map(|b| std::array::from_fn(|a| (b.min[a] + b.max[a]) * 0.5))
         .collect();
     let mut order: Vec<u32> = (0..aabbs.len() as u32).collect();
-
-    // Median split: глубина ≤ log2(N / LEAF_SIZE) + пара уровней — для
-    // 4096 примитивов это ~11, рекурсия безопасна.
-    fn recurse(
-        order: &mut [u32],
-        centroids: &[[f32; 3]],
-        aabbs: &[Aabb],
-        nodes: &mut Vec<[f32; 4]>,
-    ) -> u32 {
-        let mut node_bounds = Aabb::point(centroids[order[0] as usize]);
-        let mut c_min = centroids[order[0] as usize];
-        let mut c_max = c_min;
-        for &i in order.iter() {
-            let i = i as usize;
-            node_bounds.grow(&aabbs[i]);
-            for a in 0..3 {
-                c_min[a] = c_min[a].min(centroids[i][a]);
-                c_max[a] = c_max[a].max(centroids[i][a]);
-            }
+    let median_ranks = if options.sah {
+        // Preserve the shipping median DFS winner at exactly equal t even
+        // when SAH moves the tied primitives to different leaves. Only
+        // reproduce the median permutation, not a second packed tree.
+        let mut median = order.clone();
+        median_order(&mut median, &centroids);
+        let mut ranks = vec![0; order.len()];
+        for (rank, id) in median.into_iter().enumerate() {
+            ranks[id as usize] = rank as u32;
         }
+        ranks
+    } else {
+        Vec::new()
+    };
 
+    let mut builder = Builder {
+        tree: &mut tree,
+        aabbs,
+        centroids: &centroids,
+        median_ranks: &median_ranks,
+        options,
+    };
+    builder.node(&mut order, 0);
+    if options.threaded {
+        assert!(
+            tree.node_count() <= 1 << 24,
+            "threaded proxy escape indices must be exact in f32"
+        );
+    }
+    tree
+}
+
+fn center_bounds(order: &[u32], centroids: &[[f32; 3]]) -> Aabb {
+    let mut bounds = Aabb::point(centroids[order[0] as usize]);
+    for &id in order {
+        bounds.grow(&Aabb::point(centroids[id as usize]));
+    }
+    bounds
+}
+
+fn median_partition(order: &mut [u32], centroids: &[[f32; 3]], bounds: Aabb) -> (usize, usize) {
+    // Match the existing longest-axis tie order and unstable median partition.
+    let axis = (0..3)
+        .map(|a| (bounds.max[a] - bounds.min[a], a))
+        .max_by(|x, y| x.0.total_cmp(&y.0))
+        .map(|(_, a)| a)
+        .unwrap_or(0);
+    let mid = order.len() / 2;
+    order.select_nth_unstable_by(mid, |&x, &y| {
+        centroids[x as usize][axis].total_cmp(&centroids[y as usize][axis])
+    });
+    (axis, mid)
+}
+
+fn median_order(order: &mut [u32], centroids: &[[f32; 3]]) {
+    if order.len() <= LEAF_SIZE {
+        return;
+    }
+    let bounds = center_bounds(order, centroids);
+    let (_, mid) = median_partition(order, centroids, bounds);
+    let (left, right) = order.split_at_mut(mid);
+    median_order(left, centroids);
+    median_order(right, centroids);
+}
+
+struct Builder<'a> {
+    tree: &'a mut FlatBvh,
+    aabbs: &'a [Aabb],
+    centroids: &'a [[f32; 3]],
+    median_ranks: &'a [u32],
+    options: ProxyBvhOptions,
+}
+
+impl Builder<'_> {
+    fn node(&mut self, order: &mut [u32], depth: u32) -> u32 {
+        self.tree.stats.nodes += 1;
+        self.tree.stats.max_depth = self.tree.stats.max_depth.max(depth);
+        let mut bounds = Aabb::point(self.centroids[order[0] as usize]);
+        let mut centers = bounds;
+        for &id in order.iter() {
+            bounds.grow(&self.aabbs[id as usize]);
+            centers.grow(&Aabb::point(self.centroids[id as usize]));
+        }
+        let idx = (self.tree.nodes.len() / 2) as u32;
+        let mut lo = [bounds.min[0], bounds.min[1], bounds.min[2], 0.0];
+        let mut hi = [bounds.max[0], bounds.max[1], bounds.max[2], 0.0];
         if order.len() <= LEAF_SIZE {
-            let idx = (nodes.len() / 2) as u32;
-            let mut ids = [-1.0f32; 4];
-            for (k, &i) in order.iter().enumerate() {
-                ids[k] = i as f32;
+            self.tree.stats.leaves += 1;
+            let mut ids = [-1.0; LEAF_SIZE];
+            let mut ranks = [0.0; LEAF_SIZE];
+            for (lane, &id) in order.iter().enumerate() {
+                ids[lane] = id as f32;
+                if self.options.sah {
+                    ranks[lane] = self.median_ranks[id as usize] as f32;
+                }
             }
-            nodes.push([
-                node_bounds.min[0],
-                node_bounds.min[1],
-                node_bounds.min[2],
-                -1.0,
-            ]);
-            nodes.push([
-                node_bounds.max[0],
-                node_bounds.max[1],
-                node_bounds.max[2],
-                order.len() as f32,
-            ]);
-            nodes.push(ids);
-            // Паддинг: узел — всегда ровно 2 vec4, индексы в len/2 не плывут.
-            nodes.push([0.0; 4]);
+            lo[3] = -1.0;
+            hi[3] = order.len() as f32;
+            self.tree.nodes.extend([lo, hi, ids, ranks]);
             return idx;
         }
-
-        let axis = (0..3)
-            .map(|a| (c_max[a] - c_min[a], a))
-            .max_by(|x, y| x.0.total_cmp(&y.0))
-            .map(|(_, a)| a)
-            .unwrap_or(0);
-        let mid = order.len() / 2;
-        order.select_nth_unstable_by(mid, |&x, &y| {
-            centroids[x as usize][axis].total_cmp(&centroids[y as usize][axis])
-        });
-
-        let node = (nodes.len() / 2) as u32;
-        nodes.push([
-            node_bounds.min[0],
-            node_bounds.min[1],
-            node_bounds.min[2],
-            0.0,
-        ]);
-        nodes.push([
-            node_bounds.max[0],
-            node_bounds.max[1],
-            node_bounds.max[2],
-            0.0,
-        ]);
-        let (left_part, right_part) = order.split_at_mut(mid);
-        let left = recurse(left_part, centroids, aabbs, nodes);
-        let right = recurse(right_part, centroids, aabbs, nodes);
-        nodes[node as usize * 2][3] = left as f32;
-        nodes[node as usize * 2 + 1][3] = right as f32;
-        node
+        let (axis, mid) = if self.options.sah {
+            crate::sah::partition(
+                order,
+                |&id| {
+                    let b = self.aabbs[id as usize];
+                    (glam::Vec3::from_array(b.min), glam::Vec3::from_array(b.max))
+                },
+                |&id| glam::Vec3::from_array(self.centroids[id as usize]),
+                depth,
+                LEAF_SIZE,
+                true,
+            )
+        } else {
+            median_partition(order, self.centroids, centers)
+        };
+        let (left, right) = order.split_at_mut(mid);
+        self.tree.nodes.extend([lo, hi]);
+        let left = self.node(left, depth + 1);
+        let right = self.node(right, depth + 1);
+        let link = if self.options.threaded {
+            debug_assert_eq!(left, idx + 1);
+            // Preorder guarantees an implicit left child. The escape index
+            // skips this entire subtree and also serves as the end sentinel.
+            self.tree.node_count() as f32
+        } else {
+            encode_left_link(left, axis, self.options.near_first)
+        };
+        self.tree.nodes[idx as usize * 2][3] = link;
+        self.tree.nodes[idx as usize * 2 + 1][3] = right as f32;
+        idx
     }
+}
 
-    recurse(&mut order, &centroids, aabbs, &mut nodes);
-    FlatBvh { nodes }
+fn encode_left_link(left: u32, axis: usize, near_first: bool) -> f32 {
+    // Keep the child ID in the integer part. Quarter hints are exact
+    // below 2^22; larger IDs retain the legacy left-first order.
+    left as f32
+        + if near_first && left < 1 << 22 {
+            (axis + 1) as f32 * 0.25
+        } else {
+            0.0
+        }
 }
 
 /// CPU-райкаст по плоскому BVH (эталон для тестов и отладки): возвращает
@@ -215,6 +354,137 @@ fn entry(b: &Aabb, ro: [f32; 3], inv: [f32; 3]) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_axis_hint_preserves_child_id_at_float_boundary() {
+        for left in [
+            1,
+            (1 << 21) - 1,
+            1 << 21,
+            (1 << 22) - 1,
+            1 << 22,
+            (1 << 22) + 1,
+        ] {
+            for axis in 0..3 {
+                let link = encode_left_link(left, axis, true);
+                assert_eq!(link as u32, left);
+                let recovered = (4.0 * link.fract()) as usize;
+                assert_eq!(recovered, if left < 1 << 22 { axis + 1 } else { 0 });
+                assert_eq!(encode_left_link(left, axis, false).fract(), 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn sah_leaf_tie_ranks_reproduce_median_preorder() {
+        let aabbs: Vec<_> = (0..83)
+            .map(|i| {
+                let x = if i < 80 { i as f32 * 0.013 } else { i as f32 };
+                Aabb {
+                    min: [x, 0.0, 0.0],
+                    max: [x + 0.01, 1.0, 1.0],
+                }
+            })
+            .collect();
+        let median = build(&aabbs);
+        let sah = build_proxy(
+            &aabbs,
+            ProxyBvhOptions {
+                sah: true,
+                ..Default::default()
+            },
+        );
+        assert_ne!(median.stats.max_depth, sah.stats.max_depth);
+        assert!(sah.stats.max_depth <= 30);
+        let items = |tree: &FlatBvh| {
+            let mut rows = Vec::new();
+            let mut slot = 0;
+            while slot < tree.nodes.len() {
+                let lo = tree.nodes[slot];
+                if lo[3] < 0.0 {
+                    let count = tree.nodes[slot + 1][3] as usize;
+                    for k in 0..count {
+                        rows.push((
+                            tree.nodes[slot + 2][k] as usize,
+                            tree.nodes[slot + 3][k] as usize,
+                        ));
+                    }
+                    slot += 4;
+                } else {
+                    slot += 2;
+                }
+            }
+            rows
+        };
+        let median = items(&median);
+        let mut sah = items(&sah);
+        sah.sort_unstable_by_key(|row| row.1);
+        assert_eq!(sah.len(), aabbs.len());
+        assert_eq!(
+            median.into_iter().map(|row| row.0).collect::<Vec<_>>(),
+            sah.into_iter().map(|row| row.0).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn threaded_escape_keeps_pruned_dfs_order() {
+        let aabbs: Vec<_> = (0..83)
+            .map(|i| {
+                let x = if i < 80 { i as f32 * 0.013 } else { i as f32 };
+                Aabb {
+                    min: [x, 0.0, 0.0],
+                    max: [x + 0.01, 1.0, 1.0],
+                }
+            })
+            .collect();
+        for sah in [false, true] {
+            let options = ProxyBvhOptions {
+                sah,
+                ..Default::default()
+            };
+            let baseline = build_proxy(&aabbs, options);
+            let threaded = build_proxy(
+                &aabbs,
+                ProxyBvhOptions {
+                    threaded: true,
+                    ..options
+                },
+            );
+            assert_eq!(threaded.node_count(), baseline.node_count());
+            assert_eq!(threaded.nodes[0][3] as usize, threaded.node_count());
+            for mask in 0..32usize {
+                let hit = |n: usize| mask == 0 || (n.wrapping_mul(13) ^ mask) % 7 != 0;
+                let mut expected = Vec::new();
+                let mut work = vec![0];
+                while let Some(n) = work.pop() {
+                    let lo = baseline.nodes[2 * n];
+                    let hi = baseline.nodes[2 * n + 1];
+                    expected.push(n);
+                    if hit(n) && lo[3] >= 0.0 {
+                        assert_eq!(lo[3] as usize, n + 1);
+                        work.push(hi[3] as usize);
+                        work.push(lo[3] as usize);
+                    }
+                }
+                let mut actual = Vec::new();
+                let mut n = 0;
+                while n < threaded.node_count() {
+                    actual.push(n);
+                    let lo = threaded.nodes[2 * n];
+                    let next = if lo[3] < 0.0 {
+                        n + 2
+                    } else if hit(n) {
+                        n + 1
+                    } else {
+                        lo[3] as usize
+                    };
+                    assert!(next > n && next <= threaded.node_count());
+                    n = next;
+                }
+                assert_eq!(actual, expected, "SAH {sah}, test mask {mask}");
+            }
+        }
+    }
 
     /// Детерминированный LCG (зависимости не нужны).
     struct Lcg(u64);

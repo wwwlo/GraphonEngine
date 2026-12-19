@@ -6,15 +6,18 @@ use std::sync::{atomic::Ordering, Mutex, OnceLock};
 const PATHS: u32 = 4;
 const INTERSECTIONS: u32 = 4;
 const STAMPS: u32 = PATHS * (1 + 2 * INTERSECTIONS) + 2; // reduction and temporal resolve
+const PROXY_SPLIT_STAMPS: u32 = STAMPS + PATHS * INTERSECTIONS;
 const PATH_BYTES: u64 = 80;
 const HIT_BYTES: u64 = 96;
 const MAX_SCRATCH: u64 = 256 << 20;
-const ENTRIES: [&str; 5] = [
+const ENTRIES: [&str; 7] = [
     "wr_first",
     "wr_next",
     "wr_intersect",
     "wr_shade",
     "wr_reduce",
+    "wr_proxy_geometry",
+    "wr_proxy_resolve",
 ];
 const WGSL: &str = include_str!("../../../../shaders/webray_profile.wgsl");
 const BASE: &str = include_str!("../../../../shaders/pathtrace.wgsl");
@@ -29,6 +32,7 @@ pub(crate) struct Runtime {
     pub(crate) reuse_requested: bool,
     pub(crate) audit_page: &'static str,
     pub(crate) audit_export: Option<crate::profiler_audit::AuditReducer>,
+    proxy_breakdown: bool,
     compatible: bool,
     device: wgpu::Device,
     variants: [OnceLock<Result<Pipelines, String>>; 2],
@@ -43,6 +47,7 @@ impl Runtime {
             reuse_requested: on("GRAPHON_TRANSPORT_REUSE"),
             audit_page,
             audit_export: crate::profiler_audit::AuditReducer::new(device, audit_page),
+            proxy_breakdown: on("GRAPHON_WEBRAY_PROXY_BREAKDOWN"),
             compatible: !on("GRAPHON_TRANSPORT_REUSE")
                 && !on("GRAPHON_GI_ADAPTIVE")
                 && std::env::var_os("GRAPHON_PATH_AUDIT").is_none(),
@@ -93,8 +98,14 @@ impl Runtime {
             return Err("scratch_or_target_limit");
         }
         let triangles = ctx.snapshot.ray_backend.uses_triangles();
+        let proxy_breakdown = self.proxy_breakdown && !triangles;
+        let stamps = if proxy_breakdown {
+            PROXY_SPLIT_STAMPS
+        } else {
+            STAMPS
+        };
         let pipeline = self.variants[usize::from(triangles)].get_or_init(|| {
-            let result = Pipelines::new(&self.device, ctx.resources, triangles);
+            let result = Pipelines::new(&self.device, ctx.resources, triangles, proxy_breakdown);
             if let Err(e) = &result {
                 log::warn!("WebRay profile unavailable: {e}");
             }
@@ -107,7 +118,7 @@ impl Runtime {
         let Ok(mut next) = timer
             .cursor
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |i| {
-                i.checked_add(STAMPS * 2).filter(|n| *n <= timer.capacity)
+                i.checked_add(stamps * 2).filter(|n| *n <= timer.capacity)
             })
         else {
             ctx.note_pass("WebRay detail unavailable: timestamp capacity; fused trace");
@@ -143,7 +154,18 @@ impl Runtime {
         for path in 0..PATHS {
             dispatch(usize::from(path != 0), format!("WebRay raygen path {path}"));
             for bounce in 0..INTERSECTIONS {
-                dispatch(2, format!("WebRay traversal path {path} bounce {bounce}"));
+                if proxy_breakdown {
+                    dispatch(
+                        5,
+                        format!("WebRay proxy_geometry path {path} bounce {bounce}"),
+                    );
+                    dispatch(
+                        6,
+                        format!("WebRay proxy_hit_resolve path {path} bounce {bounce}"),
+                    );
+                } else {
+                    dispatch(2, format!("WebRay traversal path {path} bounce {bounce}"));
+                }
                 dispatch(3, format!("WebRay shading path {path} bounce {bounce}"));
             }
         }
@@ -151,12 +173,14 @@ impl Runtime {
         Ok(ResolveStamp {
             query: timer.query_set,
             index: next,
+            proxy_breakdown,
         })
     }
 }
 pub(crate) struct ResolveStamp<'a> {
     query: &'a wgpu::QuerySet,
     index: u32,
+    pub(crate) proxy_breakdown: bool,
 }
 impl<'a> ResolveStamp<'a> {
     pub fn begin(self, ctx: &mut FrameContext<'a>) -> wgpu::ComputePassTimestampWrites<'a> {
@@ -205,7 +229,12 @@ struct Pipelines {
     pipelines: Vec<wgpu::ComputePipeline>,
 }
 impl Pipelines {
-    fn new(device: &wgpu::Device, r: &FrameResources, triangles: bool) -> Result<Self, String> {
+    fn new(
+        device: &wgpu::Device,
+        r: &FrameResources,
+        triangles: bool,
+        proxy_breakdown: bool,
+    ) -> Result<Self, String> {
         use wgpu::*;
         let guard = device.push_error_scope(ErrorFilter::Validation);
         let storage = |binding, read_only| BindGroupLayoutEntry {
@@ -264,6 +293,7 @@ impl Pipelines {
         });
         let pipelines = ENTRIES
             .into_iter()
+            .take(if proxy_breakdown { ENTRIES.len() } else { 5 })
             .map(|entry| {
                 device.create_compute_pipeline(&ComputePipelineDescriptor {
                     label: Some(entry),
@@ -351,5 +381,6 @@ mod tests {
         assert!(!fits(0, &l));
         assert!(!fits(3840 * 2160, &l));
         assert_eq!(STAMPS, 38);
+        assert_eq!(PROXY_SPLIT_STAMPS, 54);
     }
 }

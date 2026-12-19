@@ -561,7 +561,8 @@ mod tests {
             + 4
             + 4
             + 4
-            + 256 * 4;
+            + 256 * 4
+            + 3 * 4; // SSRTGI trace, quality, and resolve settings
         assert_eq!(floats * 4, resources::FRAME_UNIFORM_SIZE as usize);
     }
 

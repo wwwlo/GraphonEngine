@@ -6,6 +6,24 @@
 use super::*;
 
 use graphon_gfx::{OutputDepth, VSync};
+use graphon_render::raytracing::RayTracingBackend;
+
+fn ray_backend_option(
+    ui: &mut egui::Ui,
+    selected: &mut RayTracingBackend,
+    backend: RayTracingBackend,
+) -> egui::Response {
+    let response = ui
+        .add_enabled(
+            backend == RayTracingBackend::Proxy,
+            egui::Button::selectable(*selected == backend, backend.label()),
+        )
+        .on_disabled_hover_text("Временно отключено: может оставить окно пустым при запуске.");
+    if response.clicked() {
+        *selected = backend;
+    }
+    response
+}
 
 /// Пин открепления поверх угла прикреплённой панели. rect None — панель не
 /// в доке, рисовать нечего. Кнопка рисуется в корневом слое (там же,
@@ -465,6 +483,90 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
         .show(ui, |ui| main_body_scroll_ui(ui, world, session));
 }
 
+fn ssrtgi_quality_ui(ui: &mut egui::Ui, quality: &mut graphon_render::snapshot::SsrtgiSettings) {
+    use graphon_render::snapshot::SsrtgiSettings;
+
+    ui.strong("SSRTGI RGB");
+    ui.horizontal(|ui| {
+        ui.label("GI Resolution");
+        let choices = [(8, "1/8"), (4, "1/4"), (2, "1/2"), (1, "Full")];
+        let current = choices
+            .iter()
+            .find_map(|&(d, label)| (d == quality.resolution_divisor).then_some(label))
+            .unwrap_or("1/4");
+        egui::ComboBox::from_id_salt("ssrtgi_resolution")
+            .selected_text(current)
+            .show_ui(ui, |ui| {
+                for (d, label) in choices {
+                    ui.selectable_value(&mut quality.resolution_divisor, d, label);
+                }
+            });
+    })
+    .response
+    .on_hover_text("Разрешение прохода GI относительно выходного кадра. Render Scale не меняется.");
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Rays per Texel");
+        for rays in [1, 2, 4, 8] {
+            ui.selectable_value(&mut quality.rays_per_texel, rays, rays.to_string());
+        }
+    })
+    .response
+    .on_hover_text(
+        "Новые независимые выборки на тексель за кадр. Стоимость растёт с числом лучей.",
+    );
+    ui.add(egui::Slider::new(&mut quality.march_steps, 4..=32).text("March Steps"));
+    ui.add(egui::Slider::new(&mut quality.refinement_steps, 0..=8).text("Refinement Steps"));
+    ui.add(
+        egui::Slider::new(&mut quality.screen_distance, 0.5..=128.0)
+            .text("Screen Distance")
+            .suffix(" м")
+            .logarithmic(true),
+    );
+    ui.add(
+        egui::Slider::new(&mut quality.surface_thickness, 0.0..=4.0)
+            .text("Surface Thickness")
+            .suffix(" м"),
+    )
+    .on_hover_text("Допуск экранного пересечения по глубине. 0 прекращает экранные попадания; большие значения могут давать засветы на границах.");
+    ui.checkbox(&mut quality.proxy_fallback, "Proxy Fallback")
+        .on_hover_text(
+            "На экранном промахе трассирует выбранный BVH. Без него сразу берётся небо.",
+        );
+    ui.add_enabled_ui(quality.proxy_fallback, |ui| {
+        let mut limited = quality.proxy_trace_distance.is_some();
+        if ui.checkbox(&mut limited, "Limit Proxy Distance").changed() {
+            quality.proxy_trace_distance =
+                limited.then_some(SsrtgiSettings::DEFAULT_LIMITED_PROXY_DISTANCE);
+        }
+        if let Some(distance) = &mut quality.proxy_trace_distance {
+            ui.add(
+                egui::Slider::new(distance, 0.25..=1024.0)
+                    .text("Proxy Distance")
+                    .suffix(" м")
+                    .logarithmic(true),
+            );
+        }
+    });
+    ui.add(egui::Slider::new(&mut quality.intensity, 0.0..=8.0).text("GI Intensity"));
+    ui.add(
+        egui::Slider::new(&mut quality.filter_radius, 0.0..=4.0)
+            .text("Filter Radius")
+            .suffix("×"),
+    )
+    .on_hover_text("Множитель радиуса 3×3-апсемпла. 0 — только центральный сэмпл.");
+    ui.add(egui::Slider::new(&mut quality.depth_tolerance, 0.01..=1.0).text("Depth Tolerance"))
+        .on_hover_text(
+            "Относительный допуск различия глубины для фильтра. Меньше — жёстче границы.",
+        );
+    ui.add(
+        egui::Slider::new(&mut quality.normal_sensitivity, 0.0..=16.0).text("Normal Sensitivity"),
+    )
+    .on_hover_text("Степень веса по совпадению нормалей. 0 — выключить этот вес.");
+    if ui.button("Reset SSRTGI").clicked() {
+        *quality = SsrtgiSettings::default();
+    }
+}
+
 fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     let dirty_mark = if session.any_dirty() { " ●" } else { "" };
     ui.label(format!("Сцена: «{}»{dirty_mark}", world.scene_name));
@@ -651,8 +753,8 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                 egui::ComboBox::from_id_salt("ray_backend_settings")
                     .selected_text(world.ray_backend.label())
                     .show_ui(ui, |ui| {
-                        for backend in graphon_render::raytracing::RayTracingBackend::ALL {
-                            ui.selectable_value(&mut world.ray_backend, backend, backend.label());
+                        for backend in RayTracingBackend::ALL {
+                            ray_backend_option(ui, &mut world.ray_backend, backend);
                         }
                     });
             });
@@ -698,6 +800,10 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                 if ui.button("Сброс качества GI").clicked() {
                     *quality = Default::default();
                 }
+            } else if world.gi_mode == crate::world::GiMode::Ssrtgi {
+                // Capture reads these preferences each frame. Touching the
+                // scene here would also reset raw history on apply-only edits.
+                ssrtgi_quality_ui(ui, &mut world.ssrtgi);
             }
             ui.checkbox(&mut world.gi_accum_enabled, "Temporal GI")
                 .on_hover_text(
@@ -2155,6 +2261,33 @@ pub(crate) fn window_toggles_rail_ui(ui: &mut egui::Ui, session: &mut EditorSess
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ray_backend_options_show_proxy_enabled_and_software_triangles_disabled() {
+        use super::{ray_backend_option, RayTracingBackend};
+
+        for width in [300.0, 700.0] {
+            let ctx = egui::Context::default();
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 180.0),
+                )),
+                ..Default::default()
+            };
+            let mut selected = RayTracingBackend::Proxy;
+            let mut output = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let proxy = ray_backend_option(ui, &mut selected, RayTracingBackend::Proxy);
+                    let triangles =
+                        ray_backend_option(ui, &mut selected, RayTracingBackend::SoftwareTriangles);
+                    assert!(ui.clip_rect().contains_rect(proxy.rect) && proxy.enabled());
+                    assert!(ui.clip_rect().contains_rect(triangles.rect) && !triangles.enabled());
+                });
+            });
+            output.textures_delta.clear();
+            assert_eq!(selected, RayTracingBackend::Proxy);
+        }
+    }
     use crate::editor::EditorSession;
     use crate::world::World;
 
@@ -2809,6 +2942,189 @@ mod tests {
     /// обязан быть в кадре в обоих вариантах (док + плавающее окно).
     /// Опоры: «Вес истории» (строка выше) и «Сигмы детектора истории»
     /// (последний слайдер секции, снизу сгиба — egui-layout-guard).
+    #[test]
+    fn ssrtgi_controls_visible_headless_in_dock_and_float() {
+        for docked in [true, false] {
+            for mode in [
+                crate::world::GiMode::Ssrtgi,
+                crate::world::GiMode::DirectionalSh,
+            ] {
+                let mut session = crate::editor::test_session();
+                session.main_open = true;
+                session.main_docked = docked;
+                session
+                    .float_rects
+                    .insert(super::WIN_MAIN.to_owned(), [8.0, 8.0, 385.0, 4000.0]);
+                let mut world = World::new();
+                world.gi_mode = mode;
+                let ctx = egui::Context::default();
+                let mut texts = Vec::new();
+                for i in 0..3 {
+                    let mut full = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1600.0, 5000.0),
+                            )),
+                            time: Some(10.0 + f64::from(i) * 0.05),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            egui::CentralPanel::default().show(ctx, |ui| {
+                                if docked {
+                                    super::main_docked_ui(ui, &mut world, &mut session);
+                                } else {
+                                    super::main_float_ui(ui, &mut world, &mut session);
+                                }
+                            });
+                        },
+                    );
+                    full.textures_delta.clear();
+                    texts = full
+                        .shapes
+                        .iter()
+                        .filter_map(|s| match &s.shape {
+                            egui::epaint::Shape::Text(t)
+                                if s.clip_rect.intersects(egui::Rect::from_min_size(
+                                    t.pos,
+                                    t.galley.size(),
+                                )) =>
+                            {
+                                Some(t.galley.job.text.clone())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                }
+                let shows = |needle: &str| texts.iter().any(|text| text.contains(needle));
+                let rgb = mode == crate::world::GiMode::Ssrtgi;
+                for label in [
+                    "GI Resolution",
+                    "Rays per Texel",
+                    "March Steps",
+                    "Refinement Steps",
+                    "Screen Distance",
+                    "Surface Thickness",
+                    "Proxy Fallback",
+                    "Limit Proxy Distance",
+                    "Filter Radius",
+                    "Depth Tolerance",
+                    "Normal Sensitivity",
+                    "Reset SSRTGI",
+                ] {
+                    assert_eq!(
+                        shows(label),
+                        rgb,
+                        "docked={docked} {mode:?} {label}: {texts:?}"
+                    );
+                }
+                assert_eq!(shows("APV Hybrid"), !rgb);
+                assert_eq!(
+                    texts.iter().filter(|t| t.contains("Temporal GI")).count(),
+                    1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ssrtgi_limit_input_and_reset_are_live() {
+        use graphon_render::snapshot::SsrtgiSettings;
+
+        let mut world = World::new();
+        world.gi_mode = crate::world::GiMode::Ssrtgi;
+        world.gi_accum_enabled = false;
+        world.directional_gi.intensity = 4.0;
+        world.ssrtgi = SsrtgiSettings {
+            resolution_divisor: 2,
+            rays_per_texel: 4,
+            intensity: 1.5,
+            ..Default::default()
+        };
+        let scene_version = world.scene_version;
+        let ctx = egui::Context::default();
+        let mut time = 10.0;
+
+        fn draw(
+            ctx: &egui::Context,
+            quality: &mut SsrtgiSettings,
+            time: &mut f64,
+            events: Vec<egui::Event>,
+        ) -> Vec<(String, egui::Rect)> {
+            *time += 0.05;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(385.0, 680.0),
+                    )),
+                    time: Some(*time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        super::ssrtgi_quality_ui(ui, quality);
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t) => {
+                        let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                        s.clip_rect
+                            .intersects(rect)
+                            .then(|| (t.galley.job.text.clone(), rect))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        let click = |quality: &mut SsrtgiSettings, time: &mut f64, label: &str| {
+            let texts = draw(&ctx, quality, time, vec![]);
+            let pos = texts
+                .iter()
+                .find(|(t, _)| t == label)
+                .unwrap_or_else(|| panic!("missing {label}: {texts:?}"))
+                .1
+                .center();
+            draw(&ctx, quality, time, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                draw(
+                    &ctx,
+                    quality,
+                    time,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        click(&mut world.ssrtgi, &mut time, "Limit Proxy Distance");
+        assert_eq!(
+            world.ssrtgi.proxy_trace_distance,
+            Some(SsrtgiSettings::DEFAULT_LIMITED_PROXY_DISTANCE)
+        );
+        click(&mut world.ssrtgi, &mut time, "Proxy Fallback");
+        assert!(!world.ssrtgi.proxy_fallback);
+        click(&mut world.ssrtgi, &mut time, "Limit Proxy Distance");
+        assert_eq!(
+            world.ssrtgi.proxy_trace_distance,
+            Some(SsrtgiSettings::DEFAULT_LIMITED_PROXY_DISTANCE)
+        );
+        click(&mut world.ssrtgi, &mut time, "Reset SSRTGI");
+        assert_eq!(world.ssrtgi, SsrtgiSettings::default());
+        assert!(!world.gi_accum_enabled);
+        assert_eq!(world.directional_gi.intensity, 4.0);
+        assert_eq!(world.scene_version, scene_version);
+    }
+
     #[test]
     fn smoothing_section_render_scale_visible_headless_both_variants() {
         fn probe(full: &egui::FullOutput) -> Vec<(String, egui::Rect)> {

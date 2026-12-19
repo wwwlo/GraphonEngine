@@ -120,7 +120,8 @@ const AO_GUIDE = 0.4;
 // post.z — общий выключатель GI (GRAPHON_GI=0). AO-гид: непрямой свет
 // в окклюдированных складках темнее.
 fn gi_bossing(irradiance: vec3f, albedo: vec3f, ao: f32) -> vec3f {
-    return irradiance * albedo * GI_INTENSITY * frame.post.z * mix(1.0, ao, AO_GUIDE);
+    let intensity = select(GI_INTENSITY, frame.ssrtgi_quality.z, frame.ssrtgi_filter.z > 0.5);
+    return irradiance * albedo * intensity * frame.post.z * mix(1.0, ao, AO_GUIDE);
 }
 
 // Вклад reflection-проб (Этап 4 плана «аналог HDRP») — остаток веса
@@ -220,11 +221,19 @@ fn probe_reflection(
 // масштабируется BRDF-лобой (roughness), веса — глубина, нормаль (лоба),
 // SSAO (гид-стоппер).
 fn gi_filter(uv: vec2f, depth: f32, n_c: vec3f, ao_c: f32, rough: f32) -> vec3f {
+    let rgb = frame.ssrtgi_filter.z > 0.5;
+    let radius = select(1.0, frame.ssrtgi_quality.w, rgb);
+    if radius == 0.0 {
+        return textureSampleLevel(gi, linear_sampler, uv, 0).rgb;
+    }
+    let depth_tolerance = select(0.15, frame.ssrtgi_filter.x, rgb);
+    let normal_power = select(2.0, frame.ssrtgi_filter.y, rgb);
     let gi_dims = vec2f(textureDimensions(gi));
     let texel = 1.0 / gi_dims;
     let d_dims = vec2f(textureDimensions(g_depth));
     let z_c = linear_depth(depth);
-    let lobe = mix(0.6, 2.4, rough);
+    var lobe = mix(0.6, 2.4, rough);
+    if radius != 1.0 { lobe *= radius; }
 
     var sum = vec3f(0.0);
     var total = 0.0;
@@ -234,11 +243,18 @@ fn gi_filter(uv: vec2f, depth: f32, n_c: vec3f, ao_c: f32, rough: f32) -> vec3f 
             let tap = textureSampleLevel(gi, linear_sampler, tap_uv, 0).rgb;
 
             let d_tap = textureLoad(g_depth, vec2i(tap_uv * d_dims), 0);
-            let w_depth = 1.0 - clamp(abs(linear_depth(d_tap) - z_c) / (0.15 * max(z_c, 0.5)), 0.0, 1.0);
+            let w_depth = 1.0 - clamp(abs(linear_depth(d_tap) - z_c)
+                / (depth_tolerance * max(z_c, 0.5)), 0.0, 1.0);
 
             let g1_t = textureSampleLevel(g_normal_rough, linear_sampler, tap_uv, 0);
             let n_t = g1_normal(g1_t);
-            let w_lobe = pow(max(dot(n_c, n_t), 0.0), 2.0);
+            let n_dot = max(dot(n_c, n_t), 0.0);
+            var w_lobe = 1.0;
+            if normal_power == 2.0 {
+                w_lobe = pow(n_dot, 2.0);
+            } else if normal_power > 0.0 {
+                w_lobe = pow(n_dot, normal_power);
+            }
 
             let ao_t = textureSampleLevel(ssao_tex, linear_sampler, tap_uv, 0).r;
             let w_ao = exp(-abs(ao_t - ao_c) * 6.0);

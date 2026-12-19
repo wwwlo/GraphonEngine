@@ -2,8 +2,9 @@
 
 use super::*;
 pub(crate) const FRAME_BASE_UNIFORM_SIZE: u64 = 1024;
-pub const FRAME_UNIFORM_SIZE: u64 =
+pub(crate) const FRAME_DITHER_UNIFORM_SIZE: u64 =
     FRAME_BASE_UNIFORM_SIZE + 16 + (super::blue_noise::BLUE_NOISE_TILE.pow(2) as u64);
+pub const FRAME_UNIFORM_SIZE: u64 = FRAME_DITHER_UNIFORM_SIZE + 3 * 16;
 /// Uniform-массив точечного света (этап 36):
 /// 32 × { vec4 pos_radius, vec4 color, vec4 dir_kind, vec4 cone } = 64 Б.
 pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 64) as u64;

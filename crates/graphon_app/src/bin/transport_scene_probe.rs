@@ -1,6 +1,6 @@
 //! Opt-in hardware acceptance, not part of the editor. See scripts/transport_ab.ps1.
 use graphon_app::{
-    asset_ids::{AssetRegistry, ASSETS_ROOT},
+    asset_ids::{ASSETS_ROOT, AssetRegistry},
     editor_settings::SceneCameraPrefs,
     scene::SceneData,
     world::World,
@@ -136,6 +136,8 @@ fn capture(
 }
 #[path = "transport_scene_probe/audit.rs"]
 mod audit;
+#[path = "transport_scene_probe/ssrtgi.rs"]
+mod ssrtgi;
 #[path = "transport_scene_probe/volume.rs"]
 mod volume;
 fn main() {
@@ -143,7 +145,7 @@ fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     assert!(
         args.len() == 3,
-        "transport_scene_probe cornell|terrain static|light|occluder|sky|cut OUTDIR"
+        "transport_scene_probe cornell|terrain|terrain-ssrtgi-first static|light|occluder|sky|cut OUTDIR"
     );
     let (fixture, change, out) = (args[0].as_str(), args[1].as_str(), PathBuf::from(&args[2]));
     assert!(matches!(
@@ -160,14 +162,15 @@ fn main() {
             | "shadow"
             | "overlap"
     ));
+    let terrain_first = fixture == "terrain-ssrtgi-first";
     let terrain = match fixture {
-        "terrain" => true,
+        "terrain" | "terrain-ssrtgi-first" => true,
         "cornell" | "cornell-tri" | "cornell-volume" => false,
         _ => panic!("invalid fixture"),
     };
     assert!(
-        !terrain || change == "static",
-        "mutations are a Cornell fixture only"
+        !terrain || change == "static" || (terrain_first && change == "cut"),
+        "only camera cuts are supported on the first terrain bookmark"
     );
     let path = if terrain {
         "assets/scenes/test_terrain.ges"
@@ -178,7 +181,9 @@ fn main() {
     let source = fs::read_to_string(path).unwrap();
     let s = SceneData::from_ges_str(&source, &registry).unwrap();
     let mut world = World::from_scene_in(&s, &registry);
-    if terrain {
+    let ssrtgi_fixture =
+        terrain_first.then(|| ssrtgi::Fixture::configure(&mut world, path, change));
+    if fixture == "terrain" {
         world.apply_editor_camera_prefs(&SceneCameraPrefs {
             free_cam: true,
             pos: [98.57809, 1.8020581, -61.08343],
@@ -197,15 +202,47 @@ fn main() {
     world.set_demo_time(1.15);
     world.update(1. / 60.);
     let (w, h) = (
-        number("TRANSPORT_W", if terrain { 1280 } else { 320 }),
-        number("TRANSPORT_H", if terrain { 720 } else { 180 }),
+        number(
+            "TRANSPORT_W",
+            if terrain_first {
+                2560
+            } else if terrain {
+                1280
+            } else {
+                320
+            },
+        ),
+        number(
+            "TRANSPORT_H",
+            if terrain_first {
+                1440
+            } else if terrain {
+                720
+            } else {
+                180
+            },
+        ),
     );
+    if terrain_first {
+        assert_eq!((w, h), (2560, 1440), "acceptance requires native 1440p");
+    }
     let warmup = number("TRANSPORT_WARM", 8);
     let samples = number("TRANSPORT_FRAMES", 16);
     let n = warmup.checked_add(samples).unwrap();
     assert!(warmup >= 3 && samples >= 4 && n <= 4096 && w > 0 && h > 0);
     let diagnostics = flag("GRAPHON_TRANSPORT_DIAGNOSTICS");
     let audit = std::env::var("GRAPHON_PATH_AUDIT").ok();
+    let ssrtgi_audit = std::env::var("GRAPHON_SSRTGI_AUDIT").ok();
+    if let Some(page) = ssrtgi_audit.as_deref() {
+        assert!(
+            terrain_first
+                && diagnostics
+                && audit.is_none()
+                && matches!(page, "paths" | "closest" | "shadow")
+        );
+    }
+    assert!(!terrain_first || audit.is_none());
+    assert!(!terrain_first || change == "static" || diagnostics);
     let camera_path = flag("TRANSPORT_CAMERA_PATH");
     let reference = flag("TRANSPORT_PATH_REFERENCE");
     let fresh_pivot = flag("TRANSPORT_FRESH_PIVOT");
@@ -228,7 +265,7 @@ fn main() {
     let mut reference_sum = Vec::<[f64; 3]>::new();
     let native = flag("GRAPHON_HARDWARE_RT");
     if let Some(page) = audit.as_deref() {
-        assert!(diagnostics && matches!(page, "work" | "rays"));
+        assert!(diagnostics && matches!(page, "work" | "rays" | "proxy"));
         for opt in [
             "GRAPHON_RT_WAVEFRONT",
             "GRAPHON_WEBRAY_PROFILE",
@@ -341,7 +378,28 @@ fn main() {
         panel.window = n as usize;
     }
     let mut passes = String::from("frame,stage,pass,ms\n");
-    let mut manifest=format!("scene={path}\nfixture={fixture}\nchange={change}\nviewport={w}x{h}\nwarmup={warmup}\nsamples={samples}\nmode={}\ndiagnostics={}\nvolume_mode={}\nadapter={info:?}\nstage_limit={}\n",reused as u8,diagnostics as u8,flag("GRAPHON_VOLUME_TRANSPORT_REUSE") as u8,device.limits().max_sampled_textures_per_shader_stage);
+    let mut host = String::from(
+        "frame,serial_ms,extract_ms,encode_ms,submit_ms,cull_data_ms,graph_bucket_ms,proxy_rebuilt\n",
+    );
+    let live_ssrtgi = ssrtgi_fixture
+        .as_ref()
+        .is_some_and(ssrtgi::Fixture::has_live_controls);
+    assert!(
+        !live_ssrtgi || diagnostics,
+        "live SSRTGI fixture requires diagnostics"
+    );
+    let mut previous_gi = None;
+    let mut previous_gbuffer = None;
+    let mut gi_targets = String::from(
+        "frame,gbuffer_width,gbuffer_height,gi_width,gi_height,gbuffer_changed,gi_changed,directional\n",
+    );
+    let mut manifest = format!(
+        "scene={path}\nfixture={fixture}\nchange={change}\nviewport={w}x{h}\nwarmup={warmup}\nsamples={samples}\nmode={}\ndiagnostics={}\nvolume_mode={}\nadapter={info:?}\nstage_limit={}\n",
+        reused as u8,
+        diagnostics as u8,
+        flag("GRAPHON_VOLUME_TRANSPORT_REUSE") as u8,
+        device.limits().max_sampled_textures_per_shader_stage
+    );
     manifest.push_str(&format!(
         "visibility_mode={}\n",
         flag("GRAPHON_RT_SEGMENT_MASKS") as u8
@@ -352,6 +410,20 @@ fn main() {
         graphon_render::passes::gbuffer::light_buffer_format()
     ));
     manifest.push_str(&format!("path_audit={audit:?}\ncamera_path={camera_path}\nnative_requested={native}\nwebray_profile={}\nadaptive={}\n", flag("GRAPHON_WEBRAY_PROFILE"),flag("GRAPHON_GI_ADAPTIVE")));
+    manifest.push_str(&format!(
+        "proxy_near_first={}\nproxy_sah={}\nproxy_breakdown={}\n",
+        flag("GRAPHON_PROXY_BVH_NEAR_FIRST"),
+        flag("GRAPHON_PROXY_BVH_SAH"),
+        flag("GRAPHON_WEBRAY_PROXY_BREAKDOWN")
+    ));
+    if let Some(fixture) = &ssrtgi_fixture {
+        fixture.record(&mut manifest, &world);
+        manifest.push_str(&format!(
+            "ssrtgi_audit={ssrtgi_audit:?}\ndemo_time=1.15\nproxy_threaded={}\nproxy_vector_box={}\n",
+            flag("GRAPHON_PROXY_BVH_THREADED"),
+            flag("GRAPHON_PROXY_BVH_VECTOR_BOX"),
+        ));
+    }
     let pivot = warmup + samples / 2;
     manifest.push_str(&format!("fresh_reference_at_pivot={fresh_pivot}\n"));
     for i in 0..n {
@@ -379,18 +451,35 @@ fn main() {
             world.update(0.);
         }
         if i == pivot && change == "cut" {
-            world.apply_editor_camera_prefs(&SceneCameraPrefs {
-                free_cam: true,
-                pos: [1.7, 1.65, 1.6],
-                yaw: -1.9,
-                pitch: -0.1,
-                orbit_radius: 8.,
-                orbit_height: 2.8,
-                orbit_target: [0., 1.8, 0.],
-                orbit_yaw: 0.,
-            });
+            if let Some(fixture) = &ssrtgi_fixture {
+                fixture.cut(&mut world);
+            } else {
+                world.apply_editor_camera_prefs(&SceneCameraPrefs {
+                    free_cam: true,
+                    pos: [1.7, 1.65, 1.6],
+                    yaw: -1.9,
+                    pitch: -0.1,
+                    orbit_radius: 8.,
+                    orbit_height: 2.8,
+                    orbit_target: [0., 1.8, 0.],
+                    orbit_yaw: 0.,
+                });
+            }
         }
-        let mut s = world.extract(w as f32 / h as f32, 50., 0.1, 80.);
+        let directional_pivot = ssrtgi_fixture
+            .as_ref()
+            .is_some_and(|fixture| fixture.apply_controls(&mut world, i, pivot));
+        let (fov, near, far) = if terrain_first {
+            world.view_params()
+        } else {
+            (50., 0.1, 80.)
+        };
+        let extract_start = std::time::Instant::now();
+        let mut s = world.extract(w as f32 / h as f32, fov, near, far);
+        let extract_ms = extract_start.elapsed().as_secs_f32() * 1e3;
+        if terrain_first {
+            ssrtgi::validate(&s, directional_pivot);
+        }
         // Only the synthetic workload ensures the transport consumer is enabled.
         // Authored terrain never overrides render stages or asset bindings.
         if !terrain {
@@ -423,6 +512,16 @@ fn main() {
         if i == 0 || i == pivot {
             manifest.push_str(&format!("frame_{i}=camera:{:?}; VP:{:?}; instances:{}; lights:{:?}; ambient:{:?}/{:?}; fog:{}; indirect:{}; backend:{:?}; render_scale:{}\n",s.camera.position,s.camera.view_proj.to_cols_array(),s.instances.len(),s.lights,s.ambient_sky,s.ambient_ground,s.fog_enabled,s.indirect_enabled,s.ray_backend,s.render_scale));
         }
+        if terrain_first && (i == 0 || i == pivot) {
+            manifest.push_str(&format!(
+                "ssrtgi_{i}=enabled:{}; gi_accum:{}; directional:{}; probe:{}; backend:{:?}\n",
+                s.gi_enabled,
+                s.gi_accum_enabled,
+                s.directional_gi_enabled,
+                s.probe_gi,
+                s.ray_backend
+            ));
+        }
         if i == 0 || i == pivot {
             manifest.push_str(&format!("settings_{i}=debug:{:?}; temporal:{}; accum:{}; denoise:{}; effective_triangles:{}\n",s.debug_view,s.pt_temporal_enabled,s.pt_accum_enabled,s.pt_denoise_enabled,s.ray_backend.uses_triangles()));
             // Ordered geometry witness independent of host pointers or process IDs.
@@ -442,14 +541,41 @@ fn main() {
                 s.skin_palette.len()
             ));
         }
+        if audit.as_deref() == Some("proxy") {
+            assert!(
+                !s.ray_backend.uses_triangles(),
+                "proxy counters require Proxy BVH"
+            );
+        }
         let encode_start = std::time::Instant::now();
         let cmds = r.render_batched(&device, &queue, &s, &view, (w, h), false);
         let encode_ms = encode_start.elapsed().as_secs_f32() * 1e3;
+        if live_ssrtgi {
+            let (gi, _, (gw, gh)) = r.readback_source("gi irradiance").unwrap();
+            let (gbuffer, _, (iw, ih)) = r.readback_source("gbuffer0").unwrap();
+            let gi_changed = previous_gi.as_ref() != Some(&gi);
+            let gb_changed = previous_gbuffer.as_ref() != Some(&gbuffer);
+            gi_targets.push_str(&format!(
+                "{i},{iw},{ih},{gw},{gh},{},{},{}\n",
+                u8::from(gb_changed),
+                u8::from(gi_changed),
+                u8::from(directional_pivot)
+            ));
+            previous_gi = Some(gi);
+            previous_gbuffer = Some(gbuffer);
+        }
         if i == 0 || i == pivot {
+            let prep = r.prep_breakdown();
             manifest.push_str(&format!(
                 "acceleration_{i}={:?}; native_instances:{}\n",
-                r.prep_breakdown().ray_scene,
+                prep.ray_scene,
                 r.native_ray_scene_instances()
+            ));
+            manifest.push_str(&format!(
+                "proxy_{i}=count:{}; arena_bytes:{}; rebuilt:{}; bvh_nodes:{}; bvh_leaves:{}; bvh_max_depth:{}; bvh_build_ms:{:.6}; full_prepare_ms:{:.6}\n",
+                prep.gi_proxy_count, prep.gi_proxy_bytes, prep.gi_proxy_rebuilt,
+                prep.gi_proxy_bvh_nodes, prep.gi_proxy_bvh_leaves, prep.gi_proxy_bvh_depth,
+                prep.gi_proxy_bvh_ms, prep.gi_build_ms,
             ));
         }
         // Match the desktop render thread: take the report BEFORE starting its submit/readback.
@@ -489,9 +615,22 @@ fn main() {
         } else if i >= warmup {
             panic!("missing resolved GPU timing for submitted frame {i}");
         }
+        if terrain_first && i >= warmup {
+            let prep = r.prep_breakdown();
+            let serial_ms = start.elapsed().as_secs_f32() * 1e3;
+            host.push_str(&format!(
+                "{i},{serial_ms:.6},{extract_ms:.6},{encode_ms:.6},{submit_ms:.6},{:.6},{:.6},{}\n",
+                prep.cull_data_ms,
+                prep.graph_bucket_ms,
+                u8::from(prep.gi_proxy_rebuilt)
+            ));
+        }
         if reference && i >= warmup {
             audit::reference_add(&device, &queue, &r, &mut reference_sum);
-        } else if !reference && diagnostics && (i == pivot - 1 || i == pivot || i + 1 == n) {
+        } else if !reference
+            && diagnostics
+            && (i == pivot - 1 || i == pivot || i + 1 == n || (live_ssrtgi && i == pivot + 1))
+        {
             if let Some(page) = audit.as_deref() {
                 if native {
                     assert!(
@@ -500,6 +639,16 @@ fn main() {
                     );
                 }
                 audit::capture(&device, &queue, &r, &out, i, page);
+            } else if terrain_first {
+                ssrtgi::capture(
+                    &device,
+                    &queue,
+                    &r,
+                    &out,
+                    i,
+                    &target,
+                    ssrtgi_audit.is_some(),
+                );
             } else {
                 capture(&device, &queue, &r, &out, i, &target);
             }
@@ -541,7 +690,16 @@ fn main() {
         audit::reference_finish(&out, (iw, ih), samples, &reference_sum);
         manifest.push_str(&format!("reference_frames={samples}\n"));
     }
-    manifest.push_str(&format!("internal={iw}x{ih}\ncache_tail_bytes={tail}\n"));
+    if terrain_first {
+        let ((iw, ih), (gw, gh)) = ssrtgi::extents(&r);
+        manifest.push_str(&format!("internal={iw}x{ih}\ngi_extent={gw}x{gh}\n"));
+        fs::write(out.join("host.csv"), host).unwrap();
+        if live_ssrtgi {
+            fs::write(out.join("gi-targets.csv"), gi_targets).unwrap();
+        }
+    } else {
+        manifest.push_str(&format!("internal={iw}x{ih}\ncache_tail_bytes={tail}\n"));
+    }
     fs::write(out.join("manifest.txt"), &manifest).unwrap();
     fs::write(out.join("frames.csv"), csv).unwrap();
     if let Some(panel) = &panel {

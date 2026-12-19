@@ -1,8 +1,8 @@
 //! Device-local trace shader and pipeline variants. Compile only on demand.
 use super::{ray_cache::PersistentRayCache, *};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
 };
 
 #[derive(Clone)]
@@ -159,6 +159,7 @@ impl RayPipeline<ComputePipeline> {
         let page: &[(&str, f64)] = match (entry, crate::profiler_export::audit_page_from_env()) {
             ("cs_trace", "work") => &[("PT_AUDIT_PAGE", 1.0)],
             ("cs_trace", "rays") => &[("PT_AUDIT_PAGE", 2.0)],
+            ("cs_trace", "proxy") => &[("PT_AUDIT_PAGE", 3.0)],
             _ => &[],
         };
         Self::new(label, move |triangles| {
@@ -213,6 +214,14 @@ impl RayPipeline<RenderPipeline> {
         formats: &[TextureFormat],
     ) -> Self {
         let device = device.clone();
+        // SSRTGI work instrumentation is opt-in and only in the RGB trace pass.
+        let audit = std::env::var("GRAPHON_SSRTGI_AUDIT").unwrap_or_default();
+        let page: &[(&str, f64)] = match (entry, audit.as_str()) {
+            ("fs_gi_trace", "paths") => &[("PT_AUDIT_PAGE", 4.0)],
+            ("fs_gi_trace", "closest") => &[("PT_AUDIT_PAGE", 3.0)],
+            ("fs_gi_trace", "shadow") => &[("PT_AUDIT_PAGE", 5.0)],
+            _ => &[],
+        };
         let targets = formats
             .iter()
             .map(|&format| {
@@ -237,7 +246,10 @@ impl RayPipeline<RenderPipeline> {
                     module,
                     entry_point: Some(entry),
                     targets: &targets,
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: page,
+                        ..Default::default()
+                    },
                 }),
                 primitive: PrimitiveState::default(),
                 depth_stencil: None,

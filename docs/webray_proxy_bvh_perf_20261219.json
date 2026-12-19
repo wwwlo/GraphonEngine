@@ -1,0 +1,816 @@
+{
+  "source": "headless RTX/Vulkan probe; performance and diagnostic processes isolated",
+  "probe_sha256": "826F7ED50E029430D3FBC5A1DD1C7BEA2781868A1BBAEC90C5941DA0BEA1DA5D",
+  "workload": {
+    "scene": "assets/scenes/test_terrain.ges",
+    "viewport": "1280x720",
+    "internal": "1280x720",
+    "adapter": "AdapterInfo { name: \"NVIDIA GeForce RTX 4070 Ti\", vendor: 4318, device: 10114, device_type: DiscreteGpu, device_pci_bus_id: \"0000:05:00.0\", driver: \"NVIDIA\", driver_info: \"581.80\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None }",
+    "device_features": "Features { features_wgpu: FeaturesWGPU(TEXTURE_FORMAT_16BIT_NORM | TIMESTAMP_QUERY_INSIDE_ENCODERS | TIMESTAMP_QUERY_INSIDE_PASSES | TEXTURE_BINDING_ARRAY | SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING | SUBGROUP | PIPELINE_CACHE), features_webgpu: FeaturesWebGPU(TEXTURE_COMPRESSION_BC | TIMESTAMP_QUERY | SHADER_F16 | RG11B10UFLOAT_RENDERABLE) }",
+    "frame_0": "camera:Vec3(98.57809, 1.8020581, -61.08343); VP:[1.1903398, -0.04540108, 0.16086851, 0.16066742, 0.0, 2.1261284, 0.13080259, 0.13063908, 0.195486, 0.27645314, -0.97954935, -0.9783249, -105.40047, 17.53085, -76.02818, -75.833145]; instances:11640; lights:[]; ambient:Vec3(0.15292616, 0.20863685, 0.30498737)/Vec3(0.36130688, 0.2917707, 0.19120167); fog:true; indirect:true; backend:Proxy; render_scale:1",
+    "settings_0": "debug:Final; temporal:true; accum:true; denoise:true; effective_triangles:false",
+    "geometry_0": "f4055d80ab4f8d44; surface_graphs:4; sky_graph:true; skin:0",
+    "cache_tail_bytes": "0"
+  },
+  "performance": {
+    "fused-median-1": {
+      "frames_ms": [
+        {
+          "frame": 6,
+          "whole_gpu": 755.428352,
+          "trace": 749.880432
+        },
+        {
+          "frame": 7,
+          "whole_gpu": 757.303296,
+          "trace": 751.758179
+        },
+        {
+          "frame": 8,
+          "whole_gpu": 870.255616,
+          "trace": 865.076477
+        },
+        {
+          "frame": 9,
+          "whole_gpu": 755.889152,
+          "trace": 750.327454
+        },
+        {
+          "frame": 10,
+          "whole_gpu": 757.558272,
+          "trace": 752.450806
+        },
+        {
+          "frame": 11,
+          "whole_gpu": 655.030272,
+          "trace": 649.469177
+        }
+      ],
+      "stats_ms": {
+        "whole_gpu": {
+          "n": 6,
+          "p50": 756.596224,
+          "p95_nearest_rank": 870.255616,
+          "min": 655.030272,
+          "max": 870.255616
+        },
+        "trace": {
+          "n": 6,
+          "p50": 751.042817,
+          "p95_nearest_rank": 865.076477,
+          "min": 649.469177,
+          "max": 865.076477
+        }
+      },
+      "cold_proxy": "count:11700; arena_bytes:1146496; rebuilt:true; bvh_nodes:8191; bvh_leaves:4096; bvh_max_depth:12; bvh_build_ms:2.472400; full_prepare_ms:3.793400"
+    },
+    "fused-median-2": {
+      "frames_ms": [
+        {
+          "frame": 6,
+          "whole_gpu": 759.589888,
+          "trace": 753.121277
+        },
+        {
+          "frame": 7,
+          "whole_gpu": 758.96832,
+          "trace": 752.372986
+        },
+        {
+          "frame": 8,
+          "whole_gpu": 864.447488,
+          "trace": 858.323303
+        },
+        {
+          "frame": 9,
+          "whole_gpu": 863.737856,
+          "trace": 857.713501
+        },
+        {
+          "frame": 10,
+          "whole_gpu": 754.961408,
+          "trace": 749.033691
+        },
+        {
+          "frame": 11,
+          "whole_gpu": 864.41984,
+          "trace": 858.176208
+        }
+      ],
+      "stats_ms": {
+        "whole_gpu": {
+          "n": 6,
+          "p50": 811.663872,
+          "p95_nearest_rank": 864.447488,
+          "min": 754.961408,
+          "max": 864.447488
+        },
+        "trace": {
+          "n": 6,
+          "p50": 805.417389,
+          "p95_nearest_rank": 858.323303,
+          "min": 749.033691,
+          "max": 858.323303
+        }
+      },
+      "cold_proxy": "count:11700; arena_bytes:1146496; rebuilt:true; bvh_nodes:8191; bvh_leaves:4096; bvh_max_depth:12; bvh_build_ms:2.464400; full_prepare_ms:3.714300"
+    },
+    "fused-near-1": {
+      "frames_ms": [
+        {
+          "frame": 6,
+          "whole_gpu": 687.310848,
+          "trace": 682.018799
+        },
+        {
+          "frame": 7,
+          "whole_gpu": 793.048064,
+          "trace": 787.005066
+        },
+        {
+          "frame": 8,
+          "whole_gpu": 690.610176,
+          "trace": 685.159912
+        },
+        {
+          "frame": 9,
+          "whole_gpu": 908.285952,
+          "trace": 902.832947
+        },
+        {
+          "frame": 10,
+          "whole_gpu": 909.453312,
+          "trace": 904.330872
+        },
+        {
+          "frame": 11,
+          "whole_gpu": 803.315712,
+          "trace": 797.766296
+        }
+      ],
+      "stats_ms": {
+        "whole_gpu": {
+          "n": 6,
+          "p50": 798.181888,
+          "p95_nearest_rank": 909.453312,
+          "min": 687.310848,
+          "max": 909.453312
+        },
+        "trace": {
+          "n": 6,
+          "p50": 792.385681,
+          "p95_nearest_rank": 904.330872,
+          "min": 682.018799,
+          "max": 904.330872
+        }
+      },
+      "cold_proxy": "count:11700; arena_bytes:1146496; rebuilt:true; bvh_nodes:8191; bvh_leaves:4096; bvh_max_depth:12; bvh_build_ms:2.430000; full_prepare_ms:3.662900"
+    },
+    "fused-near-2": {
+      "frames_ms": [
+        {
+          "frame": 6,
+          "whole_gpu": 784.731136,
+          "trace": 779.241455
+        },
+        {
+          "frame": 7,
+          "whole_gpu": 896.750592,
+          "trace": 891.732971
+        },
+        {
+          "frame": 8,
+          "whole_gpu": 692.455424,
+          "trace": 687.193726
+        },
+        {
+          "frame": 9,
+          "whole_gpu": 703.151104,
+          "trace": 696.839417
+        },
+        {
+          "frame": 10,
+          "whole_gpu": 908.204032,
+          "trace": 901.856934
+        },
+        {
+          "frame": 11,
+          "whole_gpu": 905.856,
+          "trace": 899.50415
+        }
+      ],
+      "stats_ms": {
+        "whole_gpu": {
+          "n": 6,
+          "p50": 840.740864,
+          "p95_nearest_rank": 908.204032,
+          "min": 692.455424,
+          "max": 908.204032
+        },
+        "trace": {
+          "n": 6,
+          "p50": 835.487213,
+          "p95_nearest_rank": 901.856934,
+          "min": 687.193726,
+          "max": 901.856934
+        }
+      },
+      "cold_proxy": "count:11700; arena_bytes:1146496; rebuilt:true; bvh_nodes:8191; bvh_leaves:4096; bvh_max_depth:12; bvh_build_ms:2.413200; full_prepare_ms:3.859000"
+    },
+    "fused-sah-1": {
+      "frames_ms": [
+        {
+          "frame": 6,
+          "whole_gpu": 631.540736,
+          "trace": 626.018066
+        },
+        {
+          "frame": 7,
+          "whole_gpu": 729.222144,
+          "trace": 724.03595
+        },
+        {
+          "frame": 8,
+          "whole_gpu": 430.29504,
+          "trace": 424.47113
+        },
+        {
+          "frame": 9,
+          "whole_gpu": 630.100992,
+          "trace": 624.616699
+        },
+        {
+          "frame": 10,
+          "whole_gpu": 627.95264,
+          "trace": 622.419189
+        },
+        {
+          "frame": 11,
+          "whole_gpu": 527.931392,
+          "trace": 522.37439
+        }
+      ],
+      "stats_ms": {
+        "whole_gpu": {
+          "n": 6,
+          "p50": 629.026816,
+          "p95_nearest_rank": 729.222144,
+          "min": 430.29504,
+          "max": 729.222144
+        },
+        "trace": {
+          "n": 6,
+          "p50": 623.517944,
+          "p95_nearest_rank": 724.03595,
+          "min": 424.47113,
+          "max": 724.03595
+        }
+      },
+      "cold_proxy": "count:11700; arena_bytes:1125472; rebuilt:true; bvh_nodes:7753; bvh_leaves:3877; bvh_max_depth:16; bvh_build_ms:9.526900; full_prepare_ms:10.819900"
+    },
+    "fused-sah-2": {
+      "frames_ms": [
+        {
+          "frame": 6,
+          "whole_gpu": 827.475968,
+          "trace": 822.498962
+        },
+        {
+          "frame": 7,
+          "whole_gpu": 624.384,
+          "trace": 618.922729
+        },
+        {
+          "frame": 8,
+          "whole_gpu": 724.896768,
+          "trace": 719.913391
+        },
+        {
+          "frame": 9,
+          "whole_gpu": 627.777536,
+          "trace": 622.32135
+        },
+        {
+          "frame": 10,
+          "whole_gpu": 425.780224,
+          "trace": 420.262024
+        },
+        {
+          "frame": 11,
+          "whole_gpu": 730.651648,
+          "trace": 725.603088
+        }
+      ],
+      "stats_ms": {
+        "whole_gpu": {
+          "n": 6,
+          "p50": 676.337152,
+          "p95_nearest_rank": 827.475968,
+          "min": 425.780224,
+          "max": 827.475968
+        },
+        "trace": {
+          "n": 6,
+          "p50": 671.117371,
+          "p95_nearest_rank": 822.498962,
+          "min": 420.262024,
+          "max": 822.498962
+        }
+      },
+      "cold_proxy": "count:11700; arena_bytes:1125472; rebuilt:true; bvh_nodes:7753; bvh_leaves:3877; bvh_max_depth:16; bvh_build_ms:9.711100; full_prepare_ms:10.978001"
+    },
+    "staged38-1": {
+      "frames_ms": [
+        {
+          "frame": 6,
+          "whole_gpu": 368.772096,
+          "raygen": 2.623328,
+          "traversal_material": 353.326813,
+          "shade_nee": 6.308,
+          "reduction": 0.53248,
+          "accumulation": 0.092576,
+          "split_sum": 362.883197
+        },
+        {
+          "frame": 7,
+          "whole_gpu": 375.146496,
+          "raygen": 2.616128,
+          "traversal_material": 360.054689,
+          "shade_nee": 5.729088,
+          "reduction": 0.726432,
+          "accumulation": 0.101088,
+          "split_sum": 369.227425
+        },
+        {
+          "frame": 8,
+          "whole_gpu": 365.176832,
+          "raygen": 2.622432,
+          "traversal_material": 350.036484,
+          "shade_nee": 5.658144,
+          "reduction": 0.715648,
+          "accumulation": 0.095168,
+          "split_sum": 359.127876
+        },
+        {
+          "frame": 9,
+          "whole_gpu": 384.596992,
+          "raygen": 2.227328,
+          "traversal_material": 368.047776,
+          "shade_nee": 5.709056,
+          "reduction": 0.692128,
+          "accumulation": 0.097632,
+          "split_sum": 376.77392
+        },
+        {
+          "frame": 10,
+          "whole_gpu": 400.362496,
+          "raygen": 2.493536,
+          "traversal_material": 385.534466,
+          "shade_nee": 5.68768,
+          "reduction": 0.482912,
+          "accumulation": 0.104704,
+          "split_sum": 394.303298
+        },
+        {
+          "frame": 11,
+          "whole_gpu": 362.701824,
+          "raygen": 1.933568,
+          "traversal_material": 347.924958,
+          "shade_nee": 5.693536,
+          "reduction": 0.694528,
+          "accumulation": 0.099616,
+          "split_sum": 356.346206
+        }
+      ],
+      "stats_ms": {
+        "whole_gpu": {
+          "n": 6,
+          "p50": 371.959296,
+          "p95_nearest_rank": 400.362496,
+          "min": 362.701824,
+          "max": 400.362496
+        },
+        "raygen": {
+          "n": 6,
+          "p50": 2.554832,
+          "p95_nearest_rank": 2.623328,
+          "min": 1.933568,
+          "max": 2.623328
+        },
+        "traversal_material": {
+          "n": 6,
+          "p50": 356.690751,
+          "p95_nearest_rank": 385.534466,
+          "min": 347.924958,
+          "max": 385.534466
+        },
+        "shade_nee": {
+          "n": 6,
+          "p50": 5.701296,
+          "p95_nearest_rank": 6.308,
+          "min": 5.658144,
+          "max": 6.308
+        },
+        "reduction": {
+          "n": 6,
+          "p50": 0.693328,
+          "p95_nearest_rank": 0.726432,
+          "min": 0.482912,
+          "max": 0.726432
+        },
+        "accumulation": {
+          "n": 6,
+          "p50": 0.098624,
+          "p95_nearest_rank": 0.104704,
+          "min": 0.092576,
+          "max": 0.104704
+        },
+        "split_sum": {
+          "n": 6,
+          "p50": 366.055311,
+          "p95_nearest_rank": 394.303298,
+          "min": 356.346206,
+          "max": 394.303298
+        }
+      },
+      "cold_proxy": "count:11700; arena_bytes:1146496; rebuilt:true; bvh_nodes:8191; bvh_leaves:4096; bvh_max_depth:12; bvh_build_ms:2.419900; full_prepare_ms:3.706700"
+    },
+    "staged38-2": {
+      "frames_ms": [
+        {
+          "frame": 6,
+          "whole_gpu": 187.972608,
+          "raygen": 1.342272,
+          "traversal_material": 174.607619,
+          "shade_nee": 6.000192,
+          "reduction": 0.165184,
+          "accumulation": 0.110016,
+          "split_sum": 182.225283
+        },
+        {
+          "frame": 7,
+          "whole_gpu": 179.198976,
+          "raygen": 1.0672,
+          "traversal_material": 166.997439,
+          "shade_nee": 5.684032,
+          "reduction": 0.164416,
+          "accumulation": 0.118624,
+          "split_sum": 174.031711
+        },
+        {
+          "frame": 8,
+          "whole_gpu": 195.436544,
+          "raygen": 1.322944,
+          "traversal_material": 183.208348,
+          "shade_nee": 5.662624,
+          "reduction": 0.168256,
+          "accumulation": 0.112352,
+          "split_sum": 190.474524
+        },
+        {
+          "frame": 9,
+          "whole_gpu": 179.888128,
+          "raygen": 1.784608,
+          "traversal_material": 166.854272,
+          "shade_nee": 5.694016,
+          "reduction": 0.164544,
+          "accumulation": 0.111968,
+          "split_sum": 174.609408
+        },
+        {
+          "frame": 10,
+          "whole_gpu": 211.06688,
+          "raygen": 1.318912,
+          "traversal_material": 198.886845,
+          "shade_nee": 5.695008,
+          "reduction": 0.16848,
+          "accumulation": 0.111776,
+          "split_sum": 206.181021
+        },
+        {
+          "frame": 11,
+          "whole_gpu": 188.212224,
+          "raygen": 1.067552,
+          "traversal_material": 174.950689,
+          "shade_nee": 6.138624,
+          "reduction": 0.165184,
+          "accumulation": 0.11328,
+          "split_sum": 182.435329
+        }
+      ],
+      "stats_ms": {
+        "whole_gpu": {
+          "n": 6,
+          "p50": 188.092416,
+          "p95_nearest_rank": 211.06688,
+          "min": 179.198976,
+          "max": 211.06688
+        },
+        "raygen": {
+          "n": 6,
+          "p50": 1.320928,
+          "p95_nearest_rank": 1.784608,
+          "min": 1.0672,
+          "max": 1.784608
+        },
+        "traversal_material": {
+          "n": 6,
+          "p50": 174.779154,
+          "p95_nearest_rank": 198.886845,
+          "min": 166.854272,
+          "max": 198.886845
+        },
+        "shade_nee": {
+          "n": 6,
+          "p50": 5.694512,
+          "p95_nearest_rank": 6.138624,
+          "min": 5.662624,
+          "max": 6.138624
+        },
+        "reduction": {
+          "n": 6,
+          "p50": 0.165184,
+          "p95_nearest_rank": 0.16848,
+          "min": 0.164416,
+          "max": 0.16848
+        },
+        "accumulation": {
+          "n": 6,
+          "p50": 0.11216,
+          "p95_nearest_rank": 0.118624,
+          "min": 0.110016,
+          "max": 0.118624
+        },
+        "split_sum": {
+          "n": 6,
+          "p50": 182.330306,
+          "p95_nearest_rank": 206.181021,
+          "min": 174.031711,
+          "max": 206.181021
+        }
+      },
+      "cold_proxy": "count:11700; arena_bytes:1146496; rebuilt:true; bvh_nodes:8191; bvh_leaves:4096; bvh_max_depth:12; bvh_build_ms:2.441000; full_prepare_ms:3.710100"
+    },
+    "staged54-1": {
+      "frames_ms": [
+        {
+          "frame": 6,
+          "whole_gpu": 309.026816,
+          "raygen": 2.088032,
+          "geometry": 285.760061,
+          "hit_resolve": 3.780512,
+          "shade_nee": 11.359136,
+          "reduction": 0.165152,
+          "accumulation": 0.105376,
+          "split_sum": 303.258269
+        },
+        {
+          "frame": 7,
+          "whole_gpu": 253.345792,
+          "raygen": 1.550496,
+          "geometry": 229.557281,
+          "hit_resolve": 3.714272,
+          "shade_nee": 11.653184,
+          "reduction": 0.164576,
+          "accumulation": 0.130688,
+          "split_sum": 246.770497
+        },
+        {
+          "frame": 8,
+          "whole_gpu": 260.179968,
+          "raygen": 1.06384,
+          "geometry": 237.530753,
+          "hit_resolve": 3.807424,
+          "shade_nee": 11.850656,
+          "reduction": 0.164704,
+          "accumulation": 0.10624,
+          "split_sum": 254.523617
+        },
+        {
+          "frame": 9,
+          "whole_gpu": 331.532288,
+          "raygen": 1.770816,
+          "geometry": 309.121469,
+          "hit_resolve": 3.732032,
+          "shade_nee": 10.992256,
+          "reduction": 0.543904,
+          "accumulation": 0.115584,
+          "split_sum": 326.276061
+        },
+        {
+          "frame": 10,
+          "whole_gpu": 275.439616,
+          "raygen": 1.813984,
+          "geometry": 253.482464,
+          "hit_resolve": 3.651872,
+          "shade_nee": 10.682208,
+          "reduction": 0.165504,
+          "accumulation": 0.109216,
+          "split_sum": 269.905248
+        },
+        {
+          "frame": 11,
+          "whole_gpu": 261.567488,
+          "raygen": 2.553824,
+          "geometry": 237.293025,
+          "hit_resolve": 3.71392,
+          "shade_nee": 10.252032,
+          "reduction": 0.165856,
+          "accumulation": 0.13744,
+          "split_sum": 254.116097
+        }
+      ],
+      "stats_ms": {
+        "whole_gpu": {
+          "n": 6,
+          "p50": 268.503552,
+          "p95_nearest_rank": 331.532288,
+          "min": 253.345792,
+          "max": 331.532288
+        },
+        "raygen": {
+          "n": 6,
+          "p50": 1.7924,
+          "p95_nearest_rank": 2.553824,
+          "min": 1.06384,
+          "max": 2.553824
+        },
+        "geometry": {
+          "n": 6,
+          "p50": 245.506608,
+          "p95_nearest_rank": 309.121469,
+          "min": 229.557281,
+          "max": 309.121469
+        },
+        "hit_resolve": {
+          "n": 6,
+          "p50": 3.723152,
+          "p95_nearest_rank": 3.807424,
+          "min": 3.651872,
+          "max": 3.807424
+        },
+        "shade_nee": {
+          "n": 6,
+          "p50": 11.175696,
+          "p95_nearest_rank": 11.850656,
+          "min": 10.252032,
+          "max": 11.850656
+        },
+        "reduction": {
+          "n": 6,
+          "p50": 0.165328,
+          "p95_nearest_rank": 0.543904,
+          "min": 0.164576,
+          "max": 0.543904
+        },
+        "accumulation": {
+          "n": 6,
+          "p50": 0.1124,
+          "p95_nearest_rank": 0.13744,
+          "min": 0.105376,
+          "max": 0.13744
+        },
+        "split_sum": {
+          "n": 6,
+          "p50": 262.214432,
+          "p95_nearest_rank": 326.276061,
+          "min": 246.770497,
+          "max": 326.276061
+        }
+      },
+      "cold_proxy": "count:11700; arena_bytes:1146496; rebuilt:true; bvh_nodes:8191; bvh_leaves:4096; bvh_max_depth:12; bvh_build_ms:2.464500; full_prepare_ms:3.792700"
+    },
+    "staged54-2": {
+      "frames_ms": [
+        {
+          "frame": 6,
+          "whole_gpu": 242.05312,
+          "raygen": 1.077504,
+          "geometry": 222.565373,
+          "hit_resolve": 4.302592,
+          "shade_nee": 8.507424,
+          "reduction": 0.164096,
+          "accumulation": 0.111072,
+          "split_sum": 236.728061
+        },
+        {
+          "frame": 7,
+          "whole_gpu": 232.70912,
+          "raygen": 1.906592,
+          "geometry": 212.184479,
+          "hit_resolve": 3.726752,
+          "shade_nee": 9.619616,
+          "reduction": 0.165216,
+          "accumulation": 0.114848,
+          "split_sum": 227.717503
+        },
+        {
+          "frame": 8,
+          "whole_gpu": 240.71168,
+          "raygen": 1.493728,
+          "geometry": 221.090946,
+          "hit_resolve": 3.718496,
+          "shade_nee": 8.920416,
+          "reduction": 0.165984,
+          "accumulation": 0.110016,
+          "split_sum": 235.499586
+        },
+        {
+          "frame": 9,
+          "whole_gpu": 234.452992,
+          "raygen": 1.79008,
+          "geometry": 213.772288,
+          "hit_resolve": 3.720576,
+          "shade_nee": 9.46768,
+          "reduction": 0.16512,
+          "accumulation": 0.569312,
+          "split_sum": 229.485056
+        },
+        {
+          "frame": 10,
+          "whole_gpu": 250.257408,
+          "raygen": 1.06992,
+          "geometry": 229.167039,
+          "hit_resolve": 3.740544,
+          "shade_nee": 10.01776,
+          "reduction": 0.16816,
+          "accumulation": 0.112224,
+          "split_sum": 244.275647
+        },
+        {
+          "frame": 11,
+          "whole_gpu": 248.3712,
+          "raygen": 1.069664,
+          "geometry": 229.373826,
+          "hit_resolve": 3.715168,
+          "shade_nee": 8.802784,
+          "reduction": 0.16432,
+          "accumulation": 0.114464,
+          "split_sum": 243.240226
+        }
+      ],
+      "stats_ms": {
+        "whole_gpu": {
+          "n": 6,
+          "p50": 241.3824,
+          "p95_nearest_rank": 250.257408,
+          "min": 232.70912,
+          "max": 250.257408
+        },
+        "raygen": {
+          "n": 6,
+          "p50": 1.285616,
+          "p95_nearest_rank": 1.906592,
+          "min": 1.069664,
+          "max": 1.906592
+        },
+        "geometry": {
+          "n": 6,
+          "p50": 221.828159,
+          "p95_nearest_rank": 229.373826,
+          "min": 212.184479,
+          "max": 229.373826
+        },
+        "hit_resolve": {
+          "n": 6,
+          "p50": 3.723664,
+          "p95_nearest_rank": 4.302592,
+          "min": 3.715168,
+          "max": 4.302592
+        },
+        "shade_nee": {
+          "n": 6,
+          "p50": 9.194048,
+          "p95_nearest_rank": 10.01776,
+          "min": 8.507424,
+          "max": 10.01776
+        },
+        "reduction": {
+          "n": 6,
+          "p50": 0.165168,
+          "p95_nearest_rank": 0.16816,
+          "min": 0.164096,
+          "max": 0.16816
+        },
+        "accumulation": {
+          "n": 6,
+          "p50": 0.113344,
+          "p95_nearest_rank": 0.569312,
+          "min": 0.110016,
+          "max": 0.569312
+        },
+        "split_sum": {
+          "n": 6,
+          "p50": 236.113823,
+          "p95_nearest_rank": 244.275647,
+          "min": 227.717503,
+          "max": 244.275647
+        }
+      },
+      "cold_proxy": "count:11700; arena_bytes:1146496; rebuilt:true; bvh_nodes:8191; bvh_leaves:4096; bvh_max_depth:12; bvh_build_ms:2.428600; full_prepare_ms:3.892700"
+    }
+  },
+  "audit_counts": {},
+  "image_hashes": {},
+  "image_parity_vs_median": {}
+}

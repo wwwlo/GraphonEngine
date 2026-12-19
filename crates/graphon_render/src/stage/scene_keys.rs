@@ -106,6 +106,21 @@ fn gi_key(snapshot: &RenderSnapshot, reproject: bool) -> u64 {
     mix(&mut h, quality.resolution_divisor as u64);
     mix(&mut h, quality.rays_per_texel as u64);
     mix(&mut h, quality.trace_distance.to_bits() as u64);
+    if !reproject && snapshot.ssrtgi_rgb_active() {
+        let rgb = snapshot.ssrtgi.sanitized();
+        // Intensity and the spatial resolve shape are applied after history.
+        for value in [
+            rgb.resolution_divisor,
+            rgb.rays_per_texel,
+            rgb.march_steps,
+            rgb.refinement_steps,
+            rgb.screen_distance.to_bits(),
+            rgb.surface_thickness.to_bits(),
+            rgb.fallback_limit().to_bits(),
+        ] {
+            mix(&mut h, u64::from(value));
+        }
+    }
     // Объёмы проб (APV этап 2): перезапекание/загрузка ставят новые Arc —
     // указатели как идентичность (содержимое не хэшируем: ~МБ SH на кадр).
     for volume in &snapshot.probe_volumes {

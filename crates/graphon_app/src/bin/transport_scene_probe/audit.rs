@@ -1,6 +1,6 @@
 //! Explicit counter readback for the fused PT diagnostic specialization.
 //! The diagnostic sample is NOT radiance; never pass it to image comparisons.
-use super::{buffer, fs, read, Path, Renderer, B};
+use super::{B, Path, Renderer, buffer, fs, read};
 use std::fmt::Write as _;
 
 pub(super) fn capture(
@@ -57,6 +57,11 @@ pub(super) fn capture(
         line("tlas_or_proxy_nodes", channels[1]);
         line("blas_nodes", channels[2]);
         line("primitive_tests", channels[3]);
+    } else if page == "proxy" {
+        line("proxy_closest_aabb_tests", channels[0]);
+        line("proxy_closest_primitive_tests", channels[1]);
+        line("proxy_shadow_aabb_tests", channels[2]);
+        line("proxy_shadow_primitive_tests", channels[3]);
     } else {
         line("closest_hits", channels[0]);
         line("closest_misses", channels[1]);

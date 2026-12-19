@@ -68,10 +68,10 @@ mod groups;
 /// shadows + pt_temporal + sky + gi_accum + shadow_params + gtao + viewport.
 // === этап R2: механический вынос без изменения логики ===
 mod layout;
-pub(crate) mod transport_links;
 mod occlusion_hiz;
 pub mod physical_texture_pools;
 pub mod texture_descriptor_table;
+pub(crate) mod transport_links;
 use physical_texture_pools::PhysicalTexturePools;
 pub use physical_texture_pools::{PhysicalTextureLocation, TextureRole};
 use texture_descriptor_table::GpuTextureDescriptorTable;
@@ -83,11 +83,11 @@ pub(crate) mod sh_adaptive;
 pub(crate) mod signal_spatial;
 pub use ray_pipeline::RayPipeline;
 use ray_pipeline::RayShader;
+#[cfg(test)]
+mod graph_texture_tests;
 mod sss;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod graph_texture_tests;
 mod volume;
 pub(crate) use contact_shadows::ContactShadows;
 pub(crate) use sss::SssDiffusion;
@@ -113,9 +113,18 @@ const PROBE_SH_INITIAL: u64 = 4096;
 /// pub(crate): universal-импортёр (SG20a) раскрывает импорты с картой
 /// смещений строк — ошибки lowering указывают строки ИСХОДНИКА.
 pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
-    ("adaptive_gi.wgsl", include_str!("../../../shaders/adaptive_gi.wgsl")),
-    ("transport_links.wgsl", include_str!("../../../shaders/transport_links.wgsl")),
-    ("transport_hash.wgsl", include_str!("../../../shaders/transport_hash.wgsl")),
+    (
+        "adaptive_gi.wgsl",
+        include_str!("../../../shaders/adaptive_gi.wgsl"),
+    ),
+    (
+        "transport_links.wgsl",
+        include_str!("../../../shaders/transport_links.wgsl"),
+    ),
+    (
+        "transport_hash.wgsl",
+        include_str!("../../../shaders/transport_hash.wgsl"),
+    ),
     ("common.wgsl", include_str!("../../../shaders/common.wgsl")),
     (
         "contact_lighting.wgsl",
@@ -239,6 +248,9 @@ fn try_expand_imports(
                 try_expand_imports(abi, out, seen, triangles)?;
                 out.push_str(include_str!("../../../shaders/triangle_query_proxy.wgsl"));
                 out.push('\n');
+            } else if *module_name == "proxies.wgsl" {
+                let source = crate::bvh::ProxyBvhOptions::runtime().specialize(module_src);
+                try_expand_imports(&source, out, seen, triangles)?;
             } else {
                 try_expand_imports(module_src, out, seen, triangles)?;
             }

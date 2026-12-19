@@ -207,6 +207,11 @@ struct PtHit {
 fn hit_scene(ro: vec3f, rd: vec3f) -> PtHit {
     var hit_id: u32;
     let t = proxy_trace_id(ro, rd, &hit_id);
+    return resolve_proxy_hit(ro, rd, t, hit_id);
+}
+
+// Shared by fused tracing and the staged proxy hit-resolution diagnostic.
+fn resolve_proxy_hit(ro: vec3f, rd: vec3f, t: f32, hit_id: u32) -> PtHit {
     if (t < 0.0) {
         return PtHit(0u, -1.0, vec3f(0.0), vec3f(0.0), vec3f(0.0), 0.0, 0.0, 0.0, 1.0);
     }
@@ -555,6 +560,7 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3u) {
     // Diagnostic-only draw: the sample is counters, NOT a color or timing oracle.
     if PT_AUDIT_PAGE == 1u { pt_sample[px.y * dims.x + px.x] = vec4f(pt_audit_work); }
     if PT_AUDIT_PAGE == 2u { pt_sample[px.y * dims.x + px.x] = vec4f(pt_audit_rays); }
+    if PT_AUDIT_PAGE == 3u { pt_sample[px.y * dims.x + px.x] = vec4f(pt_audit_proxy); }
 }
 
 // === Пространственный денойз (à-trous, порядок Unigine «денойз → temporal») =

@@ -89,6 +89,9 @@ struct Frame {
                           // (выше — только env/probes), w = directional SH resolve главной камеры
     dither: vec4f,        // phase, mode (0 legacy/1 complementary/2 strict), guide mode, camera ready + history valid
     dither_ranks: array<vec4u, 256>, // 64x64 R8, four ranks per u32
+    ssrtgi_trace: vec4f, // screen distance, thickness, coarse steps, refinement steps
+    ssrtgi_quality: vec4f, // rays, fallback limit (0 off), intensity, radius multiplier
+    ssrtgi_filter: vec4f, // depth tolerance, normal power, RGB settings active, reserved
 }
 
 struct PointLight {

@@ -449,38 +449,68 @@ impl Renderer {
             // or retain/clobber their immutable extraction storage for this cache.
             let arena = self.gi_proxy_cache.key;
             let fwd = (-cam.inv_view.z_axis.truncate()).normalize_or_zero();
-            let cut = self.prev_camera_pos.is_none_or(|p| p.distance(cam.position) > 5.0);
+            let cut = self
+                .prev_camera_pos
+                .is_none_or(|p| p.distance(cam.position) > 5.0);
             let adaptive = self.resources.transport_publisher.is_none();
             let previously_active = self.transport_prev.is_some();
-            let eligible = (!adaptive || (snapshot.pt_temporal_enabled && snapshot.pt_accum_enabled))
-                && !snapshot.shadows.dithering.strict_camera() && arena.is_some()
-                && self.tess_plan.is_empty() && !self.ray_scene.has_displacement()
+            let eligible = (!adaptive
+                || (snapshot.pt_temporal_enabled && snapshot.pt_accum_enabled))
+                && !snapshot.shadows.dithering.strict_camera()
+                && arena.is_some()
+                && self.tess_plan.is_empty()
+                && !self.ray_scene.has_displacement()
                 && !self.resources.deformable_gpu.is_active()
-                && snapshot.skin_palette.is_empty() && snapshot.surface_graphs.is_empty()
+                && snapshot.skin_palette.is_empty()
+                && snapshot.surface_graphs.is_empty()
                 && snapshot.sky_graph.is_none()
                 && snapshot.debug_view != crate::debug_view::DebugView::PathTrace
-                && (snapshot.indirect_enabled || snapshot.debug_view == crate::debug_view::DebugView::Indirect);
+                && (snapshot.indirect_enabled
+                    || snapshot.debug_view == crate::debug_view::DebugView::Indirect);
             if let Some(publisher) = &self.resources.transport_publisher {
                 publisher.set_enabled(eligible);
             }
-            let have_prior = eligible && !cut && !snapshot.reset_history && self.prev_view_proj.is_some()
+            let have_prior = eligible
+                && !cut
+                && !snapshot.reset_history
+                && self.prev_view_proj.is_some()
                 && self.transport_prev.as_ref().is_some_and(|prev| {
-                    prev.lighting == key && prev.frame.checked_add(1) == Some(self.frame_index)
-                        && Some(prev.geometry) == arena && prev.forward.dot(fwd) >= 0.5
+                    prev.lighting == key
+                        && prev.frame.checked_add(1) == Some(self.frame_index)
+                        && Some(prev.geometry) == arena
+                        && prev.forward.dot(fwd) >= 0.5
                 });
             self.profiler_transport_prior = have_prior;
-            self.transport_prev = arena.filter(|_| eligible).map(|geometry| crate::resources::transport_links::History {
-                lighting: key, geometry, frame: self.frame_index, forward: fwd,
+            self.transport_prev = arena.filter(|_| eligible).map(|geometry| {
+                crate::resources::transport_links::History {
+                    lighting: key,
+                    geometry,
+                    frame: self.frame_index,
+                    forward: fwd,
+                }
             });
             // Exact small integers in float storage; wrapping never aliases a skipped frame
             // because CPU independently checks the untruncated consecutive frame number.
             let stamp = (self.frame_index & 0x0f_ffff) as f32;
-            let diag = self.resources.pt_sample.usage().contains(wgpu::BufferUsages::COPY_SRC);
-            uploads.write_buffer(&self.resources.pt_sample, raw_bytes, frame_uniform_as_bytes(
-                &[stamp, have_prior as u32 as f32,
-                    if adaptive && !eligible && previously_active { -1.0 } else { eligible as u32 as f32 },
-                    diag as u32 as f32],
-            ));
+            let diag = self
+                .resources
+                .pt_sample
+                .usage()
+                .contains(wgpu::BufferUsages::COPY_SRC);
+            uploads.write_buffer(
+                &self.resources.pt_sample,
+                raw_bytes,
+                frame_uniform_as_bytes(&[
+                    stamp,
+                    have_prior as u32 as f32,
+                    if adaptive && !eligible && previously_active {
+                        -1.0
+                    } else {
+                        eligible as u32 as f32
+                    },
+                    diag as u32 as f32,
+                ]),
+            );
         } else {
             self.transport_prev = None;
         }
@@ -2473,7 +2503,15 @@ impl Renderer {
                 // Keep the canonical empty proxy header so triangle arena
                 // offsets and all existing shader ABI remain unchanged.
                 let mut gi_scene = if ray_consumers {
-                    build_gi_scene(snapshot)
+                    let (arena, bvh, ms) = build_gi_scene_with_options(
+                        snapshot,
+                        crate::bvh::ProxyBvhOptions::runtime(),
+                    );
+                    self.last_prep_breakdown.gi_proxy_bvh_ms = ms;
+                    self.last_prep_breakdown.gi_proxy_bvh_nodes = bvh.nodes;
+                    self.last_prep_breakdown.gi_proxy_bvh_leaves = bvh.leaves;
+                    self.last_prep_breakdown.gi_proxy_bvh_depth = bvh.max_depth;
+                    arena
                 } else {
                     vec![0.0, 0.0, 0.0, 1.0]
                 };
