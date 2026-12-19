@@ -316,17 +316,54 @@ fn specialized_sample(
     } else {
         builtin
     };
-    let component = component
-        .map(|c| format!("{},", c as u32))
-        .unwrap_or_default();
+    let channel = component.map(|c| c as u32);
     let role_name = if role == 0 { "color" } else { "data" };
-    let sample = |tex: &str| format!("{op}({component}{tex},sam,uv,i32(d.layer){args}{offset})");
-    let mut helper=format!("\nfn {name}(t:texture_2d_array<f32>,sam:sampler,uv:vec2f,id:i32{params})->vec4f{{ {prep} let d=graphon_native_descriptor({role}u,id); switch d.slot_plus_one{{");
-    for slot in 0..slots {
-        let tex = format!("graphon_native_{role_name}_view_{slot}");
-        helper.push_str(&format!("case {}u:{{return {};}}", slot + 1, sample(&tex)));
+    let raw_params = match args {
+        ",gx,gy" => ",gx:vec2f,gy:vec2f",
+        ",lod" => ",lod:f32",
+        _ => "",
+    };
+    let raw = |suffix: &str, ch: Option<u32>| {
+        let comp = ch.map(|v| format!("{v},")).unwrap_or_default();
+        let sample = |tex: &str| format!("{op}({comp}{tex},sam,uv,i32(d.layer){args}{offset})");
+        let mut code = format!("\nfn {name}{suffix}(t:texture_2d_array<f32>,sam:sampler,uv:vec2f,d:GraphonNativeTextureDescriptor{raw_params})->vec4f{{switch d.slot_plus_one{{");
+        for slot in 0..slots {
+            let tex = format!("graphon_native_{role_name}_view_{slot}");
+            code.push_str(&format!("case {}u:{{return {};}}", slot + 1, sample(&tex)));
+        }
+        code + &format!("default:{{return {};}}}}}}\n", sample("t"))
+    };
+    let call = |suffix: &str, d: &str| format!("{name}{suffix}(t,sam,uv,{d}{args})");
+    let mut helper = raw("_plane", channel);
+    // Gather returns a quartet of one constant component. Select the plane
+    // and remapped component before the operation, not individual lanes.
+    if role == 0 && matches!(channel, Some(1 | 3)) {
+        helper.push_str(&raw("_aux", Some(if channel == Some(1) { 0 } else { 1 })));
     }
-    helper.push_str(&format!("default:{{return {};}}}}}}\n", sample("t")));
+    helper.push_str(&format!("fn {name}(t:texture_2d_array<f32>,sam:sampler,uv:vec2f,id:i32{params})->vec4f{{ {prep} let d=graphon_native_descriptor({role}u,id); "));
+    let missing = channel.map_or("vec4f(1,0,1,1)", |c| {
+        if c == 1 {
+            "vec4f(0)"
+        } else {
+            "vec4f(1)"
+        }
+    });
+    helper.push_str(&format!("if d.format==255u{{return {missing};}}"));
+    let primary = call("_plane", "d");
+    if role == 0 && matches!(channel, None | Some(1 | 3)) {
+        let condition = if channel == Some(3) {
+            " && (d.format&255u)==5u"
+        } else {
+            ""
+        };
+        helper.push_str(&format!("if (d.format&0x80000000u)!=0u{condition}{{let other=graphon_native_color_desc[1u+((d.format&0x7fffff00u)>>8u)];"));
+        if channel.is_some() {
+            helper.push_str(&format!("return {};}}", call("_aux", "other")));
+        } else {
+            helper.push_str(&format!("let p={primary};let a={};return vec4f(p.r,a.r,p.b,select(p.a,a.g,(d.format&255u)==5u));}}",call("_plane","other")));
+        }
+    }
+    helper.push_str(&format!("return {primary};}}\n"));
     helper
 }
 
@@ -1617,11 +1654,12 @@ fn fs() -> @location(0) vec4f {
     let a=textureSample(map,samp,uv,2,off);
     let b=textureSampleLevel(map,samp,uv,2,1.0,vec2i(-1));
     let c=textureSampleGrad(map,samp,uv,2,dpdx(uv),dpdy(uv),vec2i(0));
-    return a+b+c+textureGather(2,map,samp,uv,2,vec2i(1,1));
+    return a+b+c+textureGather(2,map,samp,uv,2,vec2i(1,1))
+        +textureGather(1,map,samp,uv,2,vec2i(0))+textureGather(3,map,samp,uv,2,vec2i(0));
 }"#;
         let (mut output, count, _) =
             rewrite_typed_material_calls(src, NativeMaterialPass::PostSky).unwrap();
-        assert_eq!(count, 4);
+        assert_eq!(count, 6);
         output.push_str(&native_extension(7, 2, true));
         let module = naga::front::wgsl::parse_str(&output).unwrap();
         naga::valid::Validator::new(

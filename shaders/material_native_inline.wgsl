@@ -27,6 +27,15 @@ fn graphon_native_descriptor(role: u32, logical: i32) -> GraphonNativeTextureDes
 
 fn graphon_native_load(role: u32, fallback: texture_2d_array<f32>, coord: vec2i, logical: i32, mip: i32) -> vec4f {
     let d = graphon_native_descriptor(role, logical);
+    if d.format == 255u { return vec4f(1, 0, 1, 1); }
+    let primary = graphon_native_load_plane(role, fallback, coord, d, mip);
+    if (d.format & 0x80000000u) == 0u { return primary; }
+    let other = graphon_native_color_desc[1u + ((d.format & 0x7fffff00u) >> 8u)];
+    let aux = graphon_native_load_plane(role, fallback, coord, other, mip);
+    return vec4f(primary.r, aux.r, primary.b, select(primary.a, aux.g, (d.format & 255u) == 5u));
+}
+
+fn graphon_native_load_plane(role: u32, fallback: texture_2d_array<f32>, coord: vec2i, d: GraphonNativeTextureDescriptor, mip: i32) -> vec4f {
     if role == 0u {
         switch d.slot_plus_one {
             case __INDEX__u: { return textureLoad(graphon_native_color_view___SLOT__, coord, i32(d.layer), mip); }
@@ -45,6 +54,15 @@ fn graphon_native_load(role: u32, fallback: texture_2d_array<f32>, coord: vec2i,
 // so nonuniform logical texture IDs preserve implicit-LOD material sampling.
 fn graphon_native_sample_grad(role: u32, fallback: texture_2d_array<f32>, sam: sampler, uv: vec2f, logical: i32, grad_x: vec2f, grad_y: vec2f) -> vec4f {
     let d = graphon_native_descriptor(role, logical);
+    if d.format == 255u { return vec4f(1, 0, 1, 1); }
+    let primary = graphon_native_sample_grad_plane(role, fallback, sam, uv, d, grad_x, grad_y);
+    if (d.format & 0x80000000u) == 0u { return primary; }
+    let other = graphon_native_color_desc[1u + ((d.format & 0x7fffff00u) >> 8u)];
+    let aux = graphon_native_sample_grad_plane(role, fallback, sam, uv, other, grad_x, grad_y);
+    return vec4f(primary.r, aux.r, primary.b, select(primary.a, aux.g, (d.format & 255u) == 5u));
+}
+
+fn graphon_native_sample_grad_plane(role: u32, fallback: texture_2d_array<f32>, sam: sampler, uv: vec2f, d: GraphonNativeTextureDescriptor, grad_x: vec2f, grad_y: vec2f) -> vec4f {
     if role == 0u {
         switch d.slot_plus_one {
             case __INDEX__u: { return textureSampleGrad(graphon_native_color_view___SLOT__, sam, uv, i32(d.layer), grad_x, grad_y); }
@@ -74,6 +92,15 @@ fn graphon_native_sample_bias(role: u32, fallback: texture_2d_array<f32>, sam: s
 
 fn graphon_native_sample_level(role: u32, fallback: texture_2d_array<f32>, sam: sampler, uv: vec2f, logical: i32, lod: f32) -> vec4f {
     let d = graphon_native_descriptor(role, logical);
+    if d.format == 255u { return vec4f(1, 0, 1, 1); }
+    let primary = graphon_native_sample_level_plane(role, fallback, sam, uv, d, lod);
+    if (d.format & 0x80000000u) == 0u { return primary; }
+    let other = graphon_native_color_desc[1u + ((d.format & 0x7fffff00u) >> 8u)];
+    let aux = graphon_native_sample_level_plane(role, fallback, sam, uv, other, lod);
+    return vec4f(primary.r, aux.r, primary.b, select(primary.a, aux.g, (d.format & 255u) == 5u));
+}
+
+fn graphon_native_sample_level_plane(role: u32, fallback: texture_2d_array<f32>, sam: sampler, uv: vec2f, d: GraphonNativeTextureDescriptor, lod: f32) -> vec4f {
     if role == 0u {
         switch d.slot_plus_one {
             case __INDEX__u: { return textureSampleLevel(graphon_native_color_view___SLOT__, sam, uv, i32(d.layer), lod); }
@@ -90,6 +117,7 @@ fn graphon_native_sample_level(role: u32, fallback: texture_2d_array<f32>, sam: 
 
 fn graphon_native_dimensions(role: u32, fallback: texture_2d_array<f32>, logical: i32, mip: u32) -> vec2u {
     let d = graphon_native_descriptor(role, logical);
+    if d.format == 255u { return vec2u(1); }
     if role == 0u {
         switch d.slot_plus_one {
             case __INDEX__u: { return textureDimensions(graphon_native_color_view___SLOT__, mip); }
@@ -106,6 +134,7 @@ fn graphon_native_dimensions(role: u32, fallback: texture_2d_array<f32>, logical
 
 fn graphon_native_levels(role: u32, fallback: texture_2d_array<f32>, logical: i32) -> u32 {
     let d = graphon_native_descriptor(role, logical);
+    if d.format == 255u { return 1u; }
     return select(textureNumLevels(fallback), d.mips, d.slot_plus_one != 0u);
 }
 

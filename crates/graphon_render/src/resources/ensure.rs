@@ -2549,6 +2549,18 @@ impl FrameResources {
             let name = GraphImageBinding::key(&r.resource.texture);
             let binding = GraphImageBinding::from_resource(&r.resource)
                 .ok_or_else(|| format!("invalid texture type {}", r.resource.ty))?;
+            // A free user binding is exactly one texture view, not a material
+            // descriptor. Never expose a raw split plane as a complete albedo.
+            if name.split(';').map(str::trim).any(|n| {
+                [library, data_library]
+                    .iter()
+                    .any(|lib| lib.graph_asset(n).is_some_and(|(a, _)| a.is_grass_plane()))
+            }) {
+                return Err(format!(
+                    "{}: GrassGA needs material descriptor sampling, not a single Free Graph image",
+                    r.resource.name
+                ));
+            }
             let view = if name.starts_with("target:") {
                 let (owner, target_name) = crate::graph_texture::parse_target_key(name)?;
                 let target = self
@@ -6397,6 +6409,8 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         let table = &mut self.gpu_texture_descriptors;
         let (selected_color, selected_data) =
             if !(table.material_enabled() || table.native_enabled()) {
+                pools.note_indexed_grass(TextureRole::Color, colors, dirty.map(|d| d.0));
+                pools.note_indexed_grass(TextureRole::Data, data, dirty.map(|d| d.1));
                 (Vec::new(), Vec::new())
             } else if let Some((c, d)) = dirty {
                 pools.plan_dirty(device, queue, colors, data, c, d);

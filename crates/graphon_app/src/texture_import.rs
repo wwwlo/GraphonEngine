@@ -1020,6 +1020,17 @@ pub fn load_texture_at(
         .and_then(|e| e.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
+    if ext == "ggrass" {
+        let asset = crate::grass_ga::read("", resolved)?;
+        let mut mips = crate::grass_ga::decoded_mips(&asset)?.into_iter();
+        let base = mips.next().ok_or("empty GrassGA texture")?;
+        return Ok((
+            base.rgba,
+            base.width,
+            base.height,
+            mips.map(|m| (m.width, m.height, m.rgba)).collect(),
+        ));
+    }
     if !SOURCE_EXTS.contains(&ext.as_str()) {
         // Нестандартный путь (процедурные и пр.) — как прежде, PNG-only.
         return crate::gltf::load_png_rgba(&resolved.to_string_lossy())
@@ -1038,7 +1049,11 @@ pub fn load_texture_at(
 /// `.meta`. Нужен фоновым декодерам: единственный писатель конверсии остаётся
 /// на главном потоке.
 pub fn texture_runtime_ready(resolved: &Path) -> bool {
-    if !resolved.is_file() {
+    if resolved
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("ggrass"))
+        || !resolved.is_file()
+    {
         return true;
     }
     runtime_settings(resolved).is_some_and(|(record, settings, gtex)| {
@@ -1054,7 +1069,11 @@ pub fn texture_runtime_ready(resolved: &Path) -> bool {
 pub fn load_texture_at_runtime(
     resolved: &Path,
 ) -> Result<(Vec<u8>, u32, u32, Vec<(u32, u32, Vec<u8>)>), String> {
-    if !resolved.is_file() {
+    if resolved
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("ggrass"))
+        || !resolved.is_file()
+    {
         return load_texture_at(resolved);
     }
     let (record, settings, gtex_path) =
@@ -1094,6 +1113,9 @@ pub fn load_material_asset_at(key: &str, resolved: &Path) -> Result<TextureAsset
         .and_then(|e| e.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
+    if ext == "ggrass" {
+        return crate::grass_ga::read(key, resolved);
+    }
     if !SOURCE_EXTS.contains(&ext.as_str()) {
         let (rgba, w, h, _) = load_texture_at(resolved)?;
         return Ok(TextureAsset::from_rgba(key.into(), &rgba, w, h));
@@ -1180,7 +1202,7 @@ fn decode_hdr_payload(payload: &NativeTexturePayload) -> NativeTexturePayload {
     }
 }
 
-fn decode_native(payload: &NativeTexturePayload) -> TexturePixels {
+pub(crate) fn decode_native(payload: &NativeTexturePayload) -> TexturePixels {
     let format = match payload.format {
         NativeTextureFormat::Rgba8 => GtexFormat::Rgba8,
         NativeTextureFormat::Rgba16Float => GtexFormat::Rgba16f,

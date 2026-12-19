@@ -131,7 +131,9 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         // Текстуры (импорт по образцу Unigine): png/exr как прежде,
         // jpg/tga — источники импорта текстур (`texture_import`);
         // exr/hdr — ещё и HDRI-небо (sky_env).
-        "png" | "ktx2" | "exr" | "hdr" | "jpg" | "jpeg" | "tga" => Some(MetaKind::Texture),
+        "ggrass" | "png" | "ktx2" | "exr" | "hdr" | "jpg" | "jpeg" | "tga" => {
+            Some(MetaKind::Texture)
+        }
         "ges" => Some(MetaKind::Scene),
         "gesp" => Some(MetaKind::Prefab),
         // Звук (37a): wav + сжатые (symphonia декодирует по контенту).

@@ -1,5 +1,10 @@
 .zcode/
 /target
+# Reproducible, opt-in cooked 2048x1024 GrassGA example pairs (12.6 MB).
+/assets/Grass/GrassGA12.ggrass
+/assets/Grass/GrassGA24.ggrass
+/assets/Grass/GrassGA12.ggrass.meta
+/assets/Grass/GrassGA24.ggrass.meta
 **/*.rs.bk
 Cargo.lock.orig
 .vscode/

@@ -1,0 +1,177 @@
+version: 3
+kind: surface
+name: Новый материал
+params:
+- name: alpha_mip_bias
+  default: 0.75
+  range:
+  - 0.0
+  - 2.0
+- name: mult
+  default: 1.0
+- name: power
+  default: 1.0
+  range:
+  - 0.5
+  - 2.0
+- name: металичность
+  default: 0.0
+- name: хороховатость
+  default: 0.8
+nodes:
+- id: 1
+  pos:
+  - 748.3232
+  - -42.297672
+  kind: surface-output
+  defaults:
+    custom_lighting: '0.0'
+- id: 3
+  pos:
+  - -446.42166
+  - -156.78923
+  kind: sampler-state
+  filter: trilinear
+  wrap: clamp
+  aniso: a16
+- id: 5
+  pos:
+  - -163.00848
+  - -53.324207
+  kind: constant-texture
+  path: assets/Grass/GrassGA24.ggrass
+  clamp: true
+  sampler:
+    filter: trilinear
+    wrap: clamp
+    aniso: a16
+- id: 6
+  pos:
+  - 239.84076
+  - -157.90811
+  kind: param-scalar
+  name: power
+- id: 7
+  pos:
+  - 528.3282
+  - -274.17212
+  kind: power
+- id: 9
+  pos:
+  - 328.6665
+  - -305.6406
+  kind: remap
+  defaults:
+    in_max: '0.5'
+    in_min: '0.0'
+- id: 10
+  pos:
+  - -49.859863
+  - 418.77316
+  kind: constant-texture
+  path: assets/Grass/Grass_export_Normal.png
+  clamp: false
+  sampler:
+    filter: linear
+    wrap: repeat
+    aniso: none
+- id: 11
+  pos:
+  - 400.69437
+  - 89.01419
+  kind: multiply
+- id: 12
+  pos:
+  - 143.77489
+  - 112.529945
+  kind: param-scalar
+  name: mult
+- id: 13
+  pos:
+  - -142.80518
+  - -305.29877
+  kind: constant-texture
+  path: assets/Grass/GrassGA24.ggrass
+  clamp: true
+  mip: bias
+  sampler:
+    filter: trilinear
+    wrap: clamp
+    aniso: a16
+- id: 14
+  pos:
+  - -335.0
+  - -365.0
+  kind: param-scalar
+  name: alpha_mip_bias
+- id: 16
+  pos:
+  - 432.32745
+  - 2.891397
+  kind: param-scalar
+  name: металичность
+- id: 17
+  pos:
+  - 531.3045
+  - -83.03717
+  kind: param-scalar
+  name: хороховатость
+edges:
+- from_node: 5
+  from_port: 0
+  to_node: 1
+  to_port: 0
+- from_node: 17
+  from_port: 0
+  to_node: 1
+  to_port: 1
+- from_node: 16
+  from_port: 0
+  to_node: 1
+  to_port: 2
+- from_node: 11
+  from_port: 0
+  to_node: 1
+  to_port: 3
+- from_node: 10
+  from_port: 0
+  to_node: 1
+  to_port: 4
+- from_node: 7
+  from_port: 0
+  to_node: 1
+  to_port: 6
+- from_node: 3
+  from_port: 0
+  to_node: 5
+  to_port: 1
+- from_node: 9
+  from_port: 0
+  to_node: 7
+  to_port: 0
+- from_node: 6
+  from_port: 0
+  to_node: 7
+  to_port: 1
+- from_node: 13
+  from_port: 1
+  to_node: 9
+  to_port: 0
+- from_node: 5
+  from_port: 0
+  to_node: 11
+  to_port: 0
+- from_node: 12
+  from_port: 0
+  to_node: 11
+  to_port: 1
+- from_node: 3
+  from_port: 0
+  to_node: 13
+  to_port: 1
+- from_node: 14
+  from_port: 0
+  to_node: 13
+  to_port: 2
+render_state:
+  cull: back

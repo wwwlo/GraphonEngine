@@ -328,3 +328,27 @@ let levels = sg_material_levels(material_tex, logical_id);
 **Запустить готовый пример.** В PowerShell перед запуском редактора задайте `$env:GRAPHON_SG_COMPUTE = 'shader_graphs/examples/free_graph_volume.gsg'`. Этот Free Compute пишет в AO-выход `chain_out`: чередует каждые 16 пикселей два Z-среза настоящего 4×4×2 R8 KTX2 (значения 32 и 224). Посмотрите AO, а не итоговый tonemapped кадр. Чтобы вернуть обычный путь перед новым запуском: `Remove-Item Env:GRAPHON_SG_COMPUTE`. Через код тот же загрузчик — `World::load_free_compute_asset`. Файлы графа и его именованных изображений загружаются без предварительного ручного заполнения TextureLibrary. Свободный граф — не произвольное расширение фиксированной схемы Post/Sky.
 
 Проверки: `cargo test -p graphon_render --lib free_graph_typed -- --include-ignored --nocapture` (матч типов, повреждения входа, GPU readback 3D/UINT/SINT/load-only float/4× color/4× depth); `cargo test -p graphon_app --lib free_graph_typed_volume_asset_reopens_without_manual_library_seed` (повторное открытие ассета); сквозной проход `.gmat` — `material_target_samples_full_frame_gpu` из [Material Passes](MATERIAL_PASSES.md).
+
+### GrassGA materials: compound native color descriptors
+
+GrassGA12 samples BC1 sRGB (R/B) and BC5 UNORM (R = linear G, G = alpha).
+GrassGA24 samples BC7 sRGB (R/B/A) and R16 UNORM (linear G). Alpha is never
+gamma-converted. Both images must have identical dimensions and mip counts.
+The same UV, sampler, gradients, mip bias, explicit LOD, integer offset or load
+coordinate applies to both. Gathering a channel selects its actual source:
+a GA12 alpha gather uses the BC5 green component, not BC1 punch-through.
+
+This is a material interpretation, not a new hardware format or a new binding
+layout. A Surface albedo node keeps its existing logical texture ID. A
+16-byte primary record retains its native format in bits 0..7, stores the
+companion's Color logical ID in bits 8..30 and sets bit 31. Both physical
+slots and their generations must remain valid; there is no assumption that
+the images occupy consecutive layers, pools or logical IDs. Ordinary
+textures and scalar array records keep their previous representation.
+
+Unsupported hardware, lack of a fixed slot for either plane, or a stale pair
+publishes the missing texture instead of sampling one raw plane or converting
+to RGBA8. `Renderer::material_texture_descriptor(role, id, generation)`
+rejects that case; inspecting only the primary's physical allocation does not
+prove the material is sampleable. A single-view Free Graph resource is not a
+compound sampler and explicitly rejects GrassGA. Use the Surface color path.

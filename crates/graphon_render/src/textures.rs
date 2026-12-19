@@ -131,8 +131,23 @@ impl TexturePixels {
     }
 }
 
+/// GPU reconstruction layout; the planes use identical image coordinates and LOD.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GrassMode {
+    Ga12,
+    Ga24,
+}
+
+#[derive(Clone)]
+enum GrassPart {
+    Primary(GrassMode, std::sync::Arc<TextureAsset>),
+    Companion(u64),
+}
+
 #[derive(Clone)]
 pub struct TextureAsset {
+    grass: Option<GrassPart>,
+    grass_preview: Option<fn(&TextureAsset) -> TexturePixels>,
     pub graph_texture: Option<std::sync::Arc<crate::graph_texture::GraphTexture>>,
     pub scalar: Option<std::sync::Arc<crate::scalar_texture::ScalarTexture>>,
     pub name: String,
@@ -144,9 +159,83 @@ pub struct TextureAsset {
 }
 
 impl TextureAsset {
+    pub fn grass_mode(&self) -> Option<GrassMode> {
+        match &self.grass {
+            Some(GrassPart::Primary(mode, _)) => Some(*mode),
+            _ => None,
+        }
+    }
+
+    pub fn grass_companion(&self) -> Option<&TextureAsset> {
+        match &self.grass {
+            Some(GrassPart::Primary(_, a)) => Some(a),
+            _ => None,
+        }
+    }
+
+    pub fn is_grass_plane(&self) -> bool {
+        self.grass.is_some()
+    }
+
+    pub fn with_grass_pair(
+        mut self,
+        mode: GrassMode,
+        mut second: TextureAsset,
+    ) -> Result<Self, &'static str> {
+        let p = self.native.as_ref().ok_or("missing GrassGA primary")?;
+        p.validate()?;
+        let (w, h) = p.base_extent();
+        let n = p.mips.len();
+        if self.grass.is_some()
+            || second.grass.is_some()
+            || !p.srgb
+            || n > (u32::BITS - w.max(h).leading_zeros()) as usize
+        {
+            return Err("invalid GrassGA primary");
+        }
+        let ok = match mode {
+            GrassMode::Ga12 => {
+                p.format == NativeTextureFormat::Bc1
+                    && second.native.as_ref().is_some_and(|s| {
+                        !s.srgb
+                            && s.format == NativeTextureFormat::Bc5
+                            && s.validate().is_ok()
+                            && s.base_extent() == (w, h)
+                            && s.mips.len() == n
+                    })
+            }
+            GrassMode::Ga24 => {
+                p.format == NativeTextureFormat::Bc7
+                    && second.scalar.as_ref().is_some_and(|s| {
+                        s.format == wgpu::TextureFormat::R16Unorm
+                            && (s.width, s.height) == (w, h)
+                            && !s.array
+                            && s.layers == 1
+                            && s.levels.len() == n
+                    })
+            }
+        };
+        if !ok {
+            return Err("incompatible GrassGA planes");
+        }
+        second.name = format!("@grass-companion/{}", self.name);
+        second.grass = Some(GrassPart::Companion(crate::next_asset_generation()));
+        second.native_rgba_enabled = false;
+        self.grass = Some(GrassPart::Primary(mode, std::sync::Arc::new(second)));
+        self.native_rgba_enabled = false;
+        Ok(self)
+    }
+
+    pub fn with_grass_preview(mut self, decoder: fn(&TextureAsset) -> TexturePixels) -> Self {
+        self.grass_preview = Some(decoder);
+        self
+    }
+
     pub fn from_graph_texture(name: String, data: crate::graph_texture::GraphTexture) -> Self {
         Self {
             name,
+            grass: None,
+            grass_preview: None,
             graph_texture: Some(std::sync::Arc::new(data)),
             scalar: None,
             pixels: Default::default(),
@@ -159,6 +248,8 @@ impl TextureAsset {
     pub fn from_scalar(name: String, data: crate::scalar_texture::ScalarTexture) -> Self {
         Self {
             name,
+            grass: None,
+            grass_preview: None,
             graph_texture: None,
             scalar: Some(std::sync::Arc::new(data)),
             pixels: Default::default(),
@@ -178,6 +269,8 @@ impl TextureAsset {
         Ok(Self {
             name,
             pixels: Default::default(),
+            grass: None,
+            grass_preview: None,
             graph_texture: None,
             scalar: None,
             decode: Some(decode),
@@ -209,6 +302,8 @@ impl TextureAsset {
         Self {
             name,
             pixels: std::sync::Arc::new(TexturePixels { rgba, mips }.into()),
+            grass: None,
+            grass_preview: None,
             graph_texture: None,
             scalar: None,
             decode: None,
@@ -223,6 +318,9 @@ impl std::ops::Deref for TextureAsset {
     type Target = TexturePixels;
     fn deref(&self) -> &Self::Target {
         self.pixels.get_or_init(|| {
+            if let Some(decode) = self.grass_preview {
+                return decode(self);
+            }
             if let Some(data) = &self.graph_texture {
                 let rgba = TextureLibrary::resized(
                     &data.preview_rgba8(),
@@ -252,6 +350,7 @@ impl std::ops::Deref for TextureAsset {
 /// никогда не маскируется под кэш прошлой.
 #[derive(Clone, Default)]
 pub struct TextureLibrary {
+    grass_ids: std::collections::BTreeMap<usize, u32>,
     /// Free-only native images have no material ID, descriptor slot or indexed RGBA copy.
     graph_only: std::collections::BTreeMap<String, (TextureAsset, u64)>,
     assets: Vec<TextureAsset>,
@@ -318,6 +417,7 @@ impl TextureLibrary {
         let white = vec![255; (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize];
         let missing_mips = gen_mip_chain(&missing);
         let mut library = Self {
+            grass_ids: Default::default(),
             graph_only: Default::default(),
             assets: vec![
                 TextureAsset::decoded("white".into(), white.clone(), gen_mip_chain(&white), false),
@@ -387,6 +487,9 @@ impl TextureLibrary {
         let Some(asset) = self.assets.get_mut(index) else {
             return false;
         };
+        if asset.is_grass_plane() {
+            return false;
+        }
         let resized = Self::resized(rgba, w, h);
         let (base, chain) = resized_with_mips(resized, mips);
         *asset = TextureAsset::decoded(asset.name.clone(), base, chain, asset.native_rgba_enabled);
@@ -414,6 +517,9 @@ impl TextureLibrary {
             .assets
             .get_mut(layer as usize)
             .ok_or("invalid texture layer")?;
+        if asset.is_grass_plane() {
+            return Err("replace a GrassGA asset as a whole");
+        }
         if asset.decode.is_some() {
             if native.is_none() {
                 let _ = &asset.rgba;
@@ -438,6 +544,9 @@ impl TextureLibrary {
         let Some(asset) = self.assets.get_mut(index) else {
             return false;
         };
+        if asset.is_grass_plane() {
+            return false;
+        }
         if asset.native_rgba_enabled != enabled {
             asset.native_rgba_enabled = enabled;
             self.generations[index] = crate::next_asset_generation();
@@ -454,10 +563,53 @@ impl TextureLibrary {
         if index >= self.assets.len() || self.vacant.contains(&index) {
             return false;
         }
+        if matches!(self.assets[index].grass, Some(GrassPart::Companion(_)))
+            || matches!(asset.grass, Some(GrassPart::Companion(_)))
+        {
+            return false;
+        }
+        let secondary = asset.grass_companion().cloned();
+        let old = self.grass_ids.remove(&index);
+        self.replace_one(index, asset);
+        if let Some(s) = secondary {
+            let id = if let Some(id) = old {
+                self.replace_one(id as usize, s);
+                id
+            } else {
+                self.push_one(s)
+            };
+            self.grass_ids.insert(index, id);
+        } else if let Some(id) = old {
+            self.retire_one(id as usize);
+        }
+        true
+    }
+
+    fn replace_one(&mut self, index: usize, asset: TextureAsset) {
         self.assets[index] = asset;
         self.generations[index] = crate::next_asset_generation();
         self.mark_gpu_dirty(index);
-        true
+    }
+
+    fn retire_one(&mut self, index: usize) {
+        self.replace_one(
+            index,
+            TextureAsset::decoded(format!("@retired/{index}"), Vec::new(), Vec::new(), false),
+        );
+        self.vacant.insert(index);
+    }
+
+    pub fn grass_binding(&self, primary: usize) -> Option<(GrassMode, u32)> {
+        let asset = self.assets.get(primary)?;
+        let mode = asset.grass_mode()?;
+        let companion = *self.grass_ids.get(&primary)?;
+        let GrassPart::Companion(expected) = asset.grass_companion()?.grass.as_ref()? else {
+            return None;
+        };
+        match self.assets.get(companion as usize)?.grass.as_ref() {
+            Some(GrassPart::Companion(actual)) if actual == expected => Some((mode, companion)),
+            _ => None,
+        }
     }
 
     /// Named lookup for the Free Graph binding, including assets shared with materials.
@@ -489,6 +641,16 @@ impl TextureLibrary {
     }
 
     pub fn push_asset(&mut self, asset: TextureAsset) -> u32 {
+        let secondary = asset.grass_companion().cloned();
+        let id = self.push_one(asset);
+        if let Some(s) = secondary {
+            let sid = self.push_one(s);
+            self.grass_ids.insert(id as usize, sid);
+        }
+        id
+    }
+
+    fn push_one(&mut self, asset: TextureAsset) -> u32 {
         // Explicit legacy material requests can obtain the usual preview from
         // the same Arc-backed source; this is never a native integer/3D Surface binding.
         self.graph_only.remove(&asset.name);
@@ -513,12 +675,17 @@ impl TextureLibrary {
     pub fn merge_from(&mut self, other: &TextureLibrary) -> Vec<u32> {
         let mut remap = vec![0u32; other.assets.len()];
         for (i, asset) in other.assets.iter().enumerate() {
-            if other.vacant.contains(&i) {
+            if other.vacant.contains(&i) || matches!(asset.grass, Some(GrassPart::Companion(_))) {
                 continue;
             }
             remap[i] = self
                 .id_of(&asset.name)
                 .unwrap_or_else(|| self.push_asset(asset.clone()));
+        }
+        for (&primary, &secondary) in &other.grass_ids {
+            if let Some((_, local)) = self.grass_binding(remap[primary] as usize) {
+                remap[secondary as usize] = local;
+            }
         }
         for (name, (asset, _)) in &other.graph_only {
             if self.graph_asset(name).is_none() {
@@ -539,18 +706,24 @@ impl TextureLibrary {
         let before = self.graph_only.len();
         self.graph_only.retain(|name, _| protected.contains(name));
         let mut count = before - self.graph_only.len();
+        let secondaries: std::collections::BTreeSet<u32> = self
+            .grass_ids
+            .iter()
+            .filter(|(p, _)| {
+                live.contains(&(**p as u32)) || protected.contains(&self.assets[**p].name)
+            })
+            .map(|(_, s)| *s)
+            .collect();
         for i in 2..self.assets.len() {
             if self.vacant.contains(&i)
+                || secondaries.contains(&(i as u32))
                 || live.contains(&(i as u32))
                 || protected.contains(&self.assets[i].name)
             {
                 continue;
             }
-            self.assets[i] =
-                TextureAsset::decoded(format!("@retired/{i}"), Vec::new(), Vec::new(), false);
-            self.generations[i] = crate::next_asset_generation();
-            self.vacant.insert(i);
-            self.mark_gpu_dirty(i);
+            self.grass_ids.remove(&i);
+            self.retire_one(i);
             count += 1;
         }
         while self.assets.len() > 2 && self.vacant.remove(&(self.assets.len() - 1)) {

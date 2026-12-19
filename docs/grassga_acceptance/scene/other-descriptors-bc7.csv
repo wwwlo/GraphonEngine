@@ -1,0 +1,14 @@
+role,name,route,format,mips
+Color,white,indexed,2,10
+Color,engine:missing,indexed,2,10
+Color,procedural:soft,native,2,10
+Color,assets/textures/Tile/Albedo_00001_.png,native,5,12
+Color,assets/textures/Tile/Gropund_01_AlbedoTransparency.png,native,5,12
+Color,assets/textures/Tile/Gropund_02_AlbedoTransparency.png,native,5,12
+Color,assets/textures/Tile/Moss_03_BaseColor.png,native,5,12
+Color,assets/textures/Sponza/texture_0_normal.png,native,9,11
+Color,assets/Grass/Grass_export_Normal.png,native,9,12
+Data,white,indexed,1,10
+Data,engine:missing,indexed,1,10
+Data,assets/textures/Sponza/texture_0_normal.png,native,9,11
+Data,assets/textures/Grass_export/Grass_export_Normal.png,native,9,12

@@ -13,6 +13,34 @@ pub struct ScalarTexture {
     resident: Mutex<Option<(Device, Texture, TextureView)>>,
 }
 impl ScalarTexture {
+    /// A native, single-layer R16_UNORM mip chain. No RGBA materialization.
+    pub fn from_r16_levels(width: u32, height: u32, levels: Vec<Vec<u8>>) -> Result<Self, String> {
+        if width == 0
+            || height == 0
+            || levels.is_empty()
+            || levels.len() > (u32::BITS - width.max(height).leading_zeros()) as usize
+        {
+            return Err("invalid R16 mip chain".into());
+        }
+        for (i, b) in levels.iter().enumerate() {
+            if u64::from((width >> i).max(1))
+                .checked_mul(u64::from((height >> i).max(1)))
+                .and_then(|n| n.checked_mul(2))
+                != Some(b.len() as u64)
+            {
+                return Err("invalid R16 mip size".into());
+            }
+        }
+        Ok(Self {
+            width,
+            height,
+            layers: 1,
+            array: false,
+            format: TextureFormat::R16Unorm,
+            levels,
+            resident: Default::default(),
+        })
+    }
     /// Uncompressed KTX2 UNORM R8/R16 (one image or a 2D array, any complete or partial mip chain).
     pub fn from_ktx2(b: &[u8]) -> Result<Self, String> {
         fn u32at(b: &[u8], i: usize) -> Result<u32, String> {

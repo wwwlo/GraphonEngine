@@ -657,6 +657,17 @@ impl Renderer {
     pub fn foliage_gpu_buffers(&self) -> crate::foliage::FoliageGpuBuffers<'_> {
         self.resources.foliage_gpu.buffers()
     }
+    /// Current GPU descriptor, rejecting stale generations and unavailable compound planes.
+    pub fn material_texture_descriptor(
+        &self,
+        role: crate::resources::TextureRole,
+        id: u32,
+        generation: u64,
+    ) -> Option<crate::resources::GpuTextureDescriptor> {
+        self.resources
+            .checked_texture_descriptor(role, id, generation)
+    }
+
     /// On-demand material texture diagnostics. Scans logical IDs after sync.
     pub fn material_texture_memory(&self) -> crate::resources::MaterialTextureMemory {
         self.resources.material_texture_memory()

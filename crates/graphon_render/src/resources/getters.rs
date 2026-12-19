@@ -71,6 +71,22 @@ impl FrameResources {
         generation: u64,
     ) -> Option<GpuTextureDescriptor> {
         let desc = self.gpu_texture_descriptor(role, id)?;
+        if desc.mips == 0 {
+            return None;
+        }
+        if let Some((mode, id2)) = desc.grass_binding() {
+            let (expected, Some((logical, generation2))) =
+                self.physical_texture_pools.grass_pair(role, id as usize)?
+            else {
+                return None;
+            };
+            if expected != mode
+                || logical != id2
+                || self.physical_texture_pools.resident_generation(role, id2) != Some(generation2)
+            {
+                return None;
+            }
+        }
         let current = if desc.slot_plus_one == 0 {
             let (owner, current) = self
                 .gpu_texture_descriptors

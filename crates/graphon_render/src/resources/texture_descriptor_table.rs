@@ -49,6 +49,36 @@ pub struct GpuTextureDescriptor {
     pub mips: u32,
 }
 impl GpuTextureDescriptor {
+    /// High bit marks a material composed from two native single-layer images.
+    /// Low byte is still the primary format; bits 8..30 address the companion
+    /// logical record in this table (not an adjacent layer or a fixed slot).
+    pub fn grass_binding(self) -> Option<(crate::textures::GrassMode, u32)> {
+        use crate::textures::GrassMode;
+        if self.format & 0x8000_0000 == 0 {
+            return None;
+        }
+        let mode = match self.format_code() {
+            5 => GrassMode::Ga12,
+            13 => GrassMode::Ga24,
+            _ => return None,
+        };
+        Some((mode, (self.format & 0x7fff_ff00) >> 8))
+    }
+
+    fn set_grass_binding(&mut self, mode: crate::textures::GrassMode, id: u32) -> bool {
+        use crate::textures::GrassMode;
+        if id >= (1 << 23)
+            || !matches!(
+                (mode, self.format_code()),
+                (GrassMode::Ga12, 5) | (GrassMode::Ga24, 13)
+            )
+        {
+            return false;
+        }
+        self.format = 0x8000_0000 | (id << 8) | self.format_code();
+        true
+    }
+
     /// Native format enumeration, independent of the number of array slices.
     pub fn format_code(self) -> u32 {
         self.format & 0xff
@@ -56,7 +86,11 @@ impl GpuTextureDescriptor {
 
     /// Number of valid planes starting at `layer` in the bound native pool.
     pub fn slice_count(self) -> u32 {
-        (self.format >> 8) + 1
+        if self.grass_binding().is_some() {
+            1
+        } else {
+            (self.format >> 8) + 1
+        }
     }
 
     pub fn to_bytes(self) -> [u8; 16] {
@@ -248,9 +282,14 @@ fn record_for(
     index: usize,
     slots: &[u32],
 ) -> GpuTextureDescriptor {
+    let grass = pools.grass_pair(role, index);
+    let unavailable = GpuTextureDescriptor {
+        format: 255,
+        ..Default::default()
+    };
     if let Some(loc) = pools.location(role, index as u32) {
         if let Some(slot) = slots.iter().position(|v| *v == loc.pool) {
-            return GpuTextureDescriptor {
+            let mut record = GpuTextureDescriptor {
                 slot_plus_one: slot as u32 + 1,
                 layer: loc.layer,
                 // Low 8 bits: format. Upper 24: number of *additional* slices.
@@ -259,7 +298,34 @@ fn record_for(
                     | ((pools.slices_per_asset(loc.pool) - 1) << 8),
                 mips: loc.mip_count,
             };
+            if let Some((mode, companion)) = grass {
+                let Some((id, generation)) = companion else {
+                    return unavailable;
+                };
+                let Some(other) = pools.location(role, id) else {
+                    return unavailable;
+                };
+                let expected = match mode {
+                    crate::textures::GrassMode::Ga12 => TextureFormat::Bc5RgUnorm,
+                    crate::textures::GrassMode::Ga24 => TextureFormat::R16Unorm,
+                };
+                if generation == 0
+                    || pools.resident_generation(role, id) != Some(generation)
+                    || other.format != expected
+                    || (other.width, other.height, other.mip_count)
+                        != (loc.width, loc.height, loc.mip_count)
+                    || !slots.contains(&other.pool)
+                    || pools.slices_per_asset(other.pool) != 1
+                    || !record.set_grass_binding(mode, id)
+                {
+                    return unavailable;
+                }
+            }
+            return record;
         }
+    }
+    if grass.is_some() {
+        return unavailable;
     }
     GpuTextureDescriptor {
         layer: index as u32,
@@ -841,7 +907,11 @@ impl GpuTextureDescriptorTable {
         data_ids: &[usize],
         sampler: &wgpu::Sampler,
     ) -> DescriptorSyncStats {
-        if self.counts() != (colors_count, data_count)
+        // A dirty companion may invalidate its primary even if that pool still
+        // has the same slot. Republish both records in the same table update.
+        if pools.grass_dirty(TextureRole::Color, color_ids)
+            || pools.grass_dirty(TextureRole::Data, data_ids)
+            || self.counts() != (colors_count, data_count)
             || self.color_membership.len() != colors_count
             || self.data_membership.len() != data_count
             || ((self.enabled || self.material_enabled)
@@ -974,6 +1044,24 @@ impl GpuTextureDescriptorTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grass_pair_descriptor_roundtrip_preserves_native_format() {
+        use crate::textures::GrassMode::{Ga12, Ga24};
+        for (mode, code) in [(Ga12, 5), (Ga24, 13)] {
+            let mut desc = GpuTextureDescriptor {
+                format: code,
+                mips: 3,
+                slot_plus_one: 2,
+                layer: 5,
+            };
+            assert!(desc.grass_binding().is_none());
+            assert!(desc.set_grass_binding(mode, 0x1234));
+            assert_eq!(desc.grass_binding(), Some((mode, 0x1234)));
+            assert_eq!((desc.format_code(), desc.slice_count()), (code, 1));
+            assert!(!desc.set_grass_binding(mode, 1 << 23));
+        }
+    }
 
     #[test]
     fn native_pool_budget_tracks_device_limits() {

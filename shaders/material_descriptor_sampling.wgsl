@@ -34,12 +34,18 @@ fn native_material_sample_level(role: u32, logical: u32, uv: vec2f, lod: f32) ->
         if count == 0u { return vec4f(1.0, 0.0, 1.0, 1.0); }
         let id = native_checked_id(logical, count);
         let desc = native_color_desc[id + 1u];
-        return textureSampleLevel(native_color_views[desc.slot_plus_one], native_material_sampler, uv, i32(desc.layer), lod);
+        if desc.format == 255u { return vec4f(1, 0, 1, 1); }
+        let primary = textureSampleLevel(native_color_views[desc.slot_plus_one], native_material_sampler, uv, i32(desc.layer), lod);
+        if (desc.format & 0x80000000u) == 0u { return primary; }
+        let other = native_color_desc[1u + ((desc.format & 0x7fffff00u) >> 8u)];
+        let aux = textureSampleLevel(native_color_views[other.slot_plus_one], native_material_sampler, uv, i32(other.layer), lod);
+        return vec4f(primary.r, aux.r, primary.b, select(primary.a, aux.g, (desc.format & 255u) == 5u));
     }
     let count = native_data_desc[0].slot_plus_one;
     if count == 0u { return vec4f(0.0, 0.0, 0.0, 1.0); }
     let id = native_checked_id(logical, count);
     let desc = native_data_desc[id + 1u];
+    if desc.format == 255u { return vec4f(1, 0, 1, 1); }
     return textureSampleLevel(native_data_views[desc.slot_plus_one], native_material_sampler, uv, i32(desc.layer), lod);
 }
 
@@ -51,11 +57,17 @@ fn native_material_sample_grad(
         let count = native_color_desc[0].slot_plus_one;
         if count == 0u { return vec4f(1.0, 0.0, 1.0, 1.0); }
         let desc = native_color_desc[native_checked_id(logical, count) + 1u];
-        return textureSampleGrad(native_color_views[desc.slot_plus_one], native_material_sampler, uv, i32(desc.layer), dx, dy);
+        if desc.format == 255u { return vec4f(1, 0, 1, 1); }
+        let primary = textureSampleGrad(native_color_views[desc.slot_plus_one], native_material_sampler, uv, i32(desc.layer), dx, dy);
+        if (desc.format & 0x80000000u) == 0u { return primary; }
+        let other = native_color_desc[1u + ((desc.format & 0x7fffff00u) >> 8u)];
+        let aux = textureSampleGrad(native_color_views[other.slot_plus_one], native_material_sampler, uv, i32(other.layer), dx, dy);
+        return vec4f(primary.r, aux.r, primary.b, select(primary.a, aux.g, (desc.format & 255u) == 5u));
     }
     let count = native_data_desc[0].slot_plus_one;
     if count == 0u { return vec4f(0.0, 0.0, 0.0, 1.0); }
     let desc = native_data_desc[native_checked_id(logical, count) + 1u];
+    if desc.format == 255u { return vec4f(1, 0, 1, 1); }
     return textureSampleGrad(native_data_views[desc.slot_plus_one], native_material_sampler, uv, i32(desc.layer), dx, dy);
 }
 
@@ -64,10 +76,12 @@ fn native_material_dimensions(role: u32, logical: u32, mip: u32) -> vec2u {
         let count = native_color_desc[0].slot_plus_one;
         if count == 0u { return vec2u(1u, 1u); }
         let desc = native_color_desc[native_checked_id(logical, count) + 1u];
+        if desc.format == 255u { return vec2u(1); }
         return textureDimensions(native_color_views[desc.slot_plus_one], mip);
     }
     let count = native_data_desc[0].slot_plus_one;
     if count == 0u { return vec2u(1u, 1u); }
     let desc = native_data_desc[native_checked_id(logical, count) + 1u];
+    if desc.format == 255u { return vec2u(1); }
     return textureDimensions(native_data_views[desc.slot_plus_one], mip);
 }

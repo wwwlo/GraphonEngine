@@ -2,7 +2,8 @@
 //! decoded RGBA8 mip chains. Descriptor IDs never depend on physical location,
 //! and native RGBA8 uploads borrow the current CPU pixels without cloning them.
 
-use std::collections::BTreeSet;
+use crate::textures::GrassMode;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::textures::{NativeTextureFormat, NativeTexturePayload, TextureAsset, TextureLibrary};
 use wgpu::{
@@ -594,15 +595,16 @@ impl IndexedPool {
             return 0;
         }
         let asset = library.asset(logical);
-        let asset = if asset
-            .scalar
-            .as_ref()
-            .is_some_and(|s| s.array || s.format == TextureFormat::R16Unorm)
+        let asset = if asset.is_grass_plane()
+            || asset
+                .scalar
+                .as_ref()
+                .is_some_and(|s| s.array || s.format == TextureFormat::R16Unorm)
         {
             // Neither precision nor individual slices fit in the indexed pool.
             // Never put a converted first layer in the table for such an asset.
             log::warn!(
-                "material texture '{}': native scalar array unavailable (adapter features, limits or pool budget); using missing texture",
+                "material texture '{}': required native planes unavailable (adapter features, limits or pool budget); using missing texture",
                 asset.name
             );
             library.asset(crate::textures::MISSING_TEXTURE_LAYER as usize)
@@ -695,6 +697,9 @@ pub struct PhysicalTexturePools {
     pools: Vec<Option<PhysicalPool>>,
     color: Vec<LogicalState>,
     data: Vec<LogicalState>,
+    // Membership is independent of GPU residency. None means a tagged
+    // primary whose logical companion was retired, replaced or malformed.
+    grass_pairs: BTreeMap<(TextureRole, usize), (GrassMode, Option<(u32, u64)>)>,
     /// Advances when any pool is created, removed, or its TextureView changes.
     view_revision: u64,
     /// A release happened; check for fragmentation only at this event.
@@ -708,6 +713,65 @@ pub struct PhysicalTexturePools {
 }
 
 impl PhysicalTexturePools {
+    fn note_grass_pair(&mut self, role: TextureRole, library: &TextureLibrary, index: usize) {
+        if let Some(mode) = library.asset(index).grass_mode() {
+            let companion = library
+                .grass_binding(index)
+                .filter(|(binding_mode, id)| {
+                    *binding_mode == mode && *id as usize != index && role == TextureRole::Color
+                })
+                .map(|(_, id)| (id, library.generation(id as usize)));
+            self.grass_pairs.insert((role, index), (mode, companion));
+        } else {
+            self.grass_pairs.remove(&(role, index));
+        }
+    }
+
+    /// The indexed-only tier allocates no native candidates. Remember the
+    /// small set of compound primaries anyway, so descriptor diagnostics fail
+    /// closed and the indexed upload publishes only the missing-texture image.
+    pub(super) fn note_indexed_grass(
+        &mut self,
+        role: TextureRole,
+        library: &TextureLibrary,
+        dirty: Option<&[usize]>,
+    ) {
+        if let Some(ids) = dirty {
+            for &id in ids {
+                if id < library.len() {
+                    self.note_grass_pair(role, library, id);
+                }
+            }
+        } else {
+            self.grass_pairs.retain(|&(r, _), _| r != role);
+            for id in 0..library.len() {
+                if library.asset(id).grass_mode().is_some() {
+                    self.note_grass_pair(role, library, id);
+                }
+            }
+        }
+    }
+
+    pub(super) fn grass_pair(
+        &self,
+        role: TextureRole,
+        id: usize,
+    ) -> Option<(GrassMode, Option<(u32, u64)>)> {
+        self.grass_pairs.get(&(role, id)).copied()
+    }
+
+    pub(super) fn grass_dirty(&self, role: TextureRole, ids: &[usize]) -> bool {
+        !ids.is_empty()
+            && self
+                .grass_pairs
+                .iter()
+                .any(|(&(r, primary), &(_, companion))| {
+                    r == role
+                        && (ids.contains(&primary)
+                            || companion.is_some_and(|(id, _)| ids.contains(&(id as usize))))
+                })
+    }
+
     fn state(&self, role: TextureRole) -> &[LogicalState] {
         match role {
             TextureRole::Color => &self.color,
@@ -1032,6 +1096,8 @@ impl PhysicalTexturePools {
             return;
         }
         let retired: Vec<_> = states.drain(count..).collect();
+        self.grass_pairs
+            .retain(|&(r, id), _| r != role || id < count);
         // A reimport can move the same logical ID through several formats
         // before unloading it. Reclaim growth in every pool of this role.
         self.pending_shrink = true;
@@ -1119,11 +1185,29 @@ impl PhysicalTexturePools {
         if states[index].generation() == generation && generation != 0 {
             return;
         }
+        self.note_grass_pair(role, library, index);
         let prior = std::mem::replace(
             &mut self.states_mut(role)[index],
             LogicalState::Fallback { generation },
         );
         let asset = library.asset(index);
+        // Do not pay for an orphaned primary on e.g. a BC-capable device
+        // lacking normalized 16-bit formats. Both planes need the same tier.
+        if asset.is_grass_plane()
+            && (role != TextureRole::Color
+                || !super::texture_descriptor_table::supports_native_material_sampling(device)
+                || !device
+                    .features()
+                    .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+                || ((asset.grass_mode() == Some(GrassMode::Ga24) || asset.scalar.is_some())
+                    && !device
+                        .features()
+                        .contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)))
+        {
+            self.release(prior);
+            stats.fallback_textures += 1;
+            return;
+        }
         let source = asset.native.as_deref();
         let mut native = source.filter(|image| Self::supports(device, image));
         let hdr;
@@ -1151,6 +1235,7 @@ impl PhysicalTexturePools {
         // A bindless-capable but fixed-sampling-limited adapter still uses
         // the indexed physical slot. Avoid allocating a second copy.
         let rgba_bytes = (native.is_none()
+            && !asset.is_grass_plane()
             && super::texture_descriptor_table::supports_native_material_sampling(device))
         .then(|| rgba8_payload_bytes(asset))
         .flatten();

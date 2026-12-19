@@ -2146,6 +2146,55 @@ mod sg16_tests {
     }
 
     #[test]
+    fn grass_ga_surface_reopen_and_hot_reload_retain_one_complete_pair() {
+        use crate::grass_ga::{cook, reference_mips, to_bytes, GrassFormat};
+        use graphon_render::textures::GrassMode;
+        let dir =
+            std::env::temp_dir().join(format!("graphon_grass_ga_surface_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let texture = dir.join("color.ggrass");
+        let file = dir.join("speedtree.gsg");
+        let key = texture.to_string_lossy().replace('\\', "/");
+        let graph = include_str!("../../../../assets/Grass/SpeedTree_GA12.gsg");
+        assert_eq!(graph.matches("assets/Grass/GrassGA12.ggrass").count(), 2);
+        let graph = graph.replace("assets/Grass/GrassGA12.ggrass", &key);
+        std::fs::write(&file, graph).unwrap();
+        let rgba: Vec<_> = (0..16).flat_map(|i| [32, 11 * i, 17, 255]).collect();
+        let m = reference_mips(&rgba, 4, 4, 0.25).unwrap();
+        let save = |f| {
+            std::fs::write(&texture, to_bytes(&cook("color", f, &m).unwrap()).unwrap()).unwrap()
+        };
+        save(GrassFormat::GrassGA12);
+        let mut world = empty_world();
+        world.load_shader_graph(file.to_str().unwrap()).unwrap();
+        let id = world
+            .textures
+            .id_of(&key)
+            .expect("graph loaded native color");
+        let (mode, secondary) = world.textures.grass_binding(id as usize).unwrap();
+        assert_eq!(mode, GrassMode::Ga12);
+        assert!(world.textures_data.id_of(&key).is_none());
+        let old = world.textures.generation(secondary as usize);
+        std::fs::write(&texture, b"broken").unwrap();
+        assert!(world
+            .reimport_texture(&dir, "color.ggrass", &texture)
+            .is_err());
+        assert_eq!(world.textures.generation(secondary as usize), old);
+        save(GrassFormat::GrassGA24);
+        world
+            .reimport_texture(&dir, "color.ggrass", &texture)
+            .unwrap();
+        assert_eq!(world.textures.id_of(&key), Some(id));
+        assert_eq!(
+            world.textures.grass_binding(id as usize),
+            Some((GrassMode::Ga24, secondary))
+        );
+        assert_ne!(world.textures.generation(secondary as usize), old);
+        assert!(world.textures_data.id_of(&key).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn free_graph_typed_volume_asset_reopens_without_manual_library_seed() {
         let dir = std::env::temp_dir().join(format!("graphon_free_volume_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

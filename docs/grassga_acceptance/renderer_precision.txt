@@ -1,0 +1,24 @@
+GraphonEngine GrassGA renderer verification (Debug profile, DESKTOP-RGJ9LTB)
+
+running 4 tests
+test resources::native_material_shader::tests::only_typed_material_array_image_operations_are_rewritten ... ok
+test resources::native_material_shader::tests::typed_load_routes_unsigned_coordinates_layer_and_mip ... ok
+test resources::native_material_shader::tests::typed_offsets_and_gather_validate ... ok
+test resources::texture_descriptor_table::tests::grass_pair_descriptor_roundtrip_preserves_native_format ... ok
+
+
+running 2 tests
+test resources::native_material_shader::tests::native_material_stock_pipeline_gpu_smoke ... ok
+test resources::texture_descriptor_table::tests::gpu_bindless_bc_sampling_and_fallback ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1074 filtered out; finished in 3.28s
+
+cargo test --locked -p graphon_render --lib -j 8 grass_pair_native_pixels_gpu -- --ignored --nocapture --test-threads=1
+running 1 test
+NVIDIA GeForce RTX 4070 Ti/Vulkan: GrassGA load mip0 / offset sample mip1 / trilinear 0.5 / grad mip1 = [1.0, 0.1254902
+, 1.0, 0.7529412, 1.0, 0.5019608, 1.0, 0.2509804, 1.0, 0.3137255, 1.0, 0.5019608, 1.0, 0.5019608, 1.0, 0.2509804, 0.992
+1875, 0.071107045, 0.9921875, 0.5019608, 0.9921875, 0.67110705, 0.9921875, 0.2509804, 0.9921875, 0.37111467, 0.9921875,
+ 0.3764706, 0.9921875, 0.67110705, 0.9921875, 0.2509804, 1.0, 1.0, 1.0, 1.0, 0.9921875, 0.0, 0.9921875, 0.5019608, 0.99
+21875, 0.0, 0.9921875, 0.2509804, 0.9921875, 0.0, 0.9921875, 0.3764706, 0.9921875, 0.0, 0.9921875, 0.2509804]
+test resources::native_material_shader::helper_gpu::grass_pair_native_pixels_gpu ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1075 filtered out; finished in 2.30s
