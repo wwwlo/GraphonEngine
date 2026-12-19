@@ -1,5 +1,6 @@
 //! Independent conservative MAX hierarchy; never reads depth_merged.
 use super::frame_init::pipeline_layout;
+use super::mip_chain::{DepthMipChain, MipLabels, MipPassLayout};
 use super::*;
 
 pub(crate) struct OcclusionHiZ {
@@ -27,7 +28,9 @@ impl OcclusionHiZ {
             sample_count: 1,
             dimension: TextureDimension::D2,
             format: TextureFormat::R32Float,
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::STORAGE_BINDING
+                | super::mip_chain::gpu_test_copy_usage(),
             view_formats: &[],
         });
         let view = texture.create_view(&TextureViewDescriptor::default());
@@ -118,32 +121,36 @@ impl OcclusionHiZ {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn texture(&self) -> &Texture {
+        &self._texture
+    }
+
     pub(crate) fn levels(&self) -> usize {
         self.down_groups.len() + 1
     }
 
-    pub(crate) fn run(
+    pub(crate) fn run<'stamp>(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        stamps: Vec<Option<wgpu::ComputePassTimestampWrites<'_>>>,
+        stamps: impl IntoIterator<Item = Option<wgpu::ComputePassTimestampWrites<'stamp>>>,
+        layout: MipPassLayout,
     ) {
-        let mut stamps = stamps.into_iter();
-        for (level, group) in std::iter::once(&self.seed_group)
-            .chain(self.down_groups.iter())
-            .enumerate()
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("occlusion MAX Hi-Z mip"),
-                timestamp_writes: stamps.next().flatten(),
-            });
-            pass.set_pipeline(if level == 0 { &self.seed } else { &self.down });
-            pass.set_bind_group(0, group, &[]);
-            pass.dispatch_workgroups(
-                (self.size.0 >> level).max(1).div_ceil(8),
-                (self.size.1 >> level).max(1).div_ceil(8),
-                1,
-            );
+        DepthMipChain {
+            size: self.size,
+            seed: (&self.seed, &self.seed_group),
+            down: (&self.down, &self.down_groups),
         }
+        .encode(
+            encoder,
+            MipLabels {
+                chain: "occlusion MAX Hi-Z",
+                seed: "occlusion MAX Hi-Z mip",
+                down: "occlusion MAX Hi-Z mip",
+            },
+            stamps,
+            layout,
+        );
     }
 }
 

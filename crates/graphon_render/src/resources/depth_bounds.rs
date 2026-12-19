@@ -1,5 +1,6 @@
 //! Conservative min/max depth hierarchy, shared implementation for opaque and merged depth.
 use super::frame_init::pipeline_layout;
+use super::mip_chain::{DepthMipChain, MipLabels, MipPassLayout};
 use super::*;
 
 pub(crate) struct DepthBounds {
@@ -25,7 +26,9 @@ impl DepthBounds {
             sample_count: 1,
             dimension: TextureDimension::D2,
             format: TextureFormat::Rg32Float,
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::STORAGE_BINDING
+                | super::mip_chain::gpu_test_copy_usage(),
             view_formats: &[],
         });
         let view = texture.create_view(&TextureViewDescriptor::default());
@@ -44,6 +47,11 @@ impl DepthBounds {
             size,
             mips,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn texture(&self) -> &Texture {
+        &self._texture
     }
 }
 
@@ -155,21 +163,27 @@ impl BoundsPipelines {
         groups: &BoundsGroups,
         size: (u32, u32),
     ) {
-        for (level, group) in std::iter::once(&groups.seed)
-            .chain(groups.down.iter())
-            .enumerate()
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("depth bounds mip"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(if level == 0 { &self.seed } else { &self.down });
-            pass.set_bind_group(0, group, &[]);
-            pass.dispatch_workgroups(
-                (size.0 >> level).max(1).div_ceil(8),
-                (size.1 >> level).max(1).div_ceil(8),
-                1,
-            );
+        self.mip_chain(groups, size).encode(
+            encoder,
+            MipLabels {
+                chain: "min max depth bounds",
+                seed: "depth bounds mip",
+                down: "depth bounds mip",
+            },
+            std::iter::empty(),
+            MipPassLayout::for_timer(None),
+        );
+    }
+
+    pub(super) fn mip_chain<'a>(
+        &'a self,
+        groups: &'a BoundsGroups,
+        size: (u32, u32),
+    ) -> DepthMipChain<'a> {
+        DepthMipChain {
+            size,
+            seed: (&self.seed, &groups.seed),
+            down: (&self.down, &groups.down),
         }
     }
 }

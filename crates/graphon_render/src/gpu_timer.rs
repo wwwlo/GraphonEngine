@@ -70,6 +70,8 @@ pub struct GpuTimerFrame<'a> {
     /// Число query-слотов (включая end-слоты): переполнение — пасс без
     /// тайминга (в отчёте пара None).
     pub capacity: u32,
+    /// Optional device capability for timing dispatches within a compute pass.
+    pub supports_inside_passes: bool,
 }
 
 /// Preparation commands use the same query set, but are not render stages.
@@ -196,6 +198,7 @@ fn observed_duration(begin: u64, end: u64, period_ns: f32) -> Option<f32> {
 /// копию следующего кадра.
 pub struct GpuTimer {
     query_set: QuerySet,
+    supports_inside_passes: bool,
     /// Query-слотов выделено (2 на пасс).
     capacity: u32,
     /// Куда resolve'им query-set кадра (GPU-only).
@@ -267,6 +270,9 @@ impl GpuTimer {
         });
         GpuTimer {
             query_set,
+            supports_inside_passes: device
+                .features()
+                .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES),
             capacity,
             resolve,
             staging,
@@ -371,6 +377,7 @@ impl GpuTimer {
             query_set: &self.query_set,
             cursor: &self.used,
             capacity: self.capacity,
+            supports_inside_passes: self.supports_inside_passes,
         }
     }
 
@@ -396,21 +403,29 @@ impl GpuTimer {
         self.finish_frame_tagged(encoder, keys, None);
     }
 
+    /// Called only after all stage ranges have stopped allocating timestamp
+    /// pairs. Reset a discarded frame before creating a standalone resolve CB.
+    pub(crate) fn skip_uncollectable_frame(&mut self) -> Option<&'static str> {
+        if self.used_slots() == 0 {
+            Some("no_pairs")
+        } else if self.map_armed.is_some() || self.mapped_slot.is_some() {
+            self.used.store(0, Ordering::Relaxed);
+            Some("collector_busy")
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn finish_frame_tagged(
         &mut self,
         encoder: &mut CommandEncoder,
         keys: Vec<crate::render_graph::PassKey>,
         origin: Option<(u64, u64)>,
     ) -> &'static str {
-        let used = self.used.load(Ordering::Relaxed);
-        if used == 0 {
-            return "no_pairs";
+        if let Some(status) = self.skip_uncollectable_frame() {
+            return status;
         }
-        if self.map_armed.is_some() || self.mapped_slot.is_some() {
-            // Слот кандидат занят: ждём подъёма прошлых.
-            self.used.store(0, Ordering::Relaxed);
-            return "collector_busy";
-        }
+        let used = self.used_slots();
         let slot = self.slot;
         encoder.resolve_query_set(&self.query_set, 0..used, &self.resolve, 0);
         encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.staging[slot], 0, used as u64 * 8);

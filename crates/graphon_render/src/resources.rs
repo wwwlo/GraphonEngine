@@ -68,6 +68,7 @@ mod groups;
 /// shadows + pt_temporal + sky + gi_accum + shadow_params + gtao + viewport.
 // === этап R2: механический вынос без изменения логики ===
 mod layout;
+pub(crate) mod mip_chain;
 mod occlusion_hiz;
 pub mod physical_texture_pools;
 pub mod texture_descriptor_table;

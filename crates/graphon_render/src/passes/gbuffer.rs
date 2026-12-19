@@ -220,6 +220,24 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
     // (меш, уровень). Скин-меши — skinned-пайплайном со второй записью.
     for m in 0..ctx.snapshot.meshes.len() {
         let mesh_id = crate::mesh::MeshId(m as u32);
+        let lod_count = ctx.snapshot.meshes.asset(mesh_id).lod_count();
+        let mut draws = (0..lod_count.min(resources::CULL_LOD_MAX as usize))
+            .map(|lod| {
+                (
+                    lod,
+                    ctx.resources
+                        .cull_bucket_populated(m, lod, CullRegion::Opaque),
+                    include_forward
+                        && ctx
+                            .resources
+                            .cull_bucket_populated(m, lod, CullRegion::Forward),
+                )
+            })
+            .filter(|&(_, opaque, forward)| opaque || forward)
+            .peekable();
+        if draws.peek().is_none() {
+            continue;
+        }
         let gpu = ctx.resources.mesh(mesh_id);
         let tess = ctx.resources.tess_state(mesh_id);
         let (geometry, _) = ctx.resources.geometry(m, 0);
@@ -227,13 +245,7 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
             Some(_) => pass.set_pipeline(prepass_skinned),
             None => pass.set_pipeline(prepass),
         }
-        // Слоты (меш, уровень): уровни сверх lod_count пустые — как у gbuffer.
-        let lod_count = ctx
-            .snapshot
-            .meshes
-            .asset(crate::mesh::MeshId(m as u32))
-            .lod_count();
-        for l in 0..lod_count.min(crate::resources::CULL_LOD_MAX as usize) {
+        for (l, opaque, forward) in draws {
             if let Some(skin) = &gpu.skin_buffer {
                 pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
                 pass.set_vertex_buffer(1, skin.slice(..));
@@ -241,10 +253,7 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
             } else {
                 set_mesh_buffers(&mut pass, gpu, tess, l);
             }
-            if ctx
-                .resources
-                .cull_bucket_populated(m, l, CullRegion::Opaque)
-            {
+            if opaque {
                 pass.set_bind_group(
                     1,
                     geometry,
@@ -263,11 +272,7 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
                     },
                 );
             }
-            if include_forward
-                && ctx
-                    .resources
-                    .cull_bucket_populated(m, l, CullRegion::Forward)
-            {
+            if forward {
                 pass.set_bind_group(
                     1,
                     geometry,
@@ -446,6 +451,18 @@ fn set_mesh_buffers<'a>(
     }
 }
 
+/// Only prune proven empty regions. Visibility and selected LOD remain GPU
+/// results; two-phase reserves an upper bound for every live LOD.
+pub(super) fn canonical_draw_lods(
+    resources: &resources::FrameResources,
+    mesh: usize,
+    lod_count: usize,
+    region: CullRegion,
+) -> impl Iterator<Item = usize> + '_ {
+    (0..lod_count.min(resources::CULL_LOD_MAX as usize))
+        .filter(move |&lod| resources.cull_bucket_populated(mesh, lod, region))
+}
+
 /// Заполнение GBuffer списком `Opaque`.
 pub fn run(ctx: &mut FrameContext) {
     draw_gbuffer(ctx, None);
@@ -565,7 +582,6 @@ fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
         multiview_mask: None,
     });
 
-    pass.set_pipeline(&ctx.resources.gbuffer_pipeline);
     pass.set_bind_group(
         0,
         replay
@@ -585,6 +601,16 @@ fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
     // в MRT0), SG-варианты тоже рисуются им же (см. цикл ниже).
     for m in 0..ctx.snapshot.meshes.len() {
         let mesh_id = crate::mesh::MeshId(m as u32);
+        let mut lods = canonical_draw_lods(
+            &ctx.resources,
+            m,
+            ctx.snapshot.meshes.asset(mesh_id).lod_count(),
+            CullRegion::Opaque,
+        )
+        .peekable();
+        if lods.peek().is_none() {
+            continue;
+        }
         let gpu = ctx.resources.mesh(mesh_id);
         // Тесселяция: слот 0 меша с состоянием — тесселированные буферы;
         // слоты 1.. — запечённые уровни 0.. в базовых буферах. Прозрачные
@@ -610,14 +636,7 @@ fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
                 });
             }
         }
-        // Слоты (меш, уровень) (49d): уровни сверх lod_count пустые
-        // (indexCount = 0) — диспатчим только существующие.
-        let lod_count = ctx
-            .snapshot
-            .meshes
-            .asset(crate::mesh::MeshId(m as u32))
-            .lod_count();
-        for l in 0..lod_count.min(crate::resources::CULL_LOD_MAX as usize) {
+        for l in lods {
             if let Some(skin) = &gpu.skin_buffer {
                 pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
                 pass.set_vertex_buffer(1, skin.slice(..));
@@ -645,6 +664,16 @@ fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
     if !overriding && ctx.snapshot.has_forward {
         for m in 0..ctx.snapshot.meshes.len() {
             let mesh_id = crate::mesh::MeshId(m as u32);
+            let mut lods = canonical_draw_lods(
+                &ctx.resources,
+                m,
+                ctx.snapshot.meshes.asset(mesh_id).lod_count(),
+                CullRegion::Forward,
+            )
+            .peekable();
+            if lods.peek().is_none() {
+                continue;
+            }
             let gpu = ctx.resources.mesh(mesh_id);
             let tess = ctx.resources.tess_state(mesh_id);
             let (geometry, _) = ctx.resources.geometry(m, 0);
@@ -659,12 +688,7 @@ fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
                     pass.set_pipeline(&ctx.resources.gbuffer_fill_pipeline);
                 }
             }
-            let lod_count = ctx
-                .snapshot
-                .meshes
-                .asset(crate::mesh::MeshId(m as u32))
-                .lod_count();
-            for l in 0..lod_count.min(crate::resources::CULL_LOD_MAX as usize) {
+            for l in lods {
                 if gpu.skin_buffer.is_none() {
                     set_mesh_buffers(&mut pass, gpu, tess, l);
                 }

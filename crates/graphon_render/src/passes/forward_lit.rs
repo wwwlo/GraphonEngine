@@ -60,10 +60,19 @@ pub fn run(ctx: &mut FrameContext) {
     // пайплайнов, fs_forward сэмплирует её для depth-fade). SG-варианты
     // переключают группу 3 на текущие диагностические ресурсы VGSF.
     pass.set_bind_group(3, ctx.resources.fade_group(), &[]);
-    // GPU-driven: тот же цикл (меш, LOD), что у gbuffer, но регион Forward и
-    // пайплайны forward-шейдинга. Пустые списки — дешёвые пустые дро.
+    // GPU-driven: the CPU only removes slots with no allocated membership.
     for m in 0..ctx.snapshot.meshes.len() {
         let mesh_id = crate::mesh::MeshId(m as u32);
+        let mut lods = super::gbuffer::canonical_draw_lods(
+            &ctx.resources,
+            m,
+            ctx.snapshot.meshes.asset(mesh_id).lod_count(),
+            CullRegion::Forward,
+        )
+        .peekable();
+        if lods.peek().is_none() {
+            continue;
+        }
         let gpu = ctx.resources.mesh(mesh_id);
         let tess = ctx.resources.tess_state(mesh_id);
         let (geometry, _) = ctx.resources.geometry(m, 0);
@@ -78,12 +87,7 @@ pub fn run(ctx: &mut FrameContext) {
                 pass.set_pipeline(&ctx.resources.forward_lit_pipeline);
             }
         }
-        let lod_count = ctx
-            .snapshot
-            .meshes
-            .asset(crate::mesh::MeshId(m as u32))
-            .lod_count();
-        for l in 0..lod_count.min(crate::resources::CULL_LOD_MAX as usize) {
+        for l in lods {
             if gpu.skin_buffer.is_none() {
                 set_mesh_buffers(&mut pass, gpu, tess, l);
             }

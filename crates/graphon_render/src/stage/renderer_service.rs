@@ -116,7 +116,19 @@ pub struct EncodeBreakdown {
     pub encoder_create_ms: f32,
     pub stage_loop_ms: f32,
     pub timer_finish_ms: f32,
+    /// Sum of finish durations (all stage encoders and, if present, timer tail).
+    /// Parallel ranges overlap; use stages_wall_ms for the elapsed frame cost.
     pub encoder_finish_ms: f32,
+    pub encoder_finish_max_ms: f32,
+    pub encoder_range_finish_ms: [f32; MAX_ENCODE_THREADS],
+    pub encoder_timer_tail_finish_ms: f32,
+    pub encoder_spawn_ms: f32,
+    pub encoder_join_ms: f32,
+    pub encode_ranges: usize,
+    pub encode_parallel: bool,
+    /// Graphics/compute CBs from the stage loop, including a separate timer tail.
+    /// Excludes upload/preparation/egui CBs.
+    pub scene_encoder_count: usize,
     pub report_merge_ms: f32,
     pub gpu_assign_ms: f32,
     pub tail_ms: f32,

@@ -1217,6 +1217,17 @@ const FRAME_DETAIL_COLUMNS: [&str; 41] = [
     "graph_bucket_ms",
 ];
 
+// Appended after the existing WebRay block to preserve older column positions.
+const ENCODER_DETAIL_COLUMNS: [&str; 7] = [
+    "encode_ranges",
+    "encode_parallel",
+    "scene_encoder_count",
+    "encoder_finish_max_ms",
+    "encoder_spawn_ms",
+    "encoder_join_ms",
+    "encoder_timer_tail_finish_ms",
+];
+
 /// CSV истории (чистая часть для тестов): заголовок + строка на сэмпл,
 /// разделитель «;» (русский Excel), точка в десятичных дробях. После
 /// агрегатов — CPU-мс стадий (`st_<имя>`) и затем GPU-мс (`st_<имя>_gpu`;
@@ -1434,6 +1445,13 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
         out.push_str(name);
     }
     webray_csv::header(&mut out);
+    for column in ENCODER_DETAIL_COLUMNS {
+        out.push(';');
+        out.push_str(column);
+    }
+    for i in 0..graphon_render::stage::EncodeBreakdown::default().encoder_range_finish_ms.len() {
+        out.push_str(&format!(";encoder_range_{i}_finish_ms"));
+    }
     out.push('\n');
     for s in history.iter() {
         out.push_str(&format!(
@@ -1684,6 +1702,19 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
             p.spread_deferred_objects, p.quiet_objects
         ));
         webray_csv::row(&mut out, s);
+        out.push_str(&format!(
+            ";{};{};{};{:.3};{:.3};{:.3};{:.3}",
+            encode.encode_ranges,
+            u8::from(encode.encode_parallel),
+            encode.scene_encoder_count,
+            encode.encoder_finish_max_ms,
+            encode.encoder_spawn_ms,
+            encode.encoder_join_ms,
+            encode.encoder_timer_tail_finish_ms,
+        ));
+        for ms in encode.encoder_range_finish_ms {
+            out.push_str(&format!(";{ms:.3}"));
+        }
         out.push('\n');
     }
     out
@@ -2139,11 +2170,15 @@ mod tests {
     fn csv_export_format() {
         let mut h = ProfilerHistory::new(4);
         h.set_capacity(4);
-        h.push(FrameSample::from_report(
-            &report_with_stages(7, &[1.0]),
-            16.5,
-            1.25,
-        ));
+        let mut report = report_with_stages(7, &[1.0]);
+        report.encode_parts.encode_ranges = 2;
+        report.encode_parts.encode_parallel = true;
+        report.encode_parts.scene_encoder_count = 3;
+        report.encode_parts.encoder_finish_ms = 2.125;
+        report.encode_parts.encoder_finish_max_ms = 1.250;
+        report.encode_parts.encoder_range_finish_ms[..2].copy_from_slice(&[1.250, 0.750]);
+        report.encode_parts.encoder_timer_tail_finish_ms = 0.125;
+        h.push(FrameSample::from_report(&report, 16.5, 1.25));
         h.push(FrameSample::from_report(
             &report_with_stages(8, &[2.0]),
             17.0,
@@ -2179,7 +2214,10 @@ mod tests {
             stages_start
                 + topo.passes.len() * 2
                 + RT_DETAIL_COLUMNS.len()
-                + CLOTH_DETAIL_COLUMNS.len() + webray_csv::COLUMNS.len(),
+                + CLOTH_DETAIL_COLUMNS.len()
+                + webray_csv::COLUMNS.len()
+                + ENCODER_DETAIL_COLUMNS.len()
+                + graphon_render::stage::EncodeBreakdown::default().encoder_range_finish_ms.len(),
             "колонки CPU и GPU на каждую стадию"
         );
         for (i, pass) in topo.passes.iter().enumerate() {
@@ -2204,6 +2242,22 @@ mod tests {
             (first[stages_start + 1].parse::<f32>().unwrap() - 0.0).abs() < 1e-3,
             "стадии вне stage_count — 0"
         );
+        let encode_start = cloth_start + CLOTH_DETAIL_COLUMNS.len() + webray_csv::COLUMNS.len();
+        assert_eq!(
+            &header[encode_start..encode_start + ENCODER_DETAIL_COLUMNS.len()],
+            &ENCODER_DETAIL_COLUMNS
+        );
+        assert_eq!(header.last(), Some(&"encoder_range_7_finish_ms"));
+        let field = |name| first[header.iter().position(|&n| n == name).unwrap()];
+        assert_eq!(field("encode_ranges"), "2");
+        assert_eq!(field("encode_parallel"), "1");
+        assert_eq!(field("scene_encoder_count"), "3");
+        assert_eq!(field("encoder_finish_ms"), "2.125");
+        assert_eq!(field("encoder_finish_max_ms"), "1.250");
+        assert_eq!(field("encoder_timer_tail_finish_ms"), "0.125");
+        assert_eq!(field("encoder_range_0_finish_ms"), "1.250");
+        assert_eq!(field("encoder_range_1_finish_ms"), "0.750");
+        assert_eq!(field("encoder_range_2_finish_ms"), "0.000");
         assert!(lines[2].starts_with("8;"));
         // Пустая история — только заголовок, без паники.
         let empty = csv_of(&ProfilerHistory::new(4));

@@ -7,8 +7,50 @@
 //! (Z-пэд покрывает кастеров за кадром) и флагу cast_shadows (38a).
 
 use crate::draw_list::SHADOW_CASCADES;
-use crate::mesh::MeshId;
+use crate::mesh::{GpuMesh, MeshId};
+use crate::resources::TessGpuState;
 use crate::stage::FrameContext;
+
+/// Whole-buffer bindings within one mesh-draw loop. Nothing survives a pass
+/// boundary or an untracked draw (particles and other paths bind their own).
+#[derive(Default)]
+struct ShadowMeshBindings<'a> {
+    vertices: Option<&'a wgpu::Buffer>,
+    skin: Option<&'a wgpu::Buffer>,
+    indices: Option<&'a wgpu::Buffer>,
+}
+
+impl<'a> ShadowMeshBindings<'a> {
+    fn bind(
+        &mut self,
+        pass: &mut wgpu::RenderPass<'_>,
+        gpu: &'a GpuMesh,
+        tess: Option<&'a TessGpuState>,
+    ) {
+        let (vertices, indices) = match tess.filter(|_| gpu.skin_buffer.is_none()) {
+            Some(st) if st.stage2_active => (
+                st.vertex_buffer2.as_ref().expect("stage2 active vertices"),
+                st.index_buffer2.as_ref().expect("stage2 active indices"),
+            ),
+            Some(st) => (&st.vertex_buffer, &st.index_buffer),
+            None => (&gpu.vertex_buffer, &gpu.index_buffer),
+        };
+        if !self.vertices.is_some_and(|old| std::ptr::eq(old, vertices)) {
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            self.vertices = Some(vertices);
+        }
+        if let Some(skin) = &gpu.skin_buffer {
+            if !self.skin.is_some_and(|old| std::ptr::eq(old, skin)) {
+                pass.set_vertex_buffer(1, skin.slice(..));
+                self.skin = Some(skin);
+            }
+        }
+        if !self.indices.is_some_and(|old| std::ptr::eq(old, indices)) {
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            self.indices = Some(indices);
+        }
+    }
+}
 
 /// CPU-бакеты SG-инстансов (per-графный срез альфы в тенях): единственный
 /// путь SG в атлас — cs_shadow_cull их из списков отсекает (params2.z).
@@ -31,6 +73,8 @@ pub(crate) fn draw_sg_buckets(
     } else {
         0
     };
+    let mut bindings = ShadowMeshBindings::default();
+    let mut vp_bound = false;
     for (draw_index, gd) in resources.shadow_graph_draws().iter().enumerate() {
         if !resources.shadow_graph_visible(draw_index, volume_index) {
             continue;
@@ -64,43 +108,18 @@ pub(crate) fn draw_sg_buckets(
                 &resources.shadow_sg_default_point_skinned_pipeline,
             ),
         };
-        let tess = resources.tess_state(MeshId(gd.mesh));
-        match (&gpu.skin_buffer, tess) {
-            (Some(skin), _) => {
-                pass.set_pipeline(ps);
-                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                pass.set_vertex_buffer(1, skin.slice(..));
-                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            }
-            (None, Some(st)) if gd.lod == 0 => {
-                // Тесселяция: уровень 0 — тесселированные буферы (encode
-                // масштабировал диапазон бакета под них).
-                pass.set_pipeline(p);
-                let (vb, ib) = if st.stage2_active {
-                    (
-                        st.vertex_buffer2
-                            .as_ref()
-                            .expect("stage2_active — буферы есть"),
-                        st.index_buffer2
-                            .as_ref()
-                            .expect("stage2_active — буферы есть"),
-                    )
-                } else {
-                    (&st.vertex_buffer, &st.index_buffer)
-                };
-                pass.set_vertex_buffer(0, vb.slice(..));
-                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-            }
-            (None, _) => {
-                pass.set_pipeline(p);
-                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            }
+        pass.set_pipeline(if gpu.skin_buffer.is_some() { ps } else { p });
+        let tess = (gd.lod == 0)
+            .then(|| resources.tess_state(MeshId(gd.mesh)))
+            .flatten();
+        bindings.bind(pass, gpu, tess);
+        // All SG shadow variants (including fallback and skinned) use the
+        // same group-0 VP layout and offsets for this cascade/point face.
+        // Set it on the first actual draw, after the canonical meshes.
+        if !vp_bound {
+            pass.set_bind_group(0, vp_group, &[sel_offset, 0]);
+            vp_bound = true;
         }
-        // Группа 0: point VS читает sel своего огня; shadow_list шаблон
-        // не читает (CPU-дро идёт по cull-слоту) — offset 0. Группа 1:
-        // регион списка + страница параметров бакета.
-        pass.set_bind_group(0, vp_group, &[sel_offset, 0]);
         pass.set_bind_group(1, geom_group, &[gd.byte_offset, gd.params_offset]);
         pass.draw_indexed(
             gd.first_index..gd.first_index + gd.index_count,
@@ -175,6 +194,7 @@ pub fn run(ctx: &mut FrameContext) {
         // маппит их в слоты той же таблицей, что cs_shadow_cull.
         let pairs = ctx.resources.shadow_draw_pairs();
         let (section_base, total_slots) = ctx.resources.frame_shadow_slots();
+        let mut bindings = ShadowMeshBindings::default();
         for (mesh_i, locals) in pairs {
             let gpu = ctx.resources.mesh(MeshId(*mesh_i as u32));
             // Уровень дро слота (encode): 0 у каскадов = тесселированный
@@ -187,45 +207,12 @@ pub fn run(ctx: &mut FrameContext) {
                 let slot_lod = ctx
                     .resources
                     .shadow_slot_lod(cascade, slot, total_slots as usize);
-                match &gpu.skin_buffer {
-                    Some(skin) => {
-                        pass.set_pipeline(&ctx.resources.shadow_skinned_pipeline);
-                        pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                        pass.set_vertex_buffer(1, skin.slice(..));
-                        pass.set_index_buffer(
-                            gpu.index_buffer.slice(..),
-                            wgpu::IndexFormat::Uint32,
-                        );
-                    }
-                    None => {
-                        pass.set_pipeline(&ctx.resources.shadow_pipeline);
-                        match (slot_lod, tess) {
-                            (0, Some(st)) => {
-                                let (vb, ib) = if st.stage2_active {
-                                    (
-                                        st.vertex_buffer2
-                                            .as_ref()
-                                            .expect("stage2_active — буферы есть"),
-                                        st.index_buffer2
-                                            .as_ref()
-                                            .expect("stage2_active — буферы есть"),
-                                    )
-                                } else {
-                                    (&st.vertex_buffer, &st.index_buffer)
-                                };
-                                pass.set_vertex_buffer(0, vb.slice(..));
-                                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                            }
-                            _ => {
-                                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                                pass.set_index_buffer(
-                                    gpu.index_buffer.slice(..),
-                                    wgpu::IndexFormat::Uint32,
-                                );
-                            }
-                        }
-                    }
-                }
+                pass.set_pipeline(if gpu.skin_buffer.is_some() {
+                    &ctx.resources.shadow_skinned_pipeline
+                } else {
+                    &ctx.resources.shadow_pipeline
+                });
+                bindings.bind(&mut pass, gpu, tess.filter(|_| slot_lod == 0));
                 pass.set_bind_group(
                     0,
                     vp_group,

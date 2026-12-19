@@ -244,6 +244,25 @@ pub(crate) struct RangeEncoder<'a> {
     compute_timestamps: bool,
 }
 
+#[derive(Default)]
+struct RangeTiming {
+    create_ms: f32,
+    record_ms: f32,
+    finish_ms: f32,
+}
+
+impl EncodeBreakdown {
+    fn record_encoder_range(&mut self, index: usize, timing: RangeTiming) {
+        self.encoder_create_ms += timing.create_ms;
+        self.stage_loop_ms += timing.record_ms;
+        self.encoder_finish_ms += timing.finish_ms;
+        self.encoder_finish_max_ms = self.encoder_finish_max_ms.max(timing.finish_ms);
+        if let Some(slot) = self.encoder_range_finish_ms.get_mut(index) {
+            *slot = timing.finish_ms;
+        }
+    }
+}
+
 impl RangeEncoder<'_> {
     /// Кодирование одного непрерывного диапазона стадий в энкодер.
     ///
@@ -380,13 +399,12 @@ impl RangeEncoder<'_> {
         render_scale: f32,
         scene_changed: bool,
         label: &str,
-    ) -> (
-        CommandBuffer,
-        crate::render_graph::FrameReport,
-        RangeSideEffects,
-    ) {
+    ) -> (EncodedRange, RangeTiming) {
+        let start = Instant::now();
         let mut encoder =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
+        let create_ms = start.elapsed().as_secs_f32() * 1000.0;
+        let start = Instant::now();
         let (report, effects) = self.encode_stage_range(
             plan,
             range,
@@ -398,7 +416,17 @@ impl RangeEncoder<'_> {
             render_scale,
             scene_changed,
         );
-        (encoder.finish(), report, effects)
+        let record_ms = start.elapsed().as_secs_f32() * 1000.0;
+        let start = Instant::now();
+        let cb = encoder.finish();
+        (
+            EncodedRange::Graphics(cb, report, effects),
+            RangeTiming {
+                create_ms,
+                record_ms,
+                finish_ms: start.elapsed().as_secs_f32() * 1000.0,
+            },
+        )
     }
 
     /// Native async compute: один compute-сегмент (`ssao`) кодируется в
@@ -420,13 +448,12 @@ impl RangeEncoder<'_> {
         render_scale: f32,
         scene_changed: bool,
         label: &str,
-    ) -> (
-        wgpu::ComputeCommandBuffer,
-        crate::render_graph::FrameReport,
-        RangeSideEffects,
-    ) {
+    ) -> (EncodedRange, RangeTiming) {
+        let start = Instant::now();
         let mut encoder =
             compute.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
+        let create_ms = start.elapsed().as_secs_f32() * 1000.0;
+        let start = Instant::now();
         // Тот же RESOURCE-layout, что выставлен в конце D0: read-read с D1
         // безопасен только при совпадающих состояниях.
         if !self.dither_async {
@@ -508,7 +535,17 @@ impl RangeEncoder<'_> {
         }
         let report = std::mem::take(&mut ctx.report);
         let effects = std::mem::take(&mut ctx.side_effects);
-        (encoder.finish(), report, effects)
+        let record_ms = start.elapsed().as_secs_f32() * 1000.0;
+        let start = Instant::now();
+        let cb = encoder.finish();
+        (
+            EncodedRange::Compute(cb, report, effects),
+            RangeTiming {
+                create_ms,
+                record_ms,
+                finish_ms: start.elapsed().as_secs_f32() * 1000.0,
+            },
+        )
     }
 }
 
@@ -2883,17 +2920,20 @@ impl Renderer {
         // курсор пар финален лишь после join всех диапазонов.
         let mut timer_tail: Option<CommandBuffer> = None;
         self.last_encode_breakdown.range_setup_ms = ranges_started.elapsed().as_secs_f32() * 1000.0;
+        self.last_encode_breakdown.encode_ranges = plan.len();
+        self.last_encode_breakdown.encode_parallel = plan.parallel;
 
         if plan.parallel {
             // Native compute-сегмент несовместим с параллельным планом:
             // split-путь всегда sequential (parallel=false).
             debug_assert!(compute_range.is_none());
             let ranges = &plan.ranges;
-            let results: Vec<_> = {
+            let (results, spawn_ms, join_ms) = {
                 let renderer = self.range_encoder(gpu_active);
                 let view = &renderer;
                 std::thread::scope(|scope| {
                     // Первый диапазон кодирует сам рендер-поток — он не простаивает.
+                    let start = Instant::now();
                     let mut handles = Vec::with_capacity(ranges.len().saturating_sub(1));
                     for (i, range) in ranges.iter().enumerate().skip(1) {
                         let range = range.clone();
@@ -2913,6 +2953,7 @@ impl Renderer {
                             )
                         }));
                     }
+                    let spawn_ms = start.elapsed().as_secs_f32() * 1000.0;
                     let mut out = Vec::with_capacity(ranges.len());
                     if let Some(first) = ranges.first() {
                         out.push(renderer.encode_range_into_buffer(
@@ -2930,6 +2971,7 @@ impl Renderer {
                     }
                     // Panic воркера всплывает здесь: частичного submit не будет
                     // (submit делает вызывающий после возврата всех буферов).
+                    let start = Instant::now();
                     for handle in handles {
                         out.push(
                             handle
@@ -2937,22 +2979,36 @@ impl Renderer {
                                 .expect("энкод диапазона стадий паникнул — кадр не отправлен"),
                         );
                     }
-                    out
+                    let join_ms = start.elapsed().as_secs_f32() * 1000.0;
+                    (out, spawn_ms, join_ms)
                 })
             };
-            encoded = results
-                .into_iter()
-                .map(|(cb, report, effects)| EncodedRange::Graphics(cb, report, effects))
-                .collect();
-            if gpu_active && self.gpu_timer.as_ref().is_some_and(|t| t.used_slots() > 0) {
-                let keys = frame_pass_keys(&encoded, &plan.ranges, prep_pairs);
-                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("graphon frame timer tail"),
-                });
-                if let Some(timer) = self.gpu_timer.as_mut() {
+            self.last_encode_breakdown.encoder_spawn_ms = spawn_ms;
+            self.last_encode_breakdown.encoder_join_ms = join_ms;
+            for (i, (range, timing)) in results.into_iter().enumerate() {
+                self.last_encode_breakdown.record_encoder_range(i, timing);
+                encoded.push(range);
+            }
+            if let Some(timer) = self.gpu_timer.as_mut().filter(|_| gpu_active) {
+                if let Some(status) = timer.skip_uncollectable_frame() {
+                    timestamp_status = status;
+                } else {
+                    let start = Instant::now();
+                    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("graphon frame timer tail"),
+                    });
+                    self.last_encode_breakdown.encoder_create_ms +=
+                        start.elapsed().as_secs_f32() * 1000.0;
+                    let start = Instant::now();
+                    let keys = frame_pass_keys(&encoded, &plan.ranges, prep_pairs);
                     timestamp_status = timer.finish_frame_tagged(&mut encoder, keys, Some(origin));
+                    self.last_encode_breakdown.timer_finish_ms += start.elapsed().as_secs_f32() * 1000.0;
+                    let start = Instant::now();
+                    timer_tail = Some(encoder.finish());
+                    let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+                    self.last_encode_breakdown.encoder_timer_tail_finish_ms = elapsed;
+                    self.last_encode_breakdown.encoder_finish_ms += elapsed;
                 }
-                timer_tail = Some(encoder.finish());
             }
         } else {
             let mut pair_keys = prep_pairs;
@@ -2982,7 +3038,7 @@ impl Renderer {
                     renderer.dither_async = dither_async;
                     renderer.compute_timestamps =
                         gpu_active && graphon_gfx::native_compute_timestamps(device);
-                    let (cb, report, effects) = renderer.encode_compute_range(
+                    let (range, timing) = renderer.encode_compute_range(
                         plan,
                         range.clone(),
                         compute.expect("compute_range без compute queue"),
@@ -2995,17 +3051,17 @@ impl Renderer {
                         &format!("graphon frame compute range {i}"),
                     );
                     if gpu_active {
-                        pair_keys.extend(report.pair_keys());
+                        pair_keys.extend(range.report().pair_keys());
                     }
-                    encoded.push(EncodedRange::Compute(cb, report, effects));
+                    self.last_encode_breakdown.record_encoder_range(i, timing);
+                    encoded.push(range);
                     continue;
                 }
                 let encoder_create_start = Instant::now();
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some(&format!("graphon frame range {i}")),
                 });
-                self.last_encode_breakdown.encoder_create_ms +=
-                    encoder_create_start.elapsed().as_secs_f32() * 1000.0;
+                let create_ms = encoder_create_start.elapsed().as_secs_f32() * 1000.0;
                 if i == last {
                     if let (Some(pair), Some(timer)) = (join_pair, self.gpu_timer.as_ref()) {
                         crate::gpu_timer::write_join_stamp(
@@ -3031,8 +3087,7 @@ impl Renderer {
                     render_scale,
                     scene_changed,
                 );
-                self.last_encode_breakdown.stage_loop_ms +=
-                    stage_loop_start.elapsed().as_secs_f32() * 1000.0;
+                let record_ms = stage_loop_start.elapsed().as_secs_f32() * 1000.0;
                 // D0 (graphics prefix) пишет shared-входы; в конце переводим
                 // их в тот же RESOURCE, что выставит C0 — до fan-out.
                 if compute_range.is_some() && !dither_async && i == 0 {
@@ -3066,11 +3121,21 @@ impl Renderer {
                     timer_finish_start.elapsed().as_secs_f32() * 1000.0;
                 let encoder_finish_start = Instant::now();
                 let command = encoder.finish();
-                self.last_encode_breakdown.encoder_finish_ms +=
-                    encoder_finish_start.elapsed().as_secs_f32() * 1000.0;
+                let finish_ms = encoder_finish_start.elapsed().as_secs_f32() * 1000.0;
+                self.last_encode_breakdown.record_encoder_range(
+                    i,
+                    RangeTiming {
+                        create_ms,
+                        record_ms,
+                        finish_ms,
+                    },
+                );
                 encoded.push(EncodedRange::Graphics(command, report, effects));
             }
         }
+
+        self.last_encode_breakdown.scene_encoder_count =
+            encoded.len() + usize::from(timer_tail.is_some());
 
         // Канонический порядок: слияние отчётов по индексу стадии и
         // применение накопленных эффектов (tess pending, env_spec_hash,

@@ -298,6 +298,11 @@ fn run_shadow_capacity_stress(
     // старое 64-КиБ окно на SG-слоте 65 гарантированно вышло бы за буфер.
     snapshot.instances.truncate(base_instance_count);
     let graph = ShaderGraph::new_surface("shadow stress");
+    // Interleave a known-invalid raw variant with working SG casters. It
+    // must use the default point-shadow pipeline with that face's VP group.
+    const FALLBACK_UID: u64 = 33;
+    const BROKEN_SOURCE: &str = "@fragment fn broken(";
+    assert!(graphon_render::shader_code::validate_shader_code(BROKEN_SOURCE).is_err());
     for uid in 1..=66u64 {
         snapshot.surface_graphs.push(SgFrameGraph {
             uid,
@@ -306,10 +311,11 @@ fn run_shadow_capacity_stress(
             params_page: [0.0; SG_PARAMS_PAGE_FLOATS],
             statics: Default::default(),
             identity_hash: uid,
-            code: None,
+            code: (uid == FALLBACK_UID).then(|| BROKEN_SOURCE.into()),
         });
         let mut instance = base.clone();
         instance.material.shader = uid;
+        instance.material.sg_statics_key = 0;
         snapshot.instances.push(instance);
     }
     // Нужен именно теневой SG-путь; основной camera-pass не расходует
@@ -327,7 +333,7 @@ fn run_shadow_capacity_stress(
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");
-    println!("STRESS OK: 66 SG shadow-бакетов, включая слот 65");
+    println!("STRESS OK: 66 SG shadow buckets, including slot 65 and fallback UID {FALLBACK_UID}");
 }
 
 fn contact_benchmark(
