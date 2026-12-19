@@ -135,7 +135,7 @@ fn sg_shadow_cutout(in: VsOutSgShadow, ff: bool) {
     // max(естественный, пол) у альфы среза, иначе тень разойдётся с видом.
     var lod_f = 0.0;
     if (object.params6.y > 0.5) {
-        lod_f = alpha_cut_lod(in.uv, vec2f(textureDimensions(material_tex, 0)));
+        lod_f = alpha_cut_lod(in.uv, vec2f(sg_material_dimensions(material_tex, layer_c, 0u)));
     }
     let tex_a = textureSampleLevel(material_tex, material_sampler, in.uv, layer_c, lod_f).a;
     // Vertex paint (П4): цвет вершины мультиплицирует альфу (как mesh.wgsl).

@@ -813,10 +813,10 @@ fn build_topology() -> Topology {
             internal: true,
         },
         ResourceNode {
-            id: "material_data_tex",
-            title: "Data-массив карт (normal/MR/height)",
-            format: "RGBA8",
-            size_hint: "массив",
+            id: "material_data_pools",
+            title: "Физические пулы карт normal/MR/height",
+            format: "BC / RGBA8 / RGBA16F",
+            size_hint: "по дескрипторам",
             internal: true,
         },
         ResourceNode {
@@ -1017,7 +1017,7 @@ fn build_topology() -> Topology {
     r(
         &mut topo,
         "tessellate",
-        "material_data_tex",
+        "material_data_pools",
         EdgeKind::SameFrame,
     );
     w(&mut topo, "tessellate", "tess_geometry");

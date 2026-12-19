@@ -23,7 +23,7 @@ pub enum NativeMaterialPass {
 /// The engine-owned material slots are identified by their typed Naga
 /// resource declarations. Variable names are not part of their identity.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct MaterialTextureBindings {
+pub(super) struct MaterialTextureBindings {
     color: Option<String>,
     data: Option<String>,
 }
@@ -95,7 +95,7 @@ fn material_texture_bindings_from_module(
             found.data = Some(name.clone());
         }
     }
-    found.color.as_ref()?;
+    found.color.as_ref().or(found.data.as_ref())?;
     Some(found)
 }
 
@@ -149,7 +149,7 @@ fn wgsl_call_open(source: &str, from: usize) -> Option<usize> {
 /// Statement::Call arguments and CallResult source spans. The helper
 /// definition itself is NOT rewritten, and a call forwarding a texture
 /// parameter or a non-material resource is left alone.
-fn collect_typed_triplanar_calls(
+fn collect_typed_material_helper_calls(
     source: &str,
     module: &naga::Module,
     function: &naga::Function,
@@ -170,6 +170,8 @@ fn collect_typed_triplanar_calls(
                     continue;
                 };
                 let (replacement, arity) = match name {
+                    "sg_material_dimensions" => ("graphon_native_dimensions", 3),
+                    "sg_material_levels" => ("graphon_native_levels", 2),
                     "sg_triplanar" => ("graphon_native_triplanar", 7),
                     "sg_triplanar_lod" => ("graphon_native_triplanar_lod", 8),
                     "sg_triplanar_bias" => ("graphon_native_triplanar_bias", 8),
@@ -209,30 +211,31 @@ fn collect_typed_triplanar_calls(
                 rewritten += 1;
             }
             Statement::Block(child) => {
-                rewritten += collect_typed_triplanar_calls(
+                rewritten += collect_typed_material_helper_calls(
                     source, module, function, child, bindings, edits,
                 )?;
             }
             Statement::If { accept, reject, .. } => {
-                rewritten += collect_typed_triplanar_calls(
+                rewritten += collect_typed_material_helper_calls(
                     source, module, function, accept, bindings, edits,
                 )?;
-                rewritten += collect_typed_triplanar_calls(
+                rewritten += collect_typed_material_helper_calls(
                     source, module, function, reject, bindings, edits,
                 )?;
             }
             Statement::Loop {
                 body, continuing, ..
             } => {
-                rewritten +=
-                    collect_typed_triplanar_calls(source, module, function, body, bindings, edits)?;
-                rewritten += collect_typed_triplanar_calls(
+                rewritten += collect_typed_material_helper_calls(
+                    source, module, function, body, bindings, edits,
+                )?;
+                rewritten += collect_typed_material_helper_calls(
                     source, module, function, continuing, bindings, edits,
                 )?;
             }
             Statement::Switch { cases, .. } => {
                 for case in cases {
-                    rewritten += collect_typed_triplanar_calls(
+                    rewritten += collect_typed_material_helper_calls(
                         source, module, function, &case.body, bindings, edits,
                     )?;
                 }
@@ -243,97 +246,73 @@ fn collect_typed_triplanar_calls(
     Some(rewritten)
 }
 
-/// Resolve a query's logical material layer from the nearest typed
-/// ImageSample of the *same* texture in this function. That covers alpha
-/// cutout in Mesh/Forward/Shadow/Particles without relying on fixed variable
-/// names or an unrelated query in another function. RT footprint helpers
-/// have no sample, so use their explicitly declared logical-layer argument.
-fn logical_layer_identifier(
+/// WGSL offsets must remain constant expressions even inside a specialized
+/// sampler. Naga folds local constants before producing image operations.
+pub(crate) fn image_offset(
     function: &naga::Function,
-    handle: naga::Handle<naga::Expression>,
+    h: naga::Handle<naga::Expression>,
 ) -> Option<String> {
-    use naga::Expression;
-    if let Some(name) = function.named_expressions.get(&handle) {
-        return Some(name.clone());
-    }
-    match function.expressions[handle] {
-        Expression::Load { pointer } => logical_layer_identifier(function, pointer),
-        Expression::As { expr, .. } => logical_layer_identifier(function, expr),
-        Expression::LocalVariable(local) => function.local_variables[local].name.clone(),
-        Expression::FunctionArgument(index) => function
-            .arguments
-            .get(index as usize)
-            .and_then(|argument| argument.name.clone()),
+    use naga::{Expression, Literal};
+    let scalar = |index| match function.expressions[index] {
+        Expression::Literal(Literal::I32(value)) => Some(value),
+        _ => None,
+    };
+    match &function.expressions[h] {
+        Expression::Literal(Literal::I32(value)) => Some(format!("{value}i")),
+        Expression::Compose { components, .. } => {
+            let values = components
+                .iter()
+                .map(|&h| scalar(h).map(|v| v.to_string()))
+                .collect::<Option<Vec<_>>>()?;
+            Some(format!("vec{}i({})", values.len(), values.join(", ")))
+        }
+        Expression::Splat { size, value } => {
+            Some(format!("vec{}i({})", *size as u8, scalar(*value)?))
+        }
+        Expression::ZeroValue(_) => Some("vec2i(0)".into()),
         _ => None,
     }
 }
 
-fn material_query_layer(
-    function: &naga::Function,
-    image: naga::Handle<naga::Expression>,
-    query_start: usize,
-) -> Option<String> {
-    use naga::Expression;
-    // A single WGSL global may have multiple distinct expression handles
-    // in the function arena. Compare the typed GlobalVariable identity,
-    // never the use-site expression handle.
-    let Expression::GlobalVariable(query_global) = function.expressions[image] else {
-        return None;
+/// Gather components and integer offsets cannot be forwarded as dynamic
+/// parameters. Specialize those calls only, leaving ordinary samples shared.
+fn specialized_sample(
+    name: &str,
+    role: u32,
+    slots: u32,
+    builtin: &str,
+    component: Option<naga::SwizzleComponent>,
+    offset: &str,
+) -> String {
+    let (params, prep, args) = match builtin {
+        "textureSample" => ("", "let gx=dpdx(uv); let gy=dpdy(uv);", ",gx,gy"),
+        "textureSampleBias" => (
+            ",bias:f32",
+            "let gx=dpdx(uv)*exp2(bias); let gy=dpdy(uv)*exp2(bias);",
+            ",gx,gy",
+        ),
+        "textureSampleGrad" => (",gx:vec2f,gy:vec2f", "", ",gx,gy"),
+        "textureSampleLevel" => (",lod:f32", "", ",lod"),
+        "textureGather" => ("", "", ""),
+        _ => unreachable!(),
     };
-    let sample_layer = function
-        .expressions
-        .iter()
-        .filter_map(|(handle, expression)| {
-            let Expression::ImageSample {
-                image: sampled_image,
-                array_index: Some(array_index),
-                ..
-            } = expression
-            else {
-                return None;
-            };
-            let Expression::GlobalVariable(sample_global) = function.expressions[*sampled_image]
-            else {
-                return None;
-            };
-            if sample_global != query_global {
-                return None;
-            }
-            let name = logical_layer_identifier(function, *array_index)?;
-            let span = function.expressions.get_span(handle).to_range()?;
-            Some((span.start.abs_diff(query_start), name))
-        })
-        .min_by_key(|(distance, _)| *distance)
-        .map(|(_, name)| name);
-    if sample_layer.is_some() {
-        return sample_layer;
+    let op = if matches!(builtin, "textureSample" | "textureSampleBias") {
+        "textureSampleGrad"
+    } else {
+        builtin
+    };
+    let component = component
+        .map(|c| format!("{},", c as u32))
+        .unwrap_or_default();
+    let role_name = if role == 0 { "color" } else { "data" };
+    let sample = |tex: &str| format!("{op}({component}{tex},sam,uv,i32(d.layer){args}{offset})");
+    let mut helper=format!("\nfn {name}(t:texture_2d_array<f32>,sam:sampler,uv:vec2f,id:i32{params})->vec4f{{ {prep} let d=graphon_native_descriptor({role}u,id); switch d.slot_plus_one{{");
+    for slot in 0..slots {
+        let tex = format!("graphon_native_{role_name}_view_{slot}");
+        helper.push_str(&format!("case {}u:{{return {};}}", slot + 1, sample(&tex)));
     }
-    // RT LOD queries are in helpers that receive a logical layer but do
-    // not sample in the same function. A *declared argument* is required;
-    // never guess a local identifier based on the rendering pass.
-    function
-        .arguments
-        .iter()
-        .find(|argument| argument.name.as_deref() == Some("layer"))
-        .and_then(|argument| argument.name.clone())
-}
-
-/// The source span of a Naga image-query mip expression provides the exact
-/// input to preserve for physical-pool dimensions. No textual query pattern
-/// or forced base mip is necessary.
-fn image_query_mip(
-    source: &str,
-    function: &naga::Function,
-    level: Option<naga::Handle<naga::Expression>>,
-) -> Option<String> {
-    match level {
-        None => Some("0u".into()),
-        Some(expression) => {
-            let range = function.expressions.get_span(expression).to_range()?;
-            let text = source.get(range)?.trim();
-            (!text.is_empty()).then(|| format!("u32({text})"))
-        }
-    }
+    helper.push_str(&format!("default:{{return {};}}}}}}\n", sample("t")));
+    helper
 }
 
 /// Convert the actual Naga ImageSample and ImageQuery operations that use
@@ -341,31 +320,65 @@ fn image_query_mip(
 /// declarations or global string matching of textureSample* calls. Parsing
 /// happens once; unrecognized image sources and builtin overloads remain
 /// completely unchanged.
+#[cfg(test)]
 fn rewrite_typed_material_calls(
     source: &str,
     pass: NativeMaterialPass,
+) -> Option<(String, usize, MaterialTextureBindings)> {
+    lower_material(source, pass, None, true, 2)
+}
+
+pub(super) fn lower_material(
+    source: &str,
+    pass: NativeMaterialPass,
+    base: Option<u32>,
+    native: bool,
+    slots: u32,
 ) -> Option<(String, usize, MaterialTextureBindings)> {
     use naga::{Expression, ImageQuery, SampleLevel};
     let module = naga::front::wgsl::parse_str(source).ok()?;
     let bindings = material_texture_bindings_from_module(&module, pass)?;
     let mut edits = Vec::<NagaSourceEdit>::new();
     let mut converted = 0usize;
-
+    let mut special = String::new();
+    if let Some(base) = base {
+        for (handle, global) in module.global_variables.iter() {
+            let Some(role) = global.name.as_deref().and_then(|n| bindings.role(n)) else {
+                continue;
+            };
+            let span = module.global_variables.get_span(handle).to_range()?;
+            let attr = source[..span.end].rfind("@binding")?;
+            let open = wgsl_call_open(source, attr + 8)?;
+            let close = find_call_end(source, open)?;
+            edits.push(NagaSourceEdit {
+                range: open + 1..close,
+                replacement: (base + role).to_string(),
+            });
+        }
+    }
     for function in module
         .functions
         .iter()
         .map(|(_, f)| f)
         .chain(module.entry_points.iter().map(|ep| &ep.function))
     {
+        if !native {
+            break;
+        }
         for (expr_handle, expr) in function.expressions.iter() {
             let (image, is_sample) = match expr {
                 Expression::ImageSample {
                     image,
-                    gather: None,
                     depth_ref: None,
-                    offset: None,
                     ..
                 } => (*image, true),
+                Expression::ImageLoad {
+                    image,
+                    array_index: Some(_),
+                    level: Some(_),
+                    sample: None,
+                    ..
+                } => (*image, false),
                 Expression::ImageQuery {
                     image,
                     query: ImageQuery::NumLayers | ImageQuery::NumLevels | ImageQuery::Size { .. },
@@ -384,10 +397,85 @@ fn rewrite_typed_material_calls(
             let span = function.expressions.get_span(expr_handle).to_range()?;
             let builtin = source.get(span.clone())?;
             let open = wgsl_call_open(source, span.end)?;
-            if is_sample {
-                let Expression::ImageSample { level, .. } = expr else {
+            if builtin == "textureLoad" && matches!(expr, Expression::ImageLoad { .. }) {
+                // Insert conversions around arguments without swallowing nested image edits.
+                let mut commas = Vec::new();
+                let close = scan_call(source, open, &mut commas)?;
+                let [first, second, third, ..] = commas.as_slice() else {
+                    return None;
+                };
+                edits.push(NagaSourceEdit {
+                    range: span,
+                    replacement: "graphon_native_load".into(),
+                });
+                edits.push(NagaSourceEdit {
+                    range: open + 1..open + 1,
+                    replacement: format!("{role}u, "),
+                });
+                for (pos, replacement) in [
+                    (*first, ", vec2i("),
+                    (*second, "), i32("),
+                    (*third, "), i32("),
+                ] {
+                    edits.push(NagaSourceEdit {
+                        range: pos..pos + 1,
+                        replacement: replacement.into(),
+                    });
+                }
+                let end = commas.get(3).copied().unwrap_or(close);
+                edits.push(NagaSourceEdit {
+                    range: end..end,
+                    replacement: ")".into(),
+                });
+            } else if is_sample {
+                let Expression::ImageSample {
+                    level,
+                    gather,
+                    offset,
+                    ..
+                } = expr
+                else {
                     unreachable!();
                 };
+                if gather.is_some() || offset.is_some() {
+                    let mut commas = Vec::new();
+                    let close = scan_call(source, open, &mut commas)?;
+                    let first = if gather.is_some() { 1 } else { 0 };
+                    if first == 1 {
+                        edits.push(NagaSourceEdit {
+                            range: open + 1..commas[0] + 1,
+                            replacement: String::new(),
+                        });
+                    }
+                    let mut suffix = String::new();
+                    if let Some(h) = offset {
+                        let index = first
+                            + match builtin {
+                                "textureSampleGrad" => 6,
+                                "textureSampleBias" | "textureSampleLevel" => 5,
+                                _ => 4,
+                            };
+                        let comma = *commas.get(index - 1)?;
+                        let end = commas.get(index).copied().unwrap_or(close);
+                        let literal = image_offset(function, *h)
+                            .unwrap_or_else(|| source[comma + 1..end].to_owned());
+                        suffix = format!(",{literal}");
+                        edits.push(NagaSourceEdit {
+                            range: comma..close,
+                            replacement: String::new(),
+                        });
+                    }
+                    let helper = format!("graphon_special_{converted}");
+                    special.push_str(&specialized_sample(
+                        &helper, role, slots, builtin, *gather, &suffix,
+                    ));
+                    edits.push(NagaSourceEdit {
+                        range: span,
+                        replacement: helper,
+                    });
+                    converted += 1;
+                    continue;
+                }
                 let replacement = match (builtin, level) {
                     ("textureSample", SampleLevel::Auto) => "graphon_native_sample",
                     ("textureSampleLevel", SampleLevel::Exact(_) | SampleLevel::Zero) => {
@@ -420,18 +508,16 @@ fn rewrite_typed_material_calls(
                         };
                         format!("{desc}[0].slot_plus_one")
                     }
-                    ("textureDimensions", ImageQuery::Size { level }) => {
-                        let Some(layer) = material_query_layer(function, image, span.start) else {
-                            continue;
-                        };
-                        let mip = image_query_mip(source, function, *level)?;
-                        format!("graphon_native_dimensions({role}u, {name}, i32({layer}), {mip})")
-                    }
-                    ("textureNumLevels", ImageQuery::NumLevels) => {
-                        let Some(layer) = material_query_layer(function, image, span.start) else {
-                            continue;
-                        };
-                        format!("graphon_native_levels({role}u, {name}, i32({layer}))")
+                    ("textureDimensions", ImageQuery::Size { .. })
+                    | ("textureNumLevels", ImageQuery::NumLevels) => {
+                        // These builtins query the declared array, not a logical
+                        // TextureId. Preserve WGSL semantics: the physical pool
+                        // of a particular asset is queried only by the explicit
+                        // sg_material_dimensions/levels helpers.
+                        log::warn!(target: "graphon::shader",
+                            "Array-wide material image query in {} at byte {}; use sg_material_dimensions/levels for a logical texture",
+                            function.name.as_deref().unwrap_or("<entry>"), span.start);
+                        continue;
                     }
                     _ => continue,
                 };
@@ -443,7 +529,7 @@ fn rewrite_typed_material_calls(
             }
             converted += 1;
         }
-        converted += collect_typed_triplanar_calls(
+        converted += collect_typed_material_helper_calls(
             source,
             &module,
             function,
@@ -459,6 +545,7 @@ fn rewrite_typed_material_calls(
     for edit in edits {
         output.replace_range(edit.range, &edit.replacement);
     }
+    output.push_str(&special);
     Some((output, converted, bindings))
 }
 
@@ -466,6 +553,10 @@ fn rewrite_typed_material_calls(
 /// line or nested block comments as syntax. The Naga span supplies the
 /// exact opening offset; this scan never searches for a callee by name.
 fn find_call_end(source: &str, open: usize) -> Option<usize> {
+    scan_call(source, open, &mut Vec::new())
+}
+
+fn scan_call(source: &str, open: usize, commas: &mut Vec<usize>) -> Option<usize> {
     let bytes = source.as_bytes();
     if bytes.get(open) != Some(&b'(') {
         return None;
@@ -499,6 +590,7 @@ fn find_call_end(source: &str, open: usize) -> Option<usize> {
             continue;
         }
         match bytes[i] {
+            b',' if depth == 1 => commas.push(i),
             b'(' => depth += 1,
             b')' => {
                 depth = depth.checked_sub(1)?;
@@ -514,13 +606,18 @@ fn find_call_end(source: &str, open: usize) -> Option<usize> {
 }
 
 pub fn native_material_source(device: &Device, source: String, pass: NativeMaterialPass) -> String {
-    if !supports_native_material_sampling(device) {
-        return source;
-    }
-    // Naga identifies both the engine resource and each actual builtin
-    // image operation. Perform all edits at their original source spans;
-    // no repeated textual textureSample* search, including nested calls.
-    let Some((mut output, count, _bindings)) = rewrite_typed_material_calls(&source, pass) else {
+    let base = match pass {
+        NativeMaterialPass::Frame => 8,
+        NativeMaterialPass::Shadow => 16,
+        NativeMaterialPass::PostSky => 7,
+    };
+    let Some((mut output, count, _bindings)) = lower_material(
+        &source,
+        pass,
+        Some(base),
+        supports_native_material_sampling(device),
+        super::texture_descriptor_table::native_pool_slots(device) as u32,
+    ) else {
         return source;
     };
     if count == 0 {
@@ -532,15 +629,10 @@ pub fn native_material_source(device: &Device, source: String, pass: NativeMater
     if output.contains("graphon_native_triplanar") {
         output.push_str(&native_triplanar());
     }
-    let base = match pass {
-        NativeMaterialPass::Frame => 8,
-        NativeMaterialPass::Shadow => 16,
-        NativeMaterialPass::PostSky => 7,
-    };
     let slots = super::texture_descriptor_table::native_pool_slots(device) as u32;
     output.push('\n');
     output.push_str(&native_extension(
-        base,
+        base + 2,
         slots,
         pass == NativeMaterialPass::PostSky,
     ));
@@ -725,9 +817,10 @@ fn fs() -> @location(0) vec4f {
         let data_id = data.push("procedural-native-data".into(), &[128, 128, 255, 255], 1, 1);
         assert!(colors.asset(color_id as usize).native.is_none());
         assert!(data.asset(data_id as usize).native.is_none());
-        let before = resources.legacy_rgba_reserved_bytes();
+        let before = resources.indexed_pool_reserved_bytes();
         let (_, _, bytes, resized) = resources.ensure_textures(&device, &queue, &colors, &data);
-        assert!(bytes > 0 && resized > 0);
+        assert!(bytes > 0);
+        assert_eq!(resized, 1);
         let desc_color = resources
             .gpu_texture_descriptor(TextureRole::Color, color_id)
             .unwrap();
@@ -743,13 +836,52 @@ fn fs() -> @location(0) vec4f {
             "ordinary RGBA data must be native"
         );
         assert_eq!(
-            resources.material_tex_layers, 2,
+            resources
+                .gpu_texture_descriptors
+                .indexed_pool(TextureRole::Color)
+                .capacity(),
+            2,
             "only reserved compatibility sentinels"
         );
-        assert_eq!(resources.material_data_tex_layers, 2);
-        assert!(resources.legacy_rgba_reserved_bytes() < before);
+        assert_eq!(
+            resources
+                .gpu_texture_descriptors
+                .indexed_pool(TextureRole::Data)
+                .capacity(),
+            2
+        );
+        assert_eq!(before, 0);
+        assert_eq!(resources.indexed_pool_reserved_bytes(), 4 * 1_398_100);
         assert!(resources.native_texture_pool_reserved_bytes() > 0);
-        assert_eq!(resources.legacy_rgba_compatibility_duplicate_bytes(), 0);
+        assert_eq!(resources.compatibility_duplicate_bytes(), 0);
+
+        let mut user = crate::shader_graph::SgResource {
+            name: "source".into(),
+            class: crate::shader_graph::SgResourceClass::SampledTexture,
+            ty: "texture_2d<f32>".into(),
+            group: 1,
+            binding: 0,
+            min_size: 0,
+            values: Vec::new(),
+            texture: "procedural-native-color".into(),
+            imported: false,
+        };
+        let single = resources.user_texture_view(&device, &queue, &user, &colors, &data);
+        assert_eq!(
+            single.texture().format(),
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        );
+        assert_eq!(resources.material_texture_memory().graph_assembly_bytes, 0);
+        user.ty = "texture_cube<f32>".into();
+        user.texture = vec![user.texture; 6].join(";");
+        let cube = resources.user_texture_view(&device, &queue, &user, &colors, &data);
+        assert_eq!(cube.texture().depth_or_array_layers(), 6);
+        assert_eq!(
+            resources.material_texture_memory().graph_assembly_bytes,
+            6 * 1_398_100
+        );
+        resources.ensure_sg_user_textures(&[]);
+        assert_eq!(resources.material_texture_memory().graph_assembly_bytes, 0);
 
         let graph = crate::shader_graph::ShaderGraph::new_surface("native rgba8 smoke");
         let generated =
@@ -772,7 +904,13 @@ fn fs() -> @location(0) vec4f {
             crate::shader_graph::SgRenderState::default(),
         );
 
+        let previous = colors.generation(color_id as usize);
         assert!(colors.replace_layer(color_id as usize, &[0, 255, 0, 255], 1, 1));
+        let current = colors.generation(color_id as usize);
+        assert_eq!(
+            resources.checked_texture_descriptor(TextureRole::Color, color_id, current),
+            None
+        );
         let (rgba_uploads, data_uploads, uploaded_bytes, descriptor_writes) = resources
             .upload_texture_layers_subset(
                 &device,
@@ -782,6 +920,14 @@ fn fs() -> @location(0) vec4f {
                 &[color_id as usize],
                 &[],
             );
+        assert_eq!(
+            resources.checked_texture_descriptor(TextureRole::Color, color_id, previous),
+            None
+        );
+        assert_eq!(
+            resources.checked_texture_descriptor(TextureRole::Color, color_id, current),
+            Some(desc_color)
+        );
         assert_eq!((rgba_uploads, data_uploads), (0, 0));
         assert_eq!(descriptor_writes, 0);
         assert!(
@@ -811,7 +957,13 @@ fn fs() -> @location(0) vec4f {
             0,
             "forced compatibility path must remain functional"
         );
-        assert_eq!(resources.material_tex_layers, 3);
+        assert_eq!(
+            resources
+                .gpu_texture_descriptors
+                .indexed_pool(TextureRole::Color)
+                .capacity(),
+            3
+        );
 
         assert!(colors.set_native_rgba_enabled(color_id, true));
         resources.upload_texture_layers_subset(
@@ -829,7 +981,13 @@ fn fs() -> @location(0) vec4f {
                 .slot_plus_one,
             0
         );
-        assert_eq!(resources.material_tex_layers, 2);
+        assert_eq!(
+            resources
+                .gpu_texture_descriptors
+                .indexed_pool(TextureRole::Color)
+                .capacity(),
+            2
+        );
     }
 
     /// An isolated fallback hot reload must upload only the changed RGBA8
@@ -901,8 +1059,14 @@ fn fs() -> @location(0) vec4f {
             (old_changed.layer, old_stable.layer, old_data.layer),
             (2, 3, 2)
         );
-        let unchanged_gen = resources.texture_gens[stable_color as usize];
-        let old_layers = resources.material_tex_layers;
+        let unchanged_gen = resources
+            .gpu_texture_descriptors
+            .indexed_pool(TextureRole::Color)
+            .owner(old_stable.layer);
+        let old_layers = resources
+            .gpu_texture_descriptors
+            .indexed_pool(TextureRole::Color)
+            .capacity();
         assert!(colors.replace_layer(changed_color as usize, &[20, 30, 40, 255], 1, 1));
         assert!(data.replace_layer(changed_data as usize, &[50, 60, 70, 255], 1, 1));
         let (color_uploads, data_uploads, uploaded_bytes, descriptor_writes) = resources
@@ -924,8 +1088,20 @@ fn fs() -> @location(0) vec4f {
             uploaded_bytes,
             mip_bytes(color_asset) + mip_bytes(data_asset)
         );
-        assert_eq!(resources.material_tex_layers, old_layers);
-        assert_eq!(resources.texture_gens[stable_color as usize], unchanged_gen);
+        assert_eq!(
+            resources
+                .gpu_texture_descriptors
+                .indexed_pool(TextureRole::Color)
+                .capacity(),
+            old_layers
+        );
+        assert_eq!(
+            resources
+                .gpu_texture_descriptors
+                .indexed_pool(TextureRole::Color)
+                .owner(old_stable.layer),
+            unchanged_gen
+        );
         assert_eq!(
             resources.gpu_texture_descriptor(TextureRole::Color, changed_color),
             Some(old_changed)
@@ -946,8 +1122,22 @@ fn fs() -> @location(0) vec4f {
             label: Some("native dirty fallback pixel copies"),
         });
         for (texture, layer, offset) in [
-            (&resources.material_tex, old_changed.layer, 0_u64),
-            (&resources.material_data_tex, old_data.layer, face_bytes),
+            (
+                resources
+                    .gpu_texture_descriptors
+                    .indexed_pool(TextureRole::Color)
+                    .texture(),
+                old_changed.layer,
+                0_u64,
+            ),
+            (
+                resources
+                    .gpu_texture_descriptors
+                    .indexed_pool(TextureRole::Data)
+                    .texture(),
+                old_data.layer,
+                face_bytes,
+            ),
         ] {
             encoder.copy_texture_to_buffer(
                 TexelCopyTextureInfo {
@@ -1008,13 +1198,22 @@ fn fs() -> @location(0) vec4f {
             .unwrap();
         assert_eq!(new_stable.layer, 2);
         assert_eq!(new_stable.slot_plus_one, 0);
-        assert_eq!(resources.material_tex_layers, old_layers - 1);
+        assert_eq!(
+            resources
+                .gpu_texture_descriptors
+                .indexed_pool(TextureRole::Color)
+                .capacity(),
+            old_layers - 1
+        );
         let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
             label: Some("native dirty fallback remap readback"),
         });
         encoder.copy_texture_to_buffer(
             TexelCopyTextureInfo {
-                texture: &resources.material_tex,
+                texture: resources
+                    .gpu_texture_descriptors
+                    .indexed_pool(TextureRole::Color)
+                    .texture(),
                 mip_level: 0,
                 origin: Origin3d {
                     x: 0,
@@ -1117,11 +1316,23 @@ fn fs() -> @location(0) vec4f {
         colors
             .set_native_texture(native_id, Some(native_payload.clone()))
             .unwrap();
-        let old_allocated_bytes = resources.legacy_rgba_reserved_bytes();
+        assert_eq!(resources.indexed_pool_reserved_bytes(), 0);
         let (_, _, bytes, resized) = resources.ensure_textures(&device, &queue, &colors, &data);
         assert!(bytes > 0 && resized > 0);
-        assert_eq!(resources.material_tex_layers, 3);
-        assert_eq!(resources.material_data_tex_layers, 2);
+        assert_eq!(
+            resources
+                .gpu_texture_descriptors
+                .indexed_pool(TextureRole::Color)
+                .capacity(),
+            3
+        );
+        assert_eq!(
+            resources
+                .gpu_texture_descriptors
+                .indexed_pool(TextureRole::Data)
+                .capacity(),
+            2
+        );
         let native = resources
             .gpu_texture_descriptor(TextureRole::Color, native_id)
             .unwrap();
@@ -1137,8 +1348,9 @@ fn fs() -> @location(0) vec4f {
             fallback.layer, 2,
             "fallback layer must be packed, not native logical ID"
         );
-        assert!(resources.legacy_rgba_reserved_bytes() < old_allocated_bytes);
-        assert_eq!(resources.legacy_rgba_compatibility_duplicate_bytes(), 0);
+        // Four initial sentinel layers plus exactly one overflow layer.
+        assert_eq!(resources.indexed_pool_reserved_bytes(), 5 * 1_398_100);
+        assert_eq!(resources.compatibility_duplicate_bytes(), 0);
         // A hot-reimport changing representation must repack only fallback
         // slices and must restore the compact allocation when native returns.
         colors.set_native_texture(native_id, None).unwrap();
@@ -1150,7 +1362,13 @@ fn fs() -> @location(0) vec4f {
             &[native_id as usize],
             &[],
         );
-        assert_eq!(resources.material_tex_layers, 4);
+        assert_eq!(
+            resources
+                .gpu_texture_descriptors
+                .indexed_pool(TextureRole::Color)
+                .capacity(),
+            4
+        );
         assert_eq!(
             resources
                 .gpu_texture_descriptor(TextureRole::Color, fallback_id)
@@ -1169,7 +1387,13 @@ fn fs() -> @location(0) vec4f {
             &[native_id as usize],
             &[],
         );
-        assert_eq!(resources.material_tex_layers, 3);
+        assert_eq!(
+            resources
+                .gpu_texture_descriptors
+                .indexed_pool(TextureRole::Color)
+                .capacity(),
+            3
+        );
         assert_eq!(
             resources
                 .gpu_texture_descriptor(TextureRole::Color, fallback_id)
@@ -1233,8 +1457,8 @@ fn fs() -> @location(0) vec4f {
             let edited = template.replace(original, replacement);
             let resolved = crate::resources::resolve_imports(&edited);
             let converted = native_material_source(&device, resolved, NativeMaterialPass::PostSky);
-            assert!(converted.contains("@group(1) @binding(7) var<storage, read> graphon_native_color_desc"));
-            let data_binding=8+crate::resources::texture_descriptor_table::native_pool_slots(&device);
+            assert!(converted.contains("@group(1) @binding(9) var<storage, read> graphon_native_color_desc"));
+            let data_binding=10+crate::resources::texture_descriptor_table::native_pool_slots(&device);
             assert!(converted.contains(&format!("@group(1) @binding({data_binding}) var<storage, read> graphon_native_data_desc")));
             assert!(converted.contains("graphon_native_sample_level"));
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1247,6 +1471,52 @@ fn fs() -> @location(0) vec4f {
                 let _pipeline = resources.build_post_pipeline(&device, &module, label);
             }
         }
+    }
+
+    #[test]
+    fn typed_offsets_and_gather_validate() {
+        let src = r#"
+@group(1) @binding(3) var map:texture_2d_array<f32>;
+@group(1) @binding(2) var samp:sampler;
+@fragment fn fs()->@location(0) vec4f{
+    const off=vec2i(1,-1);
+    let uv=vec2f(0.5);
+    let a=textureSample(map,samp,uv,2,off);
+    let b=textureSampleLevel(map,samp,uv,2,1.0,vec2i(-1));
+    let c=textureSampleGrad(map,samp,uv,2,dpdx(uv),dpdy(uv),vec2i(0));
+    return a+b+c+textureGather(2,map,samp,uv,2,vec2i(1,1));
+}"#;
+        let (mut output, count, _) =
+            rewrite_typed_material_calls(src, NativeMaterialPass::PostSky).unwrap();
+        assert_eq!(count, 4);
+        output.push_str(&native_extension(7, 2, true));
+        let module = naga::front::wgsl::parse_str(&output).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+    #[test]
+    fn typed_load_routes_unsigned_coordinates_layer_and_mip() {
+        let source = r#"
+@group(1) @binding(5) var maps: texture_2d_array<f32>;
+@fragment fn fs() -> @location(0) vec4f {
+    return textureLoad(maps, vec2u(1,2), /* , */ textureNumLayers(maps)-1u, 0u,);
+}"#;
+        let (mut output, count, _) =
+            rewrite_typed_material_calls(source, NativeMaterialPass::PostSky).unwrap();
+        assert_eq!(count, 2);
+        assert!(output.contains("graphon_native_load(1u, maps"));
+        output.push_str(&native_extension(7, 2, true));
+        let module = naga::front::wgsl::parse_str(&output).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
     }
 
     #[test]
@@ -1268,7 +1538,7 @@ fn fs() -> @location(0) vec4f {
     let c = textureSampleGrad(material_tex, material_sampler, uv, 3, dpdx(uv), dpdy(uv));
     let d = textureSampleBias(material_data_tex, material_sampler, uv, 4, 0.2);
     let e = textureSample(sky_tex, sky_sampler, uv);
-    // Explicit constant offsets have no native helper overload yet.
+    // The offset stays constant in the specialized helper.
     let f = textureSample(material_tex, material_sampler, uv, 2, vec2i(1, 1));
     let dims = textureDimensions(material_tex, 0);
     return a + b + c + d + e + f + vec4f(f32(dims.x));
@@ -1276,7 +1546,7 @@ fn fs() -> @location(0) vec4f {
 "#;
         let (output, count, _) = rewrite_typed_material_calls(source, NativeMaterialPass::PostSky)
             .expect("Naga must resolve engine material arrays");
-        assert_eq!(count, 5, "four samples plus NumLayers query");
+        assert_eq!(count, 6, "five samples plus NumLayers query");
         assert!(output.contains(
             "graphon_native_sample(0u, material_tex, material_sampler, uv, clamp(1, 0, 7))"
         ));
@@ -1285,92 +1555,87 @@ fn fs() -> @location(0) vec4f {
         assert!(output.contains("graphon_native_sample_grad(0u, material_tex"));
         assert!(output.contains("graphon_native_sample_bias(1u, material_data_tex"));
         assert!(output.contains("textureSample(sky_tex, sky_sampler, uv)"));
-        assert!(
-            output.contains("textureSample(material_tex, material_sampler, uv, 2, vec2i(1, 1))")
-        );
+        assert!(output.contains("graphon_special_") && output.contains("vec2i(1, 1)"));
         assert!(output.contains("textureDimensions(material_tex, 0)"));
         assert!(output.contains("// Must NOT rewrite: textureSample(material_tex"));
     }
 
     #[test]
-    fn typed_physical_dimensions_follow_per_sample_logical_layers() {
+    fn query_cannot_capture_a_later_or_out_of_scope_sample_layer() {
         let source = r#"
-@group(0) @binding(3) var tex_color: texture_2d_array<f32>;
-@group(0) @binding(6) var tex_data: texture_2d_array<f32>;
+@group(0) @binding(3) var colors: texture_2d_array<f32>;
 @group(0) @binding(7) var samp: sampler;
-fn mesh_alpha(uv: vec2f) -> vec4f {
-    let layer = i32(3);
-    let dimensions = textureDimensions(tex_color /* ) nested /* ) */ */, 0);
-    let alpha = textureSampleLevel(tex_color, samp, uv, layer, 0.0);
-    return alpha + vec4f(vec2f(dimensions), 0.0, 0.0);
+fn late(a: i32) -> vec4f {
+    let extent = textureDimensions(colors, 0);
+    let future = a + 1;
+    return textureLoad(colors, vec2i(0), future, 0) + vec4f(vec2f(extent),0,0);
 }
-fn particle_alpha(uv: vec2f) -> vec4f {
-    let layer = i32(1);
-    let color_layer = i32(5);
-    let dimensions = textureDimensions (tex_color, 0);
-    let alpha = textureSampleLevel(tex_color, samp, uv, color_layer, 0.0);
-    return alpha + vec4f(vec2f(dimensions), 0.0, 0.0);
-}
-fn shadow_alpha(uv: vec2f) -> vec4f {
-    let layer = i32(9);
-    let layer_c = max(min(layer, 4), 0);
-    let dimensions = textureDimensions(tex_color, 0);
-    let alpha = textureSampleLevel(tex_color, samp, uv, layer_c, 0.0);
-    return alpha + vec4f(vec2f(dimensions), 0.0, 0.0);
-}
-fn rt_color_lod(layer: u32) -> vec2u {
-    let dimensions = textureDimensions(tex_color, 0);
-    let levels = textureNumLevels(tex_color);
-    return dimensions + vec2u(levels);
-}
-fn rt_data_lod(layer: u32) -> vec2u {
-    let dimensions = textureDimensions(tex_data, 0);
-    let levels = textureNumLevels(tex_data);
-    return dimensions + vec2u(levels);
-}
-fn no_layer() -> vec2u {
-    return textureDimensions(tex_color, 0);
+fn sibling(a: i32) -> vec4f {
+    var value = vec4f(0);
+    if a > 0 {
+        let inner = a + 1;
+        value = textureLoad(colors, vec2i(0), inner, 0);
+    }
+    let extent = textureDimensions(colors, 0);
+    return value + vec4f(vec2f(extent),0,0);
 }
 "#;
-        let (output, _, _) = rewrite_typed_material_calls(source, NativeMaterialPass::Frame)
-            .expect("Naga typed material image queries");
+        let (output, _, _) =
+            rewrite_typed_material_calls(source, NativeMaterialPass::Frame).unwrap();
         assert_eq!(
             output
-                .matches("graphon_native_dimensions(0u, tex_color, i32(layer),")
+                .matches("let extent = textureDimensions(colors, 0);")
                 .count(),
-            2,
-            "mesh alpha and RT color must use the material layer"
+            2
         );
-        assert_eq!(
-            output
-                .matches("graphon_native_dimensions(0u, tex_color, i32(color_layer),")
-                .count(),
-            1,
-            "particle cutout must use its color layer, not a local layer with another role"
-        );
-        assert_eq!(
-            output
-                .matches("graphon_native_dimensions(0u, tex_color, i32(layer_c),")
-                .count(),
-            1,
-            "shadow cutout must use the clamped alpha layer"
-        );
-        assert_eq!(
-            output
-                .matches("graphon_native_dimensions(1u, tex_data, i32(layer),")
-                .count(),
-            1
-        );
-        assert!(output.contains("graphon_native_levels(0u, tex_color, i32(layer))"));
-        assert!(output.contains("graphon_native_levels(1u, tex_data, i32(layer))"));
-        assert!(
-            output.contains("return textureDimensions(tex_color, 0);"),
-            "queries without a determinable logical layer are never rewritten"
-        );
-        assert!(
-            !output.contains("/* ) nested /* ) */ */"),
-            "the entire image query, including comments in its argument list, must be replaced"
-        );
+    }
+
+    #[test]
+    fn ambiguous_material_dimensions_do_not_guess_a_nearby_layer() {
+        let source = r#"
+@group(0) @binding(3) var colors: texture_2d_array<f32>;
+@group(0) @binding(7) var samp: sampler;
+fn two_layers(a: i32, b: i32, uv: vec2f) -> vec4f {
+    let first = textureSampleLevel(colors, samp, uv, a, 0.0);
+    let extent = textureDimensions(colors, 0);
+    let levels = textureNumLevels(colors);
+    let second = textureLoad(colors, vec2i(0), b, 0);
+    return first + second + vec4f(vec2f(extent), f32(levels), 0.0);
+}
+"#;
+        let (output, _, _) =
+            rewrite_typed_material_calls(source, NativeMaterialPass::Frame).unwrap();
+        assert!(output.contains("let extent = textureDimensions(colors, 0);"));
+        assert!(output.contains("let levels = textureNumLevels(colors);"));
+    }
+
+    #[test]
+    fn typed_physical_dimensions_follow_explicit_logical_layers() {
+        let source = r#"
+@group(0) @binding(3) var colors: texture_2d_array<f32>;
+@group(0) @binding(6) var data: texture_2d_array<f32>;
+@group(2) @binding(1) var unrelated: texture_2d_array<f32>;
+fn sg_material_dimensions(t: texture_2d_array<f32>, logical: i32, mip: u32) -> vec2u { return textureDimensions(t,mip); }
+fn sg_material_levels(t: texture_2d_array<f32>, logical: i32) -> u32 { return textureNumLevels(t); }
+fn footprint(a: i32, b: i32, mip: u32) -> vec2u {
+    let second = sg_material_dimensions(colors, b, mip);
+    let first = sg_material_dimensions(colors, a, mip + 1u);
+    let levels = sg_material_levels(data, b);
+    let other = sg_material_dimensions(unrelated, a, mip);
+    return first + second + other + vec2u(levels);
+}
+"#;
+        let (output, n, _) =
+            rewrite_typed_material_calls(source, NativeMaterialPass::Frame).unwrap();
+        assert_eq!(n, 3);
+        assert!(output.contains("graphon_native_dimensions(0u, colors, b, mip)"));
+        assert!(output.contains("graphon_native_dimensions(0u, colors, a, mip + 1u)"));
+        assert!(output.contains("graphon_native_levels(1u, data, b)"));
+        assert!(output.contains("sg_material_dimensions(unrelated, a, mip)"));
+        let (low, _, _) =
+            lower_material(source, NativeMaterialPass::Frame, None, false, 0).unwrap();
+        assert!(!low.contains("graphon_native_dimensions"));
+        assert!(naga::front::wgsl::parse_str(&low).is_ok());
     }
 
     #[test]
@@ -1402,7 +1667,11 @@ fn fs() -> @location(0) vec4f {
 
         // An identically named texture at another slot must remain untouched.
         let unrelated = source.replace("@binding(3)", "@binding(12)");
-        assert!(material_texture_bindings(&unrelated, NativeMaterialPass::PostSky).is_none());
+        let (unchanged, edits, bindings) =
+            rewrite_typed_material_calls(&unrelated, NativeMaterialPass::PostSky).unwrap();
+        assert_eq!(bindings.color, None);
+        assert_eq!(edits, 0);
+        assert_eq!(unchanged, unrelated);
         let wrong_dimension = source.replace("texture_2d_array<f32>", "texture_3d<f32>");
         assert!(material_texture_bindings(&wrong_dimension, NativeMaterialPass::PostSky).is_none());
     }
@@ -1425,6 +1694,17 @@ fn fs() -> @location(0) vec4f {
                 .as_deref(),
             Some("frame_color")
         );
+    }
+
+    #[test]
+    fn tessellation_height_dimensions_use_the_displacement_id() {
+        let source =
+            crate::resources::resolve_imports(include_str!("../../../../shaders/tessellate.wgsl"));
+        let (output, _, _) = rewrite_typed_material_calls(&source, NativeMaterialPass::Frame)
+            .expect("stock displacement compute");
+        assert!(output.contains("graphon_native_dimensions(1u, height_tex, layer, 0u)"));
+        assert!(output.contains("graphon_native_load(1u, height_tex"));
+        assert!(!output.contains("textureDimensions(height_tex)"));
     }
 
     #[test]

@@ -761,7 +761,7 @@ impl<'a> FreeLower<'a> {
                 level,
                 depth_ref,
                 clamp_to_edge,
-                ..
+                offset,
             } => {
                 // Naga IR carries typed texture operands, array indices and
                 // explicit derivatives. Preserve their WGSL argument order
@@ -783,7 +783,7 @@ impl<'a> FreeLower<'a> {
                         ..
                     }
                 );
-                let (name, vals) = self.build_sample_call(
+                let (name, mut vals) = self.build_sample_call(
                     span,
                     img,
                     sam,
@@ -794,6 +794,11 @@ impl<'a> FreeLower<'a> {
                     *depth_ref,
                     is_depth_image,
                 )?;
+                if let Some(h) = offset {
+                    let literal = crate::resources::image_offset(self.func, *h)
+                        .ok_or_else(|| self.err(span, "unsupported texture offset constant"))?;
+                    vals.push(Val::Expr(literal));
+                }
                 let id = self.push_node(
                     SgNodeKind::FreeCall {
                         name: name.into(),

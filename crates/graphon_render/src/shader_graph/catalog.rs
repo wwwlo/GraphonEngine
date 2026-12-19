@@ -3684,16 +3684,16 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
     fn expr_particle(&self, ins: &[String], out: usize) -> Option<String> {
         Some(match self {
             SgNodeKind::ParticleUv => format!(
-                "particle_uv({}, in.flipbook_frame, systems[in.system].anim.xy)",
+                "particle_uv({}, in.flipbook_frame, systems[in.system].anim.xy, i32(systems[in.system].layers.x + 0.5))",
                 ins[0]
             ),
             SgNodeKind::ParticleFlow => match out {
                 0 => format!(
-                    "particle_flow_uv({}, {}, {}, {}, in.flipbook_frame, systems[in.system].anim.xy)",
+                    "particle_flow_uv({}, {}, {}, {}, in.flipbook_frame, systems[in.system].anim.xy, i32(systems[in.system].layers.x + 0.5))",
                     ins[0], ins[1], ins[2], ins[3]
                 ),
                 1 => format!(
-                    "particle_flow_uv({}, {}, ({}) + 0.5, {}, in.flipbook_frame, systems[in.system].anim.xy)",
+                    "particle_flow_uv({}, {}, ({}) + 0.5, {}, in.flipbook_frame, systems[in.system].anim.xy, i32(systems[in.system].layers.x + 0.5))",
                     ins[0], ins[1], ins[2], ins[3]
                 ),
                 _ => format!("abs(fract({}) * 2.0 - 1.0)", ins[2]),

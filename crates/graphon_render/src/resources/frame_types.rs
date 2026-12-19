@@ -448,7 +448,7 @@ pub(crate) struct TessGpuState {
     /// Бинд-группа cs_tessellate этого меша; пересобирается при смене
     /// view data-массива карт (рост библиотеки текстур).
     pub group: Option<BindGroup>,
-    /// Версия material_data_tex_view, на которую собрана group.
+    /// Версия привязок физических пулов на момент сборки группы.
     pub group_data_tex_version: u64,
     /// Заполнить буферы в стадии tessellate текущего кадра.
     pub pending: bool,
@@ -912,8 +912,6 @@ pub struct FrameResources {
     /// Сэмпл текущего кадра (cs_trace → cs_resolve), слот = пиксель.
     pub pt_sample: Buffer,
     pub(crate) frame_group: BindGroup,
-    /// Альбедо-текстуры материалов (этап 7b): массив слоёв + сэмплер.
-    pub(crate) material_tex: Texture,
     pub(crate) material_sampler: Sampler,
     /// Сэмплер ClampToEdge (SG26e) для текстурных нод с флагом clamp.
     pub(crate) material_sampler_clamp: Sampler,
@@ -1102,8 +1100,6 @@ pub struct FrameResources {
     /// Слот rolling-захвата этого кадра (frame_index % числа проб; -1 —
     /// захвата нет). Пишет prepare, читает probe_capture/probe_prefilter.
     pub(crate) probe_capture_slot: i32,
-    /// View массива для групп, которые frame_group не разделяет (SG4: пост).
-    pub(crate) material_tex_view: TextureView,
     /// Группы пост-графов (SG4): 0 = taa_b (чётный кадр), 1 = taa_a
     /// (нечётный), 2 = post_a, 3 = post_b. Ресайз/рост массива — пересборка.
     pub(crate) post_groups: [BindGroup; 4],
@@ -1126,27 +1122,9 @@ pub struct FrameResources {
     /// поэтому Option — группа собирается после первого upload'а и при
     /// ресайзе (rebuild_post_groups, если LUT уже есть).
     pub(crate) smaa_weights_group: Option<BindGroup>,
-    /// Число слоёв material_tex; растёт с библиотекой (`ensure_textures`).
-    pub(crate) material_tex_layers: u32,
-    pub(crate) textures_uploaded: usize,
-    /// Поколения слоёв, залитые в массив (этап 15c): несовпадение с
-    /// библиотекой — слой перезаливается (реимпорт текстуры на месте).
-    pub(crate) texture_gens: Vec<u64>,
-    /// Карты данных материала (44b): normal/MR — ЛИНЕЙНЫЙ массив
-    /// (rgba8unorm, без sRGB-декода); сэмплер общий с material_tex.
-    pub(crate) material_data_tex: Texture,
-    pub(crate) material_data_tex_view: TextureView,
-    /// Версия view data-массива: инкремент при пересоздании текстуры (рост
-    /// библиотеки карт) — кэши бинд-групп с этим view сравнивают и пересобираются.
     pub(crate) material_data_tex_version: u64,
-    pub(crate) material_data_tex_layers: u32,
-    /// Original-format GPU residency; logical IDs are still sampled through
-    /// RGBA fallback until the GPU descriptor-table stage is enabled.
     pub(crate) physical_texture_pools: PhysicalTexturePools,
-    /// GPU-resident logical-to-physical indices and optional bindless views.
     pub(crate) gpu_texture_descriptors: GpuTextureDescriptorTable,
-    pub(crate) data_textures_uploaded: usize,
-    pub(crate) data_texture_gens: Vec<u64>,
     pub(crate) frame_group_compute: BindGroup,
     /// Геометрия кадра: storage-инстансы + регион списка видимых (динамиче-
     /// ский offset выбирает меш — группы всех мешей идентичны, поэтому
@@ -1212,23 +1190,16 @@ pub struct FrameResources {
     /// Белая 1×1 заглушка пользовательских текстур (SG24e): биндится,
     /// пока ресурс свободного графа не получил назначение. Ленивая —
     /// нужен queue (FrameResources::new его не получает).
-    pub(crate) sg_user_white: Option<TextureView>,
-    /// Белая 1×1 заглушка-МАССИВ (П.3a) для пользовательских слотов,
-    /// объявленных texture_2d_array: 2D-заглушка в D2Array-биндинг не
-    /// встанет. Ленивая — как sg_user_white.
-    pub(crate) sg_user_white_array: Option<TextureView>,
+    pub(crate) sg_user_white: HashMap<TextureViewDimension, TextureView>,
     /// SMAA 1x: area LUT (160×560 RG8) и search LUT (66×33 R8) — официальные
     /// текстуры SMAA 2.8 (shaders/data/*.bin). Ленивые — как sg_user_white:
     /// заливка queue.write_texture в prepare; nearest-сэмплер search LUT.
     pub(crate) smaa_area_lut: Option<(Texture, TextureView)>,
     pub(crate) smaa_search_lut: Option<(Texture, TextureView)>,
     pub(crate) smaa_nearest_sampler: Option<Sampler>,
-    /// Пользовательские текстуры свободных графов (хвост SG24e): ключ —
-    /// назначение (поле `texture`; для массивов — список «имя;имя;…») →
-    /// (поколение, текстура, view). Отдельные текстуры — слой атласа
-    /// в чужой texture_2d/texture_2d_array не подставить; поколение
-    /// (сумма поколений слоёв) следит за реимпортом на месте.
-    pub(crate) sg_user_textures: HashMap<String, (u64, Texture, TextureView)>,
+    /// Compatibility copies keyed by assignment and array dimension.
+    /// Source identity includes role, logical ID and generation in slice order.
+    pub(crate) sg_user_textures: HashMap<(String, TextureViewDimension), CachedUserTexture>,
 
     pub rt: RenderTargets,
     /// В rt.ui_overlay есть нарисованный UI прошлых кадров: взводится пассом
@@ -1547,16 +1518,11 @@ pub(crate) struct FrameBuffers {
     pub(crate) pt_filter_a: Buffer,
     pub(crate) pt_filter_b: Buffer,
     pub(crate) pt_filter_params: Buffer,
-    pub(crate) material_tex: Texture,
-    pub(crate) material_tex_view: TextureView,
     pub(crate) material_sampler: Sampler,
     pub(crate) material_sampler_clamp: Sampler,
     /// Пресеты сэмплеров (SamplerState): 1:1 к shader_graph::SG_PRESETS,
     /// биндятся в bgl_geometry_sg (g1b11..).
     pub(crate) sg_preset_samplers: Vec<Sampler>,
-    /// Карты данных (44b): normal/MR — линейный массив, слой 0 белый.
-    pub(crate) material_data_tex: Texture,
-    pub(crate) material_data_tex_view: TextureView,
     pub(crate) frame_group: BindGroup,
     pub(crate) frame_group_compute: BindGroup,
     pub(crate) geometry_group: BindGroup,
@@ -1629,3 +1595,10 @@ pub(crate) struct FrameGroups {
     /// light-пары (смена атласа теней бьёт в point_atlas b8).
     pub(crate) planar_fwd_group: BindGroup,
 }
+
+type CachedUserTexture = (
+    Vec<(super::TextureRole, u32, u64)>,
+    Texture,
+    TextureView,
+    u64,
+);

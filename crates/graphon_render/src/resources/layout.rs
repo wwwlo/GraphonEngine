@@ -104,8 +104,6 @@ pub fn occlusion_history_size(instance_capacity: u64) -> u64 {
 
 /// Начальная ёмкость cull-буфера и слотов теней в мешах (растёт с библиотекой).
 pub const INITIAL_MESH_CAPACITY: u64 = 8;
-/// Начальное число слоёв текстурного массива материалов (растёт с библиотекой).
-pub const INITIAL_TEXTURE_LAYERS: u32 = 16;
 /// Слов в аргументах одной трети (opaque, прозрачные или forward):
 /// n мешей × LOD_MAX слотов × 8 слов.
 pub fn cull_args_words(mesh_count: u64) -> u64 {

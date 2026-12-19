@@ -407,9 +407,15 @@ pub fn resolve_resources(resources: &[SgResource]) -> Result<Vec<ResolvedResourc
                 // П.3a: пользовательские массивы тоже подставляемы — мост
                 // льёт слои из библиотек по списку «имя;имя;…».
                 let ty = canonical_ty(&r.ty);
-                if ty != "texture_2d<f32>" && ty != "texture_2d_array<f32>" {
+                if !matches!(
+                    ty.as_str(),
+                    "texture_2d<f32>"
+                        | "texture_2d_array<f32>"
+                        | "texture_cube<f32>"
+                        | "texture_cube_array<f32>"
+                ) {
                     return Err(format!(
-                        "ресурс {:?}: пользовательская текстура — движок подставляет только texture_2d<f32> и texture_2d_array<f32> (из библиотеки), заявлен {}",
+                        "ресурс {:?}: пользовательская текстура — движок подставляет только texture_2d<f32> , texture_2d_array<f32>, texture_cube<f32>, texture_cube_array<f32> (из библиотеки), заявлен {}",
                         r.name, r.ty
                     ));
                 }
@@ -540,7 +546,11 @@ pub(crate) fn entry_of(r: &SgResource, stages: ShaderStages) -> BindGroupLayoutE
             min_binding_size: buffer_size(r.min_size),
         },
         SgResourceClass::SampledTexture => BindingType::Texture {
-            sample_type: texture_sample_ty(&r.ty),
+            sample_type: if r.ty.contains("multisampled") && r.ty.contains("f32") {
+                TextureSampleType::Float { filterable: false }
+            } else {
+                texture_sample_ty(&r.ty)
+            },
             view_dimension: view_dimension(&r.ty),
             multisampled: r.ty.contains("multisampled"),
         },
@@ -587,7 +597,7 @@ fn texture_sample_ty(ty: &str) -> TextureSampleType {
 /// Texture view dimension for the canonical WGSL type emitted from
 /// Naga resource IR. Preserve 1D/3D/cube distinctions instead of silently
 /// coercing all non-array types to D2.
-fn view_dimension(ty: &str) -> TextureViewDimension {
+pub(crate) fn view_dimension(ty: &str) -> TextureViewDimension {
     let ty = ty.trim();
     if ty.contains("cube_array") {
         TextureViewDimension::CubeArray
@@ -750,6 +760,279 @@ mod tests {
                 min_binding_size: BufferSize::new(4),
             }
         );
+    }
+
+    #[test]
+    #[ignore = "requires hardware GPU"]
+    fn native_typed_image_views_gpu() {
+        use wgpu::*;
+        let adapter =
+            pollster::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
+        assert_ne!(adapter.get_info().device_type, DeviceType::Cpu);
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&DeviceDescriptor::default())).unwrap();
+        let mut cases = vec![
+            (
+                "texture_1d<f32>",
+                TextureFormat::Rgba8Unorm,
+                "textureLoad(t,0,0).x",
+            ),
+            (
+                "texture_2d<f32>",
+                TextureFormat::Rgba8Unorm,
+                "textureLoad(t,vec2i(0),0).x",
+            ),
+            (
+                "texture_2d_array<f32>",
+                TextureFormat::Rgba8Unorm,
+                "textureLoad(t,vec2i(0),1,0).x",
+            ),
+            (
+                "texture_3d<f32>",
+                TextureFormat::Rgba8Unorm,
+                "textureLoad(t,vec3i(0),0).x",
+            ),
+            (
+                "texture_cube<f32>",
+                TextureFormat::Rgba8Unorm,
+                "textureSampleLevel(t,s,vec3f(1,0,0),0).x",
+            ),
+            (
+                "texture_cube_array<f32>",
+                TextureFormat::Rgba8Unorm,
+                "textureSampleLevel(t,s,vec3f(1,0,0),1,0).x",
+            ),
+            (
+                "texture_2d<i32>",
+                TextureFormat::Rgba8Sint,
+                "textureLoad(t,vec2i(0),0).x",
+            ),
+            (
+                "texture_2d<u32>",
+                TextureFormat::Rgba8Uint,
+                "textureLoad(t,vec2i(0),0).x",
+            ),
+            (
+                "texture_multisampled_2d<f32>",
+                TextureFormat::Rgba8Unorm,
+                "textureLoad(t,vec2i(0),0).x",
+            ),
+            (
+                "texture_depth_2d",
+                TextureFormat::Depth32Float,
+                "textureLoad(t,vec2i(0),0)",
+            ),
+            (
+                "texture_depth_2d_array",
+                TextureFormat::Depth32Float,
+                "textureLoad(t,vec2i(0),1,0)",
+            ),
+            (
+                "texture_depth_multisampled_2d",
+                TextureFormat::Depth32Float,
+                "textureLoad(t,vec2i(0),0)",
+            ),
+            (
+                "texture_depth_cube",
+                TextureFormat::Depth32Float,
+                "textureSampleLevel(t,s,vec3f(1,0,0),0)",
+            ),
+            (
+                "texture_depth_cube_array",
+                TextureFormat::Depth32Float,
+                "textureSampleLevel(t,s,vec3f(1,0,0),1,0)",
+            ),
+        ];
+        for ty in [
+            "texture_storage_2d<rgba8unorm, write>",
+            "texture_storage_2d<rgba16float, write>",
+            "texture_storage_2d<rgba32float, write>",
+            "texture_storage_2d<r32float, write>",
+            "texture_storage_2d<r32uint, write>",
+        ] {
+            cases.push((ty, parse_storage_texture(ty).unwrap().0, ""));
+        }
+        let output = device.create_buffer(&BufferDescriptor {
+            label: None,
+            size: 4,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let read = device.create_buffer(&BufferDescriptor {
+            label: None,
+            size: 256,
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let sampler = device.create_sampler(&Default::default());
+        for (ty, format, op) in cases {
+            let storage = op.is_empty();
+            let class = if storage {
+                SgResourceClass::StorageTexture
+            } else if ty.contains("depth") {
+                SgResourceClass::DepthTexture
+            } else {
+                SgResourceClass::SampledTexture
+            };
+            let dim = view_dimension(ty);
+            let dimension = match dim {
+                TextureViewDimension::D1 => TextureDimension::D1,
+                TextureViewDimension::D3 => TextureDimension::D3,
+                _ => TextureDimension::D2,
+            };
+            let samples = if ty.contains("multisampled") { 4 } else { 1 };
+            let mut usage = if storage {
+                TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC
+            } else {
+                TextureUsages::TEXTURE_BINDING
+            };
+            if samples > 1 {
+                usage |= TextureUsages::RENDER_ATTACHMENT;
+            }
+            let texture = device.create_texture(&TextureDescriptor {
+                label: Some(ty),
+                size: Extent3d {
+                    width: 4,
+                    height: if dimension == TextureDimension::D1 {
+                        1
+                    } else {
+                        4
+                    },
+                    depth_or_array_layers: match dim {
+                        TextureViewDimension::Cube => 6,
+                        TextureViewDimension::CubeArray => 12,
+                        TextureViewDimension::D2Array | TextureViewDimension::D3 => 2,
+                        _ => 1,
+                    },
+                },
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension,
+                format,
+                usage,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&TextureViewDescriptor {
+                dimension: Some(dim),
+                ..Default::default()
+            });
+            let bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some(ty),
+                entries: &[
+                    entry_of(&res("t", class, ty, 0, 0, 0), ShaderStages::COMPUTE),
+                    BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: ShaderStages::COMPUTE,
+                        ty: BindingType::Buffer {
+                            ty: BufferBindingType::Storage { read_only: false },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: ShaderStages::COMPUTE,
+                        ty: BindingType::Sampler(SamplerBindingType::NonFiltering),
+                        count: None,
+                    },
+                ],
+            });
+            let bg = device.create_bind_group(&BindGroupDescriptor {
+                label: Some(ty),
+                layout: &bgl,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::TextureView(&view),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: output.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: BindingResource::Sampler(&sampler),
+                    },
+                ],
+            });
+            let body = if storage {
+                let vector = if format == TextureFormat::R32Uint {
+                    "vec4u(1)"
+                } else {
+                    "vec4f(1)"
+                };
+                format!("textureStore(t,vec2i(0),{vector});")
+            } else {
+                let width = if dimension == TextureDimension::D1 {
+                    "textureDimensions(t)"
+                } else {
+                    "textureDimensions(t).x"
+                };
+                format!("result={width}+u32({op});")
+            };
+            let source=format!("@group(0) @binding(0) var t:{ty}; @group(0) @binding(1) var<storage,read_write> result:u32; @group(0) @binding(2) var s:sampler; @compute @workgroup_size(1) fn main(){{{body}}}");
+            let module = device.create_shader_module(ShaderModuleDescriptor {
+                label: Some(ty),
+                source: ShaderSource::Wgsl(source.into()),
+            });
+            let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some(ty),
+                bind_group_layouts: &[Some(&bgl)],
+                immediate_size: 0,
+            });
+            let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some(ty),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let mut enc = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &bg, &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            if storage {
+                enc.copy_texture_to_buffer(
+                    texture.as_image_copy(),
+                    TexelCopyBufferInfo {
+                        buffer: &read,
+                        layout: Default::default(),
+                    },
+                    Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            } else {
+                enc.copy_buffer_to_buffer(&output, 0, &read, 0, 4);
+            }
+            queue.submit([enc.finish()]);
+            let slice = read.slice(..);
+            let (tx, rx) = std::sync::mpsc::channel();
+            slice.map_async(MapMode::Read, move |r| tx.send(r).unwrap());
+            device.poll(PollType::wait_indefinitely()).unwrap();
+            rx.recv().unwrap().unwrap();
+            let actual =
+                u32::from_le_bytes(slice.get_mapped_range().unwrap()[..4].try_into().unwrap());
+            let expected = if !storage {
+                4
+            } else {
+                match format {
+                    TextureFormat::Rgba8Unorm => u32::MAX,
+                    TextureFormat::Rgba16Float => 0x3c003c00,
+                    TextureFormat::R32Uint => 1,
+                    _ => 1f32.to_bits(),
+                }
+            };
+            assert_eq!(actual, expected, "{ty}");
+            read.unmap();
+        }
     }
 
     #[test]

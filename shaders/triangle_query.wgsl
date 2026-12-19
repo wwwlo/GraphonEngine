@@ -137,10 +137,10 @@ fn rt_texture_lod(footprint: vec2f, dimensions: vec2u, levels: u32) -> f32 {
 }
 
 fn rt_color_lod(footprint: vec2f, layer: u32) -> f32 {
-    return rt_texture_lod(footprint,textureDimensions(material_tex,0),textureNumLevels(material_tex));
+    return rt_texture_lod(footprint,sg_material_dimensions(material_tex,i32(layer),0u),sg_material_levels(material_tex,i32(layer)));
 }
 fn rt_data_lod(footprint: vec2f, layer: u32) -> f32 {
-    return rt_texture_lod(footprint,textureDimensions(material_data_tex,0),textureNumLevels(material_data_tex));
+    return rt_texture_lod(footprint,sg_material_dimensions(material_data_tex,i32(layer),0u),sg_material_levels(material_data_tex,i32(layer)));
 }
 
 fn rt_graph_eval(base: u32, length_slots: u32, program: u32, ctx: RtGraphContext, fallback: vec4f) -> vec4f {

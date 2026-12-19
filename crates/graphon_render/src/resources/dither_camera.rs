@@ -273,10 +273,8 @@ impl DitherCamera {
                     &state.guide_uniforms[i],
                     &resources.lights_buffer,
                     &resources.cluster_buffer,
-                    &resources.material_tex_view,
                     &resources.material_sampler,
                     &resources.post_params_buffer,
-                    &resources.material_data_tex_view,
                     &resources.material_sampler_clamp,
                     &resources.gpu_texture_descriptors,
                 )

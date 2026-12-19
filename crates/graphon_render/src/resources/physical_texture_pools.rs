@@ -255,12 +255,12 @@ impl PhysicalPool {
     /// Shrink only when all remaining logical layers fit without remapping.
     /// The copy is submitted before the replacement view is published; wgpu
     /// keeps the old texture alive for commands already referencing it.
-    fn shrink_to_fit(&mut self, device: &Device, queue: &Queue) -> bool {
+    fn shrink_to_fit(&mut self, device: &Device, queue: &Queue, trimmed: bool) -> bool {
         if self.in_use == 0 {
             return false;
         }
         let capacity = self.next_layer.max(1).next_power_of_two();
-        if capacity >= self.capacity || capacity > self.capacity / 4 {
+        if capacity >= self.capacity || (!trimmed && capacity > self.capacity / 4) {
             return false;
         }
         if self.texture.is_none() {
@@ -361,42 +361,192 @@ impl PhysicalPool {
 
     /// Reuse the RGBA8 bytes already held by TextureLibrary. This uploads
     /// exactly the existing mip chain, with no second CPU-side image cache
-    /// and without allocating a legacy RGBA array slice.
+    /// and without an intermediate staging image.
     fn upload_rgba(&self, queue: &Queue, layer: u32, asset: &TextureAsset) -> u64 {
-        let mut uploaded = 0u64;
-        for (mip, bytes) in std::iter::once(&asset.rgba)
-            .chain(asset.mips.iter())
-            .enumerate()
-        {
-            let width = (crate::textures::TEXTURE_SIZE >> mip).max(1);
-            let height = width;
-            queue.write_texture(
-                TexelCopyTextureInfo {
-                    texture: self.texture.as_ref().expect("resident pool"),
-                    mip_level: mip as u32,
-                    origin: Origin3d {
-                        x: 0,
-                        y: 0,
-                        z: layer,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                bytes,
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(width * 4),
-                    rows_per_image: Some(height),
-                },
-                Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-            );
-            uploaded += bytes.len() as u64;
-        }
-        uploaded
+        upload_rgba_chain(
+            queue,
+            self.texture.as_ref().expect("resident pool"),
+            layer,
+            asset,
+        )
     }
+}
+
+/// A Free graph may request a different slice order than the material table.
+/// Preserve original blocks and mip levels when all slices share a physical key.
+pub(super) fn assemble_sampled_view(
+    device: &Device,
+    queue: &Queue,
+    dimension: TextureViewDimension,
+    layers: &[(TextureRole, &TextureAsset)],
+) -> (Texture, TextureView, u64) {
+    let role = layers[0].0;
+    let key_for = |(kind, asset): &(TextureRole, &TextureAsset)| {
+        asset
+            .native
+            .as_deref()
+            .filter(|image| PhysicalTexturePools::supports(device, image))
+            .map(|image| PoolKey::from_native(*kind, image))
+    };
+    let native = key_for(&layers[0]).filter(|key| {
+        (!matches!(
+            dimension,
+            TextureViewDimension::Cube | TextureViewDimension::CubeArray
+        ) || key.width == key.height)
+            && layers.iter().all(|layer| key_for(layer) == Some(*key))
+    });
+    let mut pool = PhysicalPool::new_virtual(native.unwrap_or_else(|| PoolKey::rgba8(role)));
+    pool.capacity = layers.len() as u32;
+    pool.activate(device);
+    for (index, (_, asset)) in layers.iter().enumerate() {
+        if native.is_some() {
+            pool.upload(queue, index as u32, asset.native.as_deref().unwrap());
+        } else {
+            pool.upload_rgba(queue, index as u32, asset);
+        }
+    }
+    let bytes = pool.bytes_reserved();
+    let texture = pool.texture.unwrap();
+    let view = texture.create_view(&TextureViewDescriptor {
+        dimension: Some(dimension),
+        ..Default::default()
+    });
+    (texture, view, bytes)
+}
+
+fn valid_range(dimension: TextureViewDimension, count: usize, width: u32, height: u32) -> bool {
+    match dimension {
+        TextureViewDimension::D2 => count == 1,
+        TextureViewDimension::D2Array => count > 0,
+        TextureViewDimension::Cube => count == 6 && width == height,
+        TextureViewDimension::CubeArray => count > 0 && count % 6 == 0 && width == height,
+        _ => false,
+    }
+}
+
+/// Slot zero of each role uses the same physical format, residency and mip
+/// uploader as dynamically ranked slots. Its dense layer assignment is owned
+/// by the descriptor table, so a change of owner invalidates the slice.
+pub(super) struct IndexedPool {
+    pool: PhysicalPool,
+    owners: Vec<Option<(usize, u64)>>,
+}
+impl IndexedPool {
+    pub(super) fn new(role: TextureRole) -> Self {
+        Self {
+            pool: PhysicalPool::new_virtual(PoolKey::rgba8(role)),
+            owners: Vec::new(),
+        }
+    }
+    pub(super) fn resize(&mut self, device: &Device, count: usize) -> bool {
+        let count = count.min(device.limits().max_texture_array_layers as usize);
+        if count == self.owners.len() {
+            return false;
+        }
+        self.pool.deactivate();
+        self.owners = vec![None; count];
+        self.pool.capacity = count as u32;
+        self.pool.in_use = count as u32;
+        self.pool.next_layer = count as u32;
+        if count > 0 {
+            self.pool.activate(device);
+        }
+        true
+    }
+    pub(super) fn sampled_view(
+        &self,
+        first: u32,
+        layers: &[(TextureRole, u32, u64)],
+        dimension: TextureViewDimension,
+    ) -> Option<TextureView> {
+        if !valid_range(
+            dimension,
+            layers.len(),
+            self.pool.key.width,
+            self.pool.key.height,
+        ) {
+            return None;
+        }
+        for (i, &(role, id, generation)) in layers.iter().enumerate() {
+            if role != self.pool.key.role
+                || generation == 0
+                || self.owners.get(first as usize + i) != Some(&Some((id as usize, generation)))
+            {
+                return None;
+            }
+        }
+        Some(
+            self.pool
+                .texture
+                .as_ref()?
+                .create_view(&TextureViewDescriptor {
+                    dimension: Some(dimension),
+                    base_array_layer: first,
+                    array_layer_count: Some(layers.len() as u32),
+                    ..Default::default()
+                }),
+        )
+    }
+    pub(super) fn capacity(&self) -> u32 {
+        self.owners.len() as u32
+    }
+    pub(super) fn view(&self) -> Option<&TextureView> {
+        self.pool.view.as_ref()
+    }
+    #[cfg(test)]
+    pub(super) fn texture(&self) -> &Texture {
+        self.pool.texture.as_ref().unwrap()
+    }
+    pub(super) fn owner(&self, layer: u32) -> Option<(usize, u64)> {
+        self.owners.get(layer as usize).copied().flatten()
+    }
+    pub(super) fn upload(
+        &mut self,
+        queue: &Queue,
+        library: &TextureLibrary,
+        logical: usize,
+        layer: u32,
+    ) -> u64 {
+        let Some(owner) = self.owners.get_mut(layer as usize) else {
+            return 0;
+        };
+        let identity = (logical, library.generation(logical));
+        if *owner == Some(identity) {
+            return 0;
+        }
+        let asset = library.asset(logical);
+        if asset.rgba.is_empty() {
+            *owner = None;
+            return 0;
+        }
+        let bytes = self.pool.upload_rgba(queue, layer, asset);
+        *owner = Some(identity);
+        bytes
+    }
+}
+
+pub(super) fn upload_rgba_chain(
+    queue: &Queue,
+    texture: &Texture,
+    layer: u32,
+    asset: &TextureAsset,
+) -> u64 {
+    std::iter::once(&asset.rgba)
+        .chain(asset.mips.iter())
+        .enumerate()
+        .map(|(level, bytes)| {
+            let side = (crate::textures::TEXTURE_SIZE >> level).max(1);
+            super::FrameResources::write_layer_level(
+                queue,
+                texture,
+                layer,
+                level as u32,
+                side,
+                side,
+                bytes,
+            )
+        })
+        .sum()
 }
 
 /// Validate the full CPU mip chain before attempting an RGBA native upload.
@@ -445,8 +595,7 @@ impl LogicalState {
 }
 
 /// Native GPU storage for material images, shared by Material, Post and Sky
-/// Shader Graph. Legacy RGBA arrays are retained only for consumers and
-/// formats that still require their compatibility path.
+/// Shader Graph. The descriptor table owns the indexed physical slots.
 #[derive(Default)]
 pub struct PhysicalTexturePools {
     pools: Vec<Option<PhysicalPool>>,
@@ -456,6 +605,7 @@ pub struct PhysicalTexturePools {
     view_revision: u64,
     /// A release happened; check for fragmentation only at this event.
     pending_shrink: bool,
+    trimmed_roles: [bool; 2],
     /// Changed logical candidates awaiting their next physical upload.
     pending_color_uploads: BTreeSet<usize>,
     pending_data_uploads: BTreeSet<usize>,
@@ -502,6 +652,11 @@ impl PhysicalTexturePools {
         })
     }
 
+    pub(super) fn resident_generation(&self, role: TextureRole, id: u32) -> Option<u64> {
+        self.location(role, id)?;
+        Some(self.state(role).get(id as usize)?.generation())
+    }
+
     pub fn location(&self, role: TextureRole, logical_id: u32) -> Option<PhysicalTextureLocation> {
         let loc = self.candidate_location(role, logical_id)?;
         self.view(loc.pool).map(|_| loc)
@@ -528,13 +683,41 @@ impl PhysicalTexturePools {
         logical_id: u32,
         dimension: TextureViewDimension,
     ) -> Option<TextureView> {
-        if !matches!(
-            dimension,
-            TextureViewDimension::D2 | TextureViewDimension::D2Array
-        ) {
+        let generation = self.state(role).get(logical_id as usize)?.generation();
+        self.sampled_layers_view(&[(role, logical_id, generation)], dimension)
+    }
+
+    /// A view cannot reorder slices or span backing textures. Validate the entire
+    /// range against the requesting library before exposing any of its pixels.
+    pub(super) fn sampled_layers_view(
+        &self,
+        layers: &[(TextureRole, u32, u64)],
+        dimension: TextureViewDimension,
+    ) -> Option<TextureView> {
+        let &(role, id, _) = layers.first()?;
+        let location = self.location(role, id)?;
+        if !valid_range(dimension, layers.len(), location.width, location.height) {
             return None;
         }
-        let location = self.location(role, logical_id)?;
+        for (offset, &(kind, index, generation)) in layers.iter().enumerate() {
+            let LogicalState::Native {
+                pool,
+                layer,
+                generation: resident,
+            } = *self.state(kind).get(index as usize)?
+            else {
+                return None;
+            };
+            let expected = location.layer.checked_add(u32::try_from(offset).ok()?)?;
+            if generation == 0
+                || resident != generation
+                || kind != role
+                || pool != location.pool
+                || layer != expected
+            {
+                return None;
+            }
+        }
         let texture = self
             .pools
             .get(location.pool as usize)?
@@ -547,7 +730,7 @@ impl PhysicalTexturePools {
             base_mip_level: 0,
             mip_level_count: Some(location.mip_count),
             base_array_layer: location.layer,
-            array_layer_count: Some(1),
+            array_layer_count: Some(u32::try_from(layers.len()).ok()?),
             ..Default::default()
         }))
     }
@@ -700,8 +883,9 @@ impl PhysicalTexturePools {
         if !std::mem::take(&mut self.pending_shrink) {
             return;
         }
+        let trimmed = std::mem::take(&mut self.trimmed_roles);
         for pool in self.pools.iter_mut().flatten() {
-            if pool.shrink_to_fit(device, queue) {
+            if pool.shrink_to_fit(device, queue, trimmed[pool.key.role as usize]) {
                 // Invalidate every bind group containing the replaced pool
                 // view. Physical layer numbers and logical IDs stay stable.
                 self.view_revision = self.view_revision.wrapping_add(1);
@@ -715,6 +899,10 @@ impl PhysicalTexturePools {
             return;
         }
         let retired: Vec<_> = states.drain(count..).collect();
+        // A reimport can move the same logical ID through several formats
+        // before unloading it. Reclaim growth in every pool of this role.
+        self.pending_shrink = true;
+        self.trimmed_roles[role as usize] = true;
         for state in retired {
             self.release(state);
         }
@@ -828,7 +1016,7 @@ impl PhysicalTexturePools {
         // textures and decoded unsupported formats may use the same physical
         // descriptor path without retaining a duplicate CPU payload.
         // A bindless-capable but fixed-sampling-limited adapter still uses
-        // legacy material arrays. Avoid allocating a redundant RGBA8 pool.
+        // the indexed physical slot. Avoid allocating a second copy.
         let rgba_bytes = (native.is_none()
             && super::texture_descriptor_table::supports_native_material_sampling(device))
         .then(|| rgba8_payload_bytes(asset))
@@ -1122,6 +1310,99 @@ mod tests {
     use super::*;
     use crate::textures::NativeTextureMip;
 
+    const FORMATS: [NativeTextureFormat; 9] = [
+        NativeTextureFormat::Bc1,
+        NativeTextureFormat::Bc3,
+        NativeTextureFormat::Bc4,
+        NativeTextureFormat::Bc5,
+        NativeTextureFormat::Bc6hUfloat,
+        NativeTextureFormat::Bc6hFloat,
+        NativeTextureFormat::Bc7,
+        NativeTextureFormat::Rgba8,
+        NativeTextureFormat::Rgba16Float,
+    ];
+
+    #[test]
+    #[ignore = "requires hardware BC support"]
+    fn native_all_formats_mip_readback_gpu() {
+        let adapter =
+            pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))
+                .unwrap();
+        assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: wgpu::Features::TEXTURE_COMPRESSION_BC,
+            ..Default::default()
+        }))
+        .unwrap();
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("physical mip readback"),
+            size: 4 * 8 * 256,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut codes = BTreeSet::new();
+        for format in FORMATS {
+            let payload = image(format, true);
+            let (bw, bh, bytes) = format.block_layout();
+            for role in [TextureRole::Color, TextureRole::Data] {
+                let key = PoolKey::from_native(role, &payload);
+                let code = super::super::texture_descriptor_table::texture_format_code(key.format);
+                assert_ne!(code, 0);
+                codes.insert(code);
+                let pool = PhysicalPool::new(&device, key);
+                assert_eq!(pool.upload(&queue, 0, &payload), payload.encoded_bytes());
+                let mut encoder = device.create_command_encoder(&Default::default());
+                for (i, mip) in payload.mips.iter().enumerate() {
+                    encoder.copy_texture_to_buffer(
+                        TexelCopyTextureInfo {
+                            texture: pool.texture.as_ref().unwrap(),
+                            mip_level: i as u32,
+                            origin: Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::TexelCopyBufferInfo {
+                            buffer: &buffer,
+                            layout: TexelCopyBufferLayout {
+                                offset: i as u64 * 2048,
+                                bytes_per_row: Some(256),
+                                rows_per_image: None,
+                            },
+                        },
+                        Extent3d {
+                            width: mip.width.next_multiple_of(bw),
+                            height: mip.height.next_multiple_of(bh),
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
+                queue.submit([encoder.finish()]);
+                let slice = buffer.slice(..);
+                let (tx, rx) = std::sync::mpsc::channel();
+                slice.map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                rx.recv().unwrap().unwrap();
+                let mapped = slice.get_mapped_range().unwrap();
+                for (i, mip) in payload.mips.iter().enumerate() {
+                    for (row, expected) in mip
+                        .bytes
+                        .chunks(mip.width.div_ceil(bw) as usize * bytes)
+                        .enumerate()
+                    {
+                        let start = i * 2048 + row * 256;
+                        assert_eq!(
+                            &mapped[start..start + expected.len()],
+                            expected,
+                            "{role:?} {format:?} mip {i}"
+                        );
+                    }
+                }
+                drop(mapped);
+                buffer.unmap();
+            }
+        }
+        assert_eq!(codes.len(), 13);
+    }
+
     fn image(format: NativeTextureFormat, srgb: bool) -> NativeTexturePayload {
         let (bw, bh, bb) = format.block_layout();
         NativeTexturePayload {
@@ -1182,7 +1463,7 @@ mod tests {
             virtual_pool.release(layer);
         }
         assert_eq!(virtual_pool.next_layer, 1);
-        assert!(!virtual_pool.shrink_to_fit(&device, &queue));
+        assert!(!virtual_pool.shrink_to_fit(&device, &queue, false));
         assert_eq!(virtual_pool.capacity, 1);
         assert!(virtual_pool.view.is_none());
 
@@ -1358,17 +1639,7 @@ mod tests {
             PoolKey::from_native(TextureRole::Color, &linear),
             PoolKey::from_native(TextureRole::Data, &linear)
         );
-        for fmt in [
-            NativeTextureFormat::Bc1,
-            NativeTextureFormat::Bc3,
-            NativeTextureFormat::Bc4,
-            NativeTextureFormat::Bc5,
-            NativeTextureFormat::Bc6hUfloat,
-            NativeTextureFormat::Bc6hFloat,
-            NativeTextureFormat::Bc7,
-            NativeTextureFormat::Rgba8,
-            NativeTextureFormat::Rgba16Float,
-        ] {
+        for fmt in FORMATS {
             assert!(image(fmt, true).validate().is_ok(), "{fmt:?}");
         }
     }
@@ -1545,7 +1816,18 @@ mod tests {
         );
         let revision = pools.view_revision();
         assert!(color.replace_layer(color_id as usize, &[0, 255, 0, 255], 1, 1));
+        let current = (
+            TextureRole::Color,
+            color_id,
+            color.generation(color_id as usize),
+        );
+        assert!(pools
+            .sampled_layers_view(&[current], TextureViewDimension::D2)
+            .is_none());
         let updated = pools.sync_dirty(&device, &queue, &color, &data, &[color_id as usize], &[]);
+        assert!(pools
+            .sampled_layers_view(&[current], TextureViewDimension::D2)
+            .is_some());
         assert_eq!(updated.uploaded_textures, 1);
         assert_eq!(
             pools.location(TextureRole::Color, color_id),
@@ -1571,6 +1853,19 @@ mod tests {
             read_first_pixel(&device, &queue, &pools, restored),
             [0, 255, 0, 255]
         );
+        let second_id = color.push("second".into(), &[255; 4], 1, 1);
+        pools.sync(&device, &queue, &color, &data);
+        let pair =
+            [color_id, second_id].map(|i| (TextureRole::Color, i, color.generation(i as usize)));
+        assert!(pools
+            .sampled_layers_view(&pair, TextureViewDimension::D2Array)
+            .is_some());
+        assert!(pools
+            .sampled_layers_view(&pair, TextureViewDimension::D2)
+            .is_none());
+        assert!(pools
+            .sampled_layers_view(&[pair[1], pair[0]], TextureViewDimension::D2Array)
+            .is_none());
     }
 
     #[test]

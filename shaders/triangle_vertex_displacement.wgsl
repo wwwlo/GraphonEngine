@@ -1,7 +1,7 @@
 // Same VertexOutput block as vs_mesh / vs_mesh_skinned. Input arena is
 // already morphed and skinned. UV/color/handedness remain unchanged.
-@group(0) @binding(30) var<storage, read_write> rt_vertex_arena: array<vec4f>;
-@group(0) @binding(31) var<uniform> rt_vertex_job: vec4u;
+@group(2) @binding(0) var<storage, read_write> rt_vertex_arena: array<vec4f>;
+@group(2) @binding(1) var<uniform> rt_vertex_job: vec4u;
 
 // Independent of the raster host's VsIn layout (Glass omits tangent/color).
 struct RtVertexInput {

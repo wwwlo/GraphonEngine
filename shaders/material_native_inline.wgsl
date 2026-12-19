@@ -25,6 +25,22 @@ fn graphon_native_descriptor(role: u32, logical: i32) -> GraphonNativeTextureDes
     return graphon_native_data_desc[select(logical_u, missing, logical_u >= count) + 1u];
 }
 
+fn graphon_native_load(role: u32, fallback: texture_2d_array<f32>, coord: vec2i, logical: i32, mip: i32) -> vec4f {
+    let d = graphon_native_descriptor(role, logical);
+    if role == 0u {
+        switch d.slot_plus_one {
+            case __INDEX__u: { return textureLoad(graphon_native_color_view___SLOT__, coord, i32(d.layer), mip); }
+            default: {}
+        }
+    } else {
+        switch d.slot_plus_one {
+            case __INDEX__u: { return textureLoad(graphon_native_data_view___SLOT__, coord, i32(d.layer), mip); }
+            default: {}
+        }
+    }
+    return textureLoad(fallback, coord, i32(d.layer), mip);
+}
+
 // Explicit gradients are calculated before divergent selection of a pool,
 // so nonuniform logical texture IDs preserve implicit-LOD material sampling.
 fn graphon_native_sample_grad(role: u32, fallback: texture_2d_array<f32>, sam: sampler, uv: vec2f, logical: i32, grad_x: vec2f, grad_y: vec2f) -> vec4f {

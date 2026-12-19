@@ -55,6 +55,7 @@ pub(crate) mod dither_camera;
 mod dither_spatial;
 mod ensure;
 mod native_material_shader;
+pub(crate) use native_material_shader::image_offset;
 use native_material_shader::{native_material_source, NativeMaterialPass};
 pub(crate) mod fog_spatial;
 mod frame_init;
@@ -305,6 +306,7 @@ fn shader(device: &Device, label: &str, src: &str) -> wgpu::ShaderModule {
         | "decal.wgsl"
         | "glass.wgsl"
         | "particles.wgsl"
+        | "tessellate.wgsl"
         | "debug_override.wgsl" => Some(NativeMaterialPass::Frame),
         "shadow.wgsl" | "sg_shadow.wgsl" | "particles_shadow.wgsl" => {
             Some(NativeMaterialPass::Shadow)
@@ -606,113 +608,4 @@ pub(crate) fn gbuffer_fill_target_states_normals(
 /// FNV-1a по байтам (каноничная реализация — [`crate::hash::fnv1a`]).
 fn fnv1a(data: &str) -> u64 {
     crate::hash::fnv1a(data.as_bytes())
-}
-
-/// Загрузка пользовательской 2D-текстуры из библиотеки (хвост SG24e):
-/// 512² RGBA, формат по источнику (цветная — sRGB с декодом на сэмпле).
-fn upload_user_2d(
-    device: &Device,
-    queue: &Queue,
-    rgba: &[u8],
-    srgb: bool,
-) -> (Texture, TextureView) {
-    let size = crate::textures::TEXTURE_SIZE;
-    let tex = device.create_texture(&TextureDescriptor {
-        label: Some("sg user texture"),
-        size: Extent3d {
-            width: size,
-            height: size,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: if srgb {
-            TextureFormat::Rgba8UnormSrgb
-        } else {
-            TextureFormat::Rgba8Unorm
-        },
-        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &tex,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        rgba,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(size * 4),
-            rows_per_image: None,
-        },
-        Extent3d {
-            width: size,
-            height: size,
-            depth_or_array_layers: 1,
-        },
-    );
-    let view = tex.create_view(&TextureViewDescriptor::default());
-    (tex, view)
-}
-
-/// Загрузка пользовательского массива (П.3a): «имя;имя;…» → слои одной
-/// texture_2d_array (стороны слоёв в библиотеке одинаковы — 512²).
-fn upload_user_array(
-    device: &Device,
-    queue: &Queue,
-    layers: &[(Vec<u8>, u64, bool)],
-    srgb: bool,
-) -> (Texture, TextureView) {
-    let size = crate::textures::TEXTURE_SIZE;
-    let tex = device.create_texture(&TextureDescriptor {
-        label: Some("sg user texture array"),
-        size: Extent3d {
-            width: size,
-            height: size,
-            depth_or_array_layers: layers.len() as u32,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: if srgb {
-            TextureFormat::Rgba8UnormSrgb
-        } else {
-            TextureFormat::Rgba8Unorm
-        },
-        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    for (i, (rgba, _, _)) in layers.iter().enumerate() {
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: 0,
-                    z: i as u32,
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(size * 4),
-                rows_per_image: None,
-            },
-            Extent3d {
-                width: size,
-                height: size,
-                depth_or_array_layers: 1,
-            },
-        );
-    }
-    let view = tex.create_view(&TextureViewDescriptor {
-        dimension: Some(TextureViewDimension::D2Array),
-        ..Default::default()
-    });
-    (tex, view)
 }

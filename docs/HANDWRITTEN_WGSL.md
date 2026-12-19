@@ -190,3 +190,18 @@ Legacy six-output shaders are still accepted by the source validator, but do not
 guarantee initialization of the seventh attachment when overlapping other geometry.
 Update those shaders before using them with SSS. The starter and bundled examples
 have been updated.
+
+### Логические слои материалов
+
+В исходнике сохранены пары binding Color/Data для Frame (3/6), Shadow (4/9
+или 3/9) и Post/Sky (3/5). При подготовке пайплайна Naga определяет роль
+глобальной `texture_2d_array<f32>` по типу и привязке. Движок переносит её в
+слот физического пула. Номера runtime приведены в
+[NATIVE_GPU_TEXTURE_SAMPLING.md](NATIVE_GPU_TEXTURE_SAMPLING.md).
+
+Слой в прямых вызовах sample, level, grad, bias, gather и load задаёт логический ID.
+Целочисленные смещения остаются константами. Координаты и mip относятся к выбранной
+физической текстуре. Для размеров и числа mip указывайте однозначный слой
+в том же контексте. В произвольные функции передавайте ID и обращайтесь к
+глобальной текстуре внутри функции. У параметра типа texture нет фиксированной
+роли. Встроенные проекции sg_triplanar обрабатываются отдельно.

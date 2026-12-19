@@ -125,3 +125,13 @@ fn alpha_cut_lod(uv: vec2f, texel: vec2f) -> f32 {
     let d = max(length(dpdx(uv) * texel), length(dpdy(uv) * texel));
     return max(log2(max(d, 1.0e-8)), ALPHA_CUT_MIP_FLOOR);
 }
+
+// Physical footprint of one logical material image. The low-tier indexed
+// color/data pools have uniform layer size. The typed GPU descriptor backend
+// specializes these calls for the selected image on capable adapters.
+fn sg_material_dimensions(t: texture_2d_array<f32>, logical: i32, mip: u32) -> vec2u {
+    return textureDimensions(t, mip);
+}
+fn sg_material_levels(t: texture_2d_array<f32>, logical: i32) -> u32 {
+    return textureNumLevels(t);
+}

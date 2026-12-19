@@ -2,6 +2,48 @@
 
 **GraphonEngine / master · 18.12.2026**
 
+## Действующий контракт физических пулов
+
+Единая таблица адресует Color и Data независимо. В каждой роли нулевой слот принадлежит
+индексируемому PhysicalPool с цепочкой RGBA8 512² (sRGB для Color, linear для Data).
+В него попадают служебные слои, несовместимые ресурсы и вытесненные кандидаты.
+При лимите ниже 48 sampled textures этот пул обслуживает всю роль, физический слой
+совпадает с ID. Бюджет слотов одинаков для fixed и bindless. Отдельных массивов
+FrameResources, их миграции и повторной загрузки для совместимости больше нет.
+
+Для каждого ID запись после заголовка содержит четыре u32 — номер слота,
+слой, код формата и число mip. Положительные слоты выбираются по покрытию.
+Для адресов с поколением CPU проверяет владельца слоя перед выдачей view.
+Шейдер получает ID и проверяет границы по заголовку. Поколение в WGSL не передаётся.
+При reimport меняется поколение, при изменении размещения обновляются дескрипторы
+и группы. При сокращении библиотеки освобождается хвост пулов той же роли,
+включая форматы, из которых ресурс ушёл при reimport.
+
+| Потребитель | Группа | Слоты 0 Color и Data | Начало таблиц при N дополнительных слотах |
+|---|---|---|---|
+| Frame | 0 | 8, 9 | 10, 11+N |
+| Shadow | 0 | 16, 17 | 18, 19+N |
+| Post/Sky | 1 | 7, 8 | 9, 10+N |
+
+После каждой таблицы идут N view. Опциональная отдельная bindless-группа содержит
+таблицы 0 и 2, массивы view 1 и 3 (включая слот 0), сэмплер 6.
+Тесселяция и RT displacement используют физические адреса материала.
+Старые номера в исходном пользовательском WGSL сохраняют совместимость при импорте.
+Подробности в [HANDWRITTEN_WGSL.md](HANDWRITTEN_WGSL.md) и [SHADER_GRAPH.md](SHADER_GRAPH.md).
+
+Для оценки резерва материала складываются `native_reserved_bytes`, `rgba_reserved_bytes`
+и `graph_assembly_bytes`. Метрика учитывает ёмкость цепочек mip и совместимые сборки
+Shader Graph. Накладные расходы драйвера, выравнивание устройств и временные копии
+при миграции в неё не входят. Сценарий проверки в `pool_address_probe` использует
+`PROBE_RESIDENCY_CYCLE=1` и опциональный `PROBE_STREAM_ASSET`.
+
+---
+
+## История миграции
+
+Ниже сохранены промежуточные реализации, ограничения и замеры прежних версий.
+Для текущего контракта используйте раздел выше.
+
 ## Схема
 
 `TextureLibrary` хранит логические ID и поколения ассетов. `PhysicalTexturePools` размещает поддерживаемые native/compressed mip chains **и обычные полные RGBA8 mip-цепочки** по роли, формату, разрешению и числу mip-уровней. Общая `GpuTextureDescriptorTable` сопоставляет логические ID с native pool + physical layer либо с *компактным* fallback RGBA layer.
@@ -229,6 +271,8 @@ RTX 4070 Ti, Vulkan, `max_sampled_textures_per_shader_stage=128`, бюджет *
 
 ## P0: Typed Naga physical texture size and mip queries (18.12.2026)
 
+> Исторический этап. Описанная ниже эвристика ближайшего sample удалена; действующий контракт приведён в следующем разделе.
+
 Следующий этап закрывает историческое ограничение по текстовым заменам `textureDimensions`/`textureNumLevels` в Material, RT footprint и hashed-alpha проходах:
 
 - `native_material_shader::rewrite_typed_material_calls` обрабатывает `naga::Expression::ImageQuery::Size` и `NumLevels` наряду с уже поддержанными `ImageSample` и `NumLayers`. Сопоставление `Color`/`Data` выполняется через typed `GlobalVariable`, `@group/@binding` и реальные типы ресурсов, а не названия WGSL-переменных.
@@ -241,3 +285,17 @@ RTX 4070 Ti, Vulkan, `max_sampled_textures_per_shader_stage=128`, бюджет *
 **Результаты Debug на Windows / Local Commander:** `cargo fmt -p graphon_render -- --check` — PASS; `cargo test -p graphon_render --lib -j 16 --quiet` — **1034 passed, 0 failed, 24 ignored**; аппаратные тесты `native_material_stock_pipeline_gpu_smoke`, `native_rgba8_stock_pipeline_gpu_smoke`, `native_dirty_fallback_upload_and_membership_remap_gpu` — **3 PASS**; `cargo build -p graphon_app --lib -j 16` — PASS. Release, визуальные сравнения и сопоставимое FPS/VRAM профилирование не запускались.
 
 **Граница этапа:** сопоставление query→layer на основании ближайшего sample корректно для подтверждённых stock material shaders, но неоднозначные пользовательские графы с несколькими независимыми слоями требуют явной semantic association между ImageQuery и логическим TextureId. Также остаются шаблонная генерация `native_triplanar()` и fixed descriptor slots, полноценная IR-to-IR трансформация без source-span edits и общие runtime bind groups для 3D/Cube/Depth/MSAA/Storage.
+
+## Explicit logical texture queries (18.12.2026)
+
+Для размера или числа mip конкретной material texture указывайте logical ID явно:
+```wgsl
+let size = sg_material_dimensions(material_tex, logical_id, mip);
+let levels = sg_material_levels(material_tex, logical_id);
+```
+
+Эти функции определены в binding-free `alpha_hash.wgsl`. Naga распознаёт вызовы на глобальном ресурсе соответствующей роли. В режиме native/fixed выбирается physical view; на ограниченном устройстве используется совместимый indexed physical pool. Встроенные array-wide `textureDimensions` и `textureNumLevels` сами по себе не задают ID: они сохраняют смысл запроса о массиве и получают диагностику. Расположение соседних sample, имена локальных переменных и ветка исполнения не выбирают ID. Движковые Mesh/Forward/Shadow, Particles, RT footprint и displacement tessellation передают ID и mip явно.
+
+На GPU отдельно проверяются native BC1/3/4/5/6H (обе знаковости)/7, RGBA8 и RGBA16F; аппаратный тест класса view не равнозначен сквозному тесту произвольного назначения в Post/Sky. Свободный граф принимает из библиотеки float 2D/2DArray/Cube/CubeArray. Depth/другие специальные ресурсы требуют настоящего совместимого владельца (например, depth render target), а не преобразования цветового файла в depth/MSAA. Compute-owned storage поддерживает заявленные write-only 2D форматы.
+
+Для диагностики `pool_address_probe` принимает `GRAPHON_UPLOAD_SMOKE_OUTPUT_DIR`, сканирует реестр ассетов без изменения sidecar и печатает `LAST_GPU_PASS` для последних доступных асинхронных таймингов. Итоговые `GPU p50/p95` рассчитаны независимо по парам frame timestamps. Резерв пулов не равен полной VRAM драйвера; ограничение числа sampled textures не является измерением «до/после» миграции.

@@ -219,7 +219,7 @@ fn vs_particles_point_shadow(in: VsIn, @builtin(instance_index) ii: u32) -> Part
 
 // UV кадра flipbook-атласа (паритет particles.wgsl): level 0 + полтекселя
 // inset, чтобы соседние кадры не смешивались на границе.
-fn particle_uv(uv: vec2f, frame_index: f32, tiles: vec2f) -> vec2f {
+fn particle_uv(uv: vec2f, frame_index: f32, tiles: vec2f, layer: i32) -> vec2f {
     let frame_count = tiles.x * tiles.y;
     let f = clamp(floor(frame_index), 0.0, frame_count - 1.0);
     let col = f - tiles.x * floor(f / tiles.x);
@@ -227,7 +227,7 @@ fn particle_uv(uv: vec2f, frame_index: f32, tiles: vec2f) -> vec2f {
     let cell = vec2f(col, row);
     let lo = cell / tiles;
     let hi = (cell + vec2f(1.0)) / tiles;
-    let inset = 0.5 / vec2f(textureDimensions(material_tex));
+    let inset = 0.5 / vec2f(sg_material_dimensions(material_tex, layer, 0u));
     return clamp((cell + uv) / tiles, lo + inset, hi - inset);
 }
 
@@ -240,8 +240,9 @@ fn particle_flow_uv(
     strength: f32,
     frame_index: f32,
     tiles: vec2f,
+    layer: i32,
 ) -> vec2f {
-    return particle_uv(uv - flow * (fract(phase) - 0.5) * strength, frame_index, tiles);
+    return particle_uv(uv - flow * (fract(phase) - 0.5) * strength, frame_index, tiles, layer);
 }
 
 // Тангенсная нормаль частицы → мир по TBN вершин (нужен графам, читающим
@@ -262,7 +263,8 @@ fn particle_shadow_alpha(in: ParticleShadowVsOut) -> f32 {
     let system = systems[in.system];
     let flow_layer = i32(system.flags.w + 0.5);
     let flow_enabled = flow_layer > 0 && system.flags.z > 0.0;
-    var uv0 = particle_uv(in.uv, in.flipbook_frame, system.anim.xy);
+    let color_layer = i32(system.layers.x + 0.5);
+    var uv0 = particle_uv(in.uv, in.flipbook_frame, system.anim.xy, color_layer);
     var uv1 = uv0;
     var flow_blend = 0.0;
     if (flow_enabled) {
@@ -280,6 +282,7 @@ fn particle_shadow_alpha(in: ParticleShadowVsOut) -> f32 {
             system.flags.z,
             in.flipbook_frame,
             system.anim.xy,
+            color_layer,
         );
         uv1 = particle_flow_uv(
             in.uv,
@@ -288,10 +291,10 @@ fn particle_shadow_alpha(in: ParticleShadowVsOut) -> f32 {
             system.flags.z,
             in.flipbook_frame,
             system.anim.xy,
+            color_layer,
         );
         flow_blend = abs(fract(in.lifetime_t) * 2.0 - 1.0);
     }
-    let color_layer = i32(system.layers.x + 0.5);
     var color = textureSampleLevel(
         material_tex,
         material_sampler,
@@ -311,7 +314,7 @@ fn particle_shadow_alpha(in: ParticleShadowVsOut) -> f32 {
     }
     // Паритет mip-floor с color-проходом: сглаживается только альфа среза.
     if (system.hashing.x > 0.5 && color_layer > 0) {
-        let texel = vec2f(textureDimensions(material_tex, 0));
+        let texel = vec2f(sg_material_dimensions(material_tex, color_layer, 0u));
         var cut_alpha = textureSampleLevel(
             material_tex,
             material_sampler,

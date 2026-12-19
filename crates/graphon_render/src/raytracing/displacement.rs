@@ -73,7 +73,9 @@ fn supported_binding(name: &str) -> bool {
             | "point_lights"
             | "rt_vertex_arena"
             | "rt_vertex_job"
-    ) || preset_sampler_index(name).is_some()
+    ) || name.starts_with("graphon_native_color_")
+        || name.starts_with("graphon_native_data_")
+        || preset_sampler_index(name).is_some()
 }
 
 fn preset_sampler_index(name: &str) -> Option<usize> {
@@ -286,7 +288,7 @@ impl Pipeline {
         graph: &SgFrameGraph,
         snapshot: &RenderSnapshot,
     ) -> Result<Self, String> {
-        let wgsl = source(graph, snapshot)?;
+        let wgsl = crate::resources::ray_material_source(device, source(graph, snapshot)?);
         let parsed = naga::front::wgsl::parse_str(&wgsl).map_err(|e| e.emit_to_string(&wgsl))?;
         let info = naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
@@ -362,6 +364,7 @@ impl Pipeline {
         let job_buffer = uniform("RT vertex job", &job_bytes);
         let params = uniform("RT vertex graph params", &params_bytes);
         let max_group = self.bindings.iter().map(|b| b.0).max().unwrap_or(0);
+        let physical = resources.gpu_texture_descriptors.material_bindings(8);
         let mut groups = Vec::new();
         for group in 0..=max_group {
             let entries: Vec<_> = self
@@ -379,12 +382,22 @@ impl Pipeline {
                         "sg_material_params" => {
                             resources.sg_material_params_buffer.as_entire_binding()
                         }
-                        "material_tex" => {
-                            wgpu::BindingResource::TextureView(&resources.material_tex_view)
-                        }
-                        "material_data_tex" => {
-                            wgpu::BindingResource::TextureView(&resources.material_data_tex_view)
-                        }
+                        name if name.starts_with("graphon_native_") => physical
+                            .iter()
+                            .find(|e| e.binding == *binding)
+                            .expect("reflected material pool")
+                            .resource
+                            .clone(),
+                        "material_tex" => wgpu::BindingResource::TextureView(
+                            resources
+                                .gpu_texture_descriptors
+                                .pool_view(crate::resources::TextureRole::Color),
+                        ),
+                        "material_data_tex" => wgpu::BindingResource::TextureView(
+                            resources
+                                .gpu_texture_descriptors
+                                .pool_view(crate::resources::TextureRole::Data),
+                        ),
                         "material_sampler" => {
                             wgpu::BindingResource::Sampler(&resources.material_sampler)
                         }
@@ -865,8 +878,8 @@ mod tests {
     #[test]
     fn vertex_resource_policy_is_conservative() {
         let mut bindings = vec![
-            (0, 30, "rt_vertex_arena".into()),
-            (0, 31, "rt_vertex_job".into()),
+            (2, 0, "rt_vertex_arena".into()),
+            (2, 1, "rt_vertex_job".into()),
             (1, 0, "instances".into()),
             (1, 5, "sg_params".into()),
         ];

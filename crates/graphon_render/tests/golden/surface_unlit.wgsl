@@ -224,7 +224,7 @@ struct GBufferOut {
 fn alpha_lod_floor(object: Object, uv: vec2f, tex_alpha: f32) -> f32 {
     let layer = i32(object.info.w + 0.5);
     if (object.params3.w > 0.0 && object.params6.y > 0.5 && layer > 0) {
-        let texel = vec2f(textureDimensions(material_tex, 0));
+        let texel = vec2f(sg_material_dimensions(material_tex, layer, 0u));
         return textureSampleLevel(
             material_tex, material_sampler, uv, layer, alpha_cut_lod(uv, texel),
         ).a;

@@ -859,13 +859,9 @@ impl FrameResources {
             pt_filter_a,
             pt_filter_b,
             pt_filter_params,
-            material_tex,
-            material_tex_view,
             material_sampler,
             material_sampler_clamp,
             sg_preset_samplers,
-            material_data_tex,
-            material_data_tex_view,
             frame_group,
             frame_group_compute,
             geometry_group,
@@ -905,10 +901,8 @@ impl FrameResources {
                     buf,
                     &lights_buffer,
                     &cluster_buffer,
-                    &material_tex_view,
                     &material_sampler,
                     &post_params_buffer,
-                    &material_data_tex_view,
                     &material_sampler_clamp,
                     &gpu_texture_descriptors,
                 )
@@ -977,7 +971,6 @@ impl FrameResources {
                     cascade as u64 * UNIFORM_SLOT_BYTES,
                     &planar_shadow_sel,
                     &planar_shadow_list,
-                    &material_tex_view,
                     &material_sampler,
                     &shadow_time_buffer,
                     &blue_noise_view,
@@ -1330,8 +1323,6 @@ impl FrameResources {
             pt_filter_params,
             pt_sample,
             frame_group,
-            material_tex,
-            material_tex_view,
             post_groups,
             post_blit_pipeline,
             post_blit_group,
@@ -1343,7 +1334,6 @@ impl FrameResources {
             material_sampler,
             material_sampler_clamp,
             sg_preset_samplers,
-            material_tex_layers: INITIAL_TEXTURE_LAYERS,
             sky_env_tex,
             sky_env_view,
             sky_env_key: 0,
@@ -1422,16 +1412,9 @@ impl FrameResources {
             probe_frame_groups,
             probe_fwd_group,
             probe_capture_slot,
-            textures_uploaded: 0,
-            texture_gens: Vec::new(),
-            material_data_tex,
-            material_data_tex_view,
             material_data_tex_version: 0,
-            material_data_tex_layers: INITIAL_TEXTURE_LAYERS,
             physical_texture_pools: PhysicalTexturePools::default(),
             gpu_texture_descriptors,
-            data_textures_uploaded: 0,
-            data_texture_gens: Vec::new(),
             frame_group_compute,
             geometry_group,
             geometry_sg_group,
@@ -1510,8 +1493,7 @@ impl FrameResources {
             gpu_intern_candidates,
             linear_sampler,
             comparison_sampler,
-            sg_user_white: None,
-            sg_user_white_array: None,
+            sg_user_white: HashMap::new(),
             smaa_area_lut: None,
             smaa_search_lut: None,
             smaa_nearest_sampler: None,
@@ -1744,9 +1726,20 @@ impl FrameResources {
         });
 
         // Тесселяция (compute): источник/результат + текстура высот + параметры.
+        let mut tess_entries = bgl_tessellate_entries();
+        if texture_descriptor_table::supports_native_material_sampling(device) {
+            tess_entries.extend(
+                texture_descriptor_table::native_material_layout_entries(device, 8)
+                    .into_iter()
+                    .map(|mut entry| {
+                        entry.visibility = wgpu::ShaderStages::COMPUTE;
+                        entry
+                    }),
+            );
+        }
         let bgl_tessellate = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl tessellate"),
-            entries: &bgl_tessellate_entries(),
+            entries: &tess_entries,
         });
 
         let bgl_ssr = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -2872,31 +2865,7 @@ impl FrameResources {
         // размерности; заливка ленивая из библиотеки снапшота
         // (ensure_textures), слой 0 инициализирован белым. Число слоёв
         // растёт с библиотекой (кап снят, пересоздание при росте).
-        let material_tex = graphon_gfx::create_texture_with_sharing(
-            device,
-            &TextureDescriptor {
-                label: Some("material textures"),
-                size: Extent3d {
-                    width: crate::textures::TEXTURE_SIZE,
-                    height: crate::textures::TEXTURE_SIZE,
-                    depth_or_array_layers: INITIAL_TEXTURE_LAYERS,
-                },
-                mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: TextureFormat::Rgba8UnormSrgb,
-                usage: TextureUsages::TEXTURE_BINDING
-                    | TextureUsages::COPY_SRC
-                    | TextureUsages::COPY_DST,
-                view_formats: &[],
-            },
-            async_shared,
-        );
-        let material_tex_view = material_tex.create_view(&TextureViewDescriptor {
-            label: Some("material textures view"),
-            dimension: Some(TextureViewDimension::D2Array),
-            ..Default::default()
-        });
+
         let material_sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("material sampler"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -2970,41 +2939,15 @@ impl FrameResources {
         // Карты данных материала (44b): normal/MR — ЛИНЕЙНЫЙ массив
         // (rgba8unorm — БЕЗ sRGB-декода: данные, не цвет). Слой 0 — белый;
         // использование слоя 0 шейдер гасит селектом.
-        let material_data_tex = graphon_gfx::create_texture_with_sharing(
-            device,
-            &TextureDescriptor {
-                label: Some("material data textures"),
-                size: Extent3d {
-                    width: crate::textures::TEXTURE_SIZE,
-                    height: crate::textures::TEXTURE_SIZE,
-                    depth_or_array_layers: INITIAL_TEXTURE_LAYERS,
-                },
-                mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: TextureFormat::Rgba8Unorm,
-                usage: TextureUsages::TEXTURE_BINDING
-                    | TextureUsages::COPY_SRC
-                    | TextureUsages::COPY_DST,
-                view_formats: &[],
-            },
-            async_shared,
-        );
-        let material_data_tex_view = material_data_tex.create_view(&TextureViewDescriptor {
-            label: Some("material data textures view"),
-            dimension: Some(TextureViewDimension::D2Array),
-            ..Default::default()
-        });
+
         let frame_group = Self::build_frame_group(
             device,
             &bgl_frame,
             &frame_buffer,
             &lights_buffer,
             &cluster_buffer,
-            &material_tex_view,
             &material_sampler,
             &post_params_buffer,
-            &material_data_tex_view,
             &material_sampler_clamp,
             native_descriptors,
         );
@@ -3019,10 +2962,8 @@ impl FrameResources {
             &planar_frame_buffer,
             &lights_buffer,
             &cluster_buffer,
-            &material_tex_view,
             &material_sampler,
             &post_params_buffer,
-            &material_data_tex_view,
             &material_sampler_clamp,
             native_descriptors,
         );
@@ -3032,8 +2973,6 @@ impl FrameResources {
             &frame_buffer,
             &lights_buffer,
             &post_params_buffer,
-            &material_tex_view,
-            &material_data_tex_view,
             &material_sampler,
             native_descriptors,
         );
@@ -3109,7 +3048,6 @@ impl FrameResources {
                     0,
                     &shadow_mesh_ids,
                     &shadow_cull_buffer,
-                    &material_tex_view,
                     &material_sampler,
                     &shadow_time_buffer,
                     blue_noise,
@@ -3143,7 +3081,6 @@ impl FrameResources {
                     (i as u64) * UNIFORM_SLOT_BYTES,
                     &point_face_ids,
                     &shadow_cull_buffer,
-                    &material_tex_view,
                     &material_sampler,
                     &shadow_time_buffer,
                     blue_noise,
@@ -3170,12 +3107,10 @@ impl FrameResources {
                     0,
                     &shadow_mesh_ids,
                     &shadow_cull_buffer,
-                    &material_tex_view,
                     &material_sampler,
                     &shadow_time_buffer,
                     &frame_buffer,
                     &lights_buffer,
-                    &material_data_tex_view,
                     &material_sampler_clamp,
                     &post_params_buffer,
                     blue_noise,
@@ -3192,12 +3127,10 @@ impl FrameResources {
                 (i as u64) * UNIFORM_SLOT_BYTES,
                 &point_face_ids,
                 &shadow_cull_buffer,
-                &material_tex_view,
                 &material_sampler,
                 &shadow_time_buffer,
                 &frame_buffer,
                 &lights_buffer,
-                &material_data_tex_view,
                 &material_sampler_clamp,
                 &post_params_buffer,
                 blue_noise,
@@ -3253,13 +3186,9 @@ impl FrameResources {
             pt_filter_a,
             pt_filter_b,
             pt_filter_params,
-            material_tex,
-            material_tex_view,
             material_sampler,
             material_sampler_clamp,
             sg_preset_samplers,
-            material_data_tex,
-            material_data_tex_view,
             frame_group,
             frame_group_compute,
             geometry_group,

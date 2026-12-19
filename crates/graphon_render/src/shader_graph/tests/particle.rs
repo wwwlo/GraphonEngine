@@ -171,7 +171,7 @@ fn particle_flow_normal_lighting_distortion_outputs() {
     let src = generate(&g).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains(
-        "let sg2_0 = particle_uv(in.uv, in.flipbook_frame, systems[in.system].anim.xy);"
+        "let sg2_0 = particle_uv(in.uv, in.flipbook_frame, systems[in.system].anim.xy, i32(systems[in.system].layers.x + 0.5));"
     ));
     assert!(src.contains("let sg3_0 = particle_flow_uv(sg2_0,"));
     assert!(src.contains("let sg3_1 = particle_flow_uv(sg2_0,"));

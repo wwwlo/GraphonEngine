@@ -825,3 +825,18 @@ texture. See [SHADOW_DENOISER.md](SHADOW_DENOISER.md) for mode semantics.
 ### Surface transparency precedence
 
 A resolved material asset (including a per-section asset) determines the surface type independently of the legacy mesh transparency flag. An explicit inline section uses its own transparency flag. Sections without an override inherit the object material or the inline mesh flag. Shader variant selection, render snapshots and inspector compatibility checks follow this precedence. Existing material assets do not require a scene rewrite; removing a material restores the applicable inline type.
+
+### Представления слоёв физических пулов
+
+Для ConstantTexture и Triplanar загрузка и генерация WGSL согласуют роль по типу
+ноды. Карта нормалей использует Data, обычная цветовая карта использует Color.
+
+Free UserTexture из библиотеки материалов поддерживает D2, D2Array, Cube и
+CubeArray с компонентами f32. Имена через `;` задают порядок слоёв. Для Cube нужны
+шесть граней, для CubeArray — полные группы по шесть. Отсутствующий источник
+или неверное число слоёв дают белую заглушку соответствующей размерности.
+Соседние слои одного резидентного пула используют общий view с исходными mip.
+Для несовместимых или переставленных источников движок собирает отдельный пул.
+Кэш учитывает размерность и упорядоченные тройки из роли, ID и поколения.
+Размер таких сборок отражён в `graph_assembly_bytes`.
+Подробнее в [NATIVE_GPU_TEXTURE_SAMPLING.md](NATIVE_GPU_TEXTURE_SAMPLING.md).

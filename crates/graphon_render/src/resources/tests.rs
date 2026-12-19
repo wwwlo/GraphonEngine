@@ -138,84 +138,6 @@ fn material_texture_native_gpu_copy_and_upload_smoke() {
 }
 
 #[test]
-fn sparse_texture_descriptor_updates_preserve_logical_slot_identity() {
-    let mut uploaded = vec![101, 102, 103];
-    super::ensure::record_texture_upload_generation(&mut uploaded, 7, 107);
-    assert_eq!(uploaded.len(), 8);
-    assert_eq!(&uploaded[..3], &[101, 102, 103]);
-    assert_eq!(&uploaded[3..7], &[0, 0, 0, 0]);
-    assert_eq!(uploaded[7], 107);
-
-    // Reimport of an earlier layer must not insert/shift any later slot.
-    super::ensure::record_texture_upload_generation(&mut uploaded, 1, 202);
-    assert_eq!(uploaded, vec![101, 202, 103, 0, 0, 0, 0, 107]);
-    // Reusing a retired slot replaces only that slot's generation.
-    super::ensure::record_texture_upload_generation(&mut uploaded, 4, 304);
-    assert_eq!(uploaded[4], 304);
-    assert_eq!(uploaded[7], 107);
-}
-
-#[test]
-fn texture_pool_capacity_avoids_descriptor_churn_but_releases_large_excess() {
-    let target = super::ensure::texture_pool_target_capacity;
-    assert_eq!(target(16, 16, 256), None);
-    assert_eq!(target(32, 16, 256), None);
-    assert_eq!(target(64, 24, 256), None);
-    assert_eq!(target(32, 40, 256), Some(64));
-    assert_eq!(target(64, 16, 256), Some(32));
-    assert_eq!(target(128, 24, 256), Some(48));
-    // Repeated small additions do not rebuild descriptor views.
-    assert_eq!(target(64, 56, 256), None);
-    // Respect the actual hardware array-layer limit.
-    assert_eq!(target(32, 48, 48), Some(48));
-}
-
-#[test]
-fn material_texture_pool_migration_preserves_existing_mips() {
-    let preserve = super::ensure::material_texture_migration_layers;
-    // First allocation has no resident pixels to copy.
-    assert_eq!(preserve(0, 16, 32), 0);
-    // Growth retains every resident texture, including sentinel layers.
-    assert_eq!(preserve(11, 16, 32), 11);
-    assert_eq!(preserve(11, 16, 64), 11);
-    // The source allocation may not have received every declared slot.
-    assert_eq!(preserve(28, 16, 64), 16);
-    // Shrinking drops only slots outside the destination capacity.
-    assert_eq!(preserve(40, 64, 32), 32);
-    // No implicit copy is ever permitted across zero-capacity arrays.
-    assert_eq!(preserve(40, 64, 0), 0);
-    assert_eq!(preserve(40, 0, 64), 0);
-}
-
-#[test]
-fn material_texture_pool_growth_is_logarithmic_not_per_eight_textures() {
-    let target = super::ensure::texture_pool_target_capacity;
-    let mut capacity = 16;
-    let mut reallocations = 0;
-    for len in 16u32..=1024 {
-        let desired = (len + 7) & !7;
-        if let Some(next) = target(capacity, desired, 2048) {
-            assert!(next >= desired);
-            assert!(next <= 2048);
-            capacity = next;
-            reallocations += 1;
-        }
-    }
-    assert!(
-        reallocations <= 7,
-        "unexpected descriptor churn: {reallocations}"
-    );
-    assert!(capacity >= 1024);
-
-    // Reimports into a pool with free slots cannot invalidate any views.
-    for desired in [800, 700, 600, 700, 800, 900] {
-        assert_eq!(target(capacity, desired, 2048), None);
-    }
-}
-
-/// Regression: 30,000 grass casters share one section slot. Non-casters,
-/// pass-only geometry and Shader Graph casters must not reserve GPU list slots.
-#[test]
 fn shadow_eligibility_counts_all_grass_and_skips_sg_and_disabled() {
     let source = crate::snapshot::InstanceSnapshot {
         mesh: crate::mesh::MeshId::BLADE,
@@ -551,7 +473,15 @@ mod sg_user_texture_tests {
 /// декларирует кодоген). Ловит рассинхрон нумерации после правок лейаута.
 #[test]
 fn sg_shadow_template_bindings_match_layouts() {
-    let src = crate::shader_graph::SG_SHADOW_WGSL;
+    let resolved = super::resolve_imports(crate::shader_graph::SG_SHADOW_WGSL);
+    let (src, _, _) = super::native_material_shader::lower_material(
+        &resolved,
+        super::NativeMaterialPass::Shadow,
+        Some(16),
+        true,
+        2,
+    )
+    .unwrap();
     // Парсинг без regex-зависимости: строки вида `@group(g) @binding(b)`.
     let mut declared: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
     for line in src.lines() {
@@ -596,7 +526,7 @@ fn sg_shadow_template_bindings_match_layouts() {
     }
     // Обязательный минимум, без которого шаблон мёртв. g0b0 (frame) и
     // g0b5 (post) шаблон не объявляет — их даёт common.wgsl.
-    for b in [1, 4, 6, 7] {
+    for b in [1, 16, 17, 6, 7] {
         assert!(
             declared.contains(&(0, b)),
             "sg_shadow.wgsl не объявляет g0b{b}"

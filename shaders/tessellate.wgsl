@@ -10,6 +10,8 @@
 // n − dhdU·T − dhdV·B), T/B из интерполированного тангента) — без межтредовых
 // зависимостей и согласованная с смещением.
 
+#import "alpha_hash.wgsl"
+
 struct TessParams {
     // x — фактор n, y — число треугольников источника, z — слой текстуры
     // высот в material_data_tex, w — время (режим Dynamic, волны).
@@ -27,7 +29,7 @@ struct TessParams {
 @group(0) @binding(2) var<storage, read_write> dst_v: array<f32>;
 @group(0) @binding(3) var<storage, read_write> dst_i: array<u32>;
 // Высота — data-карта: линейный массив normal/MR (material_data_tex).
-@group(0) @binding(4) var height_tex: texture_2d_array<f32>;
+@group(0) @binding(6) var height_tex: texture_2d_array<f32>;
 @group(0) @binding(5) var<uniform> params: TessParams;
 
 // --- Топология (зеркало tess.rs) ---
@@ -65,13 +67,13 @@ fn subtriangle_corners(c: u32, n: u32) -> array<vec3u, 3> {
 
 // --- Сэмплинг высоты (textureLoad — сэмплер не нужен) ---
 
-fn height_size() -> vec2u {
-    return textureDimensions(height_tex);
+fn height_size(layer: i32) -> vec2u {
+    return sg_material_dimensions(height_tex, layer, 0u);
 }
 
 // Высота в UV-единицах [0,1): wrap → тексель → load. Гард краёв кламп.
 fn height01(u: f32, v: f32) -> f32 {
-    let size = height_size();
+    let size = height_size(i32(params.info.z));
     let uu = u - floor(u);
     let vv = v - floor(v);
     let px = vec2i(min(i32(uu * f32(size.x)), i32(size.x) - 1),
@@ -146,7 +148,7 @@ fn cs_tessellate(@builtin(global_invocation_id) gid: vec3u) {
     let base = gid.x * 3u; // база выходных вершин = глобальный индекс суб-треуг
 
     let tiling = params.disp.z;
-    let size = height_size();
+    let size = height_size(i32(params.info.z));
     let eps = 1.0 / (f32(size.x) * max(tiling, 1e-6));
 
     for (var k = 0u; k < 3u; k++) {

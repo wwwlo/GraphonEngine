@@ -6,6 +6,7 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MaterialTextureMemory {
     pub native_reserved_bytes: u64,
+    pub graph_assembly_bytes: u64,
     pub rgba_reserved_bytes: u64,
     /// RGBA layers with no physical pool allocation, including built-ins.
     pub fallback_only_bytes: u64,
@@ -25,7 +26,7 @@ pub struct MaterialTextureMemory {
 
 impl MaterialTextureMemory {
     pub fn total_reserved_bytes(&self) -> u64 {
-        self.native_reserved_bytes + self.rgba_reserved_bytes
+        self.native_reserved_bytes + self.rgba_reserved_bytes + self.graph_assembly_bytes
     }
 
     pub fn unused_rgba_bytes(&self) -> u64 {
@@ -62,13 +63,35 @@ impl FrameResources {
         self.gpu_texture_descriptors.descriptor(role, logical_id)
     }
 
+    /// Reject handles captured before a hot reload or logical slot reuse.
+    pub fn checked_texture_descriptor(
+        &self,
+        role: TextureRole,
+        id: u32,
+        generation: u64,
+    ) -> Option<GpuTextureDescriptor> {
+        let desc = self.gpu_texture_descriptor(role, id)?;
+        let current = if desc.slot_plus_one == 0 {
+            let (owner, current) = self
+                .gpu_texture_descriptors
+                .indexed_pool(role)
+                .owner(desc.layer)?;
+            if owner != id as usize {
+                return None;
+            }
+            current
+        } else {
+            self.physical_texture_pools.resident_generation(role, id)?
+        };
+        (generation != 0 && generation == current).then_some(desc)
+    }
+
     /// Optional native bindless descriptor BGL, for compatible adapters.
     pub fn gpu_texture_descriptor_layout(&self) -> Option<&BindGroupLayout> {
         self.gpu_texture_descriptors.layout()
     }
 
-    /// Optional bindless texture group; falls back to legacy material arrays
-    /// on adapters without the necessary binding-array features.
+    /// Optional bindless group. Other adapters use fixed physical slots.
     pub fn gpu_texture_descriptor_group(&self) -> Option<&BindGroup> {
         self.gpu_texture_descriptors.bind_group()
     }
@@ -88,15 +111,24 @@ impl FrameResources {
         self.physical_texture_pools.reserved_bytes()
     }
 
-    /// Bytes reserved by the old RGBA material arrays, including unused
+    /// Bytes reserved by indexed physical pools, including unused
     /// capacity. This is a deterministic GPU allocation estimate, not a
     /// hardware driver memory-usage query.
-    pub fn legacy_rgba_reserved_bytes(&self) -> u64 {
-        rgba_layer_bytes() * u64::from(self.material_tex_layers + self.material_data_tex_layers)
+    pub fn indexed_pool_reserved_bytes(&self) -> u64 {
+        rgba_layer_bytes()
+            * u64::from(
+                self.gpu_texture_descriptors
+                    .indexed_pool(TextureRole::Color)
+                    .capacity()
+                    + self
+                        .gpu_texture_descriptors
+                        .indexed_pool(TextureRole::Data)
+                        .capacity(),
+            )
     }
 
     /// Diagnostic scan of the current material allocations after texture sync.
-    /// Mirrors upload_layers_indices, including the device array limit.
+    /// Includes the device layer limit and graph-owned assembly allocations.
     pub fn material_texture_memory(&self) -> MaterialTextureMemory {
         let table = &self.gpu_texture_descriptors;
         let (colors, data) = table.counts();
@@ -105,8 +137,20 @@ impl FrameResources {
         let mut native_textures = 0usize;
         let mut fallback_textures = 0usize;
         for (role, count, capacity) in [
-            (TextureRole::Color, colors, self.material_tex_layers),
-            (TextureRole::Data, data, self.material_data_tex_layers),
+            (
+                TextureRole::Color,
+                colors,
+                self.gpu_texture_descriptors
+                    .indexed_pool(TextureRole::Color)
+                    .capacity(),
+            ),
+            (
+                TextureRole::Data,
+                data,
+                self.gpu_texture_descriptors
+                    .indexed_pool(TextureRole::Data)
+                    .capacity(),
+            ),
         ] {
             for id in 0..count as u32 {
                 let Some(desc) = table.descriptor(role, id) else {
@@ -115,7 +159,7 @@ impl FrameResources {
                 if desc.slot_plus_one != 0 && self.native_texture_location(role, id).is_some() {
                     native_textures += 1;
                 }
-                if !has_rgba_layer(table.material_enabled(), id, desc, capacity) {
+                if !has_rgba_layer(desc, capacity) {
                     continue;
                 }
                 fallback_textures += 1;
@@ -130,7 +174,8 @@ impl FrameResources {
         let (evictions, promotions) = self.physical_texture_pools.lifecycle_totals();
         MaterialTextureMemory {
             native_reserved_bytes: self.native_texture_pool_reserved_bytes(),
-            rgba_reserved_bytes: self.legacy_rgba_reserved_bytes(),
+            graph_assembly_bytes: self.sg_user_textures.values().map(|entry| entry.3).sum(),
+            rgba_reserved_bytes: self.indexed_pool_reserved_bytes(),
             fallback_only_bytes: fallback * bytes,
             compatibility_duplicate_bytes: duplicates * bytes,
             native_resident_texture_count: native_textures,
@@ -149,7 +194,7 @@ impl FrameResources {
     }
 
     /// Includes resident pools outside the fixed sampling slots.
-    pub fn legacy_rgba_compatibility_duplicate_bytes(&self) -> u64 {
+    pub fn compatibility_duplicate_bytes(&self) -> u64 {
         self.material_texture_memory().compatibility_duplicate_bytes
     }
 
@@ -1022,12 +1067,8 @@ impl FrameResources {
     }
 }
 
-fn has_rgba_layer(compact: bool, id: u32, desc: GpuTextureDescriptor, capacity: u32) -> bool {
-    if compact {
-        desc.slot_plus_one == 0 && desc.layer < capacity
-    } else {
-        id < capacity
-    }
+fn has_rgba_layer(desc: GpuTextureDescriptor, capacity: u32) -> bool {
+    desc.slot_plus_one == 0 && desc.layer < capacity
 }
 
 #[cfg(test)]
@@ -1043,12 +1084,10 @@ mod memory_tests {
             layer: 2,
             ..Default::default()
         };
-        assert!(has_rgba_layer(true, 9, desc, 3));
-        assert!(!has_rgba_layer(true, 9, desc, 2));
+        assert!(has_rgba_layer(desc, 3));
+        assert!(!has_rgba_layer(desc, 2));
         desc.slot_plus_one = 1;
-        assert!(!has_rgba_layer(true, 9, desc, 3));
-        assert!(has_rgba_layer(false, 2, desc, 3));
-        assert!(!has_rgba_layer(false, 3, desc, 3));
+        assert!(!has_rgba_layer(desc, 3));
     }
 
     #[test]
@@ -1063,6 +1102,19 @@ mod memory_tests {
         .expect("hardware GPU");
         assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
         let limits = graphon_gfx::desktop_limits(&adapter);
+        let arrays = wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+        if adapter.features().contains(arrays)
+            && limits.max_binding_array_elements_per_shader_stage >= 2
+        {
+            check_pool_budget(
+                &adapter,
+                wgpu::Limits {
+                    max_sampled_textures_per_shader_stage: 32,
+                    ..limits.clone()
+                },
+            );
+        }
         check_pool_budget(
             &adapter,
             wgpu::Limits {
@@ -1076,15 +1128,27 @@ mod memory_tests {
     }
 
     fn check_pool_budget(adapter: &wgpu::Adapter, limits: wgpu::Limits) {
+        let limited = limits.max_sampled_textures_per_shader_stage < 48;
+        let mut features = wgpu::Features::TEXTURE_COMPRESSION_BC;
+        if limited {
+            features |= wgpu::Features::TEXTURE_BINDING_ARRAY
+                | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+        }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: wgpu::Features::TEXTURE_COMPRESSION_BC,
+            required_features: features,
             required_limits: limits,
             ..Default::default()
         }))
         .expect("BC device");
-        assert!(texture_descriptor_table::supports_native_material_sampling(
-            &device
-        ));
+        assert_eq!(
+            texture_descriptor_table::supports_native_material_sampling(&device),
+            !limited
+        );
+        if limited {
+            assert!(texture_descriptor_table::supports_native_descriptors(
+                &device
+            ));
+        }
         let slots = texture_descriptor_table::native_pool_slots(&device) as u32;
         let mut resources = FrameResources::new(
             &device,
@@ -1166,11 +1230,11 @@ mod memory_tests {
                 );
                 eprintln!("budget={slots} pools_per_role={i} {memory:?}");
                 assert_eq!(
-                    resources.legacy_rgba_reserved_bytes(),
+                    resources.indexed_pool_reserved_bytes(),
                     u64::from(4 + 2 * overflow) * 1_398_100
                 );
                 assert_eq!(
-                    resources.legacy_rgba_compatibility_duplicate_bytes(),
+                    resources.compatibility_duplicate_bytes(),
                     0,
                     "overflow must not retain an unaddressable native allocation"
                 );
@@ -1183,8 +1247,8 @@ mod memory_tests {
         resources.ensure_textures(&device, &queue, &library, &library);
         assert_eq!(
             resources.material_texture_memory().fallback_only_bytes,
-            u64::from(2 * target_pools - 4) * 1_398_100
+            u64::from(4 + 2 * (target_pools - slots.min(4))) * 1_398_100
         );
-        assert_eq!(resources.legacy_rgba_compatibility_duplicate_bytes(), 0);
+        assert_eq!(resources.compatibility_duplicate_bytes(), 0);
     }
 }

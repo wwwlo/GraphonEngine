@@ -78,10 +78,19 @@ fn main() {
         ..Default::default()
     }))
     .expect("нет GPU-адаптера");
+    let mut limits = graphon_gfx::desktop_limits(&adapter);
+    if let Ok(value) = std::env::var("PROBE_SAMPLED_LIMIT") {
+        let requested = value.parse::<u32>().expect("sampled texture limit");
+        assert!(requested <= limits.max_sampled_textures_per_shader_stage);
+        limits.max_sampled_textures_per_shader_stage = requested;
+    }
+    let timing = adapter.features() & wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("upload belt smoke"),
-        required_features: wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::TIMESTAMP_QUERY,
-        required_limits: graphon_gfx::desktop_limits(&adapter),
+        required_features: wgpu::Features::TEXTURE_COMPRESSION_BC
+            | wgpu::Features::TIMESTAMP_QUERY
+            | timing,
+        required_limits: limits,
         ..Default::default()
     }))
     .expect("нет устройства");
@@ -117,7 +126,7 @@ fn main() {
     });
 
     let mut world = if let Some(path) = scene_path.as_deref() {
-        let registry = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
+        let registry = AssetRegistry::scan_read_only(std::path::Path::new(ASSETS_ROOT));
         let text = std::fs::read_to_string(path).expect("scene read");
         let scene = SceneData::from_ges_str(&text, &registry).expect("scene parse");
         let mut world = World::from_scene_in(&scene, &registry);
@@ -136,27 +145,15 @@ fn main() {
         World::new()
     };
     if let Ok(n) = std::env::var("PROBE_POOLS") {
-        use graphon_render::textures::{
-            NativeTextureFormat, NativeTextureMip, NativeTexturePayload,
-        };
-        let lib = std::sync::Arc::make_mut(&mut world.textures);
-        for i in 1..=n.parse::<u32>().unwrap() {
-            let id = lib.push(format!("probe_{i}"), &[0, 0, 0, 255], 1, 1);
-            lib.set_native_texture(
-                id,
-                Some(NativeTexturePayload {
-                    format: NativeTextureFormat::Bc1,
-                    srgb: true,
-                    mips: vec![NativeTextureMip {
-                        width: 4 * i,
-                        height: 4,
-                        bytes: vec![0; 8 * i as usize],
-                    }],
-                }),
-            )
-            .unwrap();
-        }
+        add_probe_pools(&mut world, n.parse().unwrap());
     }
+    let cycle = std::env::var("PROBE_RESIDENCY_CYCLE").as_deref() == Ok("1");
+    let slots = graphon_render::resources::texture_descriptor_table::native_pool_slots(&device);
+    if cycle {
+        assert!(frames >= 32, "residency cycle requires at least 32 frames");
+    }
+    let mut baseline = None;
+    let mut initial_count = 0;
     world.ui_doc = Some("ui/upload_belt_smoke.gui".into());
     world
         .apply_ui_source_str(
@@ -185,7 +182,56 @@ elements:
     let mut direct_large_writes = 0u64;
     let mut first_uploads = (0u32, 0u32);
     let mut steady_uploads = (0u32, 0u32);
+    let timestamps = (!timing.is_empty() && frames <= 4096).then(|| {
+        device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("probe frame bounds"),
+            ty: wgpu::QueryType::Timestamp,
+            count: frames * 2,
+        })
+    });
+    let mut timed_start = None;
     for i in 0..frames {
+        if i == 8 {
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            timed_start = Some(std::time::Instant::now());
+        }
+        if cycle && i == 8 {
+            initial_count = world.textures.len();
+            add_probe_pools(&mut world, slots as u32 + 8);
+        }
+        if cycle && i == 11 {
+            if let Ok(path) = std::env::var("PROBE_STREAM_ASSET") {
+                let mut asset = graphon_app::texture_import::load_material_asset(&path)
+                    .expect("stream material payload");
+                let lib = std::sync::Arc::make_mut(&mut world.textures);
+                let id = lib.id_of("probe_1").unwrap() as usize;
+                let old = lib.generation(id);
+                asset.name = "probe_1".into();
+                let payload = asset
+                    .native
+                    .as_ref()
+                    .expect("expected imported GPU mip chain");
+                println!(
+                    "STREAM {path} id={id} format={:?} mips={} bytes={}",
+                    payload.format,
+                    payload.mips.len(),
+                    payload.encoded_bytes()
+                );
+                assert!(lib.replace_asset(id, asset));
+                assert_ne!(lib.generation(id), old);
+            }
+        }
+        if cycle && i == 14 {
+            let library = std::sync::Arc::make_mut(&mut world.textures);
+            let id = library.id_of("probe_1").unwrap() as usize;
+            assert!(library.replace_layer(id, &[200, 30, 40, 255], 1, 1));
+        }
+        if cycle && i == 20 {
+            let live = (0..initial_count as u32).collect();
+            let retired = std::sync::Arc::make_mut(&mut world.textures)
+                .retire_unused(&live, &Default::default());
+            assert_eq!(retired, slots + 8);
+        }
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
         if i == 0 {
             let ui = snapshot.ui.as_ref().expect("UI snapshot");
@@ -205,6 +251,39 @@ elements:
             (WIDTH, HEIGHT),
             false,
         );
+        if cycle && matches!(i, 6 | 10 | 12 | 16 | 22 | 30) {
+            let memory = renderer.material_texture_memory();
+            println!("RESIDENCY {i} {memory:?}");
+            assert_eq!(memory.compatibility_duplicate_bytes, 0);
+            assert_eq!(memory.unaddressable_native_pool_bytes, 0);
+            match i {
+                6 => baseline = Some(memory),
+                10 | 12 | 16 if slots == 0 => {
+                    let start = baseline.unwrap();
+                    assert_eq!(memory.native_reserved_bytes, 0);
+                    assert_eq!(memory.native_resident_texture_count, 0);
+                    assert!(
+                        memory.fallback_resident_texture_count
+                            > start.fallback_resident_texture_count
+                    );
+                    assert!(memory.rgba_reserved_bytes > start.rgba_reserved_bytes);
+                }
+                10 | 12 | 16 => assert!(memory.unresident_pool_candidate_count > 0),
+                _ => {
+                    let start = baseline.unwrap();
+                    assert_eq!(memory.native_reserved_bytes, start.native_reserved_bytes);
+                    assert_eq!(memory.rgba_reserved_bytes, start.rgba_reserved_bytes);
+                    assert_eq!(
+                        memory.native_resident_texture_count,
+                        start.native_resident_texture_count
+                    );
+                    assert_eq!(
+                        memory.fallback_resident_texture_count,
+                        start.fallback_resident_texture_count
+                    );
+                }
+            }
+        }
         if i == 6 {
             println!(
                 "BUDGET {} {:?}",
@@ -213,7 +292,20 @@ elements:
             );
         }
         let encode_ms = started.elapsed().as_secs_f32() * 1e3;
-        queue.submit(commands);
+        if let Some(set) = &timestamps {
+            let stamp = |index| {
+                let mut encoder = device.create_command_encoder(&Default::default());
+                encoder.write_timestamp(set, index);
+                encoder.finish()
+            };
+            queue.submit(
+                std::iter::once(stamp(2 * i))
+                    .chain(commands)
+                    .chain(std::iter::once(stamp(2 * i + 1))),
+            );
+        } else {
+            queue.submit(commands);
+        }
         renderer.service_gpu_timer(&device);
         if i >= 8 {
             encode_samples.push(encode_ms);
@@ -244,10 +336,35 @@ elements:
                     encode_ms,
                     report.stages.iter().map(|s| s.gpu_ms).sum::<f32>()
                 );
+                // Stage timings are asynchronous. Emit the latest resolved pass
+                // sample once; independent frame bounds below provide percentiles.
+                if i + 1 == frames {
+                    let mut passes: Vec<_> = report
+                        .stages
+                        .iter()
+                        .flat_map(|stage| stage.sub_passes.iter().zip(&stage.pass_gpu_ms))
+                        .filter(|(_, ms)| ms.is_finite() && **ms > 0.0)
+                        .collect();
+                    passes.sort_unstable_by(|a, b| b.1.total_cmp(a.1));
+                    for (name, ms) in passes.into_iter().take(8) {
+                        println!("LAST_GPU_PASS ms={ms:.4} name={name}");
+                    }
+                }
                 prep_samples.push(report.prep_ms);
             }
         }
         let _ = device.poll(wgpu::PollType::Poll);
+    }
+
+    if let Some(start) = timed_start {
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        println!(
+            "THROUGHPUT fps={:.3}",
+            (frames - 8) as f64 / start.elapsed().as_secs_f64()
+        );
+        if let Some(set) = timestamps {
+            report_gpu_times(&device, &queue, &set, frames);
+        }
     }
 
     // Во время map-callback chunks не числятся ни в active/closed/free. Поэтому
@@ -326,7 +443,11 @@ elements:
     } else {
         "on_all"
     };
-    let path = std::path::PathBuf::from(format!("artifacts/native_addressing/frame_{mode}.png"));
+    let output_dir = std::env::var_os("GRAPHON_UPLOAD_SMOKE_OUTPUT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("artifacts/native_addressing"));
+    std::fs::create_dir_all(&output_dir).expect("create probe output directory");
+    let path = output_dir.join(format!("frame_{mode}.png"));
     write_png(&path, &bytes);
     if belt {
         assert!(belt_writes > 0, "belt включён, но записей через него нет");
@@ -383,5 +504,69 @@ elements:
         "RESULT belt={mode} frames={frames} hash128={} belt_writes={belt_writes} belt_bytes={belt_bytes} direct_writes={direct_writes} direct_large_writes={direct_large_writes} first_extra_belt_writes={first_extra_belt_writes} first_extra_direct_writes={first_extra_direct_writes} chunks_stable={chunks_stable} prep_mean={prep_mean:.4} prep_p50={prep_p50:.4} prep_p95={prep_p95:.4} encode_mean={encode_mean:.4} encode_p50={encode_p50:.4} encode_p95={encode_p95:.4} chunks={chunks} path={}",
         hash128_hex(&bytes),
         path.display()
+    );
+}
+
+fn add_probe_pools(world: &mut World, count: u32) {
+    use graphon_render::textures::{NativeTextureFormat, NativeTextureMip, NativeTexturePayload};
+    let lib = std::sync::Arc::make_mut(&mut world.textures);
+    for i in 1..=count {
+        let id = lib.push(format!("probe_{i}"), &[0, 0, 0, 255], 1, 1);
+        lib.set_native_texture(
+            id,
+            Some(NativeTexturePayload {
+                format: NativeTextureFormat::Bc1,
+                srgb: true,
+                mips: vec![NativeTextureMip {
+                    width: 4 * i,
+                    height: 4,
+                    bytes: vec![0; 8 * i as usize],
+                }],
+            }),
+        )
+        .unwrap();
+    }
+}
+
+/// Two independent GPU timestamps bracket the entire submitted frame.
+/// The renderer's asynchronous stage report can repeat previous samples.
+fn report_gpu_times(device: &wgpu::Device, queue: &wgpu::Queue, set: &wgpu::QuerySet, frames: u32) {
+    let size = u64::from(frames) * 16;
+    let buffer = |usage| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let resolve = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
+    let read = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.resolve_query_set(set, 0..frames * 2, &resolve, 0);
+    encoder.copy_buffer_to_buffer(&resolve, 0, &read, 0, size);
+    queue.submit([encoder.finish()]);
+    let slice = read.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    rx.recv().unwrap().unwrap();
+    let mut samples: Vec<_> = slice
+        .get_mapped_range()
+        .unwrap()
+        .chunks_exact(16)
+        .skip(8)
+        .map(|pair| {
+            let begin = u64::from_le_bytes(pair[..8].try_into().unwrap());
+            let end = u64::from_le_bytes(pair[8..].try_into().unwrap());
+            assert!(end > begin);
+            (end - begin) as f32 * queue.get_timestamp_period() * 1e-6
+        })
+        .collect();
+    read.unmap();
+    let (mean, p50, p95) = timing_stats(&mut samples);
+    println!(
+        "GPU samples={} mean={mean:.4} p50={p50:.4} p95={p95:.4}",
+        samples.len()
     );
 }

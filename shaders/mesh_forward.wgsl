@@ -234,7 +234,7 @@ fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {
         // mesh.wgsl/deferred — альфа среза с полом LOD при магнификации,
         // микродеталь альфы вблизи не сыплется (rgb резким остаётся).
         if (object.params3.w > 0.0 && object.params6.y > 0.5 && layer > 0) {
-            let texel = vec2f(textureDimensions(material_tex, 0));
+            let texel = vec2f(sg_material_dimensions(material_tex, layer, 0u));
             alpha = textureSampleLevel(
                 material_tex, material_sampler, in.uv, layer, alpha_cut_lod(in.uv, texel),
             ).a;

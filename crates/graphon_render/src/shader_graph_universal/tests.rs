@@ -707,7 +707,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     let grad = textureSampleGrad(
         noise_arr, linear_sampler, in.uv, 2, vec2f(0.125), vec2f(0.25)
     );
-    let lod = textureSampleLevel(noise_arr, linear_sampler, in.uv, 1, 2.0);
+    let lod = textureSampleLevel(noise_arr, linear_sampler, in.uv, 1, 2.0, vec2i(-1, 2));
     let dimensions = textureDimensions(noise_arr, 2);
     let layers = textureNumLayers(noise_arr);
     let levels = textureNumLevels(noise_arr);
@@ -726,7 +726,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         .collect();
     for (name, args) in [
         ("textureSampleGrad", 6),
-        ("textureSampleLevel", 5),
+        ("textureSampleLevel", 6),
         ("textureDimensions", 2),
         ("textureNumLayers", 1),
         ("textureNumLevels", 1),
@@ -850,8 +850,9 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     let ga = textureGather(1i, tex_arr, linear_sampler, in.uv, 2i);
     let b = textureSampleBias(tex, linear_sampler, in.uv, 0.5);
     let c = textureSampleCompare(depth, cmp_sampler, in.uv, 0.5);
-    let cl = textureSampleCompareLevel(depth, cmp_sampler, in.uv, 0.5, 0i);
-    return vec4f(g.x + ga.x + b.w + c + cl, g.y, g.z, 1.0);
+    let cl = textureSampleCompareLevel(depth, cmp_sampler, in.uv, 0.5);
+    let co = textureSampleCompareLevel(depth, cmp_sampler, in.uv, 0.5, vec2i(-1, 2));
+    return vec4f(g.x + ga.x + b.w + c + cl + co, g.y, g.z, 1.0);
 }
 "#;
     let (g, _) = wgsl_to_free_graph(src, "gbc").expect("импорт gather/bias/compare");
@@ -870,6 +871,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         ("textureSampleCompare", 4),
         // textureSampleCompareLevel в naga без уровня — 4 аргумента.
         ("textureSampleCompareLevel", 4),
+        ("textureSampleCompareLevel", 5), // с константным смещением
     ] {
         assert!(
             calls.contains(&(name.into(), arity)),

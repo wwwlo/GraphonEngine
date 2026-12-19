@@ -6169,7 +6169,7 @@ fn load_shader_graph_ensures_node_textures() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // Настоящий PNG 2×2: загрузчик декодирует файл, а не ключ.
-    let tex_path = dir.join("albedo.png");
+    let tex_path = dir.join("albedo_normal.png");
     {
         let mut out = std::fs::File::create(&tex_path).unwrap();
         let mut enc = png::Encoder::new(&mut out, 2, 2);
@@ -6178,12 +6178,14 @@ fn load_shader_graph_ensures_node_textures() {
         let mut w = enc.write_header().unwrap();
         w.write_image_data(&[255u8; 16]).unwrap();
     }
+    let tri_path = dir.join("terrain_normal.png");
+    std::fs::copy(&tex_path, &tri_path).unwrap();
     let gsg_path = dir.join("tex.gsg");
     std::fs::write(
             &gsg_path,
             format!(
-                "version: 2\nkind: surface\nname: т\nnodes:\n  - id: 1\n    pos: [0.0, 0.0]\n    kind: constant-texture\n    path: {}\n  - id: 2\n    pos: [10.0, 0.0]\n    kind: surface-output\nedges:\n  - {{ from_node: 1, from_port: 0, to_node: 2, to_port: 0 }}\n",
-                tex_path.to_string_lossy().replace('\\', "/")
+                "version: 2\nkind: surface\nname: т\nnodes:\n  - id: 1\n    pos: [0.0, 0.0]\n    kind: constant-texture\n    path: {}\n  - id: 2\n    pos: [10.0, 0.0]\n    kind: surface-output\n  - id: 3\n    pos: [20.0, 0.0]\n    kind: triplanar-texture\n    path: {}\nedges:\n  - {{ from_node: 1, from_port: 0, to_node: 2, to_port: 0 }}\n",
+                tex_path.to_string_lossy().replace('\\', "/"),tri_path.to_string_lossy().replace('\\', "/")
             ),
         )
         .unwrap();
@@ -6191,6 +6193,10 @@ fn load_shader_graph_ensures_node_textures() {
     let mut scene = SceneData::demo();
     scene.objects[0].material.shader = Some(gsg_path.to_string_lossy().replace('\\', "/"));
     let world = World::from_scene_in(&scene, &crate::asset_ids::AssetRegistry::empty());
+    assert!(world
+        .textures
+        .id_of(&tri_path.to_string_lossy().replace('\\', "/"))
+        .is_some());
     let key = tex_path.to_string_lossy().replace('\\', "/");
     assert!(
         world.textures.id_of(&key).is_some(),

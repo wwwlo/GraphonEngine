@@ -120,8 +120,6 @@ impl FrameResources {
             pt_filter_a,
             pt_filter_b,
             pt_filter_params,
-            material_tex_view,
-            material_data_tex_view,
             material_sampler_clamp,
             sg_preset_samplers,
             ..
@@ -371,8 +369,6 @@ impl FrameResources {
             device,
             &rt,
             &bgl_sg_post,
-            &material_tex_view,
-            &material_data_tex_view,
             &linear_sampler,
             &graph_params_buffer,
             native,
@@ -3063,45 +3059,49 @@ impl FrameResources {
         src_ib: &Buffer,
         dst_vb: &Buffer,
         dst_ib: &Buffer,
-        data_tex_view: &TextureView,
+        table: &GpuTextureDescriptorTable,
         params: &Buffer,
     ) -> BindGroup {
+        let mut entries = vec![
+            BindGroupEntry {
+                binding: 0,
+                resource: src_vb.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: src_ib.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 2,
+                resource: dst_vb.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 3,
+                resource: dst_ib.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 9,
+                resource: BindingResource::TextureView(table.pool_view(TextureRole::Data)),
+            },
+            BindGroupEntry {
+                binding: 5,
+                // Sized-биндинг: буфер общий на все меши, слот выбирает
+                // динамический offset (id·2·256 / +256 стадия 2) —
+                // с as_entire_binding offset обязан быть 0 (wgpu).
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: params,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(super::TESS_PARAMS_SIZE),
+                }),
+            },
+        ];
+        if table.material_enabled() {
+            entries.extend(table.material_bindings(8));
+        }
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("tess group"),
             layout,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: src_vb.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: src_ib.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: dst_vb.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: dst_ib.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 4,
-                    resource: BindingResource::TextureView(data_tex_view),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    // Sized-биндинг: буфер общий на все меши, слот выбирает
-                    // динамический offset (id·2·256 / +256 стадия 2) —
-                    // с as_entire_binding offset обязан быть 0 (wgpu).
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: params,
-                        offset: 0,
-                        size: wgpu::BufferSize::new(super::TESS_PARAMS_SIZE),
-                    }),
-                },
-            ],
+            entries: &entries,
         })
     }
 
@@ -3111,8 +3111,6 @@ impl FrameResources {
         frame: &Buffer,
         lights: &Buffer,
         post: &Buffer,
-        color: &TextureView,
-        data: &TextureView,
         sampler: &Sampler,
         native_descriptors: &GpuTextureDescriptorTable,
     ) -> BindGroup {
@@ -3126,8 +3124,10 @@ impl FrameResources {
                 resource: lights.as_entire_binding(),
             },
             BindGroupEntry {
-                binding: 3,
-                resource: BindingResource::TextureView(color),
+                binding: 8,
+                resource: BindingResource::TextureView(
+                    native_descriptors.pool_view(TextureRole::Color),
+                ),
             },
             BindGroupEntry {
                 binding: 4,
@@ -3138,8 +3138,10 @@ impl FrameResources {
                 resource: post.as_entire_binding(),
             },
             BindGroupEntry {
-                binding: 6,
-                resource: BindingResource::TextureView(data),
+                binding: 9,
+                resource: BindingResource::TextureView(
+                    native_descriptors.pool_view(TextureRole::Data),
+                ),
             },
         ];
         if native_descriptors.material_enabled() {
@@ -3158,10 +3160,8 @@ impl FrameResources {
         frame: &Buffer,
         lights: &Buffer,
         cluster: &Buffer,
-        material_tex_view: &TextureView,
         material_sampler: &Sampler,
         post_params: &Buffer,
-        material_data_tex_view: &TextureView,
         material_sampler_clamp: &Sampler,
         native_descriptors: &GpuTextureDescriptorTable,
     ) -> BindGroup {
@@ -3179,8 +3179,10 @@ impl FrameResources {
                 resource: cluster.as_entire_binding(),
             },
             BindGroupEntry {
-                binding: 3,
-                resource: BindingResource::TextureView(material_tex_view),
+                binding: 8,
+                resource: BindingResource::TextureView(
+                    native_descriptors.pool_view(TextureRole::Color),
+                ),
             },
             BindGroupEntry {
                 binding: 4,
@@ -3191,8 +3193,10 @@ impl FrameResources {
                 resource: post_params.as_entire_binding(),
             },
             BindGroupEntry {
-                binding: 6,
-                resource: BindingResource::TextureView(material_data_tex_view),
+                binding: 9,
+                resource: BindingResource::TextureView(
+                    native_descriptors.pool_view(TextureRole::Data),
+                ),
             },
             BindGroupEntry {
                 binding: 7,
@@ -3325,7 +3329,6 @@ impl FrameResources {
         vp_offset: u64,
         shadow_mesh_ids: &Buffer,
         shadow_cull: &Buffer,
-        material_view: &TextureView,
         material_sampler: &Sampler,
         shadow_time: &Buffer,
         blue_noise: &TextureView,
@@ -3366,8 +3369,10 @@ impl FrameResources {
             },
             // Альбедо-массив + сэмплер (срез альфы, fs_shadow).
             BindGroupEntry {
-                binding: 3,
-                resource: BindingResource::TextureView(material_view),
+                binding: 16,
+                resource: BindingResource::TextureView(
+                    native_descriptors.pool_view(TextureRole::Color),
+                ),
             },
             BindGroupEntry {
                 binding: 4,
@@ -3409,12 +3414,10 @@ impl FrameResources {
         vp_offset: u64,
         shadow_mesh_ids: &Buffer,
         shadow_cull: &Buffer,
-        material_view: &TextureView,
         material_sampler: &Sampler,
         shadow_time: &Buffer,
         frame: &Buffer,
         lights: &Buffer,
-        material_data_view: &TextureView,
         clamp_sampler: &Sampler,
         post_params: &Buffer,
         blue_noise: &TextureView,
@@ -3452,8 +3455,10 @@ impl FrameResources {
                 }),
             },
             BindGroupEntry {
-                binding: 4,
-                resource: BindingResource::TextureView(material_view),
+                binding: 16,
+                resource: BindingResource::TextureView(
+                    native_descriptors.pool_view(TextureRole::Color),
+                ),
             },
             // b5 — post (объявлен common.wgsl): размер совпадает, чтения нет.
             BindGroupEntry {
@@ -3473,8 +3478,10 @@ impl FrameResources {
                 resource: lights.as_entire_binding(),
             },
             BindGroupEntry {
-                binding: 9,
-                resource: BindingResource::TextureView(material_data_view),
+                binding: 17,
+                resource: BindingResource::TextureView(
+                    native_descriptors.pool_view(TextureRole::Data),
+                ),
             },
             BindGroupEntry {
                 binding: 10,
@@ -3848,8 +3855,6 @@ impl FrameResources {
         device: &Device,
         rt: &RenderTargets,
         bgl: &BindGroupLayout,
-        material_view: &TextureView,
-        data_view: &TextureView,
         sampler: &Sampler,
         params: &Buffer,
         native: &GpuTextureDescriptorTable,
@@ -3873,8 +3878,8 @@ impl FrameResources {
                     resource: BindingResource::Sampler(sampler),
                 },
                 BindGroupEntry {
-                    binding: 3,
-                    resource: BindingResource::TextureView(material_view),
+                    binding: 7,
+                    resource: BindingResource::TextureView(native.pool_view(TextureRole::Color)),
                 },
                 BindGroupEntry {
                     binding: 4,
@@ -3885,8 +3890,8 @@ impl FrameResources {
                     }),
                 },
                 BindGroupEntry {
-                    binding: 5,
-                    resource: BindingResource::TextureView(data_view),
+                    binding: 8,
+                    resource: BindingResource::TextureView(native.pool_view(TextureRole::Data)),
                 },
                 BindGroupEntry {
                     binding: 6,
@@ -3915,8 +3920,6 @@ impl FrameResources {
             device,
             &self.rt,
             &self.bgl_sg_post,
-            &self.material_tex_view,
-            &self.material_data_tex_view,
             &self.linear_sampler,
             &self.graph_params_buffer,
             &self.gpu_texture_descriptors,

@@ -166,7 +166,7 @@ pub(super) fn bgl_frame_entries() -> Vec<BindGroupLayoutEntry> {
         // Видимость VERTEX_FRAGMENT: текстурные ноды с мип-режимом LOD
         // легальны в vertex-стадии (textureSampleLevel, как в Unity).
         BindGroupLayoutEntry {
-            binding: 3,
+            binding: 8,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -196,7 +196,7 @@ pub(super) fn bgl_frame_entries() -> Vec<BindGroupLayoutEntry> {
         // (rgba8unorm, без sRGB-декода); сэмплер общий с b3 (b4).
         // VERTEX_FRAGMENT — как у b3: LOD-выборка нормал-карты в vertex.
         BindGroupLayoutEntry {
-            binding: 6,
+            binding: 9,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -258,7 +258,7 @@ pub(super) fn bgl_frame_compute_entries() -> Vec<BindGroupLayoutEntry> {
     entries.extend(
         bgl_frame_entries()
             .into_iter()
-            .filter(|e| matches!(e.binding, 3 | 4 | 6))
+            .filter(|e| matches!(e.binding, 8 | 4 | 9))
             .map(|mut e| {
                 e.visibility = wgpu::ShaderStages::COMPUTE;
                 e
@@ -671,7 +671,7 @@ pub(super) fn bgl_tessellate_entries() -> Vec<BindGroupLayoutEntry> {
         storage(3, false),
         // Текстура высот: слой data-массива (rgba8unorm, textureLoad).
         BindGroupLayoutEntry {
-            binding: 4,
+            binding: 9,
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: BindingType::Texture {
                 sample_type: TextureSampleType::Float { filterable: true },
@@ -738,7 +738,7 @@ pub(super) fn bgl_shadow_vp_entries() -> Vec<BindGroupLayoutEntry> {
         // b3/b4, что в mesh.wgsl. Фрагментная стадия fs_shadow сэмплит
         // альфу и discard'ит ниже params3.w.
         BindGroupLayoutEntry {
-            binding: 3,
+            binding: 16,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -837,7 +837,7 @@ pub(super) fn bgl_shadow_sg_vp_entries() -> Vec<BindGroupLayoutEntry> {
         // Материальный массив: textureSampleGrad возможен и в vertex-стадии
         // (мип-порты нод) — видимость VERTEX_FRAGMENT.
         BindGroupLayoutEntry {
-            binding: 4,
+            binding: 16,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -886,7 +886,7 @@ pub(super) fn bgl_shadow_sg_vp_entries() -> Vec<BindGroupLayoutEntry> {
             count: None,
         },
         BindGroupLayoutEntry {
-            binding: 9,
+            binding: 17,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -1289,7 +1289,7 @@ pub(super) fn bgl_sg_post_entries() -> Vec<BindGroupLayoutEntry> {
             count: None,
         },
         BindGroupLayoutEntry {
-            binding: 3,
+            binding: 7,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: BindingType::Texture {
                 sample_type: TextureSampleType::Float { filterable: true },
@@ -1301,7 +1301,7 @@ pub(super) fn bgl_sg_post_entries() -> Vec<BindGroupLayoutEntry> {
         // Линейный data-массив (44b): ParamTexture выбирает массив по знаку
         // слоя страницы параметров — пост-графам нужен оба.
         BindGroupLayoutEntry {
-            binding: 5,
+            binding: 8,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: BindingType::Texture {
                 sample_type: TextureSampleType::Float { filterable: true },
@@ -2852,7 +2852,7 @@ mod tests {
                     multisampled: false,
                 }
             ),
-            "bgl_frame@3: материальный массив слоёв изменился"
+            "bgl_frame@8: материальный массив слоёв изменился"
         );
         let d = &entries[6];
         assert!(
@@ -2864,7 +2864,7 @@ mod tests {
                     multisampled: false,
                 }
             ),
-            "bgl_frame@6: data-массив карт (44b) изменился"
+            "bgl_frame@9: data-массив карт (44b) изменился"
         );
         assert_eq!(
             entries[4].ty,

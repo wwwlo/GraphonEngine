@@ -399,11 +399,16 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         // грузит только свои texture_refs (PBR-слоты), пути из графов в
         // них не попадают — после перезапуска слой был бы белым.
         for node in &graph.nodes {
-            if let graphon_render::SgNodeKind::ConstantTexture { path: tex, .. } = &node.kind {
-                if !tex.trim().is_empty() {
-                    let data = crate::texture_import::is_data_map(tex);
-                    self.ensure_texture_loaded(tex, data);
-                }
+            // Match bake_textures exactly. File metadata describes encoding,
+            // while the node chooses the logical descriptor table.
+            use graphon_render::shader_graph::{SgNodeKind, SgTexType};
+            let (path, data) = match &node.kind {
+                SgNodeKind::ConstantTexture { path, ty, .. } => (path, *ty == SgTexType::Normal),
+                SgNodeKind::TriplanarTexture { path, .. } => (path, false),
+                _ => continue,
+            };
+            if !path.trim().is_empty() {
+                self.ensure_texture_loaded(path, data);
             }
         }
         // Texture-дефолты exposed params тоже обязаны пережить свежий запуск.
