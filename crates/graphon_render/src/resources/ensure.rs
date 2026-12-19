@@ -1835,7 +1835,7 @@ impl FrameResources {
                 return;
             }
         };
-        let hash = crate::hash::fnv1a(src.as_bytes());
+        let hash = Self::free_pipeline_hash(&src, &free.graph, ShaderStages::FRAGMENT);
         // Recreate texture BindGroups only when the graph assignment,
         // relevant library generation or physical pool view changes.
         // Unchanged frames reuse their existing groups and texture views.
@@ -1988,7 +1988,14 @@ impl FrameResources {
         };
         // Пользовательские текстуры (SG24e/П.3a): полная карта по именам
         // ресурсов (загрузка назначения по требованию, заглушки — внутри).
-        let user_views = self.sg_user_views(device, queue, &resolved, library, data_library);
+        let user_views = match self.sg_user_views(device, queue, &resolved, library, data_library) {
+            Ok(views) => views,
+            Err(e) => {
+                log::error!("free light: {e}");
+                self.sg_free_light = None;
+                return;
+            }
+        };
         // Бинд-группы 1 по паритету (shadow_vis — история shadow TAA).
         let groups = std::array::from_fn(|i| {
             let hist = if i == 0 {
@@ -2095,7 +2102,9 @@ impl FrameResources {
             && self.sg_free_compute.len() == free.len()
             && free.iter().zip(self.sg_free_compute.iter()).all(|(f, p)| {
                 free_source(&f.graph, &f.fns)
-                    .map(|s| crate::hash::fnv1a(s.as_bytes()) == p.hash)
+                    .map(|s| {
+                        Self::free_pipeline_hash(&s, &f.graph, ShaderStages::COMPUTE) == p.hash
+                    })
                     .unwrap_or(false)
                     && self.free_bindings_hash(&f.graph, library, data_library) == p.values_hash
             })
@@ -2122,7 +2131,7 @@ impl FrameResources {
                     return;
                 }
             };
-            let hash = crate::hash::fnv1a(src.as_bytes());
+            let hash = Self::free_pipeline_hash(&src, &fc.graph, ShaderStages::COMPUTE);
             let values_hash = self.free_bindings_hash(&fc.graph, library, data_library);
             // Contact visibility is generated after the early free-compute chain.
             if fc.graph.resources.iter().any(|r| {
@@ -2251,7 +2260,14 @@ impl FrameResources {
                 pipeline
             };
             // Пользовательские текстуры (SG24e/П.3a): карта по именам.
-            let user_views = self.sg_user_views(device, queue, &resolved, library, data_library);
+            let user_views =
+                match self.sg_user_views(device, queue, &resolved, library, data_library) {
+                    Ok(views) => views,
+                    Err(e) => {
+                        log::error!("free compute[{i}]: {e}");
+                        return;
+                    }
+                };
             let group1 = {
                 let entries: Vec<BindGroupEntry> = resolved
                     .iter()
@@ -2343,6 +2359,11 @@ impl FrameResources {
         self.sg_free_compute = out;
     }
 
+    fn free_pipeline_hash(src: &str, graph: &ShaderGraph, stage: ShaderStages) -> u64 {
+        // A load-only float declaration has the same WGSL type, but cannot reuse a filterable BGL.
+        crate::hash::fnv1a(src.as_bytes())
+            ^ crate::sg_runtime::SgBglCache::key(&graph.resources, stage).rotate_left(17)
+    }
     /// Hash only the actual texture assets referenced by this Free Graph.
     /// Updating an unrelated TextureLibrary asset must not rebuild another
     /// graph's BindGroups. Per-asset generations catch reimports, while the
@@ -2359,27 +2380,38 @@ impl FrameResources {
         bytes.extend_from_slice(&values.to_le_bytes());
         let mut uses_textures = false;
         for resource in &graph.resources {
-            if resource.class != crate::shader_graph::SgResourceClass::SampledTexture
-                || resource.texture.is_empty()
+            if !matches!(
+                resource.class,
+                crate::shader_graph::SgResourceClass::SampledTexture
+                    | crate::shader_graph::SgResourceClass::DepthTexture
+            ) || resource.texture.is_empty()
             {
                 continue;
             }
             uses_textures = true;
-            for name in resource
-                .texture
+            let assignment = crate::graph_texture::GraphImageBinding::key(&resource.texture);
+            if let Ok((owner, name)) = crate::graph_texture::parse_target_key(assignment) {
+                use std::hash::{Hash, Hasher};
+                if let Some(t) = self.material_targets.get(&(owner, name.into())) {
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    t.texture.hash(&mut h);
+                    t.free_readable.hash(&mut h);
+                    bytes.extend_from_slice(&h.finish().to_le_bytes());
+                }
+                continue;
+            }
+            for name in assignment
                 .split(';')
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
                 // Match runtime resolution priority: Color before Data.
-                if let Some(id) = library.id_of(name) {
+                if let Some((_, generation)) = library.graph_asset(name) {
                     bytes.push(0);
-                    bytes.extend_from_slice(&id.to_le_bytes());
-                    bytes.extend_from_slice(&library.generation(id as usize).to_le_bytes());
-                } else if let Some(id) = data_library.id_of(name) {
+                    bytes.extend_from_slice(&generation.to_le_bytes());
+                } else if let Some((_, generation)) = data_library.graph_asset(name) {
                     bytes.push(1);
-                    bytes.extend_from_slice(&id.to_le_bytes());
-                    bytes.extend_from_slice(&data_library.generation(id as usize).to_le_bytes());
+                    bytes.extend_from_slice(&generation.to_le_bytes());
                 } else {
                     bytes.push(2);
                     bytes.extend_from_slice(name.as_bytes());
@@ -2504,7 +2536,7 @@ impl FrameResources {
         resolved: &[crate::sg_runtime::ResolvedResource],
         library: &crate::textures::TextureLibrary,
         data_library: &crate::textures::TextureLibrary,
-    ) -> HashMap<String, TextureView> {
+    ) -> Result<HashMap<String, TextureView>, String> {
         let mut out = HashMap::new();
         for r in resolved
             .iter()
@@ -2513,10 +2545,50 @@ impl FrameResources {
             if out.contains_key(&r.resource.name) {
                 continue;
             }
-            let view = self.user_texture_view(device, queue, &r.resource, library, data_library);
+            use crate::graph_texture::GraphImageBinding;
+            let name = GraphImageBinding::key(&r.resource.texture);
+            let binding = GraphImageBinding::from_resource(&r.resource)
+                .ok_or_else(|| format!("invalid texture type {}", r.resource.ty))?;
+            let view = if name.starts_with("target:") {
+                let (owner, target_name) = crate::graph_texture::parse_target_key(name)?;
+                let target = self
+                    .material_targets
+                    .get(&(owner, target_name.into()))
+                    .filter(|t| t.free_readable)
+                    .ok_or_else(|| {
+                        format!("{}: no stored pre-light writer for {name}", r.resource.name)
+                    })?;
+                binding.check(
+                    target.format,
+                    TextureViewDimension::D2,
+                    target.texture.sample_count(),
+                    device.features(),
+                )?;
+                if binding.is_depth() && target.format.has_stencil_aspect() {
+                    target.texture.create_view(&wgpu::TextureViewDescriptor {
+                        aspect: wgpu::TextureAspect::DepthOnly,
+                        ..Default::default()
+                    })
+                } else {
+                    target.view.clone()
+                }
+            } else if let Some(data) = [library, data_library]
+                .into_iter()
+                .find_map(|lib| lib.graph_asset(name))
+                .and_then(|(a, _)| a.graph_texture.as_ref())
+            {
+                data.view(device, queue, binding)?
+            } else if binding.needs_typed_asset() {
+                return Err(format!(
+                    "{}: missing matching typed KTX2 or attachment: {name}",
+                    r.resource.name
+                ));
+            } else {
+                self.user_texture_view(device, queue, &r.resource, library, data_library)
+            };
             out.insert(r.resource.name.clone(), view);
         }
-        out
+        Ok(out)
     }
 
     /// View пользовательской текстуры ресурса: назначение «имя» — 2D из
@@ -2539,6 +2611,33 @@ impl FrameResources {
             multisampled: false,
         } = crate::sg_runtime::entry_of(r, ShaderStages::empty()).ty
         {
+            let resident = [
+                (TextureRole::Color, library),
+                (TextureRole::Data, data_library),
+            ]
+            .into_iter()
+            .find_map(|(role, lib)| {
+                let id = lib.id_of(r.texture.trim())?;
+                let scalar = lib.asset(id as usize).scalar.as_ref()?;
+                let expected = if scalar.array {
+                    TextureViewDimension::D2Array
+                } else {
+                    TextureViewDimension::D2
+                };
+                if view_dimension != expected {
+                    return None;
+                }
+                self.physical_texture_pools.sampled_scalar_view(
+                    role,
+                    id,
+                    lib.generation(id as usize),
+                    view_dimension,
+                    scalar.layers,
+                )
+            });
+            if let Some(view) = resident {
+                return view;
+            }
             if let Some(view) = crate::scalar_texture::ScalarTexture::shader_view(
                 device,
                 queue,
@@ -3363,6 +3462,20 @@ impl FrameResources {
                 error: Some(e),
             }
         };
+        let samples = layout.samples.count();
+        if let Some(format) = layout
+            .colors
+            .iter()
+            .map(|c| c.format)
+            .chain(layout.depth.iter().map(|d| d.format))
+            .find(|&format| {
+                !crate::material_pass::supports_target_samples(device.features(), format, samples)
+            })
+        {
+            return error_variant(format!(
+                "unsupported material attachment {format:?} at {samples}x"
+            ));
+        }
         let module = if let Some(code) = &entry.code {
             // Рукописный MaterialPass v1 остаётся geometry-only: fullscreen
             // требует общего VsOut-контракта кодогена material_pass.wgsl.
@@ -3437,7 +3550,7 @@ impl FrameResources {
             .map(|c| {
                 Some(wgpu::ColorTargetState {
                     format: c.format,
-                    blend: Some(c.blend),
+                    blend: (c.blend != wgpu::BlendState::REPLACE).then_some(c.blend),
                     write_mask: c.write,
                 })
             })
@@ -3479,7 +3592,10 @@ impl FrameResources {
                             ..Default::default()
                         },
                         depth_stencil: depth_stencil.clone(),
-                        multisample: Default::default(),
+                        multisample: wgpu::MultisampleState {
+                            count: layout.samples.count(),
+                            ..Default::default()
+                        },
                         multiview_mask: None,
                         cache: None,
                     })
@@ -3507,7 +3623,10 @@ impl FrameResources {
                         ..Default::default()
                     },
                     depth_stencil: depth_stencil.clone(),
-                    multisample: Default::default(),
+                    multisample: wgpu::MultisampleState {
+                        count: layout.samples.count(),
+                        ..Default::default()
+                    },
                     multiview_mask: None,
                     cache: None,
                 });
@@ -3598,6 +3717,15 @@ impl FrameResources {
             else {
                 continue;
             };
+            if !crate::material_pass::supports_target_samples(
+                device.features(),
+                spec.format,
+                spec.sample_count,
+            ) {
+                // Invalidate any previous, incompatible allocation rather than publishing its old view.
+                self.material_targets.remove(&(*owner, name.clone()));
+                continue;
+            }
             let size = (
                 ((internal.0 as f32 * spec.scale).round() as u32).max(1),
                 ((internal.1 as f32 * spec.scale).round() as u32).max(1),
@@ -3605,7 +3733,11 @@ impl FrameResources {
             let recreate = self
                 .material_targets
                 .get(&(spec.owner, spec.name.clone()))
-                .is_none_or(|t| t.format != spec.format || t.size != size);
+                .is_none_or(|t| {
+                    t.format != spec.format
+                        || t.size != size
+                        || t.texture.sample_count() != spec.sample_count
+                });
             if recreate {
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some(&format!("material target {owner}:{name}")),
@@ -3615,18 +3747,23 @@ impl FrameResources {
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
-                    sample_count: 1,
+                    sample_count: spec.sample_count,
                     dimension: wgpu::TextureDimension::D2,
                     format: spec.format,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::COPY_SRC,
+                        | if spec.sample_count == 1 {
+                            wgpu::TextureUsages::COPY_SRC
+                        } else {
+                            wgpu::TextureUsages::empty()
+                        },
                     view_formats: &[],
                 });
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                 self.material_targets.insert(
                     (spec.owner, spec.name.clone()),
                     MaterialTarget {
+                        free_readable: false,
                         texture,
                         view,
                         format: spec.format,
@@ -3713,6 +3850,81 @@ impl FrameResources {
                     layout: bgl,
                     entries: &entries,
                 })));
+        }
+    }
+
+    /// Publish only initialized outputs of this frame's scheduled pre-light passes.
+    /// Allocations deliberately survive inactivity for 120 frames; availability must not.
+    pub(crate) fn publish_material_targets(&mut self, pre_light_runs: bool) {
+        use crate::material_pass::{PassPhase, PassTarget};
+        for target in self.material_targets.values_mut() {
+            target.free_readable = false;
+        }
+        if !pre_light_runs || self.material_targets.is_empty() {
+            return;
+        }
+        let order = crate::passes::material_passes::order_phase_passes(
+            &self.material_pass_variants,
+            &self.material_pass_draws,
+            PassPhase::PreLighting,
+        );
+        let mut valid = std::collections::BTreeSet::new();
+        for vi in order {
+            let v = &self.material_pass_variants[vi];
+            if v.pipeline.is_none()
+                || (!v.layout.reads.is_empty()
+                    && self
+                        .material_pass_groups
+                        .get(vi)
+                        .and_then(Option::as_ref)
+                        .is_none())
+            {
+                continue;
+            }
+            let attachments = v
+                .layout
+                .colors
+                .iter()
+                .map(|c| &c.target)
+                .chain(v.layout.depth.iter().map(|d| &d.target));
+            if attachments
+                .into_iter()
+                .any(|a| self.material_pass_target_view(a).is_none())
+            {
+                continue;
+            }
+            let inputs_ready = v.layout.reads.iter().all(|r| {
+                !matches!(r.target, PassTarget::Custom { .. }) || valid.contains(&r.target)
+            });
+            let mut store = |target: &PassTarget, clear: bool, op: wgpu::StoreOp| {
+                if !matches!(target, PassTarget::Custom { .. }) {
+                    return;
+                }
+                let initialized = crate::material_pass::exported_target_is_initialized(
+                    inputs_ready,
+                    clear,
+                    op,
+                    valid.contains(target),
+                );
+                if initialized {
+                    valid.insert(target.clone());
+                } else {
+                    valid.remove(target);
+                }
+            };
+            for c in &v.layout.colors {
+                store(&c.target, matches!(c.load, wgpu::LoadOp::Clear(_)), c.store);
+            }
+            if let Some(d) = &v.layout.depth {
+                store(&d.target, matches!(d.load, wgpu::LoadOp::Clear(_)), d.store);
+            }
+        }
+        for target in valid {
+            if let PassTarget::Custom { owner, name } = target {
+                if let Some(t) = self.material_targets.get_mut(&(owner, name)) {
+                    t.free_readable = true;
+                }
+            }
         }
     }
 

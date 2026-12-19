@@ -892,10 +892,34 @@ fn cooked_path(resolved: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("{resolved:?}: missing texture UID"))?;
     Ok(runtime_gtex_path(resolved, uid))
 }
-fn scalar_at(p: &Path) -> Result<graphon_render::scalar_texture::ScalarTexture, String> {
-    graphon_render::scalar_texture::ScalarTexture::from_ktx2(
-        &std::fs::read(p).map_err(|e| e.to_string())?,
-    )
+enum GraphImage {
+    Scalar(graphon_render::scalar_texture::ScalarTexture),
+    Typed(graphon_render::graph_texture::GraphTexture),
+}
+impl GraphImage {
+    fn decode(b: &[u8]) -> Result<Self, String> {
+        use graphon_render::{graph_texture::GraphTexture, scalar_texture::ScalarTexture};
+        if GraphTexture::uses_typed_provider(b) {
+            GraphTexture::from_ktx2(b).map(Self::Typed)
+        } else {
+            ScalarTexture::from_ktx2(b).map(Self::Scalar)
+        }
+    }
+    fn read(path: &Path) -> Result<Self, String> {
+        Self::decode(&std::fs::read(path).map_err(|e| e.to_string())?)
+    }
+    fn preview(self) -> (Vec<u8>, u32, u32, Vec<(u32, u32, Vec<u8>)>) {
+        match self {
+            Self::Scalar(a) => (a.preview_rgba8(), a.width, a.height, Vec::new()),
+            Self::Typed(a) => (a.preview_rgba8(), a.size.width, a.size.height, Vec::new()),
+        }
+    }
+    fn into_asset(self, key: String) -> TextureAsset {
+        match self {
+            Self::Scalar(data) => TextureAsset::from_scalar(key, data),
+            Self::Typed(data) => TextureAsset::from_graph_texture(key, data),
+        }
+    }
 }
 /// Гарантировать свежий `.gtex` для source: .meta (uid/настройки/отпечаток
 /// конверсии) + конверсия при устаревании. Возвращает путь runtime-файла.
@@ -938,7 +962,7 @@ pub fn ensure_gtex(source: &Path) -> Result<PathBuf, String> {
         } else {
             cook_scalar_png(source)?
         };
-        graphon_render::scalar_texture::ScalarTexture::from_ktx2(&bytes)?;
+        GraphImage::decode(&bytes)?;
         std::fs::write(&gtex, bytes).map_err(|e| e.to_string())?;
     } else {
         tex_codec::write_gtex(&gtex, &build_gtex(source, &settings)?)?;
@@ -1003,8 +1027,7 @@ pub fn load_texture_at(
     }
     let p = cooked_path(resolved)?;
     if scalar_runtime(&p) {
-        let a = scalar_at(&p)?;
-        return Ok((a.preview_rgba8(), a.width, a.height, Vec::new()));
+        return Ok(GraphImage::read(&p)?.preview());
     }
     Ok(decode_for_library(
         &tex_codec::read_gtex(&p).ok_or("invalid .gtex")?,
@@ -1043,8 +1066,7 @@ pub fn load_texture_at_runtime(
         return Err(format!("{resolved:?}: runtime .gtex требует пересборки"));
     }
     if scalar_runtime(&gtex_path) {
-        let a = scalar_at(&gtex_path)?;
-        return Ok((a.preview_rgba8(), a.width, a.height, Vec::new()));
+        return Ok(GraphImage::read(&gtex_path)?.preview());
     }
     let image = tex_codec::read_gtex(&gtex_path).ok_or("invalid .gtex")?;
     Ok(decode_for_library(&image))
@@ -1078,7 +1100,7 @@ pub fn load_material_asset_at(key: &str, resolved: &Path) -> Result<TextureAsset
     }
     let p = cooked_path(resolved)?;
     if scalar_runtime(&p) {
-        return Ok(TextureAsset::from_scalar(key.into(), scalar_at(&p)?));
+        return Ok(GraphImage::read(&p)?.into_asset(key.into()));
     }
     asset_from_image(key, tex_codec::read_gtex(&p).ok_or("invalid .gtex")?)
 }

@@ -69,8 +69,13 @@ impl SgBglCache {
         let mut text = format!("{stages:?}\n");
         for r in resources {
             text.push_str(&format!(
-                "{}|{}|{:?}|{}|{}\n",
-                r.group, r.binding, r.class, r.ty, r.min_size
+                "{}|{}|{:?}|{}|{}|{}\n",
+                r.group,
+                r.binding,
+                r.class,
+                r.ty,
+                r.min_size,
+                r.texture.starts_with("load:")
             ));
         }
         fnv1a(text.as_bytes())
@@ -403,21 +408,28 @@ pub fn resolve_resources(resources: &[SgResource]) -> Result<Vec<ResolvedResourc
                 }
                 SgResourceSource::UserComparisonSampler
             }
-            None if r.class == SgResourceClass::SampledTexture => {
-                // П.3a: пользовательские массивы тоже подставляемы — мост
-                // льёт слои из библиотек по списку «имя;имя;…».
-                let ty = canonical_ty(&r.ty);
-                if !matches!(
-                    ty.as_str(),
-                    "texture_2d<f32>"
-                        | "texture_2d_array<f32>"
-                        | "texture_cube<f32>"
-                        | "texture_cube_array<f32>"
-                ) {
+            None if matches!(
+                r.class,
+                SgResourceClass::SampledTexture | SgResourceClass::DepthTexture
+            ) =>
+            {
+                let assignment = crate::graph_texture::GraphImageBinding::key(&r.texture);
+                let binding = crate::graph_texture::GraphImageBinding::from_resource(r)
+                    .ok_or_else(|| format!("unsupported sampled texture declaration: {}", r.ty))?;
+                if binding.is_depth() != (r.class == SgResourceClass::DepthTexture) {
+                    return Err(format!("{}: texture class does not match {}", r.name, r.ty));
+                }
+                if binding.needs_attachment() && !assignment.starts_with("target:") {
                     return Err(format!(
-                        "ресурс {:?}: пользовательская текстура — движок подставляет только texture_2d<f32> , texture_2d_array<f32>, texture_cube<f32>, texture_cube_array<f32> (из библиотеки), заявлен {}",
+                        "{}: {} requires a real target:<material_uid>:<name> attachment",
                         r.name, r.ty
                     ));
+                }
+                if assignment.starts_with("target:") {
+                    crate::graph_texture::parse_target_key(assignment)?;
+                    if binding.dimension != wgpu::TextureViewDimension::D2 {
+                        return Err(format!("{}: material targets are 2D", r.name));
+                    }
                 }
                 SgResourceSource::UserTexture
             }
@@ -455,7 +467,11 @@ pub fn resolve_resources(resources: &[SgResource]) -> Result<Vec<ResolvedResourc
         };
         // Собственный буфер — класса графа (GraphOwned сам режим не несёт,
         // ёмкость уже проверена); движковые сверяются строго.
-        if src != SgResourceSource::GraphOwned && src.class() != r.class {
+        if !matches!(
+            src,
+            SgResourceSource::GraphOwned | SgResourceSource::UserTexture
+        ) && src.class() != r.class
+        {
             return Err(format!(
                 "ресурс {:?}: граф просит {:?}, движок даёт {:?}",
                 r.name,
@@ -546,7 +562,9 @@ pub(crate) fn entry_of(r: &SgResource, stages: ShaderStages) -> BindGroupLayoutE
             min_binding_size: buffer_size(r.min_size),
         },
         SgResourceClass::SampledTexture => BindingType::Texture {
-            sample_type: if r.ty.contains("multisampled") && r.ty.contains("f32") {
+            sample_type: if (r.ty.contains("multisampled") || r.texture.starts_with("load:"))
+                && r.ty.contains("f32")
+            {
                 TextureSampleType::Float { filterable: false }
             } else {
                 texture_sample_ty(&r.ty)
@@ -586,7 +604,13 @@ fn buffer_size(min_size: u64) -> Option<BufferSize> {
 /// f32-filterable, «texture_2d<u32>» → Uint). Неизвестный скаляр —
 /// Float/filterable.
 fn texture_sample_ty(ty: &str) -> TextureSampleType {
-    let scalar = ty.rsplit('<').next().unwrap_or(ty).trim_end_matches('>');
+    let scalar = ty
+        .rsplit('<')
+        .next()
+        .unwrap_or(ty)
+        .trim()
+        .trim_end_matches('>')
+        .trim();
     match scalar {
         "u32" => TextureSampleType::Uint,
         "i32" => TextureSampleType::Sint,
@@ -1038,7 +1062,7 @@ mod tests {
     #[test]
     fn texture_name_parsing() {
         assert_eq!(
-            texture_sample_ty("texture_2d<u32>"),
+            texture_sample_ty("texture_2d< u32 >"),
             TextureSampleType::Uint
         );
         assert_eq!(
@@ -1290,9 +1314,10 @@ mod tests {
             ty: "texture_2d<u32>".into(),
             ..tex.clone()
         };
-        assert!(resolve_resources(std::slice::from_ref(&u32tex))
-            .unwrap_err()
-            .contains("только texture_2d<f32>"));
+        assert_eq!(
+            resolve_resources(std::slice::from_ref(&u32tex)).unwrap()[0].source,
+            SgResourceSource::UserTexture
+        );
 
         // Чужая storage-texture записью (1b) — собственная цель пасса.
         let storage = SgResource {

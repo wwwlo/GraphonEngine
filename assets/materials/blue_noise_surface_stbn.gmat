@@ -1,0 +1,6 @@
+version: 2
+name: Blue Noise R16 STBN Surface
+shader:
+  path: shader_graphs/examples/blue_noise_surface_stbn.gsg
+texture:
+  path: textures/blue_noise_stbn.ktx2

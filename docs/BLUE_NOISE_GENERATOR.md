@@ -130,10 +130,13 @@ or silently regenerated.
   Both example textures carry generator metadata. Authored R8 gray PNG masks,
   raw gray PNG16 and supported KTX2 retain scalar payloads in the cooked cache.
   Ordinary, non-authored PNG8 import policies are unchanged.
-- Stock geometry Surface layouts do not accept arbitrary declared
-  `texture_2d_array` resources. For native R16/STBN layer selection use a free
-  compute/lighting graph; don't use the legacy color-material preview as a
-  precision reference.
+- **Geometry material, R16/STBN:** open `scenes/blue_noise_surface_stbn.ges`
+  and change **Frame** on its material. The ordinary Surface graph uses the
+  assigned scalar KTX2 and separate **slice** and **lod** inputs on the
+  material texture node. It needs a native pool slot and support for
+  `R16Unorm`; on a limited tier it shows a missing result rather than
+  a converted frame. [Authoring guide](BLUE_NOISE_SURFACE_SAMPLING.md).
+  This does not add arbitrary user-declared bindings to Surface.
 
 ## Validation
 

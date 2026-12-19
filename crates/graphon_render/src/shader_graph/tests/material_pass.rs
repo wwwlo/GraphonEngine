@@ -4,6 +4,7 @@ const MATERIAL_PASS_WGSL: &str = include_str!("../../../../../shaders/material_p
 
 fn layout_one_color() -> crate::material_pass::MaterialPassLayout {
     crate::material_pass::MaterialPassLayout {
+        samples: Default::default(),
         phase: crate::material_pass::PassPhase::PostLighting,
         execution: crate::material_pass::PassExecution::Geometry,
         colors: vec![crate::material_pass::PassColorLayout {

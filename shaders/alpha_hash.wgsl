@@ -135,3 +135,10 @@ fn sg_material_dimensions(t: texture_2d_array<f32>, logical: i32, mip: u32) -> v
 fn sg_material_levels(t: texture_2d_array<f32>, logical: i32) -> u32 {
     return textureNumLevels(t);
 }
+
+// A slice is an index *within* one logical texture, not a material library ID.
+// The native pass specializes this call to the role of the bound array.
+// An indexed-only adapter cannot represent arbitrary scalar array data.
+fn sg_material_sample_slice_level(t: texture_2d_array<f32>, sam: sampler, uv: vec2f, logical: i32, slice: i32, lod: f32) -> vec4f {
+    return vec4f(1.0, 0.0, 1.0, 1.0);
+}

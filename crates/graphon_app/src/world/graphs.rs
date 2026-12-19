@@ -36,6 +36,11 @@ impl World {
     pub(crate) fn texture_names(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for lib in [&self.textures, &self.textures_data] {
+            for name in lib.graph_only_names() {
+                if !out.iter().any(|key| key == name) {
+                    out.push(name.into());
+                }
+            }
             for l in 0..lib.len() as u32 {
                 let name = lib.name_of(l).to_string();
                 if !out.contains(&name) {
@@ -170,10 +175,38 @@ impl World {
     /// демо-граф «плоский AO»: собственный uniform-буфер (opts.level)
     /// + textureStore в chain_out (последний шаг стека пишет rt.ssao).
     pub(crate) fn apply_sg_compute_env(&mut self) {
-        if std::env::var("GRAPHON_SG_COMPUTE").as_deref() != Ok("flat") {
+        let Ok(value) = std::env::var("GRAPHON_SG_COMPUTE") else {
+            return;
+        };
+        if value == "flat" {
+            self.load_flat_ao_compute();
             return;
         }
-        self.load_flat_ao_compute();
+        if !value.ends_with(".gsg") {
+            return;
+        }
+        match self.load_free_compute_asset(&value) {
+            Ok(pass) => self.free_compute.push(pass),
+            Err(e) => log::error!("free compute graph {value}: {e}"),
+        }
+    }
+
+    /// Load an authored Free Compute graph, including declared library images and function assets.
+    pub fn load_free_compute_asset(
+        &mut self,
+        path: &str,
+    ) -> Result<graphon_render::snapshot::FreeGraphSnapshot, String> {
+        let uid = self.load_shader_graph(path)?;
+        let graph = self.shader_graphs[&uid].clone();
+        if graph.kind != graphon_render::SgKind::Free || graph.entry_workgroup[0] == 0 {
+            return Err("expected a Free Graph with a compute entry".into());
+        }
+        let fns = self
+            .shader_functions
+            .values()
+            .map(|f| f.graph.clone())
+            .collect();
+        Ok(graphon_render::snapshot::FreeGraphSnapshot { graph, fns })
     }
 
     /// Демо-граф «плоский AO» (SG21d): собственный uniform (opts.level) +
@@ -420,6 +453,39 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                 }
             }
         }
+        // File-backed Free Graph bindings have their own content. Load the named files on reopen;
+        // render attachments (target:UID:name) are resolved for the current frame instead.
+        for r in &graph.resources {
+            let assignment = graphon_render::graph_texture::GraphImageBinding::key(&r.texture);
+            if r.class != graphon_render::shader_graph::SgResourceClass::SampledTexture
+                || assignment.starts_with("target:")
+            {
+                continue;
+            }
+            for key in assignment
+                .split(';')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let data = key.to_ascii_lowercase().ends_with(".ktx2")
+                    || crate::texture_import::is_data_map(key);
+                if self.textures.graph_asset(key).is_none()
+                    && self.textures_data.graph_asset(key).is_none()
+                {
+                    match crate::texture_import::load_material_asset(key) {
+                        Ok(asset)=>{
+                            let lib=if data {&mut self.textures_data} else {&mut self.textures};
+                            std::sync::Arc::make_mut(lib).set_graph_asset(asset);
+                        }
+                        Err(e) if key.to_ascii_lowercase().ends_with(".ktx2")
+                            || graphon_render::graph_texture::GraphImageBinding::from_resource(r).is_some_and(|b| b.needs_typed_asset())
+                            => return Err(format!("{}: {key}: {e}",r.name)),
+                        // Preserve the existing placeholder contract for ordinary float inputs.
+                        Err(e)=>log::warn!("{}: {key}: {e}",r.name),
+                    }
+                }
+            }
+        }
         self.shader_graphs.insert(uid, graph);
         self.shader_graph_paths.insert(uid, graph_rel_key(path));
         self.sg_param_cache.borrow_mut().clear();
@@ -500,7 +566,17 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         if loaded.is_some() {
             return;
         }
-        match crate::texture_import::load_material_asset(key) {
+        let existing = [&self.textures, &self.textures_data]
+            .into_iter()
+            .find_map(|lib| {
+                lib.graph_asset(key)
+                    .filter(|(a, _)| a.graph_texture.is_some())
+                    .map(|(a, _)| a.clone())
+            });
+        match existing
+            .map(Ok)
+            .unwrap_or_else(|| crate::texture_import::load_material_asset(key))
+        {
             Ok(asset) => {
                 let len = if data {
                     self.textures_data.len()
@@ -2069,6 +2145,53 @@ mod sg16_tests {
         );
     }
 
+    #[test]
+    fn free_graph_typed_volume_asset_reopens_without_manual_library_seed() {
+        let dir = std::env::temp_dir().join(format!("graphon_free_volume_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let texture = dir.join("volume.ktx2");
+        let file = dir.join("volume.gsg");
+        let key = texture.to_string_lossy().replace('\\', "/");
+        std::fs::write(
+            &texture,
+            include_bytes!("../../../../assets/textures/free_graph_volume.ktx2"),
+        )
+        .unwrap();
+        let graph = include_str!("../../../../assets/shader_graphs/examples/free_graph_volume.gsg")
+            .replace("textures/free_graph_volume.ktx2", &key);
+        std::fs::write(&file, graph).unwrap();
+        let mut world = empty_world();
+        let pass = world
+            .load_free_compute_asset(file.to_str().unwrap())
+            .unwrap();
+        assert_eq!(pass.graph.resources[0].texture, key);
+        assert!(
+            world.textures_data.id_of(&key).is_none(),
+            "no legacy material layer for graph-only volume"
+        );
+        let (source, gen) = world
+            .textures_data
+            .graph_asset(&key)
+            .expect("real named KTX2 provider");
+        let asset = source.graph_texture.as_ref().unwrap();
+        assert_eq!(asset.size.depth_or_array_layers, 2);
+        assert_eq!(&asset.levels[0][..16], &[32; 16]);
+        assert_eq!(&asset.levels[0][16..], &[224; 16]);
+        let mut bytes = std::fs::read(&texture).unwrap();
+        *bytes.last_mut().unwrap() = 201;
+        std::fs::write(&texture, bytes).unwrap();
+        world
+            .reimport_texture(&dir, "volume.ktx2", &texture)
+            .unwrap();
+        let (updated, gen2) = world.textures_data.graph_asset(&key).unwrap();
+        assert_ne!(gen, gen2, "reload invalidates graph bind group");
+        assert_eq!(
+            updated.graph_texture.as_ref().unwrap().levels[0].last(),
+            Some(&201)
+        );
+        assert!(world.textures_data.id_of(&key).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     /// Пост/compute-цепочки принимают .wgsl своего класса, чужой класс —
     /// мимо (как у графов).
     #[test]

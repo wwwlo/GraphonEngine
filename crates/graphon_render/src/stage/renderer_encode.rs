@@ -1098,21 +1098,6 @@ impl Renderer {
         }
         user_graphs.extend(snapshot.free_compute.iter().map(|f| &f.graph));
         self.resources.ensure_sg_user_textures(&user_graphs);
-        self.resources.ensure_free_light(
-            device,
-            queue,
-            snapshot.free_light.as_ref(),
-            &snapshot.textures,
-            &snapshot.textures_data,
-        );
-        // Свободные compute-графы (SG21d): стек SG15-стиля.
-        self.resources.ensure_free_compute(
-            device,
-            queue,
-            &snapshot.free_compute,
-            &snapshot.textures,
-            &snapshot.textures_data,
-        );
         // SG8: третий ключ бакета — значения параметров (params_key):
         // одинаковые значения → один draw с одной uniform-страницей.
         // Секции (41c): секционные инстансы (в т.ч. с дефолтным PBR —
@@ -2365,6 +2350,44 @@ impl Renderer {
         // производитель которого в этом кадре не рисуется/не скомпилировался,
         // не может молча отдать содержимое старого кадра из target-cache.
         self.resources.build_material_pass_groups(device);
+        // The free graph must see the current list of valid draws and stored outputs,
+        // not an allocation left in the 120-frame material-target cache.
+        if snapshot.free_light.is_some() || !snapshot.free_compute.is_empty() {
+            let pre = self
+                .stages
+                .iter()
+                .position(|stage| stage.name == "material_passes_pre_light");
+            let runs_before = |consumer: &str| {
+                pre.zip(self.stages.iter().position(|s| s.name == consumer))
+                    .is_some_and(|(writer, reader)| writer < reader)
+            };
+            let enabled = snapshot.debug_view != crate::debug_view::DebugView::PathTrace
+                && !crate::passes::gbuffer::override_mode(snapshot.debug_view.mode())
+                && super::encode_plan::stage_skip(
+                    snapshot.debug_view,
+                    std::env::var("GRAPHON_SG_SKIP").ok().as_deref(),
+                    "material_passes_pre_light",
+                )
+                .is_none()
+                && (snapshot.free_light.is_none() || runs_before("deferred_light"))
+                && (snapshot.free_compute.is_empty() || runs_before("ssao"));
+            self.resources.publish_material_targets(enabled);
+        }
+        self.resources.ensure_free_light(
+            device,
+            queue,
+            snapshot.free_light.as_ref(),
+            &snapshot.textures,
+            &snapshot.textures_data,
+        );
+        // Свободные compute-графы (SG21d): стек SG15-стиля.
+        self.resources.ensure_free_compute(
+            device,
+            queue,
+            &snapshot.free_compute,
+            &snapshot.textures,
+            &snapshot.textures_data,
+        );
         self.last_prep_breakdown.graph_instances = self
             .resources
             .graph_draws

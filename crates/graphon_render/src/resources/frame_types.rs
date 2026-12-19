@@ -255,6 +255,8 @@ pub(crate) struct MaterialPassDraw {
 
 /// Material-local render target: текстура + view + метаданные для пересоздания.
 pub(crate) struct MaterialTarget {
+    /// A valid pre-light writer stores this attachment before Free Graph consumers.
+    pub free_readable: bool,
     /// Держит текстуру живой; view используется рендером.
     #[allow(dead_code)]
     pub texture: wgpu::Texture,

@@ -184,16 +184,68 @@ pub struct PassDepthLayout {
     pub reference: u32,
 }
 
+/// Supported raster counts, validated before a material pass gets a pipeline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PassSampleCount {
+    #[default]
+    Single,
+    Four,
+}
+
+impl PassSampleCount {
+    pub fn from_count(n: u32) -> Result<Self, String> {
+        match n {
+            1 => Ok(Self::Single),
+            4 => Ok(Self::Four),
+            _ => Err(format!("sample_count must be 1 or 4, got {n}")),
+        }
+    }
+
+    pub const fn count(self) -> u32 {
+        match self {
+            Self::Single => 1,
+            Self::Four => 4,
+        }
+    }
+}
+
 /// Полный layout одного прохода. Он входит в ключ пайплайна: один и тот же
 /// `.gsg` с разными целями/форматами компилируется в разные варианты.
 #[derive(Clone, Debug, Default)]
 pub struct MaterialPassLayout {
+    pub samples: PassSampleCount,
     pub phase: PassPhase,
     pub execution: PassExecution,
     pub colors: Vec<PassColorLayout>,
     pub depth: Option<PassDepthLayout>,
     pub reads: Vec<PassReadLayout>,
     pub cull: crate::shader_graph::SgCull,
+}
+
+/// Only portable attachment capabilities are assumed when no adapter-specific table is present.
+pub(crate) fn supports_target_samples(
+    features: wgpu::Features,
+    format: TextureFormat,
+    count: u32,
+) -> bool {
+    let guaranteed = format.guaranteed_format_features(features);
+    matches!(count, 1 | 4)
+        && features.contains(format.required_features())
+        && guaranteed
+            .allowed_usages
+            .contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)
+        && guaranteed.flags.sample_count_supported(count)
+}
+
+/// Same-frame export is valid only after all inputs and untouched attachment pixels
+/// have defined contents; previous-frame allocations are never evidence.
+pub(crate) fn exported_target_is_initialized(
+    inputs_ready: bool,
+    clear: bool,
+    store: StoreOp,
+    already_initialized: bool,
+) -> bool {
+    inputs_ready && store == StoreOp::Store && (clear || already_initialized)
 }
 
 impl MaterialPassLayout {
@@ -404,6 +456,44 @@ mod tests {
             ..Default::default()
         };
         assert!(l.validate().unwrap_err().contains("stencil"));
+    }
+
+    #[test]
+    fn material_target_samples_export_requires_current_initialization_and_valid_store() {
+        assert!(exported_target_is_initialized(
+            true,
+            true,
+            StoreOp::Store,
+            false
+        ));
+        assert!(exported_target_is_initialized(
+            true,
+            false,
+            StoreOp::Store,
+            true
+        ));
+        assert!(!exported_target_is_initialized(
+            true,
+            false,
+            StoreOp::Store,
+            false
+        ));
+        assert!(!exported_target_is_initialized(
+            true,
+            true,
+            StoreOp::Discard,
+            true
+        ));
+        assert!(!exported_target_is_initialized(
+            false,
+            true,
+            StoreOp::Store,
+            true
+        ));
+        for format in [TextureFormat::Rgba8Unorm, TextureFormat::Depth32Float] {
+            assert!(supports_target_samples(wgpu::Features::empty(), format, 4));
+            assert!(!supports_target_samples(wgpu::Features::empty(), format, 3));
+        }
     }
 
     #[test]

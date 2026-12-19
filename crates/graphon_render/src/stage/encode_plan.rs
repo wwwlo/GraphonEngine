@@ -700,7 +700,7 @@ fn enforce_forward_transparency_dependencies(
 
 /// Причина пропуска стадии на CPU-гейтах (этапы 34b/34c/34e/34f + 41c) или
 /// None. Чистая функция — тестируется без GPU.
-fn stage_skip(
+pub(super) fn stage_skip(
     debug_view: DebugView,
     sg_skip: Option<&str>,
     name: &'static str,

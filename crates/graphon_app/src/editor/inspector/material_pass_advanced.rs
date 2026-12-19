@@ -45,6 +45,7 @@ const FORMATS: &[(MaterialPassFormat, &str)] = &[
     (MaterialPassFormat::R8Unorm, "R8 Unorm"),
     (MaterialPassFormat::R32Uint, "R32 Uint"),
     (MaterialPassFormat::Rgba8Uint, "RGBA8 Uint"),
+    (MaterialPassFormat::Depth32Float, "Depth32Float"),
     (
         MaterialPassFormat::Depth32FloatStencil8,
         "Depth32Float + Stencil8",
@@ -123,7 +124,9 @@ const STENCIL_OPS: &[(MaterialPassStencilOp, &str)] = &[
 fn depth_format(format: MaterialPassFormat) -> bool {
     matches!(
         format,
-        MaterialPassFormat::Depth32FloatStencil8 | MaterialPassFormat::Depth24PlusStencil8
+        MaterialPassFormat::Depth32Float
+            | MaterialPassFormat::Depth32FloatStencil8
+            | MaterialPassFormat::Depth24PlusStencil8
     )
 }
 
@@ -248,6 +251,7 @@ pub(super) fn targets_ui(ui: &mut egui::Ui, mat: &mut GraphonMaterial) -> bool {
                 .find(|name| !mat.targets.iter().any(|t| &t.name == name))
                 .expect("free render target name");
             mat.targets.push(MaterialPassTargetSpec {
+                sample_count: 1,
                 name,
                 format: MaterialPassFormat::Rgba16Float,
                 scale: 1.0,
@@ -307,7 +311,7 @@ fn available_targets(
             .filter(|s| match usage {
                 TargetUsage::Color => !depth_format(s.format),
                 TargetUsage::Depth => depth_format(s.format),
-                TargetUsage::Read => true,
+                TargetUsage::Read => s.sample_count == 1,
             })
             .map(|s| MaterialPassTarget::Custom {
                 custom: s.name.clone(),
@@ -1066,11 +1070,13 @@ mod tests {
     fn target_candidates_have_correct_kind() {
         let specs = vec![
             MaterialPassTargetSpec {
+                sample_count: 1,
                 name: "color".into(),
                 format: MaterialPassFormat::Rgba16Float,
                 scale: 1.0,
             },
             MaterialPassTargetSpec {
+                sample_count: 1,
                 name: "depth".into(),
                 format: MaterialPassFormat::Depth24PlusStencil8,
                 scale: 1.0,
@@ -1093,6 +1099,7 @@ mod tests {
     fn target_ref_prevents_removal() {
         let mut mat = GraphonMaterial::new("test");
         mat.targets.push(MaterialPassTargetSpec {
+            sample_count: 1,
             name: "rt".into(),
             format: MaterialPassFormat::Rgba16Float,
             scale: 1.0,
@@ -1120,16 +1127,19 @@ mod read_access_tests {
     fn sample_requires_filterable_target() {
         let specs = vec![
             MaterialPassTargetSpec {
+                sample_count: 1,
                 name: "color".into(),
                 format: MaterialPassFormat::Rgba16Float,
                 scale: 1.0,
             },
             MaterialPassTargetSpec {
+                sample_count: 1,
                 name: "integer".into(),
                 format: MaterialPassFormat::R32Uint,
                 scale: 1.0,
             },
             MaterialPassTargetSpec {
+                sample_count: 1,
                 name: "float32".into(),
                 format: MaterialPassFormat::R32Float,
                 scale: 1.0,

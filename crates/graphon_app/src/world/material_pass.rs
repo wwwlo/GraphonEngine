@@ -65,6 +65,7 @@ impl World {
             .targets
             .iter()
             .map(|t| MaterialTargetSnapshot {
+                sample_count: t.sample_count,
                 owner: uid,
                 name: t.name.clone(),
                 format: format_of(t.format),
@@ -370,11 +371,11 @@ impl World {
         uid: u64,
         mat: &GraphonMaterial,
         t: &MaterialPassTarget,
-    ) -> Result<(PassTarget, TextureFormat, f32), String> {
+    ) -> Result<(PassTarget, TextureFormat, f32, u32), String> {
         match t {
             MaterialPassTarget::Frame(f) => {
                 let ft = frame_target_of(*f);
-                Ok((PassTarget::Frame(ft), self.frame_target_format(ft), 1.0))
+                Ok((PassTarget::Frame(ft), self.frame_target_format(ft), 1.0, 1))
             }
             MaterialPassTarget::Custom { custom } => {
                 let spec = mat
@@ -389,6 +390,7 @@ impl World {
                     },
                     format_of(spec.format),
                     spec.scale.clamp(0.25, 1.0),
+                    spec.sample_count,
                 ))
             }
         }
@@ -399,7 +401,7 @@ impl World {
         uid: u64,
         mat: &GraphonMaterial,
         r: &MaterialPassRead,
-    ) -> Result<(PassTarget, TextureFormat, f32), String> {
+    ) -> Result<(PassTarget, TextureFormat, f32, u32), String> {
         let Some(ext) = &r.material else {
             return self.resolve_target(uid, mat, &r.target);
         };
@@ -413,7 +415,7 @@ impl World {
         match &r.target {
             MaterialPassTarget::Frame(f) => {
                 let ft = frame_target_of(*f);
-                Ok((PassTarget::Frame(ft), self.frame_target_format(ft), 1.0))
+                Ok((PassTarget::Frame(ft), self.frame_target_format(ft), 1.0, 1))
             }
             MaterialPassTarget::Custom { custom } => {
                 let spec = other
@@ -433,6 +435,7 @@ impl World {
                     },
                     format_of(spec.format),
                     spec.scale.clamp(0.25, 1.0),
+                    spec.sample_count,
                 ))
             }
         }
@@ -447,13 +450,15 @@ impl World {
         let mut colors = Vec::with_capacity(p.color.len());
         let mut attachments: BTreeSet<PassTarget> = BTreeSet::new();
         let mut scales: Vec<f32> = Vec::new();
+        let mut sample_counts = Vec::new();
         for c in &p.color {
-            let (target, format, scale) = self.resolve_target(uid, mat, &c.target)?;
+            let (target, format, scale, samples) = self.resolve_target(uid, mat, &c.target)?;
             self.check_frame_available(&target, p.phase)?;
             if !attachments.insert(target.clone()) {
                 return Err(format!("target {} прикреплён дважды", target.label()));
             }
             scales.push(scale);
+            sample_counts.push(samples);
             colors.push(PassColorLayout {
                 target,
                 format,
@@ -474,8 +479,9 @@ impl World {
                     ));
                 }
                 if let Some(t) = &d.target {
-                    let (_, _, scale) = self.resolve_target(uid, mat, t)?;
+                    let (_, _, scale, samples) = self.resolve_target(uid, mat, t)?;
                     scales.push(scale);
+                    sample_counts.push(samples);
                 }
                 Some(layout)
             }
@@ -489,7 +495,13 @@ impl World {
         }
         let mut reads = Vec::with_capacity(p.reads.len());
         for r in &p.reads {
-            let (target, format, _) = self.resolve_read_target(uid, mat, r)?;
+            let (target, format, _, samples) = self.resolve_read_target(uid, mat, r)?;
+            if samples != 1 {
+                return Err(format!(
+                    "read {}: multisampled targets require a typed Free Graph textureLoad",
+                    r.name
+                ));
+            }
             self.check_frame_available(&target, p.phase)?;
             if attachments.contains(&target) {
                 return Err(format!(
@@ -510,7 +522,12 @@ impl World {
                 },
             });
         }
+        let n = sample_counts.first().copied().unwrap_or(1);
+        if sample_counts.iter().any(|&v| v != n) {
+            return Err("attachments must use the same sample_count".into());
+        }
         Ok(MaterialPassLayout {
+            samples: graphon_render::material_pass::PassSampleCount::from_count(n)?,
             phase: phase_of(p.phase),
             execution: execution_of(p.execution),
             colors,
@@ -530,7 +547,7 @@ impl World {
         let Some(t) = &d.target else {
             return Err("depth-блок без target".into());
         };
-        let (target, format, _) = self.resolve_target(uid, mat, t)?;
+        let (target, format, _, _) = self.resolve_target(uid, mat, t)?;
         self.check_frame_available(&target, phase)?;
         Ok(PassDepthLayout {
             target,
@@ -647,6 +664,7 @@ fn format_of(f: MaterialPassFormat) -> TextureFormat {
         MaterialPassFormat::R8Unorm => TextureFormat::R8Unorm,
         MaterialPassFormat::R32Uint => TextureFormat::R32Uint,
         MaterialPassFormat::Rgba8Uint => TextureFormat::Rgba8Uint,
+        MaterialPassFormat::Depth32Float => TextureFormat::Depth32Float,
         MaterialPassFormat::Depth32FloatStencil8 => TextureFormat::Depth32FloatStencil8,
         MaterialPassFormat::Depth24PlusStencil8 => TextureFormat::Depth24PlusStencil8,
     }
@@ -896,6 +914,53 @@ mod tests {
         assert!(snap.surface_graphs.iter().any(|g| g.uid == shader));
     }
     #[test]
+    fn material_target_sample_count_round_trip_and_mixed_attachments() {
+        let w = World::from_scene(&crate::scene::SceneData::demo());
+        let target = |n: &str| MaterialPassTarget::Custom { custom: n.into() };
+        let mut mat = GraphonMaterial::new("multisample");
+        for (name, count) in [("ms", 4), ("single", 1)] {
+            mat.targets
+                .push(crate::graphon_material::MaterialPassTargetSpec {
+                    name: name.into(),
+                    format: crate::graphon_material::MaterialPassFormat::Rgba8Unorm,
+                    scale: 1.0,
+                    sample_count: count,
+                });
+        }
+        let text = mat.to_gmat_string().unwrap();
+        assert_eq!(text.matches("sample_count:").count(), 1);
+        assert_eq!(
+            GraphonMaterial::from_gmat_str(&text).unwrap().targets,
+            mat.targets
+        );
+        let mut pass = GraphonMaterialPass::new("producer");
+        pass.phase = MaterialPassPhase::PreLighting;
+        pass.color.push(MaterialPassColorTarget {
+            target: target("ms"),
+            load: MaterialPassLoad::Clear,
+            store: MaterialPassStore::Store,
+            blend: crate::graphon_material::MaterialPassBlend::Replace,
+            write: Default::default(),
+            clear: None,
+        });
+        let ms = w.material_pass_layout(7, &mat, &pass).unwrap();
+        assert_eq!(ms.samples.count(), 4);
+        let mut other = pass.color[0].clone();
+        other.target = target("single");
+        pass.color.push(other);
+        assert!(w
+            .material_pass_layout(7, &mat, &pass)
+            .unwrap_err()
+            .contains("sample_count"));
+        pass.color.remove(0);
+        let single = w.material_pass_layout(7, &mat, &pass).unwrap();
+        assert_eq!(single.samples.count(), 1);
+        assert_ne!(ms.hash(), single.hash());
+        mat.targets[1].sample_count = 3;
+        assert!(w.material_pass_layout(7, &mat, &pass).is_err());
+    }
+
+    #[test]
     fn duplicate_pass_names_are_rejected() {
         let world = World::from_scene(&crate::scene::SceneData::demo());
         let mut mat = GraphonMaterial::new("duplicates");
@@ -997,3 +1062,7 @@ fn read_type_of(format: TextureFormat) -> PassReadType {
         _ => PassReadType::FloatFilterable,
     }
 }
+
+#[cfg(test)]
+#[path = "material_pass_gpu_test.rs"]
+mod gpu_producer_tests;

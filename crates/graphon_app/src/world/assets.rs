@@ -677,31 +677,55 @@ impl World {
         // Guard вотчера (П2): правки без изменения содержимого + свежая
         // tex-конверсия — ничего не делаем (как reimport_mesh).
         let settings = crate::texture_import::tex_settings_of(path);
-        if crate::asset_ids::content_matches_meta(path) {
-            if let Some(meta) = crate::asset_ids::read_meta(path) {
-                let gtex = crate::texture_import::runtime_gtex_path(path, meta.uid);
-                if crate::texture_import::tex_runtime_fresh(&meta, &settings, &gtex) {
-                    log::info!("реимпорт {rel}: контент и конверсия не менялись — пропуск");
-                    return Ok(());
-                }
-            }
+        let verified = crate::asset_ids::content_hash(path)
+            .ok_or_else(|| format!("{rel}: cannot read source"))?;
+        let meta = crate::asset_ids::refresh_meta_hashed(
+            path,
+            crate::asset_ids::MetaKind::Texture,
+            Some(verified),
+        )
+        .ok_or_else(|| format!("{rel}: cannot refresh texture metadata"))?
+        .record;
+        let gtex = crate::texture_import::runtime_gtex_path(path, meta.uid);
+        if crate::texture_import::tex_runtime_fresh(&meta, &settings, &gtex) {
+            log::info!("реимпорт {rel}: контент и конверсия не менялись — пропуск");
+            return Ok(());
         }
         // Слот по роли (44b): альбедо/emissive живут в цветной библиотеке,
         // normal/MR — в линейной data-библиотеке; текстура может быть в обеих.
-        let color = self.textures.id_of(&name);
-        let data = self.textures_data.id_of(&name);
-        if color.is_none() && data.is_none() {
+        // A graph can serialize an assets-relative name, the legacy assets/... name,
+        // or an absolute path. Reload all existing spellings from one decoded source.
+        let absolute = path.to_string_lossy().replace('\\', "/");
+        let aliases: std::collections::BTreeSet<&str> = [name.as_str(), rel, absolute.as_str()]
+            .into_iter()
+            .collect();
+        let color: Vec<_> = aliases
+            .iter()
+            .copied()
+            .filter(|s| self.textures.graph_asset(s).is_some())
+            .collect();
+        let data: Vec<_> = aliases
+            .iter()
+            .copied()
+            .filter(|s| self.textures_data.graph_asset(s).is_some())
+            .collect();
+        if color.is_empty() && data.is_empty() {
             self.refresh_asset_record_in(root, rel);
             log::info!("реимпорт {rel}: текстура не загружена — обновлена запись");
             return Ok(());
         }
         let asset = crate::texture_import::load_material_asset_at(&name, path)
             .map_err(|e| format!("реимпорт {rel}: {e}"))?;
-        if let Some(layer) = color {
-            Arc::make_mut(&mut self.textures).replace_asset(layer as usize, asset.clone());
-        }
-        if let Some(layer) = data {
-            Arc::make_mut(&mut self.textures_data).replace_asset(layer as usize, asset);
+        for (keys, lib) in [(color, &mut self.textures), (data, &mut self.textures_data)] {
+            if keys.is_empty() {
+                continue;
+            }
+            let lib = Arc::make_mut(lib);
+            for key in keys {
+                let mut src = asset.clone();
+                src.name = key.into();
+                lib.set_graph_asset(src);
+            }
         }
         self.refresh_asset_record_in(root, rel);
         self.touch();

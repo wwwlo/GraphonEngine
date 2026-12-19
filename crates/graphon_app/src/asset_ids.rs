@@ -675,6 +675,16 @@ pub fn file_fingerprint(file: &Path) -> Option<u64> {
 /// относительно записанного хэша (внешняя правка), первое индексирование
 /// свежего ассета её не ставит. None — файл не читается.
 pub fn refresh_meta(file: &Path, kind: MetaKind) -> Option<MetaRefresh> {
+    refresh_meta_hashed(file, kind, None)
+}
+
+/// Watchers that have already read the file must not lose equal-size edits
+/// within the sidecar's one-second mtime resolution. Startup keeps the fast path.
+pub(crate) fn refresh_meta_hashed(
+    file: &Path,
+    kind: MetaKind,
+    verified: Option<u64>,
+) -> Option<MetaRefresh> {
     let existing = read_meta_stable(file);
     let uid = existing
         .as_ref()
@@ -687,10 +697,10 @@ pub fn refresh_meta(file: &Path, kind: MetaKind) -> Option<MetaRefresh> {
             (Some(h), Some(s), Some(t)) if s == size && t == mtime => Some(h),
             _ => None,
         });
-    let (hash, hash_changed) = if let Some(h) = fast_hash {
+    let (hash, hash_changed) = if let Some(h) = fast_hash.filter(|_| verified.is_none()) {
         (h, false)
     } else {
-        let h = hash_file(file)?;
+        let h = verified.or_else(|| hash_file(file))?;
         let changed = existing
             .as_ref()
             .and_then(|m| m.hash)

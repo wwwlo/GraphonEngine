@@ -159,6 +159,8 @@ pub enum MaterialPassFormat {
     R32Uint,
     #[serde(rename = "rgba8uint")]
     Rgba8Uint,
+    #[serde(rename = "depth32float")]
+    Depth32Float,
     #[serde(rename = "depth32float_stencil8")]
     Depth32FloatStencil8,
     #[serde(rename = "depth24plus_stencil8")]
@@ -167,6 +169,12 @@ pub enum MaterialPassFormat {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MaterialPassTargetSpec {
+    /// Raster sample count. Missing in older assets means single-sampled.
+    #[serde(
+        default = "single_sample_count",
+        skip_serializing_if = "is_single_sample"
+    )]
+    pub sample_count: u32,
     pub name: String,
     #[serde(default)]
     pub format: MaterialPassFormat,
@@ -573,6 +581,13 @@ fn is_white3(v: &[f32; 3]) -> bool {
     *v == [1.0; 3]
 }
 
+fn single_sample_count() -> u32 {
+    1
+}
+fn is_single_sample(n: &u32) -> bool {
+    *n == 1
+}
+
 fn default_one() -> f32 {
     1.0
 }
@@ -872,6 +887,7 @@ mod tests {
     fn gmat_v2_pass_list_round_trip_and_v1_compat() {
         let mut mat = GraphonMaterial::new("слои");
         mat.targets.push(MaterialPassTargetSpec {
+            sample_count: 1,
             name: "coat".into(),
             format: MaterialPassFormat::Rgba16Float,
             scale: 0.5,

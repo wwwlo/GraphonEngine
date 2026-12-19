@@ -106,6 +106,7 @@ fn raw_vertex_module_compiles_in_glass_and_material_pass_hosts() {
     let mut material = ShaderGraph::new_material_pass("geometry", 1, false);
     material.set_vertex_module_source(Some(wgsl));
     let layout = crate::material_pass::MaterialPassLayout {
+        samples: Default::default(),
         phase: crate::material_pass::PassPhase::PostLighting,
         execution: crate::material_pass::PassExecution::Geometry,
         colors: vec![crate::material_pass::PassColorLayout {

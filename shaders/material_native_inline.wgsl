@@ -108,3 +108,29 @@ fn graphon_native_levels(role: u32, fallback: texture_2d_array<f32>, logical: i3
     let d = graphon_native_descriptor(role, logical);
     return select(textureNumLevels(fallback), d.mips, d.slot_plus_one != 0u);
 }
+
+// The descriptor stores the first slice and the span of this asset; never
+// allow a shader-supplied frame to sample a neighbouring allocation.
+fn graphon_native_sample_slice_level(role: u32, fallback: texture_2d_array<f32>, sam: sampler, uv: vec2f, logical: i32, slice: i32, lod: f32) -> vec4f {
+    let d = graphon_native_descriptor(role, logical);
+    let slice_count = 1u + (d.format >> 8u);
+    let scalar_fmt = d.format & 255u;
+    if logical < 0 || slice < 0 || u32(slice) >= slice_count || d.mips == 0u
+        || (scalar_fmt != 14u && scalar_fmt != 15u) {
+        return vec4f(1.0, 0.0, 1.0, 1.0);
+    }
+    let layer = i32(d.layer + u32(slice));
+    let mip = clamp(lod, 0.0, f32(d.mips - 1u));
+    if role == 0u {
+        switch d.slot_plus_one {
+            case __INDEX__u: { return textureSampleLevel(graphon_native_color_view___SLOT__, sam, uv, layer, mip); }
+            default: {}
+        }
+    } else {
+        switch d.slot_plus_one {
+            case __INDEX__u: { return textureSampleLevel(graphon_native_data_view___SLOT__, sam, uv, layer, mip); }
+            default: {}
+        }
+    }
+    return vec4f(1.0, 0.0, 1.0, 1.0);
+}

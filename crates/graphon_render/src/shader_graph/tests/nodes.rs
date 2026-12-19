@@ -2433,3 +2433,34 @@ fn sg9x_planar_reflection_roughness_roundtrip() {
         .expect("нода-источник шероховатости восстановлена");
     assert_eq!(rough_edge.from_node, constant.id);
 }
+
+#[test]
+fn material_array_slice_is_independent_of_logical_texture_id() {
+    let n = SgNodeKind::SampleTextureLayer {
+        mip: SgMipMode::Lod,
+    };
+    let ports = n.inputs();
+    assert_eq!(ports.last().unwrap().name, "slice");
+    let expr = n.expr(
+        &["uv", "asset_id", "s", "lod", "frame"].map(str::to_string),
+        3,
+        SgType::Scalar,
+    );
+    assert!(
+        expr.contains(
+            "sg_material_sample_slice_level(material_tex, s, uv, i32(asset_id), i32(frame), lod)"
+        ),
+        "{expr}"
+    );
+}
+
+#[test]
+fn material_array_slice_serialized_surface_uses_material_parameters() {
+    let g = ShaderGraph::from_gsg_str(include_str!(
+        "../../../../../assets/shader_graphs/examples/blue_noise_surface_stbn.gsg"
+    ))
+    .unwrap();
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("sg_material_sample_slice_level(material_tex,"));
+}

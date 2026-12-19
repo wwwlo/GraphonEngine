@@ -5486,6 +5486,30 @@ impl SimulationSession {
                     }
                 }
             }
+            for graph in world
+                .shader_graphs
+                .values()
+                .chain(world.shader_functions.values().map(|f| &f.graph))
+                .chain(
+                    world
+                        .free_compute
+                        .iter()
+                        .chain(world.free_light.iter())
+                        .map(|pass| &pass.graph),
+                )
+            {
+                for r in &graph.resources {
+                    let key = graphon_render::graph_texture::GraphImageBinding::key(&r.texture);
+                    if !key.starts_with("target:") {
+                        names.extend(
+                            key.split(';')
+                                .map(str::trim)
+                                .filter(|k| !k.is_empty())
+                                .map(str::to_owned),
+                        );
+                    }
+                }
+            }
             // Pin both roles for exposed graph textures: the same path can
             // be sampled in either domain, depending on graph compilation.
             color_names.extend(names.iter().cloned());

@@ -41,7 +41,7 @@ fn phase_passes(ctx: &FrameContext<'_>, phase: PassPhase) -> Vec<usize> {
     )
 }
 
-fn order_phase_passes(
+pub(crate) fn order_phase_passes(
     variants: &[MaterialPassVariant],
     draws: &[MaterialPassDraw],
     phase: PassPhase,

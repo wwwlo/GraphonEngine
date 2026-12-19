@@ -547,6 +547,13 @@ fn build_topology() -> Topology {
             internal: true,
         },
         ResourceNode {
+            id: "material_pre_light_targets",
+            title: "Typed material pass targets",
+            format: "declared",
+            size_hint: "material",
+            internal: true,
+        },
+        ResourceNode {
             id: "sg_chain",
             title: "SG15: стек compute-графов",
             format: "RGBA16F",
@@ -1123,6 +1130,25 @@ fn build_topology() -> Topology {
     );
     w(&mut topo, "material_passes_pre_light", "gbuffer0");
     w(&mut topo, "material_passes_pre_light", "depth");
+    // Conservative union for asset-defined attachments; only valid stored
+    // producer views are bound. Free compute falls back to the graphics queue.
+    w(
+        &mut topo,
+        "material_passes_pre_light",
+        "material_pre_light_targets",
+    );
+    r(
+        &mut topo,
+        "ssao",
+        "material_pre_light_targets",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "deferred_light",
+        "material_pre_light_targets",
+        EdgeKind::SameFrame,
+    );
     w(&mut topo, "fade_depth_copy", "depth_fade");
     r(&mut topo, "gbuffer", "depth_fade", EdgeKind::SameFrame);
     r(&mut topo, "gbuffer", "depth", EdgeKind::SameFrame);

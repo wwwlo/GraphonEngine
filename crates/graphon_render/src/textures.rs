@@ -133,6 +133,7 @@ impl TexturePixels {
 
 #[derive(Clone)]
 pub struct TextureAsset {
+    pub graph_texture: Option<std::sync::Arc<crate::graph_texture::GraphTexture>>,
     pub scalar: Option<std::sync::Arc<crate::scalar_texture::ScalarTexture>>,
     pub name: String,
     pixels: std::sync::Arc<std::sync::OnceLock<TexturePixels>>,
@@ -143,9 +144,22 @@ pub struct TextureAsset {
 }
 
 impl TextureAsset {
+    pub fn from_graph_texture(name: String, data: crate::graph_texture::GraphTexture) -> Self {
+        Self {
+            name,
+            graph_texture: Some(std::sync::Arc::new(data)),
+            scalar: None,
+            pixels: Default::default(),
+            decode: None,
+            hdr_fallback: None,
+            native: None,
+            native_rgba_enabled: false,
+        }
+    }
     pub fn from_scalar(name: String, data: crate::scalar_texture::ScalarTexture) -> Self {
         Self {
             name,
+            graph_texture: None,
             scalar: Some(std::sync::Arc::new(data)),
             pixels: Default::default(),
             decode: None,
@@ -164,6 +178,7 @@ impl TextureAsset {
         Ok(Self {
             name,
             pixels: Default::default(),
+            graph_texture: None,
             scalar: None,
             decode: Some(decode),
             hdr_fallback: None,
@@ -194,6 +209,7 @@ impl TextureAsset {
         Self {
             name,
             pixels: std::sync::Arc::new(TexturePixels { rgba, mips }.into()),
+            graph_texture: None,
             scalar: None,
             decode: None,
             hdr_fallback: None,
@@ -207,6 +223,15 @@ impl std::ops::Deref for TextureAsset {
     type Target = TexturePixels;
     fn deref(&self) -> &Self::Target {
         self.pixels.get_or_init(|| {
+            if let Some(data) = &self.graph_texture {
+                let rgba = TextureLibrary::resized(
+                    &data.preview_rgba8(),
+                    data.size.width,
+                    data.size.height,
+                );
+                let mips = gen_mip_chain(&rgba);
+                return TexturePixels { rgba, mips };
+            }
             if let Some(data) = &self.scalar {
                 let rgba = TextureLibrary::resized(&data.preview_rgba8(), data.width, data.height);
                 let mips = gen_mip_chain(&rgba);
@@ -227,6 +252,8 @@ impl std::ops::Deref for TextureAsset {
 /// никогда не маскируется под кэш прошлой.
 #[derive(Clone, Default)]
 pub struct TextureLibrary {
+    /// Free-only native images have no material ID, descriptor slot or indexed RGBA copy.
+    graph_only: std::collections::BTreeMap<String, (TextureAsset, u64)>,
     assets: Vec<TextureAsset>,
     generations: Vec<u64>,
     vacant: std::collections::BTreeSet<usize>,
@@ -291,6 +318,7 @@ impl TextureLibrary {
         let white = vec![255; (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize];
         let missing_mips = gen_mip_chain(&missing);
         let mut library = Self {
+            graph_only: Default::default(),
             assets: vec![
                 TextureAsset::decoded("white".into(), white.clone(), gen_mip_chain(&white), false),
                 TextureAsset::decoded(MISSING_TEXTURE_NAME.into(), missing, missing_mips, false),
@@ -432,7 +460,38 @@ impl TextureLibrary {
         true
     }
 
+    /// Named lookup for the Free Graph binding, including assets shared with materials.
+    pub fn graph_asset(&self, name: &str) -> Option<(&TextureAsset, u64)> {
+        self.graph_only
+            .get(name)
+            .map(|(asset, generation)| (asset, *generation))
+            .or_else(|| {
+                self.id_of(name)
+                    .map(|id| (self.asset(id as usize), self.generation(id as usize)))
+            })
+    }
+
+    pub fn graph_only_names(&self) -> impl Iterator<Item = &str> {
+        self.graph_only.keys().map(String::as_str)
+    }
+
+    /// Keep a typed KTX2 outside the 2D material descriptor namespace. Existing
+    /// ordinary float-image sources retain their original library semantics.
+    pub fn set_graph_asset(&mut self, asset: TextureAsset) {
+        if let Some(id) = self.id_of(&asset.name) {
+            self.replace_asset(id as usize, asset);
+        } else if asset.graph_texture.is_some() {
+            self.graph_only
+                .insert(asset.name.clone(), (asset, crate::next_asset_generation()));
+        } else {
+            self.push_asset(asset);
+        }
+    }
+
     pub fn push_asset(&mut self, asset: TextureAsset) -> u32 {
+        // Explicit legacy material requests can obtain the usual preview from
+        // the same Arc-backed source; this is never a native integer/3D Surface binding.
+        self.graph_only.remove(&asset.name);
         let generation = crate::next_asset_generation();
         let index = if let Some(index) = self.vacant.pop_first() {
             self.assets[index] = asset;
@@ -461,6 +520,11 @@ impl TextureLibrary {
                 .id_of(&asset.name)
                 .unwrap_or_else(|| self.push_asset(asset.clone()));
         }
+        for (name, (asset, _)) in &other.graph_only {
+            if self.graph_asset(name).is_none() {
+                self.set_graph_asset(asset.clone());
+            }
+        }
         remap
     }
 
@@ -472,10 +536,9 @@ impl TextureLibrary {
         live: &std::collections::BTreeSet<u32>,
         protected: &std::collections::BTreeSet<String>,
     ) -> usize {
-        if self.assets.len() < 2 {
-            return 0;
-        }
-        let mut count = 0;
+        let before = self.graph_only.len();
+        self.graph_only.retain(|name, _| protected.contains(name));
+        let mut count = before - self.graph_only.len();
         for i in 2..self.assets.len() {
             if self.vacant.contains(&i)
                 || live.contains(&(i as u32))

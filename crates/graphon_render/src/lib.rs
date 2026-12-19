@@ -89,6 +89,7 @@ pub mod render_graph;
 pub mod resources;
 mod sah;
 pub mod scalar_texture;
+pub mod graph_texture;
 pub mod sg_runtime;
 pub mod shader_code;
 pub mod shader_graph;

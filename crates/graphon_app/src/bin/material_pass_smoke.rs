@@ -163,11 +163,13 @@ fn install(world: &mut World) {
 
     let mut mat = GraphonMaterial::new("smoke multipass");
     mat.targets.push(MaterialPassTargetSpec {
+        sample_count: 1,
         name: "coat".into(),
         format: MaterialPassFormat::Rgba16Float,
         scale: 1.0,
     });
     mat.targets.push(MaterialPassTargetSpec {
+        sample_count: 1,
         name: "coat_depth".into(),
         format: MaterialPassFormat::Depth24PlusStencil8,
         scale: 1.0,

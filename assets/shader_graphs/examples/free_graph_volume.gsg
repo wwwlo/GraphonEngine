@@ -1,0 +1,30 @@
+version: 2
+kind: free
+name: Native 3D KTX2 - alternating Z slices
+entry: cs_main
+entry_workgroup: [8, 8, 1]
+entry_args:
+- {attr: '@builtin(global_invocation_id)', name: gid, ty: vec3u}
+nodes:
+- {id: 1, pos: [40, 40], kind: free-global, path: volume_data, ty: 'texture_3d<f32>'}
+- id: 2
+  pos: [260, 40]
+  kind: free-call
+  name: textureLoad
+  args: 3
+  defaults:
+    a1: 'vec3i(i32(gid.x % 4u), i32(gid.y % 4u), i32((gid.x / 16u) % 2u))'
+    a2: '0i'
+- id: 3
+  pos: [500, 40]
+  kind: free-store
+  path: chain_out
+  texture: true
+  defaults:
+    xy: 'vec2i(gid.xy)'
+edges:
+- {from_node: 1, from_port: 0, to_node: 2, to_port: 0}
+- {from_node: 2, from_port: 0, to_node: 3, to_port: 1}
+resources:
+- {name: volume_data, class: sampled-texture, ty: 'texture_3d<f32>', group: 1, binding: 0, min_size: 0, texture: textures/free_graph_volume.ktx2}
+- {name: chain_out, class: storage-texture, ty: 'texture_storage_2d<rgba8unorm, write>', group: 1, binding: 1, min_size: 0}

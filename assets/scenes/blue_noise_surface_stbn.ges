@@ -1,0 +1,17 @@
+scene: {version: 1, name: Blue Noise - R16 array Surface}
+settings:
+  camera:
+    orbit_radius: 4.0
+    height: 1.0
+    target: [0.0, 0.0, 0.0]
+  sun: {dir: [0.45,0.75,0.35], color: [1.0,1.0,1.0], intensity: 1.0}
+  ambient: {sky: [0.3,0.3,0.3], sky_gain: 1.0, ground: [0.2,0.2,0.2], ground_gain: 1.0}
+nodes:
+- id: 1
+  name: Temporal Blue Noise
+  kind: mesh
+  transform: {scale: [2.0, 2.0, 2.0]}
+  mesh:
+    source: {path: 'procedural:cube'}
+    material:
+      material: {path: materials/blue_noise_surface_stbn.gmat}

@@ -182,3 +182,39 @@ reader читает custom target и пишет `gi_applied`. Отдельный
 что смешанный
 sectioned/whole-mesh мир с `base_pass: false` и пустым pass-list совпадает
 с миром без этих инстансов. Результат — `artifacts/material_pass_smoke.png`.
+
+## Экспорт typed target в Free Graph (PreLighting)
+
+`targets[].sample_count` в `.gmat`: 1 (по умолчанию, отсутствует в старых
+ассетах) или 4. Все color/depth attachments **одного** render pass должны
+иметь одинаковые размер и число samples. Кадровые targets по-прежнему используют
+один сэмпл на пиксель; для 4× используйте material-local attachments.
+Например, в существующем материале:
+
+~~~yaml
+targets:
+  - name: mscolor
+    format: rgba8unorm
+    sample_count: 4
+  - name: msdepth
+    format: depth32float
+    sample_count: 4
+~~~
+
+Пишущий MaterialPass должен быть активен в `pre_lighting`, а его color/depth
+выходы должны ссылаться на эти targets. Инициализируйте цель через
+`load: clear`, завершите `store: store`. Следующие записи с `load: load`
+допустимы после инициализации в этом же кадре. `discard`, поздний, отсутствующий
+или отключённый producer не предоставляет Free Graph старое содержимое.
+Для чтения в Free Graph назначьте ресурсу `texture: target:<числовой uid .gmat>:mscolor`
+или `target:<uid>:msdepth`. Для 4× укажите `texture_multisampled_2d<f32>`
+или `texture_depth_multisampled_2d` и `textureLoad(texture, xy, sample_index)`
+(0..3, **не** mip). Для 1× требуется соответствующая single-sample декларация.
+Это реальные GPU attachments, не файлы, не 4× копии single-sample RT и не
+автоматический resolve. Форматы используют гарантированные возможности
+созданного устройства; неподдерживаемые сочетания не аллоцируются.
+
+Регрессии: `material_target_sample_count_round_trip_and_mixed_attachments`,
+`material_target_samples_export_requires_current_initialization_and_valid_store`;
+аппаратный сквозной тест: `material_target_samples_full_frame_gpu` в
+`graphon_app --lib` с `-- --ignored --nocapture`.

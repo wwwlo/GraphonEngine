@@ -622,6 +622,7 @@ impl SgNodeKind {
             }
             // ── Текстуры и экран ──
             SgNodeKind::SampleTexture { .. } => "Сэмплирует текстуру по UV и сэмплеру.",
+            SgNodeKind::SampleTextureLayer { .. } => "Layer выбирает ассет материала. В режиме Lod подключите Slice для выбора кадра внутри R8/R16 KTX2-массива; R16 возвращается в R без преобразования в RGBA8. Неверный кадр или недоступный нативный слот — маджента.",
             SgNodeKind::SampleObject { .. } => {
                 "Сэмплирует текстуру-объект материала (LOD 0 — безопасен в любом потоке)."
             }
@@ -1301,6 +1302,14 @@ impl SgNodeKind {
                     sampler_port_val(),
                 ];
                 mip_extra_ports(*mip, &mut ports);
+                // Appended after existing ports so old edges keep their indices.
+                if *mip == SgMipMode::Lod {
+                    ports.push(SgPortVal {
+                        name: "slice".into(),
+                        ty: SgType::Scalar,
+                        default: "-1.0".into(),
+                    });
+                }
                 ports
             }
             // Нормаль из высоты (SG43): 4 тапа по data-слою нормал-карты.
@@ -3831,14 +3840,23 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                 } else {
                     ins[2].clone()
                 };
-                let sample = tex_sample(
-                    "material_tex",
-                    &smp,
-                    &ins[0],
-                    &ins[1],
-                    self.mip_mode(),
-                    &ins[3..],
-                );
+                let sample = if self.mip_mode() == SgMipMode::Lod
+                    && ins.get(4).is_some_and(|slice| slice != "-1.0")
+                {
+                    format!(
+                        "sg_material_sample_slice_level(material_tex, {smp}, {}, i32({}), i32({}), {})",
+                        ins[0], ins[1], ins[4], ins[3]
+                    )
+                } else {
+                    tex_sample(
+                        "material_tex",
+                        &smp,
+                        &ins[0],
+                        &ins[1],
+                        self.mip_mode(),
+                        &ins[3..],
+                    )
+                };
                 tex_out(&sample, out)
             }
             SgNodeKind::MaterialLayer => "i32(object.info.w + 0.5)".to_string(),
@@ -4559,6 +4577,9 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
                 mip: SgMipMode::default(),
                 ty: SgTexType::default(),
                 space: SgNormalSpace::default(),
+            },
+            || SgNodeKind::SampleTextureLayer {
+                mip: SgMipMode::Lod,
             },
             || SgNodeKind::ConstantTexture {
                 path: String::new(),

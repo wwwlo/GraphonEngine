@@ -3,7 +3,7 @@
 //! material/frame layouts also work without texture binding-array features.
 //! Each table begins with a header record containing the live logical count.
 //! Record (logical_id + 1) has four u32 fields:
-//!   slot_plus_one (0 => fallback), physical_layer, format_code, mip_count.
+//!   slot_plus_one (0 => fallback), physical_base_layer, (extra_array_slices << 8) | format_code, mip_count.
 
 use super::physical_texture_pools::{IndexedPool, PhysicalTexturePools, TextureRole};
 use std::{
@@ -49,6 +49,16 @@ pub struct GpuTextureDescriptor {
     pub mips: u32,
 }
 impl GpuTextureDescriptor {
+    /// Native format enumeration, independent of the number of array slices.
+    pub fn format_code(self) -> u32 {
+        self.format & 0xff
+    }
+
+    /// Number of valid planes starting at `layer` in the bound native pool.
+    pub fn slice_count(self) -> u32 {
+        (self.format >> 8) + 1
+    }
+
     pub fn to_bytes(self) -> [u8; 16] {
         let mut bytes = [0; 16];
         for (i, value) in [self.slot_plus_one, self.layer, self.format, self.mips]
@@ -75,6 +85,8 @@ pub fn texture_format_code(format: TextureFormat) -> u32 {
         TextureFormat::Bc6hRgbFloat => 11,
         TextureFormat::Bc7RgbaUnorm => 12,
         TextureFormat::Bc7RgbaUnormSrgb => 13,
+        TextureFormat::R8Unorm => 14,
+        TextureFormat::R16Unorm => 15,
         _ => 0,
     }
 }
@@ -241,7 +253,10 @@ fn record_for(
             return GpuTextureDescriptor {
                 slot_plus_one: slot as u32 + 1,
                 layer: loc.layer,
-                format: texture_format_code(loc.format),
+                // Low 8 bits: format. Upper 24: number of *additional* slices.
+                // All pre-array descriptors retain their original bit pattern.
+                format: texture_format_code(loc.format)
+                    | ((pools.slices_per_asset(loc.pool) - 1) << 8),
                 mips: loc.mip_count,
             };
         }

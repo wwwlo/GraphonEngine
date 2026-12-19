@@ -13,6 +13,10 @@
 use super::texture_descriptor_table::supports_native_material_sampling;
 use wgpu::Device;
 
+#[cfg(test)]
+mod helper_gpu;
+mod helper_roles;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeMaterialPass {
     Frame,
@@ -112,6 +116,11 @@ struct NagaSourceEdit {
 /// WGSL allows whitespace and comments between the callee and '('.
 /// Only advance through syntax trivia, never a later unrelated call.
 fn wgsl_call_open(source: &str, from: usize) -> Option<usize> {
+    let at = skip_wgsl_trivia(source, from)?;
+    (source.as_bytes().get(at) == Some(&b'(')).then_some(at)
+}
+
+fn skip_wgsl_trivia(source: &str, from: usize) -> Option<usize> {
     let bytes = source.as_bytes();
     let mut i = from;
     loop {
@@ -140,9 +149,22 @@ fn wgsl_call_open(source: &str, from: usize) -> Option<usize> {
                 }
             }
         } else {
-            return (bytes.get(i) == Some(&b'(')).then_some(i);
+            return Some(i);
         }
     }
+}
+
+fn engine_helper(name: &str) -> Option<(&'static str, usize)> {
+    Some(match name {
+        "sg_material_dimensions" => ("graphon_native_dimensions", 3),
+        "sg_material_levels" => ("graphon_native_levels", 2),
+        "sg_material_sample_slice_level" => ("graphon_native_sample_slice_level", 6),
+        "sg_triplanar" => ("graphon_native_triplanar", 7),
+        "sg_triplanar_lod" => ("graphon_native_triplanar_lod", 8),
+        "sg_triplanar_bias" => ("graphon_native_triplanar_bias", 8),
+        "sg_triplanar_grad" => ("graphon_native_triplanar_grad", 9),
+        _ => return None,
+    })
 }
 
 /// Find calls to the project's triplanar helper through Naga's typed
@@ -155,9 +177,10 @@ fn collect_typed_material_helper_calls(
     function: &naga::Function,
     block: &naga::Block,
     bindings: &MaterialTextureBindings,
+    roles: &[Option<u32>],
     edits: &mut Vec<NagaSourceEdit>,
 ) -> Option<usize> {
-    use naga::{Expression, Statement};
+    use naga::Statement;
     let mut rewritten = 0;
     for statement in block.iter() {
         match statement {
@@ -169,27 +192,19 @@ fn collect_typed_material_helper_calls(
                 let Some(name) = module.functions[*target].name.as_deref() else {
                     continue;
                 };
-                let (replacement, arity) = match name {
-                    "sg_material_dimensions" => ("graphon_native_dimensions", 3),
-                    "sg_material_levels" => ("graphon_native_levels", 2),
-                    "sg_triplanar" => ("graphon_native_triplanar", 7),
-                    "sg_triplanar_lod" => ("graphon_native_triplanar_lod", 8),
-                    "sg_triplanar_bias" => ("graphon_native_triplanar_bias", 8),
-                    "sg_triplanar_grad" => ("graphon_native_triplanar_grad", 9),
-                    _ => continue,
+                let Some((replacement, arity)) = engine_helper(name) else {
+                    continue;
                 };
                 if arguments.len() != arity {
                     continue;
                 }
-                let Expression::GlobalVariable(texture) =
-                    function.expressions[*arguments.first()?]
-                else {
-                    continue;
-                };
-                let Some(texture_name) = module.global_variables[texture].name.as_deref() else {
-                    continue;
-                };
-                let Some(role) = bindings.role(texture_name) else {
+                let Some(role) = helper_roles::image_role(
+                    module,
+                    function,
+                    *arguments.first()?,
+                    bindings,
+                    roles,
+                ) else {
                     continue;
                 };
                 let span = function.expressions.get_span(*result).to_range()?;
@@ -212,31 +227,31 @@ fn collect_typed_material_helper_calls(
             }
             Statement::Block(child) => {
                 rewritten += collect_typed_material_helper_calls(
-                    source, module, function, child, bindings, edits,
+                    source, module, function, child, bindings, roles, edits,
                 )?;
             }
             Statement::If { accept, reject, .. } => {
                 rewritten += collect_typed_material_helper_calls(
-                    source, module, function, accept, bindings, edits,
+                    source, module, function, accept, bindings, roles, edits,
                 )?;
                 rewritten += collect_typed_material_helper_calls(
-                    source, module, function, reject, bindings, edits,
+                    source, module, function, reject, bindings, roles, edits,
                 )?;
             }
             Statement::Loop {
                 body, continuing, ..
             } => {
                 rewritten += collect_typed_material_helper_calls(
-                    source, module, function, body, bindings, edits,
+                    source, module, function, body, bindings, roles, edits,
                 )?;
                 rewritten += collect_typed_material_helper_calls(
-                    source, module, function, continuing, bindings, edits,
+                    source, module, function, continuing, bindings, roles, edits,
                 )?;
             }
             Statement::Switch { cases, .. } => {
                 for case in cases {
                     rewritten += collect_typed_material_helper_calls(
-                        source, module, function, &case.body, bindings, edits,
+                        source, module, function, &case.body, bindings, roles, edits,
                     )?;
                 }
             }
@@ -338,6 +353,34 @@ pub(super) fn lower_material(
     use naga::{Expression, ImageQuery, SampleLevel};
     let module = naga::front::wgsl::parse_str(source).ok()?;
     let bindings = material_texture_bindings_from_module(&module, pass)?;
+    let expanded;
+    let specialized_module;
+    let mut role_map = helper_roles::RoleMap::new();
+    let (source, module) = if native {
+        match helper_roles::expand(source, &module, &bindings) {
+            Ok(Some((text, contexts))) => {
+                expanded = text;
+                role_map = contexts;
+                match naga::front::wgsl::parse_str(&expanded) {
+                    Ok(parsed) => {
+                        specialized_module = parsed;
+                        (expanded.as_str(), &specialized_module)
+                    }
+                    Err(error) => {
+                        log::error!(target: "graphon::shader", "Invalid generated material helper: {error}");
+                        return Some((format!("{source}\nconst_assert false; // Invalid generated material helper"),0,bindings));
+                    }
+                }
+            }
+            Ok(None) => (source, &module),
+            Err(reason) => {
+                log::error!(target: "graphon::shader", "Material helper specialization failed: {reason}");
+                return Some((format!("{source}\nconst_assert false; // Material helper specialization failed: {reason}"),0,bindings));
+            }
+        }
+    } else {
+        (source, &module)
+    };
     let mut edits = Vec::<NagaSourceEdit>::new();
     let mut converted = 0usize;
     let mut special = String::new();
@@ -365,6 +408,12 @@ pub(super) fn lower_material(
         if !native {
             break;
         }
+        let roles = function
+            .name
+            .as_ref()
+            .and_then(|n| role_map.get(n))
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         for (expr_handle, expr) in function.expressions.iter() {
             let (image, is_sample) = match expr {
                 Expression::ImageSample {
@@ -385,13 +434,8 @@ pub(super) fn lower_material(
                 } => (*image, false),
                 _ => continue,
             };
-            let Expression::GlobalVariable(global_handle) = function.expressions[image] else {
-                // Texture parameters passed into custom helper functions
-                // have no fixed material role at definition time.
-                continue;
-            };
-            let name = module.global_variables[global_handle].name.as_deref()?;
-            let Some(role) = bindings.role(name) else {
+            let Some(role) = helper_roles::image_role(module, function, image, &bindings, roles)
+            else {
                 continue;
             };
             let span = function.expressions.get_span(expr_handle).to_range()?;
@@ -535,6 +579,7 @@ pub(super) fn lower_material(
             function,
             &function.body,
             &bindings,
+            roles,
             &mut edits,
         )?;
     }
@@ -699,6 +744,94 @@ fn native_extension(base: u32, slots: u32, post: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn universal_material_helper_roles_nested_mixed_and_direct() {
+        let source = r#"
+@group(0) @binding(3) var colors: texture_2d_array<f32>;
+@group(0) @binding(6) var masks: texture_2d_array<f32>;
+@group(1) @binding(2) var plain: texture_2d_array<f32>;
+@group(1) @binding(3) var sam: sampler;
+@group(1) @binding(4) var<storage, read_write> outp: vec4f;
+fn sg_material_levels(t: texture_2d_array<f32>, id: i32) -> u32 { return textureNumLevels(t); }
+fn fetch(a: texture_2d_array<f32>, b: texture_2d_array<f32>, id: i32) -> vec4f {
+    return textureLoad(a, vec2i(0), id, 0) + textureSampleLevel(b,sam,vec2f(0.5),id,0.) +
+        vec4f(f32(sg_material_levels(a,id)));
+}
+fn relay(a: texture_2d_array<f32>, b: texture_2d_array<f32>, id: i32, p: ptr<function, vec4f>) {
+    *p += fetch /* nested */ (a,b,id);
+}
+@compute @workgroup_size(1) fn main() {
+    var v = vec4f(0.);
+    relay(colors,masks,2,&v);
+    relay(masks,plain,2,&v);
+    relay(plain,plain,2,&v);
+    relay(colors,masks,3,&v);
+    outp = v;
+}
+"#;
+        let (mut output, _, _) =
+            rewrite_typed_material_calls(source, NativeMaterialPass::Frame).unwrap();
+        assert_eq!(output.matches("graphon_native_load(0u,").count(), 1);
+        assert_eq!(output.matches("graphon_native_load(1u,").count(), 1);
+        assert_eq!(output.matches("graphon_native_sample_level(1u,").count(), 1);
+        assert_eq!(output.matches("graphon_native_levels(0u,").count(), 1);
+        assert_eq!(output.matches("graphon_native_levels(1u,").count(), 1);
+        assert!(output.contains("relay(plain,plain,2,&v)"));
+        output.push_str(&native_extension(10, 2, false));
+        let module = naga::front::wgsl::parse_str(&output).expect("re-parse specialized helpers");
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("validate mixed helper graph");
+    }
+
+    #[test]
+    fn universal_material_helper_collision_attributes_and_budget() {
+        // Comments containing delimiters are trivia, not declaration boundaries.
+        let source = r#"
+@group(0) @binding(3) var colors: texture_2d_array<f32>;
+const graphon_helper_role_0 = 0u;
+@must_use /* ; } */ fn /* name */ custom(t:texture_2d_array<f32>)->vec4f {
+    return textureLoad(t,vec2i(0),0,0);
+}
+fn use_it()->vec4f { return custom(colors); }
+"#;
+        let (output, _, _) =
+            rewrite_typed_material_calls(source, NativeMaterialPass::Frame).unwrap();
+        assert_eq!(output.matches("@must_use").count(), 2);
+        assert!(output.contains("fn /* name */ graphon_helper_role_x0"));
+        let module =
+            naga::front::wgsl::parse_str(&(output + &native_extension(10, 2, false))).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
+
+        // Nine material arguments admit 512 role vectors: exercise the
+        // synthetic-size guard, never fall back silently to the indexed pool.
+        let params = (0..9)
+            .map(|i| format!("a{i}:texture_2d_array<f32>"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut many=format!("@group(0) @binding(3) var c:texture_2d_array<f32>; @group(0) @binding(6) var d:texture_2d_array<f32>; fn f({params}) {{}} fn go() {{");
+        for bits in 0..257 {
+            let args = (0..9)
+                .map(|i| if bits & (1 << i) == 0 { "c" } else { "d" })
+                .collect::<Vec<_>>()
+                .join(",");
+            many.push_str(&format!("f({args});"));
+        }
+        many.push('}');
+        let (error, _, _) = rewrite_typed_material_calls(&many, NativeMaterialPass::Frame).unwrap();
+        assert!(error.contains(
+            "const_assert false; // Material helper specialization failed: more than 256"
+        ));
+    }
 
     #[test]
     fn naga_image_spans_expose_calls() {

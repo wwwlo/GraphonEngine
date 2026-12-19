@@ -1,4 +1,4 @@
-//! End-to-end R8 production-material acceptance, distinct from the native-array compute graph.
+//! Ordinary Surface material and G-buffer acceptance, independent of the free compute graph.
 use super::{acceptance::hardware, Algorithm, BitDepth, Parameters, Spectrum};
 use crate::asset_ids::AssetRegistry;
 use std::path::Path;
@@ -43,9 +43,38 @@ fn blue_noise_surface_material_albedo() {
     assert_ne!(m.texture, 0, "missing texture assignment");
     let layer = m.texture as usize;
     let (d, q) = hardware();
+    let mut draw = material_gbuffer(&d, &q);
+    let noise = draw(&snap);
+    assert!(std::sync::Arc::make_mut(&mut snap.textures).replace_layer(layer, &[255; 4], 1, 1));
+    let white = draw(&snap);
+    let changed = noise
+        .chunks_exact(4)
+        .zip(white.chunks_exact(4))
+        .filter(|(a, b)| a[0].abs_diff(b[0]) > 8)
+        .count();
+    let levels: std::collections::BTreeSet<_> = noise
+        .chunks_exact(4)
+        .zip(white.chunks_exact(4))
+        .filter(|(a, b)| a[0].abs_diff(b[0]) > 8)
+        .map(|(a, _)| a[0])
+        .collect();
+    println!(
+        "Actual R8 material through GBuffer: {changed} changed pixels; {} distinct material-red values",
+        levels.len()
+    );
+    assert!(
+        changed > 256 && levels.len() > 8,
+        "no visible generated texture on the assigned material"
+    );
+}
+
+fn material_gbuffer<'a>(
+    d: &'a wgpu::Device,
+    q: &'a wgpu::Queue,
+) -> impl FnMut(&graphon_render::snapshot::RenderSnapshot) -> Vec<u8> + 'a {
     let size = (64, 64);
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
-    let mut renderer = graphon_render::Renderer::new(&d, format, size, 1.);
+    let mut renderer = graphon_render::Renderer::new(d, format, size, 1.);
     let target = d.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
@@ -61,8 +90,8 @@ fn blue_noise_surface_material_albedo() {
         view_formats: &[],
     });
     let view = target.create_view(&Default::default());
-    let mut draw = |snap: &graphon_render::snapshot::RenderSnapshot| {
-        let cmd = renderer.render(&d, &q, snap, &view, size, false);
+    move |snap: &graphon_render::snapshot::RenderSnapshot| {
+        let cmd = renderer.render(d, q, snap, &view, size, false);
         q.submit([cmd]);
         let (gb, fmt, _) = renderer.readback_source("gbuffer0").unwrap();
         assert!(matches!(
@@ -97,24 +126,120 @@ fn blue_noise_surface_material_albedo() {
         let bytes = sl.get_mapped_range().unwrap().to_vec();
         read.unmap();
         bytes
-    };
-    let noise = draw(&snap);
-    assert!(std::sync::Arc::make_mut(&mut snap.textures).replace_layer(layer, &[255; 4], 1, 1));
-    let white = draw(&snap);
-    let changed = noise
-        .chunks_exact(4)
-        .zip(white.chunks_exact(4))
-        .filter(|(a, b)| a[0].abs_diff(b[0]) > 8)
-        .count();
-    let levels: std::collections::BTreeSet<_> = noise
-        .chunks_exact(4)
-        .zip(white.chunks_exact(4))
-        .filter(|(a, b)| a[0].abs_diff(b[0]) > 8)
-        .map(|(a, _)| a[0])
-        .collect();
-    println!("Actual R8 material through GBuffer: {changed} changed pixels; {} distinct material-red values",levels.len());
-    assert!(
-        changed > 256 && levels.len() > 8,
-        "no visible generated texture on the assigned material"
+    }
+}
+
+#[test]
+#[ignore = "real native R16/STBN material through Surface and GBuffer"]
+fn blue_noise_surface_r16_dynamic_slice_low_bits() {
+    use graphon_render::scalar_texture::ScalarTexture;
+    use graphon_render::shader_graph::SgParamValue;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let reg = AssetRegistry::scan_read_only(&root);
+    let doc = std::fs::read_to_string(root.join("scenes/blue_noise_surface_stbn.ges")).unwrap();
+    let scene = crate::scene::SceneData::from_ges_str(&doc, &reg).unwrap();
+    let mut world = crate::world::World::from_scene_in(&scene, &reg);
+    world.set_free_camera(glam::vec3(0., 0., 4.), glam::Vec3::ZERO);
+    world.taa_enabled = false;
+    world.update(1. / 60.);
+    let (d, q) = hardware();
+    assert!(d
+        .features()
+        .contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM));
+    let mut draw = material_gbuffer(&d, &q);
+    let first = world.extract(1., 50., 0.1, 80.);
+    let material = &first.instances[0].material;
+    assert_ne!(material.shader, 0);
+    let id = material.texture as usize;
+    let named = first.textures.asset(id).name.clone();
+    let source = first
+        .textures
+        .asset(id)
+        .scalar
+        .as_ref()
+        .expect("assigned KTX2 was not imported as a scalar asset");
+    assert_eq!(source.format, wgpu::TextureFormat::R16Unorm);
+    assert_eq!(source.layers, 8);
+    assert!(draw(&first).chunks_exact(4).any(|p| p[0] > 220));
+    let mut fixture_library = first.textures.clone();
+    drop(first);
+    // Two R16 layers, two levels. 32766 and 32767 quantize to the same R8
+    // value. Mip 1 swaps the layers' values to catch dropped mip chains.
+    let encoded = two_mip_r16_threshold_fixture();
+    assert_eq!((32766u32 + 128) / 257, (32767u32 + 128) / 257);
+    // Change the asset once, not once per selection. Across the next five
+    // frames only the material parameters change; the texture generation
+    // and descriptor remain unchanged.
+    assert!(std::sync::Arc::make_mut(&mut fixture_library).replace_asset(
+        id,
+        graphon_render::textures::TextureAsset::from_scalar(
+            named,
+            ScalarTexture::from_ktx2(&encoded).unwrap(),
+        ),
+    ));
+    let mut pixels = Vec::new();
+    for (frame, lod) in [(0u32, 0u32), (1, 0), (0, 1), (1, 1), (0, 0)] {
+        let overrides = std::collections::BTreeMap::from([
+            ("Frame".into(), SgParamValue::Scalar(frame as f32)),
+            ("Lod".into(), SgParamValue::Scalar(lod as f32)),
+            ("Threshold".into(), SgParamValue::Scalar(32766.5 / 65535.0)),
+        ]);
+        world.set_instance_sg_params(0, overrides.clone());
+        for sub in world.instances[0].instance.surface_mats.values_mut() {
+            sub.sg_params.extend(overrides.clone());
+        }
+        let mut snap = world.extract(1., 50., 0.1, 80.);
+        let entry = snap
+            .surface_graphs
+            .iter()
+            .find(|g| {
+                g.uid == snap.instances[0].material.shader
+                    && g.params_key == snap.instances[0].material.sg_params_key
+            })
+            .unwrap();
+        assert_eq!(entry.params_page[0], frame as f32);
+        snap.textures = fixture_library.clone();
+        pixels.push(draw(&snap));
+    }
+    assert_eq!(
+        pixels[0], pixels[4],
+        "returning to frame 0 changed the Surface result"
     );
+    assert_eq!(pixels[1], pixels[2], "tail mip of slice 0 must be bright");
+    assert_eq!(pixels[0], pixels[3], "tail mip of slice 1 must be dark");
+    let changed = pixels[0]
+        .chunks_exact(4)
+        .zip(pixels[1].chunks_exact(4))
+        .filter(|(a, b)| a[0] < 16 && b[0] > 230)
+        .count();
+    println!(
+        "native R16 Surface selects 32766/32767 in distinct slices: {changed} G-buffer pixels"
+    );
+    assert!(
+        changed > 256,
+        "slice selection or low bits lost; {changed} pixels crossed threshold"
+    );
+}
+
+/// Two levels (2x2 and 1x1), two R16 layers, level index ordered base→tail;
+/// bytes ordered tail→base as required by the KTX2 specification.
+fn two_mip_r16_threshold_fixture() -> Vec<u8> {
+    let (lo, hi) = (32766u16, 32767u16);
+    let base: Vec<u8> = [lo, lo, lo, lo, hi, hi, hi, hi]
+        .into_iter()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let single = super::codec::encode_scalar_ktx2(2, 2, 2, 2, &base).unwrap();
+    let mut b = single[..80].to_vec();
+    b[40..44].copy_from_slice(&2u32.to_le_bytes());
+    b[48..52].copy_from_slice(&128u32.to_le_bytes());
+    b[56..64].fill(0);
+    for v in [176u64, 16, 16, 172, 4, 4] {
+        b.extend(v.to_le_bytes());
+    }
+    b.extend(&single[104..148]);
+    b.extend(hi.to_le_bytes());
+    b.extend(lo.to_le_bytes());
+    b.extend(base);
+    b
 }

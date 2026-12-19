@@ -2040,6 +2040,7 @@ pub struct MaterialPassSnapshot {
 /// Material-local render target: имя/layout; текстура аллоцируется рендером.
 #[derive(Clone, Debug)]
 pub struct MaterialTargetSnapshot {
+    pub sample_count: u32,
     pub owner: u64,
     pub name: String,
     pub format: wgpu::TextureFormat,

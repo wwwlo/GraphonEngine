@@ -85,6 +85,8 @@ use ray_pipeline::RayShader;
 mod sss;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod graph_texture_tests;
 mod volume;
 pub(crate) use contact_shadows::ContactShadows;
 pub(crate) use sss::SssDiffusion;

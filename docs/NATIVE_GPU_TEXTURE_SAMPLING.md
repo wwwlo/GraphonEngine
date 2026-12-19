@@ -296,6 +296,35 @@ let levels = sg_material_levels(material_tex, logical_id);
 
 Эти функции определены в binding-free `alpha_hash.wgsl`. Naga распознаёт вызовы на глобальном ресурсе соответствующей роли. В режиме native/fixed выбирается physical view; на ограниченном устройстве используется совместимый indexed physical pool. Встроенные array-wide `textureDimensions` и `textureNumLevels` сами по себе не задают ID: они сохраняют смысл запроса о массиве и получают диагностику. Расположение соседних sample, имена локальных переменных и ветка исполнения не выбирают ID. Движковые Mesh/Forward/Shadow, Particles, RT footprint и displacement tessellation передают ID и mip явно.
 
-На GPU отдельно проверяются native BC1/3/4/5/6H (обе знаковости)/7, RGBA8 и RGBA16F; аппаратный тест класса view не равнозначен сквозному тесту произвольного назначения в Post/Sky. Свободный граф принимает из библиотеки float 2D/2DArray/Cube/CubeArray. Depth/другие специальные ресурсы требуют настоящего совместимого владельца (например, depth render target), а не преобразования цветового файла в depth/MSAA. Compute-owned storage поддерживает заявленные write-only 2D форматы.
+На GPU отдельно проверяются native BC1/3/4/5/6H (обе знаковости)/7, RGBA8 и RGBA16F; аппаратный тест класса view не равнозначен сквозному тесту произвольного назначения в Post/Sky. На этапе 18.12.2026 свободный граф принимал из библиотеки float 2D/2DArray/Cube/CubeArray; текущая матрица приведена ниже в разделе «Free Graph: типизированные входы». Depth/другие специальные ресурсы требуют настоящего совместимого владельца (например, depth render target), а не преобразования цветового файла в depth/MSAA. Compute-owned storage поддерживает заявленные write-only 2D форматы.
 
 Для диагностики `pool_address_probe` принимает `GRAPHON_UPLOAD_SMOKE_OUTPUT_DIR`, сканирует реестр ассетов без изменения sidecar и печатает `LAST_GPU_PASS` для последних доступных асинхронных таймингов. Итоговые `GPU p50/p95` рассчитаны независимо по парам frame timestamps. Резерв пулов не равен полной VRAM драйвера; ограничение числа sampled textures не является измерением «до/после» миграции.
+
+## Free Graph: типизированные входы из ассета или render target (19.12.2026)
+
+Для внешнего изображения укажите в `resources[]` имя переменной WGSL, группу 1, binding, класс и настоящий источник. `texture` — путь **от каталога assets**, не путь относительно графа. Объявление определяет тип view, а не инструкцию конвертации. Например, входы четырёх *разных* графов:
+
+```yaml
+- {name: volume_data, class: sampled-texture, ty: 'texture_3d<f32>', group: 1, binding: 0, texture: textures/free_graph_volume.ktx2}
+- {name: labels, class: sampled-texture, ty: 'texture_2d<u32>', group: 1, binding: 0, texture: textures/labels.ktx2}
+- {name: density, class: sampled-texture, ty: 'texture_2d<f32>', group: 1, binding: 0, texture: 'load:textures/density32.ktx2'}
+- {name: depth_ms, class: depth-texture, ty: texture_depth_multisampled_2d, group: 1, binding: 0, texture: 'target:42:msdepth'}
+```
+
+Первый файл входит в репозиторий. Остальные имена иллюстративны: подставьте свой ассет или числовой UID из `.gmat.meta` и имя существующей цели.
+
+| Источник | Объявление и чтение | Что проверяется |
+| --- | --- | --- |
+| Uncompressed KTX2, 1× | `texture_1d`, `texture_2d`, `texture_2d_array`, `texture_3d`, `texture_cube`, `texture_cube_array` с соответствующим типом скаляра | 3D сохраняет глубину, массив и кубы сохраняют слои/грани. Кубу нужны шесть квадратных граней; 1D поддерживается только без массива, с одним mip. У объёма нет array/cube-режима. |
+| UINT/SINT | `texture_2d<u32>`, `texture_3d<i32>` и другие допустимые WGSL формы. Для 2D: `textureLoad(labels, xy, mip).r` | Знак, разрядность и значения сохраняются. Не используйте filtering sampler или `textureSample` для integer. WGSL не предоставляет `textureLoad` для cube/cube_array. |
+| FLOAT/UNORM | `textureSampleLevel(volume_data, sampler, uvw, lod)` для фильтруемого типа либо `textureLoad(volume_data, xyz, mip)`. Для float32 без поддержки фильтрации укажите `load:путь` и читайте без фильтрующего sampler. | `load:` создаёт unfilterable-float layout; без него обычный float-вход требует filterable формат на данном устройстве. 16-bit UNORM требует поддержки устройства. |
+| Render target 1× | Например, `texture_depth_2d` с `textureLoad(depth, xy, mip)` или depth compare с comparison sampler | Реальный D2 material-local target с соответствующим классом и числом samples, не depth из цветового файла. |
+| Render target 4× | `texture_multisampled_2d<f32>` (цвет) или `texture_depth_multisampled_2d`. `textureLoad(ms, xy, sample_index)`, индекс 0…3. | Читается конкретный sample исходной attachment; нет автоматического resolve или размножения одного значения в четыре. |
+
+Поддержанные **некомпрессированные** форматы KTX2: R, RG и RGBA для UINT/SINT 8/16/32, UNORM 8/16, FLOAT 16/32; дополнительно RGBA8 sRGB. Нет автоматического транскодирования Basis/supercompression, упаковки RGB, SNORM или packed форматов. Это ограничение typed KTX2 importer, не прежних BC-путей движка. Графовые типизированные KTX2 хранятся по именам, не получают material descriptor/слой RGBA8 и ребиндятся при смене поколения. Только явный запрос старого API материала может получить 2D-превью; это не нативный 3D/integer Surface. Обычные float 2D/2DArray/Cube/CubeArray назначения из библиотеки продолжают работать. Некорректный typed-файл, класс или форма отклоняются; RGBA8-превью не является заменой shader binding.
+
+**Подключить render target.** В `.gmat` задайте `targets[].name`, `format` (например, `depth32float` или `rgba8unorm`) и `sample_count: 4` (по умолчанию 1). Все attachments одного pass должны иметь одинаковые размер и число samples. Реальный проход с draw **текущего кадра** в `pre_lighting` должен подготовить цель через Clear и сохранить её через Store. Следующие Load/Store допустимы только после текущей инициализации. При отсутствии producer, поздней фазе, Discard или несовместимом формате Free Graph не получает старое содержимое. Не читайте и не записывайте одну attachment в одном проходе. Полный пример объявления: [Material Passes: экспорт typed target](MATERIAL_PASSES.md#экспорт-typed-target-в-free-graph-prelighting).
+
+**Запустить готовый пример.** В PowerShell перед запуском редактора задайте `$env:GRAPHON_SG_COMPUTE = 'shader_graphs/examples/free_graph_volume.gsg'`. Этот Free Compute пишет в AO-выход `chain_out`: чередует каждые 16 пикселей два Z-среза настоящего 4×4×2 R8 KTX2 (значения 32 и 224). Посмотрите AO, а не итоговый tonemapped кадр. Чтобы вернуть обычный путь перед новым запуском: `Remove-Item Env:GRAPHON_SG_COMPUTE`. Через код тот же загрузчик — `World::load_free_compute_asset`. Файлы графа и его именованных изображений загружаются без предварительного ручного заполнения TextureLibrary. Свободный граф — не произвольное расширение фиксированной схемы Post/Sky.
+
+Проверки: `cargo test -p graphon_render --lib free_graph_typed -- --include-ignored --nocapture` (матч типов, повреждения входа, GPU readback 3D/UINT/SINT/load-only float/4× color/4× depth); `cargo test -p graphon_app --lib free_graph_typed_volume_asset_reopens_without_manual_library_seed` (повторное открытие ассета); сквозной проход `.gmat` — `material_target_samples_full_frame_gpu` из [Material Passes](MATERIAL_PASSES.md).

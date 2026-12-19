@@ -229,7 +229,7 @@ impl ComputePreview {
             queue,
             textures,
             textures_data,
-        );
+        )?;
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("compute preview"),
@@ -363,10 +363,10 @@ fn bind_group1(
     queue: &Queue,
     library: &std::sync::Arc<crate::textures::TextureLibrary>,
     data_library: &std::sync::Arc<crate::textures::TextureLibrary>,
-) -> BindGroup {
+) -> Result<BindGroup, String> {
     // Пользовательские текстуры (SG24e/П.3a): полная карта по именам
     // ресурсов — view назначения или заглушка нужной размерности.
-    let user_views = frame.sg_user_views(device, queue, resolved, library, data_library);
+    let user_views = frame.sg_user_views(device, queue, resolved, library, data_library)?;
     // Буферы создаются до entries: BindingResource заимствует их, а не
     // создаёт внутри замыкания (время жизни до create_bind_group).
     let owned: Vec<(String, Buffer)> = resolved
@@ -418,11 +418,11 @@ fn bind_group1(
             }
         })
         .collect();
-    device.create_bind_group(&BindGroupDescriptor {
+    Ok(device.create_bind_group(&BindGroupDescriptor {
         label: Some("compute preview group"),
         layout,
         entries: &entries,
-    })
+    }))
 }
 
 /// Собственный буфер графа: значения (f32 LE), хвост — нули.
