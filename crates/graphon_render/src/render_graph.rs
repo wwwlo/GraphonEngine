@@ -2079,6 +2079,10 @@ pub struct GpuQueueObservation {
 
 #[derive(Default, Clone)]
 pub struct FrameReport {
+    pub profiler_stream_id: u64,
+    pub webray_context: Option<crate::profiler_export::WebRayContext>,
+    pub resolved_profiler_gpu: Option<crate::profiler_export::ResolvedProfilerGpu>,
+    pub resolved_profiler_audit: Option<crate::profiler_audit::ResolvedProfilerAudit>,
     pub cloth: ClothProfile,
     pub queue_observation: Option<GpuQueueObservation>,
     /// CPU-observed interval between completed present calls, not scanout timing.
@@ -2137,6 +2141,10 @@ pub struct FrameReport {
 impl FrameReport {
     pub fn new(frame_index: u64, render_scale: f32, stage_count: usize) -> Self {
         FrameReport {
+            profiler_stream_id: 0,
+            webray_context: None,
+            resolved_profiler_gpu: None,
+            resolved_profiler_audit: None,
             cloth: ClothProfile::default(),
             queue_observation: None,
             render_present_interval_ms: None,
@@ -2222,6 +2230,9 @@ impl FrameReport {
     pub fn merge_range(&mut self, other: &FrameReport, range: std::ops::Range<usize>) {
         let end = range.end.min(self.stages.len()).min(other.stages.len());
         let start = range.start.min(end);
+        if let Some(context) = other.webray_context {
+            self.webray_context = Some(context);
+        }
         for i in start..end {
             self.stages[i] = other.stages[i].clone();
         }

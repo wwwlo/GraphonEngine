@@ -331,6 +331,15 @@ fn main() {
         enc.finish()
     };
     graphon_render::gpu_timer::set_gpu_timing(true);
+    // Do not drain paired queries through the probe's raw API in editor-export
+    // mode: the next FrameReport must receive the asynchronous result itself.
+    let csv_mode = std::env::var("TRANSPORT_PROFILER_CSV").unwrap_or_default();
+    assert!(matches!(csv_mode.as_str(), "" | "0" | "1" | "timing-gap"));
+    let mut panel = matches!(csv_mode.as_str(), "1" | "timing-gap")
+        .then(graphon_app::profiler_panel::PanelState::default);
+    if let Some(panel) = &mut panel {
+        panel.window = n as usize;
+    }
     let mut passes = String::from("frame,stage,pass,ms\n");
     let mut manifest=format!("scene={path}\nfixture={fixture}\nchange={change}\nviewport={w}x{h}\nwarmup={warmup}\nsamples={samples}\nmode={}\ndiagnostics={}\nvolume_mode={}\nadapter={info:?}\nstage_limit={}\n",reused as u8,diagnostics as u8,flag("GRAPHON_VOLUME_TRANSPORT_REUSE") as u8,device.limits().max_sampled_textures_per_shader_stage);
     manifest.push_str(&format!(
@@ -346,6 +355,10 @@ fn main() {
     let pivot = warmup + samples / 2;
     manifest.push_str(&format!("fresh_reference_at_pivot={fresh_pivot}\n"));
     for i in 0..n {
+        let start = std::time::Instant::now();
+        if csv_mode == "timing-gap" {
+            graphon_render::gpu_timer::set_gpu_timing(!(warmup..warmup + 2).contains(&i));
+        }
         if i == pivot && fresh_pivot {
             let frame = r.frame_index();
             assert_eq!(frame, u64::from(i));
@@ -429,7 +442,9 @@ fn main() {
                 s.skin_palette.len()
             ));
         }
+        let encode_start = std::time::Instant::now();
         let cmds = r.render_batched(&device, &queue, &s, &view, (w, h), false);
+        let encode_ms = encode_start.elapsed().as_secs_f32() * 1e3;
         if i == 0 || i == pivot {
             manifest.push_str(&format!(
                 "acceleration_{i}={:?}; native_instances:{}\n",
@@ -437,15 +452,24 @@ fn main() {
                 r.native_ray_scene_instances()
             ));
         }
+        // Match the desktop render thread: take the report BEFORE starting its submit/readback.
+        let pending_report = panel
+            .as_ref()
+            .map(|_| r.take_frame_report().expect("missing frame report"));
+        let submit_start = std::time::Instant::now();
         queue.submit(
             std::iter::once(stamp(i * 2))
                 .chain(cmds)
                 .chain(std::iter::once(stamp(i * 2 + 1))),
         );
+        let submit_ms = submit_start.elapsed().as_secs_f32() * 1e3;
         r.service_gpu_timer(&device);
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         r.service_gpu_timer(&device);
-        if let Some((keys, times)) = r.take_resolved_probe_timings() {
+        if let (Some(panel), Some(mut report)) = (&mut panel, pending_report) {
+            report.set_frame_timing(encode_ms, 0.0, submit_ms);
+            panel.push_frame(&report, start.elapsed().as_secs_f32() * 1e3, 0.0);
+        } else if let Some((keys, times)) = r.take_resolved_probe_timings() {
             assert_eq!(
                 keys.len(),
                 times.len(),
@@ -520,6 +544,15 @@ fn main() {
     manifest.push_str(&format!("internal={iw}x{ih}\ncache_tail_bytes={tail}\n"));
     fs::write(out.join("manifest.txt"), &manifest).unwrap();
     fs::write(out.join("frames.csv"), csv).unwrap();
-    fs::write(out.join("passes.csv"), passes).unwrap();
+    if let Some(panel) = &panel {
+        assert_eq!(panel.history.len(), n as usize);
+        fs::write(
+            out.join("profiler_history.csv"),
+            graphon_app::profiler_panel::csv_of(&panel.history),
+        )
+        .unwrap();
+    } else {
+        fs::write(out.join("passes.csv"), passes).unwrap();
+    }
     println!("{manifest}");
 }

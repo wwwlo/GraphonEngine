@@ -18,6 +18,8 @@ pub mod draw_list;
 pub mod foliage;
 pub mod gem;
 pub mod gpu_timer;
+pub mod profiler_audit;
+pub mod profiler_export;
 pub mod hash;
 pub mod mesh;
 pub mod nla;

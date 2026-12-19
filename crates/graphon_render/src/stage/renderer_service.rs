@@ -180,6 +180,8 @@ pub struct Renderer {
     pub(crate) prev_csm: Option<[Mat4; 4]>,
     /// Ключ кадра для reset накопления path tracer'а: камера + режим.
     pub(crate) pt_prev_key: Option<u64>,
+    pub(crate) profiler_stream_id: u64,
+    pub(crate) profiler_transport_prior: bool,
     pub(crate) transport_prev: Option<crate::resources::transport_links::History>,
     /// Ключ кадра для reset накопителя SSRTGI (камера всегда в ключе —
     /// накопление статичное, см. gi_scene_key).
@@ -610,6 +612,8 @@ impl Renderer {
             last_size_generation: 0,
             prev_csm: None,
             pt_prev_key: None,
+            profiler_stream_id: crate::profiler_export::new_stream_id(),
+            profiler_transport_prior: false,
             transport_prev: None,
             ssr_acc_prev_key: None,
             gi_prev_key: None,
@@ -644,6 +648,9 @@ impl Renderer {
     /// публикует в ячейку UI-потока. До первого render() — None.
     pub fn take_frame_report(&mut self) -> Option<crate::render_graph::FrameReport> {
         let mut report = self.pending_report.take()?;
+        report.resolved_profiler_audit = self.resources.webray_profile.audit_export.as_ref()
+            .and_then(|r| r.take(self.profiler_stream_id));
+        report.resolved_profiler_gpu = self.gpu_timer.as_mut().and_then(|t| t.resolved_sample.take());
         report.prep_ms = self.last_prep_ms;
         report.prep_parts = self.last_prep_breakdown;
         report.encode_parts = self.last_encode_breakdown;
@@ -1099,6 +1106,9 @@ impl Renderer {
     /// выключении таймингов. Без таймера (нет фичи) — no-op проверки.
     pub fn service_gpu_timer(&mut self, device: &Device) {
         let Some(timer) = &mut self.gpu_timer else {
+            if self.resources.webray_profile.audit_export.is_some() {
+                let _ = device.poll(wgpu::PollType::Poll);
+            }
             return;
         };
         let _ = device.poll(wgpu::PollType::Poll);

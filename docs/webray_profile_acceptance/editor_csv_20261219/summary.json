@@ -1,0 +1,88 @@
+{
+  "capture": "2026-12-19; serialized headless acceptance, not editor fps or fused internal timings",
+  "adapter": "NVIDIA GeForce RTX 4070 Ti",
+  "driver": "581.80",
+  "backend": "Vulkan",
+  "base_commit": "6f469fcc",
+  "probe_sha256": "97f315d54c0cfb07792fbce843c1019413a8538d4777f5518e07c62a2911aa30",
+  "cases": {
+    "cornell-fused": {
+      "rows": 9,
+      "valid_rows": 8,
+      "retained_unavailable": [
+        8
+      ],
+      "measured": 5,
+      "independent_audit_frames": 0,
+      "mode": "fused",
+      "measured_webray_median_ms": 0.372608,
+      "export_sha256": "ba4c7c765206925b61436f2edbaaae12efd54783211c99d4cdf24920fe985466"
+    },
+    "cornell-rays": {
+      "rows": 9,
+      "valid_rows": 8,
+      "retained_unavailable": [
+        8
+      ],
+      "measured": 5,
+      "independent_audit_frames": 2,
+      "mode": "fused",
+      "measured_webray_median_ms": 0.341472,
+      "export_sha256": "5edc7f6faca92ef8a1d7f3895196abd738c4bc9d31671badc57ef7d98506932e"
+    },
+    "cornell-split-gap": {
+      "rows": 9,
+      "valid_rows": 6,
+      "retained_unavailable": [
+        3,
+        4,
+        8
+      ],
+      "measured": 3,
+      "independent_audit_frames": 0,
+      "mode": "split",
+      "measured_webray_median_ms": 0.858304,
+      "phase_median_ms": {
+        "webray_raygen_gpu_ms": 0.05376,
+        "webray_traversal_material_gpu_ms": 0.375456,
+        "webray_shading_nee_gpu_ms": 0.414112,
+        "webray_reduction_gpu_ms": 0.005216,
+        "webray_split_accumulation_gpu_ms": 0.00768,
+        "webray_secondary_subset_gpu_ms": 0.577888
+      },
+      "export_sha256": "96a7a31f0100071baeb3ca0710e81d3ecbf620a686e598a6b5f04ec646ed0592"
+    },
+    "cornell-work": {
+      "rows": 9,
+      "valid_rows": 8,
+      "retained_unavailable": [
+        8
+      ],
+      "measured": 5,
+      "independent_audit_frames": 2,
+      "mode": "fused",
+      "measured_webray_median_ms": 0.342048,
+      "export_sha256": "e371038e655c50b038559aaf67353ebb7961dd090c43cbe3cd840c7429cda467"
+    },
+    "terrain-split": {
+      "rows": 9,
+      "valid_rows": 8,
+      "retained_unavailable": [
+        8
+      ],
+      "measured": 5,
+      "independent_audit_frames": 0,
+      "mode": "split",
+      "measured_webray_median_ms": 276.315063,
+      "phase_median_ms": {
+        "webray_raygen_gpu_ms": 1.084896,
+        "webray_traversal_material_gpu_ms": 204.333344,
+        "webray_shading_nee_gpu_ms": 70.574524,
+        "webray_reduction_gpu_ms": 0.169888,
+        "webray_split_accumulation_gpu_ms": 0.111968,
+        "webray_secondary_subset_gpu_ms": 228.363342
+      },
+      "export_sha256": "60efb5dc263684f93cffe6f8d289a47324fef68d17558270366425e255500a77"
+    }
+  }
+}

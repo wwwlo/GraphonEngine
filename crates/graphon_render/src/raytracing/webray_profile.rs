@@ -24,7 +24,11 @@ fn on(key: &str) -> bool {
 }
 
 pub(crate) struct Runtime {
-    requested: bool,
+    pub(crate) requested: bool,
+    pub(crate) adaptive_requested: bool,
+    pub(crate) reuse_requested: bool,
+    pub(crate) audit_page: &'static str,
+    pub(crate) audit_export: Option<crate::profiler_audit::AuditReducer>,
     compatible: bool,
     device: wgpu::Device,
     variants: [OnceLock<Result<Pipelines, String>>; 2],
@@ -32,8 +36,13 @@ pub(crate) struct Runtime {
 }
 impl Runtime {
     pub fn new(device: &wgpu::Device) -> Self {
+        let audit_page = crate::profiler_export::audit_page_from_env();
         Self {
             requested: on("GRAPHON_WEBRAY_PROFILE"),
+            adaptive_requested: on("GRAPHON_GI_ADAPTIVE"),
+            reuse_requested: on("GRAPHON_TRANSPORT_REUSE"),
+            audit_page,
+            audit_export: crate::profiler_audit::AuditReducer::new(device, audit_page),
             compatible: !on("GRAPHON_TRANSPORT_REUSE")
                 && !on("GRAPHON_GI_ADAPTIVE")
                 && std::env::var_os("GRAPHON_PATH_AUDIT").is_none(),
@@ -42,27 +51,46 @@ impl Runtime {
             scratch: Default::default(),
         }
     }
+    pub fn capture_audit(&self, ctx: &mut FrameContext) {
+        if let Some(reducer) = &self.audit_export {
+            let status = if ctx.resources.rt.size != ctx.target_size {
+                "invalid_range"
+            } else {
+                reducer.encode(
+                    &self.device,
+                    ctx.encoder,
+                    &ctx.resources.pt_sample,
+                    ctx.target_size,
+                    ctx.frame_index,
+                )
+            };
+            if let Some(context) = ctx.report.webray_context.as_mut() {
+                context.audit_capture = status;
+            }
+        }
+    }
+
     /// Reserve all query pairs atomically so concurrent encoders cannot leave
     /// half a breakdown reported as complete. Last pair times the real resolve.
-    pub fn encode<'a>(&self, ctx: &mut FrameContext<'a>) -> Option<ResolveStamp<'a>> {
+    pub fn encode<'a>(&self, ctx: &mut FrameContext<'a>) -> Result<ResolveStamp<'a>, &'static str> {
         if !self.requested {
-            return None;
+            return Err("");
         }
         if !self.compatible {
             ctx.note_pass("WebRay detail unavailable: reuse/adaptive/audit active; fused trace");
-            return None;
+            return Err("reuse_adaptive_or_audit");
         }
         let Some(timer) = ctx.gpu_timer else {
             ctx.note_pass(
                 "WebRay detail unavailable: GPU timestamps disabled/unsupported; fused trace",
             );
-            return None;
+            return Err("no_timestamps");
         };
         let (w, h) = ctx.target_size;
         let pixels = u64::from(w) * u64::from(h);
         if !fits(pixels, &self.device.limits()) || ctx.resources.rt.size != (w, h) {
             ctx.note_pass("WebRay detail unavailable: scratch/target limit; fused trace");
-            return None;
+            return Err("scratch_or_target_limit");
         }
         let triangles = ctx.snapshot.ray_backend.uses_triangles();
         let pipeline = self.variants[usize::from(triangles)].get_or_init(|| {
@@ -74,7 +102,7 @@ impl Runtime {
         });
         let Ok(p) = pipeline else {
             ctx.note_pass("WebRay detail unavailable: pipeline validation; fused trace");
-            return None;
+            return Err("pipeline_validation");
         };
         let Ok(mut next) = timer
             .cursor
@@ -83,7 +111,7 @@ impl Runtime {
             })
         else {
             ctx.note_pass("WebRay detail unavailable: timestamp capacity; fused trace");
-            return None;
+            return Err("timestamp_capacity");
         };
         let mut locked = self.scratch.lock().expect("WebRay profiler scratch");
         if locked.as_ref().map(|s| s.pixels) != Some(pixels) {
@@ -120,7 +148,7 @@ impl Runtime {
             }
         }
         dispatch(4, "WebRay sample reduction".into());
-        Some(ResolveStamp {
+        Ok(ResolveStamp {
             query: timer.query_set,
             index: next,
         })

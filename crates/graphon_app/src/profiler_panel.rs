@@ -8,7 +8,11 @@
 //! Горячий путь — без аллокаций: сэмпл — фиксированный массив под стадии
 //! ([`MAX_STAGES`]), история — кольцевой буфер с выделенной ёмкостью.
 
+mod webray_csv;
 use graphon_render::render_graph::FrameReport;
+use graphon_render::profiler_audit::ResolvedProfilerAudit;
+use graphon_render::profiler_export::{ResolvedProfilerGpu, WebRayContext};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 static CLOTH_GPU_DETAIL: AtomicBool = AtomicBool::new(false);
 pub fn cloth_gpu_detail_enabled() -> bool {
@@ -28,6 +32,14 @@ pub const HISTORY_WINDOWS: [usize; 3] = [300, 600, 1200];
 /// Один кадр истории профайлера.
 #[derive(Clone, Copy, Debug)]
 pub struct FrameSample {
+    pub profiler_stream_id: u64,
+    pub webray_context: Option<WebRayContext>,
+    gpu_source: Option<webray_csv::MeasuredGpu>,
+    audit_source: Option<(ResolvedProfilerAudit, u64)>,
+    // Delivery-only loss markers: never assign the orphan's values to this row.
+    unmatched_gpu_source: Option<(u64, u64)>,
+    unmatched_audit_source: Option<(u64, u64)>,
+    upload_bytes: [u64; 2],
     pub cloth: graphon_render::render_graph::ClothProfile,
     pub queue_observation: Option<graphon_render::render_graph::GpuQueueObservation>,
     pub simulation_dt_ms: f32,
@@ -78,6 +90,13 @@ impl FrameSample {
     /// Сэмпл из отчёта кадра + локальных замеров UI-стороны.
     pub fn from_report(report: &FrameReport, dt_ms: f32, ui_ms: f32) -> Self {
         let mut sample = FrameSample {
+            profiler_stream_id: report.profiler_stream_id,
+            webray_context: report.webray_context,
+            gpu_source: None,
+            audit_source: None,
+            unmatched_gpu_source: None,
+            unmatched_audit_source: None,
+            upload_bytes: [report.upload_belt_bytes, report.upload_direct_bytes],
             cloth: report.cloth,
             queue_observation: report.queue_observation,
             simulation_dt_ms: dt_ms,
@@ -122,6 +141,8 @@ impl FrameSample {
 pub struct ProfilerHistory {
     /// Кольцо; слоты выделены под `capacity` сразу (push — без аллокаций).
     samples: Vec<FrameSample>,
+    // O(1) source-frame join: never infer a slot from an offset or latest UI frame.
+    source_slots: HashMap<(u64, u64), usize>,
     /// Индекс слота следующей записи (голова).
     head: usize,
     /// Число занятых слотов (≤ capacity).
@@ -135,6 +156,7 @@ impl ProfilerHistory {
         let capacity = capacity.max(1);
         ProfilerHistory {
             samples: Vec::with_capacity(capacity),
+            source_slots: HashMap::with_capacity(capacity),
             head: 0,
             len: 0,
             capacity,
@@ -154,6 +176,9 @@ impl ProfilerHistory {
         }
         let mut kept: Vec<FrameSample> = self.iter().rev().take(capacity).cloned().collect();
         kept.reverse(); // iter() — от старого к новому; rev выше дал «новейшие первыми»
+        self.source_slots.clear();
+        self.source_slots.extend(kept.iter().enumerate()
+            .map(|(i, s)| ((s.profiler_stream_id, s.frame_index), i)));
         self.samples = kept;
         self.samples.reserve(capacity - self.samples.len());
         self.head = self.samples.len() % capacity;
@@ -163,6 +188,12 @@ impl ProfilerHistory {
 
     /// Запись сэмпла: перезапись самого старого при полном кольце.
     pub fn push(&mut self, sample: FrameSample) {
+        let key = (sample.profiler_stream_id, sample.frame_index);
+        if self.samples.len() == self.capacity {
+            let replaced = &self.samples[self.head];
+            self.source_slots.remove(&(replaced.profiler_stream_id, replaced.frame_index));
+        }
+        self.source_slots.insert(key, self.head);
         if self.samples.len() < self.capacity {
             self.samples.push(sample);
             self.head = (self.head + 1) % self.capacity;
@@ -170,6 +201,41 @@ impl ProfilerHistory {
         } else {
             self.samples[self.head] = sample;
             self.head = (self.head + 1) % self.capacity;
+        }
+    }
+
+    pub fn attach_resolved_gpu(&mut self, packet: &ResolvedProfilerGpu, delivery_frame: u64) {
+        let Some(&slot) = self.source_slots.get(&(packet.stream_id, packet.frame_index)) else { return };
+        let row = &mut self.samples[slot];
+        // ReportSlot can repeat a readback. A later observation is not another sample.
+        if row.gpu_source.is_none() {
+            row.gpu_source = Some(webray_csv::MeasuredGpu::from_pairs(packet.frame_index, delivery_frame,
+                packet.passes.iter().map(|(key, ms)| (key, *ms))));
+        }
+    }
+
+    pub fn attach_resolved_audit(&mut self, packet: &ResolvedProfilerAudit, delivery_frame: u64) {
+        let Some(&slot) = self.source_slots.get(&(packet.stream_id, packet.frame_index)) else { return };
+        self.samples[slot].audit_source.get_or_insert((*packet, delivery_frame));
+    }
+
+    fn attach_report_readbacks(&mut self, report: &FrameReport) {
+        let delivery = (report.profiler_stream_id, report.frame_index);
+        if let Some(packet) = &report.resolved_profiler_gpu {
+            let origin = (packet.stream_id, packet.frame_index);
+            if self.source_slots.contains_key(&origin) {
+                self.attach_resolved_gpu(packet, report.frame_index);
+            } else if let Some(&slot) = self.source_slots.get(&delivery) {
+                self.samples[slot].unmatched_gpu_source = Some(origin);
+            }
+        }
+        if let Some(packet) = &report.resolved_profiler_audit {
+            let origin = (packet.stream_id, packet.frame_index);
+            if self.source_slots.contains_key(&origin) {
+                self.attach_resolved_audit(packet, report.frame_index);
+            } else if let Some(&slot) = self.source_slots.get(&delivery) {
+                self.samples[slot].unmatched_audit_source = Some(origin);
+            }
         }
     }
 
@@ -320,8 +386,9 @@ impl PanelState {
         if self
             .history
             .latest()
-            .is_some_and(|s| s.frame_index == report.frame_index)
+            .is_some_and(|s| (s.profiler_stream_id, s.frame_index) == (report.profiler_stream_id, report.frame_index))
         {
+            self.history.attach_report_readbacks(report);
             return;
         }
         if self.history.capacity() != self.window {
@@ -330,6 +397,7 @@ impl PanelState {
         let mut sample = FrameSample::from_report(report, frame_dt_ms, ui_ms);
         sample.simulation_dt_ms = simulation_dt_ms;
         self.history.push(sample);
+        self.history.attach_report_readbacks(report);
     }
 
     /// Сэмпл просматриваемого кадра: выбранный кликом (если ещё в истории),
@@ -1365,10 +1433,11 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
         out.push(';');
         out.push_str(name);
     }
+    webray_csv::header(&mut out);
     out.push('\n');
     for s in history.iter() {
         out.push_str(&format!(
-            "{};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3}",
+            "{};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{};{:.3};{:.3}",
             s.frame_index,
             s.dt_ms,
             s.update_ms,
@@ -1380,7 +1449,7 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
             s.present_ms,
             s.present_wait_ms,
             s.submit_ms,
-            s.gpu_ms,
+            webray_csv::legacy_ms(s.gpu_source.as_ref().and_then(|g| g.measured_sum())),
             s.acquire_ms,
             s.post_present_ms
         ));
@@ -1436,8 +1505,9 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
             out.push_str(&format!(";{ms:.3}"));
         }
         for i in 0..topo.passes.len() {
-            let ms = s.stage_gpu_ms.get(i).copied().unwrap_or(0.0);
-            out.push_str(&format!(";{ms:.3}"));
+            out.push(';');
+            let ms = s.gpu_source.as_ref().and_then(|g| g.stage_ms.get(i).copied().flatten());
+            out.push_str(&webray_csv::legacy_ms(ms));
         }
         let rt = prep.ray_scene;
         out.push_str(&format!(
@@ -1452,13 +1522,9 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
             prep.rt_refit_jobs,
             prep.rt_build_jobs
         ));
-        for ms in [
-            prep.rt_deform_gpu_ms,
-            prep.rt_blas_build_gpu_ms,
-            prep.rt_blas_refit_gpu_ms,
-            prep.rt_tlas_build_gpu_ms,
-        ] {
-            out.push_str(&format!(";{ms:.3}"));
+        for i in 0..4 {
+            out.push(';');
+            out.push_str(&webray_csv::legacy_ms(s.gpu_source.as_ref().and_then(|g| g.rt_prep[i])));
         }
         let p = s.cloth;
         for ms in [
@@ -1617,6 +1683,7 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
             ";{};{}",
             p.spread_deferred_objects, p.quiet_objects
         ));
+        webray_csv::row(&mut out, s);
         out.push('\n');
     }
     out
@@ -2112,7 +2179,7 @@ mod tests {
             stages_start
                 + topo.passes.len() * 2
                 + RT_DETAIL_COLUMNS.len()
-                + CLOTH_DETAIL_COLUMNS.len(),
+                + CLOTH_DETAIL_COLUMNS.len() + webray_csv::COLUMNS.len(),
             "колонки CPU и GPU на каждую стадию"
         );
         for (i, pass) in topo.passes.iter().enumerate() {
@@ -2125,7 +2192,7 @@ mod tests {
         let rt_start = stages_start + topo.passes.len() * 2;
         let cloth_start = rt_start + RT_DETAIL_COLUMNS.len();
         assert_eq!(&header[rt_start..cloth_start], &RT_DETAIL_COLUMNS);
-        assert_eq!(&header[cloth_start..], &CLOTH_DETAIL_COLUMNS);
+        assert_eq!(&header[cloth_start..cloth_start + CLOTH_DETAIL_COLUMNS.len()], &CLOTH_DETAIL_COLUMNS);
         assert_eq!(lines.len(), 3, "заголовок + два сэмпла");
         let first: Vec<&str> = lines[1].split(';').collect();
         assert_eq!(first.len(), header.len(), "строка уже заголовка");

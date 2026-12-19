@@ -155,20 +155,15 @@ impl RayPipeline<ComputePipeline> {
         entry: &'static str,
     ) -> Self {
         let device = device.clone();
+        // Freeze the specialization at renderer setup, just like profiler context.
+        let page: &[(&str, f64)] = match (entry, crate::profiler_export::audit_page_from_env()) {
+            ("cs_trace", "work") => &[("PT_AUDIT_PAGE", 1.0)],
+            ("cs_trace", "rays") => &[("PT_AUDIT_PAGE", 2.0)],
+            _ => &[],
+        };
         Self::new(label, move |triangles| {
             let module = shader.get(triangles);
             let cache = shader.cache(triangles);
-            let page: &[(&str, f64)] = if entry == "cs_trace"
-                && std::env::var("GRAPHON_TRANSPORT_DIAGNOSTICS").as_deref() == Ok("1")
-            {
-                match std::env::var("GRAPHON_PATH_AUDIT").as_deref() {
-                    Ok("work") => &[("PT_AUDIT_PAGE", 1.0)],
-                    Ok("rays") => &[("PT_AUDIT_PAGE", 2.0)],
-                    _ => &[],
-                }
-            } else {
-                &[]
-            };
             let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),

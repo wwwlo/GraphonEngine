@@ -2992,10 +2992,16 @@ impl Renderer {
         // Число граней считает та же чистая функция, что и CPU-запись кадра;
         // пассы читают его из FrameContext (одинаково во всех диапазонах).
         self.shadow_point_faces = point_shadow_selection(snapshot).len() * POINT_FACE_FACES;
+        let timestamp_requested = crate::gpu_timer::gpu_timing_enabled();
         let gpu_active = self
             .gpu_timer
             .as_ref()
-            .is_some_and(|timer| crate::gpu_timer::gpu_timing_enabled() || timer.used_slots() > 0);
+            .is_some_and(|timer| timestamp_requested || timer.used_slots() > 0);
+        let timestamp_supported = self.gpu_timer.is_some();
+        let mut timestamp_status = if !timestamp_supported { "unavailable" } else if !gpu_active {
+            "disabled"
+        } else { "no_pairs" };
+        let origin = (self.profiler_stream_id, self.frame_index);
         let prep_pairs = std::mem::take(&mut self.gpu_prep_pairs);
         let last = plan.len().saturating_sub(1);
         // Индекс compute-сегмента в plan.ranges (split-план строится ровно по
@@ -3099,7 +3105,7 @@ impl Renderer {
                     label: Some("graphon frame timer tail"),
                 });
                 if let Some(timer) = self.gpu_timer.as_mut() {
-                    timer.finish_frame(&mut encoder, keys);
+                    timestamp_status = timer.finish_frame_tagged(&mut encoder, keys, Some(origin));
                 }
                 timer_tail = Some(encoder.finish());
             }
@@ -3208,7 +3214,7 @@ impl Renderer {
                     if let Some(timer) = self.gpu_timer.as_mut() {
                         let keys =
                             crate::render_graph::keys_by_pair(std::mem::take(&mut pair_keys));
-                        timer.finish_frame(&mut encoder, keys);
+                        timestamp_status = timer.finish_frame_tagged(&mut encoder, keys, Some(origin));
                     }
                 }
                 self.last_encode_breakdown.timer_finish_ms +=
@@ -3232,6 +3238,39 @@ impl Renderer {
         );
         for (range, encoded) in plan.ranges.iter().zip(encoded.iter()) {
             report.merge_range(encoded.report(), range.clone());
+        }
+        report.profiler_stream_id = self.profiler_stream_id;
+        let context = report.webray_context.get_or_insert(crate::profiler_export::WebRayContext {
+            mode: "off", path: "off", audit: "off", ..Default::default()
+        });
+        let config = &self.resources.webray_profile;
+        context.timestamp_requested = timestamp_requested;
+        context.timestamp_supported = timestamp_supported;
+        context.timestamp_status = timestamp_status;
+        context.profile_requested = config.requested;
+        context.adaptive_requested = config.adaptive_requested;
+        context.reuse_requested = config.reuse_requested;
+        context.viewport = [self.resources.rt.full_size.0, self.resources.rt.full_size.1];
+        context.trace_size = [internal_size.0, internal_size.1];
+        context.temporal_enabled = snapshot.pt_temporal_enabled;
+        context.accumulation_enabled = snapshot.pt_accum_enabled;
+        context.denoise_enabled = snapshot.pt_denoise_enabled;
+        context.native_instances = self.native_ray_scene_instances().try_into().unwrap_or(u32::MAX);
+        let triangles = snapshot.ray_backend.uses_triangles() && self.ray_scene.header[2].to_bits() != 0;
+        context.backend = if context.path == "off" { "off" } else if triangles && context.native_instances != 0 {
+            "hardware_triangles"
+        } else if triangles { "software_triangles" } else { "proxy_bvh" };
+        if context.mode == "indirect_gi" {
+            let eligible = self.transport_prev.as_ref().is_some_and(|h| h.frame == self.frame_index);
+            context.adaptive_active = config.adaptive_requested && eligible;
+            context.reuse_active = self.resources.transport_publisher.as_ref().is_some_and(|p| p.is_enabled());
+            context.history_valid = eligible && self.profiler_transport_prior;
+            (context.paths_min, context.paths_max) = if context.adaptive_active { (1, 7) } else { (4, 4) };
+            context.max_closest_per_path = 4;
+        } else if context.mode == "camera_pt" {
+            context.paths_min = 1;
+            context.paths_max = 1;
+            context.max_closest_per_path = 5;
         }
         // The late TAA stage spans three physical command buffers. Reassemble
         // its report in execution order; query keys already use its real index.

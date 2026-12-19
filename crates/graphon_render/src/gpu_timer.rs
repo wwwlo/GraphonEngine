@@ -166,17 +166,24 @@ pub(crate) fn prep_region_ms(
 /// `ticks` — сырые u64 в порядке слотов; берутся пары (begin, end) с шага 0.
 /// `period_ns` — наносекунд на тик (`Queue::get_timestamp_period`).
 pub fn parse_pass_ms(ticks: &[u64], period_ns: f32) -> Vec<f32> {
+    parse_observed_ms(ticks, period_ns)
+        .map(|value| value.unwrap_or_default())
+        .collect()
+}
+
+fn parse_observed_ms(ticks: &[u64], period_ns: f32) -> impl Iterator<Item = Option<f32>> + '_ {
     ticks
         .chunks_exact(2)
-        .map(|pair| {
-            let (begin, end) = (pair[0], pair[1]);
-            if end >= begin {
-                (end - begin) as f32 * period_ns / 1e6
-            } else {
-                0.0 // врапaround/битый слот — не паникуем
-            }
-        })
-        .collect()
+        .map(move |p| observed_duration(p[0], p[1], period_ns))
+}
+
+fn observed_duration(begin: u64, end: u64, period_ns: f32) -> Option<f32> {
+    // A cleared/unwritten pair is not a measured zero. Two equal nonzero
+    // timestamps, however, are a legitimate sub-tick elapsed duration.
+    let dt = end.checked_sub(begin)?;
+    (end != 0 && period_ns.is_finite() && period_ns > 0.0)
+        .then_some(dt as f32 * period_ns / 1e6)
+        .filter(|ms| ms.is_finite())
 }
 
 /// Таймер кадра: владелец query-set и readback-буферов. Живёт в `Renderer`.
@@ -217,6 +224,8 @@ pub struct GpuTimer {
     /// Слоты кадра, чей resolve ждёт маппинга (used обнуляется в конце
     /// кадра — разбор идёт по этой копии).
     map_used: u32,
+    map_origin: Option<(u64, u64)>,
+    pub(crate) resolved_sample: Option<crate::profiler_export::ResolvedProfilerGpu>,
     /// Мс по пассам последнего разобранного кадра (индекс = пара слотов,
     /// т.е. `query_slot / 2`). Пары принадлежат тому кадру; отчёт следующего
     /// кадра подбирает их по `last_pass_keys`.
@@ -270,6 +279,8 @@ impl GpuTimer {
             period_set: false,
             used: AtomicU32::new(0),
             map_used: 0,
+            map_origin: None,
+            resolved_sample: None,
             last_pass_ms: Vec::new(),
             last_pass_keys: Vec::new(),
         }
@@ -299,6 +310,7 @@ impl GpuTimer {
                     self.staging[slot].unmap();
                 }
                 self.map_keys = None;
+                self.map_origin = None;
                 self.last_pass_ms.clear();
                 self.last_pass_keys.clear();
                 return;
@@ -307,18 +319,24 @@ impl GpuTimer {
         self.map_rx = None;
         let parsed = self
             .staging
-            .get(self.mapped_slot.unwrap_or(0))
+            .get(self.mapped_slot.expect("completed map has staging slot"))
             .and_then(|buf| {
                 buf.slice(..)
                     .get_mapped_range()
                     .map(|data| {
-                        let ticks: Vec<u64> = data
-                            .chunks_exact(8)
-                            .map(|b| {
-                                u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+                        data.chunks_exact(16)
+                            .take(self.map_used as usize / 2)
+                            .map(|pair| {
+                                let tick = |bytes: &[u8]| {
+                                    u64::from_le_bytes(bytes.try_into().expect("8 tick bytes"))
+                                };
+                                observed_duration(
+                                    tick(&pair[..8]),
+                                    tick(&pair[8..]),
+                                    self.period_ns,
+                                )
                             })
-                            .collect();
-                        parse_pass_ms(&ticks[..self.map_used as usize], self.period_ns)
+                            .collect::<Vec<_>>()
                     })
                     .ok()
             })
@@ -326,10 +344,24 @@ impl GpuTimer {
         if let Some(slot) = self.mapped_slot.take() {
             self.staging[slot].unmap();
         }
-        self.last_pass_ms = parsed;
+        self.last_pass_ms = parsed.iter().map(|ms| ms.unwrap_or_default()).collect();
         // Ключи идут парой к мс: readback относится к кадру, чей resolve
         // копировал эти ключи (см. finish_frame).
         self.last_pass_keys = self.map_keys.take().unwrap_or_default();
+        if let Some((stream_id, frame_index)) = self.map_origin.take() {
+            let passes = self
+                .last_pass_keys
+                .iter()
+                .enumerate()
+                .filter(|(_, key)| !key.label.is_empty())
+                .map(|(i, key)| (key.clone(), parsed.get(i).copied().flatten()))
+                .collect();
+            self.resolved_sample = Some(crate::profiler_export::ResolvedProfilerGpu {
+                stream_id,
+                frame_index,
+                passes,
+            });
+        }
     }
 
     /// Раздача слотов пассам (через `FrameContext::gpu_stamp`). &self:
@@ -361,14 +393,23 @@ impl GpuTimer {
         encoder: &mut CommandEncoder,
         keys: Vec<crate::render_graph::PassKey>,
     ) {
+        self.finish_frame_tagged(encoder, keys, None);
+    }
+
+    pub(crate) fn finish_frame_tagged(
+        &mut self,
+        encoder: &mut CommandEncoder,
+        keys: Vec<crate::render_graph::PassKey>,
+        origin: Option<(u64, u64)>,
+    ) -> &'static str {
         let used = self.used.load(Ordering::Relaxed);
         if used == 0 {
-            return;
+            return "no_pairs";
         }
         if self.map_armed.is_some() || self.mapped_slot.is_some() {
             // Слот кандидат занят: ждём подъёма прошлых.
             self.used.store(0, Ordering::Relaxed);
-            return;
+            return "collector_busy";
         }
         let slot = self.slot;
         encoder.resolve_query_set(&self.query_set, 0..used, &self.resolve, 0);
@@ -376,8 +417,10 @@ impl GpuTimer {
         self.map_armed = Some(slot);
         self.map_used = used;
         self.map_keys = Some(keys);
+        self.map_origin = origin;
         self.slot = 1 - self.slot;
         self.used.store(0, Ordering::Relaxed);
+        "queued"
     }
 
     /// Отмена кадра, чей resolve/CB так и не был отправлен (partial/aborted
@@ -390,6 +433,7 @@ impl GpuTimer {
             self.slot = 1 - self.slot;
             self.map_used = 0;
             self.map_keys = None;
+            self.map_origin = None;
         }
         self.used.store(0, Ordering::Relaxed);
     }
@@ -446,6 +490,15 @@ mod tests {
         // Период в нс масштабирует: 32 нс/тик (типичный GPU) на 1M тиков = 32 мс.
         let ms = parse_pass_ms(&[0, 1_000_000], 32.0);
         assert!((ms[0] - 32.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn profiler_samples_distinguish_real_zero_from_missing_and_invalid() {
+        let ticks = [1_000u64, 1_000, 0, 0, 10, 9, 0, 1_000_000, 4];
+        assert_eq!(
+            parse_observed_ms(&ticks, 1.0).collect::<Vec<_>>(),
+            [Some(0.0), None, None, Some(1.0)]
+        );
     }
 
     /// Нечётный хвост (обрезанный resolve) и врапaround не паникуют.

@@ -438,6 +438,7 @@ impl Renderer {
         internal_size: (u32, u32),
     ) {
         let cam = &snapshot.camera;
+        self.profiler_transport_prior = false;
         let raw_bytes = crate::resources::pt_accum_size(internal_size);
         if self.resources.pt_sample.size() > raw_bytes {
             // Ordered upload before this frame's trace. No mapped history or GPU fence.
@@ -467,6 +468,7 @@ impl Renderer {
                     prev.lighting == key && prev.frame.checked_add(1) == Some(self.frame_index)
                         && Some(prev.geometry) == arena && prev.forward.dot(fwd) >= 0.5
                 });
+            self.profiler_transport_prior = have_prior;
             self.transport_prev = arena.filter(|_| eligible).map(|geometry| crate::resources::transport_links::History {
                 lighting: key, geometry, frame: self.frame_index, forward: fwd,
             });

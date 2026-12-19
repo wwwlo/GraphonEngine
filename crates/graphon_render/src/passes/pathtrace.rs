@@ -38,7 +38,18 @@ pub fn run(ctx: &mut FrameContext) {
         // втором — в одной области видимости wgpu запретил бы такие usages.
         let resources = ctx.resources;
         let wavefront = pt_mode && resources.wavefront.encode(ctx);
-        let split_resolve = if pt_mode { None } else { resources.webray_profile.encode(ctx) };
+        let split = if pt_mode { Err("") } else { resources.webray_profile.encode(ctx) };
+        let fallback = if pt_mode && resources.webray_profile.requested {
+            "camera_pt_not_indirect"
+        } else { split.as_ref().err().copied().unwrap_or("") };
+        let split_resolve = split.ok();
+        ctx.report.webray_context = Some(crate::profiler_export::WebRayContext {
+            mode: if pt_mode { "camera_pt" } else { "indirect_gi" },
+            path: if wavefront { "wavefront" } else if split_resolve.is_some() { "split" } else { "fused" },
+            fallback,
+            audit: if wavefront || split_resolve.is_some() { "off" } else { resources.webray_profile.audit_page },
+            ..Default::default()
+        });
         if !wavefront && split_resolve.is_none() {
             let stamp = ctx.gpu_stamp_compute("pathtrace trace");
             let mut c = ctx
@@ -58,6 +69,10 @@ pub fn run(ctx: &mut FrameContext) {
                 c.set_bind_group(2, &native.group, &[]);
             }
             c.dispatch_workgroups(groups.0, groups.1, 1);
+            drop(c);
+            if resources.webray_profile.audit_export.is_some() {
+                resources.webray_profile.capture_audit(ctx);
+            }
         }
         // A separate storage scope publishes only this frame's freshly traced
         // samples. The previous bank was read above; no queue readback or stalls.
