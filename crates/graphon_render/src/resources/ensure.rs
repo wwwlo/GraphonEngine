@@ -1155,6 +1155,8 @@ impl FrameResources {
                 usage: BufferUsages::STORAGE,
                 mapped_at_creation: false,
             });
+            self.ssr_miss_dispatch
+                .rebind(device, &self.rt.ssr_miss, &self.ssr_miss_buffer);
             self.pt_sample = super::transport_links::new_sample(device, internal);
             self.transport_publisher =
                 super::transport_links::Publisher::new(device, &self.pt_sample, internal);

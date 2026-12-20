@@ -43,12 +43,15 @@ pub(super) struct MembershipWork {
 
 #[derive(Default)]
 struct MemberSlot {
+    depth_faded: bool,
     object_id: u64,
     keys: Vec<BucketKey>,
 }
 
 #[derive(Default)]
 pub(super) struct BucketMembership {
+    // Count only camera depth draws. Do not split or reorder shading buckets.
+    depth_faded: BTreeMap<BucketKey, usize>,
     schema: Option<MembershipSchema>,
     revision: u64,
     slots: Vec<MemberSlot>,
@@ -112,6 +115,26 @@ impl BucketMembership {
             };
             // The input is a multiset: identical pass keys may still denote
             // more than one geometry occurrence. Keep their old draw count.
+            let depth_faded = instances
+                .get(event.index)
+                .is_some_and(|instance| definitely_depth_faded(instance.material.fade_distance));
+            if old.depth_faded != depth_faded || old.keys != keys {
+                if old.depth_faded {
+                    for key in depth_keys(&old.keys) {
+                        let count = self.depth_faded.get_mut(key).expect("resident fade member");
+                        *count -= 1;
+                        if *count == 0 {
+                            self.depth_faded.remove(key);
+                        }
+                    }
+                }
+                if depth_faded {
+                    for &key in depth_keys(&keys) {
+                        *self.depth_faded.entry(key).or_default() += 1;
+                    }
+                }
+                old.depth_faded = depth_faded;
+            }
             if old.keys != keys {
                 let mut counts = BTreeMap::<BucketKey, (usize, usize)>::new();
                 for &key in &old.keys {
@@ -201,13 +224,21 @@ impl BucketMembership {
         mut classify: impl FnMut(&InstanceSnapshot) -> Vec<BucketKey>,
     ) -> MembershipWork {
         self.groups.clear();
+        self.depth_faded.clear();
         self.slots.clear();
         for (index, instance) in instances.iter().enumerate() {
             let keys = classify(instance);
             for &key in &keys {
                 Arc::make_mut(self.groups.entry(key).or_default()).push(index as u32);
             }
+            let depth_faded = definitely_depth_faded(instance.material.fade_distance);
+            if depth_faded {
+                for &key in depth_keys(&keys) {
+                    *self.depth_faded.entry(key).or_default() += 1;
+                }
+            }
             self.slots.push(MemberSlot {
+                depth_faded,
                 object_id: instance.object_id,
                 keys,
             });
@@ -221,9 +252,30 @@ impl BucketMembership {
         }
     }
 
+    pub(super) fn excludes_depth_draw(&self, key: BucketKey, engine_depth_shader: bool) -> bool {
+        if !engine_depth_shader {
+            return false;
+        }
+        self.depth_faded
+            .get(&key)
+            .is_some_and(|&n| self.groups.get(&key).is_some_and(|group| n == group.len()))
+    }
+
     pub(super) fn groups(&self) -> impl Iterator<Item = (BucketKey, &Arc<Vec<u32>>)> {
         self.groups.iter().map(|(key, group)| (*key, group))
     }
+}
+
+// WGSL may flush subnormals to zero. A CPU-side proof must never claim a
+// discard for a value that the GPU could compare as zero. Non-finite
+// editor/import data is deliberately left to the original shader path.
+fn definitely_depth_faded(distance: f32) -> bool {
+    distance.is_finite() && distance >= f32::MIN_POSITIVE
+}
+
+fn depth_keys(keys: &[BucketKey]) -> impl Iterator<Item = &BucketKey> {
+    keys.iter()
+        .filter(|key| matches!(key.purpose, BucketPurpose::Opaque | BucketPurpose::Forward))
 }
 
 pub(super) type DrawBucket = (usize, u32, u32, u64, u8, Arc<Vec<u32>>);
@@ -511,6 +563,56 @@ mod tests {
                 .collect::<Vec<_>>()
                 .into(),
         }
+    }
+
+    #[test]
+    fn prepass_cpu_proof_is_conservative_for_non_normal_values() {
+        for d in [0.0, -0.0, -1.0, f32::from_bits(1), f32::NAN, f32::INFINITY] {
+            assert!(!definitely_depth_faded(d));
+        }
+        assert!(definitely_depth_faded(f32::MIN_POSITIVE));
+        assert!(definitely_depth_faded(0.14));
+    }
+
+    #[test]
+    fn prepass_fade_proof_follows_material_changes_without_regrouping() {
+        let mut cache = BucketMembership::default();
+        let k = key(BucketPurpose::Opaque, 1, 0);
+        let schema = MembershipSchema::default();
+        let mut items = vec![item(1, 1), item(2, 1)];
+        cache.sync(schema, &items, Some(&batch(1, &[])), classify);
+        let members = Arc::clone(cache.groups.get(&k).unwrap());
+        items[0].material.fade_distance = 0.14;
+        cache.sync(
+            schema,
+            &items,
+            Some(&batch(2, &[(0, 1, InstanceChange::MATERIAL)])),
+            classify,
+        );
+        assert!(!cache.excludes_depth_draw(k, true)); // mixed: never reject by the first member
+        items[1].material.fade_distance = 0.14;
+        cache.sync(
+            schema,
+            &items,
+            Some(&batch(3, &[(1, 2, InstanceChange::MATERIAL)])),
+            classify,
+        );
+        assert!(cache.excludes_depth_draw(k, true));
+        // The raw WGSL vertex can change the object accessed by the depth
+        // fragment, even when its source group is entirely faded.
+        assert!(!cache.excludes_depth_draw(k, false));
+        assert!(Arc::ptr_eq(&members, cache.groups.get(&k).unwrap()));
+        items[0].material.fade_distance = f32::NAN; // WGSL NaN > 0 is false
+        cache.sync(
+            schema,
+            &items,
+            Some(&batch(4, &[(0, 1, InstanceChange::MATERIAL)])),
+            classify,
+        );
+        assert!(!cache.excludes_depth_draw(k, true));
+        items.clear();
+        cache.sync(schema, &items, None, classify);
+        assert!(!cache.excludes_depth_draw(k, true)); // missing/unknown groups fail open
     }
 
     #[test]

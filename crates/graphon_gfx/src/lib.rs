@@ -128,6 +128,35 @@ pub fn pick_light_buffer_format(adapter: &wgpu::Adapter) -> TextureFormat {
     }
 }
 
+/// CPU-замеры всех попыток получить кадр. Пропущенные этапы остаются `None`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AcquireProfile {
+    pub attempts: u32,
+    pub call_ms: f32,
+    pub present_mode: wgpu::PresentMode,
+    pub previous_submission_wait_ms: Option<f32>,
+    pub acquire_next_image_ms: Option<f32>,
+    pub win32_fence_wait_ms: Option<f32>,
+}
+
+impl AcquireProfile {
+    pub fn recovery_ms(&self, acquire_ms: f32) -> f32 {
+        (acquire_ms - self.call_ms).max(0.0)
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    fn add_vulkan_attempt(&mut self, timings: wgpu::hal::vulkan::NativeAcquireTimings) {
+        *self.previous_submission_wait_ms.get_or_insert(0.0) +=
+            timings.previous_submission_wait.as_secs_f32() * 1e3;
+        if let Some(time) = timings.acquire_next_image {
+            *self.acquire_next_image_ms.get_or_insert(0.0) += time.as_secs_f32() * 1e3;
+        }
+        if let Some(time) = timings.win32_fence_wait {
+            *self.win32_fence_wait_ms.get_or_insert(0.0) += time.as_secs_f32() * 1e3;
+        }
+    }
+}
+
 /// Контекст GPU: устройство, очередь и свопчейн окна.
 pub struct Gfx {
     pub device: Device,
@@ -598,6 +627,26 @@ impl Gfx {
         self.surface.get_current_texture()
     }
 
+    /// Забираем тайминги до обработки статуса, пока retry не заменил свопчейн.
+    pub fn acquire_frame_profiled(&self, profile: &mut AcquireProfile) -> CurrentSurfaceTexture {
+        let start = std::time::Instant::now();
+        let frame = self.acquire_frame();
+        profile.call_ms += start.elapsed().as_secs_f32() * 1e3;
+        profile.attempts += 1;
+        profile.present_mode = self.config.present_mode;
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        if self.adapter_info.backend == wgpu::Backend::Vulkan {
+            // SAFETY: the render thread owns acquire/reconfigure. Only consume
+            // CPU timings under the swapchain lock, without touching raw handles.
+            if let Some(timings) = unsafe { self.surface.as_hal::<wgpu::hal::api::Vulkan>() }
+                .and_then(|surface| surface.take_native_acquire_timings())
+            {
+                profile.add_vulkan_attempt(timings);
+            }
+        }
+        frame
+    }
+
     /// Новый command encoder с меткой кадра.
     pub fn encoder(&self, label: &str) -> CommandEncoder {
         self.device
@@ -635,6 +684,36 @@ mod tests {
     const FIFO: wgpu::PresentMode = wgpu::PresentMode::Fifo;
     const IMMEDIATE: wgpu::PresentMode = wgpu::PresentMode::Immediate;
     const MAILBOX: wgpu::PresentMode = wgpu::PresentMode::Mailbox;
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[test]
+    fn acquire_profile_sums_retries_and_distinguishes_skipped_waits() {
+        use std::time::Duration;
+        use wgpu::hal::vulkan::NativeAcquireTimings;
+
+        let mut profile = AcquireProfile::default();
+        assert_eq!(profile.previous_submission_wait_ms, None);
+        profile.add_vulkan_attempt(NativeAcquireTimings {
+            previous_submission_wait: Duration::ZERO,
+            ..Default::default()
+        });
+        assert_eq!(profile.previous_submission_wait_ms, Some(0.0));
+        assert_eq!(profile.acquire_next_image_ms, None);
+        profile.add_vulkan_attempt(NativeAcquireTimings {
+            previous_submission_wait: Duration::from_millis(1),
+            acquire_next_image: Some(Duration::from_millis(2)),
+            win32_fence_wait: None,
+        });
+        assert_eq!(profile.win32_fence_wait_ms, None);
+        profile.add_vulkan_attempt(NativeAcquireTimings {
+            previous_submission_wait: Duration::from_millis(2),
+            acquire_next_image: Some(Duration::from_millis(3)),
+            win32_fence_wait: Some(Duration::from_millis(4)),
+        });
+        assert_eq!(profile.previous_submission_wait_ms, Some(3.0));
+        assert_eq!(profile.acquire_next_image_ms, Some(5.0));
+        assert_eq!(profile.win32_fence_wait_ms, Some(4.0));
+    }
 
     /// Fifo — единственный режим, гарантированный спецификацией wgpu:
     /// «Каждый vblank» и «Каждый второй» (пейсер) выбирают всегда его.

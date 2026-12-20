@@ -8,8 +8,6 @@ pub(crate) struct TracePipelines {
     pub(crate) depth_pyramid_down_pipeline: ComputePipeline,
     pub(crate) ssr_pipeline: RenderPipeline,
     pub(crate) ssr_acc_pipeline: RenderPipeline,
-    pub(crate) ssr_compact_pipeline: ComputePipeline,
-    pub(crate) ssr_zero_pipeline: ComputePipeline,
     pub(crate) ssr_fallback_pipeline: RayPipeline<ComputePipeline>,
     pub(crate) pt_trace_pipeline: RayPipeline<ComputePipeline>,
     pub(crate) pt_resolve_pipeline: ComputePipeline,
@@ -23,7 +21,12 @@ pub(crate) struct TracePipelines {
 }
 
 impl TracePipelines {
-    pub(crate) fn create(device: &Device, layouts: &FrameLayouts, shaders: &FrameShaders) -> Self {
+    pub(crate) fn create(
+        device: &Device,
+        layouts: &FrameLayouts,
+        shaders: &FrameShaders,
+        ssr_indirect: bool,
+    ) -> Self {
         let FrameLayouts {
             bgl_frame,
             bgl_frame_compute,
@@ -147,32 +150,7 @@ impl TracePipelines {
             cache: None,
         });
 
-        // SSR-фолбэк (фаза 5c): компакция промахов и трасса по BVH.
-        let ssr_compact_pipeline =
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("ssr compact"),
-                layout: Some(&pipeline_layout(
-                    device,
-                    &[Some(&bgl_frame_compute), Some(&bgl_ssr_fallback)],
-                )),
-                module: ssr_fallback_shader.get(false),
-                entry_point: Some("cs_compact"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
-
-        let ssr_zero_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("ssr zero"),
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_frame_compute), Some(&bgl_ssr_fallback)],
-            )),
-            module: ssr_fallback_shader.get(false),
-            entry_point: Some("cs_zero"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-
+        // BVH fallback consumes the compacted SSR queue.
         let ssr_fallback_pipeline = RayPipeline::compute(
             device,
             "ssr fallback",
@@ -185,7 +163,7 @@ impl TracePipelines {
                     layouts.bgl_native_rt.as_ref(),
                 ),
             ),
-            "cs_fallback",
+            if ssr_indirect { "cs_fallback" } else { "cs_fallback_direct" },
         );
 
         // Path tracer (фаза 5d, webray-style): прогрессивное накопление.
@@ -322,8 +300,6 @@ impl TracePipelines {
             depth_pyramid_down_pipeline,
             ssr_pipeline,
             ssr_acc_pipeline,
-            ssr_compact_pipeline,
-            ssr_zero_pipeline,
             ssr_fallback_pipeline,
             pt_trace_pipeline,
             pt_resolve_pipeline,

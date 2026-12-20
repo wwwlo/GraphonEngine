@@ -790,6 +790,12 @@ pub(super) fn stage_skip(
 mod tests {
     use super::*;
 
+    #[test]
+    fn depth_pyramid_is_optional_in_the_explicit_skip_plan() {
+        assert!(stage_skip(DebugView::Final, None, "depth_pyramid").is_none());
+        assert!(stage_skip(DebugView::Final, Some("depth_pyramid"), "depth_pyramid").is_some());
+    }
+
     fn names(n: usize) -> Vec<&'static str> {
         let all: Vec<&'static str> = default_stages().iter().map(|s| s.name).collect();
         all.into_iter().take(n).collect()

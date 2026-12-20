@@ -2,6 +2,7 @@
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::any::Any;
+use std::time::Instant;
 
 use ash::{khr, vk};
 use parking_lot::{Mutex, MutexGuard};
@@ -12,7 +13,7 @@ use crate::vulkan::{
     swapchain::{
         Surface, SurfaceTextureMetadata, Swapchain, SwapchainSubmissionSemaphoreGuard, WindowHandle,
     },
-    DeviceShared, InstanceShared,
+    DeviceShared, InstanceShared, NativeAcquireTimings,
 };
 
 pub(crate) struct NativeSurface {
@@ -294,6 +295,7 @@ impl Surface for NativeSurface {
             device: Arc::clone(&device.shared),
             images,
             fence,
+            acquire_timings: None,
             config: config.clone(),
             acquire_semaphores,
             next_acquire_index: 0,
@@ -319,6 +321,7 @@ pub(crate) struct NativeSwapchain {
     images: Vec<vk::Image>,
     /// Fence used to wait on the acquired image.
     fence: Option<vk::Fence>,
+    pub(in crate::vulkan) acquire_timings: Option<NativeAcquireTimings>,
     config: crate::SurfaceConfiguration,
 
     /// Semaphores used between image acquisition and the first submission
@@ -457,12 +460,17 @@ impl Swapchain for NativeSwapchain {
         // thus waited for `locked_swapchain_semaphores.acquire`, wait for all
         // of them to finish, thus ensuring that it's okay to pass `acquire` to
         // `vkAcquireNextImageKHR` again.
+        let wait_start = Instant::now();
         let completed = self.device.wait_for_fence(
             fence,
             acquire_semaphore_guard.previously_used_submission_index,
             timeout_ns,
-        )?;
-        if !completed {
+        );
+        let timings = self.acquire_timings.insert(NativeAcquireTimings {
+            previous_submission_wait: wait_start.elapsed(),
+            ..Default::default()
+        });
+        if !completed? {
             return Err(crate::SurfaceError::Timeout);
         }
 
@@ -471,12 +479,15 @@ impl Swapchain for NativeSwapchain {
         // will block if no image is available
         let (index, suboptimal) = match unsafe {
             profiling::scope!("vkAcquireNextImageKHR");
-            self.functor.acquire_next_image(
+            let image_start = Instant::now();
+            let result = self.functor.acquire_next_image(
                 self.raw,
                 timeout_ns,
                 acquire_semaphore_guard.acquire,
                 acquire_fence,
-            )
+            );
+            timings.acquire_next_image = Some(image_start.elapsed());
+            result
         } {
             // We treat `VK_SUBOPTIMAL_KHR` as `VK_SUCCESS` on Android.
             // See the comment in `Queue::present`.
@@ -501,10 +512,10 @@ impl Swapchain for NativeSwapchain {
         if let Some(fence) = self.fence {
             unsafe {
                 // The `wait_all` argument must be `true` to avoid crash on some Android devices. See https://github.com/gfx-rs/wgpu/pull/8769
-                self.device
-                    .raw
-                    .wait_for_fences(&[fence], true, timeout_ns)
-                    .map_err(map_host_device_oom_and_lost_err)?;
+                let fence_start = Instant::now();
+                let result = self.device.raw.wait_for_fences(&[fence], true, timeout_ns);
+                timings.win32_fence_wait = Some(fence_start.elapsed());
+                result.map_err(map_host_device_oom_and_lost_err)?;
 
                 self.device
                     .raw

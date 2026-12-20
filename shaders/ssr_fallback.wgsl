@@ -18,7 +18,6 @@
 #import "proxies.wgsl"
 #import "triangle_query.wgsl"
 
-@group(1) @binding(0) var ssr_mask: texture_2d<f32>;
 @group(1) @binding(1) var<storage, read_write> miss_list: array<atomic<u32>>;
 @group(1) @binding(2) var scene: texture_2d<f32>;
 @group(1) @binding(3) var g_depth: texture_depth_2d;
@@ -128,43 +127,38 @@ fn sample_ggx_vndf(n: vec3f, v: vec3f, alpha: f32, xi: vec2f) -> vec3f {
     return normalize(t * hl.x + b * hl.y + n * hl.z);
 }
 
+// Separate producer computed this grid from the compacted list; it does not
+// depend on the texture width or the number of padded pixels in an image tile.
 @compute @workgroup_size(64)
-fn cs_zero(@builtin(global_invocation_id) gid: vec3u) {
-    if (gid.x == 0u) {
-        atomicStore(&miss_list[0], 0u);
-    }
+fn cs_fallback(
+    @builtin(workgroup_id) group: vec3u,
+    @builtin(num_workgroups) grid: vec3u,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    let i = (group.y * grid.x + group.x) * 64u + lane;
+    trace_miss(i, textureDimensions(g_depth));
 }
 
-// 2D-сетка (8×8): плоский gid.x упирался в лимит 65535 групп на измерение
-// при render scale > 1 (pixels/64 > 65535 уже на ~2048²+). Плоский индекс
-// собираем из 2D global id по ширине текстуры.
 @compute @workgroup_size(8, 8)
-fn cs_compact(@builtin(global_invocation_id) gid: vec3u) {
-    let dims = textureDimensions(ssr_mask);
-    let i = gid.y * dims.x + gid.x;
-    if (i >= dims.x * dims.y) {
+fn cs_fallback_direct(@builtin(global_invocation_id) gid: vec3u) {
+    let dims = textureDimensions(g_depth);
+    if (any(gid.xy >= dims)) {
         return;
     }
-    let pix = vec2u(i % dims.x, i / dims.x);
-    let m = textureLoad(ssr_mask, vec2i(pix), 0).r;
-    if (m > 0.5) {
-        let slot = atomicAdd(&miss_list[0], 1u);
-        atomicStore(&miss_list[1u + slot], pix.x | (pix.y << 16u));
-    }
+    trace_miss(gid.y * dims.x + gid.x, dims);
 }
 
-@compute @workgroup_size(8, 8)
-fn cs_fallback(@builtin(global_invocation_id) gid: vec3u) {
-    let count = atomicLoad(&miss_list[0]);
-    // Плоский индекс из 2D-сетки (см. cs_compact); лишние потоки
-    // отсекаются count из списка промахов.
-    let i = gid.y * textureDimensions(g_depth).x + gid.x;
+fn trace_miss(i: u32, dims: vec2u) {
+    let count = min(atomicLoad(&miss_list[0]), arrayLength(&miss_list) - 1u);
     if (i >= count) {
         return;
     }
     let packed = atomicLoad(&miss_list[1u + i]);
     let pix = vec2u(packed & 0xffffu, packed >> 16u);
-    let uv = (vec2f(pix) + vec2f(0.5)) / vec2f(textureDimensions(g_depth));
+    if (any(pix >= dims)) {
+        return;
+    }
+    let uv = (vec2f(pix) + vec2f(0.5)) / vec2f(dims);
 
     let depth = textureLoad(g_depth, vec2i(pix), 0);
     if (depth >= 1.0) {

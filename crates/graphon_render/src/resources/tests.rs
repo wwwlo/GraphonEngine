@@ -1449,6 +1449,7 @@ fn forward_pending_vis_scan() {
     }
     fn draw(variant: usize) -> GraphDraw {
         GraphDraw {
+            depth_faded: false,
             variant,
             mesh: 0,
             byte_offset: 0,
@@ -1523,6 +1524,7 @@ fn planar_pending_vis_scan() {
     }
     fn draw(variant: usize) -> GraphDraw {
         GraphDraw {
+            depth_faded: false,
             variant,
             mesh: 0,
             byte_offset: 0,
@@ -1650,36 +1652,20 @@ fn forward_fill_rebinds_fwd_light_per_draw() {
     );
 }
 
-/// Hotfix (2026-11-13, «dispatch group size [67584,1,1] must be <= 65535»
-/// при render scale > 1): SSR compact/fallback идут 2D-сеткой div_ceil(8) —
-/// плоский dispatch pixels/64 переполнял лимит 65535 групп на измерение
-/// уже на ~2048²+ (внутреннее разрешение при SSAA). Страж держит пару
-/// «CPU: диспатч gw×gh» ↔ «GPU: @workgroup_size(8, 8)».
+// SSR compact dispatch covers the image in 2D; the separate fallback pass
+// consumes an indirect grid linearized by workgroup count, not image width.
 #[test]
-fn ssr_flat_dispatch_is_2d_grid() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let rs =
-        std::fs::read_to_string(root.join("src/passes/ssr.rs")).expect("ssr.rs рядом с крейтом");
-    let wgsl = std::fs::read_to_string(root.join("../../shaders/ssr_fallback.wgsl"))
-        .expect("ssr_fallback.wgsl в shaders/");
-    assert_eq!(
-        rs.matches("dispatch_workgroups(gw, gh, 1)").count(),
-        2,
-        "compact и fallback диспатчатся 2D-сеткой gw×gh"
-    );
-    assert!(
-        !rs.contains("pixels.div_ceil"),
-        "плоский pixels/64 убран — переполнял 65535 групп на измерение"
-    );
-    assert_eq!(
-        wgsl.matches("@workgroup_size(8, 8)").count(),
-        2,
-        "cs_compact/cs_fallback — 2D workgroup (cs_zero остаётся 1D)"
-    );
-    assert!(
-        wgsl.contains("let i = gid.y * dims.x + gid.x;"),
-        "cs_compact собирает плоский индекс из 2D gid"
-    );
+fn ssr_indirect_dispatch_has_separate_producer_and_consumer() {
+    let run = include_str!("../passes/ssr.rs");
+    let writer = include_str!("../../../../shaders/ssr_miss_dispatch.wgsl");
+    let reader = include_str!("../../../../shaders/ssr_fallback.wgsl");
+    assert_eq!(run.matches("dispatch_workgroups(gw, gh, 1)").count(), 2);
+    assert!(run.contains("dispatch_workgroups_indirect(args, 0)"));
+    assert!(writer.contains("any(pixel >= dims)"));
+    assert!(reader.contains("any(gid.xy >= dims)"));
+    assert!(reader.contains("@builtin(num_workgroups)"));
+    assert!(reader.contains("min(atomicLoad(&miss_list[0]), arrayLength(&miss_list) - 1u)"));
+    assert!(!reader.contains("var<storage, read_write> args"));
 }
 
 /// Hotfix (2026-11-13, «при изменении масштаба рендера небо переключается

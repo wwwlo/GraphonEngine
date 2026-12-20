@@ -84,6 +84,7 @@ catalog! {
     Sss => ("GRAPHON_SSS", Light, Restart, SWITCH, Value::Bool(true), "Подповерхностное рассеяние (SSS)", "Разрешает стадии SSS для подходящих материалов."),
     SsrHiz => ("GRAPHON_SSR_HIZ", Light, Restart, SWITCH, Value::Bool(true), "Иерархический Z для SSR", "Выбирает Hi-Z при маршировании отражённого луча. Отключение меняет shader-вариант."),
     SsrVndf => ("GRAPHON_SSR_VNDF", Light, Restart, SWITCH, Value::Bool(true), "Выборка VNDF для SSR", "Использовать распределение видимых микрограней для отражений."),
+    SsrIndirect => ("GRAPHON_SSR_INDIRECT", Light, Restart, SWITCH, Value::Bool(true), "GPU DispatchIndirect для SSR", "Запускать BVH fallback по числу GPU-промахов. Отключите для сравнения с прямым dispatch."),
     SsrSpatial => ("GRAPHON_SSR_SPATIAL", Light, Restart, SWITCH, Value::Bool(true), "Пространственная обработка SSR", "Разрешает пространственный фильтр отражений."),
     Rtao => ("GRAPHON_RTAO", Light, Restart, SWITCH, Value::Bool(false), "RT ambient occlusion", "Включает трассируемый AO для совместимого RT-пути."),
     GiAdaptive => ("GRAPHON_GI_ADAPTIVE", Light, Restart, SWITCH, Value::Bool(false), "Адаптивный бюджет GI-лучей", "Экспериментальный перерасчёт бюджета на поддерживаемом непрямом освещении."),

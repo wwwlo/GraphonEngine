@@ -122,6 +122,7 @@
 | `GRAPHON_SSS` | bool (0/1) | вкл. | перезапуск | render/sss.rs | Разрешает стадии SSS для подходящих материалов. |
 | `GRAPHON_SSR_HIZ` | bool (0/1) | вкл. | перезапуск | render/frame_init.rs | Выбирает Hi-Z при маршировании отражённого луча. Отключение меняет shader-вариант. |
 | `GRAPHON_SSR_VNDF` | bool (0/1) | вкл. | перезапуск | render/frame_init.rs | Использовать распределение видимых микрограней для отражений. |
+| `GRAPHON_SSR_INDIRECT` | bool (0/1) | вкл. | перезапуск | render/frame_init.rs | BVH fallback SSR запускается по числу GPU-промахов. 0 возвращает прямой dispatch. |
 | `GRAPHON_SSR_SPATIAL` | bool (0/1) | вкл. | перезапуск | render/frame_init.rs | Разрешает пространственный фильтр отражений. |
 | `GRAPHON_RTAO` | bool (0/1) | выкл. | перезапуск | render/frame_data.rs | Включает трассируемый AO для совместимого RT-пути. |
 | `GRAPHON_GI_ADAPTIVE` | bool (0/1) | выкл. | перезапуск | render/webray_profile.rs; render/transport_links.rs | Экспериментальный перерасчёт бюджета на поддерживаемом непрямом освещении. |

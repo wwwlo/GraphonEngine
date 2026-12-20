@@ -1006,13 +1006,10 @@ fn run(
             queue_markers.clear();
         }
         let acquire_start = Instant::now();
+        let mut acquire_profile = graphon_gfx::AcquireProfile::default();
         let mut frame = None;
         for _ in 0..4 {
-            let call_start = Instant::now();
-            let acquired = gfx.acquire_frame();
-            queue_observation.acquire_attempts += 1;
-            queue_observation.acquire_call_ms += call_start.elapsed().as_secs_f32() * 1e3;
-            match acquired {
+            match gfx.acquire_frame_profiled(&mut acquire_profile) {
                 wgpu::CurrentSurfaceTexture::Success(f)
                 | wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
                     frame = Some(f);
@@ -1045,16 +1042,6 @@ fn run(
             queue_observation.pending_after = queue_markers.len() as u32;
             queue_observation.completed_frame = queue_completed_frame;
             queue_observation.completion_latency_ms = queue_completion_latency;
-            queue_observation.acquire_recovery_ms =
-                (acquire_ms - queue_observation.acquire_call_ms).max(0.0);
-            queue_observation.present_mode = match gfx.config.present_mode {
-                wgpu::PresentMode::AutoVsync => "AutoVsync",
-                wgpu::PresentMode::AutoNoVsync => "AutoNoVsync",
-                wgpu::PresentMode::Fifo => "Fifo",
-                wgpu::PresentMode::FifoRelaxed => "FifoRelaxed",
-                wgpu::PresentMode::Immediate => "Immediate",
-                wgpu::PresentMode::Mailbox => "Mailbox",
-            };
         } else {
             queue_completed_frame = 0;
             queue_completion_latency = None;
@@ -1476,6 +1463,7 @@ fn run(
                 _ => 0.0,
             };
             report.render_present_interval_ms = present_interval_ms;
+            report.acquire_profile = Some(acquire_profile);
             report.queue_observation = observe_queue.then_some(queue_observation);
             report.cloth = cloth_runtime.profile();
             if report.cloth.objects > 0 {

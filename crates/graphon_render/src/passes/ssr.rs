@@ -8,12 +8,7 @@
 //!    GI-фолбэка), результат — storage-записью в `reflect`. Тяжёлый
 //!    трейсинг выполняют только потоки-промахи.
 
-/// Workgroup компакции/фолбэка SSR (зеркалит @workgroup_size(8, 8) в
-/// shaders/ssr_fallback.wgsl). 2D-сетка: плоский dispatch pixels/64
-/// упирался в лимит 65535 групп на измерение при render scale > 1
-/// (~2048²+ уже переполняло). Общей константой с CULL_WORKGROUP не делать.
-const SSR_FLAT_WG: u32 = 8;
-
+use crate::resources::ssr_miss_dispatch::IMAGE_WORKGROUP;
 use crate::stage::FrameContext;
 
 pub fn run(ctx: &mut FrameContext) {
@@ -62,7 +57,7 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     let (tw, th) = ctx.target_size;
-    let (gw, gh) = (tw.div_ceil(SSR_FLAT_WG), th.div_ceil(SSR_FLAT_WG));
+    let (gw, gh) = (tw.div_ceil(IMAGE_WORKGROUP), th.div_ceil(IMAGE_WORKGROUP));
 
     // Обнуление счётчика списка.
     {
@@ -73,9 +68,8 @@ pub fn run(ctx: &mut FrameContext) {
                 label: Some("ssr zero"),
                 timestamp_writes: stamp,
             });
-        c.set_pipeline(&ctx.resources.ssr_zero_pipeline);
-        c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
-        c.set_bind_group(1, ctx.resources.ssr_fallback_group(), &[]);
+        c.set_pipeline(&ctx.resources.ssr_miss_dispatch.zero);
+        c.set_bind_group(0, &ctx.resources.ssr_miss_dispatch.group, &[]);
         c.dispatch_workgroups(1, 1, 1);
     }
 
@@ -88,9 +82,8 @@ pub fn run(ctx: &mut FrameContext) {
                 label: Some("ssr compact"),
                 timestamp_writes: stamp,
             });
-        c.set_pipeline(&ctx.resources.ssr_compact_pipeline);
-        c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
-        c.set_bind_group(1, ctx.resources.ssr_fallback_group(), &[]);
+        c.set_pipeline(&ctx.resources.ssr_miss_dispatch.compact);
+        c.set_bind_group(0, &ctx.resources.ssr_miss_dispatch.group, &[]);
         c.dispatch_workgroups(gw, gh, 1);
     }
 
@@ -112,5 +105,9 @@ pub fn run(ctx: &mut FrameContext) {
     }
     c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
     c.set_bind_group(1, ctx.resources.ssr_fallback_group(), &[]);
-    c.dispatch_workgroups(gw, gh, 1);
+    if let Some(args) = &ctx.resources.ssr_miss_dispatch.args {
+        c.dispatch_workgroups_indirect(args, 0);
+    } else {
+        c.dispatch_workgroups(gw, gh, 1);
+    }
 }

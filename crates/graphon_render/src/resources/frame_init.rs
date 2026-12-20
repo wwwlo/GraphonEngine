@@ -276,8 +276,14 @@ impl FrameResources {
         });
         let brdf_lut_view = brdf_lut_tex.create_view(&TextureViewDescriptor::default());
         let shaders = Self::create_shaders(device);
-        let pipelines =
-            Self::create_pipelines(device, &layouts, &shaders, target_format, normals_mode);
+        let ssr_indirect = RuntimeKey::SsrIndirect.enabled();
+        log::debug!(
+            "SSR BVH fallback dispatch: {}",
+            if ssr_indirect { "indirect" } else { "direct" }
+        );
+        let pipelines = Self::create_pipelines(
+            device, &layouts, &shaders, target_format, normals_mode, ssr_indirect,
+        );
         let buffers = Self::create_buffers(
             device,
             &layouts,
@@ -810,8 +816,6 @@ impl FrameResources {
             depth_pyramid_seed_pipeline,
             depth_pyramid_down_pipeline,
             fog_scatter_pipeline,
-            ssr_compact_pipeline,
-            ssr_zero_pipeline,
             ssr_fallback_pipeline,
             pt_trace_pipeline,
             pt_resolve_pipeline,
@@ -1088,6 +1092,12 @@ impl FrameResources {
             .concat(),
         });
 
+        let ssr_miss_dispatch = super::ssr_miss_dispatch::SsrMissDispatch::new(
+            device,
+            &rt.ssr_miss,
+            &ssr_miss_buffer,
+            ssr_indirect,
+        );
         let mut result = Self {
             bgl_frame,
             bgl_geometry,
@@ -1233,6 +1243,7 @@ impl FrameResources {
                 mapped_at_creation: false,
             }),
             frame_two_phase: false,
+            frame_history_hiz_scheduled: false,
             cull_pipeline,
             cull_late_pipeline,
             graph_early_pipeline,
@@ -1245,8 +1256,6 @@ impl FrameResources {
             shadow_blur_pipeline_v,
             shadow_march_pipeline,
             shadow_taa_pipeline,
-            ssr_compact_pipeline,
-            ssr_zero_pipeline,
             ssr_fallback_pipeline,
             pt_trace_pipeline,
             wavefront: crate::raytracing::wavefront::WavefrontRuntime::new(device),
@@ -1316,6 +1325,7 @@ impl FrameResources {
             ui_vertex_buffer,
             ui_index_buffer,
             ssr_miss_buffer,
+            ssr_miss_dispatch,
             pt_accum_a,
             pt_accum_b,
             pt_sq_a,
@@ -2323,13 +2333,14 @@ impl FrameResources {
         shaders: &FrameShaders,
         target_format: TextureFormat,
         normals_mode: crate::passes::gbuffer::NormalsMode,
+        ssr_indirect: bool,
     ) -> FramePipelines {
         let shadow = ShadowPipelines::create(device, layouts, shaders);
         let geometry = GeometryPipelines::create(device, layouts, shaders, normals_mode);
         let editor = EditorPipelines::create(device, layouts, shaders);
         let light = LightPipelines::create(device, layouts, shaders);
         let post = PostPipelines::create(device, layouts, shaders, target_format);
-        let trace = TracePipelines::create(device, layouts, shaders);
+        let trace = TracePipelines::create(device, layouts, shaders, ssr_indirect);
         // Тесселяция (compute): один диспетч на меш, группа с буферами меша.
         let tessellate_pipeline_layout = pipeline_layout(device, &[Some(&layouts.bgl_tessellate)]);
         let tessellate_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
@@ -2509,8 +2520,6 @@ impl FrameResources {
             depth_pyramid_seed_pipeline: trace.depth_pyramid_seed_pipeline,
             depth_pyramid_down_pipeline: trace.depth_pyramid_down_pipeline,
             fog_scatter_pipeline: light.fog_scatter_pipeline,
-            ssr_compact_pipeline: trace.ssr_compact_pipeline,
-            ssr_zero_pipeline: trace.ssr_zero_pipeline,
             ssr_fallback_pipeline: trace.ssr_fallback_pipeline,
             pt_trace_pipeline: trace.pt_trace_pipeline,
             pt_resolve_pipeline: trace.pt_resolve_pipeline,

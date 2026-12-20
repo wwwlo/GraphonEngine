@@ -336,6 +336,9 @@ pub(crate) struct SurfaceVariant {
 /// хвоста cull-буфера.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GraphDraw {
+    /// All source members are guaranteed to discard in the engine depth-only
+    /// shader, independent of LOD, coverage, or the camera visibility subset.
+    pub depth_faded: bool,
     /// Индекс в surface_variants; [`DEFAULT_PIPELINE_VARIANT`] — секция с
     /// дефолтным PBR-пайплайном (41c).
     pub variant: usize,
@@ -670,6 +673,7 @@ pub struct FrameResources {
     pub(crate) graph_final_pipeline: ComputePipeline,
     pub(crate) late_dispatch_buffer: Buffer,
     pub(crate) frame_two_phase: bool,
+    pub(crate) frame_history_hiz_scheduled: bool,
     /// Отсев кастеров теней (38c): компакция в per-(объём, меш) списки.
     pub shadow_cull_pipeline: wgpu::ComputePipeline,
     /// FSR 1.0 (фаза 5): апскейл EASU и шарпенинг RCAS.
@@ -683,8 +687,6 @@ pub struct FrameResources {
     pub shadow_blur_pipeline_h: RenderPipeline,
     pub shadow_blur_pipeline_v: RenderPipeline,
     /// SSR-фолбэк (фаза 5c): компакция промахов + BVH-трасса.
-    pub ssr_compact_pipeline: wgpu::ComputePipeline,
-    pub ssr_zero_pipeline: wgpu::ComputePipeline,
     pub ssr_fallback_pipeline: RayPipeline<ComputePipeline>,
     /// Path tracer (фаза 5d): прогрессивное накопление сэмплов.
     pub pt_trace_pipeline: RayPipeline<ComputePipeline>,
@@ -895,6 +897,7 @@ pub struct FrameResources {
     /// Per-SG shadow draw conservative visibility (bit per active volume).
     pub(crate) shadow_graph_volume_mask: Vec<u64>,
     pub ssr_miss_buffer: Buffer,
+    pub(crate) ssr_miss_dispatch: super::ssr_miss_dispatch::SsrMissDispatch,
     /// Path tracer: накопитель sum/count (слот = пиксель, 16 байт).
     /// Накопители webray-трассировщика: ping-pong (паритет frame_index % 2).
     /// Чтение истории идёт по РЕПРОЕЦИРОВАННОМУ пикселю, поэтому in-place
@@ -1452,8 +1455,6 @@ pub(crate) struct FramePipelines {
     pub(crate) depth_pyramid_seed_pipeline: ComputePipeline,
     pub(crate) depth_pyramid_down_pipeline: ComputePipeline,
     pub(crate) fog_scatter_pipeline: ComputePipeline,
-    pub(crate) ssr_compact_pipeline: ComputePipeline,
-    pub(crate) ssr_zero_pipeline: ComputePipeline,
     pub(crate) ssr_fallback_pipeline: RayPipeline<ComputePipeline>,
     pub(crate) pt_trace_pipeline: RayPipeline<ComputePipeline>,
     pub(crate) pt_resolve_pipeline: ComputePipeline,

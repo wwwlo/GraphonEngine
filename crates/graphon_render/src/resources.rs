@@ -87,6 +87,7 @@ pub use ray_pipeline::RayPipeline;
 use ray_pipeline::RayShader;
 #[cfg(test)]
 mod graph_texture_tests;
+pub(crate) mod ssr_miss_dispatch;
 mod sss;
 #[cfg(test)]
 mod tests;

@@ -106,10 +106,10 @@ wgpu не имеет include-механизма, поэтому в `resources.rs
    идёт через GPU-driven indirect: compute-куллинг сам формирует порядок
    (CPU-сортировка снята); контракты сортировок остаются для
    transparent/forward.
-4. **Потоки и readback:** main владеет миром и extract, render-поток —
-   encode/submit/present; preview/photo используют in-flight `map_async` без
-   блокировки steady-state. Контракты и opt-in workers описаны в
-   [THREADING.md](THREADING.md).
+4. **Потоки и readback.** Main владеет миром и extract, render-поток —
+   acquire/encode/submit/present. Preview/photo используют in-flight `map_async`
+   без блокировки steady-state. Контракты потоков и
+   [разбивка времени Vulkan Acquire](THREADING.md#vulkan-acquire) описаны в THREADING.md.
 5. **Multi-CB encode:** `GRAPHON_ENCODE_THREADS=N` задаёт непрерывные
    диапазоны того же списка стадий, `GRAPHON_PARALLEL_ENCODE=1` включает
    scoped workers. Все CB уходят одним `queue.submit` в каноническом

@@ -139,6 +139,7 @@ mod tests {
     #[test]
     fn global_transparent_graph_draws_sort_back_to_front_deterministically() {
         let draw = |mesh, variant, byte_offset, depth| crate::resources::GraphDraw {
+            depth_faded: false,
             variant,
             mesh,
             byte_offset,

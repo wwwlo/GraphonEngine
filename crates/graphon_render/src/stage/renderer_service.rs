@@ -1889,6 +1889,13 @@ impl Renderer {
                     | crate::DebugView::RtBlasBounds
                     | crate::DebugView::PathTrace
             );
+        // The stage list is the canonical renderer order. If a debug/partial
+        // plan omits history, retain the prepass pyramid for the next frame.
+        self.resources.frame_history_hiz_scheduled = self
+            .stages
+            .iter()
+            .zip(&plan.skips)
+            .any(|(stage, skip)| stage.name == "depth_pyramid" && skip.is_none());
         self.prewarm_active_ray_pipelines(device, snapshot, plan, want_directional);
         let divisor = if want_directional {
             snapshot.directional_gi.sanitized().resolution_divisor

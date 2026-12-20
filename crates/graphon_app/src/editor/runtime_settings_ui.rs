@@ -362,7 +362,7 @@ mod tests {
     fn advanced_visibility_pending_and_environment_in_dock_and_floating() {
         for size in [[1280.0, 720.0], [2560.0, 1440.0]] {
             for floating in [false, true] {
-                for filter in ["encode", "GRAPHON_HARDWARE_RT"] {
+                for filter in ["encode", "GRAPHON_HARDWARE_RT", "GRAPHON_SSR_INDIRECT"] {
                     let ctx = egui::Context::default();
                     let mut state = State::default();
                     let config = RuntimeConfig::with_env(&state.overrides, |name| {
@@ -373,9 +373,14 @@ mod tests {
                         .set(Key::EncodeThreads, Value::Integer(4))
                         .unwrap();
                     config.apply_live(Key::EncodeThreads, &state.overrides);
+                    let restart_key = if filter == "GRAPHON_SSR_INDIRECT" {
+                        Key::SsrIndirect
+                    } else {
+                        Key::HardwareRt
+                    };
                     state
                         .overrides
-                        .set(Key::HardwareRt, Value::Bool(true))
+                        .set(restart_key, Value::Bool(restart_key != Key::SsrIndirect))
                         .unwrap();
                     state.search = filter.into();
                     let mut found = Vec::new();
@@ -417,7 +422,7 @@ mod tests {
                             "по умолчанию",
                         ]
                     } else {
-                        &["GRAPHON_HARDWARE_RT", RESTART, "Ожидают перезапуска: 1"]
+                        &[filter, RESTART, "Ожидают перезапуска: 1"]
                     };
                     for &needle in expected {
                         assert!(

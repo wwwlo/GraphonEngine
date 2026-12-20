@@ -169,6 +169,18 @@ pub fn run_late_depth(ctx: &mut FrameContext) {
     depth_prepass(ctx, true);
 }
 
+/// One-phase early culling has already consumed the previous pyramid. The
+/// later history pass rewrites every mip, so only two-phase late culling
+/// (or a plan without history) needs the early pyramid.
+fn needs_current_occlusion_hiz(
+    early_prepass: bool,
+    late_prepass: bool,
+    two_phase: bool,
+    history_scheduled: bool,
+) -> bool {
+    early_prepass && !late_prepass && (two_phase || !history_scheduled)
+}
+
 fn depth_prepass(ctx: &mut FrameContext, late: bool) {
     let shadow_depth_fade = crate::passes::particles::shadow_depth_fade_required(ctx);
     let early = early_prepass_active(ctx);
@@ -321,6 +333,9 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
                     .map(|gd| (gd, true)),
             )
         {
+            if gd.depth_faded {
+                continue;
+            }
             let default_section = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
             let sg_depth = if !default_section && include_forward {
                 let variant = ctx.resources.surface_variant(gd.variant);
@@ -400,7 +415,12 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
         }
     }
     drop(pass);
-    if early && !late {
+    if needs_current_occlusion_hiz(
+        early,
+        late,
+        ctx.resources.frame_two_phase,
+        ctx.resources.frame_history_hiz_scheduled,
+    ) {
         super::depth_pyramid::build_occlusion_hiz(ctx, "current MAX Hi-Z");
     } else if late {
         // Only the stable early/late depth contract contributes to history.
@@ -920,6 +940,21 @@ fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_occlusion_hiz_keeps_only_the_needed_early_build() {
+        // Normal one-phase: history is rebuilt from G-buffer depth.
+        assert!(!needs_current_occlusion_hiz(true, false, false, true));
+        // Explicit GRAPHON_SG_SKIP=depth_pyramid or another partial plan.
+        assert!(needs_current_occlusion_hiz(true, false, false, false));
+        // The second culler needs current depth in two-phase mode.
+        assert!(needs_current_occlusion_hiz(true, false, true, true));
+        assert!(needs_current_occlusion_hiz(true, false, true, false));
+        // No early pyramid in late depth (it builds history instead).
+        assert!(!needs_current_occlusion_hiz(true, true, true, true));
+        // A non-occlusion depth-only prepass must not build current Hi-Z.
+        assert!(!needs_current_occlusion_hiz(false, false, false, false));
+    }
 
     /// Раскладка GBuffer — часть спецификации (§5). Дефолтный режим совпадает
     /// с таблицей доки; режимы 1/2 меняют только формат GBuffer1 (кодировка

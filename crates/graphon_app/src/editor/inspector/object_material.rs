@@ -12,13 +12,16 @@ pub(crate) enum PickChange {
 /// для пикеров инспектора. Обход дерева выполняется, только пока список
 /// открыт (закрытый ComboBox не сканирует диск).
 pub(crate) fn project_asset_rels(kinds: &[crate::content_browser::AssetKind]) -> Vec<String> {
+    project_asset_rels_in(std::path::Path::new(crate::content_browser::ROOT), kinds)
+}
+
+fn project_asset_rels_in(
+    root: &std::path::Path,
+    kinds: &[crate::content_browser::AssetKind],
+) -> Vec<String> {
     use crate::content_browser::walk_files;
     let mut out = Vec::new();
-    walk_files(
-        std::path::Path::new(crate::content_browser::ROOT),
-        "",
-        &mut out,
-    );
+    walk_files(root, "", &mut out);
     let mut rels: Vec<String> = out
         .into_iter()
         .filter(|e| kinds.contains(&e.kind))
@@ -127,10 +130,28 @@ pub(crate) fn ensure_texture_layer(world: &mut World, key: &str, data: bool) -> 
     len
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEXTURE_SLOT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static TEST_TEXTURE_ROOT: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Список имён для слотового пикера: файлы PNG проекта + уже загруженные
 /// слои, которых в проекте нет (процедурные).
 pub(crate) fn texture_slot_items(world: &World) -> Vec<String> {
-    let mut items = project_asset_rels(&[crate::content_browser::AssetKind::Texture]);
+    #[cfg(test)]
+    {
+        TEXTURE_SLOT_SCANS.with(|count| count.set(count.get() + 1));
+        if let Some(root) = TEST_TEXTURE_ROOT.with_borrow(Clone::clone) {
+            return texture_slot_items_in(world, &root);
+        }
+    }
+    texture_slot_items_in(world, std::path::Path::new(crate::content_browser::ROOT))
+}
+
+fn texture_slot_items_in(world: &World, root: &std::path::Path) -> Vec<String> {
+    let mut items = project_asset_rels_in(root, &[crate::content_browser::AssetKind::Texture]);
     let keys: Vec<String> = items.iter().map(|r| texture_key_of(r)).collect();
     // Слой «engine:missing» (резерв libraries) в пикер не попадает —
     // назначается только самим фолбэком потерянных ссылок.
@@ -201,7 +222,6 @@ pub(crate) fn inline_texture_slot_ui(
     ui.horizontal(|ui| {
         ui.label(label);
         layer_thumb_ui(ui, world, session, *layer);
-        let names = texture_slot_items(world);
         let selected = if *layer == 0 {
             "нет".to_string()
         } else if (*layer as usize) < world.textures.len() {
@@ -219,6 +239,8 @@ pub(crate) fn inline_texture_slot_ui(
                     *layer = 0;
                     changed = true;
                 }
+                // Обходим дерево только для открытого списка: изменения файлов видны сразу.
+                let names = texture_slot_items(world);
                 for name in &names {
                     // Выбранным помечается файловый ключ или слой с тем же именем.
                     let is_current = *layer != 0

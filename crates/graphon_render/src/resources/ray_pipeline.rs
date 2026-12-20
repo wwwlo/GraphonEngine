@@ -2,8 +2,8 @@
 use super::{ray_cache::PersistentRayCache, *};
 use graphon_runtime_config::Key as RuntimeKey;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
 };
 
 #[derive(Clone)]
@@ -289,6 +289,109 @@ mod tests {
         assert_eq!(*variants.get(false), 0);
         assert_eq!(*variants.get(false), 0);
         assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn ssr_dispatch_entries_validate_with_proxy_software_and_native_shaders() {
+        let source = include_str!("../../../../shaders/ssr_fallback.wgsl");
+        let proxy = resolve_ray_source(source, false);
+        let software = resolve_ray_source(source, true);
+        let native = native_ray_source(software.clone());
+        assert_ne!(native, software);
+        for (name, source) in [("proxy", proxy), ("software", software), ("native", native)] {
+            let module = naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(&source)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            for (name, size) in [
+                ("cs_fallback", [64, 1, 1]),
+                ("cs_fallback_direct", [8, 8, 1]),
+            ] {
+                let entry = module
+                    .entry_points
+                    .iter()
+                    .find(|entry| entry.name == name)
+                    .unwrap();
+                assert_eq!(entry.workgroup_size, size);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan hardware adapter with native ray queries"]
+    fn ssr_hardware_direct_and_indirect_use_all_ray_binding_layouts() {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::VULKAN;
+        let instance = wgpu::Instance::new(desc);
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .expect("Vulkan adapter");
+        let info = adapter.get_info();
+        assert_ne!(info.device_type, wgpu::DeviceType::Cpu);
+        let native_feature = crate::raytracing::hardware::FEATURE;
+        assert!(adapter.features().contains(native_feature), "{info:?}");
+        let supported = adapter.features()
+            & (wgpu::Features::TEXTURE_BINDING_ARRAY
+                | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
+                | wgpu::Features::TEXTURE_COMPRESSION_BC
+                | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
+                | wgpu::Features::SHADER_F16);
+        let source = include_str!("../../../../shaders/ssr_fallback.wgsl");
+        for native in [false, true] {
+            let experimental_features = if native {
+                // Same explicit opt-in as the application's native RT tier.
+                unsafe { wgpu::ExperimentalFeatures::enabled() }
+            } else {
+                Default::default()
+            };
+            let (device, _) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                experimental_features,
+                required_limits: graphon_gfx::desktop_limits(&adapter),
+                required_features: supported
+                    | if native {
+                        native_feature
+                    } else {
+                        wgpu::Features::empty()
+                    },
+                ..Default::default()
+            }))
+            .expect("headless Vulkan device");
+            let layouts = FrameResources::create_layouts(&device);
+            assert_eq!(native, layouts.bgl_native_rt.is_some());
+            let shader = RayShader::new(&device, "SSR dispatch binding acceptance", source);
+            for entry in ["cs_fallback", "cs_fallback_direct"] {
+                let layout = super::super::frame_init::pipeline_layout(
+                    &device,
+                    &crate::raytracing::hardware::trace_layouts(
+                        &layouts.bgl_frame_compute,
+                        &layouts.bgl_ssr_fallback,
+                        layouts.bgl_native_rt.as_ref(),
+                    ),
+                );
+                let pipeline = RayPipeline::compute(
+                    &device,
+                    "ssr layout acceptance",
+                    shader.clone(),
+                    layout,
+                    entry,
+                );
+                for &triangles in if native {
+                    &[true][..]
+                } else {
+                    &[false, true][..]
+                } {
+                    let _built = pipeline.get(triangles);
+                    println!("{entry}: native={native} triangles={triangles} {info:?}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -58,6 +58,7 @@ pub struct FrameSample {
     pub encode_ms: f32,
     /// Acquire свопчейна, мс.
     pub acquire_ms: f32,
+    pub acquire_profile: Option<graphon_gfx::AcquireProfile>,
     /// CPU-подготовка до стадий внутри encode (CSM + uniforms/write_buffer),
     /// мс. Гэп «encode − Σ стадий − prep» — накладные render() (encoder,
     /// служебные сбросы) и остатки write_buffer.
@@ -108,6 +109,7 @@ impl FrameSample {
             ui_ms,
             encode_ms: report.encode_ms,
             acquire_ms: report.acquire_ms,
+            acquire_profile: report.acquire_profile,
             prep_ms: report.prep_ms,
             prep_parts: report.prep_parts,
             encode_parts: report.encode_parts,
@@ -589,6 +591,9 @@ fn profiler_body_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
     ui.add_space(8.0);
     frame_time_chart(ui, panel);
     ui.add_space(8.0);
+    if let Some((sample, _)) = panel.viewed_sample() {
+        acquire_ui(ui, sample);
+    }
     ui.add_enabled(panel.gpu_timing, egui::Checkbox::new(&mut panel.cloth_gpu_detail, "Cloth GPU detail"))
         .on_hover_text("Sample phase timings of one substep on the slowest cloth object from the previous frame; requires in-pass timestamp support.");
     cloth_profile_ui(ui, panel);
@@ -633,11 +638,9 @@ fn cloth_profile_ui(ui: &mut egui::Ui, panel: &PanelState) {
             ui.label(format!("Batch final flush: {:.3} ms | inclusive encode/submit/map: {:.3}/{:.3}/{:.3} ms, {} maps",
                 p.batch_finalize_ms, p.batch_encode_ms, p.batch_submit_ms, p.batch_map_ms, p.batch_maps));
             if let Some(q) = sample.queue_observation {
-                ui.label(format!("GPU queue before/after acquire: {}/{} | oldest {:.2} ms | completed frame {} | callback latency {}",
-                    q.pending_before, q.pending_after, q.oldest_pending_ms, q.completed_frame,
+                ui.label(format!("GPU queue before/after acquire: {}/{} | oldest {:.2} ms | completed frame {} | poll {:.3} ms | callback latency {}",
+                    q.pending_before, q.pending_after, q.oldest_pending_ms, q.completed_frame, q.poll_ms,
                     q.completion_latency_ms.map_or_else(|| "N/A".to_owned(), |ms| format!("{ms:.2} ms"))));
-                ui.label(format!("Swapchain {} | attempts {} | acquire call {:.3} ms | recovery {:.3} ms | poll {:.3} ms",
-                    q.present_mode, q.acquire_attempts, q.acquire_call_ms, q.acquire_recovery_ms, q.poll_ms));
                 ui.weak("Queue completion is observed by CPU polling; latency includes queue wait and callback delay, not GPU execution alone.");
             }
             ui.label(format!("Rebuilds: {} | topology changes: {} | contact grows: {}",
@@ -974,6 +977,40 @@ fn frame_time_chart(ui: &mut egui::Ui, panel: &mut PanelState) {
     if let Some(f) = clicked_frame {
         panel.toggle_frame(f);
     }
+}
+
+fn acquire_ui(ui: &mut egui::Ui, sample: &FrameSample) {
+    let Some(profile) = sample.acquire_profile else {
+        return;
+    };
+    let title = if profile.previous_submission_wait_ms.is_some() {
+        "Vulkan Acquire"
+    } else {
+        "Acquire"
+    };
+    ui.label(format!(
+        "{title} {:.3} мс · {:?} · кадр {}",
+        sample.acquire_ms, profile.present_mode, sample.frame_index
+    ))
+    .on_hover_ui(|ui| {
+        ui.label(format!(
+            "Попыток {} · вызовы wgpu {:.3} мс · вне вызовов, включая восстановление, {:.3} мс",
+            profile.attempts,
+            profile.call_ms,
+            profile.recovery_ms(sample.acquire_ms)
+        ));
+        ui.weak("Время CPU за все попытки. Сброс fence измеряется только в общем времени вызова.");
+    });
+    if let Some(wait) = profile.previous_submission_wait_ms {
+        ui.label(format!("Ожидание предыдущего submission {wait:.4} мс"));
+    }
+    if let Some(image) = profile.acquire_next_image_ms {
+        ui.label(format!("vkAcquireNextImageKHR {image:.4} мс"));
+    }
+    if let Some(fence) = profile.win32_fence_wait_ms {
+        ui.label(format!("Win32 fence {fence:.4} мс"));
+    }
+    ui.add_space(4.0);
 }
 
 /// График 3 — стадии просматриваемого кадра (по умолчанию — последнего;
@@ -1422,6 +1459,12 @@ const CLOTH_DETAIL_COLUMNS: [&str; 170] = [
     "cloth_quiet_objects",
 ];
 
+const VULKAN_ACQUIRE_COLUMNS: [&str; 3] = [
+    "acquire_previous_submission_wait_ms",
+    "acquire_next_image_ms",
+    "acquire_win32_fence_wait_ms",
+];
+
 pub fn csv_of(history: &ProfilerHistory) -> String {
     let topo = graphon_render::render_graph::topology();
     let mut out = String::from(
@@ -1451,6 +1494,10 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
     }
     for i in 0..graphon_render::stage::EncodeBreakdown::default().encoder_range_finish_ms.len() {
         out.push_str(&format!(";encoder_range_{i}_finish_ms"));
+    }
+    for column in VULKAN_ACQUIRE_COLUMNS {
+        out.push(';');
+        out.push_str(column);
     }
     out.push('\n');
     for s in history.iter() {
@@ -1670,17 +1717,20 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
             if let Some(ms) = q.completion_latency_ms {
                 out.push_str(&format!("{ms:.3}"));
             }
+            out.push_str(&format!(";{:.3};{}", q.poll_ms, u32::from(q.saturated)));
+        } else {
+            out.push_str(";;;;;;;");
+        }
+        if let Some(profile) = s.acquire_profile {
             out.push_str(&format!(
-                ";{:.3};{};{};{:.3};{:.3};{}",
-                q.poll_ms,
-                u32::from(q.saturated),
-                q.acquire_attempts,
-                q.acquire_call_ms,
-                q.acquire_recovery_ms,
-                q.present_mode
+                ";{};{:.3};{:.3};{:?}",
+                profile.attempts,
+                profile.call_ms,
+                profile.recovery_ms(s.acquire_ms),
+                profile.present_mode
             ));
         } else {
-            out.push_str(";;;;;;;;;;;");
+            out.push_str(";;;;");
         }
         out.push_str(&format!(
             ";{};{}",
@@ -1714,6 +1764,17 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
         ));
         for ms in encode.encoder_range_finish_ms {
             out.push_str(&format!(";{ms:.3}"));
+        }
+        let acquire = s.acquire_profile.unwrap_or_default();
+        for ms in [
+            acquire.previous_submission_wait_ms,
+            acquire.acquire_next_image_ms,
+            acquire.win32_fence_wait_ms,
+        ] {
+            out.push(';');
+            if let Some(ms) = ms {
+                out.push_str(&format!("{ms:.6}"));
+            }
         }
         out.push('\n');
     }
@@ -2127,6 +2188,89 @@ mod tests {
         }
     }
 
+    fn vulkan_report() -> FrameReport {
+        let mut report = report_with_stages(7, &[1.0]);
+        report.acquire_ms = 4.0;
+        report.acquire_profile = Some(graphon_gfx::AcquireProfile {
+            attempts: 2,
+            call_ms: 3.75,
+            present_mode: wgpu::PresentMode::Immediate,
+            previous_submission_wait_ms: Some(0.0002),
+            acquire_next_image_ms: Some(1.25),
+            win32_fence_wait_ms: Some(2.375),
+        });
+        report
+    }
+
+    #[test]
+    fn vulkan_acquire_visible_for_selected_frame_without_cloth_or_gpu_timestamps() {
+        for size in [egui::vec2(1280.0, 720.0), egui::vec2(3840.0, 2160.0)] {
+            for float in [false, true] {
+                let mut session = crate::editor::test_session();
+                session.profiler_open = true;
+                session.profiler_docked = !float;
+                let panel = &mut session.profiler_panel;
+                panel.push_frame(&vulkan_report(), 16.0, 1.0);
+                panel.push_frame(&report_with_stages(8, &[0.5]), 16.0, 1.0);
+                panel.selected_frame = Some(7);
+                let ctx = egui::Context::default();
+                run_panel_at_size(&ctx, &mut session, float, vec![], size);
+                let texts = run_panel_at_size(&ctx, &mut session, float, vec![], size);
+                for needle in [
+                    "Vulkan Acquire 4.000 мс · Immediate · кадр 7",
+                    "submission 0.0002 мс",
+                    "vkAcquireNextImageKHR 1.2500 мс",
+                    "Win32 fence 2.3750 мс",
+                    "gpu_cull",
+                ] {
+                    assert!(
+                        texts.iter().any(|(s, _)| s.contains(needle)),
+                        "float={float} {size:?} missing {needle}: {texts:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn acquire_csv_preserves_cpu_details_and_missing_steps() {
+        let mut h = ProfilerHistory::new(4);
+        let mut report = vulkan_report();
+        h.push(FrameSample::from_report(&report, 16.0, 1.0));
+        report.queue_observation = Some(Default::default());
+        report.acquire_profile.as_mut().unwrap().win32_fence_wait_ms = None;
+        h.push(FrameSample::from_report(&report, 16.0, 1.0));
+        report.acquire_profile = Some(graphon_gfx::AcquireProfile {
+            attempts: 1,
+            present_mode: wgpu::PresentMode::Fifo,
+            ..Default::default()
+        });
+        h.push(FrameSample::from_report(&report, 16.0, 1.0));
+        let csv = csv_of(&h);
+        let mut lines = csv.lines();
+        let header: Vec<_> = lines.next().unwrap().split(';').collect();
+        let rows: Vec<Vec<_>> = lines.map(|line| line.split(';').collect()).collect();
+        assert!(rows.iter().all(|row| row.len() == header.len()));
+        let column = |name| header.iter().position(|&n| n == name).unwrap();
+        let field = |row: usize, name| rows[row][column(name)];
+        assert_eq!(field(0, "gpu_queue_pending_before_acquire"), "");
+        assert_eq!(field(0, "acquire_ms"), "4.000");
+        assert_eq!(field(0, "acquire_attempts"), "2");
+        assert_eq!(field(0, "acquire_call_ms"), "3.750");
+        assert_eq!(field(0, "acquire_recovery_ms"), "0.250");
+        assert_eq!(field(0, "swapchain_present_mode"), "Immediate");
+        assert_eq!(field(0, "acquire_previous_submission_wait_ms"), "0.000200");
+        assert_eq!(field(0, "acquire_next_image_ms"), "1.250000");
+        assert_eq!(field(0, "acquire_win32_fence_wait_ms"), "2.375000");
+        assert_eq!(field(1, "gpu_queue_pending_before_acquire"), "0");
+        assert_eq!(field(1, "acquire_next_image_ms"), "1.250000");
+        assert_eq!(field(1, "acquire_win32_fence_wait_ms"), "");
+        assert_eq!(field(2, "swapchain_present_mode"), "Fifo");
+        for column in VULKAN_ACQUIRE_COLUMNS {
+            assert_eq!(field(2, column), "");
+        }
+    }
+
     /// Экспорт CSV: заголовок + строка на сэмпл, разделитель «;», хвост —
     /// CPU-мс стадий (st_<имя>) и GPU-мс (st_<имя>_gpu) по топологии.
     #[test]
@@ -2217,7 +2361,10 @@ mod tests {
                 + CLOTH_DETAIL_COLUMNS.len()
                 + webray_csv::COLUMNS.len()
                 + ENCODER_DETAIL_COLUMNS.len()
-                + graphon_render::stage::EncodeBreakdown::default().encoder_range_finish_ms.len(),
+                + graphon_render::stage::EncodeBreakdown::default()
+                    .encoder_range_finish_ms
+                    .len()
+                + VULKAN_ACQUIRE_COLUMNS.len(),
             "колонки CPU и GPU на каждую стадию"
         );
         for (i, pass) in topo.passes.iter().enumerate() {
@@ -2247,7 +2394,9 @@ mod tests {
             &header[encode_start..encode_start + ENCODER_DETAIL_COLUMNS.len()],
             &ENCODER_DETAIL_COLUMNS
         );
-        assert_eq!(header.last(), Some(&"encoder_range_7_finish_ms"));
+        let acquire_start = header.len() - VULKAN_ACQUIRE_COLUMNS.len();
+        assert_eq!(header[acquire_start - 1], "encoder_range_7_finish_ms");
+        assert_eq!(&header[acquire_start..], &VULKAN_ACQUIRE_COLUMNS);
         let field = |name| first[header.iter().position(|&n| n == name).unwrap()];
         assert_eq!(field("encode_ranges"), "2");
         assert_eq!(field("encode_parallel"), "1");
@@ -2333,12 +2482,21 @@ mod tests {
         float: bool,
         events: Vec<egui::Event>,
     ) -> Vec<(String, egui::Rect)> {
-        let mut raw = egui::RawInput::default();
-        raw.screen_rect = Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1600.0, 1000.0),
-        ));
-        raw.events = events;
+        run_panel_at_size(ctx, session, float, events, egui::vec2(1600.0, 1000.0))
+    }
+
+    fn run_panel_at_size(
+        ctx: &egui::Context,
+        session: &mut crate::editor::EditorSession,
+        float: bool,
+        events: Vec<egui::Event>,
+        size: egui::Vec2,
+    ) -> Vec<(String, egui::Rect)> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        };
         let mut full = ctx.run_ui(raw, |root| {
             egui::CentralPanel::default().show(root, |ui| {
                 if float {

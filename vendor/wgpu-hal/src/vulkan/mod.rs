@@ -220,7 +220,30 @@ pub struct Surface {
     inner: Box<dyn swapchain::Surface>,
 }
 
+/// CPU time inside one native Vulkan acquire attempt, including failed calls.
+/// A skipped step has no sample, even if a previous attempt reached it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NativeAcquireTimings {
+    /// Wait before reusing the acquire semaphore.
+    pub previous_submission_wait: core::time::Duration,
+    /// Time in `vkAcquireNextImageKHR`.
+    pub acquire_next_image: Option<core::time::Duration>,
+    /// Win32 acquire fence wait, excluding the reset.
+    pub win32_fence_wait: Option<core::time::Duration>,
+}
+
 impl Surface {
+    /// GE: consume the last native acquire attempt before retrying or reconfiguring.
+    pub fn take_native_acquire_timings(&self) -> Option<NativeAcquireTimings> {
+        self.swapchain
+            .write()
+            .as_mut()?
+            .as_any_mut()
+            .downcast_mut::<swapchain::NativeSwapchain>()?
+            .acquire_timings
+            .take()
+    }
+
     /// Returns the raw Vulkan surface handle.
     ///
     /// Returns `None` if the surface is a DXGI surface.

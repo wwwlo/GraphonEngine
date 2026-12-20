@@ -2071,10 +2071,6 @@ pub struct GpuQueueObservation {
     pub completion_latency_ms: Option<f32>,
     pub poll_ms: f32,
     pub saturated: bool,
-    pub acquire_attempts: u32,
-    pub acquire_call_ms: f32,
-    pub acquire_recovery_ms: f32,
-    pub present_mode: &'static str,
 }
 
 #[derive(Default, Clone)]
@@ -2097,6 +2093,8 @@ pub struct FrameReport {
     pub encode_ms: f32,
     /// Acquire свопчейна, включая retries/reconfigure, мс.
     pub acquire_ms: f32,
+    /// CPU-замеры захвата поверхности, независимые от GPU timestamps.
+    pub acquire_profile: Option<graphon_gfx::AcquireProfile>,
     /// CPU-подготовка до стадий внутри encode (CSM + uniforms/write_buffer),
     /// мс. Заполняет рендерер при `take_frame_report`.
     pub prep_ms: f32,
@@ -2154,6 +2152,7 @@ impl FrameReport {
             extract_ms: 0.0,
             encode_ms: 0.0,
             acquire_ms: 0.0,
+            acquire_profile: None,
             prep_ms: 0.0,
             prep_parts: crate::stage::PrepBreakdown::default(),
             encode_parts: crate::stage::EncodeBreakdown::default(),

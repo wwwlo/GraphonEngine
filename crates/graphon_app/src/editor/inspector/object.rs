@@ -1445,7 +1445,6 @@ pub(crate) fn gmat_texture_rows_ui(
                     ui.add(egui::Image::new((handle.id(), egui::vec2(36.0, 36.0))));
                 }
             }
-            let names = texture_slot_items(world);
             let selected = current
                 .map(|t| t.path.clone())
                 .unwrap_or_else(|| "нет".to_string());
@@ -1455,6 +1454,8 @@ pub(crate) fn gmat_texture_rows_ui(
                     if ui.selectable_label(current.is_none(), "(нет)").clicked() {
                         pick = Some(None);
                     }
+                    // Закрытому списку не нужен обход дерева ассетов.
+                    let names = texture_slot_items(world);
                     for name in &names {
                         // В ассете путь хранится относительно корня ассетов.
                         let rel = name
@@ -1980,6 +1981,142 @@ pub(crate) fn surfaces_section(
         }
         ui.small("DnD .gsm/.gsg на вьюпорт — назначить выбранной поверхности");
     });
+}
+
+#[cfg(test)]
+mod texture_slot_guard {
+    use super::super::object_material::{TEST_TEXTURE_ROOT, TEXTURE_SLOT_SCANS};
+    use super::*;
+
+    struct TextureRootGuard;
+
+    impl Drop for TextureRootGuard {
+        fn drop(&mut self) {
+            TEST_TEXTURE_ROOT.with_borrow_mut(|path| *path = None);
+        }
+    }
+
+    fn visible_text(full: &egui::FullOutput, value: &str) -> Option<egui::Pos2> {
+        full.shapes.iter().find_map(|clipped| {
+            let egui::epaint::Shape::Text(text) = &clipped.shape else {
+                return None;
+            };
+            let pos = egui::Rect::from_min_size(text.pos, text.galley.size()).center();
+            (text.galley.job.text == value && clipped.clip_rect.contains(pos)).then_some(pos)
+        })
+    }
+
+    #[test]
+    fn texture_pickers_keep_closed_rows_and_refresh_open_catalog() {
+        let root =
+            std::env::temp_dir().join(format!("ge_texture_picker_guard_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let assets = root.join("assets/textures");
+        std::fs::create_dir_all(&assets).unwrap();
+        TEST_TEXTURE_ROOT.with_borrow_mut(|path| *path = Some(root.join("assets")));
+        let _root_guard = TextureRootGuard;
+
+        for extent in [egui::vec2(1280.0, 720.0), egui::vec2(2560.0, 1440.0)] {
+            for gmat in [true, false] {
+                let (old, new) = ("catalog-old.png", "catalog-new.png");
+                let old_rel = format!("textures/{old}");
+                let new_rel = format!("textures/{new}");
+                std::fs::write(assets.join(old), b"catalogue fixture only").unwrap();
+                let mut world = World::from_scene(&crate::scene::SceneData::demo());
+                let mut session = crate::editor::test_session();
+                let ctx = egui::Context::default();
+                let mut m = crate::graphon_material::GraphonMaterial::new("chooser");
+                // Mark the first combo with a unique, missing current reference.
+                // Its label and hit area must survive a catalogue change.
+                m.texture = Some(crate::scene::GesRef {
+                    uid: 0,
+                    path: "texture-current-missing.png".into(),
+                });
+                let mut layer = 0;
+                let mut frame = |events: Vec<egui::Event>| {
+                    let mut raw = egui::RawInput::default();
+                    raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, extent));
+                    raw.viewports
+                        .entry(egui::ViewportId::ROOT)
+                        .or_default()
+                        .native_pixels_per_point = Some(1.0);
+                    raw.events = events;
+                    let mut full = ctx.run_ui(raw, |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            if gmat {
+                                let _ = gmat_texture_rows_ui(ui, &mut world, &mut session, &mut m);
+                            } else {
+                                let _ = inline_texture_slot_ui(
+                                    ui,
+                                    &mut world,
+                                    &mut session,
+                                    egui::Id::new("catalogue_picker_inline"),
+                                    "Карта альбедо:",
+                                    &mut layer,
+                                    false,
+                                );
+                            }
+                        });
+                    });
+                    full.textures_delta.clear();
+                    full
+                };
+
+                TEXTURE_SLOT_SCANS.set(0);
+                frame(vec![]);
+                let closed = frame(vec![]);
+                assert_eq!(
+                    TEXTURE_SLOT_SCANS.get(),
+                    0,
+                    "Closed texture slots must not scan assets"
+                );
+                assert!(visible_text(&closed, "Карта альбедо:").is_some());
+                if gmat {
+                    assert!(visible_text(&closed, "Карта высоты:").is_some());
+                }
+                let label = if gmat {
+                    "texture-current-missing.png"
+                } else {
+                    "нет"
+                };
+                let pos = visible_text(&closed, label)
+                    .expect("current texture button is visible and not clipped");
+                let click = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(vec![egui::Event::PointerMoved(pos), click(true)]);
+                frame(vec![click(false)]);
+                let open = frame(vec![]);
+                assert!(TEXTURE_SLOT_SCANS.get() > 0);
+                assert!(
+                    visible_text(&open, &old_rel).is_some(),
+                    "popup shows current catalog"
+                );
+                std::fs::rename(assets.join(old), assets.join(new)).unwrap();
+                let renamed = frame(vec![]);
+                assert!(
+                    visible_text(&renamed, &new_rel).is_some(),
+                    "rename/insert appears without closing the popup"
+                );
+                assert!(visible_text(&renamed, &old_rel).is_none());
+                std::fs::remove_file(assets.join(new)).unwrap();
+                let deleted = frame(vec![]);
+                assert!(
+                    visible_text(&deleted, &new_rel).is_none(),
+                    "deleted entry disappears"
+                );
+                assert!(
+                    visible_text(&deleted, label).is_some(),
+                    "selection label survives catalogue refresh"
+                );
+            }
+        }
+        drop(_root_guard);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[cfg(test)]

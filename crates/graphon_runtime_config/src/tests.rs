@@ -32,6 +32,25 @@ fn encoding_changes_at_frame_boundary_and_persists_but_device_changes_wait() {
 }
 
 #[test]
+fn ssr_indirect_is_default_with_direct_opt_out_at_startup() {
+    let mut prefs = Overrides::default();
+    let default = state(&prefs, &[]);
+    assert_eq!(
+        default.current(Key::SsrIndirect),
+        Effective::default_for(Key::SsrIndirect)
+    );
+    assert_eq!(Key::SsrIndirect.spec().default, Value::Bool(true));
+
+    prefs.set(Key::SsrIndirect, Value::Bool(false)).unwrap();
+    assert!(default.is_pending(Key::SsrIndirect, &prefs));
+    assert!(!default.apply_live(Key::SsrIndirect, &prefs));
+    assert_eq!(state(&prefs, &[]).current(Key::SsrIndirect).value, Value::Bool(false));
+    let launch = state(&prefs, &[("GRAPHON_SSR_INDIRECT", "1")]);
+    assert_eq!(launch.current(Key::SsrIndirect).source, Source::Environment);
+    assert_eq!(launch.current(Key::SsrIndirect).value, Value::Bool(true));
+}
+
+#[test]
 fn external_launch_is_visible_and_blocks_live_changes_without_overwriting_saved() {
     let mut prefs = Overrides::default();
     prefs.set(Key::EncodeThreads, Value::Integer(2)).unwrap();

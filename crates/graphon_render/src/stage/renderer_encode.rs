@@ -1434,10 +1434,15 @@ impl Renderer {
         if !graph_dirty_upload || self.graph_pages_scratch_had_content {
             pages.fill(0.0);
         }
-        let page_of_entry: HashMap<(u64, u64), &[f32]> = snapshot
+        let page_of_entry: HashMap<(u64, u64), (&[f32], bool)> = snapshot
             .surface_graphs
             .iter()
-            .map(|g| ((g.uid, g.params_key), &g.params_page[..]))
+            .map(|g| {
+                (
+                    (g.uid, g.params_key),
+                    (&g.params_page[..], g.code.is_none()),
+                )
+            })
             .collect();
         // Тесс-меши кадра: effective-масштаб диапазонов (квадрат фактора
         // активной стадии — стадии 2, когда проксимити активна; единый
@@ -1537,6 +1542,9 @@ impl Renderer {
             .enumerate()
         {
             for (vi, mesh, section, key, lod, indices) in list.iter() {
+                // A proof on the structural group is also valid for every
+                // projected LOD/visibility chunk. GPU-authored lists and raw
+                // shaders without the engine-owned vertex contract fail open.
                 let asset = snapshot.meshes.asset(crate::mesh::MeshId(*mesh));
                 let base_range = |level: usize| {
                     if level == 0 {
@@ -1577,12 +1585,30 @@ impl Renderer {
                 // Содержимое страницы: (uid варианта, ключ значений) бакета.
                 // Секции с дефолтным PBR (41c) страницу не читают — слот
                 // остаётся нулевым, surface_variants по сентинелу не ищем.
-                let page_src: Option<&[f32]> = if *vi != resources::DEFAULT_PIPELINE_VARIANT {
-                    let uid = self.resources.surface_variants[*vi].uid;
-                    page_of_entry.get(&(uid, *key)).copied()
+                let (page_src, generated_depth) = if *vi == resources::DEFAULT_PIPELINE_VARIANT {
+                    (None, true)
                 } else {
-                    None
+                    let uid = self.resources.surface_variants[*vi].uid;
+                    page_of_entry
+                        .get(&(uid, *key))
+                        .map_or((None, false), |&(page, generated)| (Some(page), generated))
                 };
+                let depth_faded = li != 1
+                    && snapshot.has_fade
+                    && self.graph_membership.excludes_depth_draw(
+                        bucket_membership::BucketKey {
+                            purpose: if li == 0 {
+                                bucket_membership::BucketPurpose::Opaque
+                            } else {
+                                bucket_membership::BucketPurpose::Forward
+                            },
+                            variant: *vi,
+                            mesh: *mesh,
+                            section: *section,
+                            params: *key,
+                        },
+                        generated_depth,
+                    );
                 // Always isolate transparent instances. Motion accumulation requires
                 // deterministic per-instance ordering even in weighted OIT color.
                 let chunk_size = if li == 1 {
@@ -1620,6 +1646,7 @@ impl Renderer {
                             .unwrap_or(0.0)
                     };
                     let gd = resources::GraphDraw {
+                        depth_faded,
                         variant: *vi,
                         mesh: *mesh,
                         byte_offset: resources::cull_graph_slot_bytes(
@@ -1753,7 +1780,9 @@ impl Renderer {
                 if index_count == 0 {
                     panic!("GPU scatter Shader Graph mesh has no LOD indices");
                 }
-                let page = page_of_entry.get(&(shader_uid, graph.params_key)).copied();
+                let page = page_of_entry
+                    .get(&(shader_uid, graph.params_key))
+                    .map(|&(page, _)| page);
                 let mut local = 0u32;
                 while local < tile.slots[1] {
                     assert!(
@@ -1774,6 +1803,7 @@ impl Renderer {
                         count,
                     });
                     self.resources.graph_draws.push(resources::GraphDraw {
+                        depth_faded: false,
                         variant: vi,
                         mesh,
                         byte_offset,
@@ -1934,7 +1964,7 @@ impl Renderer {
             };
             let page_src: Option<&[f32]> = if *vi != resources::DEFAULT_PIPELINE_VARIANT {
                 let uid = self.resources.surface_variants[*vi].uid;
-                page_of_entry.get(&(uid, *key)).copied()
+                page_of_entry.get(&(uid, *key)).map(|&(page, _)| page)
             } else {
                 None
             };
@@ -1958,6 +1988,7 @@ impl Renderer {
                 self.resources
                     .shadow_graph_draws
                     .push(resources::GraphDraw {
+                        depth_faded: false,
                         variant: *vi,
                         mesh: *mesh,
                         byte_offset: resources::cull_shadow_graph_slot_bytes(
@@ -2021,7 +2052,9 @@ impl Renderer {
                 if index_count == 0 {
                     panic!("GPU scatter Shader Graph shadow mesh has no indices");
                 }
-                let src = page_of_entry.get(&(shader_uid, graph.params_key)).copied();
+                let src = page_of_entry
+                    .get(&(shader_uid, graph.params_key))
+                    .map(|&(page, _)| page);
                 // Match the tile sphere used by camera culling. Unknown graph
                 // displacement must remain fail-open for shadow correctness.
                 let tile_sphere = if safe_graphs.contains(&(shader_uid, static_key)) {
@@ -2067,6 +2100,7 @@ impl Renderer {
                     self.resources
                         .shadow_graph_draws
                         .push(resources::GraphDraw {
+                            depth_faded: false,
                             variant: vi,
                             mesh,
                             byte_offset,
@@ -2177,7 +2211,7 @@ impl Renderer {
                     p
                 });
                 let shader = self.resources.material_pass_variants[vi].shader;
-                let page_src = page_of_entry.get(&(shader, key)).copied();
+                let page_src = page_of_entry.get(&(shader, key)).map(|&(page, _)| page);
                 self.resources
                     .material_pass_draws
                     .push(resources::MaterialPassDraw {
@@ -2237,7 +2271,7 @@ impl Renderer {
                 p
             });
             let shader = self.resources.material_pass_variants[vi].shader;
-            let page_src = page_of_entry.get(&(shader, key)).copied();
+            let page_src = page_of_entry.get(&(shader, key)).map(|&(page, _)| page);
             self.resources
                 .material_pass_draws
                 .push(resources::MaterialPassDraw {
@@ -2382,7 +2416,10 @@ impl Renderer {
             if d.shader == 0 {
                 continue;
             }
-            let Some(src) = page_of_entry.get(&(d.shader, d.sg_params_key)).copied() else {
+            let Some(src) = page_of_entry
+                .get(&(d.shader, d.sg_params_key))
+                .map(|&(page, _)| page)
+            else {
                 continue;
             };
             let p = resources::SG_PARTICLE_PARAM_BASE + d.system as usize;
