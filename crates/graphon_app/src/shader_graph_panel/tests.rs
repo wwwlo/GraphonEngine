@@ -977,6 +977,49 @@ fn repeat_zone_rect_follows_wires_not_initial_sources() {
     }
 }
 
+#[test]
+fn clipboard_skips_unique_outputs_and_their_wires() {
+    let mut panel = PanelState::default();
+    panel.ensure_blank();
+    panel.selected = vec![0];
+    assert!(!panel.duplicate_selection());
+    assert!(!panel.paste_selection());
+    assert!(!panel.dirty);
+    let add = panel
+        .snarl
+        .insert_node(egui::Pos2::ZERO, SgNode::new(2, [0.0; 2], SgNodeKind::Add));
+    panel.snarl.connect(
+        OutPinId {
+            node: add,
+            output: 0,
+        },
+        InPinId {
+            node: egui_snarl::NodeId(0),
+            input: 0,
+        },
+    );
+    panel.selected.push(add.0);
+    let cb = panel.extract_selection().unwrap();
+    assert_eq!(cb.nodes.len(), 1);
+    assert_eq!(cb.nodes[0].id, 2);
+    assert!(cb.edges.is_empty());
+    assert!(panel.cut_selection());
+    assert_eq!(panel.snarl.nodes().count(), 1);
+    assert!(matches!(
+        panel.snarl[egui_snarl::NodeId(0)].kind,
+        SgNodeKind::SurfaceOutput
+    ));
+    panel.selected = vec![0];
+    panel.dirty = false;
+    assert!(!panel.cut_selection());
+    assert!(!panel.dirty);
+    assert_eq!(panel.clipboard.as_ref().unwrap().nodes[0].id, 2);
+    assert!(panel.paste_selection());
+    assert_eq!(panel.selected.len(), 1);
+    assert!(panel.delete_selection());
+    assert_eq!(panel.snarl.nodes().count(), 1);
+}
+
 /// Вставка буфера в граф другого класса отклоняется (как фильтр палитры).
 #[test]
 fn clipboard_kind_mismatch_rejected() {
@@ -996,7 +1039,9 @@ fn clipboard_kind_mismatch_rejected() {
     let mut cb = panel.clipboard.clone().expect("буфер есть");
     cb.kind = SgKind::Post;
     panel.clipboard = Some(cb);
-    panel.paste_selection();
+    assert!(!panel.paste_selection());
+    assert_eq!(panel.paste_count, 0);
+    assert!(!panel.dirty);
     assert_eq!(panel.snarl.nodes().count(), 1, "чужой класс не вставлен");
 }
 
@@ -1685,13 +1730,195 @@ fn arrange_button_visible_both_containers() {
                     })
                     .collect();
             }
-            for needle in ["Упорядочить", "Экспорт в .wgsl"] {
+            for needle in [
+                "Копировать",
+                "Вставить",
+                "Дублировать",
+                "Упорядочить",
+                "Экспорт в .wgsl",
+            ] {
                 assert!(
                     texts.iter().any(|text| text.contains(needle)),
                     "«{needle}» не виден (docked={docked}, screen={screen:?}): {texts:?}"
                 );
             }
         }
+    }
+}
+
+#[test]
+fn clipboard_buttons_edit_canvas_selection_both_containers() {
+    use egui::{pos2, vec2, Event, Modifiers, PointerButton};
+
+    for docked in [true, false] {
+        let mut session = crate::editor::test_session();
+        session.shader_editor_open = true;
+        session.shader_editor_docked = docked;
+        session.shader_editing = Some(String::new());
+        let panel = &mut session.shader_panel;
+        panel.load_from(ShaderGraph::new_surface("Буфер"), "");
+        panel.details_open = false;
+        panel.blackboard_open = false;
+        panel.palette_open = false;
+        panel.previews_on = false;
+        panel.minimap_on = false;
+        panel.mat_preview_on = false;
+        // Координаты после перетаскивания отличаются от сохранённых в .gsg.
+        let a = panel.snarl.insert_node(
+            pos2(-180.0, 100.0),
+            SgNode::new(2, [0.0; 2], SgNodeKind::Add),
+        );
+        let b = panel
+            .snarl
+            .insert_node(pos2(80.0, 100.0), SgNode::new(3, [0.0; 2], SgNodeKind::Add));
+        assert!(panel.snarl.connect(
+            OutPinId { node: a, output: 0 },
+            InPinId { node: b, input: 0 }
+        ));
+        let mut world = World::new();
+        let previews = crate::content_browser::PreviewStore::default();
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut frame = |session: &mut EditorSession, events| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1280.0, 720.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut full = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    if docked {
+                        super::docked_ui(ui, &mut world, session, &previews);
+                    } else {
+                        super::show(ui, &mut world, session, &previews);
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+        };
+        for _ in 0..3 {
+            frame(&mut session, vec![]);
+        }
+        let mut click = |session: &mut EditorSession, pos, modifiers| {
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            frame(
+                session,
+                vec![
+                    Event::ModifiersChanged(modifiers),
+                    Event::PointerMoved(pos),
+                    button(true),
+                ],
+            );
+            frame(session, vec![button(false)]);
+            frame(session, vec![])
+        };
+        let transform = session.shader_panel.canvas_view.unwrap().0;
+        click(
+            &mut session,
+            transform * pos2(-120.0, 112.0),
+            Modifiers::NONE,
+        );
+        let mut shapes = click(
+            &mut session,
+            transform * pos2(140.0, 112.0),
+            Modifiers::SHIFT,
+        );
+        assert_eq!(session.shader_panel.selected, [a.0, b.0], "docked={docked}");
+        for (label, count) in [("Копировать", 3), ("Вставить (2)", 5), ("Дублировать", 7)]
+        {
+            let pos = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t) if t.galley.job.text == label => {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("нет кнопки {label}, docked={docked}"));
+            shapes = click(&mut session, pos, Modifiers::NONE);
+            let panel = &session.shader_panel;
+            assert_eq!(
+                panel.snarl.nodes().count(),
+                count,
+                "{label}, docked={docked}"
+            );
+            assert_eq!(panel.snarl.wires().count(), (count - 1) / 2);
+            assert_eq!(panel.dirty, count > 3);
+            assert_eq!(panel.selected, [count - 2, count - 1]);
+            assert_eq!(
+                panel.clipboard.as_ref().unwrap().nodes[0].pos,
+                [-180.0, 100.0]
+            );
+        }
+        let last = session
+            .shader_panel
+            .snarl
+            .get_node(egui_snarl::NodeId(5))
+            .unwrap();
+        assert_eq!(last.pos, [-100.0, 180.0]);
+
+        // Хоткей вне холста не срабатывает ни сразу, ни при возврате курсора.
+        use crate::editor_hotkeys::{match_action, Chord};
+        use winit::keyboard::KeyCode;
+        let queue = |session: &mut EditorSession, key, ctrl| {
+            let chord = Chord::key(key, ctrl, false, false);
+            queue_node_shortcut(session, &ctx, chord, match_action(chord, None, false))
+        };
+        assert!(!queue(&mut session, KeyCode::KeyD, true));
+        assert!(!queue(&mut session, KeyCode::KeyX, false));
+        assert!(!queue(&mut session, KeyCode::Delete, false));
+        frame(&mut session, vec![]);
+        let center = session.shader_panel.canvas_view.unwrap().1.center();
+        frame(&mut session, vec![Event::PointerMoved(center)]);
+        assert_eq!(session.shader_panel.snarl.nodes().count(), 7);
+        for key in [KeyCode::KeyC, KeyCode::KeyV, KeyCode::KeyD] {
+            assert!(queue(&mut session, key, true), "{key:?}, docked={docked}");
+            frame(&mut session, vec![]);
+        }
+        assert_eq!(session.shader_panel.snarl.nodes().count(), 11);
+        assert_eq!(
+            session.shader_panel.clipboard.as_ref().unwrap().nodes[0].pos,
+            [-100.0, 180.0]
+        );
+        for ctrl in [false, true] {
+            assert!(queue(&mut session, KeyCode::KeyX, ctrl));
+            frame(&mut session, vec![]);
+            let panel = &session.shader_panel;
+            assert!(panel.selected.is_empty());
+            assert_eq!(panel.snarl.nodes().count(), 9);
+            assert_eq!(panel.snarl.wires().count(), 4);
+            assert_eq!(panel.clipboard.as_ref().unwrap().edges.len(), 1);
+            assert_eq!(panel.paste_count, 0);
+            assert!(queue(&mut session, KeyCode::KeyV, true));
+            frame(&mut session, vec![]);
+            assert_eq!(session.shader_panel.selected.len(), 2);
+            assert_eq!(session.shader_panel.snarl.wires().count(), 5);
+        }
+        let copied = session.shader_panel.clipboard.as_ref().unwrap().nodes[0].id;
+        assert!(queue(&mut session, KeyCode::Delete, false));
+        frame(&mut session, vec![]);
+        frame(&mut session, vec![]);
+        assert!(session.shader_panel.selected.is_empty());
+        assert_eq!(session.shader_panel.snarl.nodes().count(), 9);
+        assert_eq!(
+            session.shader_panel.clipboard.as_ref().unwrap().nodes[0].id,
+            copied
+        );
+        session.undo(&mut world);
+        assert_eq!(session.shader_panel.snarl.nodes().count(), 11);
+        session.undo(&mut world);
+        assert_eq!(session.shader_panel.snarl.nodes().count(), 9);
+        session.undo(&mut world);
+        assert_eq!(session.shader_panel.snarl.nodes().count(), 11);
     }
 }
 

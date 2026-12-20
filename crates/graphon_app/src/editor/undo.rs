@@ -773,6 +773,11 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
                 ref before,
                 ref after,
             } => {
+                // У нового графа ещё нет ассета и UID. Снимок восстановит
+                // refresh_shader_graph_panel без обращения к .meta.
+                if rel.is_empty() {
+                    return Ok(());
+                }
                 let text = if undo { before } else { after };
                 if rel.ends_with(".gsf") {
                     world.store_shader_function(rel, text)?;
@@ -2133,8 +2138,7 @@ impl EditorSession {
         );
     }
 
-    /// Одноразовая правка шейдер-графа БЕЗ слияния с цепочкой (раскладка
-    /// «Упорядочить»): Ctrl+Z отменяет её отдельно от предшествующего драга.
+    /// Ctrl+Z отменяет команду над узлами отдельно от предшествующего драга.
     pub(crate) fn push_shader_graph_step(&mut self, rel: String, before: String, after: String) {
         self.push(Command::ShaderGraph { rel, before, after });
     }
@@ -2973,7 +2977,7 @@ impl EditorSession {
         }
         self.shader_panel.selected.clear();
         self.shader_panel.defaults_edit = None;
-        self.shader_panel.arrange_in_frame = false;
+        self.shader_panel.separate_undo_step = false;
         self.shader_panel.fn_reentry.remove(rel);
         // Undo/redo меняют только рабочую копию и World, не файл на диске.
         // Точку отсчёта внешних изменений и конфликт нельзя сбрасывать:

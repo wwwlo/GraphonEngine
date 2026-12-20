@@ -1,5 +1,6 @@
 //! UI панели: Events/PendingAction/AlignOp/MinimapFit/draw_*, show/docked_ui/sg_window_ui/show_*/body_ui/snarl_ui, InstanceBody, dist_to_segment (этап R9: механический вынос из shader_graph_panel.rs без изменения логики).
 use super::*;
+use crate::editor_hotkeys::{Chord, EditorAction};
 
 /// События структурных правок из колбэков вьюера.
 #[derive(Default)]
@@ -507,7 +508,7 @@ pub(crate) fn show_core(
         .unwrap_or_default();
     let mut changed = false;
     let mut save_requested = false;
-    session.shader_panel.arrange_in_frame = false;
+    session.shader_panel.separate_undo_step = false;
 
     let dock_rect = sg_window_ui(ui, session, docked, &title, |ui, session| {
         body_ui(
@@ -551,7 +552,7 @@ pub(crate) fn show_core(
                 .loaded
                 .clone()
                 .unwrap_or_else(|| rel.clone());
-            if session.shader_panel.arrange_in_frame {
+            if session.shader_panel.separate_undo_step {
                 session.push_shader_graph_step(edited_rel, before, after);
             } else {
                 session.push_shader_graph(edited_rel, before, after);
@@ -979,6 +980,84 @@ pub(crate) fn paint_chevron(ui: &mut egui::Ui, rect: egui::Rect, up: bool, hover
         .add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum NodeAction {
+    Copy,
+    Paste,
+    Duplicate,
+    Cut,
+    Delete,
+}
+
+/// Без текстового фокуса редактор фильтрует Key до run_ui. Принимаем
+/// команды из диспетчера до обработки гизмо и выделения сцены.
+pub(crate) fn queue_node_shortcut(
+    session: &mut EditorSession,
+    ctx: &egui::Context,
+    chord: Chord,
+    action: Option<EditorAction>,
+) -> bool {
+    use winit::keyboard::KeyCode;
+
+    if !session.visible || !session.shader_editor_open || session.shader_editing.is_none() {
+        return false;
+    }
+    let panel = &mut session.shader_panel;
+    let frame = ctx.cumulative_frame_nr();
+    if panel.shortcut_frame != Some(frame) || ctx.egui_wants_keyboard_input() {
+        return false;
+    }
+    let command = match action {
+        Some(EditorAction::Copy) => NodeAction::Copy,
+        Some(EditorAction::Paste) => NodeAction::Paste,
+        Some(EditorAction::Duplicate) => NodeAction::Duplicate,
+        Some(EditorAction::DeleteSelected) => NodeAction::Delete,
+        Some(EditorAction::GizmoToggleLocal) | None
+            if chord == Chord::key(KeyCode::KeyX, chord.ctrl, false, false) =>
+        {
+            NodeAction::Cut
+        }
+        _ => return false,
+    };
+    panel.pending_node_action = Some((frame, command));
+    true
+}
+
+fn clipboard_buttons(ui: &mut egui::Ui, panel: &PanelState) -> Option<NodeAction> {
+    let can_copy = panel.copyable_selection().next().is_some();
+    let select_hint = "Выделите узлы на холсте. Выходы графа и подграфы не копируются.";
+    let copy = ui
+        .add_enabled(can_copy, egui::Button::new("Копировать"))
+        .on_hover_text("Скопировать выделенные узлы и связи между ними (Ctrl+C)")
+        .on_disabled_hover_text(select_hint);
+    let clipboard = panel.clipboard.as_ref();
+    let paste_label = clipboard.map_or_else(
+        || "Вставить".to_owned(),
+        |cb| format!("Вставить ({})", cb.nodes.len()),
+    );
+    let paste = ui
+        .add_enabled(panel.can_paste(), egui::Button::new(paste_label))
+        .on_hover_text("Вставить скопированные узлы со смещением (Ctrl+V)")
+        .on_disabled_hover_text(if clipboard.is_some() {
+            "Скопированные узлы относятся к другому типу графа"
+        } else {
+            "Сначала скопируйте узлы в шейдер-графе"
+        });
+    let duplicate = ui
+        .add_enabled(can_copy, egui::Button::new("Дублировать"))
+        .on_hover_text("Создать копию выделенных узлов рядом, сохранив буфер обмена (Ctrl+D)")
+        .on_disabled_hover_text(select_hint);
+    if copy.clicked() {
+        Some(NodeAction::Copy)
+    } else if paste.clicked() {
+        Some(NodeAction::Paste)
+    } else if duplicate.clicked() {
+        Some(NodeAction::Duplicate)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn body_ui(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -1027,6 +1106,7 @@ pub(crate) fn body_ui(
         });
         ui.separator();
     }
+    let mut node_action = None;
     ui.horizontal_wrapped(|ui| {
         ui.label("Имя:");
         if ui.text_edit_singleline(&mut panel.name).changed() {
@@ -1036,6 +1116,9 @@ pub(crate) fn body_ui(
         if ui.button("Сохранить (Ctrl+S)").clicked() {
             *save_requested = true;
         }
+        ui.separator();
+        node_action = clipboard_buttons(ui, panel);
+        ui.separator();
         // Как в Behavior Graph: ≥2 выделенных раскладываются отдельно,
         // остальные ноды остаются на месте. Хоткей обрабатывается на холсте.
         let selected =
@@ -1054,7 +1137,7 @@ pub(crate) fn body_ui(
         {
             let subset = (sel_count >= 2).then_some(selected.as_slice());
             if arrange_panel(panel, ui, subset) {
-                panel.arrange_in_frame = true;
+                panel.separate_undo_step = true;
                 *changed = true;
             }
         }
@@ -1205,7 +1288,7 @@ pub(crate) fn body_ui(
             if right_w > 0.0 {
                 ui.set_max_width((ui.available_width() - right_w - slack).max(220.0));
             }
-            snarl_ui(ui, world, panel, browser, previews, changed);
+            snarl_ui(ui, world, panel, browser, previews, changed, node_action);
         });
         if panel.blackboard_open {
             ui.separator();
@@ -1296,13 +1379,14 @@ pub(crate) fn snarl_viewport_shift(
 /// Холст snarl (общий для раскладок): рендер + снимок выделения в
 /// `panel.selected` для колонки «Детали» (читает egui temp data снarla
 /// по тому же persistent id — выражение повторяет вызов `Snarl::show`).
-pub(crate) fn snarl_ui(
+fn snarl_ui(
     ui: &mut egui::Ui,
     world: &mut World,
     panel: &mut PanelState,
     browser: &mut crate::content_browser::Browser,
     previews: &crate::content_browser::PreviewStore,
     changed: &mut bool,
+    node_action: Option<NodeAction>,
 ) {
     // Драг ноды не должен выделять текст (как в Blender): выбор текста на
     // холсте выключен; egui сам гасит уже активное выделение, когда флаги
@@ -1322,7 +1406,7 @@ pub(crate) fn snarl_ui(
             egui_snarl::ui::get_selected_nodes(ui.make_persistent_id("shader_graph"), ui.ctx());
         let subset = (selected.len() >= 2).then_some(selected.as_slice());
         if arrange_panel(panel, ui, subset) {
-            panel.arrange_in_frame = true;
+            panel.separate_undo_step = true;
             *changed = true;
         }
     }
@@ -1420,31 +1504,36 @@ pub(crate) fn snarl_ui(
     let pin_pos = std::mem::take(&mut viewer.pin_pos);
     let node_rects = std::mem::take(&mut viewer.node_rects);
     // ── Копипаст/удаление нод (Unity SG) ──
-    // Только когда фокус клавиатуры не в текстовом поле (поиск, заголовок
-    // заметки, дефолт пина) — иначе Ctrl+C/V и Delete принадлежат тексту,
-    // и указатель над холстом. Глобальные Ctrl+C/V/D и Delete сцены на
-    // уровне App глушатся, пока панель открыта (как Ctrl+S).
-    if !ui.ctx().egui_wants_keyboard_input()
-        && snarl_rect.contains(
-            ui.input(|i| i.pointer.latest_pos())
-                .unwrap_or(egui::Pos2::ZERO),
-        )
-    {
-        let ctrl = ui.input(|i| i.modifiers.ctrl);
-        let plain = !ctrl && !ui.input(|i| i.modifiers.shift) && !ui.input(|i| i.modifiers.alt);
-        let pressed = |k: egui::Key| ui.input(|i| i.key_pressed(k));
-        if ctrl && pressed(egui::Key::C) {
+    // Учитываем перекрывающие окна. Если граф свернули, старое наведение
+    // и отложенные команды не должны сработать при повторном открытии.
+    let frame = ui.ctx().cumulative_frame_nr();
+    let accepts_keys =
+        ui.rect_contains_pointer(snarl_rect) && !ui.ctx().egui_wants_keyboard_input();
+    panel.shortcut_frame = accepts_keys.then_some(frame + 1);
+    let shortcut = panel
+        .pending_node_action
+        .take()
+        .filter(|(queued, _)| accepts_keys && *queued == frame)
+        .map(|(_, action)| action);
+    let edited = match node_action.or(shortcut) {
+        Some(NodeAction::Copy) => {
             panel.copy_selection();
-        } else if ctrl && pressed(egui::Key::V) {
-            panel.paste_selection();
-            *changed = true;
-        } else if ctrl && pressed(egui::Key::D) {
-            panel.duplicate_selection();
-            *changed = true;
-        } else if plain && pressed(egui::Key::Delete) {
-            panel.delete_selection();
-            *changed = true;
+            false
         }
+        Some(NodeAction::Paste) => panel.paste_selection(),
+        Some(NodeAction::Duplicate) => panel.duplicate_selection(),
+        Some(NodeAction::Cut) => panel.cut_selection(),
+        Some(NodeAction::Delete) => panel.delete_selection(),
+        None => false,
+    };
+    if edited {
+        panel.separate_undo_step = true;
+        *changed = true;
+        egui_snarl::ui::set_selected_nodes(
+            ui.make_persistent_id("shader_graph"),
+            ui.ctx(),
+            panel.selected.iter().copied().map(egui_snarl::NodeId),
+        );
     }
     // Миникарта холста (Unity SG) — поверх, после всей обработки холста.
     if panel.minimap_on {

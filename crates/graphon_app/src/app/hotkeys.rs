@@ -45,11 +45,19 @@ impl App {
     /// первое edge-действие реестра, чей эффективный аккорд совпал.
     /// true — действие найдено и обработано (воронка may return).
     pub(super) fn dispatch_editor_chord(&mut self, chord: Chord) -> bool {
-        let Some(action) = crate::editor_hotkeys::match_action(chord, self.hotkey_rebinds(), false)
-        else {
-            return false;
-        };
-        self.run_editor_action(action)
+        let action = crate::editor_hotkeys::match_action(chord, self.hotkey_rebinds(), false);
+        // X над шейдер-графом принадлежит узлам, в сцене — гизмо.
+        if let Some(editor) = &mut self.editor {
+            if crate::shader_graph_panel::queue_node_shortcut(
+                &mut editor.session,
+                &editor.ctx,
+                chord,
+                action,
+            ) {
+                return true;
+            }
+        }
+        action.is_some_and(|action| self.run_editor_action(action))
     }
 
     /// Игровой ввод Play: физические клавиши уходят в менеджер по карте
@@ -363,46 +371,22 @@ impl App {
                     editor.session.redo(&mut self.world);
                 }
             }
-            EditorAction::Copy => {
+            EditorAction::Copy | EditorAction::Paste | EditorAction::Duplicate => {
                 if self.ui_canvas_has_keyboard() {
                     return true;
                 }
-                // SG-панель перехватывает, когда открыта и правит граф:
-                // ввод уходит в egui-холст (копипаст нод), сцена не
-                // трогается — как в бывшем editor_ctrl_key.
-                if self.editor.as_ref().is_some_and(|e| {
-                    e.session.shader_editor_open && e.session.shader_editing.is_some()
-                }) {
-                    return true;
-                }
                 if let Some(editor) = &mut self.editor {
-                    editor.session.copy_selected(&mut self.world);
-                }
-            }
-            EditorAction::Paste => {
-                if self.ui_canvas_has_keyboard() {
-                    return true;
-                }
-                if self.editor.as_ref().is_some_and(|e| {
-                    e.session.shader_editor_open && e.session.shader_editing.is_some()
-                }) {
-                    return true;
-                }
-                if let Some(editor) = &mut self.editor {
-                    editor.session.paste_clipboard(&mut self.world);
-                }
-            }
-            EditorAction::Duplicate => {
-                if self.ui_canvas_has_keyboard() {
-                    return true;
-                }
-                if self.editor.as_ref().is_some_and(|e| {
-                    e.session.shader_editor_open && e.session.shader_editing.is_some()
-                }) {
-                    return true;
-                }
-                if let Some(editor) = &mut self.editor {
-                    editor.session.duplicate_selected(&mut self.world);
+                    let session = &mut editor.session;
+                    // При открытом графе не передаём эти команды объектам сцены.
+                    if session.shader_editor_open && session.shader_editing.is_some() {
+                        return true;
+                    }
+                    match action {
+                        EditorAction::Copy => session.copy_selected(&mut self.world),
+                        EditorAction::Paste => session.paste_clipboard(&mut self.world),
+                        EditorAction::Duplicate => session.duplicate_selected(&mut self.world),
+                        _ => unreachable!(),
+                    }
                 }
             }
             EditorAction::DeleteSelected => {

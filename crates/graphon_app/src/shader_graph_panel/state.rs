@@ -87,6 +87,10 @@ pub struct PanelState {
     /// внутренние рёбра + класс графа (фильтр при вставке в другой граф).
     /// Живёт вне ассета — переживает смену графа (вставка кросс-граф).
     pub clipboard: Option<NodeClipboard>,
+    /// Кадр, для которого верхний холст под курсором принимает клавиши.
+    pub(crate) shortcut_frame: Option<u64>,
+    /// Применяется при отрисовке графа внутри снимка undo.
+    pub(crate) pending_node_action: Option<(u64, NodeAction)>,
     /// Счётчик вставок подряд: позиции каждой следующей вставки смещаются
     /// дальше, чтобы вставки не ложились друг на друга.
     pub paste_count: u32,
@@ -103,9 +107,8 @@ pub struct PanelState {
     /// Счётчик правок графа: в ключе превью — кадр пересчитывается после
     /// каждой структурной/значенческой правки (*changed в body_ui).
     pub mat_preview_seq: u64,
-    /// «Упорядочить» в этом кадре: show_core пишет отдельный undo-шаг,
-    /// не сливая раскладку с предыдущим драгом/правкой.
-    pub arrange_in_frame: bool,
+    /// Раскладка и команды над выделением не сливаются с предыдущей правкой.
+    pub separate_undo_step: bool,
     /// Стек drill-down функций (волна .gsf-2): даблклик FunctionCall
     /// открывает тело .gsf в этой же панели; кадры — снапшоты вызывающих
     /// графов на момент входа.
@@ -260,13 +263,15 @@ impl Default for PanelState {
             render_state: shader_graph::SgRenderState::default(),
             probe: None,
             clipboard: None,
+            shortcut_frame: None,
+            pending_node_action: None,
             paste_count: 0,
             minimap_on: false,
             minimap_pan: None,
             mat_preview_on: false,
             preview_mesh: graphon_render::mesh::MeshId::SPHERE,
             mat_preview_seq: 0,
-            arrange_in_frame: false,
+            separate_undo_step: false,
             fn_drill: Vec::new(),
             fn_reentry: std::collections::BTreeMap::new(),
         }
@@ -366,6 +371,8 @@ impl PanelState {
     /// Залить snarl списком нод/рёбер (основной вид или внутренности
     /// подграфа — SG10c).
     pub(crate) fn load_snarl_from(&mut self, nodes: &[SgNode], edges: &[shader_graph::SgEdge]) {
+        self.pending_node_action = None;
+        self.shortcut_frame = None;
         self.snarl = Snarl::new();
         for n in nodes {
             self.snarl
@@ -542,29 +549,50 @@ impl PanelState {
         from_base.max(from_snarl) + 1
     }
 
-    /// Выделенные ноды + рёбра с обоими концами в выделении как буфер.
-    /// Ноды-подграфы не путешествуют (их записи остаются в исходном .gsg).
-    pub(crate) fn extract_selection(&self) -> Option<NodeClipboard> {
-        let ids: Vec<u64> = self
-            .selected
+    /// Подграф привязан к исходному .gsg, а выход каждой стадии уникален.
+    pub(crate) fn copyable_selection(&self) -> impl Iterator<Item = &SgNode> {
+        self.selected
             .iter()
-            .filter_map(|&i| self.snarl.get_node(egui_snarl::NodeId(i)).map(|n| n.id))
-            .collect();
-        let ids = with_repeat_partners(&self.snarl, &ids);
+            .filter_map(|&i| self.snarl.get_node(egui_snarl::NodeId(i)))
+            .filter(|n| {
+                !matches!(
+                    n.kind,
+                    SgNodeKind::Subgraph { .. }
+                        | SgNodeKind::SurfaceOutput
+                        | SgNodeKind::VolumeOutput
+                        | SgNodeKind::DecalOutput
+                        | SgNodeKind::MaterialPassOutput { .. }
+                        | SgNodeKind::GlassOutput
+                        | SgNodeKind::PostOutput
+                        | SgNodeKind::SkyOutput
+                        | SgNodeKind::ComputeOutput
+                        | SgNodeKind::ParticleOutput
+                        | SgNodeKind::VertexOutput
+                        | SgNodeKind::FreeVertexOutput
+                        | SgNodeKind::FunctionOutput { .. }
+                        | SgNodeKind::FreeOutput { .. }
+                )
+            })
+    }
+
+    /// Выделенные ноды + рёбра с обоими концами в выделении как буфер.
+    pub(crate) fn extract_selection(&self) -> Option<NodeClipboard> {
+        let ids: Vec<u64> = self.copyable_selection().map(|n| n.id).collect();
         if ids.is_empty() {
             return None;
         }
+        let ids = with_repeat_partners(&self.snarl, &ids);
+        let in_sel = |id: u64| ids.binary_search(&id).is_ok();
         let nodes: Vec<SgNode> = self
             .snarl
-            .nodes()
-            .filter(|n| ids.contains(&n.id))
-            .filter(|n| !matches!(n.kind, SgNodeKind::Subgraph { .. }))
-            .cloned()
+            .nodes_pos()
+            .filter(|(_, n)| in_sel(n.id))
+            // Перетаскивание обновляет позицию в snarl, а не в SgNode.
+            .map(|(pos, n)| SgNode {
+                pos: [pos.x, pos.y],
+                ..n.clone()
+            })
             .collect();
-        if nodes.is_empty() {
-            return None;
-        }
-        let in_sel = |id: u64| ids.contains(&id);
         let edges: Vec<shader_graph::SgEdge> = self
             .snarl
             .wires()
@@ -591,18 +619,12 @@ impl PanelState {
     /// Вставить буфер: свежие id (глобальный next_node_id — вставка внутри
     /// подграфа не должна коллидировать с основным списком), смещение
     /// позиций, внутренние рёбра; выделение переходит на вставленное.
-    pub(crate) fn insert_clipboard(&mut self, cb: &NodeClipboard, offset: f32) {
-        if cb.kind != self.kind {
-            log::warn!(
-                "вставка нод: класс буфера {:?} ≠ классу графа {:?} — пропуск",
-                cb.kind,
-                self.kind
-            );
-            return;
-        }
+    fn insert_clipboard(&mut self, cb: &NodeClipboard, offset: f32) {
+        debug_assert_eq!(cb.kind, self.kind);
         let mut next = self.next_node_id();
         // SgNode.id → (fresh id, NodeId snarl) — рёбра шьём напрямую.
         let mut id_map: HashMap<u64, (u64, egui_snarl::NodeId)> = HashMap::new();
+        self.selected.clear();
         for n in &cb.nodes {
             let fresh = next;
             next += 1;
@@ -611,6 +633,7 @@ impl PanelState {
             node.pos = [n.pos[0] + offset, n.pos[1] + offset];
             let pos = egui::pos2(node.pos[0], node.pos[1]);
             let nid = self.snarl.insert_node(pos, node);
+            self.selected.push(nid.0);
             id_map.insert(n.id, (fresh, nid));
         }
         // Зона вставленной пары = свежий id её Input; общий zone исходного
@@ -655,46 +678,74 @@ impl PanelState {
                 },
             );
         }
-        self.selected = id_map.values().map(|(_, nid)| nid.0).collect();
         self.dirty = true;
     }
 
-    /// Ctrl+C над холстом: выделение → буфер (режим инстанса — read-only,
-    /// копия допустима).
+    fn store_clipboard(&mut self, cb: NodeClipboard) {
+        self.clipboard = Some(cb);
+        self.paste_count = 0;
+    }
+
     pub(crate) fn copy_selection(&mut self) {
         if let Some(cb) = self.extract_selection() {
-            self.clipboard = Some(cb);
-            self.paste_count = 0;
+            self.store_clipboard(cb);
         }
     }
 
-    /// Ctrl+V: вставка буфера со нарастающим смещением.
-    pub(crate) fn paste_selection(&mut self) {
-        let Some(cb) = self.clipboard.clone() else {
-            return;
+    /// Удаляем только то, что попало в новый буфер, включая партнёров Repeat.
+    pub(crate) fn cut_selection(&mut self) -> bool {
+        let Some(cb) = self.extract_selection() else {
+            return false;
         };
+        let ids: Vec<_> = cb.nodes.iter().map(|n| n.id).collect();
+        self.store_clipboard(cb);
+        self.remove_selection(&ids);
+        true
+    }
+
+    pub(crate) fn can_paste(&self) -> bool {
+        self.clipboard
+            .as_ref()
+            .is_some_and(|cb| cb.kind == self.kind)
+    }
+
+    /// Ctrl+V: вставка буфера с нарастающим смещением.
+    pub(crate) fn paste_selection(&mut self) -> bool {
+        if !self.can_paste() {
+            return false;
+        }
+        let cb = self.clipboard.take().expect("совместимый буфер");
         self.paste_count += 1;
         self.insert_clipboard(&cb, 40.0 * self.paste_count as f32);
+        self.clipboard = Some(cb);
+        true
     }
 
     /// Ctrl+D: дубль выделения рядом (буфер обмена не трогаем).
-    pub(crate) fn duplicate_selection(&mut self) {
+    pub(crate) fn duplicate_selection(&mut self) -> bool {
         let Some(cb) = self.extract_selection() else {
-            return;
+            return false;
         };
         self.insert_clipboard(&cb, 40.0);
+        true
     }
 
-    /// Delete над холстом: удалить выделенные ноды. Удаление строго по
-    /// SgNode.id с поиском свежего NodeId на каждую итерацию: NodeId —
-    /// плоский индекс Vec и сдвигается при remove_node.
-    pub(crate) fn delete_selection(&mut self) {
+    /// Delete не меняет буфер обмена.
+    pub(crate) fn delete_selection(&mut self) -> bool {
         let ids: Vec<u64> = self
             .selected
             .iter()
             .filter_map(|&i| self.snarl.get_node(egui_snarl::NodeId(i)).map(|n| n.id))
             .collect();
-        remove_sg_nodes(&mut self.snarl, &ids);
+        if ids.is_empty() {
+            return false;
+        }
+        self.remove_selection(&ids);
+        true
+    }
+
+    fn remove_selection(&mut self, ids: &[u64]) {
+        remove_sg_nodes(&mut self.snarl, ids);
         self.selected.clear();
         self.dirty = true;
     }

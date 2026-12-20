@@ -34,7 +34,9 @@ use self::{
 pub use self::{
     background_pattern::{BackgroundPattern, Grid},
     pin::{AnyPins, PinInfo, PinShape, PinWireInfo, SnarlPin},
-    state::{get_selected_nodes, stored_node_rows, stored_node_size, RowHeights},
+    state::{
+        RowHeights, get_selected_nodes, set_selected_nodes, stored_node_rows, stored_node_size,
+    },
     viewer::SnarlViewer,
     wire::{WireLayer, WireStyle},
 };
