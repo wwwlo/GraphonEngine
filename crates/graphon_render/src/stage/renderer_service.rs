@@ -2259,6 +2259,19 @@ impl Renderer {
             self.scatter_metrics = Default::default();
         }
 
+        self.resources.frame_forward_depth_matched = self.resources.forward_exact_depth_enabled
+            && snapshot.has_forward
+            && snapshot.debug_view == crate::DebugView::Final
+            && !self.resources.frame_two_phase
+            && self.resources.rt.dither_camera.is_none()
+            && crate::passes::forward_lit::fill_depth_chain_is_intact(
+                plan.ranges
+                    .iter()
+                    .flat_map(|range| range.clone())
+                    .map(|i| (self.stages[i].name, plan.skips[i].is_none())),
+                !self.resources.material_pass_draws.is_empty(),
+            );
+
         let prep_ms = t_frame.elapsed().as_secs_f32() * 1000.0;
         self.last_prep_ms = prep_ms;
 

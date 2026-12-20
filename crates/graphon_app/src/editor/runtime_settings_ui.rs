@@ -362,7 +362,12 @@ mod tests {
     fn advanced_visibility_pending_and_environment_in_dock_and_floating() {
         for size in [[1280.0, 720.0], [2560.0, 1440.0]] {
             for floating in [false, true] {
-                for filter in ["encode", "GRAPHON_HARDWARE_RT", "GRAPHON_SSR_INDIRECT"] {
+                for filter in [
+                    "encode",
+                    "GRAPHON_HARDWARE_RT",
+                    "GRAPHON_SSR_INDIRECT",
+                    "GRAPHON_FORWARD_EXACT_DEPTH",
+                ] {
                     let ctx = egui::Context::default();
                     let mut state = State::default();
                     let config = RuntimeConfig::with_env(&state.overrides, |name| {
@@ -373,14 +378,17 @@ mod tests {
                         .set(Key::EncodeThreads, Value::Integer(4))
                         .unwrap();
                     config.apply_live(Key::EncodeThreads, &state.overrides);
-                    let restart_key = if filter == "GRAPHON_SSR_INDIRECT" {
-                        Key::SsrIndirect
-                    } else {
-                        Key::HardwareRt
+                    let restart_key = match filter {
+                        "GRAPHON_SSR_INDIRECT" => Key::SsrIndirect,
+                        "GRAPHON_FORWARD_EXACT_DEPTH" => Key::ForwardExactDepth,
+                        _ => Key::HardwareRt,
+                    };
+                    let Value::Bool(startup_default) = restart_key.spec().default else {
+                        unreachable!("restart guard expects a boolean setting");
                     };
                     state
                         .overrides
-                        .set(restart_key, Value::Bool(restart_key != Key::SsrIndirect))
+                        .set(restart_key, Value::Bool(!startup_default))
                         .unwrap();
                     state.search = filter.into();
                     let mut found = Vec::new();

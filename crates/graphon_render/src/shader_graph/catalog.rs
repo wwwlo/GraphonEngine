@@ -342,7 +342,7 @@ impl SgNodeKind {
             SgNodeKind::Dpdy => "dpdy",
             SgNodeKind::Fwidth => "fwidth",
             SgNodeKind::Luminance => "Яркость (luma)",
-            SgNodeKind::OneMinus => "1 − x",
+            SgNodeKind::OneMinus => "Инвертировать (1 − x)",
             SgNodeKind::Saturate => "Saturate",
             SgNodeKind::Abs => "Модуль",
             SgNodeKind::Fract => "Дробная часть",
@@ -766,7 +766,9 @@ impl SgNodeKind {
             SgNodeKind::Any => "true, если хоть один компонент ненулевой.",
             SgNodeKind::All => "true, если все компоненты ненулевые.",
             // ── Функции ──
-            SgNodeKind::OneMinus => "1 − x по компонентам.",
+            SgNodeKind::OneMinus => {
+                "Вычитает x из 1 по компонентам числа или вектора, без ограничения диапазона."
+            }
             SgNodeKind::Saturate => "Зажим в диапазон 0..1.",
             SgNodeKind::Abs => "Модуль числа (по компонентам).",
             SgNodeKind::Fract => "Дробная часть числа.",

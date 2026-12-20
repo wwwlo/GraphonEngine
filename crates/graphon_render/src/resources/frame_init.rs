@@ -1244,6 +1244,8 @@ impl FrameResources {
             }),
             frame_two_phase: false,
             frame_history_hiz_scheduled: false,
+            forward_exact_depth_enabled: RuntimeKey::ForwardExactDepth.enabled(),
+            frame_forward_depth_matched: false,
             cull_pipeline,
             cull_late_pipeline,
             graph_early_pipeline,

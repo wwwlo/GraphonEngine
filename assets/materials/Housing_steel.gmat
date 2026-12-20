@@ -1,0 +1,13 @@
+version: 2
+name: Новый материал
+shader:
+  path: shader_graphs/oren_nayar_cook_torrance.gsg
+params:
+  AmbientStrength: 0.0
+  BaseColor:
+  - 1.0
+  - 1.0
+  - 1.0
+  - 1.0
+  Metallic: 0.31
+  Roughness: 0.26

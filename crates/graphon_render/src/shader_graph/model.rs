@@ -2936,8 +2936,8 @@ impl Default for SgBlend {
 /// Состояние растеризации графа (SG27f) — поле [`ShaderGraph::render_state`].
 /// Применимость по классам: cull — Surface и Glass; zwrite — только
 /// Surface (glass-варианты исторически пишут глубину выкл — hardcoded,
-/// смена под настройку не поднималась); blend — только Glass (gbuffer
-/// MRT deferred блендинг цвета не несёт).
+/// смена под настройку не поднималась); blend и sort_priority — только Glass
+/// (gbuffer MRT deferred блендинг цвета не несёт).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SgRenderState {
     /// Отсечение граней (дефолт Off — прежнее поведение движка).
@@ -2949,6 +2949,10 @@ pub struct SgRenderState {
     /// Блендинг цвета forward-пайплайна (glass).
     #[serde(default, skip_serializing_if = "is_blend_replace")]
     pub blend: SgBlend,
+    /// Lower values draw first when two Glass sections of the same mesh
+    /// share exactly the same depth. Other depths retain back-to-front order.
+    #[serde(default, skip_serializing_if = "is_zero_sort_priority")]
+    pub sort_priority: i16,
 }
 
 impl Default for SgRenderState {
@@ -2957,6 +2961,7 @@ impl Default for SgRenderState {
             cull: SgCull::Off,
             zwrite: true,
             blend: SgBlend::Replace,
+            sort_priority: 0,
         }
     }
 }
@@ -2977,6 +2982,10 @@ pub fn is_cull_off(c: &SgCull) -> bool {
 /// Пропуск blend в YAML, пока Replace.
 pub fn is_blend_replace(b: &SgBlend) -> bool {
     *b == SgBlend::Replace
+}
+
+fn is_zero_sort_priority(priority: &i16) -> bool {
+    *priority == 0
 }
 
 /// Builtin-параметр compute-entry (SG21d).

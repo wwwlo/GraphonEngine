@@ -250,6 +250,30 @@ fn diamond_shares_source_let() {
     assert!(!src.contains("let sg2_0"));
 }
 
+#[test]
+fn one_minus_yaml_roundtrip_and_scalar_vector_codegen() {
+    let mut g = ShaderGraph::new_surface("One Minus");
+    g.nodes.extend([
+        n(2, 0.0, 0.0, SgNodeKind::OneMinus),
+        n(3, 0.0, 0.0, SgNodeKind::OneMinus),
+        n(4, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+        n(5, 0.0, 0.0, SgNodeKind::Time),
+    ]);
+    // Vec3 → Albedo и f32 → Roughness. Оба выхода должны дойти до шейдера.
+    g.edges
+        .extend([e(4, 0, 2, 0), e(5, 0, 3, 0), e(2, 0, 1, 0), e(3, 0, 1, 1)]);
+    let yaml = g.to_gsg_string().unwrap();
+    assert_eq!(yaml.matches("kind: one-minus").count(), 2);
+    let restored = ShaderGraph::from_gsg_str(&yaml).unwrap();
+    assert_eq!(restored.to_gsg_string().unwrap(), yaml);
+    let src = fragment_source(MESH_WGSL, Some(&restored)).unwrap();
+    assert!(src.contains("let sg2_0 = (1.0 - sg4_0);"));
+    assert!(src.contains("let sg3_0 = (1.0 - sg5_0);"));
+    assert!(src.contains("let sg_albedo = sg2_0;"));
+    assert!(src.contains("let sg_rough = sg3_0;"));
+    validate_wgsl(&src).unwrap();
+}
+
 /// Скаляр сплатится до vec3 при слиянии с вектором (WGSL сам не плюёт).
 #[test]
 fn scalar_is_splatted_to_dominant_vector() {

@@ -1,6 +1,11 @@
 //! PanelState/NodeClipboard: загрузка/сохранение/модель/экспорт WGSL, save_open_graph (этап R9: механический вынос из shader_graph_panel.rs без изменения логики).
 use super::*;
 
+pub(super) enum SourceMode {
+    Preview,
+    Export,
+}
+
 /// Состояние панели (живёт в EditorSession — переживает кадры).
 pub struct PanelState {
     /// Живой граф редактора (копия нод + позиции).
@@ -87,6 +92,10 @@ pub struct PanelState {
     /// внутренние рёбра + класс графа (фильтр при вставке в другой граф).
     /// Живёт вне ассета — переживает смену графа (вставка кросс-граф).
     pub clipboard: Option<NodeClipboard>,
+    /// Кадр, для которого верхний холст под курсором принимает клавиши.
+    pub(crate) shortcut_frame: Option<u64>,
+    /// Применяется при отрисовке графа внутри снимка undo.
+    pub(crate) pending_node_action: Option<(u64, NodeAction)>,
     /// Счётчик вставок подряд: позиции каждой следующей вставки смещаются
     /// дальше, чтобы вставки не ложились друг на друга.
     pub paste_count: u32,
@@ -103,9 +112,8 @@ pub struct PanelState {
     /// Счётчик правок графа: в ключе превью — кадр пересчитывается после
     /// каждой структурной/значенческой правки (*changed в body_ui).
     pub mat_preview_seq: u64,
-    /// «Упорядочить» в этом кадре: show_core пишет отдельный undo-шаг,
-    /// не сливая раскладку с предыдущим драгом/правкой.
-    pub arrange_in_frame: bool,
+    /// Раскладка и команды над выделением не сливаются с предыдущей правкой.
+    pub separate_undo_step: bool,
     /// Стек drill-down функций (волна .gsf-2): даблклик FunctionCall
     /// открывает тело .gsf в этой же панели; кадры — снапшоты вызывающих
     /// графов на момент входа.
@@ -260,13 +268,15 @@ impl Default for PanelState {
             render_state: shader_graph::SgRenderState::default(),
             probe: None,
             clipboard: None,
+            shortcut_frame: None,
+            pending_node_action: None,
             paste_count: 0,
             minimap_on: false,
             minimap_pan: None,
             mat_preview_on: false,
             preview_mesh: graphon_render::mesh::MeshId::SPHERE,
             mat_preview_seq: 0,
-            arrange_in_frame: false,
+            separate_undo_step: false,
             fn_drill: Vec::new(),
             fn_reentry: std::collections::BTreeMap::new(),
         }
@@ -366,6 +376,8 @@ impl PanelState {
     /// Залить snarl списком нод/рёбер (основной вид или внутренности
     /// подграфа — SG10c).
     pub(crate) fn load_snarl_from(&mut self, nodes: &[SgNode], edges: &[shader_graph::SgEdge]) {
+        self.pending_node_action = None;
+        self.shortcut_frame = None;
         self.snarl = Snarl::new();
         for n in nodes {
             self.snarl
@@ -542,29 +554,50 @@ impl PanelState {
         from_base.max(from_snarl) + 1
     }
 
-    /// Выделенные ноды + рёбра с обоими концами в выделении как буфер.
-    /// Ноды-подграфы не путешествуют (их записи остаются в исходном .gsg).
-    pub(crate) fn extract_selection(&self) -> Option<NodeClipboard> {
-        let ids: Vec<u64> = self
-            .selected
+    /// Подграф привязан к исходному .gsg, а выход каждой стадии уникален.
+    pub(crate) fn copyable_selection(&self) -> impl Iterator<Item = &egui_snarl::Node<SgNode>> {
+        self.selected
             .iter()
-            .filter_map(|&i| self.snarl.get_node(egui_snarl::NodeId(i)).map(|n| n.id))
-            .collect();
-        let ids = with_repeat_partners(&self.snarl, &ids);
+            .filter_map(|&i| self.snarl.get_node_info(egui_snarl::NodeId(i)))
+            .filter(|n| {
+                !matches!(
+                    n.value.kind,
+                    SgNodeKind::Subgraph { .. }
+                        | SgNodeKind::SurfaceOutput
+                        | SgNodeKind::VolumeOutput
+                        | SgNodeKind::DecalOutput
+                        | SgNodeKind::MaterialPassOutput { .. }
+                        | SgNodeKind::GlassOutput
+                        | SgNodeKind::PostOutput
+                        | SgNodeKind::SkyOutput
+                        | SgNodeKind::ComputeOutput
+                        | SgNodeKind::ParticleOutput
+                        | SgNodeKind::VertexOutput
+                        | SgNodeKind::FreeVertexOutput
+                        | SgNodeKind::FunctionOutput { .. }
+                        | SgNodeKind::FreeOutput { .. }
+                )
+            })
+    }
+
+    /// Выделенные ноды + рёбра с обоими концами в выделении как буфер.
+    pub(crate) fn extract_selection(&self) -> Option<NodeClipboard> {
+        let ids: Vec<u64> = self.copyable_selection().map(|n| n.value.id).collect();
         if ids.is_empty() {
             return None;
         }
+        let ids = with_repeat_partners(&self.snarl, &ids);
+        let in_sel = |id: u64| ids.binary_search(&id).is_ok();
         let nodes: Vec<SgNode> = self
             .snarl
-            .nodes()
-            .filter(|n| ids.contains(&n.id))
-            .filter(|n| !matches!(n.kind, SgNodeKind::Subgraph { .. }))
-            .cloned()
+            .nodes_pos()
+            .filter(|(_, n)| in_sel(n.id))
+            // Перетаскивание обновляет позицию в snarl, а не в SgNode.
+            .map(|(pos, n)| SgNode {
+                pos: [pos.x, pos.y],
+                ..n.clone()
+            })
             .collect();
-        if nodes.is_empty() {
-            return None;
-        }
-        let in_sel = |id: u64| ids.contains(&id);
         let edges: Vec<shader_graph::SgEdge> = self
             .snarl
             .wires()
@@ -591,26 +624,21 @@ impl PanelState {
     /// Вставить буфер: свежие id (глобальный next_node_id — вставка внутри
     /// подграфа не должна коллидировать с основным списком), смещение
     /// позиций, внутренние рёбра; выделение переходит на вставленное.
-    pub(crate) fn insert_clipboard(&mut self, cb: &NodeClipboard, offset: f32) {
-        if cb.kind != self.kind {
-            log::warn!(
-                "вставка нод: класс буфера {:?} ≠ классу графа {:?} — пропуск",
-                cb.kind,
-                self.kind
-            );
-            return;
-        }
+    fn insert_clipboard(&mut self, cb: &NodeClipboard, offset: egui::Vec2) {
+        debug_assert_eq!(cb.kind, self.kind);
         let mut next = self.next_node_id();
         // SgNode.id → (fresh id, NodeId snarl) — рёбра шьём напрямую.
         let mut id_map: HashMap<u64, (u64, egui_snarl::NodeId)> = HashMap::new();
+        self.selected.clear();
         for n in &cb.nodes {
             let fresh = next;
             next += 1;
             let mut node = n.clone();
             node.id = fresh;
-            node.pos = [n.pos[0] + offset, n.pos[1] + offset];
-            let pos = egui::pos2(node.pos[0], node.pos[1]);
+            let pos = egui::Pos2::from(n.pos) + offset;
+            node.pos = pos.into();
             let nid = self.snarl.insert_node(pos, node);
+            self.selected.push(nid.0);
             id_map.insert(n.id, (fresh, nid));
         }
         // Зона вставленной пары = свежий id её Input; общий zone исходного
@@ -655,46 +683,89 @@ impl PanelState {
                 },
             );
         }
-        self.selected = id_map.values().map(|(_, nid)| nid.0).collect();
         self.dirty = true;
     }
 
-    /// Ctrl+C над холстом: выделение → буфер (режим инстанса — read-only,
-    /// копия допустима).
+    fn store_clipboard(&mut self, cb: NodeClipboard) {
+        self.clipboard = Some(cb);
+        self.paste_count = 0;
+    }
+
     pub(crate) fn copy_selection(&mut self) {
         if let Some(cb) = self.extract_selection() {
-            self.clipboard = Some(cb);
-            self.paste_count = 0;
+            self.store_clipboard(cb);
         }
     }
 
-    /// Ctrl+V: вставка буфера со нарастающим смещением.
-    pub(crate) fn paste_selection(&mut self) {
-        let Some(cb) = self.clipboard.clone() else {
-            return;
+    /// Удаляем только то, что попало в новый буфер, включая партнёров Repeat.
+    pub(crate) fn cut_selection(&mut self) -> bool {
+        let Some(cb) = self.extract_selection() else {
+            return false;
         };
+        let ids: Vec<_> = cb.nodes.iter().map(|n| n.id).collect();
+        self.store_clipboard(cb);
+        self.remove_selection(&ids);
+        true
+    }
+
+    pub(crate) fn can_paste(&self) -> bool {
+        self.clipboard
+            .as_ref()
+            .is_some_and(|cb| cb.kind == self.kind)
+    }
+
+    /// Ctrl+V: вставка буфера с нарастающим смещением.
+    pub(crate) fn paste_selection(&mut self) -> bool {
+        if !self.can_paste() {
+            return false;
+        }
+        let cb = self.clipboard.take().expect("совместимый буфер");
         self.paste_count += 1;
-        self.insert_clipboard(&cb, 40.0 * self.paste_count as f32);
+        self.insert_clipboard(&cb, egui::Vec2::splat(40.0 * self.paste_count as f32));
+        self.clipboard = Some(cb);
+        true
     }
 
     /// Ctrl+D: дубль выделения рядом (буфер обмена не трогаем).
-    pub(crate) fn duplicate_selection(&mut self) {
+    pub(crate) fn duplicate_selection(&mut self) -> bool {
         let Some(cb) = self.extract_selection() else {
-            return;
+            return false;
         };
-        self.insert_clipboard(&cb, 40.0);
+        self.insert_clipboard(&cb, egui::Vec2::splat(40.0));
+        true
     }
 
-    /// Delete над холстом: удалить выделенные ноды. Удаление строго по
-    /// SgNode.id с поиском свежего NodeId на каждую итерацию: NodeId —
-    /// плоский индекс Vec и сдвигается при remove_node.
-    pub(crate) fn delete_selection(&mut self) {
+    /// Shift+D: верхний копируемый узел выделения (при равенстве — левый) под курсором.
+    pub(crate) fn duplicate_selection_at(&mut self, cursor: egui::Pos2) -> bool {
+        let Some(cb) = self.extract_selection() else {
+            return false;
+        };
+        // Неявно добавленный напарник Repeat следует за выделением, а не задаёт якорь.
+        let anchor = self
+            .copyable_selection()
+            .map(|n| n.pos)
+            .min_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
+        let Some(anchor) = anchor else { return false };
+        self.insert_clipboard(&cb, cursor - anchor);
+        true
+    }
+
+    /// Delete не меняет буфер обмена.
+    pub(crate) fn delete_selection(&mut self) -> bool {
         let ids: Vec<u64> = self
             .selected
             .iter()
             .filter_map(|&i| self.snarl.get_node(egui_snarl::NodeId(i)).map(|n| n.id))
             .collect();
-        remove_sg_nodes(&mut self.snarl, &ids);
+        if ids.is_empty() {
+            return false;
+        }
+        self.remove_selection(&ids);
+        true
+    }
+
+    fn remove_selection(&mut self, ids: &[u64]) {
+        remove_sg_nodes(&mut self.snarl, ids);
         self.selected.clear();
         self.dirty = true;
     }
@@ -869,10 +940,54 @@ impl PanelState {
         self.generated_with(&[])
     }
 
-    /// То же с телами функций (SG24a): free_source резолвит FunctionCall
-    /// по имени графа — панели нужен список графов .gsf из мира.
+    /// Тела без идентификаторов применимы только к Free (по имени).
     pub fn generated_with(&self, fns: &[ShaderGraph]) -> (String, Option<String>) {
-        let g = self.model();
+        Self::source(
+            &self.model(),
+            SourceMode::Preview,
+            fns,
+            &shader_graph::NoFnSource,
+        )
+    }
+
+    /// Экспорт с подстановкой значений констант вместо слотов sg_params.
+    pub fn export_source(&self) -> (String, Option<String>) {
+        self.export_source_with(&[])
+    }
+
+    pub fn export_source_with(&self, fns: &[ShaderGraph]) -> (String, Option<String>) {
+        Self::source(
+            &self.model(),
+            SourceMode::Export,
+            fns,
+            &shader_graph::NoFnSource,
+        )
+    }
+
+    /// Free ищет функции по имени, шаблонные графы — по UID и пути, как в рендере.
+    pub(super) fn source_in_world(
+        g: &ShaderGraph,
+        world: &World,
+        mode: SourceMode,
+    ) -> (String, Option<String>) {
+        if g.kind == SgKind::Free {
+            return Self::source(g, mode, &fn_graphs(world), &shader_graph::NoFnSource);
+        }
+        let entries = world.fn_frame_entries();
+        Self::source(
+            g,
+            mode,
+            &[],
+            &graphon_render::snapshot::FrameFnSource(&entries),
+        )
+    }
+
+    fn source(
+        g: &ShaderGraph,
+        mode: SourceMode,
+        fns: &[ShaderGraph],
+        resolver: &dyn shader_graph::SgFnSource,
+    ) -> (String, Option<String>) {
         // Свободный граф (SG20a): шаблона нет — свой кодоген. С вершинной
         // стадией (SG24f) граф собирается КАК МАТЕРИАЛ (free_source_surface):
         // тело уходит в %SG% и %SG_VS% mesh.wgsl — standalone free_source
@@ -887,9 +1002,9 @@ impl PanelState {
                     Ok((t, _)) => t.to_string(),
                     Err(reason) => return (String::new(), Some(reason)),
                 };
-                graphon_render::shader_graph_universal::free_source_surface(&g, &tpl, fns)
+                graphon_render::shader_graph_universal::free_source_surface(g, &tpl, fns)
             } else {
-                graphon_render::shader_graph_universal::free_source(&g, fns)
+                graphon_render::shader_graph_universal::free_source(g, fns)
             };
             return match src {
                 Ok(src) => {
@@ -899,79 +1014,32 @@ impl PanelState {
                 Err(reason) => (String::new(), Some(reason)),
             };
         }
-        // Функция (SG19) сама не рендерится: тело встраивается в вызывающий
-        // граф через FunctionCall (раньше здесь паниковал template_for).
-        if g.kind == shader_graph::SgKind::Function {
-            return (
-                String::new(),
-                Some(
+        if g.kind == SgKind::Function {
+            let reason = match mode {
+                SourceMode::Preview => {
                     "у функции нет своего WGSL — тело видно в вызывающем графе (узел FunctionCall)"
-                        .into(),
-                ),
-            );
-        }
-        let (template, _) = match shader_graph::template_for(g.kind) {
-            Ok(t) => t,
-            Err(reason) => return (String::new(), Some(reason)),
-        };
-        match shader_graph::fragment_source(template, Some(&g)) {
-            Ok(src) => {
-                let err = shader_graph::validate_wgsl(&src).err();
-                (src, err)
-            }
-            Err(e) => (String::new(), Some(e.to_string())),
-        }
-    }
-
-    /// WGSL для экспорта в рукописный шейдер (SG17a): константы-слоты
-    /// инлайнятся литералами — сырой шейдер получает нулевую страницу
-    /// sg_params, чтения страницы дали бы нули (и ломают реверс-импорт).
-    pub fn export_source(&self) -> (String, Option<String>) {
-        self.export_source_with(&[])
-    }
-
-    /// Экспорт с телами функций (SG24a): свободный граф экспортится своим
-    /// кодогеном `free_source` (константы остаются декларациями —
-    /// реимпорт их подхватывает), у функции своего WGSL нет. С вершинной
-    /// стадией (SG24f) экспорт — сборка материала (тело в %SG_VS%).
-    pub fn export_source_with(&self, fns: &[ShaderGraph]) -> (String, Option<String>) {
-        let g = self.model();
-        if g.kind == shader_graph::SgKind::Free {
-            let has_vs = g
-                .nodes
-                .iter()
-                .any(|n| matches!(n.kind, SgNodeKind::FreeVertexOutput));
-            let src = if has_vs {
-                let tpl = match shader_graph::template_for(shader_graph::SgKind::Surface) {
-                    Ok((t, _)) => t.to_string(),
-                    Err(reason) => return (String::new(), Some(reason)),
-                };
-                graphon_render::shader_graph_universal::free_source_surface(&g, &tpl, fns)
-            } else {
-                graphon_render::shader_graph_universal::free_source(&g, fns)
-            };
-            return match src {
-                Ok(src) => {
-                    let err = shader_graph::validate_wgsl(&src).err();
-                    (src, err)
                 }
-                Err(reason) => (String::new(), Some(reason)),
-            };
-        }
-        if g.kind == shader_graph::SgKind::Function {
-            return (
-                String::new(),
-                Some(
+                SourceMode::Export => {
                     "функция экспортируется как .gsf (YAML), а не .wgsl — тело встраивается вызовом"
-                        .into(),
-                ),
-            );
+                }
+            };
+            return (String::new(), Some(reason.into()));
         }
         let (template, _) = match shader_graph::template_for(g.kind) {
             Ok(t) => t,
             Err(reason) => return (String::new(), Some(reason)),
         };
-        match shader_graph::fragment_source_export(template, &g, &shader_graph::NoFnSource) {
+        let result = match mode {
+            SourceMode::Preview => shader_graph::fragment_source_with(
+                template,
+                g,
+                &g.resolve_statics(&Default::default()),
+                resolver,
+                &shader_graph::SgCustomParams::default(),
+            ),
+            SourceMode::Export => shader_graph::fragment_source_export(template, g, resolver),
+        };
+        match result {
             Ok(src) => {
                 let err = shader_graph::validate_wgsl(&src).err();
                 (src, err)
@@ -988,8 +1056,8 @@ impl PanelState {
         // рантайм). У функции своего WGSL нет (тело встраивается вызовом) —
         // вместо кодогена проверяется сигнатура (волна .gsf-2).
         if g.kind != shader_graph::SgKind::Function {
-            let fns = fn_graphs(world);
-            let (_, err) = self.generated_with(&fns);
+            world.autoload_fn_deps(&g, self.loaded.as_deref().unwrap_or(&self.name));
+            let (_, err) = Self::source_in_world(&g, world, SourceMode::Preview);
             if let Some(e) = err {
                 return Err(format!("сохранение: граф не генерируется — {e}"));
             }
@@ -1146,13 +1214,15 @@ pub(crate) fn fn_graphs(world: &World) -> Vec<ShaderGraph> {
 /// Экспорт сгенерированного WGSL (SG14c): рядом с .gsg появляется
 /// <stem>.wgsl — его можно править текстом и импортировать обратно
 /// («Импорт как граф»). Для несохранённого графа — ошибка.
-pub(crate) fn export_wgsl(panel: &PanelState, fns: &[ShaderGraph]) -> Result<String, String> {
+pub(crate) fn export_wgsl(panel: &PanelState, world: &mut World) -> Result<String, String> {
     let rel = panel
         .loaded
         .as_deref()
         .filter(|r| !r.is_empty())
         .ok_or_else(|| "экспорт: сначала сохрани .gsg (Ctrl+S)".to_string())?;
-    let (src, err) = panel.export_source_with(fns);
+    let graph = panel.model();
+    world.autoload_fn_deps(&graph, rel);
+    let (src, err) = PanelState::source_in_world(&graph, world, SourceMode::Export);
     if let Some(e) = err {
         return Err(format!("экспорт: граф не генерируется — {e}"));
     }

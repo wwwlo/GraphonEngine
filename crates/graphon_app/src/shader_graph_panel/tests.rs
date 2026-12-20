@@ -874,7 +874,10 @@ fn repeat_pair_spawn_clipboard_duplicate_delete() {
     assert_eq!(panel.snarl.nodes().count(), 2);
     // Дубль по одному Output тоже создаёт полную новую зону.
     panel.selected = vec![pair[1].0];
-    panel.duplicate_selection();
+    let cursor = egui::pos2(-221.5, 87.0);
+    assert!(panel.duplicate_selection_at(cursor));
+    assert!(panel.snarl.nodes_pos().any(|(pos, node)|
+        matches!(node.kind, SgNodeKind::RepeatOutput { .. }) && pos == cursor));
     assert_eq!(panel.snarl.nodes().count(), 4);
     assert_eq!(
         panel
@@ -977,6 +980,58 @@ fn repeat_zone_rect_follows_wires_not_initial_sources() {
     }
 }
 
+#[test]
+fn clipboard_skips_unique_outputs_and_their_wires() {
+    let mut panel = PanelState::default();
+    panel.ensure_blank();
+    panel.selected = vec![0];
+    assert!(!panel.duplicate_selection());
+    assert!(!panel.duplicate_selection_at(egui::Pos2::ZERO));
+    assert!(!panel.paste_selection());
+    assert!(!panel.dirty);
+    let add = panel
+        .snarl
+        .insert_node(egui::Pos2::ZERO, SgNode::new(2, [0.0; 2], SgNodeKind::Add));
+    panel.snarl.connect(
+        OutPinId {
+            node: add,
+            output: 0,
+        },
+        InPinId {
+            node: egui_snarl::NodeId(0),
+            input: 0,
+        },
+    );
+    panel.selected.push(add.0);
+    let cb = panel.extract_selection().unwrap();
+    assert_eq!(cb.nodes.len(), 1);
+    assert_eq!(cb.nodes[0].id, 2);
+    assert!(cb.edges.is_empty());
+    let cursor = egui::pos2(-140.5, 85.25);
+    assert!(panel.duplicate_selection_at(cursor));
+    assert_eq!(panel.selected.len(), 1);
+    let cloned = egui_snarl::NodeId(panel.selected[0]);
+    assert_eq!(panel.snarl.get_node_info(cloned).unwrap().pos, cursor);
+    assert_eq!(panel.snarl.wires().count(), 1);
+    assert!(panel.delete_selection());
+    panel.selected = vec![0, add.0];
+    assert!(panel.cut_selection());
+    assert_eq!(panel.snarl.nodes().count(), 1);
+    assert!(matches!(
+        panel.snarl[egui_snarl::NodeId(0)].kind,
+        SgNodeKind::SurfaceOutput
+    ));
+    panel.selected = vec![0];
+    panel.dirty = false;
+    assert!(!panel.cut_selection());
+    assert!(!panel.dirty);
+    assert_eq!(panel.clipboard.as_ref().unwrap().nodes[0].id, 2);
+    assert!(panel.paste_selection());
+    assert_eq!(panel.selected.len(), 1);
+    assert!(panel.delete_selection());
+    assert_eq!(panel.snarl.nodes().count(), 1);
+}
+
 /// Вставка буфера в граф другого класса отклоняется (как фильтр палитры).
 #[test]
 fn clipboard_kind_mismatch_rejected() {
@@ -996,7 +1051,9 @@ fn clipboard_kind_mismatch_rejected() {
     let mut cb = panel.clipboard.clone().expect("буфер есть");
     cb.kind = SgKind::Post;
     panel.clipboard = Some(cb);
-    panel.paste_selection();
+    assert!(!panel.paste_selection());
+    assert_eq!(panel.paste_count, 0);
+    assert!(!panel.dirty);
     assert_eq!(panel.snarl.nodes().count(), 1, "чужой класс не вставлен");
 }
 
@@ -1685,13 +1742,335 @@ fn arrange_button_visible_both_containers() {
                     })
                     .collect();
             }
-            for needle in ["Упорядочить", "Экспорт в .wgsl"] {
+            for needle in [
+                "Копировать",
+                "Вставить",
+                "Дублировать",
+                "Упорядочить",
+                "Экспорт в .wgsl",
+            ] {
                 assert!(
                     texts.iter().any(|text| text.contains(needle)),
                     "«{needle}» не виден (docked={docked}, screen={screen:?}): {texts:?}"
                 );
             }
         }
+    }
+}
+
+fn clipboard_canvas_session(
+    docked: bool,
+) -> (EditorSession, egui_snarl::NodeId, egui_snarl::NodeId) {
+    use egui::pos2;
+    let mut session = crate::editor::test_session();
+    session.shader_editor_open = true;
+    session.shader_editor_docked = docked;
+    session.shader_editing = Some(String::new());
+    let panel = &mut session.shader_panel;
+    panel.load_from(ShaderGraph::new_surface("Буфер"), "");
+    panel.details_open = false;
+    panel.blackboard_open = false;
+    panel.palette_open = false;
+    panel.previews_on = false;
+    panel.minimap_on = false;
+    panel.mat_preview_on = false;
+    // Координаты после перетаскивания отличаются от сохранённых в .gsg.
+    let a = panel.snarl.insert_node(
+        pos2(-180.0, 100.0),
+        SgNode::new(2, [0.0; 2], SgNodeKind::Add),
+    );
+    let b = panel
+        .snarl
+        .insert_node(pos2(80.0, 100.0), SgNode::new(3, [0.0; 2], SgNodeKind::Add));
+    assert!(panel.snarl.connect(
+        OutPinId { node: a, output: 0 },
+        InPinId { node: b, input: 0 }
+    ));
+
+    (session, a, b)
+}
+
+fn shader_graph_test_frame(
+    ctx: &egui::Context,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &crate::content_browser::PreviewStore,
+    events: Vec<egui::Event>,
+) -> Vec<egui::epaint::ClippedShape> {
+    use egui::vec2;
+    let docked = session.shader_editor_docked;
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            vec2(1280.0, 720.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    let mut full = ctx.run_ui(raw, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            if docked {
+                super::docked_ui(ui, world, session, previews);
+            } else {
+                super::show(ui, world, session, previews);
+            }
+        });
+    });
+    full.textures_delta.clear();
+    full.shapes
+}
+
+#[test]
+fn clipboard_shift_d_places_selection_under_pointer_in_both_containers() {
+    use crate::editor_hotkeys::{match_action, Chord};
+    use egui::{pos2, vec2, Event, Modifiers, PointerButton};
+    use winit::keyboard::KeyCode;
+
+    for docked in [true, false] {
+        let (mut session, a, b) = clipboard_canvas_session(docked);
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        let previews = crate::content_browser::PreviewStore::default();
+        let mut world = World::new();
+        let mut frame = |session: &mut EditorSession, events| {
+            shader_graph_test_frame(&ctx, &mut world, session, &previews, events)
+        };
+        let queue = |session: &mut EditorSession, shift: bool| {
+            let chord = Chord::key(KeyCode::KeyD, !shift, shift, false);
+            queue_node_shortcut(session, &ctx, chord, match_action(chord, None, false))
+        };
+        for _ in 0..3 {
+            frame(&mut session, vec![]);
+        }
+        assert!(!queue(&mut session, true), "no pointer");
+        let (initial, rect) = session.shader_panel.canvas_view.unwrap();
+        for (x, modifiers) in [(-120.0, Modifiers::NONE), (140.0, Modifiers::SHIFT)] {
+            let pos = initial * pos2(x, 112.0);
+            let click = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            frame(
+                &mut session,
+                vec![
+                    Event::ModifiersChanged(modifiers),
+                    Event::PointerMoved(pos),
+                    click(true),
+                ],
+            );
+            frame(&mut session, vec![click(false)]);
+        }
+        assert_eq!(session.shader_panel.selected, [a.0, b.0]);
+        session.shader_panel.minimap_pan = Some(vec2(19.0, -13.0));
+        let cursor = rect.center() + vec2(37.0, -21.0);
+        frame(
+            &mut session,
+            vec![
+                Event::ModifiersChanged(Modifiers::NONE),
+                Event::PointerMoved(cursor),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, 100.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let (view, _) = session.shader_panel.canvas_view.unwrap();
+        assert_ne!(view.scaling, initial.scaling);
+        assert_ne!(view.translation, initial.translation);
+        assert!(queue(&mut session, true), "Shift+D, docked={docked}");
+        frame(&mut session, vec![]);
+        let panel = &session.shader_panel;
+        assert_eq!(panel.snarl.nodes().count(), 5);
+        assert_eq!(panel.snarl.wires().count(), 2);
+        let view = panel.canvas_view.unwrap().0;
+        let pos = |idx| {
+            panel
+                .snarl
+                .get_node_info(egui_snarl::NodeId(idx))
+                .unwrap()
+                .pos
+        };
+        let first = pos(panel.selected[0]);
+        assert!((view * first - cursor).length() < 0.01, "docked={docked}");
+        assert!((pos(panel.selected[1]) - first - (pos(b.0) - pos(a.0))).length() < 0.01);
+        assert!(panel.clipboard.is_none());
+        assert!(queue(&mut session, false), "Ctrl+D still duplicates nearby");
+        frame(&mut session, vec![]);
+        let panel = &session.shader_panel;
+        assert_eq!(
+            panel
+                .snarl
+                .get_node_info(egui_snarl::NodeId(panel.selected[0]))
+                .unwrap()
+                .pos,
+            first + vec2(40.0, 40.0)
+        );
+        let outside = pos2(rect.min.x + 5.0, rect.min.y - 5.0);
+        frame(&mut session, vec![Event::PointerMoved(outside)]);
+        assert!(!queue(&mut session, true), "toolbar");
+        let shapes = frame(&mut session, vec![]);
+        let name = shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) if t.galley.job.text == "Буфер" => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                }
+                _ => None,
+            })
+            .expect("visible graph name field");
+        let click = |pressed| Event::PointerButton {
+            pos: name,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut session, vec![Event::PointerMoved(name), click(true)]);
+        frame(
+            &mut session,
+            vec![click(false), Event::PointerMoved(cursor)],
+        );
+        assert!(ctx.egui_wants_keyboard_input());
+        assert!(!queue(&mut session, true), "text input");
+        assert_eq!(session.shader_panel.snarl.nodes().count(), 7);
+    }
+}
+
+#[test]
+fn clipboard_buttons_edit_canvas_selection_both_containers() {
+    use egui::{pos2, Event, Modifiers, PointerButton};
+
+    for docked in [true, false] {
+        let (mut session, a, b) = clipboard_canvas_session(docked);
+        let mut world = World::new();
+        let previews = crate::content_browser::PreviewStore::default();
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut frame = |session: &mut EditorSession, events| {
+            shader_graph_test_frame(&ctx, &mut world, session, &previews, events)
+        };
+        for _ in 0..3 {
+            frame(&mut session, vec![]);
+        }
+        let mut click = |session: &mut EditorSession, pos, modifiers| {
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            frame(
+                session,
+                vec![
+                    Event::ModifiersChanged(modifiers),
+                    Event::PointerMoved(pos),
+                    button(true),
+                ],
+            );
+            frame(session, vec![button(false)]);
+            frame(session, vec![])
+        };
+        let transform = session.shader_panel.canvas_view.unwrap().0;
+        click(
+            &mut session,
+            transform * pos2(-120.0, 112.0),
+            Modifiers::NONE,
+        );
+        let mut shapes = click(
+            &mut session,
+            transform * pos2(140.0, 112.0),
+            Modifiers::SHIFT,
+        );
+        assert_eq!(session.shader_panel.selected, [a.0, b.0], "docked={docked}");
+        for (label, count) in [("Копировать", 3), ("Вставить (2)", 5), ("Дублировать", 7)]
+        {
+            let pos = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t) if t.galley.job.text == label => {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("нет кнопки {label}, docked={docked}"));
+            shapes = click(&mut session, pos, Modifiers::NONE);
+            let panel = &session.shader_panel;
+            assert_eq!(
+                panel.snarl.nodes().count(),
+                count,
+                "{label}, docked={docked}"
+            );
+            assert_eq!(panel.snarl.wires().count(), (count - 1) / 2);
+            assert_eq!(panel.dirty, count > 3);
+            assert_eq!(panel.selected, [count - 2, count - 1]);
+            assert_eq!(
+                panel.clipboard.as_ref().unwrap().nodes[0].pos,
+                [-180.0, 100.0]
+            );
+        }
+        let last = session
+            .shader_panel
+            .snarl
+            .get_node(egui_snarl::NodeId(5))
+            .unwrap();
+        assert_eq!(last.pos, [-100.0, 180.0]);
+
+        // Хоткей вне холста не срабатывает ни сразу, ни при возврате курсора.
+        use crate::editor_hotkeys::{match_action, Chord};
+        use winit::keyboard::KeyCode;
+        let queue = |session: &mut EditorSession, key, ctrl| {
+            let chord = Chord::key(key, ctrl, false, false);
+            queue_node_shortcut(session, &ctx, chord, match_action(chord, None, false))
+        };
+        assert!(!queue(&mut session, KeyCode::KeyD, true));
+        assert!(!queue(&mut session, KeyCode::KeyX, false));
+        assert!(!queue(&mut session, KeyCode::Delete, false));
+        frame(&mut session, vec![]);
+        let center = session.shader_panel.canvas_view.unwrap().1.center();
+        frame(&mut session, vec![Event::PointerMoved(center)]);
+        assert_eq!(session.shader_panel.snarl.nodes().count(), 7);
+        for key in [KeyCode::KeyC, KeyCode::KeyV, KeyCode::KeyD] {
+            assert!(queue(&mut session, key, true), "{key:?}, docked={docked}");
+            frame(&mut session, vec![]);
+        }
+        assert_eq!(session.shader_panel.snarl.nodes().count(), 11);
+        assert_eq!(
+            session.shader_panel.clipboard.as_ref().unwrap().nodes[0].pos,
+            [-100.0, 180.0]
+        );
+        for ctrl in [false, true] {
+            assert!(queue(&mut session, KeyCode::KeyX, ctrl));
+            frame(&mut session, vec![]);
+            let panel = &session.shader_panel;
+            assert!(panel.selected.is_empty());
+            assert_eq!(panel.snarl.nodes().count(), 9);
+            assert_eq!(panel.snarl.wires().count(), 4);
+            assert_eq!(panel.clipboard.as_ref().unwrap().edges.len(), 1);
+            assert_eq!(panel.paste_count, 0);
+            assert!(queue(&mut session, KeyCode::KeyV, true));
+            frame(&mut session, vec![]);
+            assert_eq!(session.shader_panel.selected.len(), 2);
+            assert_eq!(session.shader_panel.snarl.wires().count(), 5);
+        }
+        let copied = session.shader_panel.clipboard.as_ref().unwrap().nodes[0].id;
+        assert!(queue(&mut session, KeyCode::Delete, false));
+        frame(&mut session, vec![]);
+        frame(&mut session, vec![]);
+        assert!(session.shader_panel.selected.is_empty());
+        assert_eq!(session.shader_panel.snarl.nodes().count(), 9);
+        assert_eq!(
+            session.shader_panel.clipboard.as_ref().unwrap().nodes[0].id,
+            copied
+        );
+        session.undo(&mut world);
+        assert_eq!(session.shader_panel.snarl.nodes().count(), 11);
+        session.undo(&mut world);
+        assert_eq!(session.shader_panel.snarl.nodes().count(), 9);
+        session.undo(&mut world);
+        assert_eq!(session.shader_panel.snarl.nodes().count(), 11);
     }
 }
 
@@ -4776,6 +5155,70 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     assert_eq!(g2.kind, SgKind::Free);
 }
 
+#[test]
+fn surface_save_resolves_oren_nayar_function_before_validation() {
+    let root = std::env::temp_dir().join(format!("ge_sg_oren_{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _temp = TempDir(root.clone());
+    let assets =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/shader_graphs");
+    let file = root.join("oren.gsg");
+    let rel = file.to_string_lossy().replace('\\', "/");
+    let function = root.join("oren.gsf");
+    let path = function.to_string_lossy().replace('\\', "/");
+    let original = std::fs::read_to_string(assets.join("oren_nayar_cook_torrance.gsg"))
+        .unwrap()
+        .replace(
+            "shader_graphs/functions/oren_nayar_cook_torrance.gsf",
+            &path,
+        );
+    std::fs::write(&file, &original).unwrap();
+    let mut panel = PanelState::default();
+    panel.ensure_loaded(&rel);
+    let mut graph = panel.model();
+    let output = graph
+        .nodes
+        .iter_mut()
+        .find(|n| matches!(n.kind, SgNodeKind::SurfaceOutput))
+        .unwrap();
+    output
+        .defaults
+        .insert("custom_lighting".into(), "1.0".into());
+    panel.load_from(graph, &rel);
+    let mut world = World::new();
+    let error = panel.save(&mut world).unwrap_err();
+    assert!(error.contains("oren.gsf"), "{error}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+
+    std::fs::copy(
+        assets.join("functions/oren_nayar_cook_torrance.gsf"),
+        function,
+    )
+    .unwrap();
+    panel.save(&mut world).unwrap();
+    panel.reload();
+    let saved = panel.model();
+    assert!(saved.nodes.iter().any(|n| n
+        .defaults
+        .get("custom_lighting")
+        .is_some_and(|v| v == "1.0")));
+    assert_eq!(world.shader_functions.len(), 1);
+    let (src, err) = PanelState::source_in_world(&saved, &world, SourceMode::Preview);
+    assert!(err.is_none(), "{err:?}");
+    assert!(src.contains("let sg_shading_model = 1.0;"));
+    let mut export_world = World::new();
+    export_wgsl(&panel, &mut export_world).unwrap();
+    let exported = std::fs::read_to_string(file.with_extension("wgsl")).unwrap();
+    assert!(exported.contains("fn sg_fn_"));
+    shader_graph::validate_wgsl(&exported).unwrap();
+}
+
 /// SG24a: «Сохранить» не пишет граф, который не генерируется в валидный
 /// WGSL — до записи возвращается Err с причиной.
 #[test]
@@ -6076,6 +6519,151 @@ mod palette_guard {
         }
         let (first, last) = (widths[0], widths[widths.len() - 1]);
         assert!(last <= first + 1.0, "окно растёт по кадрам: {widths:?}");
+    }
+
+    #[test]
+    fn one_minus_is_findable_in_palette_and_canvas_menu() {
+        use egui::{pos2, Event, Modifiers, PointerButton};
+        use shader_graph::SgKind;
+
+        const TITLE: &str = "Инвертировать (1 − x)";
+        let visible_row = |shapes: &[egui::epaint::ClippedShape], label: &str| {
+            shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Text(t) if t.galley.job.text == label => {
+                    let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                    clipped
+                        .clip_rect
+                        .expand(0.5)
+                        .contains_rect(rect)
+                        .then_some(rect.center())
+                }
+                _ => None,
+            })
+        };
+        let button = |pos, button, pressed| Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+
+        for docked in [true, false] {
+            for (kind, query) in [
+                (SgKind::Surface, "инвертировать"),
+                (SgKind::Glass, "1-x"),
+                (SgKind::Function, "One Minus"),
+            ] {
+                let mut session = crate::editor::test_session();
+                session.shader_editor_open = true;
+                session.shader_editor_docked = docked;
+                session.shader_editing = Some(String::new());
+                let graph = match kind {
+                    SgKind::Glass => {
+                        let mut graph = ShaderGraph::new_surface("Стекло");
+                        graph.kind = kind;
+                        graph.nodes[0].kind = SgNodeKind::GlassOutput;
+                        graph
+                    }
+                    SgKind::Function => ShaderGraph::new_function("Функция"),
+                    _ => ShaderGraph::new_surface("Граф"),
+                };
+                session.shader_panel.load_from(graph.clone(), "");
+                session.shader_panel.details_open = false;
+                session.shader_panel.blackboard_open = false;
+                session.shader_panel.minimap_on = false;
+                session.shader_panel.mat_preview_on = false;
+                session.shader_panel.previews_on = false;
+                session.shader_panel.palette_open = true;
+                session.shader_panel.palette_search = query.to_string();
+                let ctx = egui::Context::default();
+                ctx.all_styles_mut(|style| style.animation_time = 0.0);
+                let mut world = World::new();
+                let previews = crate::content_browser::PreviewStore::default();
+                let mut frame = |session: &mut EditorSession, events| {
+                    shader_graph_test_frame(&ctx, &mut world, session, &previews, events)
+                };
+                for _ in 0..3 {
+                    frame(&mut session, vec![]);
+                }
+                let shapes = frame(&mut session, vec![]);
+                assert!(
+                    visible_row(&shapes, "Инверсия цвета").is_none(),
+                    "поиск {query:?} не должен подменять OneMinus инверсией цвета"
+                );
+                let row = visible_row(&shapes, TITLE)
+                    .unwrap_or_else(|| panic!("палитра: {query:?}, {kind:?}, docked={docked}"));
+                frame(
+                    &mut session,
+                    vec![
+                        Event::PointerMoved(row),
+                        button(row, PointerButton::Primary, true),
+                    ],
+                );
+                frame(
+                    &mut session,
+                    vec![button(row, PointerButton::Primary, false)],
+                );
+                assert_eq!(
+                    session
+                        .shader_panel
+                        .snarl
+                        .nodes()
+                        .filter(|n| n.kind == SgNodeKind::OneMinus)
+                        .count(),
+                    1
+                );
+
+                // Новый холст: одноимённая нода из палитры не может быть
+                // принята за результат поиска в ПКМ-меню.
+                session.shader_panel.load_from(graph, "");
+                session.shader_panel.palette_open = false;
+                for _ in 0..2 {
+                    frame(&mut session, vec![]);
+                }
+                let rect = session.shader_panel.canvas_view.unwrap().1;
+                let bg = pos2(
+                    rect.min.x + 0.20 * rect.width(),
+                    rect.min.y + 0.16 * rect.height(),
+                );
+                frame(
+                    &mut session,
+                    vec![
+                        Event::PointerMoved(bg),
+                        button(bg, PointerButton::Secondary, true),
+                    ],
+                );
+                frame(
+                    &mut session,
+                    vec![button(bg, PointerButton::Secondary, false)],
+                );
+                frame(&mut session, vec![]);
+                frame(&mut session, vec![Event::Text(query.to_string())]);
+                let shapes = frame(&mut session, vec![]);
+                let row = visible_row(&shapes, TITLE)
+                    .unwrap_or_else(|| panic!("ПКМ: {query:?}, {kind:?}, docked={docked}"));
+                frame(
+                    &mut session,
+                    vec![
+                        Event::PointerMoved(row),
+                        button(row, PointerButton::Primary, true),
+                    ],
+                );
+                frame(
+                    &mut session,
+                    vec![button(row, PointerButton::Primary, false)],
+                );
+                assert_eq!(
+                    session
+                        .shader_panel
+                        .snarl
+                        .nodes()
+                        .filter(|n| n.kind == SgNodeKind::OneMinus)
+                        .count(),
+                    1,
+                    "создание из ПКМ: {query:?}, {kind:?}, docked={docked}"
+                );
+            }
+        }
     }
 
     /// Страж интерактивности меню добавления ноды: ПКМ по фону открывает

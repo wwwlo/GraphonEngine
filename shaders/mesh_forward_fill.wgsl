@@ -265,8 +265,7 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
     // Хвост SURFACE_EPILOGUE: в графовом блоке кодоген дописывает тот же
     // эпилог (sg_n/n_view) внутри маркеров — пост-маркерный эпилог читает
     // n_view в обоих случаях (запись gbuffer1, Э2 v2).
-    let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + geom_n * sg_normal.z);
-    let sg_n = select(geom_n, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));
+    let sg_n = resolve_surface_normal(geom_n, sg_tan, sg_bit, sg_normal);
     let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;
     let sg_translucency = object.params2.x;
     let sg_shading_model = 0.0;

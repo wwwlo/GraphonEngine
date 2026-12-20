@@ -14,6 +14,8 @@ params:
   range:
   - 0.5
   - 2.0
+- name: альфа мултип
+  default: 0.5
 - name: металичность
   default: 0.0
 - name: хороховатость
@@ -47,19 +49,19 @@ nodes:
     aniso: a16
 - id: 6
   pos:
-  - 239.84076
-  - -157.90811
+  - 254.08008
+  - -164.71811
   kind: param-scalar
   name: power
 - id: 7
   pos:
-  - 528.3282
-  - -274.17212
+  - 462.08453
+  - -305.12714
   kind: power
 - id: 9
   pos:
-  - 328.6665
-  - -305.6406
+  - 253.85616
+  - -316.7235
   kind: remap
   defaults:
     in_max: '0.5'
@@ -88,8 +90,8 @@ nodes:
   name: mult
 - id: 13
   pos:
-  - -142.80518
-  - -305.29877
+  - -297.29968
+  - -390.32657
   kind: constant-texture
   path: assets/Grass/Grass_export_Color.png
   clamp: true
@@ -100,8 +102,8 @@ nodes:
     aniso: a16
 - id: 14
   pos:
-  - -335.0
-  - -365.0
+  - -546.31396
+  - -330.2207
   kind: param-scalar
   name: alpha_mip_bias
 - id: 16
@@ -116,6 +118,17 @@ nodes:
   - -83.03717
   kind: param-scalar
   name: хороховатость
+- id: 18
+  pos:
+  - 203.80582
+  - -435.48157
+  kind: multiply
+- id: 19
+  pos:
+  - -59.11995
+  - -480.4481
+  kind: param-scalar
+  name: альфа мултип
 edges:
 - from_node: 5
   from_port: 0
@@ -153,8 +166,8 @@ edges:
   from_port: 0
   to_node: 7
   to_port: 1
-- from_node: 13
-  from_port: 1
+- from_node: 18
+  from_port: 0
   to_node: 9
   to_port: 0
 - from_node: 5
@@ -173,5 +186,13 @@ edges:
   from_port: 0
   to_node: 13
   to_port: 2
+- from_node: 13
+  from_port: 1
+  to_node: 18
+  to_port: 0
+- from_node: 19
+  from_port: 0
+  to_node: 18
+  to_port: 1
 render_state:
   cull: back

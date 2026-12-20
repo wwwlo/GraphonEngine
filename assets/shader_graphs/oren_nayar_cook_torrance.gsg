@@ -1,4 +1,4 @@
-version: 2
+version: 3
 kind: surface
 name: Oren-Nayar + Cook-Torrance
 params:
@@ -13,6 +13,9 @@ params:
   - 0.8
   - 0.8
   - 1.0
+- name: M_AO_M_S
+  default:
+    path: ''
 - name: Metallic
   default: 0.0
   range:
@@ -23,76 +26,74 @@ params:
   range:
   - 0.045
   - 1.0
+- name: albedo
+  default:
+    path: ''
 nodes:
 - id: 1
   pos:
-  - 4500.0
-  - 0.0
+  - 3208.4658
+  - 348.111
   kind: surface-output
   defaults:
-    custom_lighting: '2.0'
-- id: 2
-  pos:
-  - 0.0
-  - 0.0
-  kind: sample-texture
+    custom_lighting: '1.0'
 - id: 3
   pos:
-  - 0.0
-  - 190.0
+  - 793.9162
+  - 108.67068
   kind: param-color
   name: BaseColor
 - id: 4
   pos:
-  - 250.0
-  - 0.0
+  - 1032.524
+  - 51.397667
   kind: multiply
 - id: 5
   pos:
-  - 0.0
-  - 380.0
+  - 1024.5684
+  - 157.85526
   kind: param-scalar
   name: Roughness
 - id: 6
   pos:
-  - 0.0
-  - 570.0
+  - 1016.1526
+  - 213.81592
   kind: param-scalar
   name: Metallic
 - id: 7
   pos:
-  - 0.0
-  - 760.0
+  - 967.3703
+  - 432.63776
   kind: normal
 - id: 8
   pos:
-  - 0.0
-  - 950.0
+  - 1076.4657
+  - 846.11096
   kind: view-direction
 - id: 9
   pos:
-  - 0.0
-  - 1140.0
+  - 1076.4657
+  - 923.11096
   kind: sun-direction
 - id: 10
   pos:
-  - 0.0
-  - 1330.0
+  - 1076.4657
+  - 1095.111
   kind: sun-color
 - id: 11
   pos:
-  - 0.0
-  - 1520.0
+  - 836.4657
+  - 787.11096
   kind: world-pos
 - id: 12
   pos:
-  - 250.0
-  - 190.0
+  - 1076.4657
+  - 1000.11096
   kind: shadow-atten
 - id: 13
   pos:
-  - 500.0
-  - 0.0
+  - 1372.4657
+  - 934.11096
   kind: function-call
   name: oren_nayar_cook_torrance
   uid: 0
@@ -122,80 +123,80 @@ nodes:
     default: ''
 - id: 14
   pos:
-  - 500.0
-  - 190.0
+  - 1372.4657
+  - 1101.111
   kind: multiply
 - id: 15
   pos:
-  - 750.0
-  - 0.0
+  - 1682.4657
+  - 863.11096
   kind: multiply
 - id: 16
   pos:
-  - 0.0
-  - 1710.0
+  - 2115.765
+  - 472.9934
   kind: ambient-ground
 - id: 17
   pos:
-  - 0.0
-  - 1900.0
+  - 2123.2864
+  - 422.82434
   kind: ambient-sky
 - id: 18
   pos:
-  - 250.0
-  - 380.0
+  - 1290.7306
+  - 436.40594
   kind: split-vec3
 - id: 19
   pos:
-  - 0.0
-  - 2090.0
+  - 1285.4137
+  - 338.8223
   kind: constant-scalar
   value: 0.5
 - id: 20
   pos:
-  - 500.0
-  - 380.0
+  - 1464.2748
+  - 445.41833
   kind: multiply
 - id: 21
   pos:
-  - 750.0
-  - 190.0
+  - 1673.0494
+  - 431.75354
   kind: add
 - id: 22
   pos:
-  - 1000.0
-  - 0.0
+  - 1898.8308
+  - 428.30817
   kind: saturate
 - id: 23
   pos:
-  - 1250.0
-  - 0.0
+  - 2346.363
+  - 430.34595
   kind: lerp
 - id: 24
   pos:
-  - 0.0
-  - 2280.0
+  - 2565.8843
+  - 453.01816
   kind: param-scalar
   name: AmbientStrength
 - id: 25
   pos:
-  - 1500.0
-  - 0.0
+  - 2564.9438
+  - 389.42224
   kind: multiply
 - id: 26
   pos:
-  - 1750.0
-  - 0.0
+  - 2781.645
+  - 401.30685
   kind: multiply
 - id: 27
   pos:
-  - 0.0
-  - 2470.0
+  - -1013.5343
+  - 610.11096
   kind: num-point-lights
 - id: 28
   pos:
-  - 0.0
-  - 2660.0
+  - -1013.5343
+  - 710.11096
   kind: constant-color
   value:
   - 0.0
@@ -203,124 +204,119 @@ nodes:
   - 0.0
 - id: 29
   pos:
-  - 250.0
-  - 570.0
+  - -801.5343
+  - 716.11096
   kind: repeat-input
   zone: 29
 - id: 30
   pos:
-  - 3750.0
-  - 0.0
+  - 2572.4658
+  - 619.556
   kind: repeat-output
   zone: 29
 - id: 31
   pos:
-  - 500.0
-  - 570.0
+  - -589.5343
+  - 712.11096
   kind: point-light-by-index
 - id: 32
   pos:
-  - 0.0
-  - 2850.0
+  - -801.5343
+  - 639.11096
   kind: world-pos
 - id: 33
   pos:
-  - 0.0
-  - 3040.0
+  - -801.5343
+  - 562.11096
   kind: normal
 - id: 34
   pos:
-  - 0.0
-  - 3230.0
+  - 582.4657
+  - 904.11096
   kind: view-direction
 - id: 35
   pos:
-  - 750.0
-  - 380.0
+  - -377.5343
+  - 710.11096
   kind: subtract
 - id: 36
   pos:
-  - 1000.0
-  - 190.0
+  - -165.5343
+  - 734.11096
   kind: dot
 - id: 37
   pos:
-  - 1250.0
-  - 190.0
+  - 46.4657
+  - 712.11096
   kind: sqrt
 - id: 38
   pos:
-  - 0.0
-  - 3420.0
+  - -165.5343
+  - 610.11096
   kind: constant-scalar
   value: 1e-8
 - id: 39
   pos:
-  - 1250.0
-  - 380.0
+  - 46.4657
+  - 610.11096
   kind: max
 - id: 40
   pos:
-  - 1500.0
-  - 190.0
+  - 370.4657
+  - 954.11096
   kind: inverse-sqrt
 - id: 41
   pos:
-  - 1750.0
-  - 190.0
+  - 582.4657
+  - 982.11096
   kind: multiply
 - id: 42
   pos:
-  - 1500.0
-  - 380.0
+  - 370.4657
+  - 1032.111
   kind: point-light-falloff
 - id: 43
   pos:
-  - 2000.0
-  - 0.0
+  - 836.4657
+  - 1033.111
   kind: spot-atten
 - id: 44
   pos:
-  - 500.0
-  - 760.0
+  - -589.5343
+  - 586.11096
   kind: point-shadow-atten
 - id: 45
   pos:
-  - 1500.0
-  - 570.0
+  - 370.4657
+  - 1128.111
   kind: step
-- id: 46
-  pos:
-  - 0.0
-  - 3610.0
-  kind: sample-texture
 - id: 47
   pos:
-  - 0.0
-  - 3800.0
+  - 306.56433
+  - 737.5184
   kind: param-color
   name: BaseColor
 - id: 48
   pos:
-  - 250.0
-  - 760.0
+  - 582.25586
+  - 724.62555
   kind: multiply
 - id: 49
   pos:
-  - 0.0
-  - 3990.0
+  - -58.14131
+  - 392.5597
   kind: param-scalar
   name: Roughness
 - id: 50
   pos:
-  - 0.0
-  - 4180.0
+  - 217.03218
+  - 1438.6
   kind: param-scalar
   name: Metallic
 - id: 51
   pos:
-  - 2000.0
-  - 190.0
+  - 850.5148
+  - 863.3793
   kind: function-call
   name: oren_nayar_cook_torrance
   uid: 0
@@ -350,44 +346,78 @@ nodes:
     default: ''
 - id: 52
   pos:
-  - 2250.0
-  - 0.0
+  - 1076.4657
+  - 1174.111
   kind: multiply
 - id: 53
   pos:
-  - 2500.0
-  - 0.0
+  - 1372.4657
+  - 1197.111
   kind: multiply
 - id: 54
   pos:
-  - 2750.0
-  - 0.0
+  - 1682.4657
+  - 959.11096
   kind: multiply
 - id: 55
   pos:
-  - 3000.0
-  - 0.0
+  - 1908.4657
+  - 841.11096
   kind: multiply
 - id: 56
   pos:
-  - 3250.0
-  - 0.0
+  - 2120.4658
+  - 822.11096
   kind: multiply
 - id: 57
   pos:
-  - 3500.0
-  - 0.0
+  - 2360.4658
+  - 658.11096
   kind: add
 - id: 58
   pos:
-  - 4000.0
-  - 0.0
+  - 2784.4658
+  - 538.11096
   kind: add
 - id: 59
   pos:
-  - 4250.0
-  - 0.0
+  - 2999.2866
+  - 421.05124
   kind: add
+- id: 60
+  pos:
+  - 28.376957
+  - 62.769638
+  kind: param-texture
+  name: albedo
+  clamp: false
+- id: 61
+  pos:
+  - -266.91437
+  - 243.02812
+  kind: param-texture
+  name: M_AO_M_S
+  clamp: false
+  preview_hidden: false
+- id: 62
+  pos:
+  - 169.66045
+  - 614.6042
+  kind: param-texture
+  name: albedo
+  clamp: false
+- id: 63
+  pos:
+  - 371.3982
+  - 378.4975
+  kind: multiply
+- id: 64
+  pos:
+  - 149.90782
+  - 244.45744
+  kind: subtract
+  defaults:
+    a: '1.0'
 edges:
 - from_node: 4
   from_port: 0
@@ -405,7 +435,7 @@ edges:
   from_port: 0
   to_node: 1
   to_port: 3
-- from_node: 2
+- from_node: 60
   from_port: 0
   to_node: 4
   to_port: 0
@@ -601,7 +631,7 @@ edges:
   from_port: 1
   to_node: 45
   to_port: 1
-- from_node: 46
+- from_node: 62
   from_port: 0
   to_node: 48
   to_port: 0
@@ -625,7 +655,7 @@ edges:
   from_port: 0
   to_node: 51
   to_port: 3
-- from_node: 49
+- from_node: 63
   from_port: 0
   to_node: 51
   to_port: 4
@@ -696,4 +726,16 @@ edges:
 - from_node: 26
   from_port: 0
   to_node: 59
+  to_port: 1
+- from_node: 64
+  from_port: 0
+  to_node: 63
+  to_port: 0
+- from_node: 49
+  from_port: 0
+  to_node: 63
+  to_port: 1
+- from_node: 61
+  from_port: 1
+  to_node: 64
   to_port: 1

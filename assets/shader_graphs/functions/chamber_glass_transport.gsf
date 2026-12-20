@@ -1,0 +1,458 @@
+version: 3
+kind: function
+name: 'Chamber Glass: стенка и преломление'
+nodes:
+- id: 1
+  pos:
+  - -390.0
+  - -140.0
+  kind: function-input
+  name: position_ws
+  ty: vec3f
+  default: ''
+- id: 2
+  pos:
+  - -390.0
+  - -50.0
+  kind: function-input
+  name: normal_ws
+  ty: vec3f
+  default: ''
+- id: 3
+  pos:
+  - -390.0
+  - 40.0
+  kind: function-input
+  name: pixel_uv
+  ty: vec2f
+  default: ''
+- id: 4
+  pos:
+  - -390.0
+  - 130.0
+  kind: function-input
+  name: pixel_background
+  ty: vec3f
+  default: ''
+- id: 5
+  pos:
+  - -390.0
+  - 220.0
+  kind: function-input
+  name: eye_ws
+  ty: vec3f
+  default: 'frame.camera_pos.xyz'
+- id: 6
+  pos:
+  - -390.0
+  - 310.0
+  kind: function-input
+  name: mesh_to_world
+  ty: mat4x4f
+  default: 'object.model'
+- id: 7
+  pos:
+  - -390.0
+  - 400.0
+  kind: function-input
+  name: section_index
+  ty: f32
+  default: 'object.params4.x'
+- id: 8
+  pos:
+  - -390.0
+  - 490.0
+  kind: function-input
+  name: face_is_front
+  ty: bool
+  default: 'ff'
+- id: 9
+  pos:
+  - -390.0
+  - 580.0
+  kind: function-input
+  name: material_ior
+  ty: f32
+  default: 'ior'
+- id: 10
+  pos:
+  - -10.0
+  - -180.0
+  kind: custom-expr
+  code: |-
+    // Use a single ray per pixel, including across both sides of the mesh.
+    // Its UV is independent of which front/inner/back triangle is drawn last.
+    let ndc = vec4f({pixel_uv} * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.5, 1.0);
+    let camera_sample = frame.inv_view_proj * ndc;
+    let delta = camera_sample.xyz / max(camera_sample.w, 1e-6) - {eye_ws};
+    let {camera_ray_ws} = normalize(delta);
+    let {is_perspective} = frame.gi_accum.w <= 0.5;
+  inputs:
+  - name: pixel_uv
+    ty: vec2f
+    default: ''
+  - name: eye_ws
+    ty: vec3f
+    default: 'frame.camera_pos.xyz'
+  outputs:
+  - name: camera_ray_ws
+    ty: vec3f
+    default: ''
+  - name: is_perspective
+    ty: bool
+    default: ''
+- id: 11
+  pos:
+  - 320.0
+  - 0.0
+  kind: custom-expr
+  code: |-
+    // GE_Bioreactor_T01.gem, section 4, every LOD: outer 423 mm, inner 398 mm.
+    // Test/intersect in mesh space, but bend rays in world space under scaling.
+    let outer_radius = 0.423;
+    let inner_radius = 0.398;
+    let min_y = 0.73;
+    let max_y = 2.63;
+    let mesh_slack = 0.004; // coarsest 32-side chord sagitta is ~2 mm
+    let axis_x = {mesh_to_world}[0].xyz;
+    let axis_y = {mesh_to_world}[1].xyz;
+    let axis_z = {mesh_to_world}[2].xyz;
+    let origin_ws = {mesh_to_world}[3].xyz;
+    let cross_yz = cross(axis_y, axis_z);
+    let determinant = dot(axis_x, cross_yz);
+    let model_valid = abs(determinant) > 1e-8;
+    let safe_det = select(1.0, determinant, model_valid);
+    let local_x = cross_yz / safe_det;
+    let local_y = cross(axis_z, axis_x) / safe_det;
+    let local_z = cross(axis_x, axis_y) / safe_det;
+    let position_delta = {position_ws} - origin_ws;
+    let eye_delta = {eye_ws} - origin_ws;
+    let point = vec3f(dot(local_x, position_delta), dot(local_y, position_delta), dot(local_z, position_delta));
+    let eye = vec3f(dot(local_x, eye_delta), dot(local_y, eye_delta), dot(local_z, eye_delta));
+    let local_normal = vec3f(dot(axis_x, {normal_ws}), dot(axis_y, {normal_ws}), dot(axis_z, {normal_ws}));
+    let mesh_normal = local_normal * inverseSqrt(max(dot(local_normal, local_normal), 1e-10));
+    let radius = length(point.xz);
+    let alignment = dot(mesh_normal.xz, point.xz / max(radius, 1e-5));
+    let is_outer = abs(radius - outer_radius) <= mesh_slack && alignment > 0.985;
+    let is_inner = abs(radius - inner_radius) <= mesh_slack && alignment < -0.985;
+    let is_rim = abs(mesh_normal.y) > 0.985 &&
+        (abs(point.y - min_y) <= mesh_slack || abs(point.y - max_y) <= mesh_slack);
+    let is_shell = {section_index} == 4.0 && model_valid && (is_outer || is_inner || is_rim) &&
+        point.y >= min_y - mesh_slack && point.y <= max_y + mesh_slack &&
+        radius >= inner_radius - mesh_slack && radius <= outer_radius + mesh_slack;
+
+    // Find the first interface for this pixel, not the current raster fragment.
+    // The bounded side is absent for some views from above/inside: use legacy glass there.
+    let primary = vec3f(dot(local_x, {camera_ray_ws}), dot(local_y, {camera_ray_ws}), dot(local_z, {camera_ray_ws}));
+    let primary_len2 = dot(primary.xz, primary.xz);
+    let primary_approach = -dot(eye.xz, primary.xz);
+    let primary_gap2 = dot(eye.xz, eye.xz) - outer_radius * outer_radius;
+    let primary_disc = primary_approach * primary_approach - primary_len2 * primary_gap2;
+    let entry_t = primary_gap2 / max(primary_approach + sqrt(max(primary_disc, 0.0)), 1e-5);
+    let entry = eye + entry_t * primary;
+    let has_entry = is_shell && {is_perspective} && length(eye.xz) > outer_radius + mesh_slack &&
+        primary_len2 > 1e-10 && primary_approach > 0.0 && primary_disc >= 0.0 &&
+        entry_t >= 0.0 && entry.y >= min_y && entry.y <= max_y;
+
+    // Material settings do not move the measured mesh shell. Changing the
+    // optical thickness only moves the virtual exit interface.
+    let thickness_mm = clamp(select(25.0, {wall_thickness_mm}, {wall_thickness_mm} == {wall_thickness_mm}), 5.0, 50.0);
+    let optical_inner_radius = inner_radius - (thickness_mm - 25.0) * 0.001;
+    let adjustment = clamp(select(0.0, {ior_delta}, {ior_delta} == {ior_delta}), -0.30, 0.50);
+    let optical_ior = select(clamp({material_ior} + adjustment, 1.01, 2.50), {material_ior}, adjustment == 0.0);
+
+    // Find the second interface, then test total internal reflection.
+    let entry_n = local_x * entry.x + local_z * entry.z;
+    let entry_normal = entry_n * inverseSqrt(max(dot(entry_n, entry_n), 1e-10));
+    let eta = 1.0 / optical_ior;
+    let into_glass = refract({camera_ray_ws}, entry_normal, eta);
+    let shell_ray_xz = vec2f(dot(local_x, into_glass), dot(local_z, into_glass));
+    let shell_len2 = dot(shell_ray_xz, shell_ray_xz);
+    let shell_approach = -dot(entry.xz, shell_ray_xz);
+    let default_gap2 = outer_radius * outer_radius - inner_radius * inner_radius;
+    let shell_gap2 = select(outer_radius * outer_radius - optical_inner_radius * optical_inner_radius, default_gap2, thickness_mm == 25.0);
+    let shell_disc = shell_approach * shell_approach - shell_len2 * shell_gap2;
+    let travel = shell_gap2 / max(shell_approach + sqrt(max(shell_disc, 0.0)), 1e-5);
+    let exit_y = entry.y + travel * dot(local_y, into_glass);
+    let exit_xz = entry.xz + travel * shell_ray_xz;
+    let exit_n = local_x * exit_xz.x + local_z * exit_xz.y;
+    let exit_normal = exit_n * inverseSqrt(max(dot(exit_n, exit_n), 1e-10));
+    let out_of_glass = refract(into_glass, exit_normal, optical_ior);
+    let can_transmit = has_entry && dot({camera_ray_ws}, entry_normal) < 0.0 && shell_len2 > 1e-10 &&
+        shell_approach > 0.0 && shell_disc > 0.0 && exit_y >= min_y && exit_y <= max_y &&
+        dot(out_of_glass, out_of_glass) > 1e-8; // zero on total internal reflection
+    let entry_optical_ws = {eye_ws} + entry_t * {camera_ray_ws};
+    // A thick virtual wall must not start a screen probe inside real scene
+    // geometry (the authored liquid starts just beyond the real wall).
+    let real_gap2 = default_gap2;
+    let real_disc = shell_approach * shell_approach - shell_len2 * real_gap2;
+    let real_travel = real_gap2 / max(shell_approach + sqrt(max(real_disc, 0.0)), 1e-5);
+    let sample_travel = min(travel, real_travel);
+    let sample_xz = entry.xz + sample_travel * shell_ray_xz;
+    let sample_y = entry.y + sample_travel * dot(local_y, into_glass);
+    let unclipped_exit_ws = ({mesh_to_world} * vec4f(exit_xz.x, exit_y, exit_xz.y, 1.0)).xyz;
+    let clipped_exit_ws = ({mesh_to_world} * vec4f(sample_xz.x, sample_y, sample_xz.y, 1.0)).xyz;
+    let shell_exit_ws = select(unclipped_exit_ws, clipped_exit_ws, thickness_mm > 25.0);
+    let shell_fresnel = schlick_reflectance(clamp(dot(-{camera_ray_ws}, entry_normal), 0.0, 1.0), eta);
+
+    // Preserve the shared demo material on other meshes and unmodelled angles.
+    let legacy_n = normalize({normal_ws});
+    let legacy_facing = select(-legacy_n, legacy_n, {face_is_front});
+    let legacy_ray = normalize(normalize({position_ws} - {eye_ws}));
+    let legacy_cos = saturate(abs(dot(legacy_n, normalize({eye_ws} - {position_ws}))));
+    let legacy_default_fresnel = 0.04 + (1.0 - 0.04) * pow(1.0 - legacy_cos, 5.0);
+    let legacy_fresnel = select(schlick_reflectance(legacy_cos, eta), legacy_default_fresnel, adjustment == 0.0);
+
+    let {use_chamber} = has_entry;
+    let {entry_ws} = select({position_ws}, entry_optical_ws, has_entry);
+    let {exit_ws} = select({position_ws}, select(entry_optical_ws, shell_exit_ws, can_transmit), has_entry);
+    let {transmit_dir} = select(dielectric_refract(legacy_ray, legacy_facing, eta), select({camera_ray_ws}, out_of_glass, can_transmit), has_entry);
+    let {reflect_dir} = select(reflect(legacy_ray, legacy_facing), reflect({camera_ray_ws}, entry_normal), has_entry);
+    let {fresnel_weight} = select(legacy_fresnel, select(1.0, shell_fresnel, can_transmit), has_entry);
+  inputs:
+  - name: position_ws
+    ty: vec3f
+    default: ''
+  - name: normal_ws
+    ty: vec3f
+    default: ''
+  - name: camera_ray_ws
+    ty: vec3f
+    default: ''
+  - name: is_perspective
+    ty: bool
+    default: ''
+  - name: eye_ws
+    ty: vec3f
+    default: 'frame.camera_pos.xyz'
+  - name: mesh_to_world
+    ty: mat4x4f
+    default: 'object.model'
+  - name: section_index
+    ty: f32
+    default: 'object.params4.x'
+  - name: face_is_front
+    ty: bool
+    default: 'ff'
+  - name: material_ior
+    ty: f32
+    default: 'ior'
+  - name: ior_delta
+    ty: f32
+    default: '0.0'
+  - name: wall_thickness_mm
+    ty: f32
+    default: '25.0'
+  outputs:
+  - name: use_chamber
+    ty: bool
+    default: ''
+  - name: entry_ws
+    ty: vec3f
+    default: ''
+  - name: exit_ws
+    ty: vec3f
+    default: ''
+  - name: transmit_dir
+    ty: vec3f
+    default: ''
+  - name: reflect_dir
+    ty: vec3f
+    default: ''
+  - name: fresnel_weight
+    ty: f32
+    default: ''
+- id: 12
+  pos:
+  - 665.0
+  - 40.0
+  kind: custom-expr
+  code: |-
+    let last_mip = f32(textureNumLevels(scene_color) - 1u);
+    let reflect_lod = last_mip * clamp(select(0.0, {reflection_roughness}, {reflection_roughness} == {reflection_roughness}), 0.0, 1.0);
+    let refract_lod = last_mip * clamp(select(0.0, {refraction_roughness}, {refraction_roughness} == {refraction_roughness}), 0.0, 1.0);
+
+    let entry_view = (frame.view * vec4f({entry_ws}, 1.0)).xyz;
+    let reflect_view_ray = normalize((frame.view * vec4f({reflect_dir}, 0.0)).xyz);
+    let reflect_uv = screen_probe(entry_view, reflect_view_ray);
+    let reflected = select(
+        textureSampleLevel(scene_color, linear_sampler, reflect_uv, reflect_lod).rgb,
+        miss_radiance({reflect_dir}), reflect_uv.x < 0.0);
+
+    let exit_view = (frame.view * vec4f({exit_ws}, 1.0)).xyz;
+    let transmit_view_ray = normalize((frame.view * vec4f({transmit_dir}, 0.0)).xyz);
+    let hit_uv = screen_probe(exit_view, transmit_view_ray);
+    let sample_uv = select(refracted_background_uv(exit_view, transmit_view_ray), hit_uv, hit_uv.x >= 0.0);
+    let scene_sample = textureSampleLevel(scene_color, linear_sampler, sample_uv, refract_lod).rgb;
+    let legacy_transmitted = select(scene_sample, miss_radiance({transmit_dir}), sample_uv.x < 0.0);
+    // For the chamber, blend to the unshifted background at the frame edge.
+    let edge = min(sample_uv, vec2f(1.0) - sample_uv);
+    let fade = smoothstep(0.0, 0.015, min(edge.x, edge.y));
+    let shell_transmitted = mix({pixel_background}, scene_sample, fade);
+    let {color} = mix(select(legacy_transmitted, shell_transmitted, {use_chamber}), reflected, {fresnel_weight});
+  inputs:
+  - name: pixel_background
+    ty: vec3f
+    default: ''
+  - name: use_chamber
+    ty: bool
+    default: ''
+  - name: entry_ws
+    ty: vec3f
+    default: ''
+  - name: exit_ws
+    ty: vec3f
+    default: ''
+  - name: transmit_dir
+    ty: vec3f
+    default: ''
+  - name: reflect_dir
+    ty: vec3f
+    default: ''
+  - name: fresnel_weight
+    ty: f32
+    default: ''
+  - name: reflection_roughness
+    ty: f32
+    default: '0.0'
+  - name: refraction_roughness
+    ty: f32
+    default: '0.0'
+  outputs:
+  - name: color
+    ty: vec3f
+    default: ''
+- id: 13
+  pos:
+  - 950.0
+  - 40.0
+  kind: function-output
+  outputs:
+  - name: color
+    ty: vec3f
+    default: ''
+- id: 14
+  pos:
+  - -390.0
+  - 670.0
+  kind: function-input
+  name: ior_delta
+  ty: f32
+  default: '0.0'
+- id: 15
+  pos:
+  - -390.0
+  - 760.0
+  kind: function-input
+  name: wall_thickness_mm
+  ty: f32
+  default: '25.0'
+- id: 16
+  pos:
+  - -390.0
+  - 850.0
+  kind: function-input
+  name: reflection_roughness
+  ty: f32
+  default: '0.0'
+- id: 17
+  pos:
+  - -390.0
+  - 940.0
+  kind: function-input
+  name: refraction_roughness
+  ty: f32
+  default: '0.0'
+edges:
+- from_node: 3
+  from_port: 0
+  to_node: 10
+  to_port: 0
+- from_node: 5
+  from_port: 0
+  to_node: 10
+  to_port: 1
+- from_node: 1
+  from_port: 0
+  to_node: 11
+  to_port: 0
+- from_node: 2
+  from_port: 0
+  to_node: 11
+  to_port: 1
+- from_node: 10
+  from_port: 0
+  to_node: 11
+  to_port: 2
+- from_node: 10
+  from_port: 1
+  to_node: 11
+  to_port: 3
+- from_node: 5
+  from_port: 0
+  to_node: 11
+  to_port: 4
+- from_node: 6
+  from_port: 0
+  to_node: 11
+  to_port: 5
+- from_node: 7
+  from_port: 0
+  to_node: 11
+  to_port: 6
+- from_node: 8
+  from_port: 0
+  to_node: 11
+  to_port: 7
+- from_node: 9
+  from_port: 0
+  to_node: 11
+  to_port: 8
+- from_node: 4
+  from_port: 0
+  to_node: 12
+  to_port: 0
+- from_node: 11
+  from_port: 0
+  to_node: 12
+  to_port: 1
+- from_node: 11
+  from_port: 1
+  to_node: 12
+  to_port: 2
+- from_node: 11
+  from_port: 2
+  to_node: 12
+  to_port: 3
+- from_node: 11
+  from_port: 3
+  to_node: 12
+  to_port: 4
+- from_node: 11
+  from_port: 4
+  to_node: 12
+  to_port: 5
+- from_node: 11
+  from_port: 5
+  to_node: 12
+  to_port: 6
+- from_node: 12
+  from_port: 0
+  to_node: 13
+  to_port: 0
+- from_node: 14
+  from_port: 0
+  to_node: 11
+  to_port: 9
+- from_node: 15
+  from_port: 0
+  to_node: 11
+  to_port: 10
+- from_node: 16
+  from_port: 0
+  to_node: 12
+  to_port: 7
+- from_node: 17
+  from_port: 0
+  to_node: 12
+  to_port: 8

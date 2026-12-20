@@ -1887,8 +1887,20 @@ impl Renderer {
         // бленд наложенных слоёв и LessEqual-победитель на merged-глубине).
         // Непрозрачные/forward списки не сортируем здесь — порядок у них
         // свой (gbuffer opaque front-to-back кулисой, см. draw_list.rs).
-        crate::draw_list::sort_transparent_glass(&mut self.resources.glass_graph_draws);
-        crate::draw_list::sort_transparent_glass(&mut self.resources.planar_glass_draws);
+        let variants = &self.resources.surface_variants;
+        let glass_priority = |variant: usize| {
+            variants
+                .get(variant)
+                .map_or(0, |variant| variant.glass_sort_priority)
+        };
+        crate::draw_list::sort_transparent_glass(
+            &mut self.resources.glass_graph_draws,
+            glass_priority,
+        );
+        crate::draw_list::sort_transparent_glass(
+            &mut self.resources.planar_glass_draws,
+            glass_priority,
+        );
         // Э5 v2: ленивая сборка forward-пайплайнов вариантов — только у
         // вариантов с forward-бакетами этого кадра (compile_surface_variant
         // их не собирает). Строго после построения списков: forward_graph_

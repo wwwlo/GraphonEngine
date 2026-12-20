@@ -137,3 +137,25 @@ fn affinity_has_no_unchecked_shift_or_empty_ranges() {
         assert_eq!(parse_affinity(raw), None, "{raw}");
     }
 }
+
+#[test]
+fn forward_fill_matched_depth_is_opt_in_at_launch() {
+    let key = Key::ALL
+        .iter()
+        .copied()
+        .find(|key| key.spec().env == "GRAPHON_FORWARD_EXACT_DEPTH")
+        .expect("Forward exact depth must be an explicit opt-in, not the default path");
+    assert_eq!(key.spec().default, Value::Bool(false));
+    assert_eq!(key.spec().apply, Apply::Restart);
+    let mut prefs = Overrides::default();
+    let running = state(&prefs, &[]);
+    assert_eq!(running.current(key).value, Value::Bool(false));
+    prefs.set(key, Value::Bool(true)).unwrap();
+    assert!(running.is_pending(key, &prefs));
+    assert!(!running.apply_live(key, &prefs));
+    assert_eq!(running.current(key).value, Value::Bool(false));
+    assert_eq!(state(&prefs, &[]).current(key).value, Value::Bool(true));
+    let launch = state(&prefs, &[("GRAPHON_FORWARD_EXACT_DEPTH", "0")]);
+    assert_eq!(launch.current(key).source, Source::Environment);
+    assert_eq!(launch.current(key).value, Value::Bool(false));
+}

@@ -1,23 +1,163 @@
-version: 2
+version: 3
 kind: glass
-name: 'Демо-стекло: холодный tint'
+name: 'Прозрачное стекло'
+params:
+- name: 'Поправка IOR'
+  default: 0.0
+  range: [-0.3, 0.5]
+  desc: '0 = IOR материала; для demo_glass 1,50. Приближённая поправка к показателю преломления.'
+- name: 'Размытие отражения'
+  default: 0.0
+  range: [0.0, 1.0]
+  desc: 'Шероховатость отражения экранной пробы: 0 — чётко, 1 — самый грубый mip.'
+- name: 'Размытие преломления'
+  default: 0.0
+  range: [0.0, 1.0]
+  desc: 'Шероховатость преломления экранной пробы: 0 — чётко, 1 — самый грубый mip.'
+- name: 'Толщина стенки, мм'
+  default: 25.0
+  range: [5.0, 50.0]
+  desc: 'Оптическая толщина только цилиндра T-01. Не меняет сетку, её фактические границы или материал жидкости.'
 nodes:
 - id: 1
   pos:
-  - 60.0
+  - -360.0
+  - -240.0
+  kind: world-pos
+- id: 3
+  pos:
+  - -360.0
+  - -80.0
+  kind: normal
+- id: 4
+  pos:
+  - -610.0
   - 80.0
-  kind: constant-color
-  value:
-  - 0.92
-  - 0.97
-  - 1.0
+  kind: screen-position
+- id: 5
+  pos:
+  - -350.0
+  - 260.0
+  kind: scene-color
+- id: 6
+  pos:
+  - 20.0
+  - -110.0
+  kind: function-call
+  name: 'Chamber Glass: стенка и преломление'
+  uid: 0
+  path: shader_graphs/functions/chamber_glass_transport.gsf
+  args:
+  - name: position_ws
+    ty: vec3f
+    default: ''
+  - name: normal_ws
+    ty: vec3f
+    default: ''
+  - name: pixel_uv
+    ty: vec2f
+    default: ''
+  - name: pixel_background
+    ty: vec3f
+    default: ''
+  - name: eye_ws
+    ty: vec3f
+    default: 'frame.camera_pos.xyz'
+  - name: mesh_to_world
+    ty: mat4x4f
+    default: 'object.model'
+  - name: section_index
+    ty: f32
+    default: 'object.params4.x'
+  - name: face_is_front
+    ty: bool
+    default: 'ff'
+  - name: material_ior
+    ty: f32
+    default: 'ior'
+  - name: ior_delta
+    ty: f32
+    default: '0.0'
+  - name: wall_thickness_mm
+    ty: f32
+    default: '25.0'
+  - name: reflection_roughness
+    ty: f32
+    default: '0.0'
+  - name: refraction_roughness
+    ty: f32
+    default: '0.0'
+  rets:
+  - name: color
+    ty: vec3f
+    default: ''
 - id: 2
   pos:
-  - 340.0
-  - 80.0
+  - 420.0
+  - -110.0
   kind: glass-output
+- id: 7
+  pos:
+  - -360.0
+  - 440.0
+  kind: param-scalar
+  name: 'Поправка IOR'
+- id: 8
+  pos:
+  - -360.0
+  - 560.0
+  kind: param-scalar
+  name: 'Толщина стенки, мм'
+- id: 9
+  pos:
+  - -360.0
+  - 680.0
+  kind: param-scalar
+  name: 'Размытие отражения'
+- id: 10
+  pos:
+  - -360.0
+  - 800.0
+  kind: param-scalar
+  name: 'Размытие преломления'
 edges:
 - from_node: 1
   from_port: 0
+  to_node: 6
+  to_port: 0
+- from_node: 3
+  from_port: 0
+  to_node: 6
+  to_port: 1
+- from_node: 4
+  from_port: 0
+  to_node: 5
+  to_port: 0
+- from_node: 4
+  from_port: 0
+  to_node: 6
+  to_port: 2
+- from_node: 5
+  from_port: 0
+  to_node: 6
+  to_port: 3
+- from_node: 6
+  from_port: 0
   to_node: 2
   to_port: 0
+- from_node: 7
+  from_port: 0
+  to_node: 6
+  to_port: 9
+- from_node: 8
+  from_port: 0
+  to_node: 6
+  to_port: 10
+- from_node: 9
+  from_port: 0
+  to_node: 6
+  to_port: 11
+- from_node: 10
+  from_port: 0
+  to_node: 6
+  to_port: 12

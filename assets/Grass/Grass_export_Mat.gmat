@@ -8,7 +8,10 @@ texture:
 texture_normal:
   uid: 7971775693405061220
   path: assets/textures/Grass_export/Grass_export_Normal.png
-alpha_cutoff: 0.25
+alpha_cutoff: 0.47
 forward: true
 alpha_hashed: true
-fade_distance: 0.14
+fade_distance: 0.12
+params:
+  alpha_mip_bias: 0.0
+  альфа мултип: 4.7

@@ -502,7 +502,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     /// тот же World + resolve_asset_path от корня data/ — env
     /// GRAPHON_SHADER_FUNCTIONS больше не обязателен. Ошибки — warn, не
     /// фейл загрузки (битый файл честно скажет FnMissing на кодогене).
-    fn autoload_fn_deps(&mut self, graph: &graphon_render::ShaderGraph, origin: &str) {
+    pub(crate) fn autoload_fn_deps(&mut self, graph: &graphon_render::ShaderGraph, origin: &str) {
         for node in &graph.nodes {
             let graphon_render::SgNodeKind::FunctionCall { uid, path, .. } = &node.kind else {
                 continue;

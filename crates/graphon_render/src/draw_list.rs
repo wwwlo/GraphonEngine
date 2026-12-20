@@ -35,12 +35,17 @@ pub(crate) fn sort_transparent_indices(indices: &mut [u32], depth: impl Fn(u32) 
 
 /// Прозрачные стекольные бакеты Shader Graph: back-to-front по дальнему
 /// инстансу *данного чанка* (глубина вдоль взгляда, не расстояние²).
-/// Tie-break по mesh — детерминированный порядок при равной глубине.
-pub(crate) fn sort_transparent_glass(calls: &mut [crate::resources::GraphDraw]) {
+/// При равной глубине только секции того же mesh могут явно задать
+/// порядок слоёв — например, жидкость под её стеклянной оболочкой.
+pub(crate) fn sort_transparent_glass(
+    calls: &mut [crate::resources::GraphDraw],
+    priority: impl Fn(usize) -> i16,
+) {
     calls.sort_by(|a, b| {
         b.depth
             .total_cmp(&a.depth)
             .then(a.mesh.cmp(&b.mesh))
+            .then_with(|| priority(a.variant).cmp(&priority(b.variant)))
             .then(a.variant.cmp(&b.variant))
             .then(a.byte_offset.cmp(&b.byte_offset))
     });
@@ -156,7 +161,7 @@ mod tests {
             draw(3, 5, 96, 7.0),
             draw(3, 4, 80, 7.0),
         ];
-        sort_transparent_glass(&mut draws);
+        sort_transparent_glass(&mut draws, |_| 0);
         assert_eq!(
             draws
                 .iter()
@@ -164,6 +169,42 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(12.0, 7, 1), (7.0, 3, 4), (7.0, 3, 5), (3.0, 4, 2)]
         );
+    }
+
+    #[test]
+    fn glass_layer_priority_only_resolves_same_mesh_and_depth() {
+        let draw = |mesh, variant, byte_offset, depth| crate::resources::GraphDraw {
+            depth_faded: false,
+            variant,
+            mesh,
+            byte_offset,
+            params_offset: 0,
+            count: 1,
+            first_index: 0,
+            index_count: 3,
+            lod: 0,
+            depth,
+        };
+        let authored_draws = [
+            draw(3, 1, 16, 5.0), // shell
+            draw(3, 7, 12, 5.0), // liquid (loaded later, should draw earlier)
+            draw(3, 7, 48, 4.0), // same liquid priority may not cross depths
+            draw(3, 1, 32, 6.0), // farther glass still precedes every nearer layer
+            draw(4, 7, 64, 5.0), // same priority may not cross mesh-order ties
+            draw(3, 7, 24, 5.0), // original intra-variant byte-offset tie-break
+        ];
+        let offsets = |draws: &[crate::resources::GraphDraw]| {
+            draws
+                .iter()
+                .map(|draw| draw.byte_offset)
+                .collect::<Vec<_>>()
+        };
+        let mut draws = authored_draws;
+        sort_transparent_glass(&mut draws, |_| 0);
+        assert_eq!(offsets(&draws), [32, 16, 12, 24, 64, 48]);
+        draws.reverse();
+        sort_transparent_glass(&mut draws, |variant| if variant == 7 { -1 } else { 0 });
+        assert_eq!(offsets(&draws), [32, 12, 24, 16, 64, 48]);
     }
 
     #[test]

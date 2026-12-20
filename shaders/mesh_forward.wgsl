@@ -276,8 +276,7 @@ fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {
         vec3f(dot(map_n_world, sg_tan), dot(map_n_world, sg_bit), dot(map_n_world, geom_n)),
         n_layer > 0,
     );
-    let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + geom_n * sg_normal.z);
-    let sg_n = select(geom_n, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));
+    let sg_n = resolve_surface_normal(geom_n, sg_tan, sg_bit, sg_normal);
     // Просвечивание (backlight): маска из записи инстанса (params2.x —
     // «Пропускание» × «Сила просвета», как gbuffer2.a у deferred).
     let sg_shading_model = 0.0;

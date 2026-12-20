@@ -33,4 +33,5 @@ mod particle;
 mod repeat;
 mod repo;
 mod sampler;
+mod surface_normal_gpu;
 mod vertex;

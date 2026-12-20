@@ -234,6 +234,29 @@ fn vs_fullscreen(@builtin(vertex_index) vi: u32) -> VsOut {
     return out;
 }
 
+fn usable_surface_normal(value: vec3f) -> bool {
+    let len_sq = dot(value, value);
+    let finite = (bitcast<u32>(len_sq) & 0x7f800000u) != 0x7f800000u;
+    return finite && len_sq > 1e-20;
+}
+
+// Normalize mapped normals only when they have a defined direction. A black
+// map sample or collapsed UV frame must not seed NaNs in the HDR mip chain.
+fn resolve_surface_normal(geom_n: vec3f, tangent: vec3f, bitangent: vec3f, map_n: vec3f) -> vec3f {
+    if (any(map_n != vec3f(0.0, 0.0, 1.0))) {
+        let mapped = tangent * map_n.x + bitangent * map_n.y + geom_n * map_n.z;
+        if (usable_surface_normal(mapped)) {
+            return normalize(mapped);
+        }
+    }
+    // Preserve the exact face-oriented geometry normal for the neutral map
+    // and failed mappings. Only an unusable geometry normal needs world up.
+    if (usable_surface_normal(geom_n)) {
+        return geom_n;
+    }
+    return vec3f(0.0, 1.0, 0.0);
+}
+
 // === Октаэдральная упаковка нормалей (Unigine-style) ========================
 
 // Нормаль → [0,1]² (GBuffer1.rg).

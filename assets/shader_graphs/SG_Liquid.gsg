@@ -1,0 +1,1620 @@
+version: 3
+kind: glass
+name: 'Жидкость: опалесценция и глубина'
+params:
+- name: Макс. глубина, м
+  default: 0.79
+  range:
+  - 0.05
+  - 3.0
+  desc: Предел оцениваемой толщины вдоль луча при прямом взгляде. На силуэте эффективная толщина уменьшается.
+- name: Поглощение, м⁻¹
+  default: 0.03
+  range:
+  - 0.0
+  - 0.35
+  desc: Нейтральное поглощение на метр пути в жидкости до первого непрозрачного объекта.
+- name: Прозрачность на 1 м
+  default: 1.0
+  range:
+  - 0.0
+  - 1.0
+  desc: Дополнительное пропускание на 1 м. 1 оставляет только отдельные настройки поглощения и рассеяния. С глубиной эффект усиливается.
+- name: Рассеяние, м⁻¹
+  default: 0.2
+  range:
+  - 0.0
+  - 0.5
+  desc: Слабая опалесценция по глубине и реакция на солнце и окружающий свет. 0 отключает рассеяние.
+- name: Светимость
+  default: 0.0
+  range:
+  - 0.0
+  - 3.0
+  desc: Яркость собственного свечения в HDR. Увеличивается с длиной пути в жидкости; 0 отключает эффект.
+- name: Цвет пропускания
+  default:
+  - 1.0
+  - 1.0
+  - 1.0
+  - 1.0
+  desc: 'Цветовой фильтр на 1 м: белый не окрашивает фон. Оттенок усиливается по пути через жидкость; альфа не используется.'
+- name: Цвет свечения
+  default:
+  - 0.42
+  - 1.0
+  - 0.65
+  - 1.0
+  desc: Цвет собственного свечения, независимый от цвета пропускания. Альфа не используется.
+consts:
+- name: ZERO
+  value: 0.0
+- name: RAY_SAMPLE_NDC_DEPTH
+  value: 0.99
+- name: MIN_PATH_LIMIT_M
+  value: 0.05
+- name: MAX_PATH_LIMIT_M
+  value: 3.0
+- name: DEFAULT_PATH_LIMIT_M
+  value: 0.79
+- name: HALF
+  value: 0.5
+- name: NEGATIVE_ONE
+  value: -1.0
+- name: ONE
+  value: 1.0
+- name: PHASE_BASE
+  value: 1.0225
+- name: PHASE_SCALE
+  value: 0.3
+- name: PHASE_NORMALIZATION
+  value: 0.07778698
+- name: OPALESCENT_TINT
+  value:
+  - 0.92
+  - 0.97
+  - 1.0
+- name: MIN_TRANSMISSION
+  value: 0.0001
+- name: MAX_SCATTER_PER_M
+  value: 0.5
+- name: DEFAULT_SCATTER_PER_M
+  value: 0.2
+- name: MAX_ABSORPTION_PER_M
+  value: 0.35
+- name: DEFAULT_ABSORPTION_PER_M
+  value: 0.03
+- name: SMALL_OPTICAL_DEPTH
+  value: 0.001
+- name: DEFAULT_GLOW_COLOR
+  value:
+  - 0.42
+  - 1.0
+  - 0.65
+- name: MAX_GLOW
+  value: 3.0
+nodes:
+- id: 1
+  pos:
+  - 1410.0
+  - 35.0
+  kind: glass-output
+- id: 2
+  pos:
+  - 0.0
+  - 0.0
+  kind: screen-position
+- id: 3
+  pos:
+  - 300.0
+  - -255.0
+  kind: scene-color
+- id: 4
+  pos:
+  - 340.0
+  - 390.0
+  kind: param-scalar
+  name: Прозрачность на 1 м
+- id: 5
+  pos:
+  - 340.0
+  - 540.0
+  kind: param-color
+  name: Цвет пропускания
+- id: 6
+  pos:
+  - 340.0
+  - 690.0
+  kind: param-scalar
+  name: Светимость
+- id: 7
+  pos:
+  - 340.0
+  - 840.0
+  kind: param-color
+  name: Цвет свечения
+- id: 8
+  pos:
+  - 0.0
+  - 165.0
+  kind: param-scalar
+  name: Макс. глубина, м
+- id: 9
+  pos:
+  - 340.0
+  - 990.0
+  kind: param-scalar
+  name: Поглощение, м⁻¹
+- id: 10
+  pos:
+  - 340.0
+  - 1140.0
+  kind: param-scalar
+  name: Рассеяние, м⁻¹
+- id: 11
+  pos:
+  - 0.0
+  - -280.0
+  kind: sticky-note
+  title: 'Жидкость: глубинные параметры'
+  text: Граф только на нодах. Цвет и свечение нарастают по пути внутри жидкости. Начни с белого фильтра, прозрачности 1 и светимости 0; настройки сохраняются в материале.
+  color:
+  - 232
+  - 197
+  - 77
+  - 255
+- id: 1000
+  pos:
+  - 340.0
+  - 30.0
+  kind: subgraph
+  sub: 1000
+  name: Оптический путь
+  inputs:
+  - name: Экранные UV
+    ty: vec2f
+    default: ''
+  - name: Предел, м
+    ty: f32
+    default: ''
+  outputs:
+  - name: Путь, м
+    ty: f32
+    default: ''
+  - name: Луч (мир)
+    ty: vec3f
+    default: ''
+- id: 2000
+  pos:
+  - 670.0
+  - 225.0
+  kind: subgraph
+  sub: 2000
+  name: Рассеянный свет
+  inputs:
+  - name: Луч (мир)
+    ty: vec3f
+    default: ''
+  outputs:
+  - name: Источник света
+    ty: vec3f
+    default: ''
+- id: 3000
+  pos:
+  - 1020.0
+  - 20.0
+  kind: subgraph
+  sub: 3000
+  name: Пропускание и свечение
+  inputs:
+  - name: Цвет кадра, mip 0
+    ty: vec3f
+    default: ''
+  - name: Путь, м
+    ty: f32
+    default: ''
+  - name: Свет среды
+    ty: vec3f
+    default: ''
+  - name: Прозрачность
+    ty: f32
+    default: ''
+  - name: Цвет пропускания
+    ty: vec3f
+    default: ''
+  - name: Светимость
+    ty: f32
+    default: ''
+  - name: Цвет свечения
+    ty: vec3f
+    default: ''
+  - name: Поглощение
+    ty: f32
+    default: ''
+  - name: Рассеяние
+    ty: f32
+    default: ''
+  outputs:
+  - name: Итоговый цвет HDR
+    ty: vec3f
+    default: ''
+  - name: Ослабление сигнала
+    ty: f32
+    default: ''
+edges:
+- from_node: 3000
+  from_port: 0
+  to_node: 1
+  to_port: 0
+- from_node: 3000
+  from_port: 1
+  to_node: 1
+  to_port: 1
+- from_node: 2
+  from_port: 0
+  to_node: 3
+  to_port: 0
+- from_node: 2
+  from_port: 0
+  to_node: 1000
+  to_port: 0
+- from_node: 8
+  from_port: 0
+  to_node: 1000
+  to_port: 1
+- from_node: 1000
+  from_port: 1
+  to_node: 2000
+  to_port: 0
+- from_node: 3
+  from_port: 0
+  to_node: 3000
+  to_port: 0
+- from_node: 1000
+  from_port: 0
+  to_node: 3000
+  to_port: 1
+- from_node: 2000
+  from_port: 0
+  to_node: 3000
+  to_port: 2
+- from_node: 4
+  from_port: 0
+  to_node: 3000
+  to_port: 3
+- from_node: 5
+  from_port: 0
+  to_node: 3000
+  to_port: 4
+- from_node: 6
+  from_port: 0
+  to_node: 3000
+  to_port: 5
+- from_node: 7
+  from_port: 0
+  to_node: 3000
+  to_port: 6
+- from_node: 9
+  from_port: 0
+  to_node: 3000
+  to_port: 7
+- from_node: 10
+  from_port: 0
+  to_node: 3000
+  to_port: 8
+subgraphs:
+- id: 1000
+  name: Оптический путь
+  nodes:
+  - id: 1001
+    pos:
+    - 0.0
+    - 0.0
+    kind: sub-in
+    pins:
+    - name: Экранные UV
+      ty: vec2f
+      default: ''
+    - name: Предел, м
+      ty: f32
+      default: ''
+  - id: 1002
+    pos:
+    - 410.0
+    - -235.0
+    kind: sticky-note
+    title: Глубина среды, не мировая высота
+    text: 'Вид снаружи: путь от передней грани до первой непрозрачной поверхности. Дальнюю границу оценочно заменяет предел по углу входа: на силуэте жидкость тоньше.'
+    color:
+    - 232
+    - 197
+    - 77
+    - 255
+  - id: 1003
+    pos:
+    - 0.0
+    - 290.0
+    kind: named-const
+    name: ZERO
+    ty: scalar
+  - id: 1004
+    pos:
+    - 270.0
+    - 0.0
+    kind: texture-load
+  - id: 1005
+    pos:
+    - 540.0
+    - 0.0
+    kind: world-from-depth
+  - id: 1006
+    pos:
+    - 270.0
+    - 145.0
+    kind: world-from-depth
+  - id: 1007
+    pos:
+    - 0.0
+    - 435.0
+    kind: named-const
+    name: RAY_SAMPLE_NDC_DEPTH
+    ty: scalar
+  - id: 1008
+    pos:
+    - 270.0
+    - 290.0
+    kind: world-from-depth
+  - id: 1009
+    pos:
+    - 540.0
+    - 145.0
+    kind: subtract
+  - id: 1010
+    pos:
+    - 810.0
+    - 0.0
+    kind: normalize
+  - id: 1011
+    pos:
+    - 0.0
+    - 580.0
+    kind: world-pos
+  - id: 1012
+    pos:
+    - 810.0
+    - 145.0
+    kind: subtract
+  - id: 1013
+    pos:
+    - 1080.0
+    - 0.0
+    kind: dot
+  - id: 1014
+    pos:
+    - 1350.0
+    - 0.0
+    kind: max
+  - id: 1015
+    pos:
+    - 0.0
+    - 725.0
+    kind: normal
+  - id: 1016
+    pos:
+    - 270.0
+    - 435.0
+    kind: normalize
+  - id: 1017
+    pos:
+    - 1080.0
+    - 145.0
+    kind: dot
+  - id: 1018
+    pos:
+    - 1350.0
+    - 145.0
+    kind: abs
+  - id: 1019
+    pos:
+    - 1620.0
+    - 0.0
+    kind: saturate
+  - id: 1020
+    pos:
+    - 0.0
+    - 870.0
+    kind: named-const
+    name: MIN_PATH_LIMIT_M
+    ty: scalar
+  - id: 1021
+    pos:
+    - 0.0
+    - 1015.0
+    kind: named-const
+    name: MAX_PATH_LIMIT_M
+    ty: scalar
+  - id: 1022
+    pos:
+    - 0.0
+    - 1160.0
+    kind: named-const
+    name: DEFAULT_PATH_LIMIT_M
+    ty: scalar
+  - id: 1023
+    pos:
+    - 270.0
+    - 580.0
+    kind: is-na-n
+  - id: 1024
+    pos:
+    - 540.0
+    - 290.0
+    kind: select
+  - id: 1025
+    pos:
+    - 810.0
+    - 290.0
+    kind: clamp
+  - id: 1026
+    pos:
+    - 1890.0
+    - 0.0
+    kind: multiply
+  - id: 1027
+    pos:
+    - 2160.0
+    - 0.0
+    kind: min
+  - id: 1028
+    pos:
+    - 2430.0
+    - 0.0
+    kind: sub-out
+    pins:
+    - name: Путь, м
+      ty: f32
+      default: ''
+    - name: Луч (мир)
+      ty: vec3f
+      default: ''
+  edges:
+  - from_node: 1001
+    from_port: 0
+    to_node: 1004
+    to_port: 0
+  - from_node: 1001
+    from_port: 0
+    to_node: 1005
+    to_port: 0
+  - from_node: 1004
+    from_port: 0
+    to_node: 1005
+    to_port: 1
+  - from_node: 1001
+    from_port: 0
+    to_node: 1006
+    to_port: 0
+  - from_node: 1003
+    from_port: 0
+    to_node: 1006
+    to_port: 1
+  - from_node: 1001
+    from_port: 0
+    to_node: 1008
+    to_port: 0
+  - from_node: 1007
+    from_port: 0
+    to_node: 1008
+    to_port: 1
+  - from_node: 1008
+    from_port: 0
+    to_node: 1009
+    to_port: 0
+  - from_node: 1006
+    from_port: 0
+    to_node: 1009
+    to_port: 1
+  - from_node: 1009
+    from_port: 0
+    to_node: 1010
+    to_port: 0
+  - from_node: 1005
+    from_port: 0
+    to_node: 1012
+    to_port: 0
+  - from_node: 1011
+    from_port: 0
+    to_node: 1012
+    to_port: 1
+  - from_node: 1012
+    from_port: 0
+    to_node: 1013
+    to_port: 0
+  - from_node: 1010
+    from_port: 0
+    to_node: 1013
+    to_port: 1
+  - from_node: 1013
+    from_port: 0
+    to_node: 1014
+    to_port: 0
+  - from_node: 1003
+    from_port: 0
+    to_node: 1014
+    to_port: 1
+  - from_node: 1015
+    from_port: 0
+    to_node: 1016
+    to_port: 0
+  - from_node: 1016
+    from_port: 0
+    to_node: 1017
+    to_port: 0
+  - from_node: 1010
+    from_port: 0
+    to_node: 1017
+    to_port: 1
+  - from_node: 1017
+    from_port: 0
+    to_node: 1018
+    to_port: 0
+  - from_node: 1018
+    from_port: 0
+    to_node: 1019
+    to_port: 0
+  - from_node: 1001
+    from_port: 1
+    to_node: 1023
+    to_port: 0
+  - from_node: 1001
+    from_port: 1
+    to_node: 1024
+    to_port: 0
+  - from_node: 1022
+    from_port: 0
+    to_node: 1024
+    to_port: 1
+  - from_node: 1023
+    from_port: 0
+    to_node: 1024
+    to_port: 2
+  - from_node: 1024
+    from_port: 0
+    to_node: 1025
+    to_port: 0
+  - from_node: 1020
+    from_port: 0
+    to_node: 1025
+    to_port: 1
+  - from_node: 1021
+    from_port: 0
+    to_node: 1025
+    to_port: 2
+  - from_node: 1025
+    from_port: 0
+    to_node: 1026
+    to_port: 0
+  - from_node: 1019
+    from_port: 0
+    to_node: 1026
+    to_port: 1
+  - from_node: 1014
+    from_port: 0
+    to_node: 1027
+    to_port: 0
+  - from_node: 1026
+    from_port: 0
+    to_node: 1027
+    to_port: 1
+  - from_node: 1027
+    from_port: 0
+    to_node: 1028
+    to_port: 0
+  - from_node: 1010
+    from_port: 0
+    to_node: 1028
+    to_port: 1
+- id: 2000
+  name: Рассеянный свет
+  nodes:
+  - id: 2001
+    pos:
+    - 0.0
+    - 0.0
+    kind: sub-in
+    pins:
+    - name: Луч (мир)
+      ty: vec3f
+      default: ''
+  - id: 2002
+    pos:
+    - 440.0
+    - -235.0
+    kind: sticky-note
+    title: Опалесценция от реального света
+    text: Одна оценка фазовой функции для солнца, плюс небесное и наземное окружение. Без источника собственное свечение работает отдельно; точечные огни не читаются.
+    color:
+    - 232
+    - 197
+    - 77
+    - 255
+  - id: 2003
+    pos:
+    - 0.0
+    - 290.0
+    kind: named-const
+    name: ZERO
+    ty: scalar
+  - id: 2004
+    pos:
+    - 0.0
+    - 435.0
+    kind: named-const
+    name: HALF
+    ty: scalar
+  - id: 2005
+    pos:
+    - 0.0
+    - 580.0
+    kind: sun-direction
+  - id: 2006
+    pos:
+    - 270.0
+    - 0.0
+    kind: dot
+  - id: 2007
+    pos:
+    - 0.0
+    - 725.0
+    kind: named-const
+    name: NEGATIVE_ONE
+    ty: scalar
+  - id: 2008
+    pos:
+    - 0.0
+    - 870.0
+    kind: named-const
+    name: ONE
+    ty: scalar
+  - id: 2009
+    pos:
+    - 540.0
+    - 0.0
+    kind: clamp
+  - id: 2010
+    pos:
+    - 0.0
+    - 1015.0
+    kind: named-const
+    name: PHASE_BASE
+    ty: scalar
+  - id: 2011
+    pos:
+    - 0.0
+    - 1160.0
+    kind: named-const
+    name: PHASE_SCALE
+    ty: scalar
+  - id: 2012
+    pos:
+    - 810.0
+    - 0.0
+    kind: multiply
+  - id: 2013
+    pos:
+    - 1080.0
+    - 0.0
+    kind: subtract
+  - id: 2014
+    pos:
+    - 0.0
+    - 1305.0
+    kind: named-const
+    name: PHASE_NORMALIZATION
+    ty: scalar
+  - id: 2015
+    pos:
+    - 1350.0
+    - 0.0
+    kind: sqrt
+  - id: 2016
+    pos:
+    - 1620.0
+    - 0.0
+    kind: multiply
+  - id: 2017
+    pos:
+    - 1890.0
+    - 0.0
+    kind: divide
+  - id: 2018
+    pos:
+    - 0.0
+    - 1450.0
+    kind: sun-color
+  - id: 2019
+    pos:
+    - 270.0
+    - 145.0
+    kind: max
+  - id: 2020
+    pos:
+    - 2160.0
+    - 0.0
+    kind: multiply
+  - id: 2021
+    pos:
+    - 0.0
+    - 1595.0
+    kind: ambient-sky
+  - id: 2022
+    pos:
+    - 0.0
+    - 1740.0
+    kind: ambient-ground
+  - id: 2023
+    pos:
+    - 270.0
+    - 290.0
+    kind: add
+  - id: 2024
+    pos:
+    - 540.0
+    - 145.0
+    kind: max
+  - id: 2025
+    pos:
+    - 810.0
+    - 145.0
+    kind: multiply
+  - id: 2026
+    pos:
+    - 2430.0
+    - 0.0
+    kind: add
+  - id: 2027
+    pos:
+    - 0.0
+    - 1885.0
+    kind: named-const
+    name: OPALESCENT_TINT
+    ty: vec3
+  - id: 2028
+    pos:
+    - 2700.0
+    - 0.0
+    kind: multiply
+  - id: 2029
+    pos:
+    - 2970.0
+    - 0.0
+    kind: sub-out
+    pins:
+    - name: Источник света
+      ty: vec3f
+      default: ''
+  edges:
+  - from_node: 2001
+    from_port: 0
+    to_node: 2006
+    to_port: 0
+  - from_node: 2005
+    from_port: 0
+    to_node: 2006
+    to_port: 1
+  - from_node: 2006
+    from_port: 0
+    to_node: 2009
+    to_port: 0
+  - from_node: 2007
+    from_port: 0
+    to_node: 2009
+    to_port: 1
+  - from_node: 2008
+    from_port: 0
+    to_node: 2009
+    to_port: 2
+  - from_node: 2011
+    from_port: 0
+    to_node: 2012
+    to_port: 0
+  - from_node: 2009
+    from_port: 0
+    to_node: 2012
+    to_port: 1
+  - from_node: 2010
+    from_port: 0
+    to_node: 2013
+    to_port: 0
+  - from_node: 2012
+    from_port: 0
+    to_node: 2013
+    to_port: 1
+  - from_node: 2013
+    from_port: 0
+    to_node: 2015
+    to_port: 0
+  - from_node: 2013
+    from_port: 0
+    to_node: 2016
+    to_port: 0
+  - from_node: 2015
+    from_port: 0
+    to_node: 2016
+    to_port: 1
+  - from_node: 2014
+    from_port: 0
+    to_node: 2017
+    to_port: 0
+  - from_node: 2016
+    from_port: 0
+    to_node: 2017
+    to_port: 1
+  - from_node: 2018
+    from_port: 0
+    to_node: 2019
+    to_port: 0
+  - from_node: 2003
+    from_port: 0
+    to_node: 2019
+    to_port: 1
+  - from_node: 2019
+    from_port: 0
+    to_node: 2020
+    to_port: 0
+  - from_node: 2017
+    from_port: 0
+    to_node: 2020
+    to_port: 1
+  - from_node: 2021
+    from_port: 0
+    to_node: 2023
+    to_port: 0
+  - from_node: 2022
+    from_port: 0
+    to_node: 2023
+    to_port: 1
+  - from_node: 2003
+    from_port: 0
+    to_node: 2024
+    to_port: 0
+  - from_node: 2023
+    from_port: 0
+    to_node: 2024
+    to_port: 1
+  - from_node: 2004
+    from_port: 0
+    to_node: 2025
+    to_port: 0
+  - from_node: 2024
+    from_port: 0
+    to_node: 2025
+    to_port: 1
+  - from_node: 2020
+    from_port: 0
+    to_node: 2026
+    to_port: 0
+  - from_node: 2025
+    from_port: 0
+    to_node: 2026
+    to_port: 1
+  - from_node: 2026
+    from_port: 0
+    to_node: 2028
+    to_port: 0
+  - from_node: 2027
+    from_port: 0
+    to_node: 2028
+    to_port: 1
+  - from_node: 2028
+    from_port: 0
+    to_node: 2029
+    to_port: 0
+- id: 3000
+  name: Пропускание и свечение
+  nodes:
+  - id: 3001
+    pos:
+    - 0.0
+    - 0.0
+    kind: sub-in
+    pins:
+    - name: Цвет кадра, mip 0
+      ty: vec3f
+      default: ''
+    - name: Путь, м
+      ty: f32
+      default: ''
+    - name: Свет среды
+      ty: vec3f
+      default: ''
+    - name: Прозрачность
+      ty: f32
+      default: ''
+    - name: Цвет пропускания
+      ty: vec3f
+      default: ''
+    - name: Светимость
+      ty: f32
+      default: ''
+    - name: Цвет свечения
+      ty: vec3f
+      default: ''
+    - name: Поглощение
+      ty: f32
+      default: ''
+    - name: Рассеяние
+      ty: f32
+      default: ''
+  - id: 3002
+    pos:
+    - 650.0
+    - -235.0
+    kind: sticky-note
+    title: Цвет в глубине, а не заливка
+    text: Пропускание по Бугеру–Ламберту. Собственное свечение умножается на интеграл пропускания по пути в жидкости. При нулевом пути остаётся резкий цвет кадра.
+    color:
+    - 232
+    - 197
+    - 77
+    - 255
+  - id: 3003
+    pos:
+    - 0.0
+    - 290.0
+    kind: named-const
+    name: ZERO
+    ty: scalar
+  - id: 3004
+    pos:
+    - 0.0
+    - 435.0
+    kind: named-const
+    name: ONE
+    ty: scalar
+  - id: 3005
+    pos:
+    - 270.0
+    - 0.0
+    kind: is-na-n
+  - id: 3006
+    pos:
+    - 540.0
+    - 0.0
+    kind: select
+  - id: 3007
+    pos:
+    - 810.0
+    - 0.0
+    kind: clamp
+  - id: 3008
+    pos:
+    - 270.0
+    - 145.0
+    kind: is-na-n
+  - id: 3009
+    pos:
+    - 540.0
+    - 145.0
+    kind: select
+  - id: 3010
+    pos:
+    - 810.0
+    - 145.0
+    kind: clamp
+  - id: 3011
+    pos:
+    - 1080.0
+    - 0.0
+    kind: multiply
+  - id: 3012
+    pos:
+    - 0.0
+    - 580.0
+    kind: named-const
+    name: MIN_TRANSMISSION
+    ty: scalar
+  - id: 3013
+    pos:
+    - 1350.0
+    - 0.0
+    kind: clamp
+  - id: 3014
+    pos:
+    - 1620.0
+    - 0.0
+    kind: log
+  - id: 3015
+    pos:
+    - 1890.0
+    - 0.0
+    kind: subtract
+  - id: 3016
+    pos:
+    - 0.0
+    - 725.0
+    kind: named-const
+    name: MAX_SCATTER_PER_M
+    ty: scalar
+  - id: 3017
+    pos:
+    - 0.0
+    - 870.0
+    kind: named-const
+    name: DEFAULT_SCATTER_PER_M
+    ty: scalar
+  - id: 3018
+    pos:
+    - 270.0
+    - 290.0
+    kind: is-na-n
+  - id: 3019
+    pos:
+    - 540.0
+    - 290.0
+    kind: select
+  - id: 3020
+    pos:
+    - 810.0
+    - 290.0
+    kind: clamp
+  - id: 3021
+    pos:
+    - 0.0
+    - 1015.0
+    kind: named-const
+    name: MAX_ABSORPTION_PER_M
+    ty: scalar
+  - id: 3022
+    pos:
+    - 0.0
+    - 1160.0
+    kind: named-const
+    name: DEFAULT_ABSORPTION_PER_M
+    ty: scalar
+  - id: 3023
+    pos:
+    - 270.0
+    - 435.0
+    kind: is-na-n
+  - id: 3024
+    pos:
+    - 540.0
+    - 435.0
+    kind: select
+  - id: 3025
+    pos:
+    - 810.0
+    - 435.0
+    kind: clamp
+  - id: 3026
+    pos:
+    - 1080.0
+    - 145.0
+    kind: add
+  - id: 3027
+    pos:
+    - 2160.0
+    - 0.0
+    kind: add
+  - id: 3028
+    pos:
+    - 2430.0
+    - 0.0
+    kind: multiply
+  - id: 3029
+    pos:
+    - 2700.0
+    - 0.0
+    kind: subtract
+  - id: 3030
+    pos:
+    - 2970.0
+    - 0.0
+    kind: exp
+  - id: 3031
+    pos:
+    - 3240.0
+    - 0.0
+    kind: one-minus
+  - id: 3032
+    pos:
+    - 0.0
+    - 1305.0
+    kind: named-const
+    name: SMALL_OPTICAL_DEPTH
+    ty: scalar
+  - id: 3033
+    pos:
+    - 2700.0
+    - 145.0
+    kind: max
+  - id: 3034
+    pos:
+    - 3510.0
+    - 0.0
+    kind: divide
+  - id: 3035
+    pos:
+    - 0.0
+    - 1450.0
+    kind: named-const
+    name: HALF
+    ty: scalar
+  - id: 3036
+    pos:
+    - 2700.0
+    - 290.0
+    kind: multiply
+  - id: 3037
+    pos:
+    - 2970.0
+    - 145.0
+    kind: one-minus
+  - id: 3038
+    pos:
+    - 2700.0
+    - 435.0
+    kind: compare
+    op: less
+  - id: 3039
+    pos:
+    - 3780.0
+    - 0.0
+    kind: select
+  - id: 3040
+    pos:
+    - 4050.0
+    - 0.0
+    kind: multiply
+  - id: 3041
+    pos:
+    - 0.0
+    - 1595.0
+    kind: named-const
+    name: DEFAULT_GLOW_COLOR
+    ty: vec3
+  - id: 3042
+    pos:
+    - 270.0
+    - 580.0
+    kind: is-na-n
+  - id: 3043
+    pos:
+    - 540.0
+    - 580.0
+    kind: select
+  - id: 3044
+    pos:
+    - 810.0
+    - 580.0
+    kind: clamp
+  - id: 3045
+    pos:
+    - 0.0
+    - 1740.0
+    kind: named-const
+    name: MAX_GLOW
+    ty: scalar
+  - id: 3046
+    pos:
+    - 270.0
+    - 725.0
+    kind: is-na-n
+  - id: 3047
+    pos:
+    - 540.0
+    - 725.0
+    kind: select
+  - id: 3048
+    pos:
+    - 810.0
+    - 725.0
+    kind: clamp
+  - id: 3049
+    pos:
+    - 1080.0
+    - 290.0
+    kind: multiply
+  - id: 3050
+    pos:
+    - 1080.0
+    - 435.0
+    kind: multiply
+  - id: 3051
+    pos:
+    - 1350.0
+    - 145.0
+    kind: add
+  - id: 3052
+    pos:
+    - 4320.0
+    - 0.0
+    kind: multiply
+  - id: 3053
+    pos:
+    - 3240.0
+    - 145.0
+    kind: multiply
+  - id: 3054
+    pos:
+    - 4590.0
+    - 0.0
+    kind: add
+  - id: 3055
+    pos:
+    - 3510.0
+    - 145.0
+    kind: luminance
+  - id: 3056
+    pos:
+    - 4860.0
+    - 0.0
+    kind: sub-out
+    pins:
+    - name: Итоговый цвет HDR
+      ty: vec3f
+      default: ''
+    - name: Ослабление сигнала
+      ty: f32
+      default: ''
+  edges:
+  - from_node: 3001
+    from_port: 3
+    to_node: 3005
+    to_port: 0
+  - from_node: 3001
+    from_port: 3
+    to_node: 3006
+    to_port: 0
+  - from_node: 3004
+    from_port: 0
+    to_node: 3006
+    to_port: 1
+  - from_node: 3005
+    from_port: 0
+    to_node: 3006
+    to_port: 2
+  - from_node: 3006
+    from_port: 0
+    to_node: 3007
+    to_port: 0
+  - from_node: 3003
+    from_port: 0
+    to_node: 3007
+    to_port: 1
+  - from_node: 3004
+    from_port: 0
+    to_node: 3007
+    to_port: 2
+  - from_node: 3001
+    from_port: 4
+    to_node: 3008
+    to_port: 0
+  - from_node: 3001
+    from_port: 4
+    to_node: 3009
+    to_port: 0
+  - from_node: 3004
+    from_port: 0
+    to_node: 3009
+    to_port: 1
+  - from_node: 3008
+    from_port: 0
+    to_node: 3009
+    to_port: 2
+  - from_node: 3009
+    from_port: 0
+    to_node: 3010
+    to_port: 0
+  - from_node: 3003
+    from_port: 0
+    to_node: 3010
+    to_port: 1
+  - from_node: 3004
+    from_port: 0
+    to_node: 3010
+    to_port: 2
+  - from_node: 3007
+    from_port: 0
+    to_node: 3011
+    to_port: 0
+  - from_node: 3010
+    from_port: 0
+    to_node: 3011
+    to_port: 1
+  - from_node: 3011
+    from_port: 0
+    to_node: 3013
+    to_port: 0
+  - from_node: 3012
+    from_port: 0
+    to_node: 3013
+    to_port: 1
+  - from_node: 3004
+    from_port: 0
+    to_node: 3013
+    to_port: 2
+  - from_node: 3013
+    from_port: 0
+    to_node: 3014
+    to_port: 0
+  - from_node: 3003
+    from_port: 0
+    to_node: 3015
+    to_port: 0
+  - from_node: 3014
+    from_port: 0
+    to_node: 3015
+    to_port: 1
+  - from_node: 3001
+    from_port: 8
+    to_node: 3018
+    to_port: 0
+  - from_node: 3001
+    from_port: 8
+    to_node: 3019
+    to_port: 0
+  - from_node: 3017
+    from_port: 0
+    to_node: 3019
+    to_port: 1
+  - from_node: 3018
+    from_port: 0
+    to_node: 3019
+    to_port: 2
+  - from_node: 3019
+    from_port: 0
+    to_node: 3020
+    to_port: 0
+  - from_node: 3003
+    from_port: 0
+    to_node: 3020
+    to_port: 1
+  - from_node: 3016
+    from_port: 0
+    to_node: 3020
+    to_port: 2
+  - from_node: 3001
+    from_port: 7
+    to_node: 3023
+    to_port: 0
+  - from_node: 3001
+    from_port: 7
+    to_node: 3024
+    to_port: 0
+  - from_node: 3022
+    from_port: 0
+    to_node: 3024
+    to_port: 1
+  - from_node: 3023
+    from_port: 0
+    to_node: 3024
+    to_port: 2
+  - from_node: 3024
+    from_port: 0
+    to_node: 3025
+    to_port: 0
+  - from_node: 3003
+    from_port: 0
+    to_node: 3025
+    to_port: 1
+  - from_node: 3021
+    from_port: 0
+    to_node: 3025
+    to_port: 2
+  - from_node: 3020
+    from_port: 0
+    to_node: 3026
+    to_port: 0
+  - from_node: 3025
+    from_port: 0
+    to_node: 3026
+    to_port: 1
+  - from_node: 3015
+    from_port: 0
+    to_node: 3027
+    to_port: 0
+  - from_node: 3026
+    from_port: 0
+    to_node: 3027
+    to_port: 1
+  - from_node: 3001
+    from_port: 1
+    to_node: 3028
+    to_port: 0
+  - from_node: 3027
+    from_port: 0
+    to_node: 3028
+    to_port: 1
+  - from_node: 3003
+    from_port: 0
+    to_node: 3029
+    to_port: 0
+  - from_node: 3028
+    from_port: 0
+    to_node: 3029
+    to_port: 1
+  - from_node: 3029
+    from_port: 0
+    to_node: 3030
+    to_port: 0
+  - from_node: 3030
+    from_port: 0
+    to_node: 3031
+    to_port: 0
+  - from_node: 3028
+    from_port: 0
+    to_node: 3033
+    to_port: 0
+  - from_node: 3032
+    from_port: 0
+    to_node: 3033
+    to_port: 1
+  - from_node: 3031
+    from_port: 0
+    to_node: 3034
+    to_port: 0
+  - from_node: 3033
+    from_port: 0
+    to_node: 3034
+    to_port: 1
+  - from_node: 3035
+    from_port: 0
+    to_node: 3036
+    to_port: 0
+  - from_node: 3028
+    from_port: 0
+    to_node: 3036
+    to_port: 1
+  - from_node: 3036
+    from_port: 0
+    to_node: 3037
+    to_port: 0
+  - from_node: 3028
+    from_port: 0
+    to_node: 3038
+    to_port: 0
+  - from_node: 3032
+    from_port: 0
+    to_node: 3038
+    to_port: 1
+  - from_node: 3034
+    from_port: 0
+    to_node: 3039
+    to_port: 0
+  - from_node: 3037
+    from_port: 0
+    to_node: 3039
+    to_port: 1
+  - from_node: 3038
+    from_port: 0
+    to_node: 3039
+    to_port: 2
+  - from_node: 3001
+    from_port: 1
+    to_node: 3040
+    to_port: 0
+  - from_node: 3039
+    from_port: 0
+    to_node: 3040
+    to_port: 1
+  - from_node: 3001
+    from_port: 6
+    to_node: 3042
+    to_port: 0
+  - from_node: 3001
+    from_port: 6
+    to_node: 3043
+    to_port: 0
+  - from_node: 3041
+    from_port: 0
+    to_node: 3043
+    to_port: 1
+  - from_node: 3042
+    from_port: 0
+    to_node: 3043
+    to_port: 2
+  - from_node: 3043
+    from_port: 0
+    to_node: 3044
+    to_port: 0
+  - from_node: 3003
+    from_port: 0
+    to_node: 3044
+    to_port: 1
+  - from_node: 3004
+    from_port: 0
+    to_node: 3044
+    to_port: 2
+  - from_node: 3001
+    from_port: 5
+    to_node: 3046
+    to_port: 0
+  - from_node: 3001
+    from_port: 5
+    to_node: 3047
+    to_port: 0
+  - from_node: 3003
+    from_port: 0
+    to_node: 3047
+    to_port: 1
+  - from_node: 3046
+    from_port: 0
+    to_node: 3047
+    to_port: 2
+  - from_node: 3047
+    from_port: 0
+    to_node: 3048
+    to_port: 0
+  - from_node: 3003
+    from_port: 0
+    to_node: 3048
+    to_port: 1
+  - from_node: 3045
+    from_port: 0
+    to_node: 3048
+    to_port: 2
+  - from_node: 3044
+    from_port: 0
+    to_node: 3049
+    to_port: 0
+  - from_node: 3048
+    from_port: 0
+    to_node: 3049
+    to_port: 1
+  - from_node: 3001
+    from_port: 2
+    to_node: 3050
+    to_port: 0
+  - from_node: 3020
+    from_port: 0
+    to_node: 3050
+    to_port: 1
+  - from_node: 3050
+    from_port: 0
+    to_node: 3051
+    to_port: 0
+  - from_node: 3049
+    from_port: 0
+    to_node: 3051
+    to_port: 1
+  - from_node: 3040
+    from_port: 0
+    to_node: 3052
+    to_port: 0
+  - from_node: 3051
+    from_port: 0
+    to_node: 3052
+    to_port: 1
+  - from_node: 3001
+    from_port: 0
+    to_node: 3053
+    to_port: 0
+  - from_node: 3030
+    from_port: 0
+    to_node: 3053
+    to_port: 1
+  - from_node: 3053
+    from_port: 0
+    to_node: 3054
+    to_port: 0
+  - from_node: 3052
+    from_port: 0
+    to_node: 3054
+    to_port: 1
+  - from_node: 3031
+    from_port: 0
+    to_node: 3055
+    to_port: 0
+  - from_node: 3054
+    from_port: 0
+    to_node: 3056
+    to_port: 0
+  - from_node: 3055
+    from_port: 0
+    to_node: 3056
+    to_port: 1
+render_state:
+  cull: back
+  sort_priority: -1

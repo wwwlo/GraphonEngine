@@ -3,3 +3,16 @@ kind: Texture
 hash: 15247410141914284267
 size: 1413007
 mtime: 1792594237
+runtime:
+  hash: 15247410141914284267
+  settings: 11920258957954028980
+  tex: 1
+tex:
+  preset: albedo
+  unchanged: false
+  mipmap: box
+  resolution: auto
+  srgb: null
+  invert_g: false
+  gamma_mips: true
+  quality: normal

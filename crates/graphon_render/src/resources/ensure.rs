@@ -4052,6 +4052,7 @@ impl FrameResources {
             glass_deform_motion_reset: None,
             glass_depth: None,
             glass_blended: false,
+            glass_sort_priority: 0,
             forward: None,
             forward_attempted: false,
             planar: None,
@@ -4144,6 +4145,7 @@ impl FrameResources {
                     glass_deform_motion_reset: None,
                     glass_depth: None,
                     glass_blended: false,
+                    glass_sort_priority: 0,
                     forward: None,
                     forward_attempted: false,
                     planar: None,
@@ -4184,6 +4186,7 @@ impl FrameResources {
                     glass_deform_motion_reset: Some(glass_deform_motion_reset),
                     glass_depth: Some(glass_depth),
                     glass_blended: state.blend != crate::shader_graph::SgBlend::Replace,
+                    glass_sort_priority: state.sort_priority,
                     forward: None,
                     forward_attempted: false,
                     planar: None,
@@ -4214,6 +4217,7 @@ impl FrameResources {
                     glass_deform_motion_reset: None,
                     glass_depth: None,
                     glass_blended: false,
+                    glass_sort_priority: 0,
                     forward: None,
                     forward_attempted: false,
                     planar: None,
@@ -4244,6 +4248,7 @@ impl FrameResources {
                     glass_deform_motion_reset: None,
                     glass_depth: None,
                     glass_blended: false,
+                    glass_sort_priority: 0,
                     forward: None,
                     forward_attempted: false,
                     planar: None,
@@ -4274,6 +4279,7 @@ impl FrameResources {
                     glass_deform_motion_reset: None,
                     glass_depth: None,
                     glass_blended: false,
+                    glass_sort_priority: 0,
                     forward: None,
                     forward_attempted: false,
                     planar: None,
@@ -4699,6 +4705,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         fill_module: &wgpu::ShaderModule,
         label: &str,
         state: crate::shader_graph::SgRenderState,
+        try_fill_depth: bool,
     ) -> crate::resources::SurfaceForwardPipes {
         let fill_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some(label),
@@ -4729,7 +4736,8 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         let static_buffers = [Some(vertex_layout())];
         let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
         let cull = sg_cull_mode(state.cull);
-        let mk = |module: &wgpu::ShaderModule,
+        let mk = |vertex_module: &wgpu::ShaderModule,
+                  fragment_module: &wgpu::ShaderModule,
                   layout: &wgpu::PipelineLayout,
                   entry_vs: &str,
                   entry_fs: &str,
@@ -4740,7 +4748,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 label: Some(&format!("{label} fwd")),
                 layout: Some(layout),
                 vertex: VertexState {
-                    module,
+                    module: vertex_module,
                     entry_point: Some(entry_vs),
                     buffers: if skinned {
                         &skinned_buffers[..]
@@ -4750,7 +4758,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                     compilation_options: Default::default(),
                 },
                 fragment: Some(FragmentState {
-                    module,
+                    module: fragment_module,
                     entry_point: Some(entry_fs),
                     targets,
                     compilation_options: Default::default(),
@@ -4780,9 +4788,10 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             stencil: Default::default(),
             bias: Default::default(),
         };
-        crate::resources::SurfaceForwardPipes {
+        let mut pipes = crate::resources::SurfaceForwardPipes {
             early_depth: None,
             fill: mk(
+                fill_module,
                 fill_module,
                 &fill_layout,
                 "vs_mesh",
@@ -4793,6 +4802,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             ),
             fill_skinned: mk(
                 fill_module,
+                fill_module,
                 &fill_layout,
                 "vs_mesh_skinned",
                 "fs_forward_fill",
@@ -4801,6 +4811,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 true,
             ),
             lit: mk(
+                lit_module,
                 lit_module,
                 &lit_layout,
                 "vs_mesh",
@@ -4812,15 +4823,41 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             ),
             lit_skinned: mk(
                 lit_module,
+                lit_module,
                 &lit_layout,
                 "vs_mesh_skinned",
                 "fs_forward",
                 &lit_targets,
-                lit_depth,
+                lit_depth.clone(),
                 true,
             ),
+            lit_fill_depth: None,
             late: None,
+        };
+        if try_fill_depth {
+            // Validate independently: layout/driver rejection must keep the
+            // original LessEqual lit pipelines and the generated Fill.
+            let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let exact = mk(
+                fill_module,
+                lit_module,
+                &lit_layout,
+                "vs_mesh",
+                "fs_forward",
+                &lit_targets,
+                DepthStencilState {
+                    depth_compare: Some(CompareFunction::Equal),
+                    ..lit_depth
+                },
+                false,
+            );
+            if let Some(error) = captured_validation_error(device, guard) {
+                log::debug!("{label} Forward Fill-matched depth unavailable: {error}");
+            } else {
+                pipes.lit_fill_depth = Some(exact);
+            }
         }
+        pipes
     }
 
     /// Optional second geometry shading only for Forward Shader Graphs that
@@ -4940,7 +4977,15 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             ),
         });
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let pipes = self.build_forward_sg_pipes(device, &lit_module, &fill_module, label, state);
+        let pipes = self.build_forward_sg_pipes(
+            device,
+            &lit_module,
+            &fill_module,
+            label,
+            state,
+            self.forward_exact_depth_enabled
+                && crate::passes::forward_lit::supports_fill_matched_depth(graph, state),
+        );
         match captured_validation_error(device, guard) {
             Some(error) => {
                 log::warn!("{label} Forward fill/base: {error}");
@@ -5069,6 +5114,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             &fill_module,
             label,
             graph.render_state,
+            false,
         );
         match captured_validation_error(device, guard) {
             Some(_) => None,

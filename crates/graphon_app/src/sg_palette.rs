@@ -314,6 +314,26 @@ pub(crate) fn spawnable_categories(
     cats
 }
 
+/// Общий поиск палитры и ПКМ-меню; запрос уже в нижнем регистре и без краевых пробелов.
+pub(crate) fn matches_node_search(kind: &SgNodeKind, search: &str) -> bool {
+    if search.is_empty() || kind.title().to_lowercase().contains(search) {
+        return true;
+    }
+    matches!(kind, SgNodeKind::OneMinus)
+        && (["one minus", "oneminus"]
+            .iter()
+            .any(|alias| alias.contains(search))
+            || search
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .map(|c| match c {
+                    '−' => '-',
+                    'х' => 'x',
+                    _ => c,
+                })
+                .eq("1-x".chars()))
+}
+
 /// Колонка «Ноды»: поиск + категории; клик — нода в центре холста,
 /// перетаскивание — нода в точке дропа (дроп обрабатывает [`snarl_ui`]).
 pub fn palette_ui(
@@ -349,7 +369,7 @@ pub fn palette_ui(
     for (category, kinds) in &cats {
         let matched: Vec<&SgNodeKind> = kinds
             .iter()
-            .filter(|k| search.is_empty() || k.title().to_lowercase().contains(&search))
+            .filter(|k| matches_node_search(k, &search))
             .collect();
         if matched.is_empty() {
             continue;
@@ -449,6 +469,54 @@ fn spawn_at_center(panel: &mut PanelState, kind: SgNodeKind, changed: &mut bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_minus_search_keeps_one_catalog_entry_per_graph_kind() {
+        use SgKind::*;
+        for kind in [
+            Surface,
+            MaterialPass,
+            Glass,
+            Post,
+            Sky,
+            Particle,
+            Compute,
+            Volume,
+            Decal,
+            Function,
+            Free,
+        ] {
+            let categories = spawnable_categories(kind, &[], &[], &[], &[]);
+            for query in [
+                "инвертировать",
+                "1-x",
+                "1 - x",
+                "1 − х",
+                "one minus",
+                "oneminus",
+            ] {
+                let found: Vec<_> = categories
+                    .iter()
+                    .flat_map(|(category, nodes)| {
+                        nodes
+                            .iter()
+                            .filter(|n| matches_node_search(n, query))
+                            .map(|n| (category.as_str(), n))
+                    })
+                    .collect();
+                assert_eq!(
+                    found,
+                    [("Функции", &SgNodeKind::OneMinus)],
+                    "{kind:?}, {query:?}"
+                );
+            }
+        }
+        assert!(!matches_node_search(&SgNodeKind::InvertColors, "1-x"));
+        assert!(!matches_node_search(
+            &SgNodeKind::OneMinus,
+            "инверсия цвета"
+        ));
+    }
 
     /// Билдер фильтрует классы (SG15/SG18b/SG24b) и не теряет master stack.
     #[test]

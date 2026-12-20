@@ -1,4 +1,4 @@
-version: 1
+version: 2
 name: water
 shader:
   path: shader_graphs/water.gsg

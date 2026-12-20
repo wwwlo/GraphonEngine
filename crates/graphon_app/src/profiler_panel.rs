@@ -291,7 +291,7 @@ pub fn stats_of(values: &[f32]) -> Option<DtStats> {
     let mut sorted = values.to_vec();
     sorted.sort_by(|a, b| a.total_cmp(b));
     // Nearest-rank: индекс 0.95·(n−1), округление — к ближнему.
-    let p95 = sorted[(0.95 * (sorted.len() - 1) as f32).round() as usize];
+    let p95 = sorted_percentile(&sorted, 0.95);
     Some(DtStats { avg, min, max, p95 })
 }
 
@@ -590,6 +590,7 @@ fn profiler_body_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
     structure_chart(ui, panel);
     ui.add_space(8.0);
     frame_time_chart(ui, panel);
+    present_pacing_ui(ui, panel);
     ui.add_space(8.0);
     if let Some((sample, _)) = panel.viewed_sample() {
         acquire_ui(ui, sample);
@@ -977,6 +978,108 @@ fn frame_time_chart(ui: &mut egui::Ui, panel: &mut PanelState) {
     if let Some(f) = clicked_frame {
         panel.toggle_frame(f);
     }
+}
+
+/// Статистика интервалов между Present приложения (не тайминги показа DWM).
+#[derive(Debug, PartialEq)]
+struct PresentPacingStats {
+    samples: usize,
+    p50: f32,
+    p95: f32,
+    p99: f32,
+    delta: Option<PresentDeltaStats>,
+}
+
+#[derive(Debug, PartialEq)]
+struct PresentDeltaStats {
+    pairs: usize,
+    latest: Option<f32>,
+    p50: f32,
+    p95: f32,
+    max: f32,
+}
+
+fn present_pacing_stats(history: &ProfilerHistory, n: usize) -> Option<PresentPacingStats> {
+    let mut intervals = [0.0; HISTORY_WINDOWS[2]];
+    let mut differences = [0.0; HISTORY_WINDOWS[2]];
+    let (mut samples, mut pairs) = (0, 0);
+    let mut latest = None;
+    let mut newer: Option<(&FrameSample, f32)> = None;
+    for (offset, sample) in history.iter().rev().take(n.min(intervals.len())).enumerate() {
+        let Some(ms) = sample.render_present_interval_ms.filter(|ms| ms.is_finite() && *ms > 0.0)
+        else {
+            newer = None;
+            continue;
+        };
+        intervals[samples] = ms;
+        samples += 1;
+        if let Some((next, next_ms)) = newer {
+            if next.profiler_stream_id == sample.profiler_stream_id
+                && sample.frame_index.checked_add(1) == Some(next.frame_index)
+            {
+                let delta = (next_ms - ms).abs();
+                differences[pairs] = delta;
+                pairs += 1;
+                if offset == 1 {
+                    latest = Some(delta);
+                }
+            }
+        }
+        newer = Some((sample, ms));
+    }
+    if samples == 0 {
+        return None;
+    }
+    let intervals = &mut intervals[..samples];
+    intervals.sort_unstable_by(f32::total_cmp);
+    let delta = (pairs != 0).then(|| {
+        let differences = &mut differences[..pairs];
+        differences.sort_unstable_by(f32::total_cmp);
+        PresentDeltaStats {
+            pairs,
+            latest,
+            p50: sorted_percentile(differences, 0.50),
+            p95: sorted_percentile(differences, 0.95),
+            max: differences[pairs - 1],
+        }
+    });
+    Some(PresentPacingStats {
+        samples,
+        p50: sorted_percentile(intervals, 0.50),
+        p95: sorted_percentile(intervals, 0.95),
+        p99: sorted_percentile(intervals, 0.99),
+        delta,
+    })
+}
+
+fn sorted_percentile(sorted: &[f32], quantile: f32) -> f32 {
+    sorted[(quantile * (sorted.len() - 1) as f32).round() as usize]
+}
+
+fn present_pacing_ui(ui: &mut egui::Ui, panel: &PanelState) {
+    let Some(stats) = present_pacing_stats(&panel.history, panel.window) else {
+        ui.weak("Present: нет данных");
+        return;
+    };
+    ui.label(egui::RichText::new(format!(
+        "Present p50 {:.2} · p95 {:.2} · p99 {:.2} мс",
+        stats.p50, stats.p95, stats.p99,
+    )).small()).on_hover_text(format!(
+        "Интервал между вызовами Present приложения, не между показами на мониторе. Валидных интервалов в окне истории: {}.",
+        stats.samples,
+    ));
+    let Some(delta) = stats.delta else {
+        ui.weak("Δ соседних: нет последовательных кадров");
+        return;
+    };
+    let latest = delta.latest.map_or_else(|| "—".to_owned(), |ms| format!("{ms:.2}"));
+    ui.label(egui::RichText::new(format!(
+        "Δ соседних: {latest} · p50 {:.2} · p95 {:.2} · max {:.2} мс",
+        delta.p50, delta.p95, delta.max,
+    )).small()).on_hover_text(format!(
+        "Первое число: последний |Δ|. Разница интервалов двух последовательных кадров. Пары через пропуски и смену потока исключены. Пар: {}.",
+        delta.pairs,
+    ));
 }
 
 fn acquire_ui(ui: &mut egui::Ui, sample: &FrameSample) {
@@ -2185,6 +2288,88 @@ mod tests {
                 texts.iter().any(|t| t.contains(needle)),
                 "окно: выбор кадра «{needle}» пропал из кадра: {texts:?}"
             );
+        }
+    }
+
+    #[test]
+    fn present_pacing_does_not_bridge_invalid_frames_or_streams() {
+        let mut history = ProfilerHistory::new(16);
+        assert!(present_pacing_stats(&history, 16).is_none());
+        for (frame, stream, ms) in [
+            (1, 0, Some(6.0)),
+            (2, 0, Some(9.0)),
+            (3, 0, Some(f32::NAN)),
+            (4, 0, Some(7.0)),
+            (6, 0, Some(12.0)),
+            (7, 1, Some(9.0)),
+            (8, 1, Some(11.0)),
+            (9, 1, Some(11.5)),
+        ] {
+            let mut report = report_with_stages(frame, &[]);
+            report.profiler_stream_id = stream;
+            report.render_present_interval_ms = ms;
+            history.push(FrameSample::from_report(&report, 16.0, 1.0));
+        }
+
+        let stats = present_pacing_stats(&history, 16).unwrap();
+        assert_eq!((stats.samples, stats.p50, stats.p95, stats.p99), (7, 9.0, 12.0, 12.0));
+        assert_eq!(stats.delta, Some(PresentDeltaStats {
+            pairs: 3, latest: Some(0.5), p50: 2.0, p95: 3.0, max: 3.0,
+        }));
+        let short = present_pacing_stats(&history, 2).unwrap();
+        assert_eq!(short.samples, 2);
+        assert_eq!(short.delta.unwrap().p95, 0.5);
+        assert!(present_pacing_stats(&history, 1).unwrap().delta.is_none());
+
+        let mut report = report_with_stages(10, &[]);
+        report.profiler_stream_id = 1;
+        report.render_present_interval_ms = Some(0.0);
+        history.push(FrameSample::from_report(&report, 16.0, 1.0));
+        let stats = present_pacing_stats(&history, 16).unwrap();
+        assert_eq!(stats.samples, 7);
+        assert_eq!(stats.delta.unwrap().latest, None);
+    }
+
+    #[test]
+    fn profiler_frame_pacing_stats_visible_headless() {
+        for size in [egui::vec2(1280.0, 720.0), egui::vec2(3840.0, 2160.0)] {
+            for floating in [false, true] {
+                let mut session = crate::editor::test_session();
+                session.profiler_open = true;
+                session.profiler_docked = !floating;
+                for (i, ms) in [6.0, 9.0, 7.0, 8.0].into_iter().enumerate() {
+                    let mut report = report_with_stages(i as u64 + 1, &[1.0]);
+                    report.render_present_interval_ms = Some(ms);
+                    session.profiler_panel.push_frame(&report, 16.0, 1.0);
+                }
+                let ctx = egui::Context::default();
+                run_panel_at_size(&ctx, &mut session, floating, vec![], size);
+                let mut full = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |root| {
+                        egui::CentralPanel::default().show(root, |ui| {
+                            if floating {
+                                crate::editor::profiler_float_ui(ui, &mut session);
+                            } else {
+                                crate::editor::profiler_docked_ui(ui, &mut session);
+                            }
+                        });
+                    },
+                );
+                full.textures_delta.clear();
+                let visible: Vec<_> = full.shapes.iter().filter_map(|shape| {
+                    let egui::epaint::Shape::Text(text) = &shape.shape else { return None };
+                    let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                    shape.clip_rect.contains_rect(rect).then_some(text.galley.job.text.as_str())
+                }).collect();
+                for label in ["Present p50", "p99", "Δ соседних", "p95 3.00"] {
+                    assert!(visible.iter().any(|text| text.contains(label)),
+                        "float={floating} {size:?}: invisible {label}: {visible:?}");
+                }
+            }
         }
     }
 

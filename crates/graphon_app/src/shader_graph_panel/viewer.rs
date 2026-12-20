@@ -732,7 +732,7 @@ impl<'a> GraphViewer<'a> {
                     for (category, kinds) in &cats {
                         let matched: Vec<&SgNodeKind> = kinds
                             .iter()
-                            .filter(|k| k.title().to_lowercase().contains(&search_lc))
+                            .filter(|k| crate::sg_palette::matches_node_search(k, &search_lc))
                             .collect();
                         if matched.is_empty() {
                             continue;

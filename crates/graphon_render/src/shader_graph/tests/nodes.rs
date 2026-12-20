@@ -1246,7 +1246,7 @@ fn sample_normal_feeds_tbn_epilogue() {
         "sRGB-поправка карты нормалей удалена"
     );
     assert!(src.contains("let sg_normal = sg1_0;"));
-    assert!(src.contains("select(geom_n, sg_n_world"));
+    assert!(src.contains("resolve_surface_normal(geom_n, sg_tan, sg_bit, sg_normal)"));
     // Незапечённый ConstantTexture (панель до extract) валиден: белый слой.
     let mut g2 = g.clone();
     g2.nodes[0].kind = SgNodeKind::ConstantTexture {
@@ -1782,6 +1782,7 @@ fn sg27f_render_state_round_trip_and_structure() {
         cull: SgCull::Back,
         zwrite: false,
         blend: SgBlend::Additive,
+        ..Default::default()
     };
     let text = g.to_gsg_string().unwrap();
     assert!(text.contains("render_state"), "не-дефолт пишется: {text}");
@@ -2463,4 +2464,21 @@ fn material_array_slice_serialized_surface_uses_material_parameters() {
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("sg_material_sample_slice_level(material_tex,"));
+}
+
+#[test]
+fn glass_sort_priority_defaults_to_zero_and_round_trips() {
+    let source = "version: 3\nkind: glass\nname: Layer\nnodes: []\nedges: []\n";
+    let mut glass = ShaderGraph::from_gsg_str(source).unwrap();
+    let default_key = glass.structure_key();
+    assert_eq!(glass.render_state.sort_priority, 0);
+    assert!(!glass.to_gsg_string().unwrap().contains("sort_priority"));
+
+    glass.render_state.sort_priority = -1;
+    let yaml = glass.to_gsg_string().unwrap();
+    assert!(yaml.contains("sort_priority: -1"));
+    assert_ne!(default_key, glass.structure_key());
+    let restored = ShaderGraph::from_gsg_str(&yaml).unwrap();
+    assert_eq!(restored.render_state.sort_priority, -1);
+    assert_eq!(restored.to_gsg_string().unwrap(), yaml);
 }

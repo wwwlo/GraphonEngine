@@ -1,4 +1,4 @@
-version: 1
+version: 2
 name: Стекло (demo граф)
 shader:
   path: shader_graphs/demo_glass.gsg
@@ -8,3 +8,8 @@ albedo:
 - 0.9
 roughness: 0.4
 transparent: true
+params:
+  Поправка IOR: 0.5
+  Размытие отражения: 1.0
+  Размытие преломления: 0.2
+  Толщина стенки, мм: 50.0

@@ -5,10 +5,79 @@
 //! resolves indirect and reflection-probe contributions without a mandatory
 //! second Forward geometry draw.
 //!
-//! Depth is read-only LessEqual to match the fill surface. The pass is
-//! disabled in material-override diagnostics and PathTrace.
+//! Depth is read-only. General draws use LessEqual; a verified generated
+//! Surface can use Equal when its current-frame Fill depth is still valid.
+//! The pass is disabled in material-override diagnostics and PathTrace.
 use crate::resources::CullRegion;
 use crate::stage::FrameContext;
+
+/// Only engine-generated expressions whose inputs agree between Fill and
+/// lit are certified. Nonliteral socket defaults are authored WGSL; a typed
+/// graph does not by itself rule out arbitrary resource reads.
+pub(crate) fn supports_fill_matched_depth(
+    graph: &crate::shader_graph::ShaderGraph,
+    state: crate::shader_graph::SgRenderState,
+) -> bool {
+    use crate::shader_graph::{SgBlend, SgKind, SgNodeKind as Node};
+
+    graph.kind == SgKind::Surface
+        && state.zwrite
+        && state.blend == SgBlend::Replace
+        && graph.subgraphs.is_empty()
+        && graph.consts.is_empty()
+        && graph.resources.is_empty()
+        && graph.imports.is_empty()
+        && graph.structs.is_empty()
+        && graph.entry.is_empty()
+        && !graph
+            .name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        && graph.nodes.iter().all(|node| {
+            matches!(
+                node.kind,
+                Node::SurfaceOutput
+                    | Node::ConstantTexture { .. }
+                    | Node::BakedTexture { .. }
+                    | Node::SamplerState { .. }
+                    | Node::ParamScalar { .. }
+                    | Node::Remap
+                    | Node::Power
+                    | Node::Multiply
+            ) && node
+                .defaults
+                .values()
+                .all(|value| value.trim().parse::<f32>().is_ok_and(f32::is_finite))
+        })
+}
+
+/// Check the actual sorted command ranges and stage skips, not just the
+/// default graph. Audited stages may read OpaqueDepth/DepthFade but cannot
+/// change either before Forward. A new stage in between fails open.
+pub(crate) fn fill_depth_chain_is_intact<'a>(
+    stages: impl IntoIterator<Item = (&'a str, bool)>,
+    has_material_passes: bool,
+) -> bool {
+    let mut copied_fade = false;
+    let mut filled = false;
+    for (stage, scheduled) in stages {
+        if !scheduled {
+            continue;
+        }
+        match stage {
+            "forward_opaque_base" => return filled,
+            "fade_depth_copy" if !filled => copied_fade = true,
+            "gbuffer" if !filled && copied_fade => filled = true,
+            _ if !filled => {}
+            "material_passes_pre_light" if !has_material_passes => {}
+            "decals" | "glass_depth" | "composite_depth" | "depth_pyramid" | "debug_wireframe"
+            | "debug_overdraw" | "ssao" | "sao" | "shadow_taa" | "env_spec" | "probe_capture"
+            | "probe_prefilter" | "deferred_light" | "sky_bake" | "sky" => {}
+            _ => return false,
+        }
+    }
+    false
+}
 
 pub fn run(ctx: &mut FrameContext) {
     if ctx.snapshot.debug_view == crate::debug_view::DebugView::PathTrace {
@@ -104,7 +173,8 @@ pub fn run(ctx: &mut FrameContext) {
     // shading во фрагменте графа (lit-пайплайны варианта); битый вариант —
     // дефолтный forward_lit (объект виден дефолтным материалом).
     for gd in ctx.resources.forward_graph_draws() {
-        let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
+        let mesh = crate::mesh::MeshId(gd.mesh);
+        let gpu = ctx.resources.mesh(mesh);
         let (geometry, _) = ctx.resources.geometry(0, 0);
         let default_section = gd.variant == crate::resources::DEFAULT_PIPELINE_VARIANT;
         let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));
@@ -118,8 +188,25 @@ pub fn run(ctx: &mut FrameContext) {
                 ),
             };
         let tess = (gd.lod == 0)
-            .then(|| ctx.resources.tess_state(crate::mesh::MeshId(gd.mesh)))
+            .then(|| ctx.resources.tess_state(mesh))
             .flatten();
+        // Every covered fragment that could pass LessEqual here already
+        // offered the same depth in Fill. With unchanged depth, it is either
+        // the stored winner (including ties), or blocked by something nearer.
+        // Equal avoids running the expensive material shader in the holes a
+        // preceding alpha/fade discard left in front of the stored surface.
+        let pipeline = match pipes.and_then(|p| p.lit_fill_depth.as_ref()) {
+            Some(exact)
+                if ctx.resources.frame_forward_depth_matched
+                    && gpu.skin_buffer.is_none()
+                    && tess.is_none()
+                    && ctx.snapshot.meshes.asset(mesh).morphs.is_none()
+                    && !ctx.resources.deformable_gpu.is_registered(mesh) =>
+            {
+                exact
+            }
+            _ => pipeline,
+        };
         match (&gpu.skin_buffer, tess) {
             (Some(skin), _) => {
                 pass.set_pipeline(pipeline_skinned);
@@ -313,5 +400,80 @@ fn set_mesh_buffers<'a>(
             pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
             pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         }
+    }
+}
+
+#[cfg(test)]
+mod fill_depth_tests {
+    use super::*;
+    use crate::shader_graph::{SgKind, SgNode, SgNodeKind, ShaderGraph};
+
+    fn accepts(graph: &ShaderGraph) -> bool {
+        supports_fill_matched_depth(graph, graph.render_state)
+    }
+
+    #[test]
+    fn stock_grass_qualifies_but_arbitrary_wgsl_defaults_do_not() {
+        let mut grass =
+            ShaderGraph::from_gsg_str(include_str!("../../../../assets/Grass/SpeedTree.gsg"))
+                .unwrap();
+        assert!(accepts(&grass));
+        grass.nodes[0]
+            .defaults
+            .insert("alpha".into(), "screen_depth(in.pos.xy)".into());
+        assert!(!accepts(&grass));
+    }
+
+    #[test]
+    fn fill_depth_contract_rejects_nonwriting_free_and_imports() {
+        let graph = ShaderGraph::new_surface("test");
+        assert!(accepts(&graph));
+        let mut changed = graph.clone();
+        changed.render_state.zwrite = false;
+        assert!(!accepts(&changed));
+        changed = graph.clone();
+        changed.kind = SgKind::Free;
+        assert!(!accepts(&changed));
+        changed = graph.clone();
+        changed
+            .nodes
+            .push(SgNode::new(2, [0.0; 2], SgNodeKind::VertexOutput));
+        assert!(!accepts(&changed));
+        changed = graph;
+        changed.imports.push("custom".into());
+        assert!(!accepts(&changed));
+    }
+
+    #[test]
+    fn actual_plan_must_preserve_fill_and_its_depth() {
+        let planned = crate::default_stages();
+        let chain = planned.iter().map(|stage| (stage.name, true));
+        assert!(fill_depth_chain_is_intact(chain.clone(), false));
+        assert!(!fill_depth_chain_is_intact(chain.clone(), true));
+        for bypass in ["gbuffer", "fade_depth_copy"] {
+            assert!(!fill_depth_chain_is_intact(
+                planned
+                    .iter()
+                    .map(|stage| (stage.name, stage.name != bypass)),
+                false
+            ));
+        }
+        assert!(!fill_depth_chain_is_intact(
+            [
+                ("fade_depth_copy", true),
+                ("gbuffer", true),
+                ("future_depth_rebuild", true),
+                ("forward_opaque_base", true)
+            ],
+            false
+        ));
+        assert!(!fill_depth_chain_is_intact(
+            [
+                ("fade_depth_copy", true),
+                ("forward_opaque_base", true),
+                ("gbuffer", true)
+            ],
+            false
+        ));
     }
 }

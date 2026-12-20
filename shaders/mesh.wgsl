@@ -399,8 +399,7 @@ fn sg_surface(in: VsOutGBuffer, ff: bool) -> SgSurfaceVals {
         n_layer > 0,
     );
     // Нормаль графа (SG7b): screen-space TBN; (0,0,1) — бит-в-бит геометрия.
-    let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + geom_n * sg_normal.z);
-    let sg_n = select(geom_n, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));
+    let sg_n = resolve_surface_normal(geom_n, sg_tan, sg_bit, sg_normal);
     let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;
     // Кастомное освещение (SG12): 0 — стандартный deferred-свет.
     let sg_shading_model = 0.0;

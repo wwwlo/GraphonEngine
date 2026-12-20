@@ -1357,6 +1357,23 @@ mod tests {
     }
 
     #[test]
+    fn one_minus_inverts_scalar_and_vector_preview_without_clamping() {
+        for (input, expected) in [
+            ("0.25", &[0.75][..]),
+            ("vec2f(0.0, 1.0)", &[1.0, 0.0][..]),
+            ("vec3f(-0.25, 0.25, 1.25)", &[1.25, 0.75, -0.25][..]),
+            ("vec4f(0.0, 0.25, 0.75, 1.0)", &[1.0, 0.75, 0.25, 0.0][..]),
+        ] {
+            let mut op = SgNode::new(1, [0.0; 2], SgNodeKind::OneMinus);
+            op.defaults.insert("x".into(), input.into());
+            let g = EvalGraph::from_model(&graph(vec![op], vec![]));
+            let out = center(&g, 1).unwrap();
+            assert_eq!(out.w as usize, expected.len(), "{input}");
+            assert_eq!(&out.f[..expected.len()], expected, "{input}");
+        }
+    }
+
+    #[test]
     fn uv_add_constant_gradient() {
         // Uv + 0.25: u-компонента центра = 0.5+0.25 (v прикладывается к y).
         let mut add = SgNode::new(2, [0.0; 2], SgNodeKind::Add);

@@ -169,6 +169,8 @@ pub(crate) struct SurfaceForwardPipes {
     pub(crate) fill_skinned: RenderPipeline,
     pub(crate) lit: RenderPipeline,
     pub(crate) lit_skinned: RenderPipeline,
+    /// Static generated Surface variant using the exact Fill vertex entry.
+    pub(crate) lit_fill_depth: Option<RenderPipeline>,
     pub(crate) late: Option<SurfaceLatePipes>,
 }
 
@@ -298,6 +300,8 @@ pub(crate) struct SurfaceVariant {
     /// Glass graphs with Alpha/Additive are rendered in the ordinary
     /// transparency phase. Replace graphs use the refractive phase.
     pub glass_blended: bool,
+    /// Authored tie-break for coincident transparent sections of one mesh.
+    pub glass_sort_priority: i16,
     /// Forward-путь непрозрачного материала (render_path=Forward): собран
     /// из MESH_FORWARD_WGSL с блоком графа (графовые ресурсы — группа 2).
     /// Сборка ЛЕНИВАЯ (Э5 v2): не здесь, а в encode по списку forward-
@@ -674,6 +678,9 @@ pub struct FrameResources {
     pub(crate) late_dispatch_buffer: Buffer,
     pub(crate) frame_two_phase: bool,
     pub(crate) frame_history_hiz_scheduled: bool,
+    /// Restart-only rollout flag. Leave the extra PSO unbuilt by default.
+    pub(crate) forward_exact_depth_enabled: bool,
+    pub(crate) frame_forward_depth_matched: bool,
     /// Отсев кастеров теней (38c): компакция в per-(объём, меш) списки.
     pub shadow_cull_pipeline: wgpu::ComputePipeline,
     /// FSR 1.0 (фаза 5): апскейл EASU и шарпенинг RCAS.

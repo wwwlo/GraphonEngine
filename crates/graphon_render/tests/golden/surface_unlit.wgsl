@@ -353,8 +353,7 @@ fn sg_surface(in: VsOutGBuffer, ff: bool) -> SgSurfaceVals {
     let sg_tan = select(normalize(cross(geom_n, normalize(sg_bit_raw))), normalize(t0), length(t0) > 1e-9);
     let b0 = sg_bit_raw - geom_n * dot(sg_bit_raw, geom_n) - sg_tan * dot(sg_bit_raw, sg_tan);
     let sg_bit = select(normalize(cross(geom_n, sg_tan)), normalize(b0), length(b0) > 1e-9);
-    let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + geom_n * sg_normal.z);
-    let sg_n = select(geom_n, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));
+    let sg_n = resolve_surface_normal(geom_n, sg_tan, sg_bit, sg_normal);
     let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;
 
 
