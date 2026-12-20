@@ -51,6 +51,10 @@ impl World {
         out
     }
 
+    pub(crate) fn texture_registered(&self, key: &str) -> bool {
+        self.textures.graph_asset(key).is_some() || self.textures_data.graph_asset(key).is_some()
+    }
+
     /// Имена зарегистрированных equirect-окружений (SG26f) — пикер ноды
     /// «Окружение (equirect)». Реестр ленивый: до первого запекания пуст,
     /// пикер дублируется свободным вводом пути.

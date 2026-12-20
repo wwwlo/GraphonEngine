@@ -9,6 +9,7 @@ use crate::particles::{
     EmitterShape, GradientParam, MinMaxColor, ScalarParam, MAX_PARTICLES_PER_SYSTEM,
 };
 use crate::scene::GesRef;
+use crate::texture_picker::{path_field, Options as TextureOptions};
 
 /// Инспектор партикл-системы: рабочая копия параметров применяется одной
 /// командой undo, позиция остаётся локальной относительно родителя.
@@ -41,14 +42,13 @@ pub(crate) fn inspect_particles(
         dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
     });
 
-    let texture_names: Vec<String> = (0..world.textures.len())
-        .map(|i| world.textures.name_of(i as u32).to_string())
-        .filter(|n| !n.starts_with("procedural:") && n != "white")
-        .collect();
-    let data_texture_names: Vec<String> = (0..world.textures_data.len())
-        .map(|i| world.textures_data.name_of(i as u32).to_string())
-        .filter(|n| !n.starts_with("procedural:") && n != "white")
-        .collect();
+    let names = |library: &graphon_render::textures::TextureLibrary| {
+        (0..library.len() as u32)
+            .map(|i| library.name_of(i))
+            .filter(|n| !n.starts_with("procedural:") && *n != "white")
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
     let curves = &world.curves;
 
     section_ui(ui, "particles_emission", "Эмиссия", |ui| {
@@ -316,27 +316,18 @@ pub(crate) fn inspect_particles(
         dirty |= drag_f32(ui, "Мягкость краёв", &mut params.soft, 0.02);
         params.soft = params.soft.max(0.0);
 
-        let tex_label = |key: &str| -> String {
-            match key {
-                "" => "Белый слой".into(),
-                "procedural:soft" => "Мягкая точка (процедурная)".into(),
-                other => other.into(),
-            }
-        };
         let mut chosen = params.texture.clone().unwrap_or_default();
-        egui::ComboBox::from_id_salt("particles_tex")
-            .selected_text(tex_label(&chosen))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut chosen, String::new(), "Белый слой");
-                ui.selectable_value(
-                    &mut chosen,
-                    "procedural:soft".to_string(),
-                    "Мягкая точка (процедурная)",
-                );
-                for name in &texture_names {
-                    ui.selectable_value(&mut chosen, name.clone(), name);
-                }
-            });
+        path_field(
+            ui,
+            egui::Id::new("particles_tex"),
+            &mut chosen,
+            TextureOptions::optional("Белый слой", "Белый слой"),
+            || {
+                let mut list = names(&world.textures);
+                list.push("procedural:soft".into());
+                list
+            },
+        );
         let new_tex = (!chosen.is_empty()).then_some(chosen);
         if new_tex != params.texture {
             params.texture = new_tex;
@@ -353,24 +344,16 @@ pub(crate) fn inspect_particles(
                 .changed();
         });
 
-        let data_label = |key: &str| {
-            if key.is_empty() {
-                "Нет / белая".to_string()
-            } else {
-                crate::sg_blackboard::clip_middle(key.rsplit('/').next().unwrap_or(key), 28)
-            }
-        };
         let mut normal = params.normal_texture.clone().unwrap_or_default();
         ui.horizontal(|ui| {
             ui.label("Нормаль");
-            egui::ComboBox::from_id_salt("particles_normal_tex")
-                .selected_text(data_label(&normal))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut normal, String::new(), "Нет");
-                    for name in &data_texture_names {
-                        ui.selectable_value(&mut normal, name.clone(), name);
-                    }
-                });
+            path_field(
+                ui,
+                egui::Id::new("particles_normal_tex"),
+                &mut normal,
+                TextureOptions::optional("Нет / белая", "Нет"),
+                || names(&world.textures_data),
+            );
         });
         let normal = (!normal.is_empty()).then_some(normal);
         if normal != params.normal_texture {
@@ -385,14 +368,13 @@ pub(crate) fn inspect_particles(
             let mut flow = params.flow_texture.clone().unwrap_or_default();
             ui.horizontal(|ui| {
                 ui.label("Flow map");
-                egui::ComboBox::from_id_salt("particles_flow_tex")
-                    .selected_text(data_label(&flow))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut flow, String::new(), "Нет");
-                        for name in &data_texture_names {
-                            ui.selectable_value(&mut flow, name.clone(), name);
-                        }
-                    });
+                path_field(
+                    ui,
+                    egui::Id::new("particles_flow_tex"),
+                    &mut flow,
+                    TextureOptions::optional("Нет / белая", "Нет"),
+                    || names(&world.textures_data),
+                );
             });
             let flow = (!flow.is_empty()).then_some(flow);
             if flow != params.flow_texture {
@@ -408,14 +390,13 @@ pub(crate) fn inspect_particles(
             let mut distortion = params.distortion_texture.clone().unwrap_or_default();
             ui.horizontal(|ui| {
                 ui.label("Маска искажения");
-                egui::ComboBox::from_id_salt("particles_distortion_tex")
-                    .selected_text(data_label(&distortion))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut distortion, String::new(), "Белая маска");
-                        for name in &data_texture_names {
-                            ui.selectable_value(&mut distortion, name.clone(), name);
-                        }
-                    });
+                path_field(
+                    ui,
+                    egui::Id::new("particles_distortion_tex"),
+                    &mut distortion,
+                    TextureOptions::optional("Нет / белая", "Белая маска"),
+                    || names(&world.textures_data),
+                );
             });
             dirty |= drag_f32(ui, "Сила искажения", &mut params.distortion_strength, 0.002);
             let distortion = (!distortion.is_empty()).then_some(distortion);

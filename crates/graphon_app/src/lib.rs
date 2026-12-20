@@ -81,6 +81,7 @@ pub mod spline;
 pub mod tag_ops;
 pub mod tex_codec;
 pub mod texture_import;
+mod texture_picker;
 pub mod theme;
 pub mod toast;
 pub mod ui_panel;

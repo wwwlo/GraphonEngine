@@ -12,6 +12,12 @@ pub(crate) enum PickChange {
 /// для пикеров инспектора. Обход дерева выполняется, только пока список
 /// открыт (закрытый ComboBox не сканирует диск).
 pub(crate) fn project_asset_rels(kinds: &[crate::content_browser::AssetKind]) -> Vec<String> {
+    #[cfg(test)]
+    if kinds == [crate::content_browser::AssetKind::Texture] {
+        if let Some(root) = TEST_TEXTURE_ROOT.with_borrow(Clone::clone) {
+            return project_asset_rels_in(&root, kinds);
+        }
+    }
     project_asset_rels_in(std::path::Path::new(crate::content_browser::ROOT), kinds)
 }
 
@@ -65,6 +71,24 @@ pub(crate) fn asset_pick_ui_labeled_filtered(
     label: Option<&str>,
     accept: impl Fn(&str) -> bool,
 ) -> PickChange {
+    if kinds == [crate::content_browser::AssetKind::Texture] {
+        let (response, choice) = crate::texture_picker::field(
+            ui,
+            id_salt,
+            current,
+            label,
+            crate::texture_picker::Options::optional("(нет)", "(нет)"),
+            || {
+                project_asset_rels(kinds)
+                    .into_iter()
+                    .filter(|rel| accept(rel))
+                    .collect()
+            },
+        );
+        return asset_drop_target(ui, response.rect, kinds, accept, "Назначить текстуру")
+            .map_or(choice, |drag| PickChange::Assign(drag.rel));
+    }
+
     let mut change = PickChange::None;
     let combo = egui::ComboBox::from_id_salt(id_salt)
         .selected_text(label.unwrap_or("(нет)"))
@@ -133,7 +157,7 @@ pub(crate) fn ensure_texture_layer(world: &mut World, key: &str, data: bool) -> 
 #[cfg(test)]
 thread_local! {
     pub(super) static TEXTURE_SLOT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(super) static TEST_TEXTURE_ROOT: std::cell::RefCell<Option<std::path::PathBuf>> =
+    pub(crate) static TEST_TEXTURE_ROOT: std::cell::RefCell<Option<std::path::PathBuf>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -177,111 +201,65 @@ fn texture_slot_items_in(world: &World, root: &std::path::Path) -> Vec<String> {
     items
 }
 
-/// Миниатюра слоя библиотеки текстур (квадрат 36px рядом с пикером слота).
-/// Ключ слоя → rel без «assets/»; процедурные ключи превью не имеют.
-pub(crate) fn layer_thumb_ui(
-    ui: &mut egui::Ui,
-    world: &World,
-    session: &mut EditorSession,
-    layer: u32,
-) {
-    if layer == 0 {
-        return;
-    }
-    let key = if (layer as usize) < world.textures.len() {
-        world.textures.name_of(layer).to_string()
-    } else {
-        world
-            .textures_data
-            .name_of(layer - world.textures.len() as u32)
-            .to_string()
-    };
-    if key.starts_with("procedural:") {
-        return;
-    }
-    let rel = key.strip_prefix("assets/").unwrap_or(&key);
-    if let Some(handle) = crate::content_browser::asset_ops::texture_thumb(ui, session, rel) {
-        ui.add(egui::Image::new((handle.id(), egui::vec2(36.0, 36.0))));
-    }
-}
-
-/// Слотовый пикер inline-материала (44d): ComboBox «(нет)» + текстуры
-/// проекта; выбор лениво грузит слой. Миниатюра слоя — слева от пикера.
-/// `data` — карта линейная (normal/MR): DnD грузит её в data-библиотеку.
-/// true — слой изменён.
+/// Слотовый пикер inline-материала. data — линейная карта (normal/MR).
 pub(crate) fn inline_texture_slot_ui(
     ui: &mut egui::Ui,
     world: &mut World,
-    session: &mut EditorSession,
+    _session: &mut EditorSession,
     id_salt: egui::Id,
     label: &str,
     layer: &mut u32,
     data: bool,
 ) -> bool {
-    let mut changed = false;
+    use crate::content_browser::AssetKind;
+    use crate::texture_picker::{field, Options};
     ui.horizontal(|ui| {
         ui.label(label);
-        layer_thumb_ui(ui, world, session, *layer);
-        let selected = if *layer == 0 {
-            "нет".to_string()
-        } else if (*layer as usize) < world.textures.len() {
-            world.textures.name_of(*layer).to_string()
+        let library = if data {
+            &world.textures_data
         } else {
-            world
-                .textures_data
-                .name_of(*layer - world.textures.len() as u32)
-                .to_string()
+            &world.textures
         };
-        let combo = egui::ComboBox::from_id_salt(id_salt)
-            .selected_text(selected)
-            .show_ui(ui, |ui| {
-                if ui.selectable_label(*layer == 0, "(нет)").clicked() {
-                    *layer = 0;
-                    changed = true;
-                }
-                // Обходим дерево только для открытого списка: изменения файлов видны сразу.
-                let names = texture_slot_items(world);
-                for name in &names {
-                    // Выбранным помечается файловый ключ или слой с тем же именем.
-                    let is_current = *layer != 0
-                        && (world.textures.id_of(name) == Some(*layer)
-                            || world.textures_data.id_of(name) == Some(*layer));
-                    if ui.selectable_label(is_current, name).clicked() {
-                        // data-библиотека — если имя известно только там.
-                        let is_data = world.textures.id_of(name).is_none()
-                            && world.textures_data.id_of(name).is_some();
-                        let key = if name.starts_with("assets/") || name.starts_with("procedural:")
-                        {
-                            name.clone()
-                        } else {
-                            texture_key_of(name)
-                        };
-                        let new_layer = ensure_texture_layer(world, &key, is_data);
-                        if new_layer != 0 {
-                            *layer = new_layer;
-                            changed = true;
-                        }
-                    }
-                }
-            });
-        // DnD текстуры из браузера прямо на ComboBox: слой доливается в
-        // нужную библиотеку (data для normal/MR), как при выборе из списка.
-        if let Some(drag) = asset_drop_target(
+        let selected = (*layer != 0).then(|| library.name_of(*layer));
+        let (response, choice) = field(
             ui,
-            combo.response.rect,
-            &[crate::content_browser::AssetKind::Texture],
+            id_salt,
+            selected,
+            None,
+            Options::optional("нет", "(нет)"),
+            || texture_slot_items(world),
+        );
+        let choice = asset_drop_target(
+            ui,
+            response.rect,
+            &[AssetKind::Texture],
             |rel| !rel.is_empty(),
             "Назначить текстуру",
-        ) {
-            let key = texture_key_of(&drag.rel);
-            let new_layer = ensure_texture_layer(world, &key, data);
-            if new_layer != 0 {
-                *layer = new_layer;
-                changed = true;
+        )
+        .map_or(choice, |drag| PickChange::Assign(drag.rel));
+        let next = match choice {
+            PickChange::None => return false,
+            PickChange::Clear => 0,
+            PickChange::Assign(name) => {
+                let key = if name.starts_with("assets/") || name.starts_with("procedural:") {
+                    name
+                } else {
+                    texture_key_of(&name)
+                };
+                let new_layer = ensure_texture_layer(world, &key, data);
+                if new_layer == 0 {
+                    return false;
+                }
+                new_layer
             }
+        };
+        if *layer == next {
+            return false;
         }
-    });
-    changed
+        *layer = next;
+        true
+    })
+    .inner
 }
 
 pub(crate) fn material_pbr_rows_ui(
@@ -1362,22 +1340,6 @@ pub(crate) fn object_graph_params(
         .unwrap_or_default()
 }
 
-/// Миниатюра текстурного значения параметра графа (квадрат 40px, кэш
-/// браузера). Пустой путь и процедурные ключи превью не имеют.
-pub(crate) fn sg_texture_thumb_ui(
-    ui: &mut egui::Ui,
-    session: &mut EditorSession,
-    t: &graphon_render::shader_graph::SgTexture,
-) {
-    if t.path.is_empty() || t.path.starts_with("procedural:") {
-        return;
-    }
-    let rel = t.path.strip_prefix("assets/").unwrap_or(&t.path);
-    if let Some(handle) = crate::content_browser::asset_ops::texture_thumb(ui, session, rel) {
-        ui.add(egui::Image::new((handle.id(), egui::vec2(40.0, 40.0))));
-    }
-}
-
 /// Параметры назначенного графа (SG9): виджеты поверх дефолтов ассета.
 /// Переопределённое помечено «•», кнопка сброса убирает оверрайд.
 /// Заголовок-секция рисует вызывающий (с гейтом по object_graph_params).
@@ -1470,7 +1432,6 @@ pub(crate) fn sg_params_section(
     // Фолбэк строки — дефолты графа (пустая карта).
     let fallbacks: std::collections::BTreeMap<String, graphon_render::shader_graph::SgParamValue> =
         std::collections::BTreeMap::new();
-    let tex_names: Vec<String> = world.texture_names();
     for p in &graph_params {
         let overridden = sm.sg_params.contains_key(&p.name);
         let mut value = sm
@@ -1495,15 +1456,12 @@ pub(crate) fn sg_params_section(
             if let Some(d) = &p.desc {
                 name_resp.on_hover_text(d);
             }
-            if let SgParamValue::Texture(t) = &value {
-                sg_texture_thumb_ui(ui, session, t);
-            }
             // SG22b: общий редактор значений (все типы + слайдер).
             if crate::sg_blackboard::param_value_ui(
                 ui,
                 egui::Id::new("sg_param").with(&p.name),
                 &mut value,
-                &tex_names,
+                Some(world),
                 p.range,
                 false,
                 p.options.as_deref(),
@@ -1571,7 +1529,6 @@ fn sg_params_asset_rows_ui(
     for (k, v) in working.sg_params.clone() {
         fallbacks.insert(k, v);
     }
-    let tex_names: Vec<String> = world.texture_names();
     let mut dirty = false;
     for p in graph_params {
         let overridden = working.sg_params.contains_key(&p.name);
@@ -1602,9 +1559,6 @@ fn sg_params_asset_rows_ui(
             if let Some(d) = &p.desc {
                 name_resp.on_hover_text(d);
             }
-            if let SgParamValue::Texture(t) = &value {
-                sg_texture_thumb_ui(ui, session, t);
-            }
             // SG22b: общий редактор значений (все типы + слайдер).
             if keyworded {
                 let mut on = true;
@@ -1617,7 +1571,7 @@ fn sg_params_asset_rows_ui(
                 ui,
                 egui::Id::new("sg_param_asset").with(&p.name),
                 &mut value,
-                &tex_names,
+                Some(world),
                 p.range,
                 false,
                 p.options.as_deref(),
@@ -1699,9 +1653,6 @@ fn sg_params_asset_rows_ui(
                 if let Some(d) = param.and_then(|p| p.desc.as_deref()) {
                     name_resp.on_hover_text(d);
                 }
-                if let SgParamValue::Texture(t) = &value {
-                    sg_texture_thumb_ui(ui, session, t);
-                }
                 if keyworded {
                     let mut on = true;
                     ui.add_enabled(false, egui::Checkbox::without_text(&mut on))
@@ -1713,7 +1664,7 @@ fn sg_params_asset_rows_ui(
                     ui,
                     egui::Id::new("sg_param_local").with(&name),
                     &mut value,
-                    &tex_names,
+                    Some(world),
                     param.and_then(|p| p.range),
                     false,
                     param.and_then(|p| p.options.as_deref()),

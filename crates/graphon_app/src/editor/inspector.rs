@@ -8,7 +8,7 @@ use super::*;
 /// Редактирование отдельных карт .gdm с пикером, DnD, сбросом и превью.
 fn decal_material_texture_row_ui(
     ui: &mut egui::Ui,
-    session: &mut EditorSession,
+    _session: &mut EditorSession,
     label: &str,
     slot: &mut Option<crate::scene::GesRef>,
 ) -> bool {
@@ -17,13 +17,6 @@ fn decal_material_texture_row_ui(
     ui.push_id(("decal_texture", label), |ui| {
         ui.horizontal(|ui| {
             ui.label(label);
-            if let Some(gesref) = slot.as_ref() {
-                if let Some(handle) =
-                    crate::content_browser::asset_ops::texture_thumb(ui, session, &gesref.path)
-                {
-                    ui.add(egui::Image::new((handle.id(), egui::vec2(32.0, 32.0))));
-                }
-            }
             let previous = slot.as_ref().map(|ref_| ref_.path.as_str());
             match asset_pick_ui_labeled(
                 ui,
@@ -586,7 +579,7 @@ pub(crate) fn inspect_decal(
                             before.id,
                             &graph.params,
                             &mut mat.sg_params,
-                            &world.texture_names(),
+                            world,
                         );
                     }
                     ui.separator();
@@ -745,7 +738,7 @@ pub(crate) fn decal_param_rows_ui(
     id: u64,
     params: &[graphon_render::shader_graph::SgParam],
     overrides: &mut std::collections::BTreeMap<String, graphon_render::shader_graph::SgParamValue>,
-    texture_names: &[String],
+    world: &World,
 ) -> bool {
     use graphon_render::shader_graph::SgParamValue;
     let mut changed = false;
@@ -778,7 +771,7 @@ pub(crate) fn decal_param_rows_ui(
                     ui,
                     ui.id().with(&p.name),
                     &mut value,
-                    texture_names,
+                    Some(world),
                     p.range,
                     false,
                     p.options.as_deref(),

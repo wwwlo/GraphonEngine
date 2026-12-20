@@ -905,7 +905,6 @@ fn pass_params_ui(
                 .and_then(|uid| world.shader_graphs.get(&uid))
                 .map(|g| g.params.clone())
                 .unwrap_or_default();
-            let textures = world.texture_names();
             let valid_keys: BTreeSet<String> = params.iter().map(|p| p.name.clone()).collect();
             for param in &params {
                 let name = &param.name;
@@ -926,7 +925,7 @@ fn pass_params_ui(
                             ui,
                             egui::Id::new("value"),
                             &mut value,
-                            &textures,
+                            Some(world),
                             param.range,
                             false,
                             param.options.as_deref(),

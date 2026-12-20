@@ -1415,9 +1415,12 @@ pub(crate) fn drag_f32_dec(ui: &mut egui::Ui, label: &str, value: &mut f32, spee
 pub(crate) fn gmat_texture_rows_ui(
     ui: &mut egui::Ui,
     world: &mut World,
-    session: &mut EditorSession,
+    _session: &mut EditorSession,
     m: &mut crate::graphon_material::GraphonMaterial,
 ) -> bool {
+    use crate::content_browser::AssetKind;
+    use crate::texture_picker::{field, Options};
+
     let mut dirty = false;
     let slots: [(&str, usize); 5] = [
         ("Карта альбедо:", 0),
@@ -1434,52 +1437,38 @@ pub(crate) fn gmat_texture_rows_ui(
             3 => m.texture_emissive.as_ref(),
             _ => m.texture_height.as_ref(),
         };
-        let mut pick: Option<Option<String>> = None;
-        ui.horizontal(|ui| {
-            ui.label(label);
-            // Превью выбранной карты (rel в ассете без «assets/»).
-            if let Some(t) = current {
-                if let Some(handle) =
-                    crate::content_browser::asset_ops::texture_thumb(ui, session, &t.path)
-                {
-                    ui.add(egui::Image::new((handle.id(), egui::vec2(36.0, 36.0))));
+        let pick = ui
+            .horizontal(|ui| {
+                ui.label(label);
+                let current = current.map(|t| t.path.as_str());
+                let (response, choice) = field(
+                    ui,
+                    egui::Id::new(("gmat_tex_slot", slot)),
+                    current,
+                    None,
+                    Options::optional("нет", "(нет)"),
+                    || {
+                        texture_slot_items(world)
+                            .into_iter()
+                            .map(|name| name.strip_prefix("assets/").unwrap_or(&name).to_owned())
+                            .collect()
+                    },
+                );
+                let drop = asset_drop_target(
+                    ui,
+                    response.rect,
+                    &[AssetKind::Texture],
+                    |rel| !rel.is_empty(),
+                    "Назначить текстуру",
+                );
+                match drop.map_or(choice, |drag| PickChange::Assign(drag.rel)) {
+                    PickChange::None => None,
+                    PickChange::Clear if current.is_some() => Some(None),
+                    PickChange::Assign(path) if current != Some(path.as_str()) => Some(Some(path)),
+                    _ => None,
                 }
-            }
-            let selected = current
-                .map(|t| t.path.clone())
-                .unwrap_or_else(|| "нет".to_string());
-            let combo = egui::ComboBox::from_id_salt(egui::Id::new(("gmat_tex_slot", slot)))
-                .selected_text(selected)
-                .show_ui(ui, |ui| {
-                    if ui.selectable_label(current.is_none(), "(нет)").clicked() {
-                        pick = Some(None);
-                    }
-                    // Закрытому списку не нужен обход дерева ассетов.
-                    let names = texture_slot_items(world);
-                    for name in &names {
-                        // В ассете путь хранится относительно корня ассетов.
-                        let rel = name
-                            .strip_prefix("assets/")
-                            .map(str::to_string)
-                            .unwrap_or_else(|| name.clone());
-                        let is_current = current.is_some_and(|t| t.path == rel);
-                        if ui.selectable_label(is_current, name).clicked() {
-                            pick = Some(Some(rel));
-                        }
-                    }
-                });
-            // DnD текстуры из браузера прямо на ComboBox: пишется тем же
-            // путём, что выбор из списка (GesRef + цикл сохранения ниже).
-            if let Some(drag) = asset_drop_target(
-                ui,
-                combo.response.rect,
-                &[crate::content_browser::AssetKind::Texture],
-                |rel| !rel.is_empty(),
-                "Назначить текстуру",
-            ) {
-                pick = Some(Some(drag.rel));
-            }
-        });
+            })
+            .inner;
         if let Some(change) = pick {
             let gesref = change.map(|rel| crate::scene::GesRef {
                 uid: world.assets.uid_of(&rel).unwrap_or(0),
@@ -2075,11 +2064,11 @@ mod texture_slot_guard {
                     assert!(visible_text(&closed, "Карта высоты:").is_some());
                 }
                 let label = if gmat {
-                    "texture-current-missing.png"
+                    crate::sg_blackboard::clip_middle("texture-current-missing.png", 20)
                 } else {
-                    "нет"
+                    "нет".to_string()
                 };
-                let pos = visible_text(&closed, label)
+                let pos = visible_text(&closed, &label)
                     .expect("current texture button is visible and not clipped");
                 let click = |pressed| egui::Event::PointerButton {
                     pos,
@@ -2090,28 +2079,81 @@ mod texture_slot_guard {
                 frame(vec![egui::Event::PointerMoved(pos), click(true)]);
                 frame(vec![click(false)]);
                 let open = frame(vec![]);
-                assert!(TEXTURE_SLOT_SCANS.get() > 0);
+                assert!(
+                    visible_text(&open, "Выбрать текстуру").is_some(),
+                    "открывается отдельный пикер"
+                );
+                assert!(
+                    visible_text(&open, "Выбрать").is_some(),
+                    "кнопка подтверждения видна"
+                );
+                assert!(visible_text(&open, "Предпросмотр").is_some());
+                assert_eq!(TEXTURE_SLOT_SCANS.get(), 1);
                 assert!(
                     visible_text(&open, &old_rel).is_some(),
-                    "popup shows current catalog"
+                    "каталог виден в окне"
                 );
+
                 std::fs::rename(assets.join(old), assets.join(new)).unwrap();
-                let renamed = frame(vec![]);
-                assert!(
-                    visible_text(&renamed, &new_rel).is_some(),
-                    "rename/insert appears without closing the popup"
+                let open = frame(vec![]);
+                assert_eq!(
+                    TEXTURE_SLOT_SCANS.get(),
+                    1,
+                    "открытый пикер не сканирует каждый кадр"
                 );
-                assert!(visible_text(&renamed, &old_rel).is_none());
+                assert!(visible_text(&open, &new_rel).is_none());
+                let pos = visible_text(&open, "↻ Обновить").unwrap();
+                let press = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(vec![egui::Event::PointerMoved(pos), press(true)]);
+                frame(vec![press(false)]);
+                let refreshed = frame(vec![]);
+                assert_eq!(TEXTURE_SLOT_SCANS.get(), 2);
+                assert!(visible_text(&refreshed, &new_rel).is_some());
+                assert!(visible_text(&refreshed, &old_rel).is_none());
+
+                if gmat {
+                    // Сначала подсветка без записи, затем явное подтверждение.
+                    let pos = visible_text(&refreshed, &new_rel).unwrap();
+                    let press = |pressed| egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    frame(vec![egui::Event::PointerMoved(pos), press(true)]);
+                    frame(vec![press(false)]);
+                    let highlighted = frame(vec![]);
+                    assert!(visible_text(&highlighted, &label).is_some());
+                    let pos = visible_text(&highlighted, "Выбрать").unwrap();
+                    let press = |pressed| egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    frame(vec![egui::Event::PointerMoved(pos), press(true)]);
+                    frame(vec![press(false)]);
+                    let closed = frame(vec![]);
+                    assert!(visible_text(&closed, new).is_some());
+                    assert!(visible_text(&closed, "Выбрать текстуру").is_none());
+                } else {
+                    frame(vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }]);
+                    let closed = frame(vec![]);
+                    assert!(visible_text(&closed, &label).is_some());
+                    assert!(visible_text(&closed, "Выбрать текстуру").is_none());
+                }
                 std::fs::remove_file(assets.join(new)).unwrap();
-                let deleted = frame(vec![]);
-                assert!(
-                    visible_text(&deleted, &new_rel).is_none(),
-                    "deleted entry disappears"
-                );
-                assert!(
-                    visible_text(&deleted, label).is_some(),
-                    "selection label survives catalogue refresh"
-                );
             }
         }
         drop(_root_guard);

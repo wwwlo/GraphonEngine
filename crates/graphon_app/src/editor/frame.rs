@@ -325,6 +325,19 @@ impl EditorUi {
     /// egui-winit всегда съедает Tab («фокус первого элемента»), а Tab у
     /// игры — цикл debug-режимов.
     pub fn on_window_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
+        if crate::texture_picker::is_open(&self.ctx)
+            && matches!(
+                event,
+                WindowEvent::KeyboardInput { .. }
+                    | WindowEvent::Ime { .. }
+                    | WindowEvent::MouseInput { .. }
+                    | WindowEvent::MouseWheel { .. }
+                    | WindowEvent::CursorMoved { .. }
+            )
+        {
+            let _ = self.state.on_window_event(window, event);
+            return true;
+        }
         // СКМ на холсте шейдер-графа — пан канваса (Blender/Unity), в том
         // числе с нод: фреймы нод snarl владеют любым драгом (двигают ноду
         // только по ЛКМ, но СКМ глотают), а отобрать чужой драг у egui
@@ -560,6 +573,41 @@ impl EditorUi {
         crate::content_browser::drain_os_drops(world, session);
 
         let full = self.ctx.run_ui(raw, |ctx| {
+            let object_id = session
+                .selected
+                .and_then(|i| world.instances.get(i))
+                .map(|o| o.id);
+            let decal_id = session
+                .selected_decal
+                .and_then(|i| world.decals.get(i))
+                .map(|d| d.id);
+            let particles_id = session
+                .selected_particles
+                .and_then(|i| world.particles.get(i))
+                .map(|p| p.id);
+            let post_id = session
+                .selected_post_volume
+                .and_then(|i| world.post_volumes.get(i))
+                .map(|p| p.id);
+            let target = egui::Id::new((
+                &session.scene_path,
+                session.visible,
+                object_id,
+                decal_id,
+                post_id,
+                particles_id,
+                session.selected_surface,
+                &session.extra_selected,
+            ))
+            .with((
+                &session.shader_editing,
+                &session.shader_panel.loaded,
+                session.shader_panel.open_subgraph,
+                &session.shader_panel.selected,
+                &session.ui_editing,
+                &session.ui_panel.selected,
+            ));
+            crate::texture_picker::bind_scope(ctx, target);
             // Гейт мыши (30b): список поверхностей текущего кадра. Читатель
             // on_window_event видит rect'ы прошлого кадра — стандартный
             // для egui лаг в один кадр.

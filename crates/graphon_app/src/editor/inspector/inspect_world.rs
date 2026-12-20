@@ -66,28 +66,26 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
                         .map(|s| s.rel.clone())
                         .unwrap_or_default();
                     let mut picked = current.clone();
-                    egui::ComboBox::from_id_salt("sky_env_pick")
-                        .selected_text(if current.is_empty() {
-                            "не выбрано".to_string()
-                        } else {
-                            current.clone()
-                        })
-                        .show_ui(ui, |ui| {
-                            let mut exrs: Vec<String> = world
+                    crate::texture_picker::path_field(
+                        ui,
+                        egui::Id::new("sky_env_pick"),
+                        &mut picked,
+                        crate::texture_picker::Options::required("не выбрано"),
+                        || {
+                            world
                                 .asset_db
                                 .by_rel
                                 .keys()
-                                .filter(|r| {
-                                    let l = r.to_ascii_lowercase();
-                                    l.ends_with(".exr") || l.ends_with(".hdr")
+                                .filter(|rel| {
+                                    std::path::Path::new(rel).extension().is_some_and(|ext| {
+                                        ext.eq_ignore_ascii_case("exr")
+                                            || ext.eq_ignore_ascii_case("hdr")
+                                    })
                                 })
                                 .cloned()
-                                .collect();
-                            exrs.sort();
-                            for rel in exrs {
-                                ui.selectable_value(&mut picked, rel.clone(), rel);
-                            }
-                        });
+                                .collect()
+                        },
+                    );
                     // База ассетов может отстать от диска (вотчер не поднялся,
                     // редактор из другого каталога) — явный рескан.
                     if ui

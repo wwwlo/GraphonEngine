@@ -1098,25 +1098,25 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                     .map(|n| n.rel.clone())
                     .unwrap_or_default();
                 let mut picked = current.clone();
-                egui::ComboBox::from_id_salt("fog_noise_pick")
-                    .selected_text(if current.is_empty() {
-                        "выкл".to_string()
-                    } else {
-                        current.clone()
-                    })
-                    .show_ui(ui, |ui| {
-                        let mut pngs: Vec<String> = world
+                crate::texture_picker::path_field(
+                    ui,
+                    egui::Id::new("fog_noise_pick"),
+                    &mut picked,
+                    crate::texture_picker::Options::required("выкл"),
+                    || {
+                        world
                             .asset_db
                             .by_rel
                             .keys()
-                            .filter(|r| r.to_ascii_lowercase().ends_with(".png"))
+                            .filter(|rel| {
+                                std::path::Path::new(rel)
+                                    .extension()
+                                    .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+                            })
                             .cloned()
-                            .collect();
-                        pngs.sort();
-                        for rel in pngs {
-                            ui.selectable_value(&mut picked, rel.clone(), rel);
-                        }
-                    });
+                            .collect()
+                    },
+                );
                 if picked != current {
                     if picked.is_empty() {
                         world.fog_noise = None;
@@ -1159,25 +1159,25 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                     .map(|n| n.rel.clone())
                     .unwrap_or_default();
                 let mut picked = current.clone();
-                egui::ComboBox::from_id_salt("fog_hm_pick")
-                    .selected_text(if current.is_empty() {
-                        "выкл".to_string()
-                    } else {
-                        current.clone()
-                    })
-                    .show_ui(ui, |ui| {
-                        let mut pngs: Vec<String> = world
+                crate::texture_picker::path_field(
+                    ui,
+                    egui::Id::new("fog_hm_pick"),
+                    &mut picked,
+                    crate::texture_picker::Options::required("выкл"),
+                    || {
+                        world
                             .asset_db
                             .by_rel
                             .keys()
-                            .filter(|r| r.to_ascii_lowercase().ends_with(".png"))
+                            .filter(|rel| {
+                                std::path::Path::new(rel)
+                                    .extension()
+                                    .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+                            })
                             .cloned()
-                            .collect();
-                        pngs.sort();
-                        for rel in pngs {
-                            ui.selectable_value(&mut picked, rel.clone(), rel);
-                        }
-                    });
+                            .collect()
+                    },
+                );
                 if picked != current {
                     if picked.is_empty() {
                         world.fog_heightmap = None;
@@ -1461,7 +1461,6 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                 .id_salt(("post_params", uid))
                 .default_open(false)
                 .show(ui, |ui| {
-                    let tex_names: Vec<String> = world.texture_names();
                     for p in &decl {
                         let overridden = current.contains_key(&p.name);
                         let mut value = current
@@ -1480,7 +1479,7 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                                 ui,
                                 egui::Id::new("post_param").with(uid).with(&p.name),
                                 &mut value,
-                                &tex_names,
+                                Some(world),
                                 p.range,
                                 false,
                                 p.options.as_deref(),

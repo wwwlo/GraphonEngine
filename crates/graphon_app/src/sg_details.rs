@@ -3,6 +3,7 @@
 /// не выделено), одна нода («Свойства» + «Входы» + «Сведения»), несколько
 /// нод (сводка + групповое удаление). Правки мутируют snarl напрямую и
 /// взводят `changed` — undo берёт их из общего снимка YAML (`show_core`).
+use crate::texture_picker::{path_field, Options as TextureOptions};
 use graphon_render::shader_graph::{
     self, SgCmp, SgColorBlendMode, SgKind, SgMipMode, SgNode, SgNodeKind, SgNormalSpace, SgPortVal,
     SgSamplerHint, SgSmpAniso, SgSmpFilter, SgSmpWrap, SgTexType, SgType,
@@ -282,7 +283,6 @@ fn details_graph_ui(
     if panel.kind == SgKind::Free && !panel.base.as_ref().is_some_and(|b| b.resources.is_empty()) {
         ui.add_space(6.0);
         ui.strong("Ресурсы");
-        let tex_names = world.texture_names();
         // base есть (условие выше считает resources её поле): на всякий
         // случай выходит тихо — без unwrap в UI-потоке.
         let Some(base) = panel.base.as_mut() else {
@@ -318,28 +318,13 @@ fn details_graph_ui(
                 } else {
                     ui.horizontal(|ui| {
                         ui.label("Текстура");
-                        let current = r.texture.clone();
-                        egui::ComboBox::from_id_salt(("sg_res_tex", &r.name))
-                            .selected_text(if current.is_empty() {
-                                "—".to_string()
-                            } else {
-                                current.clone()
-                            })
-                            .show_ui(ui, |ui| {
-                                if ui
-                                    .selectable_label(current.is_empty(), "— (заглушка)")
-                                    .clicked()
-                                {
-                                    r.texture.clear();
-                                    *changed = true;
-                                }
-                                for name in &tex_names {
-                                    if ui.selectable_label(&current == name, name).clicked() {
-                                        r.texture = name.clone();
-                                        *changed = true;
-                                    }
-                                }
-                            });
+                        *changed |= path_field(
+                            ui,
+                            egui::Id::new(("sg_res_tex", &r.name)),
+                            &mut r.texture,
+                            TextureOptions::optional("—", "— (заглушка)"),
+                            || world.texture_names(),
+                        );
                     });
                 }
             }
@@ -669,8 +654,6 @@ fn details_node_ui(
     idx: egui_snarl::NodeId,
     changed: &mut bool,
 ) {
-    let tex_names: Vec<String> = world.texture_names();
-    let env_names: Vec<String> = world.env_names();
     // Глобальные параметры (42e) — имена для пикера ноды ParamGlobal.
     let global_names: Vec<String> = world
         .custom_params
@@ -909,25 +892,14 @@ fn details_node_ui(
                     ty,
                     space,
                 } => {
-                    // Ключ библиотеки («assets/textures/x.png»); ComboBox
-                    // правит текст так же, как ручной ввод в теле ноды.
-                    let current = path.clone();
-                    if details_row(ui, "Из библиотеки", |ui| {
-                        egui::ComboBox::from_id_salt(("sg_details_tex", node_id))
-                            .selected_text(if current.is_empty() {
-                                "—".to_string()
-                            } else {
-                                current.clone()
-                            })
-                            .show_ui(ui, |ui| {
-                                for name in &tex_names {
-                                    ui.selectable_value(path, name.clone(), name);
-                                }
-                            })
-                            .response
-                    }) {
-                        *changed = true;
-                    }
+                    // Пикер сохраняет тот же ключ, что и ручной ввод в теле ноды.
+                    ui.horizontal(|ui| {
+                        ui.label("Из библиотеки");
+                        *changed |= path_field(
+                            ui, egui::Id::new(("sg_details_tex", node_id)), path,
+                            TextureOptions::required("—"), || world.texture_names(),
+                        );
+                    });
                     if details_row(ui, "Путь", |ui| {
                         ui.add_sized(
                             [150.0, 18.0],
@@ -960,7 +932,7 @@ fn details_node_ui(
                         *changed = true;
                     }
                     let key = path.trim();
-                    if !key.is_empty() && !tex_names.iter().any(|n| n == key) {
+                    if !key.is_empty() && !world.texture_registered(key) {
                         ui.colored_label(
                             crate::sg_blackboard::WARN_AMBER,
                             "нет в библиотеке — белый слой",
@@ -982,23 +954,13 @@ fn details_node_ui(
                     mip,
                     sampler,
                 } => {
-                    let current = path.clone();
-                    if details_row(ui, "Из библиотеки", |ui| {
-                        egui::ComboBox::from_id_salt(("sg_details_tex", node_id))
-                            .selected_text(if current.is_empty() {
-                                "альбедо материала".to_string()
-                            } else {
-                                current.clone()
-                            })
-                            .show_ui(ui, |ui| {
-                                for name in &tex_names {
-                                    ui.selectable_value(path, name.clone(), name);
-                                }
-                            })
-                            .response
-                    }) {
-                        *changed = true;
-                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Из библиотеки");
+                        *changed |= path_field(
+                            ui, egui::Id::new(("sg_details_tex", node_id)), path,
+                            TextureOptions::required("альбедо материала"), || world.texture_names(),
+                        );
+                    });
                     if details_row(ui, "Путь", |ui| {
                         ui.add_sized(
                             [150.0, 18.0],
@@ -1018,7 +980,7 @@ fn details_node_ui(
                         *changed = true;
                     }
                     let key = path.trim();
-                    if !key.is_empty() && !tex_names.iter().any(|n| n == key) {
+                    if !key.is_empty() && !world.texture_registered(key) {
                         ui.colored_label(
                             crate::sg_blackboard::WARN_AMBER,
                             "нет в библиотеке — маджента-слой",
@@ -1035,23 +997,13 @@ fn details_node_ui(
                 // зарегистрированным (лениво — реестр пуст до запекания),
                 // свободный ввод — декод при первом кадре с нодой.
                 SgNodeKind::SampleCubemap { path } => {
-                    let current = path.clone();
-                    if details_row(ui, "Из реестра", |ui| {
-                        egui::ComboBox::from_id_salt(("sg_details_env", node_id))
-                            .selected_text(if current.is_empty() {
-                                "—".to_string()
-                            } else {
-                                current.clone()
-                            })
-                            .show_ui(ui, |ui| {
-                                for name in &env_names {
-                                    ui.selectable_value(path, name.clone(), name);
-                                }
-                            })
-                            .response
-                    }) {
-                        *changed = true;
-                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Из реестра");
+                        *changed |= path_field(
+                            ui, egui::Id::new(("sg_details_env", node_id)), path,
+                            TextureOptions::required("—"), || world.env_names(),
+                        );
+                    });
                     if details_row(ui, "Путь", |ui| {
                         ui.add_sized(
                             [150.0, 18.0],
@@ -1062,7 +1014,7 @@ fn details_node_ui(
                         *changed = true;
                     }
                     let key = path.trim();
-                    if !key.is_empty() && !env_names.iter().any(|n| n == key) {
+                    if !key.is_empty() && !world.env_names().iter().any(|n| n == key) {
                         ui.weak("загрузится при первом кадре (.exr/.hdr)");
                     }
                 }

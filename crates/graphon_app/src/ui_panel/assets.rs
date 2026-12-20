@@ -80,3 +80,47 @@ pub(super) fn load_font_options() -> Vec<String> {
     out.sort_by(|a, b| a.cmp(b));
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::inspector::TEST_TEXTURE_ROOT;
+    use crate::texture_picker::tests::Harness;
+
+    #[test]
+    fn texture_picker_ui_designer_filters_and_assigns_png() {
+        let root =
+            std::env::temp_dir().join(format!("ge_ui_texture_picker_{}", std::process::id()));
+        let folder = root.join("ui");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("button.png"), b"fixture").unwrap();
+        std::fs::write(folder.join("button.ktx2"), b"fixture").unwrap();
+        TEST_TEXTURE_ROOT.with_borrow_mut(|path| *path = Some(root.clone()));
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                TEST_TEXTURE_ROOT.with_borrow_mut(|path| *path = None);
+            }
+        }
+        let _reset = Reset;
+
+        let h = Harness::new();
+        let mut current = String::new();
+        let mut draw = |ui: &mut egui::Ui| {
+            asset_path_edit(ui, "button_normal", &[AssetKind::Texture], &mut current);
+        };
+        let closed = h.frame(vec![], &mut draw);
+        h.click(Harness::text(&closed, "(нет)").unwrap(), &mut draw);
+        let found = h.frame(vec![egui::Event::Text("ui/button".into())], &mut draw);
+        assert!(Harness::text(&found, "button.ktx2").is_none());
+        let preview = h.click(Harness::text(&found, "ui/button.png").unwrap(), &mut draw);
+        let done = h.click(Harness::text(&preview, "Выбрать").unwrap(), &mut draw);
+        assert!(Harness::text(&done, "Выбрать текстуру").is_none());
+        assert_eq!(current, "ui/button.png");
+
+        std::fs::remove_file(folder.join("button.png")).unwrap();
+        std::fs::remove_file(folder.join("button.ktx2")).unwrap();
+        std::fs::remove_dir(folder).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+}

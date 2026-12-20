@@ -209,7 +209,7 @@ pub fn param_value_ui(
     ui: &mut egui::Ui,
     id_salt: egui::Id,
     value: &mut SgParamValue,
-    tex_names: &[String],
+    world: Option<&World>,
     range: Option<[f32; 2]>,
     int_like: bool,
     opts: Option<&[String]>,
@@ -313,34 +313,15 @@ pub fn param_value_ui(
         }
         SgParamValue::Color(c) => color_edit_linear(ui, c),
         SgParamValue::Texture(t) => {
-            let mut changed = false;
-            // Короткая подпись кнопки: полный путь (~50+ символов) раздувал
-            // строку шире колонок Blackboard/Детали — вертикальная ScrollArea
-            // тянется за контентом, холст доедает available — окно графа
-            // росло по кадрам (пример: foliage, +150 px/кадр). Имя файла
-            // с эллипсисом; полный путь — в списке и подсказке.
-            let shown = if t.path.is_empty() {
-                "(белый)".to_string()
-            } else {
-                texture_pick_label(&t.path)
-            };
-            egui::ComboBox::from_id_salt(id_salt)
-                .selected_text(shown)
-                .show_ui(ui, |ui| {
-                    if ui.selectable_label(t.path.is_empty(), "(белый)").clicked() {
-                        t.path = String::new();
-                        changed = true;
-                    }
-                    for name in tex_names {
-                        if ui.selectable_label(name == &t.path, name).clicked() {
-                            t.path = name.clone();
-                            changed = true;
-                        }
-                    }
-                })
-                .response
-                .on_hover_text(t.path.as_str());
-            if !t.path.is_empty() && !tex_names.iter().any(|n| n == &t.path) {
+            use crate::texture_picker::{path_field, Options};
+            let changed = path_field(
+                ui,
+                id_salt,
+                &mut t.path,
+                Options::optional("(белый)", "(белый)"),
+                || world.map_or_else(Vec::new, World::texture_names),
+            );
+            if !t.path.is_empty() && !world.is_some_and(|world| world.texture_registered(&t.path)) {
                 // Компактный значок: текст «нет в библиотеке» в той же
                 // строке добавлял ~130 px и тоже переполнял колонку.
                 ui.colored_label(WARN_AMBER, "⚠")
@@ -422,9 +403,6 @@ pub(crate) fn clip_middle(s: &str, max: usize) -> String {
 }
 
 /// Короткая подпись выбранной текстуры: последний сегмент пути.
-fn texture_pick_label(path: &str) -> String {
-    clip_middle(path.rsplit(['/', '\\']).next().unwrap_or(path), 26)
-}
 
 /// Бейдж типа (буква-маркер) — одновременно drag-источник параметра
 /// на холст (SG22c).
@@ -773,7 +751,7 @@ fn consts_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                         ui,
                         egui::Id::new("bb_const").with(i),
                         &mut c.value,
-                        &[],
+                        None,
                         None,
                         int_like(ty),
                         None,
@@ -1511,8 +1489,6 @@ pub fn blackboard_ui(
     panel: &mut PanelState,
     changed: &mut bool,
 ) {
-    let tex_names: Vec<String> = world.texture_names();
-
     ui.horizontal(|ui| {
         ui.strong("Blackboard");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1778,7 +1754,7 @@ pub fn blackboard_ui(
                         ui,
                         egui::Id::new("bb_val").with(i),
                         &mut p.default,
-                        &tex_names,
+                        Some(world),
                         p.range,
                         false,
                         p.options.as_deref(),

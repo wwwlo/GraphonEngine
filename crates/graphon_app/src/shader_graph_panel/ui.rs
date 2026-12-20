@@ -689,7 +689,6 @@ pub(crate) fn material_body_ui(
         .unwrap_or_default();
     if !graph_params.is_empty() {
         ui.strong("Параметры графа");
-        let tex_names: Vec<String> = world.texture_names();
         let mut dirty_params = false;
         for p in &graph_params {
             let overridden = mat.sg_params.contains_key(&p.name);
@@ -719,7 +718,7 @@ pub(crate) fn material_body_ui(
                     ui,
                     egui::Id::new("gmat_param").with(&p.name),
                     &mut value,
-                    &tex_names,
+                    Some(world),
                     p.range,
                     false,
                     p.options.as_deref(),
