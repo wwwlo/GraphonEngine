@@ -272,11 +272,25 @@ fn is_file_key(key: &str) -> bool {
         })
 }
 
-pub(super) fn paint_preview(ui: &Ui, rect: Rect, image: Option<&TextureHandle>) {
+/// List thumbnails fit the icon box, even when the bounded bitmap is smaller.
+pub(super) fn paint_thumbnail(ui: &Ui, rect: Rect, image: Option<&TextureHandle>) {
+    paint_image(ui, rect, image, f32::INFINITY);
+}
+
+fn paint_preview(ui: &Ui, rect: Rect, image: Option<&TextureHandle>) {
+    paint_image(
+        ui,
+        rect,
+        image,
+        1.0 / ui.ctx().pixels_per_point().max(f32::EPSILON),
+    );
+}
+
+fn paint_image(ui: &Ui, rect: Rect, image: Option<&TextureHandle>, max_scale: f32) {
     ui.painter()
         .rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
     if let Some(handle) = image {
-        let bounds = preview_image_rect(rect, handle.size_vec2(), ui.ctx().pixels_per_point());
+        let bounds = preview_image_rect(rect, handle.size_vec2(), max_scale);
         ui.painter().image(
             handle.id(),
             bounds,
@@ -286,10 +300,10 @@ pub(super) fn paint_preview(ui: &Ui, rect: Rect, image: Option<&TextureHandle>) 
     }
 }
 
-fn preview_image_rect(rect: Rect, pixels: egui::Vec2, pixels_per_point: f32) -> Rect {
+fn preview_image_rect(rect: Rect, pixels: egui::Vec2, max_scale: f32) -> Rect {
     let scale = (rect.width() / pixels.x)
         .min(rect.height() / pixels.y)
-        .min(1.0 / pixels_per_point.max(f32::EPSILON));
+        .min(max_scale);
     Rect::from_center_size(rect.center(), pixels * scale)
 }
 
@@ -302,6 +316,10 @@ fn pixels(rgba: &[u8], w: u32, h: u32, max_side: u32) -> Option<ColorImage> {
         [w as usize, h as usize],
         &rgba,
     ))
+}
+
+pub(super) fn read_editor_thumbnail(key: &str) -> Option<ColorImage> {
+    read_preview(key, 256)?.0
 }
 
 fn read_preview(key: &str, max_side: u32) -> Preview {
@@ -359,7 +377,7 @@ fn read_preview(key: &str, max_side: u32) -> Preview {
     let mut info = Info {
         dimensions: "—".into(),
         format: ext.to_uppercase(),
-        srgb: texture_import::tex_settings_of(&path).preset().is_srgb(),
+        srgb: texture_import::tex_settings_of(&path).effective_srgb(),
         bytes,
     };
     if bytes > MAX_FILE_BYTES {
@@ -400,7 +418,7 @@ fn read_preview(key: &str, max_side: u32) -> Preview {
     Some((pixels(&rgba, w, h, max_side), info))
 }
 
-fn source_dimensions(path: &Path, ext: &str) -> Option<(u32, u32)> {
+pub(crate) fn source_dimensions(path: &Path, ext: &str) -> Option<(u32, u32)> {
     match ext {
         "png" | "hdr" => image::ImageReader::open(path).ok()?.into_dimensions().ok(),
         "jpg" | "jpeg" => {
@@ -472,6 +490,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn large_thumbnail_scales_bounded_bitmap_and_preserves_aspect_at_high_dpi() {
+        let ctx = Context::default();
+        ctx.set_zoom_factor(2.0);
+        let bitmap = ctx.load_texture(
+            "list-thumb",
+            ColorImage::filled([128, 64], egui::Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        let target = Rect::from_min_size(egui::pos2(16.0, 16.0), egui::Vec2::splat(144.0));
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            paint_thumbnail(ui, target, Some(&bitmap));
+        });
+        out.textures_delta.clear();
+        let jobs = ctx.tessellate(out.shapes, out.pixels_per_point);
+        let bounds = jobs
+            .iter()
+            .find_map(|job| match &job.primitive {
+                egui::epaint::Primitive::Mesh(mesh) if mesh.texture_id == bitmap.id() => {
+                    Some(mesh.calc_bounds())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(out.pixels_per_point, 2.0);
+        assert_eq!(bitmap.size(), [128, 64]);
+        assert_eq!(bounds.size(), egui::vec2(144.0, 72.0));
+        assert_eq!(bounds.center(), target.center());
+    }
+
+    #[test]
     fn texture_picker_preview_reads_native_ktx2_without_repacking_asset() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
@@ -504,7 +552,7 @@ mod tests {
         let source = std::fs::read(&path).unwrap();
         let key = path.to_str().unwrap();
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(300.0));
-        let fits = preview_image_rect(rect, egui::vec2(128.0, 48.0), 2.0);
+        let fits = preview_image_rect(rect, egui::vec2(128.0, 48.0), 0.5);
         assert_eq!(fits.size(), egui::vec2(64.0, 24.0));
 
         let mut picker = PreviewCache::default();
@@ -528,7 +576,7 @@ mod tests {
         }
         let hd = hd.expect("выбранная текстура декодируется отдельно");
         assert_eq!(hd.size(), [768, 288]);
-        assert_eq!(preview_image_rect(rect, hd.size_vec2(), 2.0).width(), 300.0);
+        assert_eq!(preview_image_rect(rect, hd.size_vec2(), 0.5).width(), 300.0);
         picker.selected_detail(&ctx, None, 600.0);
         assert!(
             picker.detail.is_none(),

@@ -10,42 +10,66 @@ const DIVIDER: f32 = 12.0;
 const MIN_WIDTH: f32 = 334.0;
 const MIN_HEIGHT: f32 = 315.0;
 
-/// Shared only by the editor settings lifecycle and the active picker. Keeping
-/// it separate from dialog state avoids opening the catalog or starting previews.
-#[derive(Clone, Default)]
-pub(crate) struct WindowGeometry(Arc<Mutex<Option<[f32; 4]>>>);
+pub(super) const ICON_MIN: f32 = 24.0;
+pub(super) const ICON_MAX: f32 = 144.0;
+const ICON_DEFAULT: f32 = 30.0;
 
-impl WindowGeometry {
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SavedLayout {
+    pub(crate) bounds: Option<[f32; 4]>,
+    pub(crate) icon_size: Option<f32>,
+}
+
+/// Shared by the editor settings lifecycle and the active picker. Restoring
+/// layout never opens the catalog or starts previews.
+#[derive(Clone, Default)]
+pub(crate) struct SavedPreferences(Arc<Mutex<SavedLayout>>);
+
+impl SavedPreferences {
     pub(crate) fn bind(&self, ctx: &egui::Context) {
-        ctx.data_mut(|d| d.insert_temp(super::state_id().with("bounds"), self.clone()));
+        ctx.data_mut(|d| d.insert_temp(Self::id(), self.clone()));
     }
 
-    pub(crate) fn snapshot(&self) -> Option<[f32; 4]> {
+    pub(super) fn id() -> Id {
+        super::state_id().with("saved_layout")
+    }
+
+    pub(crate) fn snapshot(&self) -> SavedLayout {
         *self.0.lock().unwrap()
     }
 
-    pub(crate) fn restore(&self, bounds: Option<[f32; 4]>) {
-        *self.0.lock().unwrap() =
-            bounds.filter(|b| b.iter().all(|n| n.is_finite()) && b[2] > 0.0 && b[3] > 0.0);
+    pub(crate) fn restore(&self, bounds: Option<[f32; 4]>, icon_size: Option<f32>) {
+        *self.0.lock().unwrap() = SavedLayout {
+            bounds: bounds.filter(valid_bounds),
+            icon_size: icon_size.and_then(normalize_icon_size),
+        };
     }
 
-    fn set(&self, position: Pos2, size: Vec2, viewport: Rect) {
+    fn set_bounds(&self, position: Pos2, size: Vec2, viewport: Rect) {
         let local = position - viewport.min;
-        self.restore(Some([local.x, local.y, size.x, size.y]));
+        self.0.lock().unwrap().bounds =
+            Some([local.x, local.y, size.x, size.y]).filter(valid_bounds);
     }
 }
 
+fn valid_bounds(b: &[f32; 4]) -> bool {
+    b.iter().all(|n| n.is_finite()) && b[2] > 0.0 && b[3] > 0.0
+}
+
+fn normalize_icon_size(size: f32) -> Option<f32> {
+    size.is_finite()
+        .then(|| size.round().clamp(ICON_MIN, ICON_MAX))
+}
+
 pub(super) struct Preferences {
-    pub(super) window: WindowGeometry,
-    pub(super) icon: f32,
+    pub(super) saved: SavedPreferences,
     split: f32,
 }
 
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            window: WindowGeometry::default(),
-            icon: 30.0,
+            saved: SavedPreferences::default(),
             split: 0.66,
         }
     }
@@ -53,14 +77,23 @@ impl Default for Preferences {
 
 impl Preferences {
     fn desired_size(&self) -> Vec2 {
-        self.window
+        self.saved
             .snapshot()
+            .bounds
             .map_or(egui::vec2(546.0, 504.0), |b| egui::vec2(b[2], b[3]))
     }
 
-    pub(super) fn row_height(&self) -> f32 {
-        (self.icon + 4.0).max(34.0)
+    pub(super) fn icon_size(&self) -> f32 {
+        self.saved.snapshot().icon_size.unwrap_or(ICON_DEFAULT)
     }
+
+    pub(super) fn set_icon_size(&self, size: f32) {
+        self.saved.0.lock().unwrap().icon_size = normalize_icon_size(size);
+    }
+}
+
+pub(super) fn row_height(icon_size: f32) -> f32 {
+    (icon_size + 4.0).max(34.0)
 }
 
 /// Only transient mouse gesture origins belong to one opening.
@@ -98,8 +131,9 @@ impl Placement {
         let area = work_area(viewport);
         let size = clamp_size(preferences.desired_size(), area);
         let initial = preferences
-            .window
+            .saved
             .snapshot()
+            .bounds
             .map_or(area.center() - size / 2.0, |b| {
                 viewport.min + egui::vec2(b[0], b[1])
             });
@@ -193,7 +227,9 @@ pub(super) fn move_from_title(
         if let Some(delta) = response.total_drag_delta() {
             let viewport = area.ctx().content_rect();
             let origin = clamp_origin(start + delta, window.size(), work_area(viewport));
-            prefs.window.set(origin, prefs.desired_size(), viewport);
+            prefs
+                .saved
+                .set_bounds(origin, prefs.desired_size(), viewport);
             area.ctx().request_repaint();
         }
     }
@@ -259,7 +295,7 @@ pub(super) fn resize_window(
                         ResizeEdge::Bottom => egui::vec2(preferred.x, size.y),
                         ResizeEdge::Corner => size,
                     };
-                    prefs.window.set(window.min, size, viewport);
+                    prefs.saved.set_bounds(window.min, size, viewport);
                     ui.ctx().request_repaint();
                 }
             }

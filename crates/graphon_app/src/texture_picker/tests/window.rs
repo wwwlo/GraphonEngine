@@ -109,6 +109,129 @@ fn title_ignores_outside_and_rounded_corner_but_not_visible_top_strip() {
 }
 
 #[test]
+fn slider_drag_doubles_the_icon_without_resizing_the_window() {
+    let h = Harness::new();
+    h.0.set_zoom_factor(2.0);
+    open(&h);
+    let initial = geometry(&h.0);
+    assert_eq!(initial.row_height, 34.0);
+    drag(
+        &h,
+        initial.slider.center(),
+        egui::vec2(initial.slider.width(), 0.0),
+    );
+    let large = geometry(&h.0);
+    assert_eq!(large.row_height, 148.0);
+    assert_eq!(large.window, initial.window);
+    let out = h.frame(vec![], field_ui);
+    let first = Harness::text(&out, "procedural:first").expect("visible large row");
+    h.click(
+        egui::pos2(large.panes.list.left() + 16.0, first.y),
+        field_ui,
+    );
+    let shared = h.0.data(|d| d.get_temp::<Shared>(state_id())).unwrap();
+    assert!(matches!(
+        shared.lock().unwrap().dialog.as_ref().unwrap().selected,
+        Some(Selection::Asset(0))
+    ));
+    h.frame(vec![press(Key::Escape)], field_ui);
+    assert!(!is_open(&h.0));
+}
+
+#[test]
+fn icon_slider_alone_survives_reload_without_saving_or_changing_window_bounds() {
+    use crate::{editor::test_session, editor_settings::EditorSettings};
+    let path = scratch_profile("icon-size");
+    std::fs::write(&path, "ui: {console_open: true}\n").unwrap();
+    let mut profile = EditorSettings::load_from(&path).unwrap();
+
+    let h = Harness::new();
+    let mut session = test_session();
+    session.texture_picker_prefs.bind(&h.0);
+    session.apply_ui_settings(&profile.ui, &profile.viewport, false, false);
+    open(&h);
+    let initial = geometry(&h.0);
+    assert_eq!(initial.row_height, 34.0);
+    drag(
+        &h,
+        initial.slider.center(),
+        egui::vec2(initial.slider.width(), 0.0),
+    );
+    assert_eq!(geometry(&h.0).window, initial.window);
+    assert!(!std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("texture_picker_icon_size"));
+
+    profile.ui = session.ui_snapshot();
+    assert_eq!(profile.ui.texture_picker_icon_size, Some(144.0));
+    assert_eq!(profile.ui.texture_picker_bounds, None);
+    profile.save_to(&path).unwrap();
+    drop((h, session));
+
+    let h = Harness::new();
+    let mut session = test_session();
+    session.texture_picker_prefs.bind(&h.0);
+    let mut loaded = EditorSettings::load_from(&path).unwrap();
+    assert!(loaded.ui.console_open);
+    assert_eq!(loaded.ui.texture_picker_bounds, None);
+    assert_eq!(loaded.ui.texture_picker_icon_size, Some(144.0));
+    session.apply_ui_settings(&loaded.ui, &loaded.viewport, false, false);
+    open(&h);
+    assert_eq!(geometry(&h.0).row_height, 148.0);
+    assert_eq!(geometry(&h.0).window, initial.window);
+    h.frame(vec![press(Key::Escape)], field_ui);
+
+    // Check an existing saved position too: changing icon size must not reset it.
+    let saved = [147.0, 96.0, 564.0, 490.0];
+    loaded.ui.texture_picker_bounds = Some(saved);
+    session.apply_ui_settings(&loaded.ui, &loaded.viewport, false, false);
+    open(&h);
+    let fresh = geometry(&h.0);
+    assert_eq!(fresh.row_height, 148.0);
+    drag(
+        &h,
+        fresh.slider.center(),
+        egui::vec2(-fresh.slider.width(), 0.0),
+    );
+    assert_eq!(geometry(&h.0).window, fresh.window);
+    assert_eq!(geometry(&h.0).row_height, 34.0);
+    let snapshot = session.ui_snapshot();
+    assert_eq!(snapshot.texture_picker_icon_size, Some(24.0));
+    assert_eq!(snapshot.texture_picker_bounds, Some(saved));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn icon_config_sanitizes_non_finite_outliers_and_fractional_sizes() {
+    for (yaml, expected) in [
+        (".nan", None),
+        (".inf", None),
+        ("-.inf", None),
+        ("-1", Some(24.0)),
+        ("900", Some(144.0)),
+        ("54.9", Some(55.0)),
+    ] {
+        let ui: crate::editor_settings::UiPrefs =
+            serde_yaml_ng::from_str(&format!("texture_picker_icon_size: {yaml}")).unwrap();
+        let prefs = Preferences::default();
+        prefs.saved.restore(None, ui.texture_picker_icon_size);
+        assert_eq!(prefs.saved.snapshot().icon_size, expected);
+        assert_eq!(prefs.icon_size(), expected.unwrap_or(30.0));
+    }
+}
+
+fn scratch_profile(label: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "graphon-texture-{label}-{}-{}.yaml",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ))
+}
+
+#[test]
 fn toolbar_matches_reference_with_editor_fonts() {
     let h = Harness::new();
     crate::editor::fonts::install(&h.0);
@@ -131,13 +254,7 @@ fn toolbar_matches_reference_with_editor_fonts() {
 #[test]
 fn editor_exit_and_new_context_restore_changed_geometry_only() {
     use crate::{editor::test_session, editor_settings::EditorSettings};
-    let path = std::env::temp_dir().join(format!(
-        "graphon-texture-placement-{}.yaml",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let path = scratch_profile("placement");
     let mut profile = EditorSettings::default();
     profile.ui.console_open = true;
     profile.favorite_assets = vec!["sentinel.gmat".into()];
@@ -151,7 +268,7 @@ fn editor_exit_and_new_context_restore_changed_geometry_only() {
     let (wanted, original_ui) = {
         let mut session = test_session();
         let h = Harness::new();
-        session.texture_picker_geometry.bind(&h.0);
+        session.texture_picker_prefs.bind(&h.0);
         let mut profile = EditorSettings::load_from(&path).unwrap();
         session.apply_ui_settings(&profile.ui, &profile.viewport, false, false);
         let original_ui = session.ui_snapshot();
@@ -185,7 +302,7 @@ fn editor_exit_and_new_context_restore_changed_geometry_only() {
 
     let h = Harness::new();
     let mut fresh = test_session();
-    fresh.texture_picker_geometry.bind(&h.0);
+    fresh.texture_picker_prefs.bind(&h.0);
     let loaded = EditorSettings::load_from(&path).unwrap();
     fresh.apply_ui_settings(&loaded.ui, &loaded.viewport, false, false);
     assert!(
@@ -231,16 +348,16 @@ fn invalid_saved_bounds_and_constrained_viewport_do_not_corrupt_layout() {
     let pos = Placement::default();
     let normal = Rect::from_min_size(egui::pos2(35.0, 22.0), egui::vec2(1280.0, 720.0));
     for invalid in [[f32::NAN, 0.0, 500.0, 340.0], [23.0, 34.0, -1.0, 4.0]] {
-        prefs.window.restore(Some(invalid));
-        assert!(prefs.window.snapshot().is_none());
+        prefs.saved.restore(Some(invalid), None);
+        assert!(prefs.saved.snapshot().bounds.is_none());
         assert_eq!(pos.resolve(normal, &prefs).center(), normal.center());
     }
     let wanted = [455.0, 135.0, 562.0, 478.0];
-    prefs.window.restore(Some(wanted));
+    prefs.saved.restore(Some(wanted), None);
     let narrow = Rect::from_min_size(egui::pos2(13.0, 27.0), egui::vec2(380.0, 330.0));
     let clamped = pos.resolve(narrow, &prefs);
     assert!(narrow.contains_rect(clamped));
-    assert_eq!(prefs.window.snapshot(), Some(wanted));
+    assert_eq!(prefs.saved.snapshot().bounds, Some(wanted));
     let restored = pos.resolve(normal, &prefs);
     assert_eq!(restored.min, normal.min + egui::vec2(wanted[0], wanted[1]));
     assert_eq!(restored.size(), egui::vec2(wanted[2], wanted[3]));

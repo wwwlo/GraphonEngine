@@ -668,12 +668,6 @@ impl World {
         rel: &str,
         path: &std::path::Path,
     ) -> Result<(), String> {
-        let name = format!(
-            "{}/{rel}",
-            root.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(crate::content_browser::ROOT)
-        );
         // Guard вотчера (П2): правки без изменения содержимого + свежая
         // tex-конверсия — ничего не делаем (как reimport_mesh).
         let settings = crate::texture_import::tex_settings_of(path);
@@ -691,6 +685,33 @@ impl World {
             log::info!("реимпорт {rel}: контент и конверсия не менялись — пропуск");
             return Ok(());
         }
+        self.publish_texture_import(root, rel, path, None)
+    }
+
+    pub(crate) fn apply_texture_import_settings(
+        &mut self,
+        root: &std::path::Path,
+        rel: &str,
+        draft: &crate::texture_import::TextureSettings,
+    ) -> Result<(), String> {
+        let path = crate::texture_import::texture_import_target(root, rel)?;
+        let asset = crate::texture_import::apply_import_settings(&path, rel, draft)?;
+        self.publish_texture_import(root, rel, &path, Some(asset))
+    }
+
+    fn publish_texture_import(
+        &mut self,
+        root: &std::path::Path,
+        rel: &str,
+        path: &std::path::Path,
+        prepared: Option<graphon_render::textures::TextureAsset>,
+    ) -> Result<(), String> {
+        let name = format!(
+            "{}/{rel}",
+            root.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(crate::content_browser::ROOT)
+        );
         // Слот по роли (44b): альбедо/emissive живут в цветной библиотеке,
         // normal/MR — в линейной data-библиотеке; текстура может быть в обеих.
         // A graph can serialize an assets-relative name, the legacy assets/... name,
@@ -714,8 +735,11 @@ impl World {
             log::info!("реимпорт {rel}: текстура не загружена — обновлена запись");
             return Ok(());
         }
-        let asset = crate::texture_import::load_material_asset_at(&name, path)
-            .map_err(|e| format!("реимпорт {rel}: {e}"))?;
+        let asset = match prepared {
+            Some(asset) => asset,
+            None => crate::texture_import::load_material_asset_at(&name, path)
+                .map_err(|e| format!("реимпорт {rel}: {e}"))?,
+        };
         for (keys, lib) in [(color, &mut self.textures), (data, &mut self.textures_data)] {
             if keys.is_empty() {
                 continue;

@@ -652,6 +652,7 @@ mod fs_ops;
 mod fs_tests;
 mod icons;
 mod import_params;
+mod texture_import_controls;
 #[cfg(test)]
 pub(crate) mod tests;
 mod tiles;
@@ -810,11 +811,22 @@ pub struct Browser {
     /// .meta каждый кадр и мгновенно откатывается. Сбрасывается сменой
     /// выделения (rel в ключе) и перезаписывается после «Применить».
     pub tex_draft: Option<(String, crate::texture_import::TextureSettings)>,
+    texture_import_query: String,
+    texture_import_error: Option<(String, String)>,
+    texture_inspection: Option<(String, crate::texture_import::ImportInspection)>,
     /// Черновик настроек импорта меша — тот же механизм.
     pub mesh_draft: Option<(String, crate::asset_ids::ImportSettings)>,
 }
 
 impl Browser {
+    pub(crate) fn for_editor() -> Self {
+        Self {
+            docked: true,
+            params_open: true,
+            ..Self::default()
+        }
+    }
+
     /// Drain очереди запросов превью (кадр main.rs → Job::Frame).
     pub fn take_preview_requests(&mut self) -> Vec<(u32, String)> {
         std::mem::take(&mut self.preview_requests)
@@ -954,6 +966,12 @@ impl Browser {
     pub fn invalidate_asset(&mut self, rel: &str) {
         self.listing = None;
         self.mesh_names.remove(rel);
+        if self.params_tex.as_ref().is_some_and(|(key, _, _)| key == rel) {
+            self.params_tex = None;
+        }
+        if self.texture_inspection.as_ref().is_some_and(|(key, _)| key == rel) {
+            self.texture_inspection = None;
+        }
         let generation = self.thumb_generations.get(rel).copied().unwrap_or(0);
         if let Some(executor) = &self.thumb_executor {
             executor.cancel(&crate::background::TaskKey::new(
@@ -1544,7 +1562,9 @@ fn browser_body_ui(
             .default_size(250.0)
             .min_size(180.0)
             .show(ui, |ui| {
-                params_ui(ui, world, session, previews);
+                egui::ScrollArea::vertical().id_salt("asset_params_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| params_ui(ui, world, session, previews));
             });
     }
 

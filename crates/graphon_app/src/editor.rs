@@ -134,7 +134,7 @@ pub fn test_session() -> EditorSession {
         selected_decal: None,
         selected_post_volume: None,
         selected_world: false,
-        texture_picker_geometry: Default::default(),
+        texture_picker_prefs: Default::default(),
         float_rects: std::collections::BTreeMap::new(),
         icon_hits: Vec::new(),
         load_error: None,
@@ -253,8 +253,7 @@ pub fn test_session() -> EditorSession {
         redo: Vec::new(),
         fps_ema: 0.0,
         browser: {
-            let mut browser = crate::content_browser::Browser::default();
-            browser.docked = true;
+            let mut browser = Browser::for_editor();
             // Прицел спавна в тестах — «центр окна 1280×720»: add_*
             // лучат через точку at_px при этом размере.
             browser.win_px = (1280.0, 720.0);

@@ -56,8 +56,8 @@ impl EditorUi {
         custom_chrome: bool,
     ) -> Self {
         let ctx = Context::default();
-        let texture_picker_geometry = crate::texture_picker::WindowGeometry::default();
-        texture_picker_geometry.bind(&ctx);
+        let texture_picker_prefs = crate::texture_picker::SavedPreferences::default();
+        texture_picker_prefs.bind(&ctx);
         // Шрифты (R6): до первого кадра — Plex/JetBrains/Noto на атлас.
         crate::editor::fonts::install(&ctx);
         let state = State::new(
@@ -154,8 +154,7 @@ impl EditorUi {
                 browser: {
                     // Пользовательские настройки браузера (избранное,
                     // сохранённые поиски) — этап 15e, вне assets/.
-                    let mut browser = Browser::default();
-                    browser.docked = true;
+                    let mut browser = Browser::for_editor();
                     browser.settings = crate::editor_settings::EditorSettings::load();
                     // GRAPHON_PANEL=browser — смоук-хук (SG7d): браузер открыт
                     // в папке графов — тайлы .gsg запрашивают превью
@@ -175,7 +174,7 @@ impl EditorUi {
                 settings_open: false,
                 runtime_settings: Default::default(),
                 dithering_open: false,
-                texture_picker_geometry,
+                texture_picker_prefs,
                 blue_noise_generator: None,
                 project_open: false,
                 project_docked: false,

@@ -405,7 +405,7 @@ pub struct EditorSession {
     pub(crate) runtime_settings: super::runtime_settings_ui::State,
     pub dithering_open: bool,
     pub blue_noise_generator: Option<crate::blue_noise::ui::WindowState>,
-    pub(crate) texture_picker_geometry: crate::texture_picker::WindowGeometry,
+    pub(crate) texture_picker_prefs: crate::texture_picker::SavedPreferences,
     /// Окно «Проект» показано (лента «Игра» → «проект▾» → «Параметры
     /// проекта…»): имя, сцены билда, слои, матрица коллизий, теги (ПР5).
     pub project_open: bool,
@@ -1194,8 +1194,10 @@ impl EditorSession {
 impl EditorSession {
     /// Снапшот состояния панелей/окон в UiPrefs для сохранения при выходе.
     pub fn ui_snapshot(&self) -> crate::editor_settings::UiPrefs {
+        let picker = self.texture_picker_prefs.snapshot();
         crate::editor_settings::UiPrefs {
-            texture_picker_bounds: self.texture_picker_geometry.snapshot(),
+            texture_picker_bounds: picker.bounds,
+            texture_picker_icon_size: picker.icon_size,
             blue_noise: self
                 .blue_noise_generator
                 .as_ref()
@@ -1299,7 +1301,8 @@ impl EditorSession {
         panel_env: bool,
         icons_env: bool,
     ) {
-        self.texture_picker_geometry.restore(ui.texture_picker_bounds);
+        self.texture_picker_prefs
+            .restore(ui.texture_picker_bounds, ui.texture_picker_icon_size);
         self.browser.settings.ui.blue_noise = ui.blue_noise.clone();
         self.blue_noise_generator = ui
             .blue_noise

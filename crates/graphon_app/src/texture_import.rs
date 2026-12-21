@@ -10,6 +10,15 @@
 //! shortcut: HDR-исходники (.exr) ресайзятся и мипятся box-фильтром без
 //! sharpen/blur. Высокое качество включает BC7 и BC6H для подходящих карт.
 
+mod adjustments;
+mod apply;
+pub(crate) use apply::apply_import_settings;
+#[cfg(test)]
+mod extended_tests;
+mod inspection;
+pub use adjustments::TextureAdjustments;
+pub(crate) use inspection::{inspect_texture, ImportInspection};
+
 use std::path::{Path, PathBuf};
 
 use graphon_render::hash::fnv1a;
@@ -135,9 +144,36 @@ pub struct TextureSettings {
     /// Качество сжатия: none (без сжатия) | low | normal | high.
     #[serde(default = "default_quality")]
     pub quality: String,
+    #[serde(default, skip_serializing_if = "crate::texture_import::is_false")]
+    pub discard_alpha: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::texture_import::is_clear_padding"
+    )]
+    pub padding_color: [u8; 4],
+    #[serde(default, skip_serializing_if = "crate::texture_import::is_zero")]
+    pub lod_bias: u8,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::texture_import::is_identity_adjustments"
+    )]
+    pub adjustments: TextureAdjustments,
     /// Editable Blue Noise provenance embedded in the existing .meta texture settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blue_noise: Option<crate::blue_noise::Parameters>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+fn is_zero(value: &u8) -> bool {
+    *value == 0
+}
+fn is_clear_padding(value: &[u8; 4]) -> bool {
+    *value == [0; 4]
+}
+fn is_identity_adjustments(value: &TextureAdjustments) -> bool {
+    *value == TextureAdjustments::default()
 }
 
 fn default_mip() -> String {
@@ -167,6 +203,10 @@ impl Default for TextureSettings {
             invert_g: false,
             gamma_mips: true,
             quality: default_quality(),
+            discard_alpha: false,
+            padding_color: [0; 4],
+            lod_bias: 0,
+            adjustments: TextureAdjustments::default(),
             blue_noise: None,
         }
     }
@@ -175,6 +215,19 @@ impl Default for TextureSettings {
 impl TextureSettings {
     pub fn preset(&self) -> TexPreset {
         TexPreset::parse(&self.preset)
+    }
+
+    pub fn supports_color_adjustments(&self) -> bool {
+        matches!(
+            self.preset(),
+            TexPreset::Albedo | TexPreset::Diffuse | TexPreset::Emission | TexPreset::Lightmap
+        )
+    }
+
+    pub(crate) fn normalized(mut self) -> Self {
+        self.adjustments = self.adjustments.normalized();
+        self.lod_bias = self.lod_bias.min(15);
+        self
     }
 
     pub fn mip_filter(&self) -> MipFilter {
@@ -218,6 +271,20 @@ pub fn tex_settings_fingerprint(s: &TextureSettings) -> u64 {
         GtexFormat::Bc6hUfloat | GtexFormat::Bc7
     ) {
         bytes.extend_from_slice(b"bc67-v1");
+    }
+    if s.discard_alpha
+        || s.lod_bias != 0
+        || s.padding_color != [0; 4]
+        || !is_identity_adjustments(&s.adjustments)
+        || s.mipmap == "none"
+        || matches!(s.resolution.as_str(), "pad" | "pad_square")
+        || (s.preset() == TexPreset::Hdr && s.quality == "none" && !s.unchanged)
+    {
+        bytes.extend(b"texture-import-extended-v1");
+        bytes.push(u8::from(s.discard_alpha));
+        bytes.extend(s.padding_color);
+        bytes.push(s.lod_bias.min(15));
+        s.adjustments.append_fingerprint(&mut bytes);
     }
     fnv1a(&bytes)
 }
@@ -505,7 +572,11 @@ pub fn decode_tga(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
 /// полупрозрачные пиксели (альбедо с альфой уходит в BC3).
 fn target_format(settings: &TextureSettings, has_alpha: bool) -> GtexFormat {
     if settings.unchanged || settings.quality == "none" {
-        return GtexFormat::Rgba8;
+        return if !settings.unchanged && settings.preset() == TexPreset::Hdr {
+            GtexFormat::Rgba16f
+        } else {
+            GtexFormat::Rgba8
+        };
     }
     if settings.preset() == TexPreset::Hdr {
         return if settings.quality == "high" && !has_alpha {
@@ -534,7 +605,13 @@ fn target_format(settings: &TextureSettings, has_alpha: bool) -> GtexFormat {
 pub fn build_gtex(source: &Path, settings: &TextureSettings) -> Result<GtexImage, String> {
     let preset = settings.preset();
     let srgb = settings.effective_srgb();
-    let (raw_levels, w, h) = source_levels(source, settings)?;
+    if settings.mipmap == "none" && settings.lod_bias != 0 {
+        return Err("Для сдвига при импорте включите генерацию мипов".into());
+    }
+    let (mut raw_levels, _, _) = source_levels(source, settings)?;
+    let bias = usize::from(settings.lod_bias.min(15)).min(raw_levels.len().saturating_sub(1));
+    raw_levels.drain(..bias);
+    let (w, h) = (raw_levels[0].0, raw_levels[0].1);
     let has_alpha = raw_levels.first().is_some_and(|(_, _, d)| match d {
         TexData::U8(data) => data.chunks_exact(4).any(|p| {
             if preset == TexPreset::Hdr {
@@ -564,7 +641,16 @@ pub fn build_gtex(source: &Path, settings: &TextureSettings) -> Result<GtexImage
     {
         format = GtexFormat::Rgba16f;
     }
-    let srgb = srgb && !matches!(format, GtexFormat::Bc6hFloat | GtexFormat::Bc6hUfloat);
+    if bias != 0 && (w % 4 != 0 || h % 4 != 0) && format.bytes_per_block_px().1 == 16 {
+        format = if preset == TexPreset::Hdr {
+            GtexFormat::Rgba16f
+        } else {
+            GtexFormat::Rgba8
+        };
+    }
+    let srgb = srgb
+        && !matches!(format, GtexFormat::Bc6hFloat | GtexFormat::Bc6hUfloat)
+        && !(preset == TexPreset::Hdr && settings.quality == "none");
     let levels = raw_levels
         .into_iter()
         .map(|(lw, lh, data)| {
@@ -626,7 +712,7 @@ fn source_levels(
     let srgb = settings.effective_srgb();
     match decode_source(source)? {
         SourcePixels::U8 { rgba, w, h } => {
-            let (levels, w, h) = prepare_u8(rgba, w, h, settings, preset, srgb);
+            let (levels, w, h) = prepare_u8(rgba, w, h, settings, preset, srgb)?;
             Ok((
                 levels
                     .into_iter()
@@ -638,7 +724,7 @@ fn source_levels(
         }
         SourcePixels::F32 { rgba, w, h } => {
             if preset == TexPreset::Hdr {
-                let (levels, w, h) = prepare_f32(rgba, w, h, settings);
+                let (levels, w, h) = prepare_f32(rgba, w, h, settings)?;
                 Ok((
                     levels
                         .into_iter()
@@ -648,7 +734,7 @@ fn source_levels(
                     h,
                 ))
             } else {
-                let (levels, w, h) = prepare_u8(f32_to_u8(&rgba), w, h, settings, preset, srgb);
+                let (levels, w, h) = prepare_u8(f32_to_u8(&rgba), w, h, settings, preset, srgb)?;
                 Ok((
                     levels
                         .into_iter()
@@ -669,26 +755,40 @@ fn prepare_u8(
     settings: &TextureSettings,
     preset: TexPreset,
     srgb: bool,
-) -> (Vec<(u32, u32, Vec<u8>)>, u32, u32) {
+) -> Result<(Vec<(u32, u32, Vec<u8>)>, u32, u32), String> {
+    settings
+        .adjustments
+        .apply_rgba8(&mut rgba, settings.supports_color_adjustments(), srgb);
     if settings.resolution == "auto" && (!w.is_power_of_two() || !h.is_power_of_two()) {
         let (tw, th) = (tex_codec::closest_pot(w), tex_codec::closest_pot(h));
         rgba = tex_codec::resize_rgba(&rgba, w, h, tw, th, srgb);
         w = tw;
         h = th;
     }
+    if let Some((tw, th)) = padding_extent(w, h, &settings.resolution)? {
+        rgba = pad_pixels(&rgba, w, h, tw, th, settings.padding_color);
+        (w, h) = (tw, th);
+    }
+    if settings.discard_alpha {
+        rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+    }
     if preset == TexPreset::Normal && settings.invert_g {
         for px in rgba.chunks_exact_mut(4) {
             px[1] = 255 - px[1];
         }
     }
-    let mips = tex_codec::generate_mips(
-        &rgba,
-        w,
-        h,
-        settings.mip_filter(),
-        srgb && settings.gamma_mips,
-    );
-    (std::iter::once((w, h, rgba)).chain(mips).collect(), w, h)
+    let mips = if settings.mipmap == "none" {
+        Vec::new()
+    } else {
+        tex_codec::generate_mips(
+            &rgba,
+            w,
+            h,
+            settings.mip_filter(),
+            srgb && settings.gamma_mips,
+        )
+    };
+    Ok((std::iter::once((w, h, rgba)).chain(mips).collect(), w, h))
 }
 
 fn prepare_f32(
@@ -696,12 +796,36 @@ fn prepare_f32(
     mut w: u32,
     mut h: u32,
     settings: &TextureSettings,
-) -> (Vec<(u32, u32, Vec<f32>)>, u32, u32) {
+) -> Result<(Vec<(u32, u32, Vec<f32>)>, u32, u32), String> {
+    let a = settings.adjustments.normalized();
+    if a.adjusts_alpha() {
+        rgba.iter_mut()
+            .skip(3)
+            .step_by(4)
+            .for_each(|v| *v = a.remap_alpha(*v));
+    }
     if settings.resolution == "auto" && (!w.is_power_of_two() || !h.is_power_of_two()) {
         let (tw, th) = (tex_codec::closest_pot(w), tex_codec::closest_pot(h));
         rgba = resize_f32(&rgba, w, h, tw, th);
         w = tw;
         h = th;
+    }
+    if let Some((tw, th)) = padding_extent(w, h, &settings.resolution)? {
+        rgba = pad_pixels(
+            &rgba,
+            w,
+            h,
+            tw,
+            th,
+            settings.padding_color.map(|x| f32::from(x) / 255.0),
+        );
+        (w, h) = (tw, th);
+    }
+    if settings.discard_alpha {
+        rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 1.0);
+    }
+    if settings.mipmap == "none" {
+        return Ok((vec![(w, h, rgba)], w, h));
     }
     let mut levels = vec![(w, h, rgba.clone())];
     let mut cur = (w, h, rgba);
@@ -711,7 +835,40 @@ fn prepare_f32(
         levels.push((nw, nh, down.clone()));
         cur = (nw, nh, down);
     }
-    (levels, w, h)
+    Ok((levels, w, h))
+}
+
+fn padding_extent(w: u32, h: u32, mode: &str) -> Result<Option<(u32, u32)>, String> {
+    if !matches!(mode, "pad" | "pad_square") {
+        return Ok(None);
+    }
+    let dims = (w.checked_next_power_of_two(), h.checked_next_power_of_two());
+    let (Some(mut tw), Some(mut th)) = dims else {
+        return Err("Размер холста слишком велик".into());
+    };
+    if mode == "pad_square" {
+        (tw, th) = (tw.max(th), tw.max(th));
+    }
+    if (tw, th) == (w, h) {
+        return Ok(None);
+    }
+    if u64::from(tw) * u64::from(th) > 8192u64 * 8192 {
+        return Err("Размер холста превышает бюджет в 64 мегапикселя".into());
+    }
+    Ok(Some((tw, th)))
+}
+
+fn pad_pixels<T: Copy>(src: &[T], w: u32, h: u32, tw: u32, th: u32, padding: [T; 4]) -> Vec<T> {
+    let mut dst = padding.repeat(tw as usize * th as usize);
+    let (stride, pitch) = (w as usize * 4, tw as usize * 4);
+    for (row, padded) in src
+        .chunks_exact(stride)
+        .zip(dst.chunks_exact_mut(pitch))
+        .take(h as usize)
+    {
+        padded[..stride].copy_from_slice(row);
+    }
+    dst
 }
 
 fn box_f32(src: &[f32], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<f32> {
@@ -828,6 +985,58 @@ pub fn tex_runtime_fresh(meta: &MetaRecord, settings: &TextureSettings, gtex: &P
         && meta.runtime_hash == meta.hash
         && meta.runtime_settings == Some(tex_settings_fingerprint(settings))
         && meta.runtime_tex == Some(CONV_TEX_VERSION)
+}
+
+pub(crate) fn imported_texture_overridden(root: &Path, rel: &str) -> bool {
+    texture_is_shadowed(root, rel, crate::asset_mounts::active().as_deref())
+}
+
+fn texture_is_shadowed(
+    root: &Path,
+    rel: &str,
+    mounts: Option<&crate::asset_mounts::AssetMounts>,
+) -> bool {
+    mounts.is_some_and(|table| {
+        table.is_mod_file(rel)
+            || table.resolve_rel(rel).is_some_and(|winner| {
+                winner.canonicalize().is_ok_and(|winner| {
+                    root.join(rel).canonicalize().ok().as_ref() != Some(&winner)
+                })
+            })
+    })
+}
+
+pub(crate) fn texture_import_target(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    texture_import_target_in(root, rel, crate::asset_mounts::active().as_deref())
+}
+
+fn texture_import_target_in(
+    root: &Path,
+    rel: &str,
+    mounts: Option<&crate::asset_mounts::AssetMounts>,
+) -> Result<PathBuf, String> {
+    if texture_is_shadowed(root, rel, mounts) {
+        return Err("Активное монтирование перекрывает источник: реимпорт недоступен".into());
+    }
+    let path = root.join(rel);
+    let valid_rel = crate::asset_mounts::normalize_rel(rel).is_some();
+    let in_root = path
+        .canonicalize()
+        .ok()
+        .zip(root.canonicalize().ok())
+        .is_some_and(|(source, root)| source.starts_with(root));
+    if !valid_rel || !in_root || !path.is_file() {
+        return Err("Источник должен находиться в базовом каталоге ассетов".into());
+    }
+    Ok(path)
+}
+
+pub(crate) fn texture_import_editable(source: &Path, settings: &TextureSettings) -> bool {
+    source
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| SOURCE_EXTS.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+        && !scalar_source(source, settings)
 }
 
 fn scalar_source(source: &Path, settings: &TextureSettings) -> bool {
@@ -1627,6 +1836,26 @@ mod tests {
         assert_eq!(image.levels.len(), 5, "16→8→4→2→1 + base");
         assert_eq!(image.levels[1].width, 8);
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn extended_import_settings_affect_the_cooked_pixels_and_mip_count() {
+        let tmp = std::env::temp_dir().join(format!("tex-expanded-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let pixels = [64, 32, 16, 23].repeat(5 * 3);
+        let path = write_png(&tmp, "extended.png", &pixels, 5, 3);
+        let settings: TextureSettings = serde_yaml_ng::from_str(
+            "preset: albedo\nquality: none\nsrgb: false\nresolution: pad\npadding_color: [1, 2, 3, 5]\nmipmap: none\ndiscard_alpha: true\nadjustments: {brightness: 2.0}\n",
+        ).unwrap();
+        let cooked = build_gtex(&path, &settings).unwrap();
+        assert_eq!(
+            (cooked.width, cooked.height, cooked.levels.len()),
+            (8, 4, 1)
+        );
+        assert_eq!(&cooked.levels[0].data[..4], &[128, 64, 32, 255]);
+        assert_eq!(&cooked.levels[0].data[20..24], &[1, 2, 3, 255]);
+        assert!(!cooked.srgb);
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     /// Декод для библиотеки: base 512² (апскейл с 16), цепочка регенерируется,

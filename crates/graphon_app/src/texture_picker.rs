@@ -7,9 +7,14 @@ pub(crate) mod tests;
 use std::sync::{Arc, Mutex};
 
 use egui::{Color32, Context, Id, Key, Modifiers, Response, Ui};
-pub(crate) use layout::WindowGeometry;
+pub(crate) use layout::SavedPreferences;
 use layout::{Grips, Panes, Placement, Preferences, PADDING};
 use preview::PreviewCache;
+pub(crate) use preview::source_dimensions as source_texture_dimensions;
+
+pub(crate) fn read_import_thumbnail(key: &str) -> Option<egui::ColorImage> {
+    preview::read_editor_thumbnail(key)
+}
 
 use crate::editor::inspector::PickChange;
 
@@ -241,8 +246,8 @@ pub(crate) fn field(
         Some(ui.ctx().data_mut(|d| {
             let state = d.get_temp::<Shared>(state_id()).unwrap_or_else(|| {
                 let mut state = State::default();
-                if let Some(window) = d.get_temp::<WindowGeometry>(state_id().with("bounds")) {
-                    state.preferences.window = window;
+                if let Some(saved) = d.get_temp::<SavedPreferences>(SavedPreferences::id()) {
+                    state.preferences.saved = saved;
                 }
                 Arc::new(Mutex::new(state))
             });
@@ -452,7 +457,8 @@ fn dialog_ui(
         egui::pos2(inner.right(), footer.top() - 3.0),
     );
     let panes = Panes::new(budget, prefs);
-    let row_height = prefs.row_height();
+    let icon_size = prefs.icon_size();
+    let row_height = layout::row_height(icon_size);
     let mut list_ui = subpane(area, panes.list, "texture_picker_list");
     let mut list = egui::ScrollArea::vertical();
     if (up || down) && !dialog.matched.is_empty() {
@@ -494,7 +500,7 @@ fn dialog_ui(
                             image.as_ref(),
                             dialog.selected == Some(selection),
                             row_height,
-                            prefs.icon,
+                            icon_size,
                         );
                         if resp.clicked() || resp.double_clicked() {
                             dialog.selected = Some(selection);
@@ -571,7 +577,7 @@ fn picker_toolbar(
     header: &mut Ui,
     dialog: &mut Dialog,
     preview: &mut PreviewCache,
-    prefs: &mut Preferences,
+    prefs: &Preferences,
     options: Options<'_>,
     catalog: &mut impl FnMut() -> Vec<String>,
 ) -> Response {
@@ -584,16 +590,20 @@ fn picker_toolbar(
             .x
     });
     let group_width = label_width + header.spacing().item_spacing.x + TRACK;
-    let mut icon_control = |ui: &mut Ui| {
+    let icon_control = |ui: &mut Ui| {
+        let mut size = prefs.icon_size();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().slider_width = TRACK;
             let response = ui
                 .add(
-                    egui::Slider::new(&mut prefs.icon, 24.0..=72.0)
+                    egui::Slider::new(&mut size, layout::ICON_MIN..=layout::ICON_MAX)
                         .integer()
                         .show_value(false),
                 )
                 .on_hover_text("Размер миниатюр и строк списка");
+            if response.changed() {
+                prefs.set_icon_size(size);
+            }
             ui.label(LABEL);
             response
         })
@@ -641,7 +651,7 @@ fn texture_row(
         egui::pos2(rect.left() + 4.0 + icon / 2.0, rect.center().y),
         egui::Vec2::splat(icon),
     );
-    preview::paint_preview(ui, image_rect, image);
+    preview::paint_thumbnail(ui, image_rect, image);
     let text_left = image_rect.right() + 6.0;
     for (offset, text, color) in [
         (0.0, row.name.as_str(), ui.visuals().text_color()),

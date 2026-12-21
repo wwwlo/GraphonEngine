@@ -97,6 +97,9 @@ pub struct UiPrefs {
     /// Texture picker [left, top, width, height] in viewport-local egui points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture_picker_bounds: Option<[f32; 4]>,
+    /// Preferred list thumbnail size in egui points, independent of window bounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_picker_icon_size: Option<f32>,
     /// Весь UI редактора показан (F1).
     #[serde(default = "default_true")]
     pub visible: bool,
@@ -299,6 +302,7 @@ impl Default for UiPrefs {
         Self {
             blue_noise: None,
             texture_picker_bounds: None,
+            texture_picker_icon_size: None,
             visible: true,
             main_open: true,
             history_open: true,

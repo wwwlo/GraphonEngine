@@ -1279,7 +1279,13 @@ fn browser_scroll_content_visible_both_variants() {
                 })
                 .collect();
         }
-        for needle in ["Guard_05", "Встроенные", "Избранное"] {
+        for needle in [
+            "Guard_05",
+            "Встроенные",
+            "Избранное",
+            "Параметры",
+            "Выберите ассет в сетке",
+        ] {
             assert!(
                 texts.iter().any(|text| text.contains(needle)),
                 "docked={docked}: «{needle}» пропал из кадра: {texts:?}"

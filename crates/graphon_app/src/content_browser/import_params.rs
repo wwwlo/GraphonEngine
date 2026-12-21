@@ -49,41 +49,43 @@ pub(crate) fn params_ui(
 
     // Отпечаток из ассет-базы (этап 15a).
     let entry = world.asset_db.entry_of_rel(&rel).cloned();
-    egui::Grid::new("params_grid")
-        .num_columns(2)
-        .spacing([10.0, 3.0])
-        .show(ui, |ui| {
-            ui.label("Путь");
-            ui.label(format!("{ROOT}/{rel}"));
-            ui.end_row();
-            ui.label("Тип");
-            ui.label(kind_name(kind));
-            ui.end_row();
-            if let Some(e) = &entry {
-                ui.label("uid");
-                ui.monospace(format!("{:016x}", e.uid));
+    if kind != AssetKind::Texture {
+        egui::Grid::new("params_grid")
+            .num_columns(2)
+            .spacing([10.0, 3.0])
+            .show(ui, |ui| {
+                ui.label("Путь");
+                ui.label(format!("{ROOT}/{rel}"));
                 ui.end_row();
-                ui.label("Хэш");
-                ui.monospace(format!("{:016x}", e.hash));
+                ui.label("Тип");
+                ui.label(kind_name(kind));
                 ui.end_row();
-                ui.label("Размер");
-                ui.label(size_string(e.size));
+                if let Some(e) = &entry {
+                    ui.label("uid");
+                    ui.monospace(format!("{:016x}", e.uid));
+                    ui.end_row();
+                    ui.label("Хэш");
+                    ui.monospace(format!("{:016x}", e.hash));
+                    ui.end_row();
+                    ui.label("Размер");
+                    ui.label(size_string(e.size));
+                    ui.end_row();
+                    ui.label("Изменён");
+                    ui.label(age_string(e.mtime));
+                    ui.end_row();
+                } else {
+                    ui.label("База");
+                    ui.small("нет записи (файл вне скана?)");
+                    ui.end_row();
+                }
+                ui.label("Импорт");
+                ui.label(match entry.as_ref().and_then(|e| e.settings.as_ref()) {
+                    Some(_) => "настроен",
+                    None => "по умолчанию",
+                });
                 ui.end_row();
-                ui.label("Изменён");
-                ui.label(age_string(e.mtime));
-                ui.end_row();
-            } else {
-                ui.label("База");
-                ui.small("нет записи (файл вне скана?)");
-                ui.end_row();
-            }
-            ui.label("Импорт");
-            ui.label(match entry.as_ref().and_then(|e| e.settings.as_ref()) {
-                Some(_) => "настроен",
-                None => "по умолчанию",
             });
-            ui.end_row();
-        });
+    }
 
     // Настройки импорта (этап 18a): масштаб/UV для glTF/GLB/.blend.
     // Применение пишет .meta и реимпортирует — runtime-.gem
@@ -225,107 +227,42 @@ pub(crate) fn params_ui(
         kind,
         AssetKind::Mesh | AssetKind::Texture | AssetKind::Sound
     ) {
-        if ui.button("⟳ Реимпорт с диска").clicked() {
-            match world.reimport_asset(&rel) {
-                Ok(()) => session.browser.invalidate_asset(&rel),
-                Err(e) => log::warn!("{e}"),
+        let overridden = kind == AssetKind::Texture
+            && crate::texture_import::imported_texture_overridden(Path::new(ROOT), &rel);
+        if ui
+            .add_enabled(!overridden, egui::Button::new("⟳ Реимпорт с диска"))
+            .on_disabled_hover_text("Путь перекрыт активным монтированием.")
+            .clicked()
+        {
+            let path = PathBuf::from(ROOT).join(&rel);
+            let result = if kind == AssetKind::Texture {
+                let settings = crate::texture_import::tex_settings_of(&path);
+                if crate::texture_import::texture_import_editable(&path, &settings) {
+                    world.apply_texture_import_settings(Path::new(ROOT), &rel, &settings)
+                } else {
+                    crate::texture_import::texture_import_target(Path::new(ROOT), &rel)
+                        .and_then(|_| world.reimport_asset(&rel))
+                }
+            } else {
+                world.reimport_asset(&rel)
+            };
+            match result {
+                Ok(()) => {
+                    session.browser.invalidate_asset(&rel);
+                    session.browser.texture_import_error = None;
+                }
+                Err(e) => {
+                    log::warn!("{e}");
+                    if kind == AssetKind::Texture {
+                        session.browser.texture_import_error = Some((rel.clone(), e));
+                    }
+                }
             }
         }
     }
 
-    // Настройки импорта текстуры (по образцу Unigine): пресет каналов,
-    // мипмапы, POT, сжатие. Применение — аналог Convert To: .gtex
-    // пересобирается по отпечатку настроек, uid и ссылки живут.
     if kind == AssetKind::Texture {
-        ui.add_space(4.0);
-        ui.strong("Настройки импорта");
-        let path = PathBuf::from(ROOT).join(&rel);
-        let stored = crate::texture_import::tex_settings_of(&path);
-        // Черновик в сессии: правка виджета обязана переживать кадры
-        // (значение из .meta перечитывается каждый кадр).
-        let mut st = match &session.browser.tex_draft {
-            Some((cached_rel, draft)) if cached_rel == &rel => draft.clone(),
-            _ => stored.clone(),
-        };
-        egui::Grid::new("tex_import_settings_grid")
-            .num_columns(2)
-            .spacing([10.0, 3.0])
-            .show(ui, |ui| {
-                ui.label("Пресет");
-                egui::ComboBox::from_id_salt("tex_preset")
-                    .selected_text(tex_preset_label(&st.preset))
-                    .show_ui(ui, |ui| {
-                        for (value, label) in TEX_PRESETS {
-                            ui.selectable_value(&mut st.preset, value.to_string(), label);
-                        }
-                    });
-                ui.end_row();
-                ui.label("Мипмапы");
-                egui::ComboBox::from_id_salt("tex_mipmap")
-                    .selected_text(tex_option_label(&st.mipmap, &TEX_MIPMAPS))
-                    .show_ui(ui, |ui| {
-                        for (value, label) in TEX_MIPMAPS {
-                            ui.selectable_value(&mut st.mipmap, value.to_string(), label);
-                        }
-                    });
-                ui.end_row();
-                ui.label("Разрешение");
-                egui::ComboBox::from_id_salt("tex_resolution")
-                    .selected_text(tex_option_label(&st.resolution, &TEX_RESOLUTIONS))
-                    .show_ui(ui, |ui| {
-                        for (value, label) in TEX_RESOLUTIONS {
-                            ui.selectable_value(&mut st.resolution, value.to_string(), label);
-                        }
-                    });
-                ui.end_row();
-                ui.label("Сжатие");
-                egui::ComboBox::from_id_salt("tex_quality")
-                    .selected_text(tex_option_label(&st.quality, &TEX_QUALITIES))
-                    .show_ui(ui, |ui| {
-                        for (value, label) in TEX_QUALITIES {
-                            ui.selectable_value(&mut st.quality, value.to_string(), label);
-                        }
-                    });
-                ui.end_row();
-                ui.label("Unchanged (как есть)");
-                ui.checkbox(&mut st.unchanged, "");
-                ui.end_row();
-                ui.label("Инвертировать G (нормаль)");
-                ui.add_enabled(
-                    st.preset == "normal",
-                    egui::Checkbox::new(&mut st.invert_g, ""),
-                );
-                ui.end_row();
-                ui.label("Гамма-коррекция мипов");
-                ui.add_enabled(
-                    st.effective_srgb(),
-                    egui::Checkbox::new(&mut st.gamma_mips, ""),
-                );
-                ui.end_row();
-            });
-        ui.horizontal(|ui| {
-            let changed = st != stored;
-            if ui
-                .add_enabled(changed, egui::Button::new("Применить и реимпорт"))
-                .clicked()
-            {
-                if crate::asset_ids::set_tex_settings(&path, &st) {
-                    match world.reimport_asset(&rel) {
-                        Ok(()) => {
-                            session.browser.invalidate_asset(&rel);
-                            log::info!("настройки импорта применены: {rel} (Convert To)");
-                        }
-                        Err(e) => log::warn!("{e}"),
-                    }
-                } else {
-                    log::warn!("настройки {rel}: .meta не записан");
-                }
-            }
-        });
-        // Виджеты выше мутируют локальный st — записываем его в черновик
-        // КАЖДЫЙ кадр, иначе правка умирает в конце кадра (перечитается
-        // из .meta). Ключ rel сбрасывает черновик при смене выделения.
-        session.browser.tex_draft = Some((rel.clone(), st));
+        texture_import_controls::texture_settings_ui(ui, world, session, &rel);
     }
 
     // Каналы текстуры + крупное превью.
@@ -407,18 +344,24 @@ pub(crate) const TEX_PRESETS: [(&str, &str); 11] = [
     ("lightmap", "Лайтмапа"),
     ("hdr", "HDR (float)"),
 ];
-pub(crate) const TEX_MIPMAPS: [(&str, &str); 5] = [
+pub(crate) const TEX_MIPMAPS: [(&str, &str); 6] = [
     ("box", "Box"),
     ("point", "Point"),
     ("combine", "Combine"),
     ("sharpen", "Sharpen"),
     ("blur", "Blur"),
+    ("none", "Без мипов"),
 ];
-pub(crate) const TEX_RESOLUTIONS: [(&str, &str); 2] =
-    [("auto", "Auto (степень двойки)"), ("original", "Original")];
+pub(super) const TEX_HDR_MIPS: [(&str, &str); 2] = [("box", "Box"), ("none", "Без мипов")];
+pub(crate) const TEX_RESOLUTIONS: [(&str, &str); 4] = [
+    ("auto", "Растянуть до ближайшей"),
+    ("original", "Исходное"),
+    ("pad", "Дополнить до степени двойки"),
+    ("pad_square", "Дополнить до квадрата"),
+];
 pub(crate) const TEX_QUALITIES: [(&str, &str); 4] = [
     ("none", "Без сжатия"),
-    ("low", "Низкое"),
+    ("low", "Низкое (как обычное)"),
     ("normal", "Обычное"),
     ("high", "Высокое"),
 ];
@@ -449,12 +392,25 @@ pub(crate) fn texture_params_preview(ui: &mut egui::Ui, session: &mut EditorSess
     let (w, h, tex_id) = match cached {
         Some(data) => data,
         None => {
-            let image = crate::texture_import::load_texture_for_library(&format!("{ROOT}/{rel}"))
+            // The browser lists authoring files from the base project, not the
+            // winning mounted override used by the scene renderer.
+            let image = std::path::absolute(Path::new(ROOT).join(rel))
                 .ok()
-                .map(|(rgba, w, h, _)| {
-                    let (bytes, tw, th) = downsample_rgba(&rgba, w, h, 256);
+                .and_then(|path| {
+                    crate::texture_picker::read_import_thumbnail(&path.to_string_lossy())
+                })
+                .map(|mut image| {
+                    let bytes: Vec<_> = image
+                        .pixels
+                        .iter()
+                        .flat_map(|p| p.to_srgba_unmultiplied())
+                        .collect();
                     let masked = apply_channel_mask(&bytes, mask);
-                    egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &masked)
+                    image.pixels = masked
+                        .chunks_exact(4)
+                        .map(|p| Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]))
+                        .collect();
+                    image
                 })
                 .unwrap_or_else(|| egui::ColorImage::new([8, 8], vec![Color32::DARK_GRAY; 64]));
             let handle = ui.ctx().load_texture(
@@ -468,6 +424,7 @@ pub(crate) fn texture_params_preview(ui: &mut egui::Ui, session: &mut EditorSess
             (w, h, tex_id)
         }
     };
+    ui.weak(format!("Битмап предпросмотра: {w:.0} × {h:.0}"));
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 110.0), egui::Sense::hover());
     paint_image(ui.painter(), rect, tex_id, w, h);
 }
