@@ -8,7 +8,8 @@
 //! Домен значений — линейный f32 (как в WGSL), кодирование в sRGB только
 //! при выводе. Текстуры сэмплируются из PNG-файлов библиотеки
 //! (bilinear + repeat + pow(2.2)), материальный слой SampleTexture в
-//! редакторе неизвестен — нейтральный белый.
+//! редакторе неизвестен — нейтральный белый. Подключённый Texture2D
+//! показан в GPU-превью материала, не через приближение PNG.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -300,7 +301,15 @@ impl Evaluator<'_> {
             // ── Текстуры ──
             // Материальный слой в редакторе неизвестен — нейтральный белый
             // (тождество умножения: нижние ноды показывают свои закономерности).
-            SgNodeKind::SampleTexture { .. } | SgNodeKind::SampleTextureLayer { .. } => {
+            SgNodeKind::SampleTexture { .. } => {
+                let texture_port = (self.g.ports.get(&node_id)?.len() - 1) as u32;
+                if self.has_texture_asset_source(node_id, texture_port) {
+                    return None; // Native formats, LOD and sampler are rendered in material preview.
+                }
+                let _uv = self.input(node_id, 0, px, depth)?;
+                Some(Val::vec(3, [1.0; 4]))
+            }
+            SgNodeKind::SampleTextureLayer { .. } => {
                 let _uv = self.input(node_id, 0, px, depth)?;
                 Some(Val::vec(3, [1.0; 4]))
             }
@@ -337,6 +346,15 @@ impl Evaluator<'_> {
                 Some(Val::vec(3, [value[0], value[1], value[2], 0.0]))
             }
             SgNodeKind::ConstantVec2 { value } => Some(Val::vec(2, [value[0], value[1], 0.0, 0.0])),
+            SgNodeKind::LiteralConstant { value } => match value {
+                SgParamValue::Scalar(v) => Some(Val::scalar(v)),
+                SgParamValue::Int(v) => Some(Val::scalar(v.0 as f32)),
+                SgParamValue::Bool(v) => Some(Val::bool(v)),
+                SgParamValue::Vec2([x, y]) => Some(Val::vec(2, [x, y, 0.0, 0.0])),
+                SgParamValue::Vec3([x, y, z]) => Some(Val::vec(3, [x, y, z, 0.0])),
+                SgParamValue::Color(rgba) => Some(Val::vec(4, rgba)),
+                SgParamValue::Texture(_) => None,
+            },
             SgNodeKind::NamedConst { name, .. } => self
                 .env
                 .consts
@@ -798,6 +816,27 @@ impl Evaluator<'_> {
     /// Вход i: ребро → рекурсия, иначе дефолт (переопределение ноды или
     /// порт-таблица). Дефолт-выражения семантические («in.uv») — парсер
     /// распознаёт типовые, прочее — ноль.
+    fn has_texture_asset_source(&self, mut node: u64, mut port: u32) -> bool {
+        for _ in 0..self.g.nodes.len() {
+            let Some(&(source, _)) = self.g.inputs.get(&(node, port)) else {
+                return false;
+            };
+            match self.g.nodes.get(&source).map(|n| &n.kind) {
+                Some(SgNodeKind::Reroute) => {
+                    node = source;
+                    port = 0;
+                }
+                Some(
+                    SgNodeKind::TextureAsset2D { .. }
+                    | SgNodeKind::BakedTextureAsset2D { .. }
+                    | SgNodeKind::TextureAssetParameter { .. },
+                ) => return true,
+                _ => return false,
+            }
+        }
+        false
+    }
+
     fn input(&mut self, node_id: u64, i: u32, px: &Px, depth: u32) -> Option<Val> {
         if let Some((src, port)) = self.g.inputs.get(&(node_id, i)) {
             return self.out(*src, *port, px, depth + 1);
@@ -1067,6 +1106,7 @@ pub(crate) fn previewable(kind: &SgNodeKind) -> bool {
             | ConstantScalar { .. }
             | ConstantColor { .. }
             | ConstantVec2 { .. }
+            | LiteralConstant { .. }
             | NamedConst { .. }
             | ParamScalar { .. }
             | ParamInt { .. }

@@ -101,6 +101,12 @@ pub(crate) enum Command {
         before: String,
         after: String,
     },
+    /// Changes only the working graph until the user explicitly saves.
+    ShaderGraphDraft {
+        rel: String,
+        before: String,
+        after: String,
+    },
     /// Правка материала-ассета (43): снапшоты YAML-текста .gmat.
     MaterialAsset {
         rel: String,
@@ -427,6 +433,7 @@ fn spawned_ids(cmd: &Command) -> Vec<u64> {
 fn cmd_touches_scene(cmd: &Command) -> bool {
     match cmd {
         Command::ShaderGraph { .. }
+        | Command::ShaderGraphDraft { .. }
         | Command::BehaviorGraph { .. }
         | Command::MaterialAsset { .. }
         | Command::Sequence { .. }
@@ -758,6 +765,7 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
     let is_graph = matches!(
         *cmd,
         Command::ShaderGraph { .. }
+            | Command::ShaderGraphDraft { .. }
             | Command::BehaviorGraph { .. }
             | Command::UiDocument { .. }
             | Command::MaterialAsset { .. }
@@ -768,6 +776,7 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
     }
     let result = (|| -> Result<(), String> {
         match *cmd {
+            Command::ShaderGraphDraft { .. } => {}
             Command::ShaderGraph {
                 ref rel,
                 ref before,
@@ -2143,6 +2152,15 @@ impl EditorSession {
         self.push(Command::ShaderGraph { rel, before, after });
     }
 
+    pub(crate) fn push_shader_graph_migration(
+        &mut self,
+        rel: String,
+        before: String,
+        after: String,
+    ) {
+        self.push(Command::ShaderGraphDraft { rel, before, after });
+    }
+
     /// Одноразовая правка визуального скрипта БЕЗ слияния с цепочкой
     /// (раскладка «Упорядочить» в панели скриптов): жест самостоятельный —
     /// Ctrl+Z не должен откатывать вместе с ним предшествующий драг нод.
@@ -2863,7 +2881,8 @@ impl EditorSession {
                         // пересобирается из текста команды; неактивная — в стэше.
                         self.refresh_ui_doc_panel(rel, before);
                     }
-                    Command::ShaderGraph { rel, before, .. } => {
+                    Command::ShaderGraph { rel, before, .. }
+                    | Command::ShaderGraphDraft { rel, before, .. } => {
                         self.refresh_shader_graph_panel(rel, before);
                     }
                     Command::Sequence { rel, before, .. } => {
@@ -2907,7 +2926,8 @@ impl EditorSession {
                     Command::UiDocument { rel, after, .. } => {
                         self.refresh_ui_doc_panel(rel, after);
                     }
-                    Command::ShaderGraph { rel, after, .. } => {
+                    Command::ShaderGraph { rel, after, .. }
+                    | Command::ShaderGraphDraft { rel, after, .. } => {
                         self.refresh_shader_graph_panel(rel, after);
                     }
                     Command::Sequence { rel, after, .. } => {
@@ -3073,6 +3093,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         MaterialAssign { .. } => "Материал-ассет объекту".into(),
         BehaviorAssign { .. } => "Скрипт сущности".into(),
         ShaderGraph { .. } => "Правка шейдер-графа".into(),
+        ShaderGraphDraft { .. } => "Миграция текстур шейдер-графа".into(),
         MaterialAsset { .. } => "Правка материала .gmat".into(),
         Sequence { .. } => "Правка последовательности".into(),
         BehaviorGraph { .. } => "Правка визуального скрипта".into(),

@@ -132,20 +132,16 @@ fn sg_texture_picker_click_loads_only_selected_color_and_normal_sources() {
             assert!(!world.texture_registered(&fixture.key(b)));
             assert!(crate::asset_ids::read_meta(&fixture.path.join(a)).is_none());
             assert!(crate::asset_ids::read_meta(&fixture.path.join(b)).is_none());
-            assert!(
-                !fixture
-                    .path
-                    .join("a")
-                    .join(crate::asset_ids::RUNTIMES_DIR)
-                    .exists()
-            );
-            assert!(
-                !fixture
-                    .path
-                    .join("b")
-                    .join(crate::asset_ids::RUNTIMES_DIR)
-                    .exists()
-            );
+            assert!(!fixture
+                .path
+                .join("a")
+                .join(crate::asset_ids::RUNTIMES_DIR)
+                .exists());
+            assert!(!fixture
+                .path
+                .join("b")
+                .join(crate::asset_ids::RUNTIMES_DIR)
+                .exists());
             continue;
         }
         assert_eq!(path, &fixture.key(tail));
@@ -207,7 +203,7 @@ fn sg_texture_picker_refresh_discovers_additions_and_removals_without_import() {
 
 #[test]
 fn sg_texture_picker_click_loads_only_selected_equirect() {
-    use image::{Rgb, codecs::hdr::HdrEncoder};
+    use image::{codecs::hdr::HdrEncoder, Rgb};
 
     let mut world = World::new();
     let fixture = Fixture::new("hdri");
@@ -245,9 +241,7 @@ fn sg_texture_picker_filter_distinguishes_sampler_load_depth_and_msaa() {
     assert!(slot("texture_3d<f32>").accepts(Source::Typed(TextureFormat::R8Unorm, D3)));
     assert!(slot("texture_2d<u32>").accepts(Source::Typed(TextureFormat::R32Uint, D2)));
     assert!(!slot("texture_2d<i32>").accepts(Source::Typed(TextureFormat::R32Uint, D2)));
-    assert!(
-        slot("texture_2d_array<f32>").accepts(Source::Scalar(TextureFormat::R16Unorm, D2Array))
-    );
+    assert!(slot("texture_2d_array<f32>").accepts(Source::Scalar(TextureFormat::R16Unorm, D2Array)));
     assert!(!slot("texture_2d<f32>").accepts(Source::Scalar(TextureFormat::R16Unorm, D2Array)));
     assert!(!slot("texture_2d<f32>").accepts(Source::Grass));
     assert!(slot("texture_cube<f32>").accepts(Source::Typed(TextureFormat::Rgba8Unorm, Cube)));
@@ -493,4 +487,58 @@ fn sg_texture_picker_selected_native_volume_gpu() {
             assert_eq!(output[at], if x < 16 { 32 } else { 224 }, "texel {x},{y}");
         }
     }
+}
+
+#[test]
+fn sample_texture_asset_picker_rejects_array_and_loads_only_confirmed_r16_2d() {
+    use graphon_render::shader_graph::{SgNode, SgNodeKind, SgTextureObj};
+    let fixture = Fixture::new("object_2d");
+    let (a, b) = ("two_d.ktx2", "array.ktx2");
+    let d2 = crate::blue_noise::codec::encode_scalar_ktx2(2, 2, 0, 2, &[0; 8]).unwrap();
+    let array = crate::blue_noise::codec::encode_scalar_ktx2(2, 2, 1, 2, &[0; 8]).unwrap();
+    std::fs::write(fixture.path(a), d2).unwrap();
+    std::fs::write(fixture.path(b), array).unwrap();
+    fixture.png("neighbor.png");
+    let target = Target::Asset2d { data: true };
+    let mut world = World::new();
+    let candidates = catalog(&world, target);
+    assert!(candidates.contains(&fixture.key(a)));
+    assert!(!candidates.contains(&fixture.key(b)));
+    let mut panel = crate::shader_graph_panel::PanelState::default();
+    panel.ensure_blank();
+    let node = panel.snarl.insert_node(
+        egui::Pos2::ZERO,
+        SgNode::new(
+            72,
+            [0.; 2],
+            SgNodeKind::TextureAsset2D {
+                path: String::new(),
+                role: SgTextureObj::MaterialData,
+            },
+        ),
+    );
+    panel.selected = vec![node.0];
+    let h = Harness::new();
+    let query = format!("{}/{}", fixture.name, a);
+    let mut changed = false;
+    choose(&h, "Выбрать Texture 2D", &query, &query, true, |ui| {
+        crate::sg_details::details_ui(ui, &mut world, &mut panel, &mut changed);
+    });
+    let SgNodeKind::TextureAsset2D { path, role } = &panel.snarl[node].kind else {
+        unreachable!()
+    };
+    assert_eq!(path, &fixture.key(a));
+    assert_eq!(*role, SgTextureObj::MaterialData);
+    assert!(changed);
+    assert!(!world.texture_registered(path));
+    let errors = flush(&h.0, &mut world);
+    assert!(errors.is_empty(), "{errors:?}");
+    let id = world.textures_data.id_of(path).unwrap();
+    assert!(world
+        .textures_data
+        .asset(id as usize)
+        .is_material_texture_2d());
+    assert!(world.textures.id_of(path).is_none());
+    assert!(!world.texture_registered(&fixture.key(b)));
+    assert!(!world.texture_registered(&fixture.key("neighbor.png")));
 }

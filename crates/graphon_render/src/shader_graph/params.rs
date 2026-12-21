@@ -114,6 +114,29 @@ pub fn bake_textures(
     missing
 }
 
+/// Bind authored Texture2D references to logical IDs, never physical slots.
+pub fn bake_texture_assets(
+    graph: &mut ShaderGraph,
+    resolve: &mut dyn FnMut(&str, SgTextureObj) -> Option<u32>,
+) -> Vec<String> {
+    let mut missing = Vec::new();
+    for node in graph.nodes.iter_mut().chain(
+        graph
+            .subgraphs
+            .iter_mut()
+            .flat_map(|group| &mut group.nodes),
+    ) {
+        if let SgNodeKind::TextureAsset2D { path, role } = &node.kind {
+            let layer = resolve(path, *role).unwrap_or_else(|| {
+                missing.push(path.clone());
+                crate::textures::MISSING_TEXTURE_LAYER
+            });
+            node.kind = SgNodeKind::BakedTextureAsset2D { layer, role: *role };
+        }
+    }
+    missing
+}
+
 /// Компонентов в строке страницы (vec4f) — f32 на канал.
 const ROW_FLOATS: usize = 4;
 
@@ -137,6 +160,8 @@ fn fill_param_rows(
     params: &[SgParam],
     resolve: &mut dyn FnMut(&str) -> Option<(u32, bool)>,
     overrides: &BTreeMap<String, SgParamValue>,
+    texture_2d_params: &std::collections::BTreeSet<&str>,
+    is_texture_2d: &mut dyn FnMut(u32, bool) -> bool,
 ) -> Vec<String> {
     let mut missing = Vec::new();
     let mut row_i = 0usize;
@@ -188,12 +213,22 @@ fn fill_param_rows(
                     Some((layer, is_data)) => {
                         row[0] = layer as f32;
                         row[1] = if is_data { 1.0 } else { 0.0 };
+                        if texture_2d_params.contains(p.name.as_str())
+                            && !is_texture_2d(layer, is_data)
+                        {
+                            // Signal this without changing legacy ParamTexture's ID or role.
+                            row[2] = 1.0;
+                            missing.push(format!("{} (ожидался Texture2D)", t.path));
+                        }
                     }
                     None => {
                         missing.push(t.path.clone());
                         // Потерянная текстура — маджента-шахматка (слой 1),
                         // не белый слой 0.
                         row[0] = crate::textures::MISSING_TEXTURE_LAYER as f32;
+                        if texture_2d_params.contains(p.name.as_str()) {
+                            row[2] = 1.0;
+                        }
                     }
                 }
                 // Трансформ UV (Tiling/Offset): строка трансформов по слоту
@@ -243,10 +278,35 @@ pub fn params_page(
     resolve: &mut dyn FnMut(&str) -> Option<(u32, bool)>,
     overrides: &BTreeMap<String, SgParamValue>,
 ) -> ([f32; SG_PARAMS_PAGE_FLOATS], Vec<String>, u64) {
+    params_page_with_texture_shapes(graph, resolve, overrides, &mut |_, _| true)
+}
+
+pub fn params_page_with_texture_shapes(
+    graph: &ShaderGraph,
+    resolve: &mut dyn FnMut(&str) -> Option<(u32, bool)>,
+    overrides: &BTreeMap<String, SgParamValue>,
+    is_texture_2d: &mut dyn FnMut(u32, bool) -> bool,
+) -> ([f32; SG_PARAMS_PAGE_FLOATS], Vec<String>, u64) {
     let mut g = graph.clone();
     g.canonicalize();
+    let texture_params = graph
+        .nodes
+        .iter()
+        .chain(graph.subgraphs.iter().flat_map(|group| &group.nodes))
+        .filter_map(|n| match &n.kind {
+            SgNodeKind::TextureAssetParameter { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
     let mut page = [0.0f32; SG_PARAMS_PAGE_FLOATS];
-    let missing = fill_param_rows(&mut page, &g.params, resolve, overrides);
+    let missing = fill_param_rows(
+        &mut page,
+        &g.params,
+        resolve,
+        overrides,
+        &texture_params,
+        is_texture_2d,
+    );
     let consts = graph.buffered_consts();
     fill_const_rows(&mut page, &consts);
     (page, missing, page_key(&page))

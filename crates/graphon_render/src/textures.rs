@@ -159,6 +159,12 @@ pub struct TextureAsset {
 }
 
 impl TextureAsset {
+    /// A sampled material asset with one 2D image, distinct from a typed Free Graph
+    /// image or a scalar animation array (sample those through an explicit Slice).
+    pub fn is_material_texture_2d(&self) -> bool {
+        self.graph_texture.is_none() && self.scalar.as_ref().is_none_or(|image| !image.array)
+    }
+
     pub fn grass_mode(&self) -> Option<GrassMode> {
         match &self.grass {
             Some(GrassPart::Primary(mode, _)) => Some(*mode),

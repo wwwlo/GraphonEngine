@@ -14,6 +14,7 @@
 
 mod catalog;
 mod codegen;
+mod migration;
 mod model;
 mod params;
 mod repeat;

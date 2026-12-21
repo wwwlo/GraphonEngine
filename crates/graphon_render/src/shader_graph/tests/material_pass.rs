@@ -215,3 +215,43 @@ fn material_pass_scalar_to_uint_target_uses_coerced_component() {
     validate_wgsl(&src).unwrap();
     assert!(src.contains("mp_out.color0 = u32(max("));
 }
+
+#[test]
+fn sample_texture_asset_is_supported_in_material_pass_mip_modes() {
+    for (mip, builtin) in [
+        (SgMipMode::Standard, "textureSample"),
+        (SgMipMode::Lod, "textureSampleLevel"),
+        (SgMipMode::Bias, "textureSampleBias"),
+        (SgMipMode::Gradient, "textureSampleGrad"),
+    ] {
+        let mut g = ShaderGraph::new_material_pass("2D asset", 1, false);
+        let sample = SgNodeKind::SampleTexture {
+            mip,
+            ty: SgTexType::Default,
+            space: SgNormalSpace::Tangent,
+        };
+        let asset_port = (sample.inputs().len() - 1) as u32;
+        g.nodes.push(n(2, 0.0, 0.0, sample));
+        g.nodes.push(n(
+            3,
+            0.0,
+            0.0,
+            SgNodeKind::BakedTextureAsset2D {
+                layer: 41,
+                role: SgTextureObj::MaterialData,
+            },
+        ));
+        g.edges.extend([e(3, 0, 2, asset_port), e(2, 2, 1, 0)]);
+        let src = material_pass_fragment_source(
+            MATERIAL_PASS_WGSL,
+            &g,
+            &BTreeMap::new(),
+            &NoFnSource,
+            &SgCustomParams::default(),
+            &layout_one_color(),
+        )
+        .unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains(&format!("{builtin}(material_data_tex, material_sampler,")));
+    }
+}

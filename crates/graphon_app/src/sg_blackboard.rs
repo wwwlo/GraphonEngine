@@ -28,44 +28,8 @@ pub const PARAM_TYPES: [SgParamType; 7] = [
     SgParamType::Texture,
 ];
 
-/// Группы меню констант (SG22i): типы WGSL крупными группами — плоский
-/// список из 20 пунктов не читается. Сумма групп обязана совпадать с
-/// SgConst::TYPES (страж-тест types_match_groups).
-const CONST_GROUPS: [(&str, &[SgParamType]); 2] = [
-    (
-        "Скаляры",
-        &[
-            SgParamType::Scalar,
-            SgParamType::Int,
-            SgParamType::U32,
-            SgParamType::F16,
-            SgParamType::Bool,
-        ],
-    ),
-    (
-        "Векторы",
-        &[
-            SgParamType::Vec2,
-            SgParamType::Vec3,
-            SgParamType::Color,
-            SgParamType::IVec2,
-            SgParamType::IVec3,
-            SgParamType::IVec4,
-            SgParamType::UVec2,
-            SgParamType::UVec3,
-            SgParamType::UVec4,
-            SgParamType::HVec2,
-            SgParamType::HVec3,
-            SgParamType::HVec4,
-            SgParamType::BVec2,
-            SgParamType::BVec3,
-            SgParamType::BVec4,
-        ],
-    ),
-];
-
 /// Базы, чьи компоненты редактируются как целые (шаг 1, без дробной части).
-fn int_like(ty: SgParamType) -> bool {
+pub(crate) fn int_like(ty: SgParamType) -> bool {
     matches!(
         ty,
         SgParamType::Int
@@ -97,14 +61,6 @@ pub struct DragParam {
     pub ty: SgParamType,
 }
 
-/// Payload перетаскивания константы (SG22e): дроп спавнит ноду
-/// NamedConst в точке отпускания.
-#[derive(Clone)]
-pub struct DragConst {
-    pub name: String,
-    pub ty: SgParamType,
-}
-
 /// Нода-чтение параметра по типу значения (палитра, спавн, конвертация).
 pub fn param_node_kind_of_ty(name: &str, ty: SgParamType) -> SgNodeKind {
     match ty {
@@ -114,10 +70,9 @@ pub fn param_node_kind_of_ty(name: &str, ty: SgParamType) -> SgNodeKind {
         SgParamType::Vec2 => SgNodeKind::ParamVec2 { name: name.into() },
         SgParamType::Vec3 => SgNodeKind::ParamVec3 { name: name.into() },
         SgParamType::Color => SgNodeKind::ParamColor { name: name.into() },
-        SgParamType::Texture => SgNodeKind::ParamTexture {
+        SgParamType::Texture => SgNodeKind::TextureAssetParameter {
             name: name.into(),
-            clamp: false,
-            mip: Default::default(),
+            legacy_clamp: None,
         },
         // Базы u32/f16/iu-vec* существуют только у констант (SG22i);
         // ноды-чтения параметров для них нет.
@@ -317,12 +272,20 @@ pub fn param_value_ui(
             let options = Options::optional("(белый)", "(белый)");
             let changed = if let Some(world) = world {
                 crate::sg_texture_picker::pick_path(
-                    ui, id_salt, world, &mut t.path, crate::sg_texture_picker::Target::Parameter, options,
+                    ui,
+                    id_salt,
+                    world,
+                    &mut t.path,
+                    crate::sg_texture_picker::Target::Parameter,
+                    options,
                 )
             } else {
                 path_field(ui, id_salt, &mut t.path, options, Vec::new)
             };
-            if !changed && !t.path.is_empty() && !world.is_some_and(|world| world.texture_registered(&t.path)) {
+            if !changed
+                && !t.path.is_empty()
+                && !world.is_some_and(|world| world.texture_registered(&t.path))
+            {
                 // Компактный значок: текст «нет в библиотеке» в той же
                 // строке добавлял ~130 px и тоже переполнял колонку.
                 ui.colored_label(WARN_AMBER, "⚠")
@@ -407,7 +370,7 @@ pub(crate) fn clip_middle(s: &str, max: usize) -> String {
 
 /// Бейдж типа (буква-маркер) — одновременно drag-источник параметра
 /// на холст (SG22c).
-fn type_badge(ui: &mut egui::Ui, param_name: &str, ty: SgParamType) {
+fn type_badge(ui: &mut egui::Ui, param_name: &str, ty: SgParamType, draggable: bool) {
     let (mark, rgb) = type_color(ty);
     let resp = ui.add_sized(
         [16.0, 18.0],
@@ -416,9 +379,13 @@ fn type_badge(ui: &mut egui::Ui, param_name: &str, ty: SgParamType) {
                 .monospace()
                 .color(egui::Color32::from_rgb(rgb.0, rgb.1, rgb.2)),
         )
-        .sense(egui::Sense::drag()),
+        .sense(if draggable {
+            egui::Sense::drag()
+        } else {
+            egui::Sense::hover()
+        }),
     );
-    if resp.drag_started() {
+    if draggable && resp.drag_started() {
         egui::DragAndDrop::set_payload(
             ui.ctx(),
             DragParam {
@@ -427,80 +394,12 @@ fn type_badge(ui: &mut egui::Ui, param_name: &str, ty: SgParamType) {
             },
         );
     }
-    resp.on_hover_text(format!(
-        "тип «{ty}» — перетащи на холст: нода-чтение в точке дропа"
-    ));
-}
-
-/// Бейдж константы (SG22e): drag-источник ноды NamedConst. Маркер — «≡»
-/// поверх типа (отличимо от параметра, то же цветовое кодирование).
-fn const_badge(ui: &mut egui::Ui, name: &str, ty: SgParamType) {
-    let (mark, rgb) = type_color(ty);
-    let resp = ui.add_sized(
-        [16.0, 18.0],
-        egui::Label::new(
-            egui::RichText::new(format!("{mark}"))
-                .monospace()
-                .color(egui::Color32::from_rgb(rgb.0, rgb.1, rgb.2)),
-        )
-        .sense(egui::Sense::drag()),
-    );
-    if resp.drag_started() {
-        egui::DragAndDrop::set_payload(
-            ui.ctx(),
-            DragConst {
-                name: name.to_string(),
-                ty,
-            },
+    if draggable {
+        resp.on_hover_text(format!("тип «{ty}» — перетащи на холст"));
+    } else {
+        resp.on_hover_text(
+            "Новый порт Texture 2D доступен для динамических текстур Surface и MaterialPass",
         );
-    }
-    resp.on_hover_text(format!(
-        "константа {ty} — перетащи на холст: нода NamedConst в точке дропа"
-    ));
-}
-
-/// Переименование константы протаскивается во все ноды NamedConst
-/// (SG22e) — иначе чтения «отвалятся» с UnknownConst на кодогене.
-pub fn rename_const_in_snarl(snarl: &mut Snarl<SgNode>, old: &str, new: &str) {
-    if old.is_empty() || new.is_empty() || old == new {
-        return;
-    }
-    for_each_node_mut(snarl, |node| {
-        if let SgNodeKind::NamedConst { name, .. } = &mut node.kind {
-            if name == old {
-                *name = new.to_string();
-            }
-        }
-    });
-}
-
-/// Сколько нод NamedConst читают константу (для подтверждения удаления).
-pub fn const_usage_count(snarl: &Snarl<SgNode>, name: &str) -> usize {
-    snarl
-        .nodes()
-        .filter(|n| matches!(&n.kind, SgNodeKind::NamedConst { name: n, .. } if n == name))
-        .count()
-}
-
-/// Ремап нод NamedConst при смене типа константы (SG22e): тип хранится
-/// в узле — конвертация таблицы обязана протащиться.
-pub fn convert_const_nodes(snarl: &mut Snarl<SgNode>, name: &str, ty: SgParamType) {
-    for_each_node_mut(snarl, |node| {
-        if let SgNodeKind::NamedConst { name: n, ty: t } = &mut node.kind {
-            if n == name {
-                *t = ty;
-            }
-        }
-    });
-}
-
-/// Обход мутабельных нод снarla (id = индекс — контракт панели).
-fn for_each_node_mut(snarl: &mut Snarl<SgNode>, mut f: impl FnMut(&mut SgNode)) {
-    let count = snarl.nodes().count();
-    for i in 0..count {
-        if let Some(node) = snarl.get_node_mut(egui_snarl::NodeId(i)) {
-            f(node);
-        }
     }
 }
 
@@ -528,6 +427,7 @@ pub fn rename_param_in_snarl(snarl: &mut Snarl<SgNode>, old: &str, new: &str) {
             | SgNodeKind::ParamVec3 { name }
             | SgNodeKind::ParamColor { name }
             | SgNodeKind::ParamTexture { name, .. }
+            | SgNodeKind::TextureAssetParameter { name, .. }
             | SgNodeKind::StaticSwitch { name }
             | SgNodeKind::EnumSwitch { name, .. }
                 if *name == old =>
@@ -575,6 +475,7 @@ pub fn param_usage_count(snarl: &Snarl<SgNode>, name: &str) -> usize {
             | SgNodeKind::ParamVec3 { name: n }
             | SgNodeKind::ParamColor { name: n }
             | SgNodeKind::ParamTexture { name: n, .. }
+            | SgNodeKind::TextureAssetParameter { name: n, .. }
             | SgNodeKind::StaticSwitch { name: n }
             | SgNodeKind::EnumSwitch { name: n, .. } => n == name,
             _ => false,
@@ -601,7 +502,8 @@ pub fn convert_param_nodes(snarl: &mut Snarl<SgNode>, name: &str, ty: SgParamTyp
             | SgNodeKind::ParamVec2 { name: n }
             | SgNodeKind::ParamVec3 { name: n }
             | SgNodeKind::ParamColor { name: n }
-            | SgNodeKind::ParamTexture { name: n, .. } => n == name,
+            | SgNodeKind::ParamTexture { name: n, .. }
+            | SgNodeKind::TextureAssetParameter { name: n, .. } => n == name,
             _ => false,
         };
         if matches {
@@ -614,212 +516,6 @@ pub fn convert_param_nodes(snarl: &mut Snarl<SgNode>, name: &str, ty: SgParamTyp
 fn next_param_name(params: &[shader_graph::SgParam], prefix: &str) -> String {
     let mut n = 1;
     while params.iter().any(|p| p.name == format!("{prefix}{n}")) {
-        n += 1;
-    }
-    format!("{prefix}{n}")
-}
-
-/// Секция «Константы» (SG22e): compile-time константы графа — запекаются
-/// в WGSL, в uniform-странице не ездят. Строка: бейдж (drag NamedConst) /
-/// имя / значение / меню. Переименование и смена типа протаскиваются в
-/// ноды NamedConst; удаление — с подтверждением при читателях.
-fn consts_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.strong("Константы");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.menu_button("＋", |ui| {
-                let mut added: Option<SgParamType> = None;
-                for (group, types) in CONST_GROUPS {
-                    ui.menu_button(group, |ui| {
-                        for t in types.iter() {
-                            if ui.button(t.to_string()).clicked() {
-                                added = Some(*t);
-                                ui.close();
-                            }
-                        }
-                    });
-                }
-                if let Some(ty) = added {
-                    panel.consts.push(shader_graph::SgConst {
-                        name: next_const_name(&panel.consts, "const"),
-                        value: SgParamValue::default_of(ty),
-                        ty,
-                    });
-                    *changed = true;
-                }
-            });
-        });
-    });
-    if panel.consts.is_empty() {
-        ui.weak("нет — запекаются в шапку WGSL");
-        return;
-    }
-
-    let search = panel.param_search.to_lowercase();
-    let usages: Vec<usize> = panel
-        .consts
-        .iter()
-        .map(|c| const_usage_count(&panel.snarl, &c.name))
-        .collect();
-    let mut dups: Vec<String> = Vec::new();
-    for (i, c) in panel.consts.iter().enumerate() {
-        if panel.consts[..i].iter().any(|q| q.name == c.name) && !dups.contains(&c.name) {
-            dups.push(c.name.clone());
-        }
-    }
-    // Конфликт имён с параметрами: кодоген их не отвергнет (страница и
-    // модуль — разные пространства), но чтение в выражении станет
-    // двусмысленным — предупредить.
-    for c in &panel.consts {
-        if panel.params.iter().any(|p| p.name == c.name) && !dups.contains(&c.name) {
-            dups.push(c.name.clone());
-        }
-    }
-    for d in &dups {
-        ui.colored_label(
-            WARN_ORANGE,
-            format!("имя «{d}» занято (константа/параметр)"),
-        );
-    }
-
-    let mut renames: Vec<(String, String)> = Vec::new();
-    let mut converts: Vec<(usize, SgParamType)> = Vec::new();
-    let mut duplicate: Option<usize> = None;
-    let mut remove: Option<usize> = None;
-
-    for (i, c) in panel.consts.iter_mut().enumerate() {
-        if !search.is_empty() && !c.name.to_lowercase().contains(&search) {
-            continue;
-        }
-        let ty = c.value.ty();
-        ui.push_id(format!("const{i}"), |ui| {
-            // Две строки: имя+кнопки / значение. Одна строка с vec-значением
-            // (badge + имя + xyz + 3 DragValue + меню + ✕) желает ~380 px —
-            // шире колонки; ScrollArea раздувается под контент, холст каждый
-            // кадр съедает остаток «available» — окно растягивается вправо
-            // бесконечно (поймано на example_water_surface: +52 px/кадр).
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    const_badge(ui, &c.name, ty);
-                    let before = c.name.clone();
-                    ui.add_sized(
-                        [96.0, 18.0],
-                        egui::TextEdit::singleline(&mut c.name).hint_text("имя"),
-                    );
-                    if c.name != before {
-                        renames.push((before, c.name.clone()));
-                    }
-                    ui.menu_button("⋮", |ui| {
-                        if ui.button("Дублировать").clicked() {
-                            duplicate = Some(i);
-                            ui.close();
-                        }
-                        ui.separator();
-                        ui.menu_button("Конвертировать в", |ui| {
-                            for (group, types) in CONST_GROUPS {
-                                ui.menu_button(group, |ui| {
-                                    for t in types.iter() {
-                                        if *t == ty {
-                                            continue;
-                                        }
-                                        if ui.button(t.to_string()).clicked() {
-                                            converts.push((i, *t));
-                                            ui.close();
-                                        }
-                                    }
-                                });
-                            }
-                        });
-                        ui.separator();
-                        if ui.button("✕ Удалить").clicked() {
-                            remove = Some(i);
-                            ui.close();
-                        }
-                    });
-                    if ui.button("✕").on_hover_text("Удалить константу").clicked()
-                    {
-                        remove = Some(i);
-                    }
-                });
-                // Значение: те же редакторы, что у параметров, но без
-                // текстур (константа — литерал; диапазон слайдера тоже
-                // не заводится — редакторские гроувсы константе не нужны).
-                // Отступ — под бейдж первой строки.
-                ui.horizontal(|ui| {
-                    ui.add_space(20.0);
-                    if param_value_ui(
-                        ui,
-                        egui::Id::new("bb_const").with(i),
-                        &mut c.value,
-                        None,
-                        None,
-                        int_like(ty),
-                        None,
-                        false,
-                    ) {
-                        *changed = true;
-                    }
-                });
-                let needs_confirm = usages[i] > 0;
-                if needs_confirm && panel.const_confirm_remove.as_deref() == Some(c.name.as_str()) {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(
-                            ERROR_RED,
-                            format!("константа {} — отвалятся {} нод", c.name, usages[i]),
-                        );
-                        if ui.small_button("Удалить всё равно").clicked() {
-                            remove = Some(i);
-                            panel.const_confirm_remove = None;
-                        }
-                        if ui.button("Отмена").clicked() {
-                            panel.const_confirm_remove = None;
-                        }
-                    });
-                }
-            });
-        });
-        ui.separator();
-    }
-
-    if let Some(i) = remove {
-        let needs_confirm = usages.get(i).copied().unwrap_or(0) > 0;
-        if needs_confirm
-            && panel.const_confirm_remove.as_deref() != Some(panel.consts[i].name.as_str())
-        {
-            panel.const_confirm_remove = Some(panel.consts[i].name.clone());
-        } else {
-            panel.const_confirm_remove = None;
-            panel.consts.remove(i);
-            *changed = true;
-        }
-    }
-    for (idx, t) in converts {
-        let Some(c) = panel.consts.get_mut(idx) else {
-            continue;
-        };
-        c.value = SgParamValue::default_of(t);
-        c.ty = t;
-        let name = c.name.clone();
-        convert_const_nodes(&mut panel.snarl, &name, t);
-        *changed = true;
-    }
-    if let Some(i) = duplicate {
-        let mut copy = panel.consts[i].clone();
-        copy.name = next_const_name(&panel.consts, "const");
-        panel.consts.push(copy);
-        *changed = true;
-    }
-    for (old, new) in renames {
-        rename_const_in_snarl(&mut panel.snarl, &old, &new);
-        *changed = true;
-    }
-}
-
-/// Свободное имя constN.
-fn next_const_name(consts: &[shader_graph::SgConst], prefix: &str) -> String {
-    let mut n = 1;
-    while consts.iter().any(|c| c.name == format!("{prefix}{n}")) {
         n += 1;
     }
     format!("{prefix}{n}")
@@ -1490,6 +1186,7 @@ pub fn blackboard_ui(
     panel: &mut PanelState,
     changed: &mut bool,
 ) {
+    let texture_properties = matches!(panel.kind, SgKind::Surface | SgKind::MaterialPass);
     ui.horizontal(|ui| {
         ui.strong("Blackboard");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1497,6 +1194,9 @@ pub fn blackboard_ui(
             ui.menu_button("＋", |ui| {
                 let mut added: Option<SgParamType> = None;
                 for t in PARAM_TYPES {
+                    if t == SgParamType::Texture && !texture_properties {
+                        continue;
+                    }
                     let label = format!(
                         "{t}{}",
                         match t {
@@ -1587,18 +1287,29 @@ pub fn blackboard_ui(
     // вариантов нод EnumSwitch (деferred — панель занята итератором params).
     let mut enum_syncs: Vec<(String, Vec<String>)> = Vec::new();
 
-    for (i, p) in panel.params.iter_mut().enumerate() {
-        if !search.is_empty() && !p.name.to_lowercase().contains(&search) {
-            continue;
-        }
-        let ty = p.default.ty();
-        ui.push_id(i, |ui| {
+    let static_rows: Vec<_> = panel.params.iter().map(|p| p.is_static).collect();
+    for (is_static, section) in [
+        (false, "Properties"),
+        (true, "Keywords / Static Parameters"),
+    ] {
+        ui.strong(section);
+        for (i, p) in panel
+            .params
+            .iter_mut()
+            .enumerate()
+            .filter(|(i, _)| static_rows[*i] == is_static)
+        {
+            if !search.is_empty() && !p.name.to_lowercase().contains(&search) {
+                continue;
+            }
+            let ty = p.default.ty();
+            ui.push_id(i, |ui| {
             // Две строки (как у констант): имя/стат/кнопки и значение —
             // одна строка с vec-значением шире колонки и растягивает окно
-            // (см. consts_ui).
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
-                    type_badge(ui, &p.name, ty);
+                    type_badge(ui, &p.name, ty,
+                        ty != SgParamType::Texture || (texture_properties && !p.is_static));
                     let before = p.name.clone();
                     let desc = p.desc.clone();
                     let name_resp = ui.add_sized(
@@ -1614,7 +1325,7 @@ pub fn blackboard_ui(
                         renames.push((before, p.name.clone()));
                     }
                     if ui
-                        .checkbox(&mut p.is_static, "стат")
+                        .add_enabled(ty != SgParamType::Texture || p.is_static, egui::Checkbox::new(&mut p.is_static, "стат"))
                         .on_hover_text(
                             "статический: значение — часть варианта (SG11b), заводи StaticSwitch",
                         )
@@ -1630,7 +1341,7 @@ pub fn blackboard_ui(
                         ui.separator();
                         ui.menu_button("Конвертировать в", |ui| {
                             for t in PARAM_TYPES {
-                                if t == ty {
+                                if t == ty || (t == SgParamType::Texture && (!texture_properties || p.is_static)) {
                                     continue;
                                 }
                                 if ui.button(t.to_string()).clicked() {
@@ -1936,7 +1647,8 @@ pub fn blackboard_ui(
                 }
             });
         });
-        ui.separator();
+            ui.separator();
+        }
     }
 
     if let Some(i) = remove {
@@ -2003,10 +1715,10 @@ pub fn blackboard_ui(
             *changed = true;
         }
     }
+}
 
-    // Константы (SG22e), вершинный вход (SG22f) и стадии (SG22g) —
-    // секции под параметрами.
-    consts_ui(ui, panel, changed);
+pub(crate) fn graph_interface_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
+    ui.strong("Входы / выходы");
     vertex_input_ui(ui, panel);
     stage_io_ui(ui, panel, changed);
 }
@@ -2015,6 +1727,14 @@ pub fn blackboard_ui(
 mod tests {
     use super::*;
     use graphon_render::shader_graph::{SgConst, SgInt};
+
+    #[test]
+    fn texture_property_from_blackboard_is_a_handle_not_a_sampler() {
+        let kind = param_node_kind_of_ty("GrassMask", SgParamType::Texture);
+        assert!(
+            matches!(kind, SgNodeKind::TextureAssetParameter { name, .. } if name == "GrassMask")
+        );
+    }
 
     /// Конверсии пикера цвета — точная кривая sRGB, не гамма 2.2: в точке
     /// 0.5 кривые дают разные байты (188 против 186); round-trip через
@@ -2077,74 +1797,6 @@ mod tests {
         assert_eq!(struct_fields(&defs, "Other").len(), 1);
     }
 
-    /// SG22e: переименование константы протаскивается в ноды NamedConst
-    /// (и только в них — параметры не трогаются).
-    #[test]
-    fn sg22e_const_rename_sweeps_named_const_nodes() {
-        let mut snarl = Snarl::new();
-        snarl.insert_node(
-            egui::Pos2::ZERO,
-            SgNode::new(
-                1,
-                [0.0, 0.0],
-                SgNodeKind::NamedConst {
-                    name: "BOOST".into(),
-                    ty: SgParamType::Scalar,
-                },
-            ),
-        );
-        snarl.insert_node(
-            egui::Pos2::ZERO,
-            SgNode::new(
-                2,
-                [0.0, 0.0],
-                SgNodeKind::ParamScalar {
-                    name: "BOOST".into(),
-                },
-            ),
-        );
-        assert_eq!(const_usage_count(&snarl, "BOOST"), 1);
-        rename_const_in_snarl(&mut snarl, "BOOST", "GAIN");
-        let kinds: Vec<String> = snarl
-            .nodes()
-            .map(|n| match &n.kind {
-                SgNodeKind::NamedConst { name, .. } => format!("const:{name}"),
-                SgNodeKind::ParamScalar { name } => format!("param:{name}"),
-                _ => "?".into(),
-            })
-            .collect();
-        assert!(kinds.contains(&"const:GAIN".to_string()), "{kinds:?}");
-        assert!(kinds.contains(&"param:BOOST".to_string()), "{kinds:?}");
-    }
-
-    /// SG22e: конвертация типа константы ремапит ty узлов NamedConst.
-    #[test]
-    fn sg22e_const_convert_remaps_nodes() {
-        let mut snarl = Snarl::new();
-        snarl.insert_node(
-            egui::Pos2::ZERO,
-            SgNode::new(
-                1,
-                [0.0, 0.0],
-                SgNodeKind::NamedConst {
-                    name: "TINT".into(),
-                    ty: SgParamType::Scalar,
-                },
-            ),
-        );
-        convert_const_nodes(&mut snarl, "TINT", SgParamType::Vec3);
-        let Some(node) = snarl.nodes().next() else {
-            unreachable!()
-        };
-        assert!(matches!(
-            &node.kind,
-            SgNodeKind::NamedConst {
-                ty: SgParamType::Vec3,
-                ..
-            }
-        ));
-    }
-
     /// SG22g: in_connected находит ребро по (индекс NodeId, порт).
     #[test]
     fn sg22g_in_connected_by_wires() {
@@ -2178,23 +1830,6 @@ mod tests {
         );
         assert!(in_connected(&snarl, oi, 0), "base_color подключён");
         assert!(!in_connected(&snarl, oi, 1), "roughness свободен");
-    }
-
-    /// SG22i: группы меню констант покрывают SgConst::TYPES без дублей.
-    #[test]
-    fn types_match_groups() {
-        // SgParamType без Hash/Ord — дедуп списком.
-        let mut seen: Vec<SgParamType> = Vec::new();
-        for (_, types) in CONST_GROUPS {
-            for t in types.iter() {
-                assert!(!seen.contains(t), "{t} дублируется в группах меню");
-                seen.push(*t);
-            }
-        }
-        for t in SgConst::TYPES {
-            assert!(seen.contains(&t), "{t} есть в TYPES, нет в группах меню");
-        }
-        assert_eq!(seen.len(), SgConst::TYPES.len());
     }
 
     /// SG22e: модель значения константы — тегированный Int (ловушка SG22a:

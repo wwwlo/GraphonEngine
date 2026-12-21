@@ -170,13 +170,15 @@ fn blue_noise_surface_r16_dynamic_slice_low_bits() {
     // Change the asset once, not once per selection. Across the next five
     // frames only the material parameters change; the texture generation
     // and descriptor remain unchanged.
-    assert!(std::sync::Arc::make_mut(&mut fixture_library).replace_asset(
-        id,
-        graphon_render::textures::TextureAsset::from_scalar(
-            named,
-            ScalarTexture::from_ktx2(&encoded).unwrap(),
-        ),
-    ));
+    assert!(
+        std::sync::Arc::make_mut(&mut fixture_library).replace_asset(
+            id,
+            graphon_render::textures::TextureAsset::from_scalar(
+                named,
+                ScalarTexture::from_ktx2(&encoded).unwrap(),
+            ),
+        )
+    );
     let mut pixels = Vec::new();
     for (frame, lod) in [(0u32, 0u32), (1, 0), (0, 1), (1, 1), (0, 0)] {
         let overrides = std::collections::BTreeMap::from([
@@ -242,4 +244,238 @@ fn two_mip_r16_threshold_fixture() -> Vec<u8> {
     b.extend(lo.to_le_bytes());
     b.extend(base);
     b
+}
+
+/// Prove the new Texture2D pin against the actual native Surface/G-buffer
+/// pipelines, including one-bit R16 separation, mip selection and live params.
+#[test]
+#[ignore = "real hardware native 2D textures through Surface and GBuffer"]
+fn sample_texture_asset_gpu_r16_assets_lod_named_override_and_reload() {
+    use graphon_render::shader_graph::{SgParamValue, SgTexture};
+    use std::collections::BTreeMap;
+
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("graphon-sg-native-2d-{}", std::process::id())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let a_path = scratch.0.join("dark.ktx2");
+    let b_path = scratch.0.join("bright_normal.ktx2");
+    let path_a = a_path.to_str().unwrap().replace('\\', "/");
+    let path_b = b_path.to_str().unwrap().replace('\\', "/");
+    let (lo, hi) = (32766, 32767);
+    assert_eq!((32766u32 + 128) / 257, (32767u32 + 128) / 257);
+    std::fs::write(&a_path, two_mip_r16_d2(lo, hi)).unwrap();
+    std::fs::write(&b_path, two_mip_r16_d2(hi, lo)).unwrap();
+
+    let reg = AssetRegistry::scan_read_only(&scratch.0);
+    let doc = r#"scene: {version: 1, name: Native R16 D2}
+settings:
+  camera: {orbit_radius: 4.0, height: 1.0, target: [0.0, 0.0, 0.0]}
+  sun: {dir: [0.45, 0.75, 0.35], color: [1.0, 1.0, 1.0], intensity: 1.0}
+  ambient: {sky: [0.3, 0.3, 0.3], sky_gain: 1.0, ground: [0.2, 0.2, 0.2], ground_gain: 1.0}
+nodes:
+- id: 1
+  name: Cube
+  kind: mesh
+  transform: {scale: [2.0, 2.0, 2.0]}
+  mesh:
+    source: {path: 'procedural:cube'}
+"#;
+    let scene = crate::scene::SceneData::from_ges_str(doc, &reg).unwrap();
+    let mut world = crate::world::World::from_scene_in(&scene, &reg);
+    world.set_free_camera(glam::vec3(0., 0., 4.), glam::Vec3::ZERO);
+    world.taa_enabled = false;
+    let (d, q) = hardware();
+    assert!(d
+        .features()
+        .contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM));
+    let mut draw = material_gbuffer(&d, &q);
+    let shader = |file: &str, producer: &str, path: &str| {
+        let path = serde_yaml_ng::to_string(path).unwrap().trim().to_owned();
+        let code = format!(
+            r#"version: 3
+kind: surface
+name: Native R16 Texture2D
+params:
+  - {{name: Lod, default: 0.0}}
+  - {{name: Map, default: {{path: {path}}}}}
+nodes:
+  - {{id: 1, pos: [420, 100], kind: surface-output}}
+  - {{id: 2, pos: [180, 100], kind: sample-texture, mip: lod, defaults: {{uv: 'vec2f(0.25, 0.25)'}}}}
+  - {{id: 3, pos: [0, 100], {producer}}}
+  - {{id: 4, pos: [280, 100], kind: step, defaults: {{edge: '{}'}}}}
+  - {{id: 5, pos: [0, 160], kind: param-scalar, name: Lod}}
+edges:
+  - {{from_node: 5, from_port: 0, to_node: 2, to_port: 2}}
+  - {{from_node: 3, from_port: 0, to_node: 2, to_port: 3}}
+  - {{from_node: 2, from_port: 3, to_node: 4, to_port: 1}}
+  - {{from_node: 4, from_port: 0, to_node: 1, to_port: 0}}
+"#,
+            32766.5f32 / 65535.
+        );
+        let graph_path = scratch.0.join(file);
+        std::fs::write(&graph_path, code).unwrap();
+        graph_path.to_str().unwrap().replace('\\', "/")
+    };
+    let static_a = shader(
+        "static-color.gsg",
+        &format!(
+            "kind: texture-asset-2d, role: material-color, path: '{}'",
+            path_a.replace('\'', "''")
+        ),
+        &path_a,
+    );
+    let static_b = shader(
+        "static-data.gsg",
+        &format!(
+            "kind: texture-asset-2d, role: material-data, path: '{}'",
+            path_b.replace('\'', "''")
+        ),
+        &path_b,
+    );
+    let named = shader(
+        "named.gsg",
+        "kind: texture-asset-parameter, name: Map",
+        &path_a,
+    );
+    let a = world.load_shader_graph(&static_a).unwrap();
+    let b = world.load_shader_graph(&static_b).unwrap();
+    let live = world.load_shader_graph(&named).unwrap();
+
+    let params = |lod, replacement: Option<&str>| {
+        let mut p = BTreeMap::from([("Lod".into(), SgParamValue::Scalar(lod))]);
+        if let Some(path) = replacement {
+            p.insert(
+                "Map".into(),
+                SgParamValue::Texture(SgTexture {
+                    path: path.into(),
+                    ..Default::default()
+                }),
+            );
+        }
+        p
+    };
+    let snapshot = |world: &mut crate::world::World, uid, lod, replacement| {
+        let instance = &mut world.instances[0].instance;
+        instance.material_asset = 0;
+        instance.surface_mats.clear();
+        instance.material.shader = uid;
+        world.set_instance_sg_params(0, params(lod, replacement));
+        world.update(1. / 60.);
+        let snap = world.extract(1., 50., 0.1, 80.);
+        assert_eq!(snap.instances[0].material.shader, uid);
+        snap
+    };
+    let dark = snapshot(&mut world, a, 0., None);
+    let bright = snapshot(&mut world, b, 0., None);
+    let a_idx = dark.textures.id_of(&path_a).unwrap() as usize;
+    let b_idx = bright.textures_data.id_of(&path_b).unwrap() as usize;
+    for native in [
+        dark.textures.asset(a_idx),
+        bright.textures_data.asset(b_idx),
+    ] {
+        let scalar = native.scalar.as_ref().unwrap();
+        assert_eq!(scalar.format, wgpu::TextureFormat::R16Unorm);
+        assert_eq!(scalar.layers, 1);
+        assert!(!scalar.array);
+        assert_eq!(scalar.levels.len(), 2);
+    }
+    let pixels_dark = draw(&dark);
+    let pixels_bright = draw(&bright);
+    let changed = pixels_dark
+        .chunks_exact(4)
+        .zip(pixels_bright.chunks_exact(4))
+        .filter(|(x, y)| x[0] < 16 && y[0] > 230)
+        .count();
+    println!("Actual native R16 D2 Color/Data: {changed} pixels distinguish 32766 from 32767");
+    assert!(changed > 256);
+    assert_eq!(draw(&snapshot(&mut world, a, 1., None)), pixels_bright);
+    assert_eq!(draw(&snapshot(&mut world, b, 1., None)), pixels_dark);
+
+    let named_default = snapshot(&mut world, live, 0., None);
+    let named_override = snapshot(&mut world, live, 0., Some(&path_b));
+    let frame_entry = |s: &graphon_render::snapshot::RenderSnapshot| {
+        s.surface_graphs
+            .iter()
+            .find(|g| g.uid == live)
+            .unwrap()
+            .clone()
+    };
+    let d0 = frame_entry(&named_default);
+    let d1 = frame_entry(&named_override);
+    assert_eq!(d0.identity_hash, d1.identity_hash);
+    assert_ne!(d0.params_key, d1.params_key);
+    assert_eq!(draw(&named_default), pixels_dark);
+    assert_eq!(draw(&named_override), pixels_bright);
+
+    // Check the migration through a saved, reopened .gsg and real material overrides.
+    use graphon_render::shader_graph::{SgMipMode, SgNodeKind, ShaderGraph};
+    let mut legacy = ShaderGraph::from_gsg_str(&std::fs::read_to_string(&named).unwrap()).unwrap();
+    legacy.nodes.retain(|node| node.id != 3);
+    legacy.edges.retain(|edge| edge.from_node != 3);
+    legacy
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == 2)
+        .unwrap()
+        .kind = SgNodeKind::ParamTexture {
+        name: "Map".into(),
+        clamp: true,
+        mip: SgMipMode::Lod,
+    };
+    let legacy_file = scratch.0.join("migration.gsg");
+    let legacy_path = legacy_file.to_str().unwrap().replace('\\', "/");
+    std::fs::write(&legacy_file, legacy.to_gsg_string().unwrap()).unwrap();
+    let legacy_uid = world.load_shader_graph(&legacy_path).unwrap();
+    let reference = [
+        draw(&snapshot(&mut world, legacy_uid, 0., None)),
+        draw(&snapshot(&mut world, legacy_uid, 0., Some(&path_b))),
+    ];
+    assert_eq!(reference[0], pixels_dark);
+    assert_eq!(reference[1], pixels_bright);
+    assert_eq!(legacy.migrate_legacy_texture_properties(), 1);
+    std::fs::write(&legacy_file, legacy.to_gsg_string().unwrap()).unwrap();
+    assert_eq!(world.load_shader_graph(&legacy_path).unwrap(), legacy_uid);
+    assert_eq!(
+        draw(&snapshot(&mut world, legacy_uid, 0., None)),
+        reference[0]
+    );
+    assert_eq!(
+        draw(&snapshot(&mut world, legacy_uid, 0., Some(&path_b))),
+        reference[1]
+    );
+    println!("Migrated texture-property preserves every G-buffer byte for both material overrides");
+
+    let version = named_override.textures_data.generation(b_idx);
+    std::fs::write(&b_path, two_mip_r16_d2(lo, hi)).unwrap();
+    world
+        .reimport_texture(&scratch.0, "bright_normal.ktx2", &b_path)
+        .unwrap();
+    let reloaded = snapshot(&mut world, live, 0., Some(&path_b));
+    assert_ne!(reloaded.textures_data.generation(b_idx), version);
+    assert_eq!(frame_entry(&reloaded).identity_hash, d1.identity_hash);
+    assert_eq!(frame_entry(&reloaded).params_key, d1.params_key);
+    assert_eq!(draw(&reloaded), pixels_dark);
+}
+
+fn two_mip_r16_d2(base: u16, tail: u16) -> Vec<u8> {
+    let base: Vec<u8> = [base; 4].into_iter().flat_map(u16::to_le_bytes).collect();
+    let one = super::codec::encode_scalar_ktx2(2, 2, 0, 2, &base).unwrap();
+    let mut out = one[..80].to_vec();
+    out[40..44].copy_from_slice(&2u32.to_le_bytes());
+    out[48..52].copy_from_slice(&128u32.to_le_bytes());
+    out[56..64].fill(0);
+    for value in [176u64, 8, 8, 172, 2, 2] {
+        out.extend(value.to_le_bytes());
+    }
+    out.extend(&one[104..148]);
+    out.extend(tail.to_le_bytes());
+    out.extend([0; 2]);
+    out.extend(base);
+    out
 }

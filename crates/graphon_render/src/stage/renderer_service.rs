@@ -1460,7 +1460,15 @@ impl Renderer {
         // иначе material.sg_params_key = 0 выбирает нулевую страницу и все
         // динамические ParamColor/ParamScalar в превью становятся нулями.
         let statics = graph.resolve_statics(params);
-        let (params_page, _, params_key) = crate::shader_graph::params_page(graph, resolve, params);
+        let (params_page, _, params_key) = crate::shader_graph::params_page_with_texture_shapes(
+            graph,
+            resolve,
+            params,
+            &mut |id, data| {
+                let library = if data { textures_data } else { textures };
+                (id as usize) < library.len() && library.asset(id as usize).is_material_texture_2d()
+            },
+        );
         material.sg_params_key = params_key;
         let snapshot = RenderSnapshot {
             reset_history: false,

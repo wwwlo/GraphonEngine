@@ -45,6 +45,34 @@ fn mip_extra_ports(mip: SgMipMode, ports: &mut Vec<SgPortVal>) {
 /// Встроенная выборка по мип-режиму ноды: Standard — textureSample,
 /// Lod — textureSampleLevel (единственный легальный в vertex-стадии),
 /// Bias — textureSampleBias, Gradient — textureSampleGrad. Порядок аргументов
+/// Node literals use the same float ports as the rest of the graph; RGBA and bool
+/// retain their arity/type. Reject non-finite values rather than emitting bad WGSL.
+pub(super) fn literal_value_expr(value: &SgParamValue) -> Option<String> {
+    let vector = |values: &[f32]| {
+        values.iter().all(|v| v.is_finite()).then(|| {
+            format!(
+                "vec{}f({})",
+                values.len(),
+                values
+                    .iter()
+                    .copied()
+                    .map(fmt_f32)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+    };
+    match value {
+        SgParamValue::Scalar(value) => value.is_finite().then(|| fmt_f32(*value)),
+        SgParamValue::Int(value) => Some(fmt_f32(value.0 as f32)),
+        SgParamValue::Bool(value) => Some(value.to_string()),
+        SgParamValue::Vec2(value) => vector(value),
+        SgParamValue::Vec3(value) => vector(value),
+        SgParamValue::Color(value) => vector(value),
+        SgParamValue::Texture(_) => None,
+    }
+}
+
 /// WGSL для texture_2d_array: (tex, sampler, uv, array_index, level/bias/ddx…).
 /// `extra` — порты мип-режима (хвост inputs() после «sampler»): [lod] |
 /// [bias] | [ddx, ddy]; при Standard пуст.
@@ -205,6 +233,13 @@ impl SgNodeKind {
     /// Отображаемое имя (палитра редактора, SG6).
     pub fn title(&self) -> Cow<'static, str> {
         // Динамические заголовки (SG19) — до статического матча.
+        if let SgNodeKind::TextureAssetParameter { name, .. } = self {
+            return if name.is_empty() {
+                Cow::Borrowed("Параметр Texture 2D")
+            } else {
+                Cow::Owned(format!("Параметр Texture 2D: {name}"))
+            };
+        }
         if let SgNodeKind::FunctionInput { name, .. } = self {
             return Cow::Owned(format!("Вход «{name}»"));
         }
@@ -222,6 +257,13 @@ impl SgNodeKind {
         }
         if let SgNodeKind::FreeIn { name, .. } = self {
             return Cow::Owned(format!("Вход in.{name}"));
+        }
+        if let SgNodeKind::LiteralConstant { value } = self {
+            let kind = match value {
+                SgParamValue::Color(_) => "RGBA".to_string(),
+                _ => value.ty().to_string(),
+            };
+            return Cow::Owned(format!("Константа ({kind})"));
         }
         if let SgNodeKind::NamedConst { name, ty } = self {
             return Cow::Owned(format!("const {name}: {ty}"));
@@ -267,6 +309,10 @@ impl SgNodeKind {
             SgNodeKind::VolumePosition => "Volume Position",
             SgNodeKind::VolumeUVW => "Volume UVW",
             SgNodeKind::VolumeTexture => "Текстура объёма 3D",
+            SgNodeKind::TextureAsset2D { .. } | SgNodeKind::BakedTextureAsset2D { .. } => {
+                "Текстура 2D (ассет)"
+            }
+            SgNodeKind::TextureAssetParameter { .. } => "Параметр Texture 2D",
             SgNodeKind::SampleTexture { .. } => "Образец текстуры",
             SgNodeKind::SampleTextureLayer { .. } => "Образец текстуры (слой)",
             SgNodeKind::SampleObject => "Сэмпл текстуры-объекта",
@@ -296,6 +342,7 @@ impl SgNodeKind {
             SgNodeKind::ConstantScalar { .. } => "Число",
             SgNodeKind::ConstantColor { .. } => "Цвет",
             SgNodeKind::ConstantVec2 { .. } => "Vec2",
+            SgNodeKind::LiteralConstant { .. } => "Константа",
             SgNodeKind::Add => "Сложить",
             SgNodeKind::Subtract => "Вычесть",
             SgNodeKind::Multiply => "Умножить",
@@ -621,7 +668,11 @@ impl SgNodeKind {
                 "Элемент массива-параметра по индексу (клампится к длине массива)."
             }
             // ── Текстуры и экран ──
-            SgNodeKind::SampleTexture { .. } => "Сэмплирует текстуру по UV и сэмплеру.",
+            SgNodeKind::TextureAsset2D { .. } | SgNodeKind::BakedTextureAsset2D { .. } =>
+                "Ссылка на конкретный ассет; подключите к порту texture ноды «Образец текстуры».",
+            SgNodeKind::TextureAssetParameter { .. } =>
+                "Ссылка на существующий параметр текстуры Blackboard; значение можно переопределять.",
+            SgNodeKind::SampleTexture { .. } => "Сэмплирует Texture 2D с порта texture или назначенную текстуру материала, если порт не подключён.",
             SgNodeKind::SampleTextureLayer { .. } => "Layer выбирает ассет материала. В режиме Lod подключите Slice для выбора кадра внутри R8/R16 KTX2-массива; R16 возвращается в R без преобразования в RGBA8. Неверный кадр или недоступный нативный слот — маджента.",
             SgNodeKind::SampleObject { .. } => {
                 "Сэмплирует текстуру-объект материала (LOD 0 — безопасен в любом потоке)."
@@ -1254,6 +1305,13 @@ impl SgNodeKind {
                     sampler_port_val(),
                 ];
                 mip_extra_ports(*mip, &mut ports);
+                if matches!(self, SgNodeKind::SampleTexture { .. }) {
+                    ports.push(SgPortVal {
+                        name: "texture".into(),
+                        ty: SgType::TextureAsset2D,
+                        default: String::new(),
+                    });
+                }
                 ports
             }
             // Трипланар (SG46): позиция+нормаль в одном пространстве (мир по
@@ -2865,6 +2923,9 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
             // Текстура-объект / сэмпл объекта (волна «Texture2D-пины»).
             SgNodeKind::TextureObject { .. } => &[SgType::Texture2DArray],
             SgNodeKind::SampleObject => &[SgType::Vec4],
+            SgNodeKind::TextureAsset2D { .. }
+            | SgNodeKind::BakedTextureAsset2D { .. }
+            | SgNodeKind::TextureAssetParameter { .. } => &[SgType::TextureAsset2D],
             // Окружение (SG26f): сэмпл по направлению → RGB.
             SgNodeKind::SampleCubemap { .. } | SgNodeKind::BakedCubemap { .. } => &[SgType::Vec3],
             // Трипланар (SG46): как у обычного текстурника (SG46c:
@@ -3018,6 +3079,15 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
             SgNodeKind::ConstantScalar { .. } => &[],
             SgNodeKind::ConstantColor { .. } => &[],
             SgNodeKind::ConstantVec2 { .. } => &[],
+            SgNodeKind::LiteralConstant { value } => match value {
+                SgParamValue::Vec2(_) => &[SgType::Vec2],
+                SgParamValue::Vec3(_) => &[SgType::Vec3],
+                SgParamValue::Color(_) => &[SgType::Vec4],
+                SgParamValue::Bool(_) => &[SgType::Bool],
+                SgParamValue::Scalar(_) | SgParamValue::Int(_) | SgParamValue::Texture(_) => {
+                    &[SgType::Scalar]
+                }
+            },
             // Виртуальный выход как у Constant* (инлайн в позицию выражения).
             SgNodeKind::NamedConst { .. } => &[],
             SgNodeKind::VolumeOutput | SgNodeKind::DecalOutput => &[],
@@ -3527,6 +3597,7 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                 | SgNodeKind::ConstantScalar { .. }
                 | SgNodeKind::ConstantColor { .. }
                 | SgNodeKind::ConstantVec2 { .. }
+                | SgNodeKind::LiteralConstant { .. }
                 // Константа графа (SG22e): читает только шапку модуля.
                 | SgNodeKind::NamedConst { .. }
                 | SgNodeKind::ParamScalar { .. }
@@ -3740,6 +3811,39 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
     }
 
     /// Выборки текстур и чтение кадра сцены.
+    pub(crate) fn decode_texture_sample(&self, sample: &str, out: usize) -> String {
+        if self.tex_type() == SgTexType::Default {
+            return tex_out(sample, out);
+        }
+        // SG46e: Normal — распаковка *2−1. Векторные выходы несут
+        // нормаль в выбранном пространстве (sg_nrm_to_world — TBN
+        // вершинных тангентов шаблона: in.tangent + geom_n; View —
+        // ещё поворот frame.view); скалярные (a/r/g/b) — сырые
+        // каналы сэмпла.
+        let unpacked = format!("normalize({sample}.rgb * 2.0 - vec3f(1.0))");
+        let normal = match self.normal_space() {
+            SgNormalSpace::Tangent => unpacked,
+            SgNormalSpace::World => {
+                format!("sg_nrm_to_world({unpacked}, geom_n, in.tangent)")
+            }
+            SgNormalSpace::View => format!(
+                "(frame.view * vec4f(sg_nrm_to_world({unpacked}, geom_n, in.tangent), 0.0)).xyz"
+            ),
+            // Object: объектная нормал-карта → мировая через normal_mat
+            // инстанса (objects.wgsl; object во фрагменте есть у всех
+            // surface-шаблонов).
+            SgNormalSpace::Object => {
+                format!("normalize((object.normal_mat * vec4f({unpacked}, 0.0)).xyz)")
+            }
+        };
+        match out {
+            0 => normal,
+            1 => format!("{sample}.a"),
+            2 => format!("vec4f({normal}, {sample}.a)"),
+            n => format!("{sample}.{}", ["r", "g", "b"][(n - 3).min(2)]),
+        }
+    }
+
     fn expr_texture(&self, ins: &[String], out: usize) -> Option<String> {
         Some(match self {
             SgNodeKind::VolumeTexture => {
@@ -3799,36 +3903,7 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                     "material_tex"
                 };
                 let sample = tex_sample(tex, &smp, &ins[0], &layer, self.mip_mode(), &ins[2..]);
-                if ty == SgTexType::Default {
-                    return Some(tex_out(&sample, out));
-                }
-                // SG46e: Normal — распаковка *2−1. Векторные выходы несут
-                // нормаль в выбранном пространстве (sg_nrm_to_world — TBN
-                // вершинных тангентов шаблона: in.tangent + geom_n; View —
-                // ещё поворот frame.view); скалярные (a/r/g/b) — сырые
-                // каналы сэмпла.
-                let unpacked = format!("normalize({sample}.rgb * 2.0 - vec3f(1.0))");
-                let normal = match self.normal_space() {
-                    SgNormalSpace::Tangent => unpacked,
-                    SgNormalSpace::World => {
-                        format!("sg_nrm_to_world({unpacked}, geom_n, in.tangent)")
-                    }
-                    SgNormalSpace::View => format!(
-                        "(frame.view * vec4f(sg_nrm_to_world({unpacked}, geom_n, in.tangent), 0.0)).xyz"
-                    ),
-                    // Object: объектная нормал-карта → мировая через normal_mat
-                    // инстанса (objects.wgsl; object во фрагменте есть у всех
-                    // surface-шаблонов).
-                    SgNormalSpace::Object => {
-                        format!("normalize((object.normal_mat * vec4f({unpacked}, 0.0)).xyz)")
-                    }
-                };
-                match out {
-                    0 => normal,
-                    1 => format!("{sample}.a"),
-                    2 => format!("vec4f({normal}, {sample}.a)"),
-                    n => format!("{sample}.{}", ["r", "g", "b"][(n - 3).min(2)]),
-                }
+                self.decode_texture_sample(&sample, out)
             }
             // Слой — дословно (i32-выражение: ребро от FunctionInput i32
             // или дефолт «слой материала»; скаляр-константа даёт naga-ошибку
@@ -3995,6 +4070,7 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                 "smoothstep(0.0, max({}, 1e-5), linear_depth(textureLoad(g_depth, vec2i(in.pos.xy), 0)) - linear_depth(in.pos.z))",
                 ins[0]
             ),
+            SgNodeKind::LiteralConstant { value } => literal_value_expr(value)?,
             _ => return None,
         })
     }
@@ -4582,6 +4658,10 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             },
             || SgNodeKind::SampleTextureLayer {
                 mip: SgMipMode::Lod,
+            },
+            || SgNodeKind::TextureAsset2D {
+                path: String::new(),
+                role: SgTextureObj::MaterialColor,
             },
             || SgNodeKind::ConstantTexture {
                 path: String::new(),

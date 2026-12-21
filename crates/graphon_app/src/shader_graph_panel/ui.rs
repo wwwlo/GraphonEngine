@@ -51,7 +51,7 @@ pub(crate) fn port_match(snarl: &Snarl<SgNode>, from: &OutPin, to: &InPin) -> bo
     // Ресурсные типы (SamplerState и текстура-объект) — строго к своим
     // портам, как в кодогене (матрица — на общем пути: в полиморфные
     // ноды она легальна).
-    let resource = |t: SgType| matches!(t, SgType::SamplerState | SgType::Texture2DArray);
+    let resource = SgType::is_resource;
     if target_reroute {
         true
     } else if got.is_bool() || want.is_bool() {
@@ -471,6 +471,37 @@ pub(crate) fn sg_window_ui(
     dock_rect
 }
 
+/// Migrate the working copy only. Neither this step nor its undo needs an asset write.
+pub(crate) fn migrate_texture_draft(session: &mut EditorSession) -> usize {
+    let panel = &mut session.shader_panel;
+    let Some(rel) = panel.loaded.clone().filter(|rel| rel.ends_with(".gsg")) else {
+        return 0;
+    };
+    if panel.conflict || !panel.fn_drill.is_empty() {
+        return 0;
+    }
+    let mut model = panel.model();
+    let Ok(before) = model.to_gsg_string() else {
+        return 0;
+    };
+    let count = model.migrate_legacy_texture_properties();
+    if count == 0 {
+        return 0;
+    }
+    let Ok(after) = model.to_gsg_string() else {
+        return 0;
+    };
+    let subgraph = panel.open_subgraph;
+    panel.replace_model(model);
+    if let Some(subgraph) = subgraph {
+        panel.enter_subgraph(subgraph);
+    }
+    panel.texture_migration_notice = count;
+    panel.mat_preview_seq += 1;
+    session.push_shader_graph_migration(rel, before, after);
+    count
+}
+
 pub(crate) fn show_core(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -493,7 +524,7 @@ pub(crate) fn show_core(
         let panel = &mut session.shader_panel;
         let opening = panel.loaded.as_deref() != Some(&rel) && panel.fn_drill.is_empty();
         let previous_mtime = panel.loaded_mtime;
-        panel.ensure_loaded(&rel);
+        let opened = panel.ensure_loaded(&rel);
         // SG24c: внешняя смена .gsg — раньше «Сохранить»: чистый snarl
         // перечитывается, правки пользователя дают конфликт с решением.
         panel.check_external();
@@ -501,6 +532,9 @@ pub(crate) fn show_core(
             if let Some(graph) = &panel.base {
                 world.autoload_fn_deps(graph, &rel);
             }
+        }
+        if opening && opened {
+            migrate_texture_draft(session);
         }
     }
     let title = format!(
@@ -566,6 +600,9 @@ pub(crate) fn show_core(
                 session.push_shader_graph(edited_rel, before, after);
             }
         }
+    }
+    if std::mem::take(&mut session.shader_panel.texture_migrate_requested) {
+        migrate_texture_draft(session);
     }
     dock_rect
 }
@@ -1171,8 +1208,37 @@ pub(crate) fn body_ui(
         }
         ui.toggle_value(&mut panel.details_open, "Детали")
             .on_hover_text("Панель свойств выделенной ноды (как Details в Unreal)");
-        ui.toggle_value(&mut panel.blackboard_open, "Параметры")
-            .on_hover_text("Blackboard — параметры графа, как в Unity Shader Graph (SG22)");
+        if ui
+            .toggle_value(&mut panel.blackboard_open, "Параметры")
+            .on_hover_text("Blackboard: Properties и Keywords / Static Parameters")
+            .changed()
+            && panel.blackboard_open
+        {
+            panel.stage_io_open = false;
+        }
+        if ui
+            .toggle_value(&mut panel.stage_io_open, "Входы/выходы")
+            .on_hover_text("Интерфейс шейдера, включая стадии и сигнатуру функции")
+            .changed()
+            && panel.stage_io_open
+        {
+            panel.blackboard_open = false;
+        }
+        if panel.can_migrate_texture_draft() {
+            if ui
+                .button("Обновить текстурные ноды")
+                .on_hover_text("Меняет только рабочую копию .gsg")
+                .clicked()
+            {
+                panel.texture_migrate_requested = true;
+            }
+        }
+        if panel.texture_migration_notice > 0 && panel.dirty {
+            ui.weak(format!(
+                "Текстурные узлы обновлены: {} · не сохранено",
+                panel.texture_migration_notice
+            ));
+        }
         ui.toggle_value(&mut panel.palette_open, "Ноды")
             .on_hover_text(
                 "Палитра нод: клик — добавить в центре холста, перетаскивание — в точку дропа",
@@ -1278,7 +1344,8 @@ pub(crate) fn body_ui(
         // «доступное» — петля бесконечного растягивания вправо (поймано
         // пробом 8 кадров, +6 px/кадр). Щедрый запас возвращает устойчивую
         // точку покоя.
-        let right_w = if panel.blackboard_open {
+        let properties_or_interface = panel.blackboard_open || panel.stage_io_open;
+        let right_w = if properties_or_interface {
             crate::sg_blackboard::BLACKBOARD_WIDTH
         } else {
             0.0
@@ -1290,7 +1357,7 @@ pub(crate) fn body_ui(
         // Каждая правая колонка после холста добавляет свой сепаратор с
         // отступами (~14–17 px): слак -24 покрывал один, вторая колонка
         // требует ещё столько же (иначе снова петля роста).
-        let slack = if panel.blackboard_open && panel.palette_open {
+        let slack = if properties_or_interface && panel.palette_open {
             48.0
         } else {
             24.0
@@ -1301,7 +1368,7 @@ pub(crate) fn body_ui(
             }
             snarl_ui(ui, world, panel, browser, previews, changed, node_action);
         });
-        if panel.blackboard_open {
+        if properties_or_interface {
             ui.separator();
             let width = crate::sg_blackboard::BLACKBOARD_WIDTH;
             egui::ScrollArea::vertical()
@@ -1312,7 +1379,11 @@ pub(crate) fn body_ui(
                     ui.set_min_width(width - 8.0);
                     ui.set_max_width(width - 8.0);
                     ui.vertical(|ui| {
-                        crate::sg_blackboard::blackboard_ui(ui, world, panel, changed);
+                        if panel.stage_io_open {
+                            crate::sg_blackboard::graph_interface_ui(ui, panel, changed);
+                        } else {
+                            crate::sg_blackboard::blackboard_ui(ui, world, panel, changed);
+                        }
                     });
                 });
         }
@@ -1685,23 +1756,8 @@ fn snarl_ui(
             }
         }
     }
-    // SG22c: дроп параметра из Blackboard — нода-чтение в точке отпускания
-    // (экран → координаты холста через трансформацию снarla).
-    // SG22e: то же для констант — нода NamedConst.
-    let mut drag: Option<(bool, String, SgParamType)> = None; // (константа?, имя, тип)
-    if egui::DragAndDrop::has_payload_of_type::<crate::sg_blackboard::DragParam>(ui.ctx()) {
-        if let Some(p) =
-            egui::DragAndDrop::payload::<crate::sg_blackboard::DragParam>(ui.ctx()).as_deref()
-        {
-            drag = Some((false, p.name.clone(), p.ty));
-        }
-    } else if egui::DragAndDrop::has_payload_of_type::<crate::sg_blackboard::DragConst>(ui.ctx()) {
-        if let Some(p) =
-            egui::DragAndDrop::payload::<crate::sg_blackboard::DragConst>(ui.ctx()).as_deref()
-        {
-            drag = Some((true, p.name.clone(), p.ty));
-        }
-    }
+    // Drop a property reader (texture properties carry a handle, not a sample).
+    let drag = egui::DragAndDrop::payload::<crate::sg_blackboard::DragParam>(ui.ctx());
     // SG22g: вход стадии — спавн ноды соответствующего вида (kind уже
     // легален классу: строки секции отфильтрованы).
     let mut drag_stage: Option<SgNodeKind> = None;
@@ -1729,28 +1785,32 @@ fn snarl_ui(
             egui::DragAndDrop::clear_payload(ui.ctx());
         }
     }
-    if let Some((is_const, name, ty)) = drag.filter(|_| !read_only) {
-        let released = ui.input(|i| i.pointer.any_released());
-        let pos = ui.input(|i| i.pointer.latest_pos());
-        if released {
-            let over = pos.is_some_and(|p| snarl_rect.contains(p));
-            if over {
-                let p = pos.unwrap();
-                let snarl_pos = viewer_transform.inverse() * p;
-                let next_id = panel.next_node_id();
-                let kind = if is_const {
-                    SgNodeKind::NamedConst {
-                        name: name.clone(),
-                        ty,
+    if let Some(property) = drag.filter(|_| !read_only) {
+        if ui.input(|i| i.pointer.any_released()) {
+            if let Some(p) = ui
+                .input(|i| i.pointer.latest_pos())
+                .filter(|p| snarl_rect.contains(*p))
+            {
+                if let Some(definition) = panel
+                    .params
+                    .iter()
+                    .find(|p| p.name == property.name && p.default.ty() == property.ty)
+                {
+                    let kind =
+                        crate::sg_blackboard::param_node_kind_of_ty(&definition.name, property.ty);
+                    let static_texture =
+                        property.ty == SgParamType::Texture && definition.is_static;
+                    if !static_texture && crate::sg_palette::kind_allowed(panel.kind, &kind) {
+                        let next_id = panel.next_node_id();
+                        insert_node_kind(
+                            &mut panel.snarl,
+                            next_id,
+                            viewer_transform.inverse() * p,
+                            kind,
+                        );
+                        *changed = true;
                     }
-                } else {
-                    crate::sg_blackboard::param_node_kind_of_ty(&name, ty)
-                };
-                panel.snarl.insert_node(
-                    snarl_pos,
-                    SgNode::new(next_id, [snarl_pos.x, snarl_pos.y], kind),
-                );
-                *changed = true;
+                }
             }
             egui::DragAndDrop::clear_payload(ui.ctx());
         }
@@ -1776,34 +1836,56 @@ fn snarl_ui(
                     if released {
                         let p = pos.unwrap();
                         let snarl_pos = viewer_transform.inverse() * p;
-                        // Догрузка в библиотеку мира: иначе нода запечётся
-                        // белым слоем 0 (как у assign_texture_to_selected).
-                        if world.textures.id_of(&drag.key).is_none() {
-                            match crate::texture_import::load_material_asset(&drag.key) {
-                                Ok(asset) => {
-                                    std::sync::Arc::make_mut(&mut world.textures).push_asset(asset);
-                                    world.touch();
-                                }
-                                Err(e) => log::warn!("текстура {}: {e}", drag.key),
-                            }
-                        }
-                        let next_id = panel.next_node_id();
-                        panel.snarl.insert_node(
-                            snarl_pos,
-                            SgNode::new(
-                                next_id,
-                                [snarl_pos.x, snarl_pos.y],
-                                SgNodeKind::ConstantTexture {
+                        let as_asset = ui.input(|i| i.modifiers.alt)
+                            && matches!(panel.kind, SgKind::Surface | SgKind::MaterialPass);
+                        let kind = if as_asset {
+                            let data = crate::texture_import::is_data_map(&drag.key);
+                            crate::sg_texture_picker::request_asset_2d(
+                                ui.ctx(),
+                                world,
+                                &drag.key,
+                                data,
+                            )
+                            .then(|| {
+                                use graphon_render::shader_graph::SgTextureObj;
+                                SgNodeKind::TextureAsset2D {
                                     path: drag.key.clone(),
-                                    clamp: false,
-                                    mip: Default::default(),
-                                    sampler: None,
-                                    ty: Default::default(),
-                                    space: Default::default(),
-                                },
-                            ),
-                        );
-                        *changed = true;
+                                    role: if data {
+                                        SgTextureObj::MaterialData
+                                    } else {
+                                        SgTextureObj::MaterialColor
+                                    },
+                                }
+                            })
+                        } else {
+                            // Existing ordinary drop remains a direct sampling node.
+                            if world.textures.id_of(&drag.key).is_none() {
+                                match crate::texture_import::load_material_asset(&drag.key) {
+                                    Ok(asset) => {
+                                        std::sync::Arc::make_mut(&mut world.textures)
+                                            .push_asset(asset);
+                                        world.touch();
+                                    }
+                                    Err(e) => log::warn!("текстура {}: {e}", drag.key),
+                                }
+                            }
+                            Some(SgNodeKind::ConstantTexture {
+                                path: drag.key.clone(),
+                                clamp: false,
+                                mip: Default::default(),
+                                sampler: None,
+                                ty: Default::default(),
+                                space: Default::default(),
+                            })
+                        };
+                        if let Some(kind) = kind {
+                            let next_id = panel.next_node_id();
+                            panel.snarl.insert_node(
+                                snarl_pos,
+                                SgNode::new(next_id, [snarl_pos.x, snarl_pos.y], kind),
+                            );
+                            *changed = true;
+                        }
                     }
                 }
                 if released && pos.is_some_and(|p| snarl_rect.contains(p)) {

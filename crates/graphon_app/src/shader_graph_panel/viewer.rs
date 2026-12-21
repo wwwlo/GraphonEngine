@@ -19,7 +19,7 @@ pub(crate) fn pin_color(t: SgType) -> egui::Color32 {
         SgType::BoolVec4 => crate::theme::PIN_BOOLV4,
         SgType::SamplerState => crate::theme::PIN_SAMPLER,
         SgType::Matrix4 => crate::theme::PIN_MATRIX,
-        SgType::Texture2DArray => crate::theme::PIN_TEXTURE,
+        SgType::Texture2DArray | SgType::TextureAsset2D => crate::theme::PIN_TEXTURE,
     }
 }
 
@@ -180,6 +180,7 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         SgNodeKind::ConstantScalar { .. }
         | SgNodeKind::ConstantColor { .. }
         | SgNodeKind::ConstantVec2 { .. }
+        | SgNodeKind::LiteralConstant { .. }
         | SgNodeKind::NamedConst { .. }
         | SgNodeKind::Gradient { .. } => C::Const,
         // Параметры (графа, материала, статические) — сирень.
@@ -329,7 +330,10 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::CustomExpr { .. }
         // Текстура-объект и её сэмпл (волна «Texture2D-пины»).
         | SgNodeKind::TextureObject { .. }
-        | SgNodeKind::SampleObject => C::Texture,
+        | SgNodeKind::SampleObject
+        | SgNodeKind::TextureAsset2D { .. }
+        | SgNodeKind::BakedTextureAsset2D { .. }
+        | SgNodeKind::TextureAssetParameter { .. } => C::Texture,
         // Математика и векторная сборка — синяя.
         SgNodeKind::Add
         | SgNodeKind::Subtract
@@ -771,6 +775,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             | SgNodeKind::ParamVec3 { name }
             | SgNodeKind::ParamColor { name }
             | SgNodeKind::ParamTexture { name, .. } => return format!("№ {name}"),
+            SgNodeKind::TextureAssetParameter { name, .. } => return format!("Texture 2D: {name}"),
             SgNodeKind::StaticSwitch { name } => return format!("? {name}"),
             SgNodeKind::EnumSwitch { name, cases } => {
                 return format!("≡ {name} ({} вариантов)", cases.len());
@@ -1231,6 +1236,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         let Some(node) = snarl.get_node_mut(node_id) else {
             return;
         };
+        let mut sample_mip_before = None;
         match &mut node.kind {
             SgNodeKind::VaryingOut { name, ty } | SgNodeKind::VaryingIn { name, ty } => {
                 // Кастомный интерполятор (SG27g): имя — ASCII-идентификатор
@@ -1499,6 +1505,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                                         });
                                 });
                                 if *mip != before {
+                                    sample_mip_before = Some(before);
                                     self.events.changed = true;
                                 }
                             }
@@ -1573,6 +1580,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 }
                 paint_chevron(ui, btn, true, resp.hovered());
             }
+        }
+        if let Some(previous) = sample_mip_before {
+            crate::sg_details::preserve_sample_mip_wires(snarl, node_id, previous);
         }
     }
 

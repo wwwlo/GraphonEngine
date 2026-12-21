@@ -16,6 +16,13 @@ pub const PALETTE_WIDTH: f32 = 190.0;
 /// free-only — только свободный граф. Glass не показывает ноды отсутствующих
 /// атрибутов (tangent/color в VsIn стекла нет) и glass-only ноды — его прерогатива.
 pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
+    if matches!(
+        k,
+        SgNodeKind::TextureAsset2D { .. } | SgNodeKind::TextureAssetParameter { .. }
+    ) {
+        return matches!(panel_kind, SgKind::Surface | SgKind::MaterialPass);
+    }
+
     if matches!(k, SgNodeKind::DitherCoverage) {
         return panel_kind == SgKind::Post;
     }
@@ -261,9 +268,20 @@ pub(crate) fn spawnable_categories(
     if panel_kind == SgKind::Volume {
         cats.push(("Объём".to_string(), vec![SgNodeKind::VolumeTexture]));
     }
+    if let Some((_, kinds)) = cats.iter_mut().find(|(name, _)| name == "Константы") {
+        kinds.extend([
+            shader_graph::SgParamType::Int,
+            shader_graph::SgParamType::Bool,
+            shader_graph::SgParamType::Vec3,
+            shader_graph::SgParamType::Color,
+        ].into_iter().map(|ty| SgNodeKind::LiteralConstant {
+            value: shader_graph::SgParamValue::default_of(ty),
+        }));
+    }
     // Параметры (SG8) — по ноде на объявленное имя.
     let params_cat: Vec<SgNodeKind> = params
         .iter()
+        .filter(|p| !p.is_static || !matches!(p.default, shader_graph::SgParamValue::Texture(_)))
         .map(|p| param_node_kind(&p.name, &p.default))
         .filter(|k| kind_allowed(panel_kind, k))
         .collect();
@@ -348,13 +366,26 @@ pub fn palette_ui(
         egui::TextEdit::singleline(&mut panel.palette_search).hint_text("поиск…"),
     );
     let fns = fn_entries(world);
-    let cats = spawnable_categories(
+    let mut cats = spawnable_categories(
         panel.kind,
         &panel.params,
         &snapshot_pins(&world.custom_params.surface),
         &snapshot_pins(&world.custom_params.material),
         &fns,
     );
+    if panel.kind != SgKind::Function && !panel.consts.is_empty() {
+        cats.push((
+            "Константы по имени".into(),
+            panel
+                .consts
+                .iter()
+                .map(|constant| SgNodeKind::NamedConst {
+                    name: constant.name.clone(),
+                    ty: constant.ty,
+                })
+                .collect(),
+        ));
+    }
     let search = panel.palette_search.trim().to_lowercase();
     let favorites = favorite_kinds(&settings.favorite_nodes, &cats);
     if !favorites.is_empty() && search.is_empty() {
@@ -425,6 +456,7 @@ fn node_row(
         .add_sized(
             [ui.available_width(), 18.0],
             egui::Button::new(egui::RichText::new(kind.title()).small())
+                .truncate()
                 .sense(egui::Sense::click_and_drag()),
         )
         .on_hover_text_at_pointer(kind.description().unwrap_or(kind.title().as_ref()));
@@ -470,6 +502,49 @@ fn spawn_at_center(panel: &mut PanelState, kind: SgNodeKind, changed: &mut bool)
 mod tests {
     use super::*;
 
+    #[test]
+    fn sample_texture_asset_palette_search_clicks_both_sources() {
+        use crate::texture_picker::tests::Harness;
+        let world = World::new();
+        let mut settings = crate::editor_settings::EditorSettings::default();
+        for panel_kind in [SgKind::Surface, SgKind::MaterialPass] {
+            let mut panel = PanelState::default();
+            panel.ensure_blank();
+            panel.kind = panel_kind;
+            panel
+                .params
+                .push(serde_yaml_ng::from_str("{name: TerrainMap, default: {path: ''}}").unwrap());
+            panel.canvas_view = Some((
+                egui::emath::TSTransform::IDENTITY,
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0)),
+            ));
+
+            let h = Harness::new();
+            if panel_kind == SgKind::MaterialPass {
+                h.0.set_zoom_factor(1.5);
+            }
+            for (query, label) in [
+                ("текстура 2d", "Текстура 2D (ассет)"),
+                ("параметр texture 2d", "Параметр Texture 2D: TerrainMap"),
+            ] {
+                panel.palette_search = query.into();
+                let mut changed = false;
+                let mut draw = |ui: &mut egui::Ui| {
+                    palette_ui(ui, &world, &mut panel, &mut settings, &mut changed)
+                };
+                let out = h.frame(vec![], &mut draw);
+                let rect = Harness::text(&out, label).expect(label);
+                h.click(rect, &mut draw);
+                assert!(changed);
+            }
+            assert!(panel
+                .model()
+                .nodes
+                .iter()
+                .any(|n| matches!(&n.kind, SgNodeKind::TextureAsset2D { .. })));
+            assert!(panel.model().nodes.iter().any(|n| matches!(&n.kind, SgNodeKind::TextureAssetParameter { name, .. } if name == "TerrainMap")));
+        }
+    }
     #[test]
     fn one_minus_search_keeps_one_catalog_entry_per_graph_kind() {
         use SgKind::*;

@@ -2482,3 +2482,367 @@ fn glass_sort_priority_defaults_to_zero_and_round_trips() {
     assert_eq!(restored.render_state.sort_priority, -1);
     assert_eq!(restored.to_gsg_string().unwrap(), yaml);
 }
+
+#[test]
+fn sample_texture_asset_pin_appends_after_existing_mip_ports() {
+    for (mip, old) in [
+        (SgMipMode::Standard, &["uv", "sampler"][..]),
+        (SgMipMode::Lod, &["uv", "sampler", "lod"][..]),
+        (SgMipMode::Gradient, &["uv", "sampler", "ddx", "ddy"][..]),
+        (SgMipMode::Bias, &["uv", "sampler", "bias"][..]),
+    ] {
+        let kind = SgNodeKind::SampleTexture {
+            mip,
+            ty: SgTexType::Default,
+            space: SgNormalSpace::Tangent,
+        };
+        let ports = kind.inputs();
+        assert_eq!(
+            &ports[..old.len()]
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
+            old
+        );
+        assert_eq!(
+            ports.get(old.len()).map(|p| p.name.as_str()),
+            Some("texture")
+        );
+    }
+}
+
+fn sample_texture_with_object(object_node: &str, ty: &str) -> ShaderGraph {
+    ShaderGraph::from_gsg_str(&format!(
+        r#"version: 3
+kind: surface
+name: Object sampling
+params:
+  - {{name: Map, default: {{path: textures/default.ktx2}}}}
+nodes:
+  - {{id: 1, kind: surface-output, pos: [0, 0]}}
+  - {{id: 2, kind: sample-texture, pos: [0, 0], mip: lod, ty: {ty}, defaults: {{uv: 'vec2f(0.25, 0.25)', lod: '1.0'}}}}
+  - {{id: 3, pos: [0, 0], {object_node}}}
+  - {{id: 4, kind: reroute, pos: [0, 0]}}
+edges:
+  - {{from_node: 2, from_port: 0, to_node: 1, to_port: 0}}
+  - {{from_node: 3, from_port: 0, to_node: 4, to_port: 0}}
+  - {{from_node: 4, from_port: 0, to_node: 2, to_port: 3}}
+"#
+    )).unwrap()
+}
+
+fn executable_wgsl(source: &str) -> Vec<&str> {
+    // The generator includes serialized edge/node counts in a diagnostic
+    // comment even when the extra nodes/edges do not emit any code.
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect()
+}
+
+#[test]
+fn sample_texture_asset_2d_role_lod_legacy_and_wgsl() {
+    let source_node = "kind: texture-asset-2d, path: textures/map.ktx2, role: material-data";
+    let graph = sample_texture_with_object(source_node, "default");
+    let round_trip = ShaderGraph::from_gsg_str(&graph.to_gsg_string().unwrap()).unwrap();
+    assert_eq!(
+        round_trip.to_gsg_string().unwrap(),
+        graph.to_gsg_string().unwrap()
+    );
+    let mut baked = graph.clone();
+    let missing = super::super::params::bake_texture_assets(&mut baked, &mut |path, role| {
+        assert_eq!(path, "textures/map.ktx2");
+        assert_eq!(role, SgTextureObj::MaterialData);
+        Some(13)
+    });
+    assert!(missing.is_empty());
+    let src = fragment_source(MESH_WGSL, Some(&baked)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(
+        src.contains(
+            "textureSampleLevel(material_data_tex, material_sampler, vec2f(0.25, 0.25), 13, 1.0)"
+        ),
+        "{src}"
+    );
+    let missing = fragment_source(MESH_WGSL, Some(&graph)).unwrap();
+    assert!(missing.contains("vec4f(1.0, 0.0, 1.0, 1.0)"));
+    let mut legacy = graph;
+    legacy.edges.retain(|e| e.to_node != 2);
+    let direct = fragment_source(MESH_WGSL, Some(&legacy)).unwrap();
+    validate_wgsl(&direct).unwrap();
+    assert!(direct.contains("textureSampleLevel(material_tex, material_sampler, vec2f(0.25, 0.25), i32(object.info.w + 0.5), 1.0)"), "{direct}");
+    // A disconnected object reference doesn't alter the old shader expression.
+    legacy.nodes.retain(|n| n.id <= 2);
+    legacy.edges.retain(|e| e.to_node <= 2);
+    let without_disconnected = fragment_source(MESH_WGSL, Some(&legacy)).unwrap();
+    assert_eq!(
+        executable_wgsl(&direct),
+        executable_wgsl(&without_disconnected)
+    );
+    let color_normal = sample_texture_with_object(
+        "kind: texture-asset-2d, path: textures/map.ktx2, role: material-color",
+        "normal",
+    );
+    let error = fragment_source(MESH_WGSL, Some(&color_normal)).unwrap_err();
+    assert!(error.to_string().contains("Texture2D"), "{error}");
+    let data_normal = sample_texture_with_object(source_node, "normal");
+    let mut baked_normal = data_normal;
+    assert!(
+        super::super::params::bake_texture_assets(&mut baked_normal, &mut |_, _| Some(13))
+            .is_empty()
+    );
+    let src_normal = fragment_source(MESH_WGSL, Some(&baked_normal)).unwrap();
+    validate_wgsl(&src_normal).unwrap();
+    assert_ne!(src_normal, src);
+}
+
+#[test]
+fn sample_texture_asset_parameter_override_uses_same_graph_and_checks_shape() {
+    use std::collections::BTreeMap;
+    let g = sample_texture_with_object("kind: texture-asset-parameter, name: Map", "default");
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(
+        src.contains("textureSampleLevel(material_tex")
+            && src.contains("textureSampleLevel(material_data_tex")
+    );
+    let mut lookup = |path: &str| match path {
+        "textures/default.ktx2" => Some((3, false)),
+        "textures/replaced.ktx2" => Some((8, true)),
+        _ => None,
+    };
+    let default = super::super::params::params_page_with_texture_shapes(
+        &g,
+        &mut lookup,
+        &BTreeMap::new(),
+        &mut |_, _| true,
+    );
+    let overrides = BTreeMap::from([(
+        "Map".into(),
+        SgParamValue::Texture(SgTexture {
+            path: "textures/replaced.ktx2".into(),
+            ..Default::default()
+        }),
+    )]);
+    let replaced = super::super::params::params_page_with_texture_shapes(
+        &g,
+        &mut lookup,
+        &overrides,
+        &mut |id, data| id == 8 && data,
+    );
+    let denied = super::super::params::params_page_with_texture_shapes(
+        &g,
+        &mut lookup,
+        &overrides,
+        &mut |_, _| false,
+    );
+    assert_eq!(&default.0[..3], &[3.0, 0.0, 0.0]);
+    assert_eq!(&replaced.0[..3], &[8.0, 1.0, 0.0]);
+    assert_eq!(denied.0[2], 1.0);
+    assert!(!denied.1.is_empty());
+    assert_ne!(default.2, replaced.2);
+    assert_eq!(src, fragment_source(MESH_WGSL, Some(&g)).unwrap());
+}
+
+#[test]
+fn sample_texture_asset_ignores_stale_value_wires_and_open_reroutes() {
+    // VolumePosition would be rejected in a Surface graph if the now-valid
+    // old number/gradient port accidentally made it reachable.
+    let broken = sample_texture_with_object("kind: volume-position", "default");
+    let mut disconnected = broken.clone();
+    disconnected.edges.retain(|e| e.to_node != 2);
+    let source = fragment_source(MESH_WGSL, Some(&disconnected)).unwrap();
+    let stale = fragment_source(MESH_WGSL, Some(&broken)).unwrap();
+    assert_eq!(executable_wgsl(&source), executable_wgsl(&stale));
+    let mut orphan = broken;
+    orphan.edges.retain(|e| e.to_node != 4);
+    let open = fragment_source(MESH_WGSL, Some(&orphan)).unwrap();
+    assert_eq!(executable_wgsl(&source), executable_wgsl(&open));
+    let incorrect_resource =
+        sample_texture_with_object("kind: texture-object, obj: material-color", "default");
+    let error = fragment_source(MESH_WGSL, Some(&incorrect_resource)).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            SgError::TypeMismatch {
+                want: SgType::TextureAsset2D,
+                got: SgType::Texture2DArray,
+                ..
+            }
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn migrated_texture_property_preserves_legacy_sampler_and_missing_fallback() {
+    fn sample_lines(src: &str) -> Vec<&str> {
+        src.lines()
+            .filter(|line| line.trim_start().starts_with("let sg2_"))
+            .collect()
+    }
+    let upgraded = sample_texture_with_object(
+        "kind: texture-asset-parameter, name: Map, legacy_clamp: true",
+        "default",
+    );
+    let mut old = upgraded.clone();
+    old.nodes.retain(|n| n.id <= 2);
+    old.edges.retain(|e| e.to_node == 1);
+    old.nodes.iter_mut().find(|n| n.id == 2).unwrap().kind = SgNodeKind::ParamTexture {
+        name: "Map".into(),
+        clamp: true,
+        mip: SgMipMode::Lod,
+    };
+    let legacy_src = fragment_source(MESH_WGSL, Some(&old)).unwrap();
+    let newer_src = fragment_source(MESH_WGSL, Some(&upgraded)).unwrap();
+    validate_wgsl(&legacy_src).unwrap();
+    validate_wgsl(&newer_src).unwrap();
+    assert!(sample_lines(&legacy_src)
+        .iter()
+        .all(|l| l.contains("material_sampler_clamp")));
+    assert_eq!(
+        sample_lines(&legacy_src),
+        sample_lines(&newer_src),
+        "migration must keep legacy clamp priority and fallback for existing overrides"
+    );
+}
+
+#[test]
+fn legacy_texture_migration_preserves_surface_repo_graphs() {
+    for (yaml, expected) in [
+        (
+            include_str!("../../../../../assets/materials/Tile/tile_blend.gsg"),
+            6,
+        ),
+        (
+            include_str!(
+                "../../../../../assets/shader_graphs/examples/example_foliage_surface.gsg"
+            ),
+            1,
+        ),
+    ] {
+        let old = ShaderGraph::from_gsg_str(yaml).unwrap();
+        let old_src = fragment_source(MESH_WGSL, Some(&old)).unwrap();
+        validate_wgsl(&old_src).unwrap();
+        let mut next = old.clone();
+        assert_eq!(next.migrate_legacy_texture_properties(), expected);
+        assert_eq!(next.params, old.params);
+        for node in &old.nodes {
+            let upgraded = next.nodes.iter().find(|n| n.id == node.id).unwrap();
+            assert_eq!(node.pos, upgraded.pos);
+            assert_eq!(node.defaults, upgraded.defaults);
+        }
+        assert!(old.edges.iter().all(|edge| next.edges.contains(edge)));
+        let migrated_yaml = next.to_gsg_string().unwrap();
+        let mut round_trip = ShaderGraph::from_gsg_str(&migrated_yaml).unwrap();
+        assert_eq!(round_trip.migrate_legacy_texture_properties(), 0);
+        assert_eq!(round_trip.to_gsg_string().unwrap(), migrated_yaml);
+        let upgraded_src = fragment_source(MESH_WGSL, Some(&round_trip)).unwrap();
+        validate_wgsl(&upgraded_src).unwrap();
+        let lines = |source: &str| {
+            let mut lines: Vec<_> = executable_wgsl(source)
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            // The six new semantic dependencies can reorder independent lets;
+            // both modules validate and every emitted expression must match.
+            lines.sort_unstable();
+            lines
+        };
+        assert_eq!(lines(&old_src), lines(&upgraded_src));
+    }
+}
+
+#[test]
+fn legacy_texture_migration_handles_nested_graphs_and_stale_mip_wires() {
+    let source = r#"version: 3
+kind: surface
+name: Nested texture
+params:
+  - {name: Map, default: {path: textures/selected.ktx2, tiling: [2, 3], offset: [0.25, 0.125]}}
+  - {name: Value, default: 1.0}
+nodes:
+  - {id: 1, kind: surface-output, pos: [0, 0]}
+  - {id: 2, kind: param-texture, pos: [100, 100], name: Map, mip: lod, clamp: true, defaults: {lod: '0.5'}}
+  - {id: 3, kind: constant-scalar, pos: [0, 0], value: 1.0}
+  - {id: 4, kind: param-texture, pos: [0, 0], name: Value}
+edges:
+  - {from_node: 2, from_port: 5, to_node: 1, to_port: 0}
+  - {from_node: 3, from_port: 0, to_node: 2, to_port: 3}
+subgraphs:
+  - id: 80
+    name: Inner
+    nodes:
+      - {id: 90, kind: param-texture, name: Map, mip: bias, pos: [50, 70]}
+    edges: []
+"#;
+    let mut g = ShaderGraph::from_gsg_str(source).unwrap();
+    let before = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    assert_eq!(g.migrate_legacy_texture_properties(), 2);
+    assert!(matches!(g.nodes[3].kind, SgNodeKind::ParamTexture { .. }));
+    let root_asset = g
+        .nodes
+        .iter()
+        .find(|n| {
+            matches!(
+                &n.kind,
+                SgNodeKind::TextureAssetParameter {
+                    legacy_clamp: Some(true),
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    assert!(root_asset.id > 90);
+    let at_texture: Vec<_> = g
+        .edges
+        .iter()
+        .filter(|e| e.to_node == 2 && e.to_port == 3)
+        .collect();
+    assert_eq!(at_texture.len(), 1);
+    assert_eq!(at_texture[0].from_node, root_asset.id);
+    let inner_asset = g.subgraphs[0].nodes.last().unwrap();
+    assert_ne!(root_asset.id, inner_asset.id);
+    assert_eq!(g.subgraphs[0].edges[0].from_node, inner_asset.id);
+    assert_eq!(g.subgraphs[0].edges[0].to_node, 90);
+    let after = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    assert_eq!(executable_wgsl(&before), executable_wgsl(&after));
+
+    let mut unsupported = ShaderGraph::from_gsg_str(source).unwrap();
+    unsupported.kind = SgKind::Glass;
+    let before = unsupported.to_gsg_string().unwrap();
+    assert_eq!(unsupported.migrate_legacy_texture_properties(), 0);
+    assert_eq!(before, unsupported.to_gsg_string().unwrap());
+}
+
+#[test]
+fn literal_constant_nodes_keep_value_type_and_round_trip_without_blackboard() {
+    let source = r#"version: 3
+kind: surface
+name: Node constants
+nodes:
+  - {id: 1, kind: surface-output, pos: [0, 0]}
+  - {id: 2, kind: literal-constant, pos: [0, 0], value: [0.2, 0.3, 0.4, 0.7]}
+  - {id: 3, kind: literal-constant, pos: [0, 0], value: [0.1, 0.2, 0.3]}
+  - {id: 4, kind: literal-constant, pos: [0, 0], value: true}
+  - {id: 5, kind: branch, pos: [0, 0]}
+edges:
+  - {from_node: 3, from_port: 0, to_node: 1, to_port: 0}
+  - {from_node: 2, from_port: 0, to_node: 5, to_port: 1}
+  - {from_node: 2, from_port: 0, to_node: 5, to_port: 2}
+  - {from_node: 4, from_port: 0, to_node: 5, to_port: 0}
+  - {from_node: 5, from_port: 0, to_node: 1, to_port: 4}
+"#;
+    let graph = ShaderGraph::from_gsg_str(source).unwrap();
+    assert!(graph.consts.is_empty());
+    assert_eq!(graph.nodes[1].kind.outputs(), &[SgType::Vec4]);
+    assert_eq!(graph.nodes[2].kind.outputs(), &[SgType::Vec3]);
+    assert_eq!(graph.nodes[3].kind.outputs(), &[SgType::Bool]);
+    let wgsl = fragment_source(MESH_WGSL, Some(&graph)).unwrap();
+    validate_wgsl(&wgsl).unwrap();
+    assert!(wgsl.contains("vec4f(0.2, 0.3, 0.4, 0.7)"));
+    let yaml = graph.to_gsg_string().unwrap();
+    assert!(!yaml.contains("consts:"));
+    let reloaded = ShaderGraph::from_gsg_str(&yaml).unwrap();
+    assert_eq!(reloaded.to_gsg_string().unwrap(), yaml);
+}

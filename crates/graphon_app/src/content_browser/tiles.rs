@@ -1022,6 +1022,7 @@ fn shader_graph_tile(
                                         &mut |p| textures_data.id_of(p),
                                         &mut |_| None,
                                     );
+                                    world.bake_texture_asset_nodes(&mut baked);
                                     session.browser.sg_preview_requests.push(SgPreviewRequest {
                                         uid: u,
                                         key: k.to_string(),

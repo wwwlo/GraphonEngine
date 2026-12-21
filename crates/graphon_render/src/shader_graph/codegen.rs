@@ -52,7 +52,7 @@ pub(crate) fn zero_expr(t: SgType) -> String {
         // Текстурный пин без ребра — пусто: у хэндла нет универсального
         // дефолта; вызов с непоключённым текст-аргументом отвергается
         // валидацией (check_reachable), не молчаливым мусором.
-        SgType::Texture2DArray => String::new(),
+        SgType::Texture2DArray | SgType::TextureAsset2D => String::new(),
         // Непоключённый мат-пин — единичная матрица (нейтраль для умножения).
         SgType::Matrix4 => "mat4x4f(1.0, 0.0, 0.0, 0.0, \
              0.0, 1.0, 0.0, 0.0, \
@@ -333,6 +333,7 @@ fn output_reachable(flat: &ShaderGraph) -> HashSet<u64> {
                 | SgNodeKind::FunctionOutput { .. }
         )
     };
+    let incoming = flat.incoming();
     let mut seen = HashSet::new();
     let mut stack: Vec<u64> = flat
         .nodes
@@ -344,7 +345,11 @@ fn output_reachable(flat: &ShaderGraph) -> HashSet<u64> {
         if !seen.insert(id) {
             continue;
         }
-        for e in flat.edges.iter().filter(|e| e.to_node == id) {
+        for e in flat
+            .edges
+            .iter()
+            .filter(|e| e.to_node == id && incoming.contains_key(&(id, e.to_port)))
+        {
             stack.push(e.from_node);
         }
     }
@@ -2327,7 +2332,10 @@ fn emit_body<'g>(
                 // Хэндл-тип (текстура-объект, волна «Texture2D-пины»): let
                 // хэндла в WGSL невалиден — значение инлайнится в
                 // потребителей через src_expr (механика SamplerState).
-                if matches!(ctx.out_type(id, out_port as u32), SgType::Texture2DArray) {
+                if matches!(
+                    ctx.out_type(id, out_port as u32),
+                    SgType::Texture2DArray | SgType::TextureAsset2D
+                ) {
                     continue;
                 }
                 let expr = ctx.out_expr(id, out_port)?;
@@ -2717,7 +2725,7 @@ impl<'g> Codegen<'g> {
         let reachable =
             Self::collect_reachable(&nodes, &incoming, output_id, &statics, prune_ports)?;
         let (dependents, loops, branches) = Self::build_topo(&nodes, &incoming, &reachable)?;
-        Self::check_reachable(graph, &nodes, &reachable, &params, stage, host)?;
+        Self::check_reachable(graph, &nodes, &incoming, &reachable, &params, stage, host)?;
         Self::assemble(
             graph,
             nodes,
@@ -2793,6 +2801,7 @@ impl<'g> Codegen<'g> {
         Self::check_reachable(
             graph,
             &nodes,
+            &incoming,
             &reachable,
             &params,
             SgStage::Vertex,
@@ -3634,6 +3643,7 @@ impl<'g> Codegen<'g> {
     fn check_reachable(
         graph: &ShaderGraph,
         nodes: &BTreeMap<u64, &'g SgNode>,
+        incoming: &HashMap<(u64, u32), SgEdge>,
         reachable: &BTreeSet<u64>,
         params: &[(&str, SgParamType, u32)],
         stage: SgStage,
@@ -3663,7 +3673,7 @@ impl<'g> Codegen<'g> {
             let (Some(src), Some(dst)) = (nodes.get(&e.from_node), nodes.get(&e.to_node)) else {
                 continue;
             };
-            if !reachable.contains(&e.to_node) {
+            if !reachable.contains(&e.to_node) || !incoming.contains_key(&(e.to_node, e.to_port)) {
                 continue;
             }
             // Рерут-источник: его статическая таблица — Scalar-заглушка, а
@@ -3683,8 +3693,7 @@ impl<'g> Codegen<'g> {
                 if matches!(nodes[&e.to_node].kind, SgNodeKind::Reroute) {
                     continue;
                 }
-                let resource =
-                    |t: SgType| matches!(t, SgType::SamplerState | SgType::Texture2DArray);
+                let resource = SgType::is_resource;
                 if resource(o) != resource(decl.ty) || (resource(o) && o != decl.ty) {
                     return Err(SgError::TypeMismatch {
                         node: e.to_node,
@@ -3699,7 +3708,20 @@ impl<'g> Codegen<'g> {
             let kind = &nodes[&id].kind;
             // Стадия/класс ноды против стадии кодогенерации (SG15/SG18b):
             // ошибка здесь, а не невнятный текст naga на ровно том же месте.
-            let reason = if stage == SgStage::Vertex {
+            let reason = if matches!(
+                kind,
+                SgNodeKind::TextureAsset2D { .. }
+                    | SgNodeKind::BakedTextureAsset2D { .. }
+                    | SgNodeKind::TextureAssetParameter { .. }
+            ) {
+                if matches!(class, SgKind::Surface | SgKind::MaterialPass)
+                    && graph.kind != SgKind::Function
+                {
+                    None
+                } else {
+                    Some("ссылка Texture2D доступна в Surface/MaterialPass, не является аргументом .gsf".into())
+                }
+            } else if stage == SgStage::Vertex {
                 // Vertex-цепочка: строгий whitelist — производные (textureSample,
                 // dpdx) в vertex запрещены WGSL, экранных ресурсов у vs нет.
                 // Исключение — текстурные ноды с мип-режимом LOD: эмитят
@@ -4112,6 +4134,11 @@ impl<'g> Codegen<'g> {
                     return Err(SgError::BadConstant { node: id });
                 }
                 SgNodeKind::ConstantVec2 { value } if value.iter().any(|v| !v.is_finite()) => {
+                    return Err(SgError::BadConstant { node: id });
+                }
+                SgNodeKind::LiteralConstant { value }
+                    if super::catalog::literal_value_expr(value).is_none() =>
+                {
                     return Err(SgError::BadConstant { node: id });
                 }
                 // Градиент (SG26d): минимум 2 ключа (иначе кусочная схема
@@ -4608,8 +4635,7 @@ impl<'g> Codegen<'g> {
                 // строгое равенство типов: сплат/коэрсия к хэндлу
                 // бессмысленны, попытка — честная ошибка, а не мусорный
                 // WGSL на ровном месте.
-                let resource =
-                    |t: SgType| matches!(t, SgType::SamplerState | SgType::Texture2DArray);
+                let resource = SgType::is_resource;
                 if resource(port.ty) || resource(got) {
                     return if got == port.ty {
                         Ok(src)
@@ -4796,8 +4822,217 @@ impl<'g> Codegen<'g> {
         })
     }
 
+    /// Shared by old ParamTexture and a freshly migrated 2D reference.
+    fn legacy_param_texture_sample(
+        &self,
+        id: u64,
+        name: &str,
+        clamp: bool,
+        mip: SgMipMode,
+        out_port: usize,
+    ) -> Result<String, SgError> {
+        let i = self.param_slot(name, id)?;
+        let node = self.node(id);
+        let ports = node.kind.inputs();
+        let uv = self.input_expr(id, &ports[0])?;
+        // Трансформ UV (Tiling/Offset материала): строка трансформов
+        // по слоту параметра — tiling .xy, offset .zw; нейтральные
+        // [1,1]/[0,0] не меняют uv (старые материалы).
+        let tt = SG_TEX_TRANSFORM_BASE + i;
+        let uv = format!("({uv} * sg_params.data[{tt}].xy + sg_params.data[{tt}].zw)");
+        // Строка параметра: x = слой (положительный), y = 1 — карта
+        // в ЛИНЕЙНОМ data-массиве (44b), 0 — в цветном sRGB. Оба
+        // сэмпла обязаны выполняться (textureSample в uniform
+        // control flow), поэтому слой КАЖДОЙ ветки клампится к
+        // числу слоёв СВОЕГО массива: мёртвая ветка с слоем из
+        // чужой библиотеки уходит за границу массива (undefined
+        // поведение, 2026-10-26 — гасило материал и тень).
+        // Сэмплер (SG26e): подключённый SamplerState (порт «sampler»)
+        // — статический пресет; без ребра — хинт декларации параметра
+        // (единый сэмплинг всех нод параметра); без хинта — clamp ?
+        // ClampToEdge : общий; вне material-пути (post/compute) —
+        // linear_sampler. Невалидная комбинация хинта отсечена
+        // валидацией build_param_tables — unwrap недостижим.
+        let smp = if self.incoming.contains_key(&(id, 1)) {
+            self.input_expr(id, &ports[1])?
+        } else if let Some(h) = self.sampler_hints.get(name) {
+            h.preset_name().unwrap_or(self.sampler).to_string()
+        } else if clamp && self.sampler == "material_sampler" {
+            "material_sampler_clamp".to_string()
+        } else {
+            self.sampler.to_string()
+        };
+        // Порты мип-режима — хвост после «sampler» ([lod] | [bias] |
+        // [ddx, ddy]; при Standard пуст).
+        let mut extra = Vec::new();
+        for p in ports[2..].iter().filter(|p| p.ty != SgType::TextureAsset2D) {
+            extra.push(self.input_expr(id, p)?);
+        }
+        let layer_tr = format!(
+            "min(i32(sg_params.data[{i}].x + 0.5), i32(textureNumLayers(material_tex)) - 1)"
+        );
+        let layer_td = format!(
+            "min(i32(sg_params.data[{i}].x + 0.5), i32(textureNumLayers(material_data_tex)) - 1)"
+        );
+        let sample = format!(
+            "select({tr}, {td}, sg_params.data[{i}].y > 0.5)",
+            tr = crate::shader_graph::catalog::tex_sample(
+                "material_tex",
+                &smp,
+                &uv,
+                &layer_tr,
+                mip,
+                &extra,
+            ),
+            td = crate::shader_graph::catalog::tex_sample(
+                "material_data_tex",
+                &smp,
+                &uv,
+                &layer_td,
+                mip,
+                &extra,
+            ),
+        );
+        Ok(crate::shader_graph::catalog::tex_out(&sample, out_port))
+    }
+
+    /// Texture2D edges carry semantic references, so no opaque handle or
+    /// value/draw binding is emitted for their producer. Follow reroutes only.
+    fn sample_asset_2d(&self, id: u64, out: usize) -> Result<Option<String>, SgError> {
+        use super::catalog::{tex_out, tex_sample};
+        let node = self.node(id);
+        let SgNodeKind::SampleTexture { mip, ty, .. } = &node.kind else {
+            return Ok(None);
+        };
+        let ports = node.kind.inputs();
+        let texture_port = (ports.len() - 1) as u32;
+        let mut edge = self.incoming.get(&(id, texture_port));
+        let mut depth = 0;
+        while let Some(wire) = edge {
+            if !matches!(self.node(wire.from_node).kind, SgNodeKind::Reroute) {
+                break;
+            }
+            depth += 1;
+            if depth > self.nodes.len() {
+                return Err(SgError::Cycle {
+                    node: wire.from_node,
+                });
+            }
+            edge = self.incoming.get(&(wire.from_node, 0));
+        }
+        let Some(edge) = edge else { return Ok(None) };
+        let producer = self.node(edge.from_node);
+        let mut uv = self.input_expr(id, &ports[0])?;
+        let mut sampler = self.input_expr(id, &ports[1])?;
+        let extras = ports[2..texture_port as usize]
+            .iter()
+            .map(|p| self.input_expr(id, p))
+            .collect::<Result<Vec<_>, _>>()?;
+        let normal = *ty == SgTexType::Normal;
+        let decode = |sample: &str| node.kind.decode_texture_sample(sample, out);
+        let missing = tex_out("vec4f(1.0, 0.0, 1.0, 1.0)", out);
+        let role_texture = |data: bool| {
+            if data {
+                "material_data_tex"
+            } else {
+                "material_tex"
+            }
+        };
+        let baked = |layer: u32, role: SgTextureObj| -> Result<Option<String>, SgError> {
+            let data = role == SgTextureObj::MaterialData;
+            if normal && !data {
+                return Err(SgError::NodeKindForbidden {
+                    node: id,
+                    reason: "для типа «Нормаль» подключите Texture2D с ролью Data".into(),
+                });
+            }
+            if layer == crate::textures::MISSING_TEXTURE_LAYER {
+                return Ok(Some(missing.clone()));
+            }
+            let sampler = if sampler.is_empty() {
+                "material_sampler"
+            } else {
+                &sampler
+            };
+            Ok(Some(decode(&tex_sample(
+                role_texture(data),
+                sampler,
+                &uv,
+                &layer.to_string(),
+                *mip,
+                &extras,
+            ))))
+        };
+        match &producer.kind {
+            SgNodeKind::BakedTextureAsset2D { layer, role } => baked(*layer, *role),
+            // Authored graphs can be validated before the runtime resolves files.
+            SgNodeKind::TextureAsset2D { role, .. } => {
+                baked(crate::textures::MISSING_TEXTURE_LAYER, *role)
+            }
+            SgNodeKind::TextureAssetParameter { name, legacy_clamp } => {
+                if !self.params.iter().any(|(param, ty, count)| {
+                    *param == name && *ty == SgParamType::Texture && *count == 1
+                }) {
+                    return Err(SgError::BadParam {
+                        node: producer.id,
+                        name: name.clone(),
+                        reason: "ожидался динамический параметр текстуры Blackboard".into(),
+                    });
+                }
+                if let Some(clamp) = legacy_clamp.filter(|_| !normal) {
+                    return self
+                        .legacy_param_texture_sample(id, name, clamp, *mip, out)
+                        .map(Some);
+                }
+                let slot = self.param_slot(name, producer.id)?;
+                let transform = SG_TEX_TRANSFORM_BASE + slot;
+                uv = format!(
+                    "({uv} * sg_params.data[{transform}].xy + sg_params.data[{transform}].zw)"
+                );
+                if sampler.is_empty() {
+                    sampler = self
+                        .sampler_hints
+                        .get(name)
+                        .and_then(|hint| hint.preset_name())
+                        .unwrap_or(self.sampler)
+                        .to_string();
+                }
+                let sample_role = |data: bool| {
+                    let tex = role_texture(data);
+                    let layer=format!("min(i32(sg_params.data[{slot}].x + 0.5), i32(textureNumLayers({tex})) - 1)");
+                    tex_sample(tex, &sampler, &uv, &layer, *mip, &extras)
+                };
+                let role_test = format!("sg_params.data[{slot}].y > 0.5");
+                let valid = format!("sg_params.data[{slot}].z < 0.5");
+                if normal {
+                    Ok(Some(format!(
+                        "select({missing}, {}, ({valid}) && ({role_test}))",
+                        decode(&sample_role(true))
+                    )))
+                } else {
+                    // Both samples execute in uniform control flow, as in ParamTexture.
+                    let color = sample_role(false);
+                    let data = sample_role(true);
+                    Ok(Some(format!(
+                        "select({missing}, {}, {valid})",
+                        decode(&format!("select({color}, {data}, {role_test})"))
+                    )))
+                }
+            }
+            _ => Err(SgError::TypeMismatch {
+                node: id,
+                port: ports[texture_port as usize].name.clone(),
+                want: SgType::TextureAsset2D,
+                got: self.out_type(edge.from_node, edge.from_port),
+            }),
+        }
+    }
+
     /// Выражение выхода (узел, порт) с проверкой типов входов.
     fn out_expr(&self, id: u64, out_port: usize) -> Result<String, SgError> {
+        if let Some(sample) = self.sample_asset_2d(id, out_port)? {
+            return Ok(sample);
+        }
         let node = self.node(id);
         // Узлы-параметры (SG8): чтение из uniform-страницы кадра. Индекс
         // строки — позиция имени в отсортированной таблице.
@@ -4845,70 +5080,8 @@ impl<'g> Codegen<'g> {
                 let i = self.param_slot(name, id)?;
                 return Ok(format!("sg_params.data[{i}].rgb"));
             }
-            SgNodeKind::ParamTexture {
-                name, clamp, mip, ..
-            } => {
-                let i = self.param_slot(name, id)?;
-                let uv = self.input_expr(id, &node.kind.inputs()[0])?;
-                // Трансформ UV (Tiling/Offset материала): строка трансформов
-                // по слоту параметра — tiling .xy, offset .zw; нейтральные
-                // [1,1]/[0,0] не меняют uv (старые материалы).
-                let tt = SG_TEX_TRANSFORM_BASE + i;
-                let uv = format!("({uv} * sg_params.data[{tt}].xy + sg_params.data[{tt}].zw)");
-                // Строка параметра: x = слой (положительный), y = 1 — карта
-                // в ЛИНЕЙНОМ data-массиве (44b), 0 — в цветном sRGB. Оба
-                // сэмпла обязаны выполняться (textureSample в uniform
-                // control flow), поэтому слой КАЖДОЙ ветки клампится к
-                // числу слоёв СВОЕГО массива: мёртвая ветка с слоем из
-                // чужой библиотеки уходит за границу массива (undefined
-                // поведение, 2026-10-26 — гасило материал и тень).
-                // Сэмплер (SG26e): подключённый SamplerState (порт «sampler»)
-                // — статический пресет; без ребра — хинт декларации параметра
-                // (единый сэмплинг всех нод параметра); без хинта — clamp ?
-                // ClampToEdge : общий; вне material-пути (post/compute) —
-                // linear_sampler. Невалидная комбинация хинта отсечена
-                // валидацией build_param_tables — unwrap недостижим.
-                let smp = if self.incoming.contains_key(&(id, 1)) {
-                    self.input_expr(id, &node.kind.inputs()[1])?
-                } else if let Some(h) = self.sampler_hints.get(name) {
-                    h.preset_name().unwrap_or(self.sampler).to_string()
-                } else if *clamp && self.sampler == "material_sampler" {
-                    "material_sampler_clamp".to_string()
-                } else {
-                    self.sampler.to_string()
-                };
-                // Порты мип-режима — хвост после «sampler» ([lod] | [bias] |
-                // [ddx, ddy]; при Standard пуст).
-                let mut extra = Vec::new();
-                for p in &node.kind.inputs()[2..] {
-                    extra.push(self.input_expr(id, p)?);
-                }
-                let layer_tr = format!(
-                    "min(i32(sg_params.data[{i}].x + 0.5), i32(textureNumLayers(material_tex)) - 1)"
-                );
-                let layer_td = format!(
-                    "min(i32(sg_params.data[{i}].x + 0.5), i32(textureNumLayers(material_data_tex)) - 1)"
-                );
-                let sample = format!(
-                    "select({tr}, {td}, sg_params.data[{i}].y > 0.5)",
-                    tr = crate::shader_graph::catalog::tex_sample(
-                        "material_tex",
-                        &smp,
-                        &uv,
-                        &layer_tr,
-                        *mip,
-                        &extra,
-                    ),
-                    td = crate::shader_graph::catalog::tex_sample(
-                        "material_data_tex",
-                        &smp,
-                        &uv,
-                        &layer_td,
-                        *mip,
-                        &extra,
-                    ),
-                );
-                return Ok(crate::shader_graph::catalog::tex_out(&sample, out_port));
+            SgNodeKind::ParamTexture { name, clamp, mip } => {
+                return self.legacy_param_texture_sample(id, name, *clamp, *mip, out_port);
             }
             _ => {}
         }
@@ -5142,7 +5315,12 @@ impl<'g> Codegen<'g> {
             self.out_type(id, 0)
         };
         let mut ins = Vec::with_capacity(node.kind.inputs().len());
-        for p in node.kind.inputs() {
+        for p in node
+            .kind
+            .inputs()
+            .into_iter()
+            .filter(|p| p.ty != SgType::TextureAsset2D)
+        {
             let expr = self.input_expr(id, &p)?;
             // Полиморфные ноды: скаляры сплатятся до доминирующего типа
             // (для + и − WGSL требует совпадения типов; для * и / — безвредно).
@@ -5541,7 +5719,10 @@ impl<'g> Codegen<'g> {
                 continue;
             }
             for out_port in 0..rn.kind.outputs().len() {
-                if matches!(self.out_type(nid, out_port as u32), SgType::Texture2DArray) {
+                if matches!(
+                    self.out_type(nid, out_port as u32),
+                    SgType::Texture2DArray | SgType::TextureAsset2D
+                ) {
                     continue;
                 }
                 let expr = self.out_expr(nid, out_port)?;

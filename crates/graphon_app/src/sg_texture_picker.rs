@@ -17,6 +17,7 @@ use crate::world::World;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Target {
     Parameter,
+    Asset2d { data: bool },
     Color,
     Normal,
     Environment,
@@ -38,6 +39,7 @@ impl Target {
         use TextureViewDimension::*;
         match self {
             Self::Environment => source == Equirect,
+            Self::Asset2d { .. } => matches!(source, Image2d | Equirect | Grass | Scalar(_, D2)),
             Self::Color | Self::Normal | Self::Parameter => match source {
                 Image2d | Equirect | Grass | Scalar(_, D2) => true,
                 Scalar(_, D2Array) => self == Self::Parameter,
@@ -128,6 +130,7 @@ fn source(world: &World, key: &str, target: Target) -> Option<Source> {
         .filter(|(_, data)| match target {
             Target::Color => !*data,
             Target::Normal => *data,
+            Target::Asset2d { data: wanted } => *data == wanted,
             _ => true,
         })
         .find_map(|(library, _)| {
@@ -201,6 +204,7 @@ fn catalog(world: &World, target: Target) -> Vec<String> {
         }
     }
     keys.into_values()
+        .filter(|key| !matches!(target, Target::Asset2d { .. }) || is_texture_path(key))
         .filter(|key| source(world, key, target).is_some_and(|shape| target.accepts(shape)))
         .collect()
 }
@@ -228,6 +232,28 @@ pub(crate) fn loading(ctx: &egui::Context, key: &str) -> bool {
 
 fn queue(ctx: &egui::Context, update: impl FnOnce(&mut Pending)) {
     ctx.data_mut(|data| update(data.get_temp_mut_or_default(pending_id())));
+}
+
+pub(crate) fn request_asset_2d(ctx: &egui::Context, world: &World, key: &str, data: bool) -> bool {
+    let target = Target::Asset2d { data };
+    if !source(world, key, target).is_some_and(|kind| target.accepts(kind)) {
+        queue(ctx, |pending| {
+            pending
+                .errors
+                .push(format!("{key}: ожидается совместимая одиночная Texture 2D"))
+        });
+        return false;
+    }
+    queue(ctx, |pending| {
+        let request = Load {
+            key: key.into(),
+            target,
+        };
+        if !pending.loads.contains(&request) {
+            pending.loads.push(request);
+        }
+    });
+    true
 }
 
 pub(crate) fn pick_path(
@@ -297,6 +323,7 @@ pub(crate) fn flush(ctx: &egui::Context, world: &mut World) -> Vec<String> {
                 world.load_named_material_texture(&key, crate::texture_import::is_data_map(&key))
             }
             Target::Normal => world.load_named_material_texture(&key, true),
+            Target::Asset2d { data } => world.load_named_material_texture_2d(&key, data),
             Target::Color => world.load_named_material_texture(&key, false),
         };
         match result {

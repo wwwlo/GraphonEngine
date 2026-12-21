@@ -37,6 +37,8 @@ pub enum SgType {
     /// ребра инлайнится в потребителя (механика SamplerState). Продюсер —
     /// нода TextureObject, потребитель — SampleObject / fn-пин.
     Texture2DArray,
+    /// Semantic reference to one material-library 2D asset, not a WGSL resource handle.
+    TextureAsset2D,
 }
 
 impl SgType {
@@ -53,7 +55,15 @@ impl SgType {
             SgType::SamplerState => "sampler",
             SgType::Matrix4 => "mat4x4f",
             SgType::Texture2DArray => "texture_2d_array<f32>",
+            SgType::TextureAsset2D => "Texture2D",
         }
+    }
+
+    pub fn is_resource(self) -> bool {
+        matches!(
+            self,
+            Self::SamplerState | Self::Texture2DArray | Self::TextureAsset2D
+        )
     }
 
     /// Число компонент (ширина) — по ней выбирается доминирующий тип.
@@ -64,7 +74,10 @@ impl SgType {
             SgType::Vec2 | SgType::BoolVec2 => 2,
             SgType::Vec3 | SgType::BoolVec3 => 3,
             SgType::Vec4 | SgType::BoolVec4 => 4,
-            SgType::SamplerState | SgType::Matrix4 | SgType::Texture2DArray => 0,
+            SgType::SamplerState
+            | SgType::Matrix4
+            | SgType::Texture2DArray
+            | SgType::TextureAsset2D => 0,
         }
     }
 
@@ -1572,6 +1585,27 @@ pub enum SgNodeKind {
     // ── Текстуры ──
     /// Назначенная объёму 3D-текстура плотности. Только Volume-графы.
     VolumeTexture,
+    /// Asset producer: authored path and explicit logical texture role.
+    #[serde(rename = "texture-asset-2d")]
+    TextureAsset2D {
+        path: String,
+        #[serde(default)]
+        role: SgTextureObj,
+    },
+    /// Snapshot-only form of a TextureAsset2D, retaining logical (not physical) ID.
+    #[serde(rename = "baked-texture-asset-2d")]
+    BakedTextureAsset2D {
+        layer: u32,
+        role: SgTextureObj,
+    },
+    /// Reference the existing dynamic Blackboard texture without sampling it.
+    TextureAssetParameter {
+        name: String,
+        /// Preserves the old ParamTexture sampler and override behavior for
+        /// migrated readers only. New Blackboard sources leave this unset.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        legacy_clamp: Option<bool>,
+    },
     /// Сэмпл альбедо-слоя материала (object.info.w). Вход uv по умолчанию —
     /// UV меша; выходы rgb (vec3, линейный после sRGB-декода) и alpha.
     /// mip — режим выборки ([`SgMipMode`]), порт «sampler» принимает
@@ -1732,6 +1766,10 @@ pub enum SgNodeKind {
     /// UV-сдвиги.
     ConstantVec2 {
         value: [f32; 2],
+    },
+    /// A node-local literal, serialized with the node rather than in Blackboard.
+    LiteralConstant {
+        value: SgParamValue,
     },
     /// Чтение константы графа (SG22e): эмиссия ИМЕНИ — `const` объявлена
     /// шапкой модуля из [`ShaderGraph::consts`]. Тип — из `ty` узла;
@@ -4053,9 +4091,54 @@ impl ShaderGraph {
 
     /// Входящие рёбра: (узел, порт) → источник.
     pub(super) fn incoming(&self) -> HashMap<(u64, u32), SgEdge> {
-        let mut map = HashMap::new();
-        for e in &self.edges {
-            map.insert((e.to_node, e.to_port), *e);
+        let mut map: HashMap<_, _> = self
+            .edges
+            .iter()
+            .map(|edge| ((edge.to_node, edge.to_port), *edge))
+            .collect();
+        // Shader Graph once kept stale numeric mip wires on missing ports.
+        // The newly appended Texture2D port cannot resurrect such sources:
+        // prune them before dependency walks, cycle detection and code emission.
+        let texture_inputs: Vec<_> = self
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                if !matches!(node.kind, SgNodeKind::SampleTexture { .. }) {
+                    return None;
+                }
+                let key = (node.id, (node.kind.inputs().len() - 1) as u32);
+                map.get(&key).copied().map(|edge| (key, edge))
+            })
+            .collect();
+        if texture_inputs.is_empty() {
+            return map;
+        }
+        let nodes: HashMap<_, _> = self.nodes.iter().map(|node| (node.id, node)).collect();
+        let stale = |mut edge: SgEdge| -> bool {
+            for _ in 0..nodes.len() {
+                let Some(node) = nodes.get(&edge.from_node) else {
+                    return false;
+                };
+                if !matches!(node.kind, SgNodeKind::Reroute) {
+                    return node
+                        .kind
+                        .outputs()
+                        .get(edge.from_port as usize)
+                        .is_some_and(|ty| !ty.is_resource());
+                }
+                let Some(next) = map.get(&(node.id, 0)) else {
+                    return true; // An open reroute is equivalent to an unconnected optional pin.
+                };
+                edge = *next;
+            }
+            false // Preserve cycles for the ordinary graph diagnostic.
+        };
+        let removed: Vec<_> = texture_inputs
+            .into_iter()
+            .filter_map(|(key, edge)| stale(edge).then_some(key))
+            .collect();
+        for key in removed {
+            map.remove(&key);
         }
         map
     }
@@ -4068,21 +4151,25 @@ impl ShaderGraph {
     /// Нужна ли декларация sg_params (SG8): узлы-параметры или константы в
     /// uniform-странице (SG17a).
     pub fn params_use(&self) -> bool {
-        self.nodes.iter().any(|n| {
-            matches!(
-                n.kind,
-                SgNodeKind::ParamScalar { .. }
-                    | SgNodeKind::ParamInt { .. }
-                    | SgNodeKind::ParamBool { .. }
-                    | SgNodeKind::ParamVec2 { .. }
-                    | SgNodeKind::ParamVec3 { .. }
-                    | SgNodeKind::ParamColor { .. }
-                    | SgNodeKind::ParamTexture { .. }
-                    | SgNodeKind::ConstantScalar { .. }
-                    | SgNodeKind::ConstantColor { .. }
-                    | SgNodeKind::ConstantVec2 { .. }
-            )
-        })
+        self.nodes
+            .iter()
+            .chain(self.subgraphs.iter().flat_map(|group| &group.nodes))
+            .any(|n| {
+                matches!(
+                    n.kind,
+                    SgNodeKind::ParamScalar { .. }
+                        | SgNodeKind::ParamInt { .. }
+                        | SgNodeKind::ParamBool { .. }
+                        | SgNodeKind::ParamVec2 { .. }
+                        | SgNodeKind::ParamVec3 { .. }
+                        | SgNodeKind::ParamColor { .. }
+                        | SgNodeKind::ParamTexture { .. }
+                        | SgNodeKind::TextureAssetParameter { .. }
+                        | SgNodeKind::ConstantScalar { .. }
+                        | SgNodeKind::ConstantColor { .. }
+                        | SgNodeKind::ConstantVec2 { .. }
+                )
+            })
     }
 }
 

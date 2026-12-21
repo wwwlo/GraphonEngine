@@ -24,16 +24,18 @@ pub struct PanelState {
     /// Параметры графа (SG8): таблица редактируется тулбаром панели,
     /// значения дефолтов — прямо в строках.
     pub params: Vec<shader_graph::SgParam>,
-    /// Константы графа (SG22e): секция «Константы» Blackboard, запекаются
-    /// в шапку WGSL; читаются нодами NamedConst.
+    /// Legacy declarations stay linked to NamedConst readers and WGSL imports.
+    /// Editing a reader changes the shared value without exposing a Blackboard table.
     pub consts: Vec<shader_graph::SgConst>,
     /// Загруженный ассет целиком (SG22e): источник free-полей
     /// (resources/entry/structs/…), которые панель не редактирует, —
     /// [`PanelState::model`] возвращает их из base, иначе сохранение
     /// стирало бы их (панель правит только ноды/params/consts).
     pub base: Option<ShaderGraph>,
-    /// Имя константы с неподтверждённым удалением (SG22e).
-    pub const_confirm_remove: Option<String>,
+    /// Kept separate from Blackboard without expanding the dock layout.
+    pub stage_io_open: bool,
+    pub texture_migration_notice: usize,
+    pub texture_migrate_requested: bool,
     /// Показать сгенерированный WGSL.
     pub wgsl_open: bool,
     /// Показать колонку «Детали» (аналог Details в UE Material Editor).
@@ -154,6 +156,9 @@ pub struct NodeClipboard {
     pub nodes: Vec<SgNode>,
     /// Рёбра, оба конца которых в `nodes`.
     pub edges: Vec<shader_graph::SgEdge>,
+    source: Option<String>,
+    constants: Vec<shader_graph::SgConst>,
+    texture_properties: Vec<shader_graph::SgParam>,
 }
 
 /// Спавн обычной ноды или целой Repeat-зоны. Все пути палитры/меню/DnD идут
@@ -245,7 +250,9 @@ impl Default for PanelState {
             params: Vec::new(),
             consts: Vec::new(),
             base: None,
-            const_confirm_remove: None,
+            stage_io_open: false,
+            texture_migration_notice: 0,
+            texture_migrate_requested: false,
             wgsl_open: false,
             details_open: true,
             blackboard_open: true,
@@ -284,31 +291,35 @@ impl Default for PanelState {
 }
 
 impl PanelState {
-    /// Загрузить ассет в редактор (если ещё не он).
-    pub fn ensure_loaded(&mut self, rel: &str) {
+    /// Return true only when this call successfully opened a different file.
+    pub fn ensure_loaded(&mut self, rel: &str) -> bool {
         // Drill-down функции (волна .gsf-2): панель показывает тело .gsf, а
         // сессия указывает на вызывающий граф — не перезагружать. Чужой
         // файл из браузера — стек сбрасывается, грузится запрошенный.
         if !self.fn_drill.is_empty() {
             let from = self.fn_drill.last().and_then(|f| f.loaded.as_deref());
             if from == Some(rel) || self.loaded.as_deref() == Some(rel) {
-                return;
+                return false;
             }
             self.fn_drill.clear();
             self.fn_reentry.clear();
         }
         if self.loaded.as_deref() == Some(rel) {
-            return;
+            return false;
         }
         let resolved = crate::gltf::resolve_asset_path(rel);
         match std::fs::read_to_string(&resolved)
             .map_err(|e| e.to_string())
             .and_then(|t| ShaderGraph::from_gsg_str(&t).map_err(|e| e.to_string()))
         {
-            Ok(g) => self.load_from(g, rel),
+            Ok(g) => {
+                self.load_from(g, rel);
+                true
+            }
             Err(e) => {
                 log::warn!("шейдер-граф «{rel}»: {e}");
                 self.loaded = Some(rel.to_string());
+                false
             }
         }
     }
@@ -326,6 +337,8 @@ impl PanelState {
     pub(crate) fn load_from(&mut self, g: ShaderGraph, rel: &str) {
         self.load_snarl_from(&g.nodes, &g.edges);
         self.open_subgraph = None;
+        self.texture_migration_notice = 0;
+        self.texture_migrate_requested = false;
         self.name = g.name.clone();
         self.kind = g.kind;
         self.render_state = g.render_state;
@@ -541,6 +554,26 @@ impl PanelState {
         self.dirty = true;
     }
 
+    pub(crate) fn can_migrate_texture_draft(&self) -> bool {
+        matches!(self.kind, SgKind::Surface | SgKind::MaterialPass)
+            && !self.conflict
+            && self
+                .loaded
+                .as_deref()
+                .is_some_and(|rel| rel.ends_with(".gsg"))
+            && (self
+                .snarl
+                .nodes()
+                .any(|n| matches!(n.kind, SgNodeKind::ParamTexture { .. }))
+                || self.base.as_ref().is_some_and(|g| {
+                    g.subgraphs.iter().any(|sub| {
+                        sub.nodes
+                            .iter()
+                            .any(|n| matches!(n.kind, SgNodeKind::ParamTexture { .. }))
+                    })
+                }))
+    }
+
     /// Следующий свободный id ноды: глобально по base (основной список +
     /// все записи подграфов) и snarl — иначе спавн внутри подграфа дал бы
     /// коллизию с id основного списка.
@@ -614,11 +647,80 @@ impl PanelState {
                     .filter(|e| in_sel(e.to_node))
             })
             .collect();
+        let constants = self
+            .consts
+            .iter()
+            .filter(|constant| {
+                nodes.iter().any(|node| {
+                    matches!(&node.kind, SgNodeKind::NamedConst { name, ty }
+                if name == &constant.name && *ty == constant.ty)
+                })
+            })
+            .cloned()
+            .collect();
+        let texture_properties = self.params.iter().filter(|property| nodes.iter().any(|node| {
+            matches!(&node.kind, SgNodeKind::TextureAssetParameter { name, .. } | SgNodeKind::ParamTexture { name, .. }
+                if name == &property.name)
+        })).cloned().collect();
         Some(NodeClipboard {
             kind: self.kind,
             nodes,
             edges,
+            source: self.loaded.clone(),
+            constants,
+            texture_properties,
         })
+    }
+
+    /// Clipboard references from another graph require their declarations.
+    /// Preserve any declaration already used in the destination graph.
+    fn import_clipboard_bindings(
+        &mut self,
+        cb: &NodeClipboard,
+    ) -> (HashMap<String, String>, HashMap<String, String>) {
+        fn next_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+            if !taken(name) {
+                return name.into();
+            }
+            (2..)
+                .map(|i| format!("{name}_{i}"))
+                .find(|n| !taken(n))
+                .unwrap()
+        }
+        let mut constants = HashMap::new();
+        let mut properties = HashMap::new();
+        if self.loaded == cb.source {
+            return (constants, properties);
+        }
+        for source in &cb.constants {
+            if self.consts.contains(source) {
+                continue;
+            }
+            let name = next_name(&source.name, |name| {
+                self.consts.iter().any(|c| c.name == name)
+                    || self.params.iter().any(|p| p.name == name)
+            });
+            constants.insert(source.name.clone(), name.clone());
+            self.consts.push(shader_graph::SgConst {
+                name,
+                ..source.clone()
+            });
+        }
+        for source in &cb.texture_properties {
+            if self.params.contains(source) {
+                continue;
+            }
+            let name = next_name(&source.name, |name| {
+                self.consts.iter().any(|c| c.name == name)
+                    || self.params.iter().any(|p| p.name == name)
+            });
+            properties.insert(source.name.clone(), name.clone());
+            self.params.push(shader_graph::SgParam {
+                name,
+                ..source.clone()
+            });
+        }
+        (constants, properties)
     }
 
     /// Вставить буфер: свежие id (глобальный next_node_id — вставка внутри
@@ -626,6 +728,7 @@ impl PanelState {
     /// позиций, внутренние рёбра; выделение переходит на вставленное.
     fn insert_clipboard(&mut self, cb: &NodeClipboard, offset: egui::Vec2) {
         debug_assert_eq!(cb.kind, self.kind);
+        let (constants, properties) = self.import_clipboard_bindings(cb);
         let mut next = self.next_node_id();
         // SgNode.id → (fresh id, NodeId snarl) — рёбра шьём напрямую.
         let mut id_map: HashMap<u64, (u64, egui_snarl::NodeId)> = HashMap::new();
@@ -634,6 +737,20 @@ impl PanelState {
             let fresh = next;
             next += 1;
             let mut node = n.clone();
+            match &mut node.kind {
+                SgNodeKind::NamedConst { name, .. } => {
+                    if let Some(new_name) = constants.get(name) {
+                        name.clone_from(new_name);
+                    }
+                }
+                SgNodeKind::ParamTexture { name, .. }
+                | SgNodeKind::TextureAssetParameter { name, .. } => {
+                    if let Some(new_name) = properties.get(name) {
+                        name.clone_from(new_name);
+                    }
+                }
+                _ => {}
+            }
             node.id = fresh;
             let pos = egui::Pos2::from(n.pos) + offset;
             node.pos = pos.into();

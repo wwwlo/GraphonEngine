@@ -652,9 +652,9 @@ mod fs_ops;
 mod fs_tests;
 mod icons;
 mod import_params;
-mod texture_import_controls;
 #[cfg(test)]
 pub(crate) mod tests;
+mod texture_import_controls;
 mod tiles;
 
 pub use asset_ops::*;
@@ -966,10 +966,18 @@ impl Browser {
     pub fn invalidate_asset(&mut self, rel: &str) {
         self.listing = None;
         self.mesh_names.remove(rel);
-        if self.params_tex.as_ref().is_some_and(|(key, _, _)| key == rel) {
+        if self
+            .params_tex
+            .as_ref()
+            .is_some_and(|(key, _, _)| key == rel)
+        {
             self.params_tex = None;
         }
-        if self.texture_inspection.as_ref().is_some_and(|(key, _)| key == rel) {
+        if self
+            .texture_inspection
+            .as_ref()
+            .is_some_and(|(key, _)| key == rel)
+        {
             self.texture_inspection = None;
         }
         let generation = self.thumb_generations.get(rel).copied().unwrap_or(0);
@@ -1562,7 +1570,8 @@ fn browser_body_ui(
             .default_size(250.0)
             .min_size(180.0)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt("asset_params_scroll")
+                egui::ScrollArea::vertical()
+                    .id_salt("asset_params_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| params_ui(ui, world, session, previews));
             });
@@ -2141,6 +2150,7 @@ pub(crate) fn preview_tile_id(
                     // грузим .exr ради иконки — чёрный слой 0.
                     &mut |_| None,
                 );
+                world.bake_texture_asset_nodes(&mut g);
                 browser
                     .sg_preview_requests
                     .push(SgPreviewRequest { graph: g, ..req });

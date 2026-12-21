@@ -305,8 +305,11 @@ fn details_graph_ui(
                     ui.horizontal(|ui| {
                         ui.label("Текстура");
                         *changed |= pick_path(
-                            ui, egui::Id::new(("sg_res_tex", &r.name)), world,
-                            &mut r.texture, TextureTarget::Free(binding),
+                            ui,
+                            egui::Id::new(("sg_res_tex", &r.name)),
+                            world,
+                            &mut r.texture,
+                            TextureTarget::Free(binding),
                             TextureOptions::optional("—", "— (заглушка)"),
                         );
                     });
@@ -319,10 +322,20 @@ fn details_graph_ui(
                 // Keep the explicit load: mode and target: bindings available.
                 ui.horizontal(|ui| {
                     let is_array = r.ty.contains("_array") || r.ty.contains("cube");
-                    ui.label(if is_array { "Слои (;)" } else { "Путь / цель" });
-                    let edit = ui.add(egui::TextEdit::singleline(&mut r.texture)
-                        .hint_text(if is_array { "путь;путь;…" } else { "assets/… / target:UID:имя" })
-                        .desired_width(150.0));
+                    ui.label(if is_array {
+                        "Слои (;)"
+                    } else {
+                        "Путь / цель"
+                    });
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut r.texture)
+                            .hint_text(if is_array {
+                                "путь;путь;…"
+                            } else {
+                                "assets/… / target:UID:имя"
+                            })
+                            .desired_width(150.0),
+                    );
                     if edit.lost_focus() {
                         let trimmed = r.texture.trim();
                         if trimmed.len() != r.texture.len() {
@@ -512,6 +525,7 @@ fn type_label(t: SgType) -> &'static str {
         SgType::SamplerState => "sampler",
         SgType::Matrix4 => "mat4",
         SgType::Texture2DArray => "tex2darr",
+        SgType::TextureAsset2D => "Texture 2D",
     }
 }
 
@@ -577,6 +591,46 @@ fn normal_space_row(ui: &mut egui::Ui, node_id: u64, space: &mut SgNormalSpace) 
             })
             .response
     })
+}
+
+pub(crate) fn preserve_sample_mip_wires(
+    snarl: &mut egui_snarl::Snarl<SgNode>,
+    idx: egui_snarl::NodeId,
+    previous: SgMipMode,
+) {
+    let Some(node) = snarl.get_node(idx) else {
+        return;
+    };
+    let SgNodeKind::SampleTexture { mip, ty, space } = node.kind else {
+        return;
+    };
+    if mip == previous {
+        return;
+    }
+    let before = SgNodeKind::SampleTexture {
+        mip: previous,
+        ty,
+        space,
+    }
+    .inputs();
+    let after = node.kind.inputs();
+    let wires: Vec<_> = snarl
+        .wires()
+        .filter(|(_, to)| to.node == idx && to.input >= 2)
+        .collect();
+    for (from, to) in &wires {
+        snarl.disconnect(*from, *to);
+    }
+    for (from, to) in wires {
+        if let Some(port) = before.get(to.input) {
+            if let Some(input) = after
+                .iter()
+                .position(|next| next.name == port.name && next.ty == port.ty)
+            {
+                snarl.connect(from, egui_snarl::InPinId { node: idx, input });
+            }
+        }
+    }
 }
 
 /// Repeat имеет компактные порты: у Input стабилен index=0, у Output —
@@ -709,6 +763,8 @@ fn details_node_ui(
     let vec2_params = by_ty(shader_graph::SgParamType::Vec2);
     let vec3_params = by_ty(shader_graph::SgParamType::Vec3);
     let color_params = by_ty(shader_graph::SgParamType::Color);
+    let asset_params =
+        param_names(&|p| !p.is_static && p.default.ty() == shader_graph::SgParamType::Texture);
     let texture_params = by_ty(shader_graph::SgParamType::Texture);
     let static_params = param_names(&|p| p.is_static);
 
@@ -735,6 +791,7 @@ fn details_node_ui(
     // SG25: структурная правка цикла (каналы/cont) из «Свойств» —
     // применяется после закрытия заёма snarl снятием мёртвых рёбер.
     let mut repeat_shape: Option<(u64, u32, u32, bool, bool)> = None;
+    let mut sample_mip_before = None;
     egui::CollapsingHeader::new("Свойства")
         .id_salt(("sg_details_props", node_id))
         .default_open(true)
@@ -751,6 +808,24 @@ fn details_node_ui(
                         ui.add(egui::DragValue::new(value).speed(0.05))
                     }) {
                         *changed = true;
+                    }
+                }
+                SgNodeKind::LiteralConstant { value } => {
+                    let integers = crate::sg_blackboard::int_like(value.ty());
+                    *changed |= crate::sg_blackboard::param_value_ui(
+                        ui, egui::Id::new(("sg_node_literal", node_id)), value,
+                        None, None, integers, None, false,
+                    );
+                }
+                SgNodeKind::NamedConst { name, ty } => {
+                    if let Some(constant) = panel.consts.iter_mut().find(|c| c.name == *name && c.ty == *ty) {
+                        ui.weak("Общее значение для всех нод с этим именем");
+                        *changed |= crate::sg_blackboard::param_value_ui(
+                            ui, egui::Id::new(("sg_legacy_literal", node_id)), &mut constant.value,
+                            None, None, crate::sg_blackboard::int_like(*ty), None, false,
+                        );
+                    } else {
+                        ui.colored_label(crate::sg_blackboard::WARN_AMBER, "Константа не объявлена в этом графе");
                     }
                 }
                 SgNodeKind::MaterialPassOutput { outputs, depth } => {
@@ -1207,8 +1282,43 @@ fn details_node_ui(
                         *changed = true;
                     }
                 }
+                SgNodeKind::TextureAsset2D { path, role } => {
+                    use shader_graph::SgTextureObj::{MaterialColor, MaterialData};
+                    let old_role = *role;
+                    if details_row(ui, "Роль", |ui| {
+                        egui::ComboBox::from_id_salt(("texture_asset_role",node_id))
+                            .selected_text(if old_role == MaterialData { "Data (линейная)" } else { "Color (цвет)" })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(role, MaterialColor, "Color (цвет)");
+                                ui.selectable_value(role, MaterialData, "Data (линейная)");
+                            }).response
+                    }) {
+                        if !path.is_empty() {
+                            crate::sg_texture_picker::request_asset_2d(ui.ctx(), world, path, *role==MaterialData);
+                        }
+                        *changed = true;
+                    }
+                    *changed |= pick_path(ui, egui::Id::new(("texture_asset2d_pick",node_id)), world,
+                        path, TextureTarget::Asset2d { data: *role == MaterialData },
+                        TextureOptions::optional("Выбрать Texture 2D", "Снять назначение"));
+                    if !path.is_empty() {
+                        ui.add(egui::Label::new(path.as_str()).truncate()).on_hover_text(path.as_str());
+                        let lib = if *role==MaterialData {&world.textures_data} else {&world.textures};
+                        if !lib.graph_asset(path).is_some_and(|(texture,_)| texture.is_material_texture_2d())
+                            && !crate::sg_texture_picker::loading(ui.ctx(), path) {
+                            ui.colored_label(crate::sg_blackboard::WARN_AMBER, "Texture 2D отсутствует или несовместима с ролью.");
+                        }
+                    }
+                    ui.weak("Ссылка на ассет. Выборка выполняется нодой «Образец текстуры».");
+                }
+                SgNodeKind::TextureAssetParameter { name, .. } => {
+                    if param_combo(ui,node_id,name,&asset_params,param_desc(name)) { *changed = true; }
+                    ui.weak("Использует тот же параметр Blackboard и оверрайды материала.");
+                }
                 SgNodeKind::SampleTexture { mip, ty, space } => {
+                    let before = *mip;
                     if mip_mode_row(ui, node_id, mip) {
+                        sample_mip_before = Some(before);
                         *changed = true;
                     }
                     // Тип/пространство (SG46e): Normal — слот нормал-карты
@@ -1319,6 +1429,10 @@ fn details_node_ui(
                 }
             }
         });
+
+    if let Some(previous) = sample_mip_before {
+        preserve_sample_mip_wires(&mut panel.snarl, idx, previous);
+    }
 
     // ── Функции (SG19b): вызов/вход/выход ──
     match panel.snarl.get_node(idx).map(|n| n.kind.clone()) {
@@ -1845,6 +1959,89 @@ mod tests {
     use graphon_render::shader_graph::ShaderGraph;
 
     #[test]
+    fn sample_texture_asset_pin_survives_mip_changes_undo_and_redo() {
+        let scratch =
+            std::env::temp_dir().join(format!("ge_sample_texture_mip_{}.gsg", std::process::id()));
+        let rel = scratch.to_str().unwrap().replace('\\', "/");
+        let mut world = crate::world::World::new();
+        let mut session = crate::editor::test_session();
+        let panel = &mut session.shader_panel;
+        panel.ensure_blank();
+        panel.loaded = Some(rel.clone());
+        session.shader_editing = Some(rel.clone());
+        let src = panel.snarl.insert_node(
+            egui::Pos2::ZERO,
+            SgNode::new(
+                72,
+                [0.; 2],
+                SgNodeKind::TextureAsset2D {
+                    path: "textures/map.ktx2".into(),
+                    role: graphon_render::shader_graph::SgTextureObj::MaterialData,
+                },
+            ),
+        );
+        let dst = panel.snarl.insert_node(
+            egui::pos2(150., 0.),
+            SgNode::new(
+                73,
+                [150., 0.],
+                SgNodeKind::SampleTexture {
+                    mip: SgMipMode::Standard,
+                    ty: SgTexType::Default,
+                    space: SgNormalSpace::Tangent,
+                },
+            ),
+        );
+        panel.snarl.connect(
+            egui_snarl::OutPinId {
+                node: src,
+                output: 0,
+            },
+            egui_snarl::InPinId {
+                node: dst,
+                input: 2,
+            },
+        );
+        let port = |p: &PanelState| {
+            let g = p.model();
+            let found: Vec<_> = g
+                .edges
+                .iter()
+                .filter(|x| x.from_node == 72 && x.to_node == 73)
+                .collect();
+            assert_eq!(found.len(), 1);
+            found[0].to_port
+        };
+        let initial = panel.model().to_gsg_string().unwrap();
+        std::fs::write(&scratch, &initial).unwrap();
+        let change = |panel: &mut PanelState, mip| {
+            let before = panel.model().to_gsg_string().unwrap();
+            let previous = panel.snarl[dst].kind.mip_mode();
+            let SgNodeKind::SampleTexture { mip: value, .. } = &mut panel.snarl[dst].kind else {
+                unreachable!()
+            };
+            *value = mip;
+            preserve_sample_mip_wires(&mut panel.snarl, dst, previous);
+            (before, panel.model().to_gsg_string().unwrap())
+        };
+        let (before, after) = change(&mut session.shader_panel, SgMipMode::Gradient);
+        assert_eq!(port(&session.shader_panel), 4);
+        session.push_shader_graph_step(rel.clone(), before, after);
+        let (before, after) = change(&mut session.shader_panel, SgMipMode::Standard);
+        assert_eq!(port(&session.shader_panel), 2);
+        session.push_shader_graph_step(rel, before, after);
+        session.undo(&mut world);
+        assert_eq!(port(&session.shader_panel), 4);
+        session.undo(&mut world);
+        assert_eq!(port(&session.shader_panel), 2);
+        session.redo(&mut world);
+        assert_eq!(port(&session.shader_panel), 4);
+        session.redo(&mut world);
+        assert_eq!(port(&session.shader_panel), 2);
+        let _ = std::fs::remove_file(scratch.with_extension("gsg.meta"));
+        std::fs::remove_file(scratch).unwrap();
+    }
+    #[test]
     fn parse_literals() {
         assert_eq!(parse_literal("0.5"), Some(Lit::Scalar(0.5)));
         assert_eq!(parse_literal(" -1.25 "), Some(Lit::Scalar(-1.25)));
@@ -2151,7 +2348,6 @@ mod tests {
         assert!(t.contains("my_tex"), "имя ресурса: {t}");
         assert!(t.contains("заглушка"), "признак заглушки: {t}");
     }
-
 
     /// SG24b: сжатие тела свободной ноды (аргументы вызова) отрезает
     /// рёбра в исчезнувшие порты — иначе модель получила бы битое ребро.

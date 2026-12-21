@@ -751,6 +751,7 @@ impl World {
                 lib.set_graph_asset(src);
             }
         }
+        self.invalidate_sg_texture_bindings();
         self.refresh_asset_record_in(root, rel);
         self.touch();
         log::info!("реимпорт {rel}: слои обновлены");

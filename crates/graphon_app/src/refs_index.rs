@@ -683,10 +683,11 @@ fn register_uses(index: &mut RefsIndex, rel: &str, mut uses: Vec<String>) {
 /// ссылок нод: ложные срабатывания для сборщика безвредны (файла нет —
 /// предупреждение), а новые типы нод (LoadScene и пр.) покрываются сразу.
 fn asset_strings_from_yaml(text: &str) -> Vec<String> {
-    const EXTS: [&str; 29] = [
+    const EXTS: [&str; 31] = [
         ".png", ".jpg", ".jpeg", ".tga", ".exr", ".hdr", ".wav", ".ogg", ".mp3", ".flac", ".glb",
         ".gltf", ".blend", ".gem", ".ges", ".gesp", ".gsg", ".gmat", ".gdm", ".geb", ".gsf",
-        ".wgsl", ".gean", ".gskel", ".gesk", ".geseq", ".gui", ".guivm", ".guit",
+        ".wgsl", ".gean", ".gskel", ".gesk", ".geseq", ".gui", ".guivm", ".guit", ".ktx2",
+        ".ggrass",
     ];
     fn walk(v: &serde_yaml_ng::Value, out: &mut Vec<String>) {
         match v {
