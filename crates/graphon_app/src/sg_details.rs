@@ -32,6 +32,9 @@ pub fn details_ui(
 ) {
     ui.heading("Детали");
     ui.separator();
+    if panel.blackboard_open && crate::sg_blackboard::property_details_ui(ui, world, panel, changed) {
+        return;
+    }
     let selected: Vec<egui_snarl::NodeId> = panel
         .selected
         .iter()

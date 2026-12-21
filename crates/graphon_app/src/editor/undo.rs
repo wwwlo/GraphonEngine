@@ -106,6 +106,7 @@ pub(crate) enum Command {
         rel: String,
         before: String,
         after: String,
+        label: &'static str,
     },
     /// Правка материала-ассета (43): снапшоты YAML-текста .gmat.
     MaterialAsset {
@@ -2158,7 +2159,17 @@ impl EditorSession {
         before: String,
         after: String,
     ) {
-        self.push(Command::ShaderGraphDraft { rel, before, after });
+        self.push_shader_graph_draft_step(rel, before, after, "Миграция текстур шейдер-графа");
+    }
+
+    pub(crate) fn push_shader_graph_draft_step(
+        &mut self,
+        rel: String,
+        before: String,
+        after: String,
+        label: &'static str,
+    ) {
+        self.push(Command::ShaderGraphDraft { rel, before, after, label });
     }
 
     /// Одноразовая правка визуального скрипта БЕЗ слияния с цепочкой
@@ -3093,7 +3104,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         MaterialAssign { .. } => "Материал-ассет объекту".into(),
         BehaviorAssign { .. } => "Скрипт сущности".into(),
         ShaderGraph { .. } => "Правка шейдер-графа".into(),
-        ShaderGraphDraft { .. } => "Миграция текстур шейдер-графа".into(),
+        ShaderGraphDraft { label, .. } => (*label).into(),
         MaterialAsset { .. } => "Правка материала .gmat".into(),
         Sequence { .. } => "Правка последовательности".into(),
         BehaviorGraph { .. } => "Правка визуального скрипта".into(),

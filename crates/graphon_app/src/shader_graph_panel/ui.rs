@@ -551,6 +551,7 @@ pub(crate) fn show_core(
     let mut changed = false;
     let mut save_requested = false;
     session.shader_panel.separate_undo_step = false;
+    session.shader_panel.blackboard.draft_step = false;
 
     let dock_rect = sg_window_ui(ui, session, docked, &title, |ui, session| {
         body_ui(
@@ -594,7 +595,9 @@ pub(crate) fn show_core(
                 .loaded
                 .clone()
                 .unwrap_or_else(|| rel.clone());
-            if session.shader_panel.separate_undo_step {
+            if session.shader_panel.blackboard.draft_step {
+                session.push_shader_graph_draft_step(edited_rel, before, after, "Правка Blackboard");
+            } else if session.shader_panel.separate_undo_step {
                 session.push_shader_graph_step(edited_rel, before, after);
             } else {
                 session.push_shader_graph(edited_rel, before, after);
@@ -1756,8 +1759,12 @@ fn snarl_ui(
             }
         }
     }
-    // Drop a property reader (texture properties carry a handle, not a sample).
-    let drag = egui::DragAndDrop::payload::<crate::sg_blackboard::DragParam>(ui.ctx());
+    let over_canvas = |p| snarl_rect.contains(p) && ui.ctx().layer_id_at(p) == Some(ui.layer_id());
+    let press = ui.input(|input| input.pointer.any_pressed().then(|| input.pointer.latest_pos()).flatten());
+    if !read_only && press.is_some_and(over_canvas) {
+        panel.blackboard.clear_selection();
+    }
+    let drag = egui::DragAndDrop::payload::<crate::sg_blackboard::DragProperties>(ui.ctx());
     // SG22g: вход стадии — спавн ноды соответствующего вида (kind уже
     // легален классу: строки секции отфильтрованы).
     let mut drag_stage: Option<SgNodeKind> = None;
@@ -1785,35 +1792,24 @@ fn snarl_ui(
             egui::DragAndDrop::clear_payload(ui.ctx());
         }
     }
-    if let Some(property) = drag.filter(|_| !read_only) {
-        if ui.input(|i| i.pointer.any_released()) {
-            if let Some(p) = ui
-                .input(|i| i.pointer.latest_pos())
-                .filter(|p| snarl_rect.contains(*p))
-            {
-                if let Some(definition) = panel
-                    .params
-                    .iter()
-                    .find(|p| p.name == property.name && p.default.ty() == property.ty)
-                {
-                    let kind =
-                        crate::sg_blackboard::param_node_kind_of_ty(&definition.name, property.ty);
-                    let static_texture =
-                        property.ty == SgParamType::Texture && definition.is_static;
-                    if !static_texture && crate::sg_palette::kind_allowed(panel.kind, &kind) {
-                        let next_id = panel.next_node_id();
-                        insert_node_kind(
-                            &mut panel.snarl,
-                            next_id,
-                            viewer_transform.inverse() * p,
-                            kind,
-                        );
-                        *changed = true;
-                    }
+    if let Some(properties) = drag.filter(|_| ui.input(|i| i.pointer.any_released())) {
+        if let Some(p) = ui
+            .input(|i| i.pointer.latest_pos())
+            .filter(|p| !read_only && over_canvas(*p))
+        {
+            if let Some(kinds) = properties.node_kinds(panel).filter(|kinds| !kinds.is_empty()) {
+                let origin = viewer_transform.inverse() * p;
+                // Keep a useful separation in canvas coordinates at every zoom.
+                let first_id = panel.next_node_id();
+                for (i, kind) in kinds.into_iter().enumerate() {
+                    let pos = origin + egui::vec2(0.0, i as f32 * 128.0);
+                    insert_node_kind(&mut panel.snarl, first_id + i as u64, pos, kind);
                 }
+                panel.blackboard.draft_step = true;
+                *changed = true;
             }
-            egui::DragAndDrop::clear_payload(ui.ctx());
         }
+        egui::DragAndDrop::clear_payload(ui.ctx());
     }
     // DnD текстуры из браузера: релиз над холстом — нода ConstantTexture
     // в точке дропа (браузер над этим rect груз не съел — см.

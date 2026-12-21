@@ -7250,10 +7250,7 @@ fn blackboard_texture_drop_spawns_a_handle_only() {
             if arm {
                 egui::DragAndDrop::set_payload(
                     ui.ctx(),
-                    crate::sg_blackboard::DragParam {
-                        name: "Mask".into(),
-                        ty: SgParamType::Texture,
-                    },
+                    crate::sg_blackboard::DragProperties::from_rows(panel, [0]),
                 );
             }
             body_ui(

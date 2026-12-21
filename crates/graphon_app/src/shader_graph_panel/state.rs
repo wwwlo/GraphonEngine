@@ -52,9 +52,7 @@ pub struct PanelState {
     /// Трансформ и рект холста прошлого кадра (пишет [`snarl_ui`]): палитра
     /// спавнит кликом в центр видимого (экран → координаты холста).
     pub canvas_view: Option<(egui::emath::TSTransform, egui::Rect)>,
-    /// Имя параметра с неподтверждённым удалением (SG22b): при живых
-    /// нодах-чтениях первый клик по ✕ запрашивает подтверждение.
-    pub param_confirm_remove: Option<String>,
+    pub(crate) blackboard: crate::sg_blackboard::BlackboardState,
     /// Выделение snarl прошлого кадра (индексы NodeId; пишет [`snarl_ui`],
     /// читает [`details_ui`] — отставание на кадр незаметно).
     pub selected: Vec<usize>,
@@ -260,7 +258,7 @@ impl Default for PanelState {
             palette_open: false,
             palette_search: String::new(),
             canvas_view: None,
-            param_confirm_remove: None,
+            blackboard: Default::default(),
             selected: Vec::new(),
             defaults_edit: None,
             open_subgraph: None,
@@ -335,6 +333,7 @@ impl PanelState {
     /// Загрузить граф в снarl (крейт-видимо: тесты Деталей собирают графы
     /// в панель напрямую).
     pub(crate) fn load_from(&mut self, g: ShaderGraph, rel: &str) {
+        self.blackboard.reset_document();
         self.load_snarl_from(&g.nodes, &g.edges);
         self.open_subgraph = None;
         self.texture_migration_notice = 0;

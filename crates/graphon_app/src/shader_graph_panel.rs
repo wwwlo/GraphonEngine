@@ -39,6 +39,8 @@ const SHADER_SPEC: DockSpec = DockSpec {
 
 // === этап R9: механический вынос без изменения логики ===
 mod arrange;
+#[cfg(test)]
+mod blackboard_tests;
 mod state;
 #[cfg(test)]
 mod tests;
