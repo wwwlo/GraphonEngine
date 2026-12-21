@@ -3,7 +3,8 @@
 /// не выделено), одна нода («Свойства» + «Входы» + «Сведения»), несколько
 /// нод (сводка + групповое удаление). Правки мутируют snarl напрямую и
 /// взводят `changed` — undo берёт их из общего снимка YAML (`show_core`).
-use crate::texture_picker::{path_field, Options as TextureOptions};
+use crate::sg_texture_picker::{pick_path, Target as TextureTarget};
+use crate::texture_picker::Options as TextureOptions;
 use graphon_render::shader_graph::{
     self, SgCmp, SgColorBlendMode, SgKind, SgMipMode, SgNode, SgNodeKind, SgNormalSpace, SgPortVal,
     SgSamplerHint, SgSmpAniso, SgSmpFilter, SgSmpWrap, SgTexType, SgType,
@@ -298,35 +299,39 @@ fn details_graph_ui(
                 }
             });
             if r.class == shader_graph::SgResourceClass::SampledTexture {
-                if r.ty.contains("_array") {
-                    // Массив (П.3a): список слоёв «имя;имя;…» — комбо один
-                    // слой не выражает, назначение вводится текстом.
-                    ui.horizontal(|ui| {
-                        ui.label("Слои (;)");
-                        let mut buf = r.texture.clone();
-                        if egui::TextEdit::singleline(&mut buf)
-                            .hint_text("шум;маска;деталь")
-                            .desired_width(220.0)
-                            .show(ui)
-                            .response
-                            .lost_focus()
-                        {
-                            r.texture = buf.trim().to_string();
-                            *changed = true;
-                        }
-                    });
-                } else {
+                use graphon_render::graph_texture::GraphImageBinding;
+                let binding = GraphImageBinding::from_resource(r);
+                if let Some(binding) = binding.filter(|binding| !binding.needs_attachment()) {
                     ui.horizontal(|ui| {
                         ui.label("Текстура");
-                        *changed |= path_field(
-                            ui,
-                            egui::Id::new(("sg_res_tex", &r.name)),
-                            &mut r.texture,
+                        *changed |= pick_path(
+                            ui, egui::Id::new(("sg_res_tex", &r.name)), world,
+                            &mut r.texture, TextureTarget::Free(binding),
                             TextureOptions::optional("—", "— (заглушка)"),
-                            || world.texture_names(),
                         );
                     });
+                } else if binding.is_some() {
+                    ui.weak("Depth/MSAA: нужна цель прохода, не файл текстуры.");
+                } else {
+                    ui.weak("Введите корректный тип текстуры, чтобы открыть список.");
                 }
+                // Arrays/cubes can still be assembled from individual faces.
+                // Keep the explicit load: mode and target: bindings available.
+                ui.horizontal(|ui| {
+                    let is_array = r.ty.contains("_array") || r.ty.contains("cube");
+                    ui.label(if is_array { "Слои (;)" } else { "Путь / цель" });
+                    let edit = ui.add(egui::TextEdit::singleline(&mut r.texture)
+                        .hint_text(if is_array { "путь;путь;…" } else { "assets/… / target:UID:имя" })
+                        .desired_width(150.0));
+                    if edit.lost_focus() {
+                        let trimmed = r.texture.trim();
+                        if trimmed.len() != r.texture.len() {
+                            r.texture = trimmed.to_owned();
+                            *changed = true;
+                        }
+                    }
+                    *changed |= edit.changed();
+                });
             }
         }
     }
@@ -893,13 +898,18 @@ fn details_node_ui(
                     space,
                 } => {
                     // Пикер сохраняет тот же ключ, что и ручной ввод в теле ноды.
-                    ui.horizontal(|ui| {
-                        ui.label("Из библиотеки");
-                        *changed |= path_field(
-                            ui, egui::Id::new(("sg_details_tex", node_id)), path,
-                            TextureOptions::required("—"), || world.texture_names(),
-                        );
-                    });
+                    let picked = ui.horizontal(|ui| {
+                        ui.label("Проект");
+                        pick_path(
+                            ui,
+                            egui::Id::new(("sg_details_tex", node_id)),
+                            world,
+                            path,
+                            if *ty == SgTexType::Normal { TextureTarget::Normal } else { TextureTarget::Color },
+                            TextureOptions::required("—"),
+                        )
+                    }).inner;
+                    *changed |= picked;
                     if details_row(ui, "Путь", |ui| {
                         ui.add_sized(
                             [150.0, 18.0],
@@ -932,7 +942,7 @@ fn details_node_ui(
                         *changed = true;
                     }
                     let key = path.trim();
-                    if !key.is_empty() && !world.texture_registered(key) {
+                    if !picked && !key.is_empty() && !world.texture_registered(key) {
                         ui.colored_label(
                             crate::sg_blackboard::WARN_AMBER,
                             "нет в библиотеке — белый слой",
@@ -954,13 +964,18 @@ fn details_node_ui(
                     mip,
                     sampler,
                 } => {
-                    ui.horizontal(|ui| {
-                        ui.label("Из библиотеки");
-                        *changed |= path_field(
-                            ui, egui::Id::new(("sg_details_tex", node_id)), path,
-                            TextureOptions::required("альбедо материала"), || world.texture_names(),
-                        );
-                    });
+                    let picked = ui.horizontal(|ui| {
+                        ui.label("Проект");
+                        pick_path(
+                            ui,
+                            egui::Id::new(("sg_details_tex", node_id)),
+                            world,
+                            path,
+                            TextureTarget::Color,
+                            TextureOptions::required("альбедо материала"),
+                        )
+                    }).inner;
+                    *changed |= picked;
                     if details_row(ui, "Путь", |ui| {
                         ui.add_sized(
                             [150.0, 18.0],
@@ -980,7 +995,7 @@ fn details_node_ui(
                         *changed = true;
                     }
                     let key = path.trim();
-                    if !key.is_empty() && !world.texture_registered(key) {
+                    if !picked && !key.is_empty() && !world.texture_registered(key) {
                         ui.colored_label(
                             crate::sg_blackboard::WARN_AMBER,
                             "нет в библиотеке — маджента-слой",
@@ -993,17 +1008,21 @@ fn details_node_ui(
                         ui.weak(format!("{layer} (запечён)"));
                     });
                 }
-                // Окружение (SG26f): путь .exr/.hdr equirect; пикер по
-                // зарегистрированным (лениво — реестр пуст до запекания),
-                // свободный ввод — декод при первом кадре с нодой.
+                // Файловое окружение — .exr/.hdr equirect из проекта.
+                // Ручной путь остаётся доступен, как и для обычных текстур.
                 SgNodeKind::SampleCubemap { path } => {
-                    ui.horizontal(|ui| {
-                        ui.label("Из реестра");
-                        *changed |= path_field(
-                            ui, egui::Id::new(("sg_details_env", node_id)), path,
-                            TextureOptions::required("—"), || world.env_names(),
-                        );
-                    });
+                    let picked = ui.horizontal(|ui| {
+                        ui.label("Проект");
+                        pick_path(
+                            ui,
+                            egui::Id::new(("sg_details_env", node_id)),
+                            world,
+                            path,
+                            TextureTarget::Environment,
+                            TextureOptions::required("—"),
+                        )
+                    }).inner;
+                    *changed |= picked;
                     if details_row(ui, "Путь", |ui| {
                         ui.add_sized(
                             [150.0, 18.0],
@@ -1014,7 +1033,7 @@ fn details_node_ui(
                         *changed = true;
                     }
                     let key = path.trim();
-                    if !key.is_empty() && !world.env_names().iter().any(|n| n == key) {
+                    if !picked && !key.is_empty() && world.sg_envs.borrow().id_of(key).is_none() {
                         ui.weak("загрузится при первом кадре (.exr/.hdr)");
                     }
                 }
@@ -2132,6 +2151,7 @@ mod tests {
         assert!(t.contains("my_tex"), "имя ресурса: {t}");
         assert!(t.contains("заглушка"), "признак заглушки: {t}");
     }
+
 
     /// SG24b: сжатие тела свободной ноды (аргументы вызова) отрезает
     /// рёбра в исчезнувшие порты — иначе модель получила бы битое ребро.

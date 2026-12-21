@@ -471,22 +471,14 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                let data = key.to_ascii_lowercase().ends_with(".ktx2")
-                    || crate::texture_import::is_data_map(key);
-                if self.textures.graph_asset(key).is_none()
-                    && self.textures_data.graph_asset(key).is_none()
-                {
-                    match crate::texture_import::load_material_asset(key) {
-                        Ok(asset)=>{
-                            let lib=if data {&mut self.textures_data} else {&mut self.textures};
-                            std::sync::Arc::make_mut(lib).set_graph_asset(asset);
-                        }
-                        Err(e) if key.to_ascii_lowercase().ends_with(".ktx2")
-                            || graphon_render::graph_texture::GraphImageBinding::from_resource(r).is_some_and(|b| b.needs_typed_asset())
-                            => return Err(format!("{}: {key}: {e}",r.name)),
-                        // Preserve the existing placeholder contract for ordinary float inputs.
-                        Err(e)=>log::warn!("{}: {key}: {e}",r.name),
+                if let Err(e) = self.load_named_free_texture(key) {
+                    if key.to_ascii_lowercase().ends_with(".ktx2")
+                        || graphon_render::graph_texture::GraphImageBinding::from_resource(r).is_some_and(|b| b.needs_typed_asset())
+                    {
+                        return Err(format!("{}: {key}: {e}", r.name));
                     }
+                    // Ordinary float resources keep their existing fallback.
+                    log::warn!("{}: {key}: {e}", r.name);
                 }
             }
         }
@@ -562,13 +554,15 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     /// data=true — линейный массив карт, иначе цветной sRGB). Вызывается
     /// загрузкой .gmat для своих слотов и текстурных параметров.
     fn ensure_texture_loaded(&mut self, key: &str, data: bool) {
-        let loaded = if data {
-            self.textures_data.id_of(key)
-        } else {
-            self.textures.id_of(key)
-        };
-        if loaded.is_some() {
-            return;
+        if let Err(e) = self.load_named_material_texture(key, data) {
+            log::warn!("{e} — материал останется без текстуры");
+        }
+    }
+
+    pub(crate) fn load_named_material_texture(&mut self, key: &str, data: bool) -> Result<(), String> {
+        let library = if data { &self.textures_data } else { &self.textures };
+        if library.id_of(key).is_some() {
+            return Ok(());
         }
         let existing = [&self.textures, &self.textures_data]
             .into_iter()
@@ -577,29 +571,22 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                     .filter(|(a, _)| a.graph_texture.is_some())
                     .map(|(a, _)| a.clone())
             });
-        match existing
-            .map(Ok)
-            .unwrap_or_else(|| crate::texture_import::load_material_asset(key))
-        {
-            Ok(asset) => {
-                let len = if data {
-                    self.textures_data.len()
-                } else {
-                    self.textures.len()
-                };
-                log::info!(
-                    "текстура «{key}» → слой {}{}",
-                    len,
-                    if data { " (data)" } else { "" }
-                );
-                if data {
-                    std::sync::Arc::make_mut(&mut self.textures_data).push_asset(asset);
-                } else {
-                    std::sync::Arc::make_mut(&mut self.textures).push_asset(asset);
-                }
-            }
-            Err(e) => log::warn!("{e} — материал останется без текстуры"),
+        let asset = existing.map(Ok).unwrap_or_else(|| crate::texture_import::load_material_asset(key))?;
+        let library = if data { &mut self.textures_data } else { &mut self.textures };
+        let idx = std::sync::Arc::make_mut(library).push_asset(asset);
+        log::info!("текстура «{key}» → слой {idx}{}", if data { " (data)" } else { "" });
+        Ok(())
+    }
+
+    pub(crate) fn load_named_free_texture(&mut self, key: &str) -> Result<(), String> {
+        if self.texture_registered(key) {
+            return Ok(());
         }
+        let data = key.to_ascii_lowercase().ends_with(".ktx2") || crate::texture_import::is_data_map(key);
+        let asset = crate::texture_import::load_material_asset(key)?;
+        let lib = if data { &mut self.textures_data } else { &mut self.textures };
+        std::sync::Arc::make_mut(lib).set_graph_asset(asset);
+        Ok(())
     }
 
     pub fn load_material_asset(&mut self, path: &str) -> Result<u64, String> {

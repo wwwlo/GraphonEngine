@@ -314,14 +314,15 @@ pub fn param_value_ui(
         SgParamValue::Color(c) => color_edit_linear(ui, c),
         SgParamValue::Texture(t) => {
             use crate::texture_picker::{path_field, Options};
-            let changed = path_field(
-                ui,
-                id_salt,
-                &mut t.path,
-                Options::optional("(белый)", "(белый)"),
-                || world.map_or_else(Vec::new, World::texture_names),
-            );
-            if !t.path.is_empty() && !world.is_some_and(|world| world.texture_registered(&t.path)) {
+            let options = Options::optional("(белый)", "(белый)");
+            let changed = if let Some(world) = world {
+                crate::sg_texture_picker::pick_path(
+                    ui, id_salt, world, &mut t.path, crate::sg_texture_picker::Target::Parameter, options,
+                )
+            } else {
+                path_field(ui, id_salt, &mut t.path, options, Vec::new)
+            };
+            if !changed && !t.path.is_empty() && !world.is_some_and(|world| world.texture_registered(&t.path)) {
                 // Компактный значок: текст «нет в библиотеке» в той же
                 // строке добавлял ~130 px и тоже переполнял колонку.
                 ui.colored_label(WARN_AMBER, "⚠")

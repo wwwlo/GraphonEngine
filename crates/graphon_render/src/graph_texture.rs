@@ -196,6 +196,88 @@ fn descriptor_matches(dfd: &[u8], format: F, component: u32, channels: u32) -> b
     }
     true
 }
+struct Ktx2Header {
+    format: F,
+    component: u32,
+    channels: u32,
+    w: u32,
+    h: u32,
+    d: u32,
+    n: u32,
+    dimension: VD,
+    size: Extent3d,
+}
+
+fn ktx2_header(b: &[u8]) -> Result<Ktx2Header, String> {
+    if b.get(..12) != Some(crate::scalar_texture::KTX2) {
+        return Err("invalid KTX2 signature".into());
+    }
+    let (format, component, channels) = format(u32_at(b, 12)?)
+        .ok_or("unsupported typed KTX2 format (expected uncompressed R/RG/RGBA)")?;
+    let (w, h, d, array, faces, n) = (
+        u32_at(b, 20)?,
+        u32_at(b, 24)?,
+        u32_at(b, 28)?,
+        u32_at(b, 32)?,
+        u32_at(b, 36)?,
+        u32_at(b, 40)?,
+    );
+    if w == 0
+        || !matches!(faces, 1 | 6)
+        || n == 0
+        || n > 32 - w.max(h).max(d).leading_zeros()
+        || u32_at(b, 16)? != component
+        || u32_at(b, 44)? != 0
+        || u64_at(b, 64)? != 0
+        || u64_at(b, 72)? != 0
+    {
+        return Err("invalid/unsupported typed KTX2 header or supercompression".into());
+    }
+    let dimension = if d != 0 {
+        if h == 0 || array != 0 || faces != 1 {
+            return Err("volume array/cubemap is invalid".into());
+        }
+        VD::D3
+    } else if faces == 6 {
+        if h != w {
+            return Err("cube faces must be square".into());
+        }
+        if array != 0 { VD::CubeArray } else { VD::Cube }
+    } else if h == 0 {
+        if array != 0 || n != 1 {
+            return Err("1D arrays/mipmapped 1D are not supported".into());
+        }
+        VD::D1
+    } else if array != 0 {
+        VD::D2Array
+    } else {
+        VD::D2
+    };
+    let size = Extent3d {
+        width: w,
+        height: h.max(1),
+        depth_or_array_layers: if d != 0 {
+            d
+        } else {
+            array
+                .max(1)
+                .checked_mul(faces)
+                .ok_or("layer count overflow")?
+        },
+    };
+    Ok(Ktx2Header {
+        format,
+        component,
+        channels,
+        w,
+        h,
+        d,
+        n,
+        dimension,
+        size,
+    })
+}
+
 impl GraphTexture {
     pub fn uses_typed_provider(b: &[u8]) -> bool {
         b.get(..12) == Some(crate::scalar_texture::KTX2)
@@ -204,68 +286,26 @@ impl GraphTexture {
                 || u32_at(b, 36) == Ok(6)
                 || u32_at(b, 12).is_ok_and(|v| !matches!(v, 9 | 70)))
     }
+    /// Header-only format and shape for authoring pickers. Full DFD and
+    /// level validation still runs when the selected asset is loaded.
+    pub fn ktx2_shape(b: &[u8]) -> Result<(F, VD), String> {
+        let header = ktx2_header(b)?;
+        Ok((header.format, header.dimension))
+    }
+
     pub fn from_ktx2(b: &[u8]) -> Result<Self, String> {
-        if b.get(..12) != Some(crate::scalar_texture::KTX2) {
-            return Err("invalid KTX2 signature".into());
-        }
-        let (format, component, channels) = format(u32_at(b, 12)?)
-            .ok_or("unsupported typed KTX2 format (expected uncompressed R/RG/RGBA)")?;
+        let Ktx2Header {
+            format,
+            component,
+            channels,
+            w,
+            h,
+            d,
+            n,
+            dimension,
+            size,
+        } = ktx2_header(b)?;
         let bpp = component * channels;
-        let (w, h, d, array, faces, n) = (
-            u32_at(b, 20)?,
-            u32_at(b, 24)?,
-            u32_at(b, 28)?,
-            u32_at(b, 32)?,
-            u32_at(b, 36)?,
-            u32_at(b, 40)?,
-        );
-        if w == 0
-            || !matches!(faces, 1 | 6)
-            || n == 0
-            || n > 32 - w.max(h).max(d).leading_zeros()
-            || u32_at(b, 16)? != component
-            || u32_at(b, 44)? != 0
-            || u64_at(b, 64)? != 0
-            || u64_at(b, 72)? != 0
-        {
-            return Err("invalid/unsupported typed KTX2 header or supercompression".into());
-        }
-        let dimension = if d != 0 {
-            if h == 0 || array != 0 || faces != 1 {
-                return Err("volume array/cubemap is invalid".into());
-            }
-            VD::D3
-        } else if faces == 6 {
-            if h != w {
-                return Err("cube faces must be square".into());
-            }
-            if array != 0 {
-                VD::CubeArray
-            } else {
-                VD::Cube
-            }
-        } else if h == 0 {
-            if array != 0 || n != 1 {
-                return Err("1D arrays/mipmapped 1D are not supported".into());
-            }
-            VD::D1
-        } else if array != 0 {
-            VD::D2Array
-        } else {
-            VD::D2
-        };
-        let size = Extent3d {
-            width: w,
-            height: h.max(1),
-            depth_or_array_layers: if d != 0 {
-                d
-            } else {
-                array
-                    .max(1)
-                    .checked_mul(faces)
-                    .ok_or("layer count overflow")?
-            },
-        };
         let index_end = 80 + n as usize * 24;
         let mut ranges = vec![(0u64, index_end as u64)];
         let off = u32_at(b, 48)? as usize;
@@ -424,11 +464,7 @@ impl GraphTexture {
                     } else if exp == 0 {
                         fraction * 2f32.powi(-14)
                     } else if exp == 31 {
-                        if fraction == 0. {
-                            1.
-                        } else {
-                            0.
-                        }
+                        if fraction == 0. { 1. } else { 0. }
                     } else {
                         (1. + fraction) * 2f32.powi(i32::from(exp) - 15)
                     };

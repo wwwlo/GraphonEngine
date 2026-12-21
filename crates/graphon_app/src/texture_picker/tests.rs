@@ -1,3 +1,5 @@
+mod window;
+
 use super::*;
 use egui::Rect;
 use std::cell::Cell;
@@ -243,4 +245,212 @@ fn texture_picker_drop_keeps_existing_assignment_without_opening_modal() {
     assert_eq!(path, "textures/source.png");
     assert!(!is_open(&h.0));
     assert!(egui::DragAndDrop::payload::<DragAsset>(&h.0).is_none());
+}
+
+fn geometry(ctx: &Context) -> Geometry {
+    let store = ctx.data(|d| d.get_temp::<Shared>(state_id())).unwrap();
+    let state = store.lock().unwrap();
+    state
+        .dialog
+        .as_ref()
+        .and_then(|d| d.geometry)
+        .expect("открытый пикер")
+}
+
+#[test]
+fn texture_picker_resize_controls_are_visible() {
+    for (px, ppp) in [
+        (egui::vec2(1280.0, 720.0), 1.0),
+        (egui::vec2(1280.0, 720.0), 1.5),
+        (egui::vec2(2560.0, 1440.0), 2.0),
+    ] {
+        let h = Harness::new();
+        let value = std::cell::RefCell::new(String::new());
+        let points = Cell::new(px / ppp);
+        let run = |events| {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, points.get())),
+                events,
+                ..Default::default()
+            };
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(ppp);
+            let mut full = h.0.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    path_field(
+                        ui,
+                        Id::new("texture_picker_resize_guard"),
+                        &mut value.borrow_mut(),
+                        Options::required("Из библиотеки"),
+                        || {
+                            (0..1000)
+                                .map(|i| format!("procedural:folder/entry_{i:04}"))
+                                .collect()
+                        },
+                    );
+                });
+            });
+            full.textures_delta.clear();
+            full
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        let click = |pos| {
+            run(vec![egui::Event::PointerMoved(pos), button(pos, true)]);
+            run(vec![button(pos, false)]);
+            run(vec![])
+        };
+        let drag = |from: egui::Pos2, delta: egui::Vec2| {
+            run(vec![egui::Event::PointerMoved(from), button(from, true)]);
+            // Two movement frames catch cumulative delta applied twice.
+            run(vec![egui::Event::PointerMoved(from + delta * 0.5)]);
+            run(vec![egui::Event::PointerMoved(from + delta)]);
+            run(vec![button(from + delta, false)]);
+            run(vec![])
+        };
+        let controls = |out: &egui::FullOutput| {
+            for label in [
+                "Выбрать текстуру",
+                "Размер значков",
+                "Предпросмотр",
+                "Выбрать",
+                "Отмена",
+            ] {
+                assert!(
+                    Harness::text(out, label).is_some(),
+                    "{label:?} clipped at {px:?} {ppp}×"
+                );
+            }
+        };
+
+        let start = run(vec![]);
+        let open = click(Harness::text(&start, "Из библиотеки").unwrap());
+        controls(&open);
+        assert!((h.0.pixels_per_point() - ppp).abs() <= 0.01);
+        let before = geometry(&h.0);
+        let slider = before.slider;
+        drag(slider.center(), egui::vec2(slider.width() * 0.44, 0.0));
+        let large = geometry(&h.0);
+        assert!(
+            large.row_height > before.row_height + 15.0,
+            "ползунок увеличивает строки"
+        );
+        drag(
+            large.slider.center(),
+            egui::vec2(-large.slider.width() * 0.44, 0.0),
+        );
+        let small = geometry(&h.0);
+        assert!(
+            small.row_height < large.row_height - 25.0,
+            "ползунок уменьшает строки"
+        );
+
+        let out = drag(small.grip.right.center(), egui::vec2(38.0, 0.0));
+        controls(&out);
+        let wider = geometry(&h.0);
+        assert!((wider.window.width() - small.window.width() - 38.0).abs() <= 1.0);
+        assert_eq!(wider.window.height(), small.window.height());
+        assert!(wider.panes.list.width() >= small.panes.list.width() + 37.0);
+        drag(wider.grip.right.center(), egui::vec2(-34.0, 0.0));
+        let narrower = geometry(&h.0);
+        assert!((wider.window.width() - narrower.window.width() - 34.0).abs() <= 1.0);
+
+        // At high DPI the initial height is already clamped to the viewport.
+        drag(narrower.grip.bottom.center(), egui::vec2(0.0, -49.0));
+        let shorter = geometry(&h.0);
+        assert!((narrower.window.height() - shorter.window.height() - 49.0).abs() <= 1.0);
+        assert!(shorter.panes.list.height() < narrower.panes.list.height() - 20.0);
+        drag(shorter.grip.bottom.center(), egui::vec2(0.0, 21.0));
+        let taller = geometry(&h.0);
+        assert!((taller.window.height() - shorter.window.height() - 21.0).abs() <= 1.0);
+        assert!(taller.panes.list.height() > shorter.panes.list.height() + 9.0);
+
+        drag(taller.grip.corner.center(), egui::vec2(30.0, 19.0));
+        let bigger = geometry(&h.0);
+        let grow = bigger.window.size() - taller.window.size();
+        assert!(
+            (grow - egui::vec2(30.0, 19.0)).length() <= 1.5,
+            "угол {grow:?}"
+        );
+        drag(bigger.grip.corner.center(), egui::vec2(-22.0, -13.0));
+        let smaller = geometry(&h.0);
+        let shrink = bigger.window.size() - smaller.window.size();
+        assert!(
+            (shrink - egui::vec2(22.0, 13.0)).length() <= 1.5,
+            "угол {shrink:?}"
+        );
+
+        let out = drag(smaller.panes.divider.center(), egui::vec2(0.0, -45.0));
+        controls(&out);
+        let enlarged_preview = geometry(&h.0);
+        assert!(enlarged_preview.panes.list.height() < smaller.panes.list.height() - 42.0);
+        assert!(enlarged_preview.preview.height() > smaller.preview.height() + 42.0);
+        let out = drag(
+            enlarged_preview.panes.divider.center(),
+            egui::vec2(0.0, 30.0),
+        );
+        controls(&out);
+        let retained = geometry(&h.0);
+        assert!(retained.preview.height() < enlarged_preview.preview.height() - 27.0);
+        assert!(retained.panes.list.height() > enlarged_preview.panes.list.height() + 27.0);
+        assert!(retained.window.contains_rect(retained.preview));
+        assert!(value.borrow().is_empty());
+
+        let searched = run(vec![egui::Event::Text("entry_0999".into())]);
+        assert!(
+            Harness::text(&searched, "entry_0999").is_some(),
+            "поиск снова в фокусе после drag"
+        );
+        let before_tab = h.0.memory(|mem| mem.focused()).unwrap();
+        run(vec![press(Key::Tab)]);
+        assert!(is_open(&h.0));
+        assert_ne!(
+            h.0.memory(|mem| mem.focused()),
+            Some(before_tab),
+            "фокус Tab не заблокирован"
+        );
+        run(vec![press(Key::Escape)]);
+        assert!(!is_open(&h.0));
+        assert!(value.borrow().is_empty());
+
+        let closed = run(vec![]);
+        let open = click(Harness::text(&closed, "Из библиотеки").unwrap());
+        controls(&open);
+        let reopened = geometry(&h.0);
+        assert!((reopened.window.size() - retained.window.size()).length() <= 1.5);
+        assert!((reopened.preview.height() - retained.preview.height()).abs() <= 1.5);
+        assert_eq!(reopened.row_height, retained.row_height);
+        points.set(egui::vec2(400.0, 330.0));
+        let cramped = run(vec![]);
+        controls(&cramped);
+        let clipped_window = geometry(&h.0).window;
+        assert!(Rect::from_min_size(egui::Pos2::ZERO, points.get()).contains_rect(clipped_window));
+        points.set(egui::vec2(350.0, 330.0)); // Minimum 334-point dialog.
+        let narrow = run(vec![]);
+        controls(&narrow);
+        let assets = Harness::text(&narrow, "↻ Обновить").unwrap();
+        let label = Harness::text(&narrow, "Размер значков").unwrap();
+        let narrow_layout = geometry(&h.0);
+        assert!(
+            label.y > assets.y + 2.0,
+            "narrow toolbar keeps both groups intact"
+        );
+        assert!((narrow_layout.slider.center().y - label.y).abs() <= 2.5);
+        assert!(narrow_layout.window.contains_rect(narrow_layout.slider));
+        points.set(px / ppp);
+        controls(&run(vec![]));
+        assert!((geometry(&h.0).window.size() - retained.window.size()).length() <= 1.5);
+
+        run(vec![egui::Event::Text("entry_0999".into())]);
+        run(vec![press(Key::ArrowDown)]);
+        run(vec![press(Key::Enter)]);
+        assert_eq!(&*value.borrow(), "procedural:folder/entry_0999");
+        assert!(!is_open(&h.0));
+    }
 }

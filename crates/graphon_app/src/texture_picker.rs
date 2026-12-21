@@ -1,4 +1,5 @@
 //! Единый пикер текстур: выбор в отдельном окне, мутация остаётся у вызывающего.
+mod layout;
 mod preview;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -6,11 +7,11 @@ pub(crate) mod tests;
 use std::sync::{Arc, Mutex};
 
 use egui::{Color32, Context, Id, Key, Modifiers, Response, Ui};
+pub(crate) use layout::WindowGeometry;
+use layout::{Grips, Panes, Placement, Preferences, PADDING};
 use preview::PreviewCache;
 
 use crate::editor::inspector::PickChange;
-
-const ROW_HEIGHT: f32 = 34.0;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Options<'a> {
@@ -68,6 +69,9 @@ enum Selection {
 }
 
 struct Dialog {
+    placement: Placement,
+    #[cfg(test)]
+    geometry: Option<Geometry>,
     owner: Id,
     last_frame: u64,
     original: Option<String>,
@@ -87,6 +91,9 @@ impl Dialog {
         keys: Vec<String>,
     ) -> Self {
         let mut dialog = Self {
+            placement: Placement::default(),
+            #[cfg(test)]
+            geometry: None,
             owner,
             last_frame: frame,
             original: current.map(str::to_owned),
@@ -160,6 +167,7 @@ impl Dialog {
 struct State {
     dialog: Option<Dialog>,
     preview: PreviewCache,
+    preferences: Preferences,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -231,7 +239,13 @@ pub(crate) fn field(
         && !egui::DragAndDrop::has_payload_of_type::<crate::content_browser::DragAsset>(ui.ctx());
     let shared = if open {
         Some(ui.ctx().data_mut(|d| {
-            let state = d.get_temp::<Shared>(state_id()).unwrap_or_default();
+            let state = d.get_temp::<Shared>(state_id()).unwrap_or_else(|| {
+                let mut state = State::default();
+                if let Some(window) = d.get_temp::<WindowGeometry>(state_id().with("bounds")) {
+                    state.preferences.window = window;
+                }
+                Arc::new(Mutex::new(state))
+            });
             d.insert_temp(state_id(), state.clone());
             state
         }))
@@ -254,7 +268,11 @@ pub(crate) fn field(
     if open {
         state.dialog = Some(Dialog::new(owner, frame, current, options, catalog()));
     }
-    let State { dialog, preview } = &mut *state;
+    let State {
+        dialog,
+        preview,
+        preferences,
+    } = &mut *state;
     let Some(active) = dialog.as_mut().filter(|d| d.owner == owner) else {
         return (response, PickChange::None);
     };
@@ -265,16 +283,45 @@ pub(crate) fn field(
     }
     active.last_frame = frame;
     preview.poll(ui.ctx());
-    let modal = egui::Modal::new(owner.with("texture_picker_modal")).show(ui.ctx(), |ui| {
-        dialog_ui(ui, active, preview, options, &mut catalog)
-    });
+    let window = active
+        .placement
+        .resolve(ui.ctx().content_rect(), preferences);
+    let modal_id = owner.with("texture_picker_modal");
+    // Use egui's backdrop and modality but keep an explicit top-left origin
+    // while resizing, so the opposite sides don't move with the mouse.
+    let area = egui::Area::new(modal_id)
+        .kind(egui::UiKind::Modal)
+        .order(egui::Order::Foreground)
+        .sense(egui::Sense::hover())
+        .fixed_pos(window.min)
+        .default_size(window.size())
+        .constrain(false);
+    let frame_style = egui::Frame::popup(ui.style())
+        .inner_margin(0)
+        .outer_margin(0)
+        .stroke(egui::Stroke::NONE);
+    let modal = egui::Modal::new(modal_id)
+        .area(area)
+        .frame(frame_style)
+        .show(ui.ctx(), |ui| {
+            dialog_ui(
+                ui,
+                active,
+                preview,
+                preferences,
+                window.size(),
+                frame_style.corner_radius,
+                options,
+                &mut catalog,
+            )
+        });
     let outcome = modal.inner;
     let result = if outcome.confirm {
         active.pick()
     } else {
         PickChange::None
     };
-    if outcome.confirm || outcome.cancel || modal.should_close() {
+    if outcome.confirm || outcome.cancel || (!outcome.handling_drag && modal.should_close()) {
         *dialog = None;
         preview.cancel_pending();
     }
@@ -306,23 +353,49 @@ pub(crate) fn path_field(
 struct Outcome {
     confirm: bool,
     cancel: bool,
+    handling_drag: bool,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+struct Geometry {
+    window: egui::Rect,
+    grip: Grips,
+    panes: Panes,
+    slider: egui::Rect,
+    preview: egui::Rect,
+    row_height: f32,
+}
+
+fn subpane(ui: &mut Ui, rect: egui::Rect, salt: &'static str) -> Ui {
+    let clip = rect.intersect(ui.clip_rect());
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(salt)
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.set_clip_rect(clip);
+    child.set_width(rect.width());
+    child
 }
 
 fn dialog_ui(
-    ui: &mut Ui,
+    area: &mut Ui,
     dialog: &mut Dialog,
     preview: &mut PreviewCache,
+    prefs: &mut Preferences,
+    size: egui::Vec2,
+    corner_radius: egui::CornerRadius,
     options: Options<'_>,
     catalog: &mut impl FnMut() -> Vec<String>,
 ) -> Outcome {
-    let size = ui.ctx().content_rect().size();
-    let width = (size.x - 32.0).clamp(120.0, 520.0);
-    let preview_side = (size.y * 0.21).clamp(44.0, 116.0);
-    let list_height = (size.y - preview_side - 155.0).clamp(42.0, 288.0);
-    ui.set_width(width);
-    ui.heading("Выбрать текстуру");
-    let search_id = ui.make_persistent_id("texture_query");
-    let (escape, enter, up, down) = ui.input_mut(|input| {
+    let (window, _) = area.allocate_exact_size(size, egui::Sense::hover());
+    let inner = window.shrink(PADDING);
+    let mut header = subpane(area, inner, "texture_picker_header");
+    header.heading("Выбрать текстуру");
+    let search_id = header.make_persistent_id("texture_query");
+    let (escape, enter, up, down) = header.input_mut(|input| {
         (
             input.consume_key(Modifiers::NONE, Key::Escape),
             input.consume_key(Modifiers::NONE, Key::Enter),
@@ -330,11 +403,21 @@ fn dialog_ui(
             input.consume_key(Modifiers::NONE, Key::ArrowDown),
         )
     });
-    let search = ui.add(
+    let search = header.add_sized(
+        egui::vec2(inner.width(), 18.0),
         egui::TextEdit::singleline(&mut dialog.query)
             .id(search_id)
-            .hint_text("Поиск по имени или пути…")
-            .desired_width(width),
+            .hint_text("Поиск по имени или пути…"),
+    );
+    let title_bar =
+        egui::Rect::from_min_max(window.min, egui::pos2(window.right(), search.rect.top()));
+    let moving = layout::move_from_title(
+        area,
+        title_bar,
+        corner_radius,
+        window,
+        &mut dialog.placement,
+        prefs,
     );
     if dialog.first_frame {
         search.request_focus();
@@ -344,20 +427,9 @@ fn dialog_ui(
         dialog.filter();
     }
 
-    ui.horizontal(|ui| {
-        ui.strong("Ассеты");
-        ui.weak(dialog.matched.len().to_string());
-        if ui.button("↻ Обновить").clicked() {
-            let previous = match dialog.selected {
-                Some(Selection::Asset(i)) => Some(dialog.rows[i].key.clone()),
-                _ => dialog.original.clone(),
-            };
-            dialog.refresh(catalog(), options, previous.as_deref());
-            preview.invalidate();
-        }
-    });
+    let slider = picker_toolbar(&mut header, dialog, preview, prefs, options, catalog);
     if let Some(clear) = options.clear.filter(|_| dialog.query.trim().is_empty()) {
-        if ui
+        if header
             .selectable_label(dialog.selected == Some(Selection::Clear), clear)
             .clicked()
         {
@@ -365,7 +437,23 @@ fn dialog_ui(
         }
     }
 
-    let mut confirm = false;
+    let footer = egui::Rect::from_min_max(
+        egui::pos2(
+            inner.left(),
+            inner.bottom() - header.spacing().interact_size.y - 2.0,
+        ),
+        inner.max,
+    );
+    let budget = egui::Rect::from_min_max(
+        egui::pos2(
+            inner.left(),
+            header.next_widget_position().y.min(footer.top() - 3.0),
+        ),
+        egui::pos2(inner.right(), footer.top() - 3.0),
+    );
+    let panes = Panes::new(budget, prefs);
+    let row_height = prefs.row_height();
+    let mut list_ui = subpane(area, panes.list, "texture_picker_list");
     let mut list = egui::ScrollArea::vertical();
     if (up || down) && !dialog.matched.is_empty() {
         let pos = match dialog.selected {
@@ -379,51 +467,154 @@ fn dialog_ui(
             None => 0,
         };
         dialog.selected = Some(Selection::Asset(dialog.matched[row]));
-        let pitch = ROW_HEIGHT + ui.spacing().item_spacing.y;
-        list = list.vertical_scroll_offset((row as f32 * pitch - list_height / 2.0).max(0.0));
+        let pitch = row_height + list_ui.spacing().item_spacing.y;
+        list =
+            list.vertical_scroll_offset((row as f32 * pitch - panes.list.height() / 2.0).max(0.0));
     }
-    list.max_height(list_height)
-        .min_scrolled_height(list_height)
-        .auto_shrink([false, false])
-        .show_rows(ui, ROW_HEIGHT, dialog.matched.len(), |ui, range| {
-            for i in range {
-                let idx = dialog.matched[i];
-                let row = &dialog.rows[idx];
-                let selection = Selection::Asset(idx);
-                let image = preview.thumbnail(ui.ctx(), &row.key);
-                let resp = texture_row(ui, row, image.as_ref(), dialog.selected == Some(selection));
-                if resp.clicked() || resp.double_clicked() {
-                    dialog.selected = Some(selection);
-                    confirm |= resp.double_clicked();
-                }
-            }
-        });
+    let mut confirm = false;
     if dialog.matched.is_empty() {
-        ui.weak("Текстуры не найдены.");
+        list_ui.weak("Текстуры не найдены.");
+    } else {
+        list.max_height(panes.list.height())
+            .min_scrolled_height(panes.list.height())
+            .auto_shrink([false, false])
+            .show_rows(
+                &mut list_ui,
+                row_height,
+                dialog.matched.len(),
+                |ui, range| {
+                    for i in range {
+                        let idx = dialog.matched[i];
+                        let row = &dialog.rows[idx];
+                        let selection = Selection::Asset(idx);
+                        let image = preview.thumbnail(ui.ctx(), &row.key);
+                        let resp = texture_row(
+                            ui,
+                            row,
+                            image.as_ref(),
+                            dialog.selected == Some(selection),
+                            row_height,
+                            prefs.icon,
+                        );
+                        if resp.clicked() || resp.double_clicked() {
+                            dialog.selected = Some(selection);
+                            confirm |= resp.double_clicked();
+                        }
+                    }
+                },
+            );
     }
-
-    ui.separator();
-    ui.strong("Предпросмотр");
+    let divider_id = area.make_persistent_id("texture_picker_divider");
+    let divider = panes.drag_divider(area, divider_id, &mut dialog.placement, prefs);
+    let mut details_ui = subpane(area, panes.details, "texture_picker_details");
+    details_ui.strong("Предпросмотр");
     let selected = match dialog.selected {
         Some(Selection::Asset(i)) => Some(&dialog.rows[i]),
         _ => None,
     };
-    preview.show_details(ui, selected.map(|r| r.key.as_str()), preview_side, width);
-    ui.separator();
+    let max_preview_width = (inner.width() - 180.0).max(inner.width() * 0.42);
+    let side = (panes.details.bottom() - details_ui.next_widget_position().y - 2.0)
+        .max(0.0)
+        .min(max_preview_width);
+    let preview_rect = preview.show_details(
+        &mut details_ui,
+        selected.map(|r| r.key.as_str()),
+        side,
+        inner.width(),
+    );
+
+    let mut buttons = subpane(area, footer, "texture_picker_buttons");
     let mut cancel = escape;
-    ui.horizontal(|ui| {
+    buttons.horizontal(|ui| {
         let found = dialog.selected.is_some();
         confirm |= ui
             .add_enabled(found, egui::Button::new("Выбрать"))
             .clicked();
-        // Поиск остаётся в фокусе: Enter подтверждает только выбранную строку.
         confirm |= found && enter;
         cancel |= ui.button("Отмена").clicked();
     });
+
+    let grip = Grips::new(window, title_bar.bottom());
+    let resize_id = area.make_persistent_id("texture_picker_resize");
+    let resize = layout::resize_window(area, window, grip, resize_id, &mut dialog.placement, prefs);
+    if moving.stopped
+        || divider.stopped
+        || resize.stopped
+        || slider.drag_stopped()
+        || slider.clicked()
+    {
+        search.request_focus();
+    }
+    #[cfg(test)]
+    {
+        dialog.geometry = Some(Geometry {
+            window,
+            grip,
+            panes,
+            slider: slider.rect,
+            preview: preview_rect,
+            row_height,
+        });
+    }
+    #[cfg(not(test))]
+    let _ = preview_rect;
     Outcome {
         confirm: confirm && !cancel,
         cancel,
+        handling_drag: moving.active || divider.active || resize.active || slider.dragged(),
     }
+}
+
+/// Keep the slider against the right edge of the search field. If both groups
+/// cannot fit, move the entire icon control to the next line, never half a label.
+fn picker_toolbar(
+    header: &mut Ui,
+    dialog: &mut Dialog,
+    preview: &mut PreviewCache,
+    prefs: &mut Preferences,
+    options: Options<'_>,
+    catalog: &mut impl FnMut() -> Vec<String>,
+) -> Response {
+    const LABEL: &str = "Размер значков";
+    const TRACK: f32 = 100.0;
+    let font = egui::TextStyle::Body.resolve(header.style());
+    let label_width = header.fonts_mut(|f| {
+        f.layout_no_wrap(LABEL.into(), font, Color32::WHITE)
+            .size()
+            .x
+    });
+    let group_width = label_width + header.spacing().item_spacing.x + TRACK;
+    let mut icon_control = |ui: &mut Ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().slider_width = TRACK;
+            let response = ui
+                .add(
+                    egui::Slider::new(&mut prefs.icon, 24.0..=72.0)
+                        .integer()
+                        .show_value(false),
+                )
+                .on_hover_text("Размер миниатюр и строк списка");
+            ui.label(LABEL);
+            response
+        })
+        .inner
+    };
+    let same_row = header
+        .horizontal(|ui| {
+            ui.strong("Ассеты");
+            ui.weak(dialog.matched.len().to_string());
+            if ui.button("↻ Обновить").clicked() {
+                let previous = match dialog.selected {
+                    Some(Selection::Asset(i)) => Some(dialog.rows[i].key.clone()),
+                    _ => dialog.original.clone(),
+                };
+                dialog.refresh(catalog(), options, previous.as_deref());
+                preview.invalidate();
+            }
+            (ui.available_width() >= group_width).then(|| icon_control(ui))
+        })
+        .inner;
+    same_row.unwrap_or_else(|| header.horizontal(icon_control).inner)
 }
 
 fn texture_row(
@@ -431,9 +622,11 @@ fn texture_row(
     row: &Row,
     image: Option<&egui::TextureHandle>,
     selected: bool,
+    row_height: f32,
+    icon: f32,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), ROW_HEIGHT),
+        egui::vec2(ui.available_width(), row_height),
         egui::Sense::click(),
     );
     if selected || response.hovered() {
@@ -445,16 +638,16 @@ fn texture_row(
         ui.painter().rect_filled(rect, 3.0, *visuals);
     }
     let image_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 19.0, rect.center().y),
-        egui::vec2(30.0, 30.0),
+        egui::pos2(rect.left() + 4.0 + icon / 2.0, rect.center().y),
+        egui::Vec2::splat(icon),
     );
     preview::paint_preview(ui, image_rect, image);
-    let text_left = rect.left() + 40.0;
+    let text_left = image_rect.right() + 6.0;
     for (offset, text, color) in [
         (0.0, row.name.as_str(), ui.visuals().text_color()),
         (16.0, row.path(), Color32::GRAY),
     ] {
-        let origin = egui::pos2(text_left, rect.top() + offset);
+        let origin = egui::pos2(text_left, rect.center().y - 16.0 + offset);
         let mut job = egui::text::LayoutJob::simple_singleline(
             text.to_owned(),
             egui::TextStyle::Small.resolve(ui.style()),

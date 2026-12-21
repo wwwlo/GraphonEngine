@@ -73,6 +73,7 @@ pub mod sg_blackboard;
 pub mod sg_details;
 pub mod sg_node_preview;
 pub mod sg_palette;
+mod sg_texture_picker;
 pub mod shader_graph_panel;
 pub mod skeleton_editor;
 pub mod sky_env;

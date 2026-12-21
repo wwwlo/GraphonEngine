@@ -238,7 +238,7 @@ impl SgEnvRegistry {
         if self.failed.contains(rel) {
             return None;
         }
-        let path = std::path::Path::new("assets").join(rel);
+        let path = crate::gltf::resolve_asset_path(rel);
         let asset = match load_env(&path) {
             Ok(a) => a,
             Err(e) => {

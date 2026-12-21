@@ -56,6 +56,8 @@ impl EditorUi {
         custom_chrome: bool,
     ) -> Self {
         let ctx = Context::default();
+        let texture_picker_geometry = crate::texture_picker::WindowGeometry::default();
+        texture_picker_geometry.bind(&ctx);
         // Шрифты (R6): до первого кадра — Plex/JetBrains/Noto на атлас.
         crate::editor::fonts::install(&ctx);
         let state = State::new(
@@ -173,6 +175,7 @@ impl EditorUi {
                 settings_open: false,
                 runtime_settings: Default::default(),
                 dithering_open: false,
+                texture_picker_geometry,
                 blue_noise_generator: None,
                 project_open: false,
                 project_docked: false,
@@ -1040,6 +1043,9 @@ impl EditorUi {
             if ctx.input(|input| input.pointer.primary_released()) {
                 let pos = ctx.input(|input| input.pointer.interact_pos());
                 crate::content_browser::drop_payload(ctx, world, session, pos);
+            }
+            for error in crate::sg_texture_picker::flush(ctx, world) {
+                crate::toast::Toast::push(&mut session.toasts, crate::toast::Kind::Error, error);
             }
             // Тосты (toast.rs): самый конец кадра — поверх всего.
             crate::toast::draw_toasts(ctx, &mut session.toasts);

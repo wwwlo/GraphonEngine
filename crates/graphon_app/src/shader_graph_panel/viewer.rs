@@ -1425,7 +1425,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                         );
                         let key = path.trim();
                         let found = key.is_empty() || self.textures.iter().any(|n| n == key);
-                        if !found {
+                        if !found && !crate::sg_texture_picker::loading(ui.ctx(), key) {
                             ui.colored_label(
                                 crate::sg_blackboard::WARN_AMBER,
                                 "нет в библиотеке — белый слой",

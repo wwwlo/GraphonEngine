@@ -94,6 +94,9 @@ impl Default for WindowPrefs {
 pub struct UiPrefs {
     #[serde(default)]
     pub blue_noise: Option<crate::blue_noise::ui::WindowPrefs>,
+    /// Texture picker [left, top, width, height] in viewport-local egui points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_picker_bounds: Option<[f32; 4]>,
     /// Весь UI редактора показан (F1).
     #[serde(default = "default_true")]
     pub visible: bool,
@@ -295,6 +298,7 @@ impl Default for UiPrefs {
     fn default() -> Self {
         Self {
             blue_noise: None,
+            texture_picker_bounds: None,
             visible: true,
             main_open: true,
             history_open: true,

@@ -134,6 +134,7 @@ pub fn test_session() -> EditorSession {
         selected_decal: None,
         selected_post_volume: None,
         selected_world: false,
+        texture_picker_geometry: Default::default(),
         float_rects: std::collections::BTreeMap::new(),
         icon_hits: Vec::new(),
         load_error: None,
