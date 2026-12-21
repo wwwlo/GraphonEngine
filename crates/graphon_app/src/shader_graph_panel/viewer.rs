@@ -1069,6 +1069,11 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     format!("Next_{k}")
                 }
             }
+            Some(SgNodeKind::TriplanarTexture { .. } | SgNodeKind::TriplanarBaked { .. })
+                if ty == SgType::TextureAsset2D =>
+            {
+                "Текстура".into()
+            }
             _ => name,
         };
         ui.label(egui::RichText::new(name).small());

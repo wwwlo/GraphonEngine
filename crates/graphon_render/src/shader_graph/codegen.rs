@@ -2327,20 +2327,7 @@ fn emit_body<'g>(
             // [0,1]/w ≤ 0 — чёрный (select, без ветвлений).
             lines.extend(ctx.planar_lines(id, "    ")?);
         } else {
-            let node = ctx.node(id);
-            for out_port in 0..node.kind.outputs().len() {
-                // Хэндл-тип (текстура-объект, волна «Texture2D-пины»): let
-                // хэндла в WGSL невалиден — значение инлайнится в
-                // потребителей через src_expr (механика SamplerState).
-                if matches!(
-                    ctx.out_type(id, out_port as u32),
-                    SgType::Texture2DArray | SgType::TextureAsset2D
-                ) {
-                    continue;
-                }
-                let expr = ctx.out_expr(id, out_port)?;
-                lines.push(format!("    let sg{id}_{out_port} = {expr};"));
-            }
+            ctx.push_value_lines(id, "    ", &mut lines)?;
         }
         emitted.insert(id);
         for dep in ctx.dependents(id) {
@@ -4899,13 +4886,12 @@ impl<'g> Codegen<'g> {
     /// Texture2D edges carry semantic references, so no opaque handle or
     /// value/draw binding is emitted for their producer. Follow reroutes only.
     fn sample_asset_2d(&self, id: u64, out: usize) -> Result<Option<String>, SgError> {
-        use super::catalog::{tex_out, tex_sample};
+        use super::catalog::{tex_out, tex_sample, triplanar_sample};
         let node = self.node(id);
-        let SgNodeKind::SampleTexture { mip, ty, .. } = &node.kind else {
+        let Some(texture_port) = node.kind.texture_asset_input() else {
             return Ok(None);
         };
-        let ports = node.kind.inputs();
-        let texture_port = (ports.len() - 1) as u32;
+        let texture_port = texture_port as u32;
         let mut edge = self.incoming.get(&(id, texture_port));
         let mut depth = 0;
         while let Some(wire) = edge {
@@ -4922,14 +4908,45 @@ impl<'g> Codegen<'g> {
         }
         let Some(edge) = edge else { return Ok(None) };
         let producer = self.node(edge.from_node);
-        let mut uv = self.input_expr(id, &ports[0])?;
-        let mut sampler = self.input_expr(id, &ports[1])?;
-        let extras = ports[2..texture_port as usize]
+        let triplanar = matches!(
+            node.kind,
+            SgNodeKind::TriplanarTexture { .. } | SgNodeKind::TriplanarBaked { .. }
+        );
+        let mip = node.kind.mip_mode();
+        let normal = node.kind.tex_type() == SgTexType::Normal;
+        let ports = node.kind.inputs();
+        let inputs = ports[..texture_port as usize]
             .iter()
             .map(|p| self.input_expr(id, p))
             .collect::<Result<Vec<_>, _>>()?;
-        let normal = *ty == SgTexType::Normal;
-        let decode = |sample: &str| node.kind.decode_texture_sample(sample, out);
+        let sampler = &inputs[if triplanar { 4 } else { 1 }];
+        let sampler_default = if triplanar {
+            node.kind.triplanar_sampler("")
+        } else {
+            self.sampler
+        };
+        let sample = |texture: &str, sampler: &str, layer: &str, uv_transform: Option<usize>| {
+            if triplanar {
+                // Texture overrides choose the source, not the projection.
+                triplanar_sample(texture, sampler, layer, mip, &inputs)
+            } else {
+                let uv = &inputs[0];
+                let uv = uv_transform.map_or_else(
+                    || uv.clone(),
+                    |slot| {
+                        format!("({uv} * sg_params.data[{slot}].xy + sg_params.data[{slot}].zw)")
+                    },
+                );
+                tex_sample(texture, sampler, &uv, layer, mip, &inputs[2..])
+            }
+        };
+        let decode = |sample: &str| {
+            if triplanar {
+                tex_out(sample, out)
+            } else {
+                node.kind.decode_texture_sample(sample, out)
+            }
+        };
         let missing = tex_out("vec4f(1.0, 0.0, 1.0, 1.0)", out);
         let role_texture = |data: bool| {
             if data {
@@ -4950,17 +4967,15 @@ impl<'g> Codegen<'g> {
                 return Ok(Some(missing.clone()));
             }
             let sampler = if sampler.is_empty() {
-                "material_sampler"
+                sampler_default
             } else {
-                &sampler
+                sampler
             };
-            Ok(Some(decode(&tex_sample(
+            Ok(Some(decode(&sample(
                 role_texture(data),
                 sampler,
-                &uv,
                 &layer.to_string(),
-                *mip,
-                &extras,
+                None,
             ))))
         };
         match &producer.kind {
@@ -4979,28 +4994,25 @@ impl<'g> Codegen<'g> {
                         reason: "ожидался динамический параметр текстуры Blackboard".into(),
                     });
                 }
-                if let Some(clamp) = legacy_clamp.filter(|_| !normal) {
+                if let Some(clamp) = legacy_clamp.filter(|_| !normal && !triplanar) {
                     return self
-                        .legacy_param_texture_sample(id, name, clamp, *mip, out)
+                        .legacy_param_texture_sample(id, name, clamp, mip, out)
                         .map(Some);
                 }
                 let slot = self.param_slot(name, producer.id)?;
                 let transform = SG_TEX_TRANSFORM_BASE + slot;
-                uv = format!(
-                    "({uv} * sg_params.data[{transform}].xy + sg_params.data[{transform}].zw)"
-                );
-                if sampler.is_empty() {
-                    sampler = self
-                        .sampler_hints
+                let sampler = if sampler.is_empty() {
+                    self.sampler_hints
                         .get(name)
                         .and_then(|hint| hint.preset_name())
-                        .unwrap_or(self.sampler)
-                        .to_string();
-                }
+                        .unwrap_or(sampler_default)
+                } else {
+                    sampler
+                };
                 let sample_role = |data: bool| {
                     let tex = role_texture(data);
                     let layer=format!("min(i32(sg_params.data[{slot}].x + 0.5), i32(textureNumLayers({tex})) - 1)");
-                    tex_sample(tex, &sampler, &uv, &layer, *mip, &extras)
+                    sample(tex, sampler, &layer, Some(transform))
                 };
                 let role_test = format!("sg_params.data[{slot}].y > 0.5");
                 let valid = format!("sg_params.data[{slot}].z < 0.5");
@@ -5026,6 +5038,27 @@ impl<'g> Codegen<'g> {
                 got: self.out_type(edge.from_node, edge.from_port),
             }),
         }
+    }
+
+    /// Emit value outputs only, identically in a function, branch, or loop.
+    /// Texture bindings and semantic asset references are resolved by consumers.
+    fn push_value_lines(
+        &self,
+        id: u64,
+        indent: &str,
+        lines: &mut Vec<String>,
+    ) -> Result<(), SgError> {
+        for port in 0..self.node(id).kind.outputs().len() {
+            if matches!(
+                self.out_type(id, port as u32),
+                SgType::Texture2DArray | SgType::TextureAsset2D
+            ) {
+                continue;
+            }
+            let expr = self.out_expr(id, port)?;
+            lines.push(format!("{indent}let sg{id}_{port} = {expr};"));
+        }
+        Ok(())
     }
 
     /// Выражение выхода (узел, порт) с проверкой типов входов.
@@ -5718,16 +5751,7 @@ impl<'g> Codegen<'g> {
                 lines.extend(self.planar_lines(nid, indent)?);
                 continue;
             }
-            for out_port in 0..rn.kind.outputs().len() {
-                if matches!(
-                    self.out_type(nid, out_port as u32),
-                    SgType::Texture2DArray | SgType::TextureAsset2D
-                ) {
-                    continue;
-                }
-                let expr = self.out_expr(nid, out_port)?;
-                lines.push(format!("{indent}let sg{nid}_{out_port} = {expr};"));
-            }
+            self.push_value_lines(nid, indent, lines)?;
         }
         Ok(())
     }
@@ -6231,10 +6255,7 @@ impl<'g> Codegen<'g> {
                 lines.extend(self.planar_lines(*nid, &body_indent)?);
                 continue;
             }
-            for out_port in 0..rn.kind.outputs().len() {
-                let expr = self.out_expr(*nid, out_port)?;
-                lines.push(format!("{body_indent}let sg{nid}_{out_port} = {expr};"));
-            }
+            self.push_value_lines(*nid, &body_indent, &mut lines)?;
         }
         if let Some(cont) = &cont_expr {
             lines.push(format!("{body_indent}if (!({cont})) {{ break; }}"));

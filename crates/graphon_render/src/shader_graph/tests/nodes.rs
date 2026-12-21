@@ -865,7 +865,10 @@ fn sg46b_triplanar_mip_modes_emit_helpers() {
             mip,
             sampler: None,
         };
-        assert_eq!(kind.inputs().len(), ports, "{mip:?}: портов");
+        let inputs = kind.inputs();
+        assert_eq!(inputs.len(), ports + 1, "{mip:?}: портов");
+        assert_eq!(inputs[ports].ty, SgType::TextureAsset2D);
+        assert_eq!(inputs[ports].name, "texture");
         let g = ShaderGraph {
             version: SG_VERSION,
             kind: SgKind::Surface,
@@ -2529,6 +2532,70 @@ edges:
   - {{from_node: 4, from_port: 0, to_node: 2, to_port: 3}}
 "#
     )).unwrap()
+}
+
+#[test]
+fn triplanar_texture_input_overrides_legacy_path_and_uses_typed_roles() {
+    for (mip, helper, port) in [
+        (SgMipMode::Standard, "sg_triplanar", 5),
+        (SgMipMode::Lod, "sg_triplanar_lod", 6),
+        (SgMipMode::Bias, "sg_triplanar_bias", 6),
+        (SgMipMode::Gradient, "sg_triplanar_grad", 7),
+    ] {
+        let mut graph = sample_texture_with_object(
+            "kind: texture-asset-2d, path: textures/map.ktx2, role: material-data",
+            "default",
+        );
+        let node = graph.nodes.iter_mut().find(|node| node.id == 2).unwrap();
+        node.kind = SgNodeKind::TriplanarTexture {
+            path: "textures/fallback.png".into(),
+            clamp: true,
+            mip,
+            sampler: None,
+        };
+        node.defaults.clear();
+        node.defaults.insert("tiling".into(), "2.0".into());
+        graph
+            .edges
+            .iter_mut()
+            .find(|e| e.to_node == 2)
+            .unwrap()
+            .to_port = port;
+        let yaml = graph.to_gsg_string().unwrap();
+        let mut graph = ShaderGraph::from_gsg_str(&yaml).unwrap();
+        bake_textures(&mut graph, &mut |_| Some(7), &mut |_| None, &mut |_| None);
+        let mut static_asset = graph.clone();
+        let missing =
+            super::super::params::bake_texture_assets(&mut static_asset, &mut |_, _| Some(13));
+        assert!(missing.is_empty());
+        let generate = |graph: &ShaderGraph| {
+            let code = fragment_source(MESH_WGSL, Some(graph)).unwrap();
+            validate_wgsl(&code).unwrap();
+            code
+        };
+        let src = generate(&static_asset);
+        assert!(src.contains(&format!(
+            "let sg2_0 = {helper}(material_data_tex, material_sampler_clamp, 13, in.world, in.normal, 2.0, 4.0"
+        )));
+        graph.nodes.iter_mut().find(|n| n.id == 3).unwrap().kind =
+            SgNodeKind::TextureAssetParameter {
+                name: "Map".into(),
+                legacy_clamp: None,
+            };
+        let src = generate(&graph);
+        for tex in ["material_tex", "material_data_tex"] {
+            assert!(src.contains(&format!(
+                "{helper}({tex}, material_sampler_clamp, min(i32(sg_params.data[0].x + 0.5)"
+            )));
+        }
+        assert!(src.contains("sg_params.data[0].y > 0.5"));
+        assert!(src.contains("sg_params.data[0].z < 0.5"));
+        graph.edges.retain(|e| e.to_node != 4);
+        let disconnected = generate(&graph);
+        assert!(disconnected.contains(&format!(
+            "let sg2_0 = {helper}(material_tex, material_sampler_clamp, 7,"
+        )));
+    }
 }
 
 fn executable_wgsl(source: &str) -> Vec<&str> {

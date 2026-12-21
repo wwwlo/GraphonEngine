@@ -4,6 +4,14 @@ use std::borrow::Cow;
 /// Порт «sampler» текстурных нод: принимает SamplerState. Пустой дефолт —
 /// «не подключён»: эмиссия берёт легаси-сэмплер ноды (material_sampler /
 /// material_sampler_clamp по флагу clamp).
+fn texture_asset_port_val() -> SgPortVal {
+    SgPortVal {
+        name: "texture".into(),
+        ty: SgType::TextureAsset2D,
+        default: String::new(),
+    }
+}
+
 fn sampler_port_val() -> SgPortVal {
     SgPortVal {
         name: "sampler".into(),
@@ -113,6 +121,29 @@ pub(crate) fn tex_out(sample: &str, out: usize) -> String {
     }
 }
 
+/// Emit the established helper call so typed native lowering sees the role binding.
+pub(crate) fn triplanar_sample(
+    texture: &str,
+    sampler: &str,
+    layer: &str,
+    mip: SgMipMode,
+    inputs: &[String],
+) -> String {
+    let (helper, extra) = match mip {
+        SgMipMode::Standard => ("sg_triplanar", String::new()),
+        SgMipMode::Lod => ("sg_triplanar_lod", format!(", {}", inputs[5])),
+        SgMipMode::Bias => ("sg_triplanar_bias", format!(", {}", inputs[5])),
+        SgMipMode::Gradient => (
+            "sg_triplanar_grad",
+            format!(", {}, {}", inputs[5], inputs[6]),
+        ),
+    };
+    format!(
+        "{helper}({texture}, {sampler}, {layer}, {}, {}, {}, {}{extra})",
+        inputs[0], inputs[1], inputs[2], inputs[3]
+    )
+}
+
 /// Выходы цветового текстурника (SG46c): rgb, a, rgba, r, g, b. Порядок
 /// важен — индексы 0/1 (rgb/a) исторические, рёбра старых графов целы.
 /// Каждый пин перевычисляет сэмпл (emit_body эмитит let на каждый выход) —
@@ -127,6 +158,34 @@ const TEX_OUTS: &[SgType] = &[
 ];
 
 impl SgNodeKind {
+    /// Optional Texture2D reference follows the legacy inputs in every mip mode.
+    pub fn texture_asset_input(&self) -> Option<usize> {
+        if !matches!(
+            self,
+            Self::SampleTexture { .. }
+                | Self::TriplanarTexture { .. }
+                | Self::TriplanarBaked { .. }
+        ) {
+            return None;
+        }
+        Some(self.inputs().len() - 1)
+    }
+
+    /// Sampler priority for triplanar projections without a parameter preset.
+    pub(crate) fn triplanar_sampler<'a>(&self, input: &'a str) -> &'a str {
+        if !input.is_empty() {
+            return input;
+        }
+        if let Some(hint) = self.texture_sampler_hint() {
+            return hint.preset_name().unwrap_or("material_sampler");
+        }
+        match self {
+            Self::TriplanarTexture { clamp: true, .. }
+            | Self::TriplanarBaked { clamp: true, .. } => "material_sampler_clamp",
+            _ => "material_sampler",
+        }
+    }
+
     /// Хинт сэмплинга константных текстур (SG28b); у прочих нод — None.
     pub fn texture_sampler_hint(&self) -> Option<SgSamplerHint> {
         match self {
@@ -1306,11 +1365,7 @@ impl SgNodeKind {
                 ];
                 mip_extra_ports(*mip, &mut ports);
                 if matches!(self, SgNodeKind::SampleTexture { .. }) {
-                    ports.push(SgPortVal {
-                        name: "texture".into(),
-                        ty: SgType::TextureAsset2D,
-                        default: String::new(),
-                    });
+                    ports.push(texture_asset_port_val());
                 }
                 ports
             }
@@ -1344,6 +1399,7 @@ impl SgNodeKind {
                     sampler_port_val(),
                 ];
                 mip_extra_ports(*mip, &mut ports);
+                ports.push(texture_asset_port_val());
                 ports
             }
             SgNodeKind::SampleTextureLayer { mip } => {
@@ -3959,33 +4015,12 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                     SgNodeKind::TriplanarBaked { layer, .. } => format!("{layer}"),
                     _ => "i32(object.info.w + 0.5)".to_string(),
                 };
-                let smp = if !ins[4].is_empty() {
-                    ins[4].clone()
-                } else if let Some(h) = self.texture_sampler_hint() {
-                    h.preset_name().unwrap_or("material_sampler").to_string()
-                } else {
-                    match self {
-                        SgNodeKind::TriplanarTexture { clamp: true, .. }
-                        | SgNodeKind::TriplanarBaked { clamp: true, .. } => {
-                            "material_sampler_clamp".to_string()
-                        }
-                        _ => "material_sampler".to_string(),
-                    }
-                };
-                // Gradient: общие ddx/ddy на все три плоскости (p.zy/p.xz/p.xy)
-                // — встроенных производных у WGSL нет, пользователь подаёт
-                // свои (порты ddx/ddy).
-                let (helper, extra) = match self.mip_mode() {
-                    SgMipMode::Standard => ("sg_triplanar", String::new()),
-                    SgMipMode::Lod => ("sg_triplanar_lod", format!(", {}", ins[5])),
-                    SgMipMode::Bias => ("sg_triplanar_bias", format!(", {}", ins[5])),
-                    SgMipMode::Gradient => {
-                        ("sg_triplanar_grad", format!(", {}, {}", ins[5], ins[6]))
-                    }
-                };
-                let sample = format!(
-                    "{helper}(material_tex, {smp}, {layer}, {}, {}, {}, {}{extra})",
-                    ins[0], ins[1], ins[2], ins[3]
+                let sample = triplanar_sample(
+                    "material_tex",
+                    self.triplanar_sampler(&ins[4]),
+                    &layer,
+                    self.mip_mode(),
+                    ins,
                 );
                 tex_out(&sample, out)
             }

@@ -4103,10 +4103,7 @@ impl ShaderGraph {
             .nodes
             .iter()
             .filter_map(|node| {
-                if !matches!(node.kind, SgNodeKind::SampleTexture { .. }) {
-                    return None;
-                }
-                let key = (node.id, (node.kind.inputs().len() - 1) as u32);
+                let key = (node.id, node.kind.texture_asset_input()? as u32);
                 map.get(&key).copied().map(|edge| (key, edge))
             })
             .collect();

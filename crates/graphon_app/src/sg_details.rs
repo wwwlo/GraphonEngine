@@ -604,22 +604,22 @@ pub(crate) fn preserve_sample_mip_wires(
     let Some(node) = snarl.get_node(idx) else {
         return;
     };
-    let SgNodeKind::SampleTexture { mip, ty, space } = node.kind else {
-        return;
-    };
-    if mip == previous {
+    if node.kind.texture_asset_input().is_none() || node.kind.mip_mode() == previous {
         return;
     }
-    let before = SgNodeKind::SampleTexture {
-        mip: previous,
-        ty,
-        space,
-    }
-    .inputs();
+    let mut previous_kind = node.kind.clone();
+    *previous_kind
+        .mip_mode_mut()
+        .expect("texture node with a mip mode") = previous;
+    let before = previous_kind.inputs();
     let after = node.kind.inputs();
     let wires: Vec<_> = snarl
         .wires()
-        .filter(|(_, to)| to.node == idx && to.input >= 2)
+        .filter(|(_, to)| {
+            to.node == idx
+                && before.get(to.input).map(|p| (&p.name, p.ty))
+                    != after.get(to.input).map(|p| (&p.name, p.ty))
+        })
         .collect();
     for (from, to) in &wires {
         snarl.disconnect(*from, *to);
@@ -1069,7 +1069,9 @@ fn details_node_ui(
                     if sampler_hint_rows_ui(ui, node_id, sampler) {
                         *changed = true;
                     }
+                    let before = *mip;
                     if mip_mode_row(ui, node_id, mip) {
+                        sample_mip_before = Some(before);
                         *changed = true;
                     }
                     let key = path.trim();
@@ -1312,7 +1314,7 @@ fn details_node_ui(
                             ui.colored_label(crate::sg_blackboard::WARN_AMBER, "Texture 2D отсутствует или несовместима с ролью.");
                         }
                     }
-                    ui.weak("Ссылка на ассет. Выборка выполняется нодой «Образец текстуры».");
+                    ui.weak("Ссылка на ассет для нод «Образец текстуры» и «Трипланар».");
                 }
                 SgNodeKind::TextureAssetParameter { name, .. } => {
                     if param_combo(ui,node_id,name,&asset_params,param_desc(name)) { *changed = true; }

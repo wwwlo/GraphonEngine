@@ -21,6 +21,9 @@ params:
   range:
   - 0.0
   - 1.0
+- name: Normal
+  default:
+    path: assets/Grass/Grass_export_Extra.png
 - name: Roughness
   default: 0.45
   range:
@@ -62,13 +65,13 @@ nodes:
   name: Metallic
 - id: 7
   pos:
-  - 967.3703
-  - 432.63776
+  - 883.1165
+  - 443.54837
   kind: normal
 - id: 8
   pos:
-  - 1076.4657
-  - 846.11096
+  - 1113.4402
+  - 876.4181
   kind: view-direction
 - id: 9
   pos:
@@ -298,13 +301,13 @@ nodes:
   name: BaseColor
 - id: 48
   pos:
-  - 582.25586
-  - 724.62555
+  - 574.52466
+  - 845.0127
   kind: multiply
 - id: 49
   pos:
-  - -58.14131
-  - 392.5597
+  - -57.237072
+  - 362.71918
   kind: param-scalar
   name: Roughness
 - id: 50
@@ -384,32 +387,16 @@ nodes:
   - 2999.2866
   - 421.05124
   kind: add
-- id: 60
-  pos:
-  - 28.376957
-  - 62.769638
-  kind: param-texture
-  name: albedo
-  clamp: false
 - id: 61
   pos:
   - -266.91437
   - 243.02812
-  kind: param-texture
-  name: M_AO_M_S
-  clamp: false
+  kind: sample-texture
   preview_hidden: false
-- id: 62
-  pos:
-  - 169.66045
-  - 614.6042
-  kind: param-texture
-  name: albedo
-  clamp: false
 - id: 63
   pos:
-  - 371.3982
-  - 378.4975
+  - 380.4408
+  - 326.05048
   kind: multiply
 - id: 64
   pos:
@@ -418,6 +405,65 @@ nodes:
   kind: subtract
   defaults:
     a: '1.0'
+- id: 65
+  pos:
+  - 679.9118
+  - 289.26413
+  kind: sample-texture
+- id: 66
+  pos:
+  - -748.2463
+  - 371.1185
+  kind: sample-texture
+- id: 67
+  pos:
+  - 90.162315
+  - -59.62653
+  kind: triplanar-texture
+  path: ''
+  clamp: false
+- id: 68
+  pos:
+  - -171.62305
+  - 62.769638
+  kind: texture-asset-parameter
+  name: albedo
+  legacy_clamp: false
+- id: 69
+  pos:
+  - -466.91437
+  - 243.02812
+  kind: texture-asset-parameter
+  name: M_AO_M_S
+  legacy_clamp: false
+- id: 70
+  pos:
+  - -109.91425
+  - 422.9014
+  kind: texture-asset-parameter
+  name: albedo
+  legacy_clamp: false
+- id: 71
+  pos:
+  - 479.9118
+  - 289.26413
+  kind: texture-asset-parameter
+  name: Normal
+  legacy_clamp: false
+- id: 72
+  pos:
+  - -948.2463
+  - 371.1185
+  kind: texture-asset-parameter
+  name: Normal
+  legacy_clamp: false
+- id: 73
+  pos:
+  - 164.52425
+  - 418.93994
+  kind: triplanar-texture
+  path: ''
+  clamp: false
 edges:
 - from_node: 4
   from_port: 0
@@ -435,7 +481,7 @@ edges:
   from_port: 0
   to_node: 1
   to_port: 3
-- from_node: 60
+- from_node: 67
   from_port: 0
   to_node: 4
   to_port: 0
@@ -447,7 +493,7 @@ edges:
   from_port: 0
   to_node: 12
   to_port: 0
-- from_node: 7
+- from_node: 65
   from_port: 0
   to_node: 13
   to_port: 0
@@ -487,7 +533,7 @@ edges:
   from_port: 0
   to_node: 15
   to_port: 1
-- from_node: 7
+- from_node: 65
   from_port: 0
   to_node: 18
   to_port: 0
@@ -619,7 +665,7 @@ edges:
   from_port: 0
   to_node: 44
   to_port: 1
-- from_node: 33
+- from_node: 66
   from_port: 0
   to_node: 44
   to_port: 2
@@ -631,7 +677,7 @@ edges:
   from_port: 1
   to_node: 45
   to_port: 1
-- from_node: 62
+- from_node: 73
   from_port: 0
   to_node: 48
   to_port: 0
@@ -639,7 +685,7 @@ edges:
   from_port: 0
   to_node: 48
   to_port: 1
-- from_node: 33
+- from_node: 66
   from_port: 0
   to_node: 51
   to_port: 0
@@ -727,6 +773,10 @@ edges:
   from_port: 0
   to_node: 59
   to_port: 1
+- from_node: 69
+  from_port: 0
+  to_node: 61
+  to_port: 2
 - from_node: 64
   from_port: 0
   to_node: 63
@@ -739,3 +789,19 @@ edges:
   from_port: 1
   to_node: 64
   to_port: 1
+- from_node: 71
+  from_port: 0
+  to_node: 65
+  to_port: 2
+- from_node: 72
+  from_port: 0
+  to_node: 66
+  to_port: 2
+- from_node: 68
+  from_port: 0
+  to_node: 67
+  to_port: 5
+- from_node: 70
+  from_port: 0
+  to_node: 73
+  to_port: 5

@@ -9,5 +9,11 @@ params:
   - 1.0
   - 1.0
   - 1.0
+  M_AO_M_S:
+    path: assets/textures/Metal/scratch_metal_01_MaskMap.png
   Metallic: 0.31
+  Normal:
+    path: assets/textures/Metal/scratch_metal_01_Normal.png
   Roughness: 0.26
+  albedo:
+    path: assets/textures/Metal/scratch_metal_01_Albedo_Height.png

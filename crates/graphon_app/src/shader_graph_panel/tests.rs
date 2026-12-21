@@ -3060,7 +3060,7 @@ fn blackboard_column_shows_params_right_of_details() {
             _ => None,
         })
         .collect();
-    for needle in ["Blackboard", "сила", "вкл", "слайдер", "стат"] {
+    for needle in ["Blackboard", "Properties", "сила", "вкл", "Keywords / Static Parameters"] {
         assert!(
             texts.iter().any(|t| t.contains(needle)),
             "нет «{needle}» в кадре: {texts:?}"
@@ -3151,7 +3151,7 @@ fn window_does_not_grow_right_across_frames() {
 /// имя пресета и предупреждение о невалидной комбинации в кадре; ряд
 /// не раздувает плавающее окно (док и плавающее окно).
 #[test]
-fn sg28_blackboard_sampler_row_visible_both_variants() {
+fn sg28_property_details_sampler_row_visible_both_variants() {
     use graphon_render::shader_graph::{
         SgParam, SgParamValue, SgSamplerHint, SgSmpAniso, SgSmpFilter, SgSmpWrap, SgTexture,
     };
@@ -3201,7 +3201,8 @@ fn sg28_blackboard_sampler_row_visible_both_variants() {
     ];
     let mut world = crate::world::World::new();
     let ctx = egui::Context::default();
-    let mut run = |floating: bool| -> (Vec<String>, Option<f32>) {
+    let mut run = |floating: bool, selected: usize| -> (Vec<String>, Option<f32>) {
+        session.shader_panel.blackboard.select_for_test(selected);
         let mut raw = egui::RawInput::default();
         raw.screen_rect = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -3258,7 +3259,10 @@ fn sg28_blackboard_sampler_row_visible_both_variants() {
         (texts, width)
     };
     for (variant, floating) in [("док", false), ("окно", true)] {
-        let (texts, _) = run(floating);
+        let (valid, _) = run(floating, 0);
+        let (invalid, _) = run(floating, 1);
+        let mut texts = valid;
+        texts.extend(invalid);
         for needle in ["сэмплер", "sg_smp_point_clamp", "вне таблицы пресетов"]
         {
             assert!(
@@ -3270,7 +3274,7 @@ fn sg28_blackboard_sampler_row_visible_both_variants() {
     // Плавающее окно: несколько кадров — ширина не растёт.
     let mut widths = Vec::new();
     for _ in 0..4 {
-        let (_, w) = run(true);
+        let (_, w) = run(true, 0);
         if let Some(w) = w {
             widths.push(w);
         }
@@ -5199,6 +5203,22 @@ fn surface_save_resolves_oren_nayar_function_before_validation() {
     let exported = std::fs::read_to_string(file.with_extension("wgsl")).unwrap();
     assert!(exported.contains("fn sg_fn_"));
     shader_graph::validate_wgsl(&exported).unwrap();
+    // Exercise Save on the editor's migrated copy. Oren samples a Blackboard
+    // texture in its light loop, where a texture reference is not a WGSL value.
+    let mut migrated = saved;
+    migrated.migrate_legacy_texture_properties();
+    panel.load_from(migrated, &rel);
+    panel
+        .save(&mut world)
+        .expect("save after Texture2D migration");
+    panel.reload();
+    let reloaded = panel.model();
+    assert!(reloaded
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::TextureAssetParameter { .. })));
+    let (_, err) = PanelState::source_in_world(&reloaded, &world, SourceMode::Preview);
+    assert!(err.is_none(), "{err:?}");
 }
 
 /// SG24a: «Сохранить» не пишет граф, который не генерируется в валидный
@@ -5830,6 +5850,30 @@ fn check_texture_drop(alt: bool) {
 
 #[test]
 fn sample_texture_asset_canvas_mip_combo_keeps_wire() {
+    assert_texture_canvas_mip_combo(
+        SgNodeKind::SampleTexture {
+            mip: Default::default(),
+            ty: Default::default(),
+            space: Default::default(),
+        },
+        2,
+    );
+}
+
+#[test]
+fn triplanar_texture_asset_canvas_pin_visible_and_mip_combo_keeps_wire() {
+    assert_texture_canvas_mip_combo(
+        SgNodeKind::TriplanarTexture {
+            path: String::new(),
+            clamp: false,
+            mip: Default::default(),
+            sampler: None,
+        },
+        5,
+    );
+}
+
+fn assert_texture_canvas_mip_combo(kind: SgNodeKind, initial_port: usize) {
     use crate::texture_picker::tests::Harness;
     use graphon_render::shader_graph::SgMipMode;
     let mut snarl = egui_snarl::Snarl::new();
@@ -5844,29 +5888,21 @@ fn sample_texture_asset_canvas_mip_combo_keeps_wire() {
             },
         ),
     );
-    let sample = snarl.insert_node(
-        egui::Pos2::ZERO,
-        SgNode::new(
-            2,
-            [0.; 2],
-            SgNodeKind::SampleTexture {
-                mip: SgMipMode::Standard,
-                ty: Default::default(),
-                space: Default::default(),
-            },
-        ),
-    );
+    let sample = snarl.insert_node(egui::Pos2::ZERO, SgNode::new(2, [0.; 2], kind));
     let output = egui_snarl::OutPinId {
         node: asset,
         output: 0,
     };
-    snarl.connect(
-        output,
-        egui_snarl::InPinId {
-            node: sample,
-            input: 2,
-        },
-    );
+    let input = egui_snarl::InPinId {
+        node: sample,
+        input: initial_port,
+    };
+    assert!(port_match(
+        &snarl,
+        &snarl.out_pin(output),
+        &snarl.in_pin(input)
+    ));
+    snarl.connect(output, input);
     let mut previews = Default::default();
     let mut events = Events::default();
     let mut viewer = GraphViewer {
@@ -5892,8 +5928,22 @@ fn sample_texture_asset_canvas_mip_combo_keeps_wire() {
         node_rects: HashMap::new(),
     };
     let h = Harness::new();
-    let mut draw = |ui: &mut egui::Ui| viewer.show_body(sample, &[], &[], ui, &mut snarl);
+    let mut draw = |ui: &mut egui::Ui| {
+        let pin_i = snarl[sample].kind.texture_asset_input().unwrap();
+        let pin = snarl.in_pin(egui_snarl::InPinId {
+            node: sample,
+            input: pin_i,
+        });
+        let _ = viewer.show_input(&pin, ui, &mut snarl);
+        viewer.show_body(sample, &[], &[], ui, &mut snarl);
+    };
     let initial = h.frame(vec![], &mut draw);
+    let label = if initial_port == 5 {
+        "Текстура"
+    } else {
+        "texture"
+    };
+    assert!(Harness::text(&initial, label).is_some());
     let standard =
         Harness::text(&initial, SgMipMode::Standard.label()).expect("visible mip selector");
     let popup = h.click(standard, &mut draw);
@@ -5907,7 +5957,7 @@ fn sample_texture_asset_canvas_mip_combo_keeps_wire() {
             output,
             egui_snarl::InPinId {
                 node: sample,
-                input: 4
+                input: initial_port + 2
             }
         )],
     );
