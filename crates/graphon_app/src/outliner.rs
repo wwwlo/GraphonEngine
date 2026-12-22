@@ -2023,6 +2023,67 @@ mod tests {
         assert_eq!(children[0], vec![1, 3], "свет и декаль под объектом");
     }
 
+    // Saved volume nodes must still be visible after a scene reload.
+    #[test]
+    fn reloaded_probe_and_fog_rows_visible_both_variants() {
+        let mut world = crate::world::World::from_scene(&crate::scene::SceneData::empty());
+        let mut original = crate::editor::test_session();
+        original.add_reflection_probe(&mut world, (10.0, 10.0));
+        original.add_fog_volume(&mut world, (10.0, 10.0));
+        world.reflection_probe_nodes[0].name = "Reloaded reflection probe".into();
+        world.fog_volume_nodes[0].name = "Reloaded fog volume".into();
+        let scene = crate::scene::SceneData::from_world(&world);
+        let mut world = crate::world::World::from_scene(&scene);
+        for docked in [true, false] {
+            let mut session = crate::editor::test_session();
+            session.reset_scenes("probe-test.ges".into(), &scene, &world);
+            session.outliner.open = true;
+            session.outliner.docked = docked;
+            let ctx = egui::Context::default();
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            let _ = super::docked_ui(ui, &mut world, &mut session);
+                        } else {
+                            super::float_ui(ui, &mut world, &mut session);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                texts = full
+                    .shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                    })
+                    .collect();
+            }
+            for name in ["Reloaded reflection probe", "Reloaded fog volume"] {
+                assert!(
+                    texts.iter().any(|text| text.contains(name)),
+                    "docked={docked}: missing {name}: {texts:?}"
+                );
+            }
+            for id in [world.reflection_probe_nodes[0].id, world.fog_volume_nodes[0].id] {
+                assert_eq!(session.scene_of_entity(id), Some(session.active_scene()));
+            }
+        }
+        let ids = [world.reflection_probe_nodes[0].id, world.fog_volume_nodes[0].id]
+            .into_iter()
+            .collect();
+        world.remove_entities_by_ids(&ids);
+        assert!(world.reflection_probe_nodes.is_empty());
+        assert!(world.fog_volume_nodes.is_empty());
+    }
+
     /// Страж (egui-layout-guard), оба варианта пары — док и плавающее
     /// окно. Мультисцена (МС-4): вкладки обеих сцен над деревом, узел
     /// «Мир» и корневой объект активной сцены — в кадре. Плавающий

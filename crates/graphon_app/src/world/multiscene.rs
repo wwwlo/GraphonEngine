@@ -219,6 +219,9 @@ impl World {
         self.particles.retain(|p| !ids.contains(&p.id));
         self.decals.retain(|d| !ids.contains(&d.id));
         self.post_volumes.retain(|v| !ids.contains(&v.id));
+        self.fog_volume_nodes.retain(|v| !ids.contains(&v.id));
+        self.reflection_probe_nodes.retain(|v| !ids.contains(&v.id));
+        self.reflection_probe_baked.retain(|id, _| !ids.contains(id));
         self.physics_joints
             .retain(|j| !ids.contains(&j.a) && !ids.contains(&j.b));
         self.prefab_instances

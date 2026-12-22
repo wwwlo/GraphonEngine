@@ -1735,3 +1735,190 @@ fn scene_color_capture_uses_linear_hdr_fragment() {
         "fs_blit decodes sRGB and clamps HDR; do not use it for the scene grab"
     );
 }
+
+#[test]
+#[ignore = "requires hardware GPU"]
+fn glass_screen_inputs_follow_gi_target_reallocation_gpu() {
+    use wgpu::*;
+
+    let adapter = pollster::block_on(Instance::default().request_adapter(&RequestAdapterOptions {
+        power_preference: PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        ..Default::default()
+    }))
+    .expect("hardware GPU");
+    let info = adapter.get_info();
+    assert_ne!(info.device_type, DeviceType::Cpu);
+    eprintln!("hardware_gpu=true adapter={info:?}");
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .expect("device");
+    let size = (64, 64);
+    let mut res = FrameResources::new(
+        &device,
+        TextureFormat::Bgra8UnormSrgb,
+        size,
+        size,
+        crate::passes::gbuffer::NormalsMode::default(),
+    );
+    // Read the three screen inputs through the same actual bind group used by
+    // generated transparent color, refraction and motion passes.
+    let shader = device.create_shader_module(ShaderModuleDescriptor {
+        label: Some("glass input regression"),
+        source: ShaderSource::Wgsl(
+            r#"
+@group(0) @binding(2) var scene_color: texture_2d<f32>;
+@group(0) @binding(3) var scene_depth: texture_depth_2d;
+@group(0) @binding(6) var gi_applied: texture_2d<f32>;
+@vertex fn vs_main(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+    let uv = vec2f(f32((vi << 1u) & 2u), f32(vi & 2u));
+    return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs_main() -> @location(0) vec4f {
+    let p = vec2i(0);
+    return vec4f(textureLoad(scene_color, p, 0).r,
+                 textureLoad(gi_applied, p, 0).r,
+                 textureLoad(scene_depth, p, 0), 1.0);
+}
+"#
+            .into(),
+        ),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(&res.bgl_glass_sg)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: None,
+        layout: Some(&pipeline_layout),
+        vertex: VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(ColorTargetState {
+                format: TextureFormat::Rgba8Unorm,
+                blend: None,
+                write_mask: ColorWrites::ALL,
+            })],
+        }),
+        primitive: PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    let extent = Extent3d {
+        width: 1,
+        height: 1,
+        depth_or_array_layers: 1,
+    };
+    let output = device.create_texture(&TextureDescriptor {
+        label: None,
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = output.create_view(&Default::default());
+    let readback = device.create_buffer(&BufferDescriptor {
+        label: None,
+        size: 256,
+        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    fn color_attachment(view: &TextureView, r: f64) -> Option<RenderPassColorAttachment<'_>> {
+        Some(RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            depth_slice: None,
+            ops: Operations {
+                load: LoadOp::Clear(Color {
+                    r,
+                    g: 0.,
+                    b: 0.,
+                    a: 1.,
+                }),
+                store: StoreOp::Store,
+            },
+        })
+    }
+    // Switch RGB 1/8 -> default GI 1/4 -> SH 1/1 -> RGB 1/8,
+    // updating inputs again in consecutive frames at the same resolution.
+    for (frame, divisor) in [4, 8, 8, 4, 1, 8, 8].into_iter().enumerate() {
+        res.ensure_size_with_gi(&device, size, size, divisor);
+        let scene = (frame + 1) as f64 / 8.0;
+        let gi = (7 - frame) as f64 / 8.0;
+        let depth = ((frame + 2) as f32 / 10.0).clamp(0.0, 1.0);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let _pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("publish current screen inputs"),
+                color_attachments: &[
+                    color_attachment(&res.rt.scene_color_mips[0], scene),
+                    color_attachment(&res.rt.gi_applied_mips[0], gi),
+                ],
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &res.rt.depth,
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Clear(depth),
+                        store: StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &[color_attachment(&view, 0.)],
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, res.glass_sg(), &[0, 0]);
+            pass.draw(0..3, 0..1);
+        }
+        encoder.copy_texture_to_buffer(
+            output.as_image_copy(),
+            TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(1),
+                },
+            },
+            extent,
+        );
+        queue.submit([encoder.finish()]);
+        let slice = readback.slice(..);
+        let (send, recv) = std::sync::mpsc::channel();
+        slice.map_async(MapMode::Read, move |r| send.send(r).unwrap());
+        device.poll(PollType::wait_indefinitely()).unwrap();
+        recv.recv().unwrap().unwrap();
+        let mapped = slice.get_mapped_range().unwrap();
+        let actual: [u8; 4] = mapped[..4].try_into().unwrap();
+        let expected = [scene, gi, f64::from(depth), 1.0].map(|x| (x * 255.0).round() as u8);
+        eprintln!("frame={frame} divisor={divisor} actual={actual:?} expected={expected:?}");
+        drop(mapped);
+        readback.unmap();
+        assert!(
+            actual
+                .iter()
+                .zip(expected)
+                .all(|(&a, b)| a.abs_diff(b) <= 1),
+            "glass must read current scene color, GI and depth after GI target replacement"
+        );
+    }
+}

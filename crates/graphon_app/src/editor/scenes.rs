@@ -163,16 +163,7 @@ impl EditorSession {
 /// сцены). Те же коллекции, что у from_world: объекты/пустышки/свет/
 /// камеры/эмиттеры/частицы/декали/пост-вольюмы + связи префабов.
 pub fn world_entity_ids(world: &World) -> HashSet<u64> {
-    let mut ids = HashSet::with_capacity(
-        world.instances.len()
-            + world.groups.len()
-            + world.lights.len()
-            + world.cameras.len()
-            + world.emitters.len()
-            + world.particles.len()
-            + world.decals.len()
-            + world.post_volumes.len(),
-    );
+    let mut ids = HashSet::with_capacity(world.total_entities());
     ids.extend(world.instances.iter().map(|o| o.id));
     ids.extend(world.groups.iter().map(|g| g.id));
     ids.extend(world.lights.iter().map(|l| l.id));
@@ -181,6 +172,8 @@ pub fn world_entity_ids(world: &World) -> HashSet<u64> {
     ids.extend(world.particles.iter().map(|p| p.id));
     ids.extend(world.decals.iter().map(|d| d.id));
     ids.extend(world.post_volumes.iter().map(|v| v.id));
+    ids.extend(world.fog_volume_nodes.iter().map(|v| v.id));
+    ids.extend(world.reflection_probe_nodes.iter().map(|v| v.id));
     ids
 }
 
@@ -214,7 +207,9 @@ mod tests {
             + world.emitters.len()
             + world.particles.len()
             + world.decals.len()
-            + world.post_volumes.len();
+            + world.post_volumes.len()
+            + world.fog_volume_nodes.len()
+            + world.reflection_probe_nodes.len();
         assert_eq!(session.scenes[0].entity_ids.len(), total);
     }
 

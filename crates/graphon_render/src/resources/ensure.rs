@@ -309,19 +309,6 @@ impl FrameResources {
         // весь RT-набор, иначе SSR продолжает читать старый Buffer.
         self.rebuild_rt_groups(device);
         self.rebuild_geometry_sg_group(device);
-        self.glass_sg_group = Self::build_glass_sg_group(
-            device,
-            &self.bgl_glass_sg,
-            &self.gi_proxy_buffer,
-            &self.sg_preset_samplers,
-            &self.instances_buffer,
-            &self.cull_buffer,
-            &self.rt,
-            &self.linear_sampler,
-            &self.graph_params_buffer,
-            &self.planar_params_buffer,
-            &self.planar_reflect_view,
-        );
     }
 
     /// Гарантирует вместимость SH-буфера запечённых проб (APV этап 1):
@@ -755,19 +742,6 @@ impl FrameResources {
             &self.planar_white_view,
         );
         self.rebuild_rt_groups(device);
-        self.glass_sg_group = Self::build_glass_sg_group(
-            device,
-            &self.bgl_glass_sg,
-            &self.gi_proxy_buffer,
-            &self.sg_preset_samplers,
-            &self.instances_buffer,
-            &self.cull_buffer,
-            &self.rt,
-            &self.linear_sampler,
-            &self.graph_params_buffer,
-            &self.planar_params_buffer,
-            &self.planar_reflect_view,
-        );
         self.contact_shadows
             .ensure_excluded_capacity(device, capacity);
         true
@@ -838,19 +812,7 @@ impl FrameResources {
             &self.planar_params_buffer,
             &self.planar_reflect_view,
         );
-        self.glass_sg_group = Self::build_glass_sg_group(
-            device,
-            &self.bgl_glass_sg,
-            &self.gi_proxy_buffer,
-            &self.sg_preset_samplers,
-            &self.instances_buffer,
-            &self.cull_buffer,
-            &self.rt,
-            &self.linear_sampler,
-            &self.graph_params_buffer,
-            &self.planar_params_buffer,
-            &self.planar_reflect_view,
-        );
+        self.rebuild_glass_sg_group(device);
         self.shadow_mesh_ids =
             uniform_buffer(device, "shadow mesh ids", capacity * UNIFORM_SLOT_BYTES);
         self.shadow_vp_groups = self
@@ -1287,6 +1249,11 @@ impl FrameResources {
             &self.planar_params_buffer,
             &self.planar_reflect_view,
         );
+        self.rebuild_rt_groups(device);
+        true
+    }
+
+    fn rebuild_glass_sg_group(&mut self, device: &Device) {
         self.glass_sg_group = Self::build_glass_sg_group(
             device,
             &self.bgl_glass_sg,
@@ -1300,13 +1267,14 @@ impl FrameResources {
             &self.planar_params_buffer,
             &self.planar_reflect_view,
         );
-        self.rebuild_rt_groups(device);
-        true
     }
 
     /// Пересборка всех rt-групп (вынесено из ensure_size): та же операция
     /// нужна при смене размера теневого атласа (ensure_shadow_atlas).
     pub(crate) fn rebuild_rt_groups(&mut self, device: &Device) {
+        // SG glass samples scene color, depth and applied GI from the current RT.
+        // GI quality/mode switches can replace all RTs without resizing the window.
+        self.rebuild_glass_sg_group(device);
         self.groups = Self::build_rt_groups(
             device,
             &self.rt,
