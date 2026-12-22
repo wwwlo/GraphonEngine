@@ -1,6 +1,6 @@
 //! Opt-in hardware acceptance, not part of the editor. See scripts/transport_ab.ps1.
 use graphon_app::{
-    asset_ids::{ASSETS_ROOT, AssetRegistry},
+    asset_ids::{AssetRegistry, ASSETS_ROOT},
     editor_settings::SceneCameraPrefs,
     scene::SceneData,
     world::World,
@@ -161,6 +161,9 @@ fn main() {
             | "dynamic"
             | "shadow"
             | "overlap"
+            | "ws-wall"
+            | "ws-sun"
+            | "ws-pan"
     ));
     let raster_first = fixture == "terrain-raster-first";
     let terrain_first = raster_first || fixture == "terrain-ssrtgi-first";
@@ -170,8 +173,10 @@ fn main() {
         _ => panic!("invalid fixture"),
     };
     assert!(
-        !terrain || change == "static" || (terrain_first && change == "cut"),
-        "only camera cuts are supported on the first terrain bookmark"
+        !terrain
+            || change == "static"
+            || (terrain_first && matches!(change, "cut" | "ws-wall" | "ws-sun" | "ws-pan")),
+        "unsupported change for the selected terrain fixture"
     );
     let path = if terrain {
         "assets/scenes/test_terrain.ges"
@@ -232,6 +237,8 @@ fn main() {
     let n = warmup.checked_add(samples).unwrap();
     assert!(warmup >= 3 && samples >= 4 && n <= 4096 && w > 0 && h > 0);
     let diagnostics = flag("GRAPHON_TRANSPORT_DIAGNOSTICS");
+    let motion_captures: Vec<u32> = std::env::var("TRANSPORT_MOTION_FRAMES").unwrap_or_default()
+        .split(',').filter_map(|s| s.parse().ok()).collect();
     let audit = std::env::var("GRAPHON_PATH_AUDIT").ok();
     let ssrtgi_audit = std::env::var("GRAPHON_SSRTGI_AUDIT").ok();
     if let Some(page) = ssrtgi_audit.as_deref() {
@@ -240,7 +247,15 @@ fn main() {
                 && !raster_first
                 && diagnostics
                 && audit.is_none()
-                && matches!(page, "paths" | "closest" | "shadow")
+                && matches!(
+                    page,
+                    "paths"
+                        | "closest"
+                        | "shadow"
+                        | "cascade"
+                        | "cascade-coverage"
+                        | "cascade-verify"
+                )
         );
     }
     assert!(!terrain_first || audit.is_none());
@@ -468,6 +483,9 @@ fn main() {
                 });
             }
         }
+        if change == "ws-pan" && i >= pivot {
+            ssrtgi_fixture.as_ref().unwrap().pan(&mut world, i - pivot);
+        }
         let directional_pivot = ssrtgi_fixture
             .as_ref()
             .is_some_and(|fixture| fixture.apply_controls(&mut world, i, pivot));
@@ -481,6 +499,10 @@ fn main() {
         let extract_ms = extract_start.elapsed().as_secs_f32() * 1e3;
         if terrain_first {
             ssrtgi::validate(&s, directional_pivot, raster_first);
+            ssrtgi::world_cascade_fixture(&mut s, change, i >= pivot);
+            if diagnostics && !motion_captures.is_empty() {
+                manifest.push_str(&format!("motion_vp_{i}={:?}\n", s.camera.view_proj.to_cols_array()));
+            }
         }
         // Only the synthetic workload ensures the transport consumer is enabled.
         // Authored terrain never overrides render stages or asset bindings.
@@ -640,7 +662,12 @@ fn main() {
             audit::reference_add(&device, &queue, &r, &mut reference_sum);
         } else if !reference
             && diagnostics
-            && (i == pivot - 1 || i == pivot || i + 1 == n || (live_ssrtgi && i == pivot + 1))
+            && (i == pivot - 1
+                || i == pivot
+                || i + 1 == n
+                || motion_captures.contains(&i)
+                || (live_ssrtgi && i == pivot + 1)
+                || (terrain_first && i == 0))
         {
             if let Some(page) = audit.as_deref() {
                 if native {

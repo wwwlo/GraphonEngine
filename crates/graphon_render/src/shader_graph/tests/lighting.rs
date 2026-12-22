@@ -124,7 +124,14 @@ fn shadow_atten_node_validates() {
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg1_0 = sg_custom_shadow(in.world, geom_n);"));
     assert!(src.contains("let strength = clamp(frame.shadows.x, 0.0, 1.0);"));
-    assert!(src.contains("csm_visibility(sg_shadow_atlas, world, normal, vec2f(0.0))"));
+    let plane = src
+        .find("sg_csm_surface_plane = csm_unit_plane(dpdx(in.world), dpdy(in.world)")
+        .unwrap();
+    let sample = src.find("let sg1_0 = sg_custom_shadow(").unwrap();
+    assert!(plane < sample);
+    assert!(src.contains("all(world == sg_csm_surface_world) && surface_n"));
+    assert!(src.contains("select(normal, sg_csm_surface_plane, on_surface)"));
+    assert!(src.contains("csm_visibility(sg_shadow_atlas, world, plane, vec2f(0.0))"));
     assert!(src.contains("return mix(1.0, vis, strength);"));
     assert!(src.contains("let sg_shading_model = sg_params.data[32].x;"));
 }
@@ -152,6 +159,7 @@ fn shadow_atten_alpha_uses_shadow_caster_stub() {
     assert!(src.contains("let sg2_0 = sg_custom_shadow(in.world, geom_n);"));
     assert!(src.contains("let sg_alpha = sg2_0;"));
     assert!(!src.contains("var sg_shadow_atlas"));
+    assert!(!src.contains("sg_csm_surface_plane"));
 }
 
 /// Спот-затухание: SpotAtten зовёт spot_factor с индексом огня и L;

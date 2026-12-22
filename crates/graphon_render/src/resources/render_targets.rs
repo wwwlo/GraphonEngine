@@ -50,6 +50,9 @@ pub(crate) fn rt_texture_mips(
 
 /// Цветные/depth таргеты кадра (пересоздаются при ресайзе).
 pub struct RenderTargets {
+    pub(crate) rgb_audit: bool,
+    pub(crate) rgb_motion: Option<super::rgb_motion::RgbMotionHistory>,
+    pub(crate) world_cascade: super::world_cascade::WorldCascade,
     pub size: (u32, u32),
     /// Полный размер вывода (свопчейн); отличается от size при апскейле.
     pub full_size: (u32, u32),
@@ -1359,6 +1362,9 @@ impl RenderTargets {
                 cache: None,
             });
         let this = Self {
+            rgb_audit: graphon_runtime_config::Key::SsrtgiAudit.text().as_ref() != "off",
+            rgb_motion: None,
+            world_cascade: super::world_cascade::WorldCascade::new(device),
             size: internal,
             full_size: full,
             gi_divisor,

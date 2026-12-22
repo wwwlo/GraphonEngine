@@ -533,6 +533,11 @@ fn ssrtgi_quality_ui(ui: &mut egui::Ui, quality: &mut graphon_render::snapshot::
             "На экранном промахе трассирует выбранный BVH. Без него сразу берётся небо.",
         );
     ui.add_enabled_ui(quality.proxy_fallback, |ui| {
+        ui.checkbox(
+            &mut quality.world_cascade,
+            "World-space Cascade (experimental)",
+        )
+        .on_hover_text("Reuse exact local Proxy hits and flat-face radiance on screen misses. Uncertain queries use the full BVH.");
         let mut limited = quality.proxy_trace_distance.is_some();
         if ui.checkbox(&mut limited, "Limit Proxy Distance").changed() {
             quality.proxy_trace_distance =
@@ -3005,6 +3010,7 @@ mod tests {
                     "Screen Distance",
                     "Surface Thickness",
                     "Proxy Fallback",
+                    "World-space Cascade (experimental)",
                     "Limit Proxy Distance",
                     "Filter Radius",
                     "Depth Tolerance",
@@ -3105,6 +3111,12 @@ mod tests {
                 );
             }
         };
+        click(
+            &mut world.ssrtgi,
+            &mut time,
+            "World-space Cascade (experimental)",
+        );
+        assert!(world.ssrtgi.world_cascade);
         click(&mut world.ssrtgi, &mut time, "Limit Proxy Distance");
         assert_eq!(
             world.ssrtgi.proxy_trace_distance,

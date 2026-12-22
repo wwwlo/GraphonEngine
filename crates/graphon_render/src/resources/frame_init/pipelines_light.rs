@@ -18,6 +18,7 @@ pub(crate) struct LightPipelines {
     pub(crate) sao_pipeline: RenderPipeline,
     pub(crate) sao_blur_v_pipeline: RenderPipeline,
     pub(crate) sao_blur_h_pipeline: RenderPipeline,
+    pub(crate) gi_world_trace_pipeline: RayPipeline<RenderPipeline>,
     pub(crate) gi_trace_pipeline: RayPipeline<RenderPipeline>,
     pub(crate) gi_directional_trace_pipeline: RayPipeline<RenderPipeline>,
     pub(crate) gi_apply_pipeline: RenderPipeline,
@@ -376,6 +377,14 @@ impl LightPipelines {
             "fs_gi_trace",
             &[gbuffer_spec::GI_FORMAT],
         );
+        let gi_world_trace_pipeline = RayPipeline::fullscreen(
+            device,
+            "gi trace world cascade",
+            gi_trace_shader.clone(),
+            gi_layout.clone(),
+            "fs_gi_trace",
+            &[gbuffer_spec::GI_FORMAT],
+        );
         let mut sh_formats = vec![
             crate::resources::directional_sh::GI_SH_FORMAT;
             crate::resources::directional_sh::GI_SH_COEFFICIENTS
@@ -427,6 +436,7 @@ impl LightPipelines {
             sao_pipeline,
             sao_blur_v_pipeline,
             sao_blur_h_pipeline,
+            gi_world_trace_pipeline,
             gi_trace_pipeline,
             gi_directional_trace_pipeline,
             gi_apply_pipeline,

@@ -10,11 +10,20 @@ fn probe_cascade_projections() {
     let proj =
         glam::camera::rh::proj::directx::perspective(50f32.to_radians(), 1280.0 / 720.0, 0.1, 80.0);
     let vp = proj * view;
+    let inv_view = view.inverse();
+    let camera = graphon_render::snapshot::CameraSnapshot {
+        position: inv_view.w_axis.truncate(),
+        view,
+        inv_view,
+        proj,
+        view_proj: vp,
+        inv_view_proj: vp.inverse(),
+        near: 0.1,
+        far: 80.0,
+    };
     let cascades = graphon_render::csm::fit_cascades(
-        vp.inverse(),
+        &camera,
         glam::vec3(0.500, 0.487, 0.716).normalize(),
-        0.1,
-        80.0,
         &graphon_render::snapshot::ShadowSettings::default().split_distances_for(80.0),
         64.0,
         graphon_render::snapshot::DEFAULT_SHADOW_CASCADE_SIZE,

@@ -1118,6 +1118,11 @@ fn generate_fragment(
     };
     let mut out = String::with_capacity(base.len() + block.len() + fn_defs.len());
     out.push_str(&base[..begin]);
+    // Derivatives must be taken on the interpolated position outside user
+    // Branch/Repeat control flow; function graphs share this fragment's plane.
+    if !shadow && (block.contains("sg_custom_shadow(") || fn_defs.contains("sg_custom_shadow(")) {
+        out.push_str(SG_SHADOW_RECEIVER_INIT);
+    }
     out.push_str(&block);
     out.push_str(&base[end + SG_END.len()..]);
     if let Some(layout) = material_pass_layout {

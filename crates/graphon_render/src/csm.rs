@@ -5,7 +5,7 @@
 //! Число каскадов — аргумент fit_cascades (настройка 1..=4; максимум —
 //! draw_list::SHADOW_CASCADES, тайлы атласа 2×2).
 
-use glam::{vec3, vec4, Mat4, Vec3, Vec4};
+use glam::{dvec4, vec3, vec4, DMat4, DVec3, Mat4, Vec3, Vec4};
 
 /// Разрешение карты на каскад — настройка узла «Мир» (snapshot.rs,
 /// DEFAULT_SHADOW_CASCADE_SIZE, аналог Shadow Resolution Unity). Атлас
@@ -77,6 +77,7 @@ pub struct Cascade {
 /// попадало в бокс КАЖДОГО каскада: ближние боксы раздувались в 3 раза
 /// (тексель 6 мм вместо 2 мм на test_sponza), размер зависел от удалённости
 /// камеры от (0,0,0) — «на разных сценах разный минимальный каскад».
+#[cfg(test)]
 fn ndc_corners(inv_view_proj: Mat4, z: f32) -> [Vec3; 4] {
     let mut corners = [Vec3::ZERO; 4];
     let mut i = 0;
@@ -92,6 +93,7 @@ fn ndc_corners(inv_view_proj: Mat4, z: f32) -> [Vec3; 4] {
 
 /// Углы фрустума на view-дистанции d: линейная интерполяция вдоль лучей
 /// от глаза между near- и far-плоскостями (корректно для перспективы).
+#[cfg(test)]
 fn depth_corners(inv_view_proj: Mat4, near: f32, far: f32, d: f32) -> [Vec3; 4] {
     let cn = ndc_corners(inv_view_proj, 0.0);
     let cf = ndc_corners(inv_view_proj, 1.0);
@@ -127,113 +129,112 @@ fn light_view_rotation(sun_dir_to_light: Vec3) -> Mat4 {
     )
 }
 
-/// Подгонка каскадов под текущий фрустум камеры (логика Bevy cascade.rs).
-///
-/// Отличия от старой эвристики «сфера × 3»:
-/// 1. Тесный квадратный бокс по XY-границам слайса в light-space — без
-///    пустой резолюции по углам;
-/// 2. Центр снапится к ЦЕЛЫМ текселям, а перенос view-матрицы строится
-///    напрямую (транспонированный базис + снапнутый центр) — без
-///    пере-инверсии look_at каждый кадр;
-/// 3. Near выходит ЗА слайс в сторону солнца (pad_z): высокие кастеры
-///    над/позади слайса больше не срезаются из атласа.
-///
-/// `sun_dir_to_light` — направление ОТ сцены К солнцу (нормализованное).
-/// `cam_far` — far плоскость камеры: углы среза интерполируются вдоль лучей
-/// от near-плоскости К ДАЛЬНЕЙ КАМЕРЫ (ndc z=1) с долей (d−near)/(cam_far−
-/// near) — передача split_far вместо cam_far тянула дальние углы в каждый
-/// каскад (регресс «все каскады полного фрустума», 11-09).
-/// `split_distances` — готовые view-границы каскадов (последний = дальность
-/// теней; готовит ShadowSettings::split_distances, монотонность и клампы
-/// гарантирует ShadowSettings::validated).
-/// `near_pad` — добавка к радиусу слайса в пэде к солнцу (ручка «Запас к
-/// солнцу» узла «Мир», аналог pancake_size Godot): ловит кастеры выше/
-/// позади среза, чей радиусного пэда не хватает (Sponza: фасады ~11 юнитов
-/// при радиусе ближнего среза ~6).
-/// `tile_size` — сторона тайла-каскада в атласе (= разрешению карты):
-/// тексель каскада = диаметр бокса / tile_size.
+const CASCADE_BLEND_START: f64 = 0.85;
+
+/// Intersect the lateral frustum planes with z = -depth in camera space.
+/// This uses only the clean projection, not inverse(P*V) or far-plane division.
+fn view_slice_corners(proj: DMat4, depth: f64) -> [DVec3; 4] {
+    let z = -depth;
+    let clip_w = proj.row(3);
+    std::array::from_fn(|i| {
+        let nx = if i & 1 == 0 { -1.0 } else { 1.0 };
+        let ny = if i & 2 == 0 { -1.0 } else { 1.0 };
+        let x = proj.row(0) - nx * clip_w;
+        let y = proj.row(1) - ny * clip_w;
+        let rhs_x = -(x.z * z + x.w);
+        let rhs_y = -(y.z * z + y.w);
+        let inv_det = (x.x * y.y - x.y * y.x).recip();
+        DVec3::new(
+            (rhs_x * y.y - rhs_y * x.y) * inv_det,
+            (x.x * rhs_y - y.x * rhs_x) * inv_det,
+            z,
+        )
+    })
+}
+
+/// Minimum axial sphere for symmetric perspective/ortho, with actual corner
+/// distances used for the radius so off-axis projections stay conservative.
+fn view_slice_sphere(proj: DMat4, near: f64, far: f64) -> (DVec3, f64) {
+    let a = view_slice_corners(proj, near);
+    let b = view_slice_corners(proj, far);
+    let center = |plane: &[DVec3; 4]| plane.iter().copied().sum::<DVec3>() * 0.25;
+    let span_sq = |plane: &[DVec3; 4], c| {
+        plane
+            .iter()
+            .map(|p| p.distance_squared(c))
+            .fold(0.0, f64::max)
+    };
+    let ca = center(&a);
+    let cb = center(&b);
+    let length_sq = ca.distance_squared(cb);
+    let t = if length_sq > 1e-20 {
+        (0.5 * (1.0 + (span_sq(&b, cb) - span_sq(&a, ca)) / length_sq)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let center = ca.lerp(cb, t);
+    let radius = span_sq(&a, center).max(span_sq(&b, center)).sqrt();
+    (center, radius)
+}
+
+/// Fit directional cascades to a fixed-size sphere per view slice. Translation
+/// and camera rotation do not change the shadow texel size. Use the clean
+/// camera projection and fit every cascade on the same world-anchored lattice.
 pub fn fit_cascades(
-    inv_view_proj: Mat4,
+    camera: &crate::snapshot::CameraSnapshot,
     sun_dir_to_light: Vec3,
-    near: f32,
-    cam_far: f32,
     split_distances: &[f32],
     near_pad: f32,
     tile_size: u32,
 ) -> Vec<Cascade> {
-    let splits = split_distances;
-    let rot = light_view_rotation(sun_dir_to_light);
+    let view_to_world = camera.inv_view.as_dmat4();
+    let proj = camera.proj.as_dmat4();
+    let world_to_light = light_view_rotation(sun_dir_to_light).as_dmat4();
+    let eye = camera.position.as_dvec3();
+    let tile = f64::from(tile_size.max(4));
+    let first_near = f64::from(camera.near);
 
-    let mut cascades = Vec::with_capacity(splits.len());
-    for (i, &split_far) in splits.iter().enumerate() {
-        let split_near = if i == 0 { near } else { splits[i - 1] };
-        // 4 угла ближней границы слайса + 4 дальней (8 суммарно, см.
-        // ловушку у ndc_corners).
-        let mut corners = [Vec3::ZERO; 8];
-        corners[..4].copy_from_slice(&depth_corners(inv_view_proj, near, cam_far, split_near));
-        corners[4..].copy_from_slice(&depth_corners(inv_view_proj, near, cam_far, split_far));
+    let mut cascades = Vec::with_capacity(split_distances.len());
+    let mut prev_near = first_near;
+    let mut near = first_near;
+    for &split_far in split_distances {
+        let far = f64::from(split_far);
+        // The previous cascade blends into this tile before their nominal
+        // split. Fit that overlap too; shaders still see the original splits.
+        let overlap_near = prev_near + (near - prev_near) * CASCADE_BLEND_START;
+        let (local_center, receiver_radius) = view_slice_sphere(proj, overlap_near, far);
+        let light_center =
+            world_to_light.transform_vector3(eye + view_to_world.transform_vector3(local_center));
+        // Reserve one texel on each side for nearest-center snap (<= half a
+        // texel per axis) and the bilinear PCF taps at the receiver boundary.
+        let radius = f64::from((receiver_radius.max(0.25) * tile / (tile - 2.0)) as f32);
+        let texel = 2.0 * radius / tile;
+        let center = (light_center / texel).round() * texel;
 
-        // Границы слайса в light-space (глаз в мировом нуле, только поворот).
-        let mut min = Vec3::splat(f32::MAX);
-        let mut max = Vec3::splat(f32::MIN);
-        for c in corners {
-            let v = rot.transform_point3(c);
-            min = min.min(v);
-            max = max.max(v);
-        }
-
-        // Квадратный бокс по XY (Bevy: cascade_diameter), тексель из стороны
-        // и фактического размера тайла (зависит от настройки атласа).
-        let diameter = (max.x - min.x).max(max.y - min.y).max(0.5);
-        let texel = diameter / tile_size.max(1) as f32;
-
-        // Снап центра XY к целым текселям — «плыть» некуда: сдвиг бокса
-        // между кадрами всегда кратен текселю. Z прижат к near-краю слайса
-        // (max.z — ближайший к солнцу, как в Bevy для rh).
-        let center = vec3(
-            ((0.5 * (min.x + max.x)) / texel).floor() * texel,
-            ((0.5 * (min.y + max.y)) / texel).floor() * texel,
-            max.z,
+        // The old AABB-centered caster pad radius was bounded by sqrt(3)
+        // times the receiver sphere radius (each AABB half extent <= radius).
+        // Keep that coverage with a fixed-depth slab and snap its Z origin too.
+        let pad = receiver_radius * 3.0_f64.sqrt();
+        let depth_radius = receiver_radius + texel;
+        let z_near = depth_radius + (pad + f64::from(near_pad)).max(2.0);
+        let z_far = depth_radius + pad;
+        let inv_depth = (z_near + z_far).recip();
+        let clip = DMat4::from_cols(
+            dvec4(radius.recip(), 0.0, 0.0, 0.0),
+            dvec4(0.0, radius.recip(), 0.0, 0.0),
+            dvec4(0.0, 0.0, -inv_depth, 0.0),
+            dvec4(0.0, 0.0, z_near * inv_depth, 1.0),
         );
-
-        // View напрямую: колонки ротации + колонка переноса -center
-        // (центр уже в light-space, перенос не проворачивается базисом).
-        let view = Mat4::from_cols(rot.x_axis, rot.y_axis, rot.z_axis, (-center).extend(1.0));
-
-        // Z-диапазон по схеме Godot 4.4 (_light_instance_setup_directional_
-        // shadow): пэд к солнцу и запас за срезом ПРОПОРЦИОНАЛЬНЫ радиусу
-        // слайса (max дистанция центр→углы), ручка near_pad — лишь добавка
-        // сверху (их pancake_size). Фиксированный пэд раздувал объём
-        // каскада до ручки: тайл каскада 0 захватывал рельеф за десятки
-        // метров от среза (test_terrain при низком солнце).
-        let slice_center = vec3(
-            0.5 * (min.x + max.x),
-            0.5 * (min.y + max.y),
-            0.5 * (min.z + max.z),
-        );
-        let slice_radius = corners
-            .iter()
-            .map(|c| rot.transform_point3(*c).distance(slice_center))
-            .fold(0.0f32, f32::max);
-        let z_extent = (max.z - min.z).max(0.5);
-        let pad_near = (slice_radius + near_pad).max(2.0);
-        let proj = glam::camera::rh::proj::directx::orthographic(
-            -0.5 * diameter,
-            0.5 * diameter,
-            -0.5 * diameter,
-            0.5 * diameter,
-            -pad_near,
-            z_extent + slice_radius,
-        );
-
-        // radius = пол-стороны бокса: в марше texel_world = 2·radius/TILE
-        // теперь равен точному текселю каскада.
+        let mut light_view = world_to_light;
+        light_view.w_axis = (-center).extend(1.0);
         cascades.push(Cascade {
-            view_proj: proj * view,
+            view_proj: (clip * light_view).as_mat4(),
             split_far,
-            radius: 0.5 * diameter,
-            center,
+            radius: radius as f32,
+            center: center.as_vec3(),
         });
+        prev_near = near;
+        near = far;
     }
     cascades
 }
@@ -243,15 +244,117 @@ mod tests {
     use super::*;
     use crate::draw_list::SHADOW_CASCADES;
 
-    fn test_camera() -> (Mat4, Mat4) {
+    #[test]
+    #[ignore = "requires a physical GPU"]
+    fn grazing_receiver_preserves_plane_and_close_blockers() {
+        use wgpu::*;
+        let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
+            power_preference: PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .expect("rendering adapter");
+        assert_ne!(adapter.get_info().device_type, DeviceType::Cpu);
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))
+                .expect("rendering device");
+        let mut source =
+            crate::resources::resolve_imports(include_str!("../../../shaders/csm_visibility.wgsl"));
+        source.push_str(
+            r#"
+@group(0) @binding(0) var<storage, read_write> classified: array<u32, 4>;
+@compute @workgroup_size(4)
+fn cs_test(@builtin(global_invocation_id) id: vec3u) {
+    // At |N.L|=.018, a tap .96 projected texels down the ramp. The normal
+    // bias is .7 texels, one texel is 2.5 mm, depth is in metres.
+    let tap_delta = -0.96 * 0.0025;
+    let normal_offset = 0.7 * 0.0025;
+    let raw_same_plane = -(tap_delta + normal_offset) / 0.018;
+    let g = CsmGrazing(CSM_GRAZING_COS / CSM_LEGACY_PLANE_COS,
+                       CSM_GRAZING_COS / 0.018, normal_offset / 0.018);
+    let delta = tap_delta / CSM_GRAZING_COS;
+    let genuine_gap = array<f32, 4>(0.0, 0.001, 0.005, 0.015)[id.x];
+    let threshold = csm_grazing_threshold(g, delta, 0.0002);
+    classified[id.x] = u32(raw_same_plane + genuine_gap + threshold > 0.0003);
+}
+"#,
+        );
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("CSM grazing receiver test"),
+            source: ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            entry_point: Some("cs_test"),
+            module: &shader,
+            layout: None,
+            compilation_options: Default::default(),
+            label: None,
+            cache: None,
+        });
+        let make_buffer = |usage| {
+            device.create_buffer(&BufferDescriptor {
+                label: None,
+                size: 16,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let out = make_buffer(BufferUsages::STORAGE | BufferUsages::COPY_SRC);
+        let mapped = make_buffer(BufferUsages::MAP_READ | BufferUsages::COPY_DST);
+        let group = device.create_bind_group(&BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: out.as_entire_binding(),
+            }],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&out, 0, &mapped, 0, 16);
+        queue.submit([encoder.finish()]);
+        let slice = mapped.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(MapMode::Read, move |result| tx.send(result).unwrap());
+        device.poll(PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        let data = slice.get_mapped_range().unwrap();
+        let classified: Vec<u32> = data
+            .chunks_exact(4)
+            .map(|p| u32::from_le_bytes(p.try_into().unwrap()))
+            .collect();
+        assert_eq!(classified, [0, 1, 1, 1]);
+    }
+
+    fn make_camera(view: Mat4, proj: Mat4, near: f32, far: f32) -> crate::snapshot::CameraSnapshot {
+        let inv_view = view.inverse();
+        let view_proj = proj * view;
+        crate::snapshot::CameraSnapshot {
+            position: inv_view.w_axis.truncate(),
+            view,
+            inv_view,
+            proj,
+            view_proj,
+            inv_view_proj: view_proj.inverse(),
+            near,
+            far,
+        }
+    }
+
+    fn test_camera() -> crate::snapshot::CameraSnapshot {
         let view = glam::camera::rh::view::look_at_mat4(
             vec3(0.0, 5.0, 10.0),
             vec3(0.0, 0.0, 0.0),
-            vec3(0.0, 1.0, 0.0),
+            Vec3::Y,
         );
         let proj =
             glam::camera::rh::proj::directx::perspective(60f32.to_radians(), 16.0 / 9.0, 0.1, 60.0);
-        (proj * view, (proj * view).inverse())
+        make_camera(view, proj, 0.1, 60.0)
     }
 
     /// Бокс каскада обнимает СВОЙ срез, а не тянется к мировому началу.
@@ -273,7 +376,7 @@ mod tests {
             0.1,
             80.0,
         );
-        let inv_vp = (proj * view).inverse();
+        let camera = make_camera(view, proj, 0.1, 80.0);
         let sun = vec3(-0.15068243, 0.96814764, 0.19996232);
         let sh = crate::snapshot::ShadowSettings {
             max_distance: 50.0,
@@ -283,10 +386,8 @@ mod tests {
         }
         .validated();
         let cascades = fit_cascades(
-            inv_vp,
+            &camera,
             sun,
-            0.1,
-            80.0,
             &sh.split_distances_for(50.0),
             16.0,
             sh.tile_size(),
@@ -346,7 +447,7 @@ mod tests {
     /// ловит (полный фрустум покрывает любой слайс) — ловит только рост.
     #[test]
     fn cascade_radii_increase_with_distance() {
-        let (_, inv_vp) = test_camera(); // near 0.1 far 60 fov 60
+        let camera = test_camera(); // near 0.1 far 60 fov 60
         let sh = crate::snapshot::ShadowSettings {
             max_distance: 52.35,
             cascades: 4,
@@ -357,10 +458,8 @@ mod tests {
         let mut splits = sh.split_distances();
         *splits.last_mut().unwrap() = 60.0f32.min(sh.max_distance);
         let cascades = fit_cascades(
-            inv_vp,
+            &camera,
             vec3(0.4, 0.8, 0.45).normalize(),
-            0.1,
-            60.0,
             &splits,
             2.0,
             sh.tile_size(),
@@ -423,13 +522,11 @@ mod tests {
     /// столько каскадов, сколько границ привез split_distances.
     #[test]
     fn variable_cascade_count_fits() {
-        let (_, inv_vp) = test_camera();
+        let camera = test_camera();
         for count in 1..=SHADOW_CASCADES {
             let cascades = fit_cascades(
-                inv_vp,
+                &camera,
                 vec3(0.4, 0.8, 0.45).normalize(),
-                0.1,
-                60.0,
                 &lambda_splits(0.1, 60.0, count),
                 2.0,
                 2048,
@@ -449,12 +546,10 @@ mod tests {
 
     #[test]
     fn cascades_cover_frustum() {
-        let (_, inv_vp) = test_camera();
+        let camera = test_camera();
         let cascades = fit_cascades(
-            inv_vp,
+            &camera,
             vec3(0.4, 0.8, 0.45).normalize(),
-            0.1,
-            60.0,
             &lambda_splits(0.1, 60.0, SHADOW_CASCADES),
             2.0,
             2048,
@@ -467,9 +562,9 @@ mod tests {
             } else {
                 cascades[i - 1].split_far
             };
-            for c in depth_corners(inv_vp, 0.1, 60.0, split_near)
+            for c in depth_corners(camera.inv_view_proj, 0.1, 60.0, split_near)
                 .iter()
-                .chain(depth_corners(inv_vp, 0.1, 60.0, cascade.split_far).iter())
+                .chain(depth_corners(camera.inv_view_proj, 0.1, 60.0, cascade.split_far).iter())
             {
                 let p = cascade.view_proj * vec4(c.x, c.y, c.z, 1.0);
                 assert!(
@@ -488,13 +583,11 @@ mod tests {
 
     #[test]
     fn near_vertical_sun_uses_x_up() {
-        let (_, inv_vp) = test_camera();
+        let camera = test_camera();
         // Раньше это давало вырожденный look_at (dir ∥ up).
         let cascades = fit_cascades(
-            inv_vp,
+            &camera,
             vec3(0.0, 1.0, 0.0),
-            0.1,
-            60.0,
             &lambda_splits(0.1, 60.0, SHADOW_CASCADES),
             2.0,
             2048,
@@ -510,21 +603,19 @@ mod tests {
     /// (старый пэд 0.5·z_extent + 2 резал её ближней плоскостью).
     #[test]
     fn tall_caster_not_clipped_by_near_plane() {
-        let (_, inv_vp) = test_camera();
+        let camera = test_camera();
         let sun = vec3(0.0, 1.0, 0.0);
         let extent = 25.0;
         let cascades = fit_cascades(
-            inv_vp,
+            &camera,
             sun,
-            0.1,
-            60.0,
             &lambda_splits(0.1, 60.0, SHADOW_CASCADES),
             extent,
             2048,
         );
         // Дальний угол дальней границы слайса 0 + смещение к солнцу.
         let far0 = lambda_splits(0.1, 60.0, SHADOW_CASCADES)[0];
-        let corner = depth_corners(inv_vp, 0.1, 60.0, far0)[0];
+        let corner = depth_corners(camera.inv_view_proj, 0.1, 60.0, far0)[0];
         let caster = corner + sun * (extent * 0.9);
         let p = cascades[0].view_proj * vec4(caster.x, caster.y, caster.z, 1.0);
         let ndc = p.truncate() / p.w;
@@ -567,87 +658,125 @@ mod tests {
         }
     }
 
-    /// Ключевое свойство Bevy-подгонки: при движении камеры проекция мировой
-    /// точки в light-space смещается на ЦЕЛОЕ число текселей — тени не «плывут».
     #[test]
-    fn camera_motion_shifts_light_space_by_whole_texels() {
-        let sun = vec3(0.4, 0.8, 0.45).normalize();
-        let make_cam = |eye: Vec3, target: Vec3| {
-            let view = glam::camera::rh::view::look_at_mat4(eye, target, Vec3::Y);
-            let proj = glam::camera::rh::proj::directx::perspective(
+    fn motion_and_rotation_keep_the_same_texel_lattice() {
+        let sun = vec3(0.253132, 0.573576, 0.779060).normalize();
+        let tile = 4096;
+        let eye = vec3(107.4487, 1.4854, -21.28318);
+        let point = vec3(107.65, 1.1, -22.6);
+        let splits = [6.2, 18.0, 30.0, 45.0];
+        let projs = [
+            glam::camera::rh::proj::directx::perspective(
                 50f32.to_radians(),
                 16.0 / 9.0,
                 0.1,
-                80.0,
-            );
-            (proj * view, (proj * view).inverse())
-        };
-        let (_vp1, inv1) = make_cam(vec3(0.0, 5.0, 10.0), Vec3::ZERO);
-        // Та же ориентация, смещённая камера: геометрия слайса переносится
-        // жёстко, диаметры равны — сдвиг в light-space обязан быть целотексельным.
-        let delta = vec3(2.3, 4.1, 12.7);
-        let (_vp2, inv2) = make_cam(vec3(0.0, 5.0, 10.0) + delta, Vec3::ZERO + delta);
-        let a = &fit_cascades(
-            inv1,
-            sun,
-            0.1,
-            80.0,
-            &lambda_splits(0.1, 80.0, SHADOW_CASCADES),
-            2.0,
-            2048,
-        )[1];
-        let b = &fit_cascades(
-            inv2,
-            sun,
-            0.1,
-            80.0,
-            &lambda_splits(0.1, 80.0, SHADOW_CASCADES),
-            2.0,
-            2048,
-        )[1];
-
-        // (1) Центры обоих каскадов стоят на сетке текселей — фаза сетки
-        // привязана к миру, «плыть» некуда.
-        const TEST_TILE: f32 = 2048.0; // фикстура тайла (бывший SHADOW_TILE_SIZE)
-        let texel = (2.0 * a.radius) / TEST_TILE;
-        for cas in [a, b] {
-            // у каждого каскада свой тексель (диаметры шумят на f32)
-            let texel_c = (2.0 * cas.radius) / TEST_TILE;
-            let q = cas.center / texel_c;
-            assert!(
-                (q.x - q.x.round()).abs() < 1e-3 && (q.y - q.y.round()).abs() < 1e-3,
-                "центр каскада вне сетки текселей: {q:.4?}"
-            );
+                500.0,
+            ),
+            glam::camera::rh::proj::directx::orthographic(-8.0, 8.0, -4.5, 4.5, 0.1, 500.0),
+        ];
+        for proj in projs {
+            let at = |i| {
+                let t = i as f32 / 120.0;
+                let here = eye + Vec3::Y.cross(sun).normalize() * (t * 0.003) + sun * (t * 0.012);
+                let heading = (t * 2.0).to_radians();
+                let forward = vec3(heading.sin(), -0.3, -heading.cos());
+                let view = glam::camera::rh::view::look_at_mat4(here, here + forward, Vec3::Y);
+                let camera = make_camera(view, proj, 0.1, 500.0);
+                fit_cascades(&camera, sun, &splits, 256.0, tile)
+            };
+            let baseline = at(0);
+            let mut last = baseline.clone();
+            for i in 1..=120 {
+                let now = at(i);
+                for ((a, before), after) in baseline.iter().zip(&last).zip(&now) {
+                    assert_eq!(a.radius.to_bits(), after.radius.to_bits());
+                    for j in 0..3 {
+                        assert_eq!(a.view_proj.col(j), after.view_proj.col(j), "scale drift");
+                    }
+                    let shift = after.view_proj.project_point3(point)
+                        - before.view_proj.project_point3(point);
+                    let texel = 2.0 * after.radius / tile as f32;
+                    let z_scale = after.view_proj.row(2).truncate().length();
+                    let steps = vec3(
+                        shift.x * tile as f32 * 0.5,
+                        shift.y * tile as f32 * 0.5,
+                        shift.z / (z_scale * texel),
+                    );
+                    let error = (steps - steps.round()).abs();
+                    assert!(error.max_element() < 0.015, "subtexel drift {error:?}");
+                }
+                last = now;
+            }
         }
-        // (2) Light-space позиция мировой точки не зависит от камеры вовсе
-        // (bounds считаются поворотом на фиксированный базис, без глаза):
-        // rot·p + центр = rot·p.
-        let world_point = vec3(0.7, 0.02, -1.1);
-        let p1 = a.view_proj * world_point.extend(1.0);
-        let p2 = b.view_proj * world_point.extend(1.0);
-        // (XY достаточно: плавание тени — свойство экранных осей; z-ось
-        // орты восстанавливается только через near/far, что здесь не нужно)
-        let ls1 = p1.truncate() * a.radius + a.center;
-        let ls2 = p2.truncate() * b.radius + b.center;
-        assert!(
-            Vec3::new(ls1.x - ls2.x, ls1.y - ls2.y, 0.0).length() < 1e-3,
-            "light-space позиция точки зависит от камеры: {:?} vs {:?}",
-            ls1,
-            ls2
-        );
-        // (3) Сдвиг сэмпла субтексельный: остаточный дрейф — шум f32
-        // диаметра слайса (анпроецирование дальних углов ~100 юнитов);
-        // Flax борется с тем же квантованием радиуса по 1/16.
-        let d1 = p1.truncate() / p1.w;
-        let d2 = p2.truncate() / p2.w;
-        let dx = (d2.x - d1.x) / (2.0 * texel);
-        let dy = (d2.y - d1.y) / (2.0 * texel);
-        assert!(
-            (dx - dx.round()).abs() < 0.5 && (dy - dy.round()).abs() < 0.5,
-            "сдвиг сэмпла больше текселя: dx={dx:.5} dy={dy:.5}"
-        );
-        // Радиус — точная полу-сторона бокса: texel_world в марше = тексель.
-        assert!((texel * TEST_TILE - 2.0 * a.radius).abs() < 1e-4);
-        assert!(Mat4::IDENTITY != Mat4::ZERO); // sanity против оптимизаций
+    }
+
+    #[test]
+    fn cascade_bounds_cover_overlap_and_conservative_caster_pad() {
+        let sun = vec3(0.4, 0.8, 0.45).normalize();
+        let proj =
+            glam::camera::rh::proj::directx::perspective(65f32.to_radians(), 16.0 / 9.0, 0.1, 60.0);
+        let mut off_axis = proj;
+        off_axis.z_axis.x = 0.2;
+        off_axis.z_axis.y = -0.1;
+        let tiles = [128, 4096];
+        let splits = [5.0, 12.0, 29.0, 56.0];
+        for tile in tiles {
+            for yaw in [0.0f32, 0.7, 1.26, 3.11, 5.3] {
+                let eye = vec3(107.0, 8.0, -81.0);
+                let look = vec3(yaw.sin(), -0.19, yaw.cos());
+                let view = glam::camera::rh::view::look_at_mat4(eye, eye + look, Vec3::Y);
+                let cam = make_camera(view, off_axis, 0.1, 60.0);
+                let cas = fit_cascades(&cam, sun, &splits, 32.0, tile);
+                let mut prev_near = cam.near as f64;
+                let mut near = prev_near;
+                for c in cas {
+                    let overlap = prev_near + (near - prev_near) * CASCADE_BLEND_START;
+                    let proj = cam.proj.as_dmat4();
+                    let view_to_world = cam.inv_view.as_dmat4();
+                    let far = c.split_far as f64;
+                    let nominal = view_slice_corners(proj, near)
+                        .into_iter()
+                        .chain(view_slice_corners(proj, far));
+                    let rot = light_view_rotation(sun).as_dmat4();
+                    let points: Vec<_> = nominal
+                        .map(|p| rot.transform_point3(view_to_world.transform_point3(p)))
+                        .collect();
+                    let lo = points
+                        .iter()
+                        .fold(DVec3::splat(f64::INFINITY), |a, v| a.min(*v));
+                    let hi = points
+                        .iter()
+                        .fold(DVec3::splat(f64::NEG_INFINITY), |a, v| a.max(*v));
+                    let old_pad = points
+                        .iter()
+                        .map(|p| p.distance((lo + hi) * 0.5))
+                        .fold(0.0, f64::max);
+                    let coverage = view_slice_corners(proj, overlap)
+                        .into_iter()
+                        .chain(view_slice_corners(proj, far));
+                    for col in coverage {
+                        let corner = view_to_world.transform_point3(col).as_vec3();
+                        for amount in [0.0, old_pad as f32 + 32.0, -(old_pad as f32)] {
+                            let p = c.view_proj.project_point3(corner + sun * amount);
+                            assert!(
+                                p.x.abs() <= 1.0 && p.y.abs() <= 1.0,
+                                "missing tile coverage: {p:?}"
+                            );
+                            assert!((0.0..=1.0).contains(&p.z), "missing caster depth: {p:?}");
+                        }
+                    }
+                    prev_near = near;
+                    near = far;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cascade_blend_start_matches_shader() {
+        let source = include_str!("../../../shaders/csm_visibility.wgsl");
+        assert!(source.contains(&format!(
+            "const CSM_BLEND_START: f32 = {CASCADE_BLEND_START};"
+        )));
     }
 }

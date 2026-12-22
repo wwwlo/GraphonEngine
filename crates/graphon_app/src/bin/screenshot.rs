@@ -606,10 +606,8 @@ fn main() {
                 .min(sh.max_distance.max(snapshot.camera.near + 1.0));
             let splits = sh.split_distances_for(far_shadow);
             let csm = graphon_render::csm::fit_cascades(
-                snapshot.camera.inv_view_proj,
+                &snapshot.camera,
                 sun.dir_to_light,
-                snapshot.camera.near,
-                snapshot.camera.far,
                 &splits,
                 sh.near_pad,
                 sh.tile_size(),

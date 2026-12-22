@@ -513,6 +513,26 @@ fn round_trip_shadow_atten() {
         .any(|n| matches!(n.kind, SgNodeKind::ShadowAtten)));
     let back = fragment_source_export(tpl, &imported, &shader_graph::NoFnSource).unwrap();
     assert_eq!(sorted_norm(&src), sorted_norm(&back));
+    for old in [
+        include_str!("legacy_shadow_shading_normal.wgsl"),
+        include_str!("legacy_shadow_atten.wgsl"),
+    ] {
+        let legacy = src
+            .replacen(SG_SHADOW_DECLS.trim(), old.trim(), 1)
+            .replacen(shader_graph::SG_SHADOW_RECEIVER_INIT, "", 1);
+        let migrated = wgsl_to_graph(&legacy).unwrap();
+        let exported = fragment_source_export(tpl, &migrated, &shader_graph::NoFnSource).unwrap();
+        assert_eq!(sorted_norm(&src), sorted_norm(&exported));
+    }
+    let edited = src.replacen(
+        "sg_csm_input_normal = geom_n;",
+        "sg_csm_input_normal = -geom_n;",
+        1,
+    );
+    assert!(
+        wgsl_to_graph(&edited).is_err(),
+        "must not silently strip edited WGSL"
+    );
 }
 
 /// Тень точечного (PointShadowAtten) — round-trip через pl_ref и

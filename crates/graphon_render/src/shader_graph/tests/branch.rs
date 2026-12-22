@@ -312,6 +312,52 @@ fn explicit_lod_sample_allowed_in_nonuniform_branch() {
     assert!(src.contains("textureSampleLevel("));
 }
 
+/// The shadow tap may be conditional or in a repeat; the receiver derivatives may not.
+#[test]
+fn shadow_atten_plane_precedes_varying_branch_in_repeat() {
+    let mut nodes = uv_less();
+    nodes.extend([
+        n(5, 0.0, 0.0, SgNodeKind::ShadowAtten),
+        scalar(6, 1.0),
+        n(7, 0.0, 0.0, SgNodeKind::Branch),
+        scalar(8, 3.0),
+        scalar(30, 0.0),
+        n(
+            31,
+            0.0,
+            0.0,
+            SgNodeKind::RepeatCore {
+                fold: SgFold::Add,
+                accs: 1,
+                breakable: false,
+            },
+        ),
+        n(9, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+    ]);
+    let edges = vec![
+        e(1, 0, 2, 0),
+        e(2, 0, 4, 0),
+        e(3, 0, 4, 1),
+        e(4, 0, 7, 0),
+        e(5, 0, 7, 1),
+        e(6, 0, 7, 2),
+        e(8, 0, 31, 0),
+        e(30, 0, 31, 1),
+        e(7, 0, 31, 2),
+        e(31, 0, 9, 0),
+    ];
+    let g = graph("conditional CSM", nodes, edges);
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    let receiver = src
+        .find("sg_csm_surface_plane = csm_unit_plane(dpdx(in.world)")
+        .unwrap();
+    let repeat = src.find("for (var sg31_i").unwrap();
+    let branch = src.find("if (sg4_0) {").unwrap();
+    let shadow = src.find("let sg5_0 = sg_custom_shadow(").unwrap();
+    assert!(receiver < repeat && repeat < branch && branch < shadow);
+}
+
 /// Производная (fwidth) в неоднородной ветке отвергается.
 #[test]
 fn derivative_in_nonuniform_branch_is_forbidden() {

@@ -325,6 +325,10 @@ mod tests {
         for (name, src) in [
             ("common.wgsl", include_str!("../../../shaders/common.wgsl")),
             (
+                "world_cascade_update.wgsl",
+                include_str!("../../../shaders/world_cascade_update.wgsl"),
+            ),
+            (
                 "objects.wgsl",
                 include_str!("../../../shaders/objects.wgsl"),
             ),
@@ -433,6 +437,10 @@ mod tests {
             (
                 "gi_sh_copy.wgsl",
                 include_str!("../../../shaders/gi_sh_copy.wgsl"),
+            ),
+            (
+                "gi_rgb_temporal.wgsl",
+                include_str!("../../../shaders/gi_rgb_temporal.wgsl"),
             ),
             (
                 "gi_sh_temporal.wgsl",

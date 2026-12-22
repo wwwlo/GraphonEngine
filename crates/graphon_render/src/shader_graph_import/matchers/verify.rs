@@ -43,6 +43,7 @@ pub(crate) fn verify(
     g: &ShaderGraph,
     src: &str,
     fns: &dyn shader_graph::SgFnSource,
+    previous_shadow: bool,
 ) -> Result<(), SgImportError> {
     let (tpl, _) = shader_graph::template_for(kind)
         .map_err(|reason| SgImportError::Inconsistent { reason })?;
@@ -53,6 +54,13 @@ pub(crate) fn verify(
             reason: format!("регенерация: {e}"),
         }
     })?;
+    // Older, exactly recognized shadow headers did not generate the receiver
+    // initializer. Verify all other content, including custom graph inputs.
+    let regenerated = if previous_shadow {
+        regenerated.replacen(shader_graph::SG_SHADOW_RECEIVER_INIT, "", 1)
+    } else {
+        regenerated
+    };
     // Строки сверяются КАК МНОЖЕСТВО: порядок эмиссии задаётся Кана по id,
     // а константные ноды (инлайнятся без let) в коде ids не оставляют —
     // их восстановленные id сдвигают порядок, не содержимое.

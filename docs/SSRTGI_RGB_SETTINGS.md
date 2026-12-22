@@ -41,3 +41,5 @@ RTX 4070 Ti, Vulkan, NVIDIA 581.80, Debug; `test_terrain.ges`, сохранён�
 - Полный `graphon_render --lib`: **1060 passed, 0 failed, 35 ignored**. Проверки Frame uniform ABI, WGSL layout и ключа SSRTGI-истории прошли.
 
 - Свежий Debug-редактор (Vulkan, Cornell) с копией настроек: все RGB-поля и один Temporal GI видны в плавающей панели GraphonEngine; переключение на Directional SH L1 через UI заменяет секцию на штатные SH-поля.
+
+Экспериментальная настройка **World-space Cascade** внутри Proxy Fallback: [устройство, ограничения и GPU A/B](SSRTGI_WORLD_CASCADE.md).

@@ -44,6 +44,8 @@ mod shadow_denoiser_spatial;
 mod shadow_local;
 mod shadow_penumbra;
 mod shadow_tiles;
+pub(crate) mod world_cascade;
+pub(crate) mod rgb_motion;
 use bgl_specs::*;
 
 pub(crate) mod decal_graph;
@@ -157,6 +159,10 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
     (
         "proxies.wgsl",
         include_str!("../../../shaders/proxies.wgsl"),
+    ),
+    (
+        "world_cascade.wgsl",
+        include_str!("../../../shaders/world_cascade.wgsl"),
     ),
     (
         "proxy_shading.wgsl",

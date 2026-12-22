@@ -107,6 +107,14 @@ fn gi_key(snapshot: &RenderSnapshot, reproject: bool) -> u64 {
     mix(&mut h, quality.rays_per_texel as u64);
     mix(&mut h, quality.trace_distance.to_bits() as u64);
     if !reproject && snapshot.ssrtgi_rgb_active() {
+        for revision in [
+            snapshot.meshes.gpu_change_sequence(), snapshot.textures.gpu_change_sequence(),
+            snapshot.textures_data.gpu_change_sequence(), snapshot.scene_asset_shader_revision,
+            snapshot.scene_asset_material_revision, snapshot.shadows_enabled as u64,
+            snapshot.normals_mode as u64,
+        ] {
+            mix(&mut h, revision);
+        }
         let rgb = snapshot.ssrtgi.sanitized();
         // Intensity and the spatial resolve shape are applied after history.
         for value in [
@@ -114,6 +122,7 @@ fn gi_key(snapshot: &RenderSnapshot, reproject: bool) -> u64 {
             rgb.rays_per_texel,
             rgb.march_steps,
             rgb.refinement_steps,
+            snapshot.world_cascade_active() as u32,
             rgb.screen_distance.to_bits(),
             rgb.surface_thickness.to_bits(),
             rgb.fallback_limit().to_bits(),
@@ -147,7 +156,7 @@ fn gi_key(snapshot: &RenderSnapshot, reproject: bool) -> u64 {
             mix(&mut h, spot.softness.to_bits() as u64);
         }
     }
-    if !reproject {
+    if !reproject && !snapshot.ssrtgi_rgb_active() {
         for col in snapshot.camera.view.to_cols_array() {
             mix(&mut h, col.to_bits() as u64);
         }

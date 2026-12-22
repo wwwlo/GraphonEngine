@@ -1494,6 +1494,8 @@ pub struct SsrtgiSettings {
     pub screen_distance: f32,
     pub surface_thickness: f32,
     pub proxy_fallback: bool,
+    /// A single world-anchored, conservative cache for RGB Proxy misses.
+    pub world_cascade: bool,
     /// None means unlimited if fallback is enabled.
     pub proxy_trace_distance: Option<f32>,
     pub intensity: f32,
@@ -1514,6 +1516,7 @@ impl Default for SsrtgiSettings {
             screen_distance: 0.08_f32 * (14 * 14) as f32,
             surface_thickness: 0.25,
             proxy_fallback: true,
+            world_cascade: false,
             proxy_trace_distance: None,
             intensity: 1.0,
             filter_radius: 1.0,
@@ -2098,6 +2101,13 @@ pub struct RenderSnapshot {
 
 impl RenderSnapshot {
     /// RGB screen-space GI rather than ProbeVolume, Directional SH or WebRay.
+    pub(crate) fn world_cascade_active(&self) -> bool {
+        self.ssrtgi.world_cascade
+            && self.ssrtgi.proxy_fallback
+            && self.ssrtgi_rgb_active()
+            && !self.ray_backend.uses_triangles()
+    }
+
     pub(crate) fn ssrtgi_rgb_active(&self) -> bool {
         self.gi_enabled && !self.directional_gi_enabled && !self.probe_gi && !self.indirect_enabled
     }

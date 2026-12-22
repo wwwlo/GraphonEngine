@@ -97,7 +97,15 @@ pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), 
     // Старый экспорт встраивал фильтр CSM целиком. Обновляем только точный
     // шаблон движка, чтобы строгая проверка сохранила пользовательский код.
     const LEGACY_SHADOW: &str = include_str!("shader_graph_import/legacy_shadow_atten.wgsl");
-    let full = full.replace(LEGACY_SHADOW.trim(), SG_SHADOW_DECLS.trim());
+    const SHADING_NORMAL_SHADOW: &str =
+        include_str!("shader_graph_import/legacy_shadow_shading_normal.wgsl");
+    let previous_shadow = [LEGACY_SHADOW.trim(), SHADING_NORMAL_SHADOW.trim()]
+        .into_iter()
+        .find(|header| full.contains(header));
+    let full = match previous_shadow {
+        Some(header) => full.replacen(header, SG_SHADOW_DECLS.trim(), 1),
+        None => full,
+    };
     let (cut, defs) = extract_fn_defs(&full);
     let defs_map: BTreeMap<String, FnDef> =
         defs.iter().map(|d| (d.name.clone(), d.clone())).collect();
@@ -145,6 +153,10 @@ pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), 
     } else {
         block.as_str()
     };
+    // Only the exact engine-generated receiver precedes the graph header.
+    let block = block
+        .strip_prefix(shader_graph::SG_SHADOW_RECEIVER_INIT)
+        .unwrap_or(block);
     let (block, defaults_side) = extract_defaults_sidecar(block);
     let mut bp = BlockParse::new();
     bp.defaults_side = defaults_side;
@@ -205,7 +217,7 @@ pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), 
             }
         }
     }
-    verify(kind, &g, &full, &fns)?;
+    verify(kind, &g, &full, &fns, previous_shadow.is_some())?;
     g.name = name;
     let fn_graphs = defs
         .iter()

@@ -1,4 +1,4 @@
-use super::{Renderer, SceneCameraPrefs, World, dump_texture};
+use super::{dump_texture, Renderer, SceneCameraPrefs, World};
 use graphon_app::{editor_settings::EditorSettings, world::GiMode};
 use graphon_render::snapshot::{DirectionalGiSettings, RenderSnapshot, SsrtgiSettings};
 use std::path::Path;
@@ -78,6 +78,13 @@ impl Fixture {
         false
     }
 
+    pub(super) fn pan(&self, world: &mut World, step: u32) {
+        let mut pose = self.first;
+        pose.yaw += 0.018 * step as f32;
+        pose.pos[0] += 0.12 * step as f32;
+        world.apply_editor_camera_prefs(&pose);
+    }
+
     pub(super) fn cut(&self, world: &mut World) {
         world.apply_editor_camera_prefs(&self.cut.expect("cut requires second bookmark"));
     }
@@ -88,6 +95,43 @@ impl Fixture {
         writeln!(manifest, "cut_bookmark={:?}", self.cut).unwrap();
         writeln!(manifest, "ssrtgi_pivot={:?}", self.live).unwrap();
         writeln!(manifest, "view_params={:?}", world.view_params()).unwrap();
+    }
+}
+
+/// Diagnostic edits are made only to the extracted snapshot, never to project assets.
+pub(super) fn world_cascade_fixture(s: &mut RenderSnapshot, change: &str, after: bool) {
+    if change == "ws-sun" && after {
+        let sun = s.sun.as_mut().expect("terrain sun");
+        sun.dir_to_light = glam::vec3(-0.74, 0.28, -0.6).normalize();
+        sun.color = glam::vec3(1.0, 0.25, 0.06);
+    }
+    if change == "ws-wall" {
+        use graphon_render::mesh::MeshId;
+        let mut wall = s
+            .instances
+            .iter()
+            .find(|i| !i.transparent && i.skin_base == 0)
+            .unwrap()
+            .clone();
+        wall.object_id = 0xfed0123;
+        wall.mesh = MeshId::CUBE;
+        wall.sectioned = false;
+        wall.section = 0;
+        wall.material = Default::default();
+        wall.material.albedo = glam::vec3(0.9, 0.08, 0.07);
+        let pos = s.camera.position
+            + s.camera.inv_view.transform_vector3(glam::vec3(
+                if after { 1.8 } else { 0.0 },
+                0.0,
+                -3.0,
+            ));
+        wall.model = glam::Mat4::from_scale_rotation_translation(
+            glam::vec3(3.0, 2.0, 0.04),
+            glam::Quat::IDENTITY,
+            pos,
+        );
+        wall.prev_model = wall.model;
+        s.instances.push(wall);
     }
 }
 
@@ -118,8 +162,18 @@ pub(super) fn capture(
     assert_eq!(fmt, wgpu::TextureFormat::Rgba16Float);
     dump_texture(d, q, &gi, &output.join(format!("{i:04}-gi")));
     if !audit {
+        let (hdr, _, _) = r
+            .readback_source("fogged")
+            .expect("no final pre-tonemap HDR");
+        dump_texture(d, q, &hdr, &output.join(format!("{i:04}-hdr")));
         let (depth, _, _) = r.readback_source("depth").expect("no scene depth");
         dump_texture(d, q, &depth, &output.join(format!("{i:04}-depth")));
+        if std::env::var_os("TRANSPORT_MOTION_GUIDES").is_some() {
+            for (resource, name) in [("gbuffer1", "normal"), ("material mask", "mask"), ("velocity", "velocity")] {
+                let (texture, _, _) = r.readback_source(resource).expect("motion validation guide");
+                dump_texture(d, q, &texture, &output.join(format!("{i:04}-{name}")));
+            }
+        }
         dump_texture(d, q, screen, &output.join(format!("{i:04}-screen")));
     }
     println!("SSRTGI_CAPTURE frame={i} size={size:?} audit={audit}");

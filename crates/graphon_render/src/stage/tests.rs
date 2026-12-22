@@ -4,7 +4,7 @@ mod proxy_bvh;
 
 #[test]
 fn camera_lod_changes_invalidate_only_affected_instance_records() {
-    use super::frame_data::{InstanceRecordInput, camera_lod_dirty_slots};
+    use super::frame_data::{camera_lod_dirty_slots, InstanceRecordInput};
 
     let record = |lod, forced| InstanceRecordInput {
         lod,
@@ -75,7 +75,7 @@ mod pt_scene_tests {
     #[test]
     fn simulation_mesh_lod_raster_rt_geometry_parity() {
         use crate::mesh::{MeshId, MeshLibrary, MeshLod};
-        use crate::simulation_mesh_lod::{SimulationMeshQuality, select_simulation_mesh_lod};
+        use crate::simulation_mesh_lod::{select_simulation_mesh_lod, SimulationMeshQuality};
         let mut meshes = MeshLibrary::procedural();
         let base = meshes.asset(MeshId::CUBE).cpu.clone();
         let base_triangles = base.indices.len() as u64 / 3;
@@ -290,23 +290,19 @@ mod pt_scene_tests {
         for job in &jobs {
             assert!(job.force_rebuild);
             let root = job.scene[1] as usize - 1;
-            assert!(
-                cache.geometry()[root..root + job.nodes as usize * 3]
-                    .iter()
-                    .flatten()
-                    .all(|v| v.to_bits() == 0)
-            );
+            assert!(cache.geometry()[root..root + job.nodes as usize * 3]
+                .iter()
+                .flatten()
+                .all(|v| v.to_bits() == 0));
         }
         let tlas = cache.tlas_build_job(1).unwrap();
         assert_eq!(tlas.nodes, 3);
         assert!(tlas.force_rebuild);
         let root = tlas.scene[1] as usize - cache.geometry().len() - 1;
-        assert!(
-            cache.tail[root..root + 9]
-                .iter()
-                .flatten()
-                .all(|v| v.to_bits() == 0)
-        );
+        assert!(cache.tail[root..root + 9]
+            .iter()
+            .flatten()
+            .all(|v| v.to_bits() == 0));
         snapshot.instances[1].model = Mat4::from_translation(Vec3::X * 2.0);
         assert!(cache.prepare(&snapshot, true, LIMIT, 16, false));
         let ranges = cache.geometry_upload_ranges(32, LIMIT);
@@ -333,12 +329,10 @@ mod pt_scene_tests {
         assert_eq!(cache.dirty_refit_jobs(1, &ranges).len(), 1);
         let ranges = cache.geometry_upload_ranges(48, LIMIT);
         assert!(cache.tlas_build_job(1).unwrap().force_rebuild);
-        assert!(
-            cache
-                .build_jobs(1, &ranges, false)
-                .iter()
-                .all(|job| job.force_rebuild)
-        );
+        assert!(cache
+            .build_jobs(1, &ranges, false)
+            .iter()
+            .all(|job| job.force_rebuild));
         // Switching the topology owner must not expose stale CPU/GPU nodes.
         cache.set_gpu_build(false);
         assert!(cache.prepare(&snapshot, true, LIMIT, 16, false));
@@ -829,9 +823,8 @@ mod pt_scene_tests {
         );
     }
 
-    /// Ключ накопителя SSRTGI: камера входит ВСЕГДА (накопление статичное,
-    /// без репроекции), свет/сцена/режимы — тоже; только полностью
-    /// одинаковые снапшоты дают один ключ.
+    /// Non-reprojected GI modes still reset for view motion; scene, light and
+    /// debug changes must invalidate their compatibility history as well.
     #[test]
     fn gi_scene_key_resets_on_camera_and_scene_changes() {
         use crate::debug_view::DebugView;
@@ -843,7 +836,7 @@ mod pt_scene_tests {
         assert_ne!(
             super::super::gi_scene_key(&a),
             super::super::gi_scene_key(&b),
-            "движение камеры обязано сбрасывать накопитель SSRTGI"
+            "non-RGB history must reset on camera motion"
         );
 
         let mut c = snap_with_cube(Mat4::IDENTITY);
@@ -1132,10 +1125,8 @@ mod pt_scene_tests {
     fn frame_uniform_pt_temporal_reflects_flag() {
         let snap = snap_with_cube(Mat4::IDENTITY);
         let csm = crate::csm::fit_cascades(
-            snap.camera.inv_view_proj,
+            &snap.camera,
             Vec3::Y,
-            snap.camera.near,
-            snap.camera.far,
             &crate::snapshot::ShadowSettings::default()
                 .validated()
                 .split_distances(),
@@ -1197,10 +1188,8 @@ mod pt_scene_tests {
     fn frame_uniform_ssr_roughness_threshold() {
         let snap = snap_with_cube(Mat4::IDENTITY);
         let csm = crate::csm::fit_cascades(
-            snap.camera.inv_view_proj,
+            &snap.camera,
             Vec3::Y,
-            snap.camera.near,
-            snap.camera.far,
             &crate::snapshot::ShadowSettings::default()
                 .validated()
                 .split_distances(),
@@ -1259,7 +1248,18 @@ mod pt_scene_tests {
         let d = s.ssrtgi;
         let base_key = gi_scene_key(&s);
         let sh_key = gi_sh_scene_key(&s);
+        let original = (s.camera.view, s.camera.proj);
+        s.camera.view = Mat4::from_translation(Vec3::new(0.25, 0.0, 0.0));
+        assert_eq!(gi_scene_key(&s), base_key, "RGB velocity + guide handles pan");
+        s.camera.proj *= Mat4::from_scale(Vec3::splat(1.2));
+        assert_ne!(gi_scene_key(&s), base_key, "projection changes reset RGB");
+        (s.camera.view, s.camera.proj) = original;
+        assert!(!d.world_cascade);
         for quality in [
+            SsrtgiSettings {
+                world_cascade: true,
+                ..d
+            },
             SsrtgiSettings {
                 resolution_divisor: 2,
                 ..d
@@ -1366,10 +1366,8 @@ mod pt_scene_tests {
     fn frame_uniform_gi_accum_reflects_flags() {
         let snap = snap_with_cube(Mat4::IDENTITY);
         let csm = crate::csm::fit_cascades(
-            snap.camera.inv_view_proj,
+            &snap.camera,
             Vec3::Y,
-            snap.camera.near,
-            snap.camera.far,
             &crate::snapshot::ShadowSettings::default()
                 .validated()
                 .split_distances(),
@@ -1430,10 +1428,8 @@ mod pt_scene_tests {
     fn frame_uniform_gtao_reflects_settings() {
         let mut snap = snap_with_cube(Mat4::IDENTITY);
         let csm = crate::csm::fit_cascades(
-            snap.camera.inv_view_proj,
+            &snap.camera,
             Vec3::Y,
-            snap.camera.near,
-            snap.camera.far,
             &crate::snapshot::ShadowSettings::default()
                 .validated()
                 .split_distances(),
@@ -1498,10 +1494,8 @@ mod pt_scene_tests {
             let mut snap = snap_with_cube(Mat4::IDENTITY);
             snap.debug_view = view;
             let csm = crate::csm::fit_cascades(
-                snap.camera.inv_view_proj,
+                &snap.camera,
                 Vec3::Y,
-                snap.camera.near,
-                snap.camera.far,
                 &crate::snapshot::ShadowSettings::default()
                     .validated()
                     .split_distances(),
@@ -1552,10 +1546,8 @@ mod pt_scene_tests {
             snap.shadows = snap.shadows.validated();
             let splits = snap.shadows.split_distances_for(40.0);
             let csm = crate::csm::fit_cascades(
-                snap.camera.inv_view_proj,
+                &snap.camera,
                 Vec3::Y,
-                snap.camera.near,
-                40.0,
                 &splits,
                 snap.shadows.near_pad,
                 snap.shadows.tile_size(),
@@ -2306,12 +2298,10 @@ mod tests_41c {
         let mut records = vec![f32::NAN; instances.len() * record_floats];
         let mut bounds = vec![[f32::NAN; 4]; instances.len()];
         write_instance_records(&instances, &library, &inputs, &mut records, &mut bounds);
-        assert!(
-            records
-                .iter()
-                .zip(&expected_records)
-                .all(|(a, b)| a.to_bits() == b.to_bits())
-        );
+        assert!(records
+            .iter()
+            .zip(&expected_records)
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
         assert_eq!(bounds, expected_bounds);
 
         write_instance_records(
@@ -2376,12 +2366,10 @@ mod tests_41c {
             &mut optimized_dirty,
         );
         assert_eq!(repacked, 0);
-        assert!(
-            optimized
-                .iter()
-                .zip(&records)
-                .all(|(a, b)| a.to_bits() == b.to_bits())
-        );
+        assert!(optimized
+            .iter()
+            .zip(&records)
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
 
         // Camera visibility, mesh generation, and transform invalidate records.
         let mut rejected = inputs[1];

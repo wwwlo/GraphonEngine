@@ -85,15 +85,7 @@ impl Renderer {
             let sh = snapshot.shadows.validated();
             let far_shadow = cam.far.min(sh.max_distance.max(cam.near + 1.0));
             let splits = sh.split_distances_for(far_shadow);
-            let mut cascades = fit_cascades(
-                cam.inv_view_proj,
-                sun_dir,
-                cam.near,
-                cam.far,
-                &splits,
-                sh.near_pad,
-                sh.tile_size(),
-            );
+            let mut cascades = fit_cascades(cam, sun_dir, &splits, sh.near_pad, sh.tile_size());
             // Диагностика (level ≥ 3.5): каскад 0 = матрица камеры (изоляция бага
             // теневого пасса от CSM-математики).
             if snapshot.shadow_debug && snapshot.shadow_debug_level >= 3.5 {
@@ -136,6 +128,7 @@ impl Renderer {
         let aspect = internal_size.0 as f32 / internal_size.1.max(1) as f32;
         let uniforms_start = Instant::now();
         let view_proj = self.write_frame_uniforms(
+            device,
             queue,
             uploads,
             snapshot,
@@ -521,6 +514,7 @@ impl Renderer {
     /// и локальные туманные объёмы. Возвращает view_proj кадра.
     fn write_frame_uniforms(
         &mut self,
+        device: &Device,
         queue: &Queue,
         uploads: &mut FrameUploads,
         snapshot: &RenderSnapshot,
@@ -570,10 +564,29 @@ impl Renderer {
         let pt_reset = strict || self.pt_prev_key != Some(pt_key);
         self.pt_prev_key = (!strict).then_some(pt_key);
 
-        // SSRTGI: свой ключ — камера ВСЕГДА в ключе (накопление статичное,
-        // без репроекции; в движении остаётся текущий 1-spp за кадр).
+        // A RGB history only exists for temporal SSRTGI; never allocate it for
+        // debug counters, strict frame rendering or other GI algorithms.
+        let rgb_active = snapshot.ssrtgi_rgb_active()
+            && snapshot.gi_accum_enabled
+            && !strict
+            && !self.resources.rt.rgb_audit;
+        let new_rgb_history = rgb_active && self.resources.rt.rgb_motion.is_none();
+        if new_rgb_history {
+            self.resources.rt.rgb_motion = Some(crate::resources::rgb_motion::RgbMotionHistory::new(
+                device, &self.resources.rt, &self.resources.frame_buffer,
+            ));
+        } else if !rgb_active {
+            self.resources.rt.rgb_motion = None;
+        }
         let gi_key = gi_scene_key(snapshot);
-        let gi_reset = strict || self.gi_prev_key != Some(gi_key) || self.prev_view_proj.is_none();
+        let rgb_cut = self.resources.rt.rgb_motion.as_mut().is_some_and(|history| {
+            let forward = -cam.inv_view.z_axis.truncate().normalize_or_zero();
+            let previous_forward = history.previous_forward.replace(forward);
+            snapshot.reset_history || self.prev_camera_pos.is_some_and(|p| p.distance(cam.position) > 5.0)
+                || previous_forward.is_none_or(|f| f.dot(forward) < 0.5)
+        });
+        let gi_reset = strict || new_rgb_history || rgb_cut
+            || self.gi_prev_key != Some(gi_key) || self.prev_view_proj.is_none();
         self.gi_prev_key = (!strict).then_some(gi_key);
 
         if let Some(temporal) = self
@@ -766,10 +779,8 @@ impl Renderer {
                     let splits = sh.split_distances_for(far_shadow);
                     let take = splits.len().min(crate::resources::PLANAR_SHADOW_CASCADES);
                     mirror_csm_store = crate::csm::fit_cascades(
-                        mcam_csm.inv_view_proj,
+                        &mcam_csm,
                         mirror_sun.unwrap(),
-                        mcam_csm.near,
-                        mcam_csm.far,
                         &splits[..take],
                         sh.near_pad,
                         crate::resources::PLANAR_SHADOW_TILE,
@@ -2876,6 +2887,25 @@ impl Renderer {
             uploads.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&[0.0; 4]));
         }
 
+        if snapshot.world_cascade_active() {
+            if let Some(key) = self.gi_proxy_cache.key {
+                let r = &mut self.resources;
+                if r.rt.world_cascade.prepare(
+                    device,
+                    key,
+                    self.frame_index,
+                    &r.gi_proxy_buffer,
+                    &r.frame_buffer,
+                ) {
+                    r.rebuild_rt_groups(device);
+                }
+                uploads.write_buffer(
+                    &r.rt.world_cascade.table,
+                    0,
+                    cluster_bytes(&r.rt.world_cascade.header),
+                );
+            }
+        }
         if let Some(native) = self.resources.native_rt.as_mut() {
             if !native.initialized() || native_update.is_some() {
                 let scene = native_update.flatten().map(|base| (&self.ray_scene, base));

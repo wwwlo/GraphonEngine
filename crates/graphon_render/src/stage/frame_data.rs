@@ -1233,7 +1233,11 @@ pub(crate) fn build_frame_uniform(
         } else {
             0.0
         },
-        0.0,
+        if !planar && snapshot.world_cascade_active() {
+            1.0
+        } else {
+            0.0
+        },
     );
     debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);
     u

@@ -72,17 +72,30 @@ pub const SG_SHADOW_DECLS: &str = r#"
 @group(1) @binding(6) var sg_shadow_atlas: texture_depth_2d;
 @group(1) @binding(7) var sg_shadow_sampler: sampler;
 
+// Fragment-private: initialized before the graph, never inside its dynamic branches.
+var<private> sg_csm_surface_world: vec3f;
+var<private> sg_csm_surface_plane: vec3f;
+var<private> sg_csm_input_normal: vec3f;
+
 fn sg_custom_shadow(world: vec3f, normal: vec3f) -> f32 {
     let strength = clamp(frame.shadows.x, 0.0, 1.0);
     if (strength <= 0.0001) {
         return 1.0;
     }
     // До shadow TAA используем стабильную в мире ориентацию диска.
-    let vis = csm_visibility(sg_shadow_atlas, world, normal, vec2f(0.0));
+    // Preserve deliberately overridden query positions and normals. Flipping the
+    // normal has no effect on a two-sided CSM receiver.
+    let surface_n = all(normal == sg_csm_input_normal) || all(normal == -sg_csm_input_normal);
+    let on_surface = all(world == sg_csm_surface_world) && surface_n;
+    let plane = select(normal, sg_csm_surface_plane, on_surface);
+    let vis = csm_visibility(sg_shadow_atlas, world, plane, vec2f(0.0));
     return mix(1.0, vis, strength);
 }
 
 "#;
+
+/// Fixed prologue outside user graph control flow; matched exactly on WGSL reimport.
+pub(crate) const SG_SHADOW_RECEIVER_INIT: &str = "sg_csm_surface_world = in.world;\n    sg_csm_input_normal = geom_n;\n    sg_csm_surface_plane = csm_unit_plane(dpdx(in.world), dpdy(in.world), geom_n);\n    ";
 
 /// В ShadowCaster нельзя читать sg_shadow_atlas: это depth attachment текущего
 /// прохода. Нейтральная заглушка сохраняет остальную alpha/cutout-цепочку

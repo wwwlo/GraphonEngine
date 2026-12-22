@@ -2,8 +2,8 @@
 use super::{ray_cache::PersistentRayCache, *};
 use graphon_runtime_config::Key as RuntimeKey;
 use std::sync::{
-    Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
+    Arc, OnceLock,
 };
 
 #[derive(Clone)]
@@ -218,11 +218,18 @@ impl RayPipeline<RenderPipeline> {
         // SSRTGI work instrumentation is opt-in and only in the RGB trace pass.
         let audit = RuntimeKey::SsrtgiAudit.text();
         let page: &[(&str, f64)] = match (entry, audit.as_ref()) {
+            ("fs_gi_trace", "cascade-verify") => &[("PT_AUDIT_PAGE", 8.0)],
+            ("fs_gi_trace", "cascade-coverage") => &[("PT_AUDIT_PAGE", 7.0)],
+            ("fs_gi_trace", "cascade") => &[("PT_AUDIT_PAGE", 6.0)],
             ("fs_gi_trace", "paths") => &[("PT_AUDIT_PAGE", 4.0)],
             ("fs_gi_trace", "closest") => &[("PT_AUDIT_PAGE", 3.0)],
             ("fs_gi_trace", "shadow") => &[("PT_AUDIT_PAGE", 5.0)],
             _ => &[],
         };
+        let mut specializations = page.to_vec();
+        if label == "gi trace world cascade" {
+            specializations.push(("GI_WORLD_CASCADE", 1.0));
+        }
         let targets = formats
             .iter()
             .map(|&format| {
@@ -248,7 +255,7 @@ impl RayPipeline<RenderPipeline> {
                     entry_point: Some(entry),
                     targets: &targets,
                     compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: page,
+                        constants: &specializations,
                         ..Default::default()
                     },
                 }),

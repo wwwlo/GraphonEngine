@@ -19,6 +19,10 @@ use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 // ломает цепочку.
 
 pub fn run_trace(ctx: &mut FrameContext) {
+    if ctx.snapshot.world_cascade_active() {
+        let stamp = ctx.gpu_stamp_compute("gi world cascade update");
+        ctx.resources.rt.world_cascade.update(ctx.encoder, stamp);
+    }
     let stamp = ctx.gpu_stamp("gi trace");
     let parity = (ctx.frame_index % 2) as u32;
     let rt = &ctx.resources.rt;
@@ -78,7 +82,7 @@ pub fn run_trace(ctx: &mut FrameContext) {
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("gi trace"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &rt.gi,
+                view: rt.rgb_motion.as_ref().map_or(&rt.gi, |m| &m.fresh),
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
@@ -89,17 +93,23 @@ pub fn run_trace(ctx: &mut FrameContext) {
             timestamp_writes: stamp,
             ..Default::default()
         });
-        pass.set_pipeline(
-            ctx.resources
-                .gi_trace_pipeline
-                .get(crate::stage::needs_gi_triangle_trace(ctx.snapshot)),
-        );
+        let pipeline = if ctx.snapshot.world_cascade_active() {
+            &ctx.resources.gi_world_trace_pipeline
+        } else {
+            &ctx.resources.gi_trace_pipeline
+        };
+        pass.set_pipeline(pipeline.get(crate::stage::needs_gi_triangle_trace(ctx.snapshot)));
         pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
         pass.set_bind_group(1, ctx.resources.gi_trace_group(parity), &[]);
         if let Some(native) = &ctx.resources.native_rt {
             pass.set_bind_group(2, &native.group, &[]);
         }
         pass.draw(0..3, 0..1);
+        drop(pass);
+        if let Some(history) = &rt.rgb_motion {
+            let stamp = ctx.gpu_stamp("gi rgb temporal");
+            history.resolve(ctx.encoder, &rt.gi, parity as usize, stamp);
+        }
     }
 
     // RGB history follows the actual GI texture extent.

@@ -1924,6 +1924,7 @@ pub(super) fn bgl_shadow_blur_entries() -> Vec<BindGroupLayoutEntry> {
 /// `bgl gi trace` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_gi_trace_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
+        storage_ro_entry(13),
         color_tex_entry(0, true), // scene (reflect)
         depth_tex_entry(1),
         color_tex_entry(2, true), // normal+rough
@@ -2692,7 +2693,7 @@ mod tests {
         ("bgl_shadow_march", 4),
         ("bgl_shadow_taa", 4),
         ("bgl_shadow_blur", 2),
-        ("bgl_gi_trace", 9),
+        ("bgl_gi_trace", 10),
         ("bgl_ssr_fallback", 14),
         ("bgl_gi_apply", 13),
         (

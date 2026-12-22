@@ -510,10 +510,8 @@ fn cpu_replay(
     let far_shadow = FAR.min(sh.max_distance.max(NEAR + 1.0));
     let splits = sh.split_distances_for(far_shadow);
     let csm = fit_cascades(
-        cam.inv_view_proj,
+        &cam,
         sun,
-        NEAR,
-        cam.far,
         &splits,
         sh.near_pad,
         sh.tile_size(),

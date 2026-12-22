@@ -1306,7 +1306,7 @@ impl FrameResources {
 
     /// Пересборка всех rt-групп (вынесено из ensure_size): та же операция
     /// нужна при смене размера теневого атласа (ensure_shadow_atlas).
-    fn rebuild_rt_groups(&mut self, device: &Device) {
+    pub(crate) fn rebuild_rt_groups(&mut self, device: &Device) {
         self.groups = Self::build_rt_groups(
             device,
             &self.rt,
@@ -1465,6 +1465,8 @@ impl FrameResources {
         );
         self.rt.gbuffer1_tex = tex.clone();
         self.rt.gbuffer1 = view;
+        // The reprojection bind group retains the previous normal texture view.
+        self.rt.rgb_motion = None;
         self.sss_diffusion.rebuild_targets(device, &self.rt);
         self.contact_shadows.rebuild_targets(
             device,
