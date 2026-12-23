@@ -441,6 +441,8 @@ fn build_topology() -> Topology {
             size_hint: "внутр",
             internal: false,
         },
+        ResourceNode { id: "hybrid_visibility", title: "Hybrid per-pixel counts + actual depth/primitive IDs", format: "U32 + K×RG32U", size_hint: "viewport (Hybrid only)", internal: true },
+        ResourceNode { id: "hybrid_commands", title: "GPU complementary Sorted / depth-rank commands", format: "indirect", size_hint: "draws × (K+1)", internal: true },
         ResourceNode {
             id: "oit_accum",
             title: "OIT weighted accumulation",
@@ -909,6 +911,13 @@ fn build_topology() -> Topology {
             format: "RGBA16F",
             size_hint: "¼ внутр",
             internal: false,
+        },
+        ResourceNode {
+            id: "diagnostic_refraction_delta",
+            title: "Debug: абсолютное изменение HDR слоями",
+            format: "RGBA16F",
+            size_hint: "По запросу",
+            internal: true,
         },
         ResourceNode {
             id: "intermediate",
@@ -1637,6 +1646,11 @@ fn build_topology() -> Topology {
     // refractive draw. Commands are sequential inside forward_refraction:
     // copying and sampling never overlap with a writable color attachment.
     w(&mut topo, "forward_refraction", "scene_color");
+    // Capture → sort → argument gating → material replay are explicitly ordered
+    // inside one graphics encoder. Debug path reads the same GPU decision, not a delayed statistic.
+    w(&mut topo, "forward_refraction", "hybrid_visibility");
+    w(&mut topo, "forward_refraction", "hybrid_commands");
+    r(&mut topo, "forward_transparency_resolve", "hybrid_commands", EdgeKind::SameFrame);
     // Transparent velocity is cleared during forward_transparent and updated
     // immediately after each sorted HDR batch. The terminal resolve samples
     // it and composites over opaque velocity before TAA.
@@ -1786,6 +1800,14 @@ fn build_topology() -> Topology {
         "contact_local",
         EdgeKind::SameFrame,
     );
+    // Conditional producer-time inspection; no texture or commands on the normal path.
+    for pass in ["glass_depth", "forward_scene_color_pyramid", "forward_transparency_resolve"] {
+        w(&mut topo, pass, "intermediate");
+    }
+    r(&mut topo,"glass_depth","depth",EdgeKind::SameFrame);
+    w(&mut topo,"forward_transparent","diagnostic_refraction_delta");
+    w(&mut topo,"forward_refraction","diagnostic_refraction_delta");
+    r(&mut topo,"forward_transparency_resolve","diagnostic_refraction_delta",EdgeKind::SameFrame);
     w(&mut topo, "post_composite", "intermediate");
     r(&mut topo, "dlaa_edge", "intermediate", EdgeKind::SameFrame);
     w(&mut topo, "dlaa_edge", "dlaa");
@@ -2075,6 +2097,8 @@ pub struct GpuQueueObservation {
 
 #[derive(Default, Clone)]
 pub struct FrameReport {
+    /// A named GPU sample (possibly from an earlier frame); never used to route rendering.
+    pub transparency_status: Option<String>,
     pub profiler_stream_id: u64,
     pub webray_context: Option<crate::profiler_export::WebRayContext>,
     pub resolved_profiler_gpu: Option<crate::profiler_export::ResolvedProfilerGpu>,
@@ -2139,6 +2163,7 @@ pub struct FrameReport {
 impl FrameReport {
     pub fn new(frame_index: u64, render_scale: f32, stage_count: usize) -> Self {
         FrameReport {
+            transparency_status: None,
             profiler_stream_id: 0,
             webray_context: None,
             resolved_profiler_gpu: None,

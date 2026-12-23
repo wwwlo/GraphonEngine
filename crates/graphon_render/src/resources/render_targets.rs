@@ -51,7 +51,11 @@ pub(crate) fn rt_texture_mips(
 /// Цветные/depth таргеты кадра (пересоздаются при ресайзе).
 pub struct RenderTargets {
     pub(crate) rgb_audit: bool,
+    pub(crate) transparency_debug: Option<super::transparency_debug::TransparencyDebug>,
+    pub(crate) compact_gi_history: bool,
+    pub(crate) ycocg: Option<super::ycocg_history::YcocgHistory>,
     pub(crate) rgb_motion: Option<super::rgb_motion::RgbMotionHistory>,
+    pub(crate) ambient_cube: super::ambient_cube::AmbientCube,
     pub(crate) world_cascade: super::world_cascade::WorldCascade,
     pub size: (u32, u32),
     /// Полный размер вывода (свопчейн); отличается от size при апскейле.
@@ -148,6 +152,8 @@ pub struct RenderTargets {
     /// scene_color). Даунсэмпл-фильтр — билинейный блит с тексельных
     /// центров (ровно box 2×2 на уровень).
     pub scene_color_mips: Vec<TextureView>,
+    /// Sized to the actual RT generation; never retains an old HDR texture after resize.
+    pub(crate) hybrid_snapshot: Option<super::hybrid_frame::SnapshotCopy>,
     /// Retained scene-color texture: initial fogged capture seeds transparency;
     /// sorted refraction then uses COPY_DST to snapshot already composited layers.
     pub scene_color_tex: Texture,
@@ -450,13 +456,14 @@ impl RenderTargets {
         probes: [&Buffer; 2],
         screen_layout: &BindGroupLayout,
         triangles: bool,
+        terrain: bool,
     ) -> Result<(), &'static str> {
         self.ensure_directional_sh(device)?;
         let sh = self
             .directional_sh
             .as_mut()
             .expect("SH resources initialized");
-        sh.ensure_trace_pipeline(device, trace_variants, triangles)?;
+        sh.ensure_trace_pipeline(device, trace_variants, triangles, terrain)?;
         sh.ensure_temporal(
             device,
             frame_layout,
@@ -602,7 +609,7 @@ impl RenderTargets {
         full: (u32, u32),
         normals_mode: gbuffer_spec::NormalsMode,
     ) -> Self {
-        Self::new_with_gi(device, target_format, internal, full, normals_mode, 4)
+        Self::new_with_gi(device, target_format, internal, full, normals_mode, 4, false)
     }
 
     pub(super) fn new_with_gi(
@@ -612,6 +619,7 @@ impl RenderTargets {
         full: (u32, u32),
         normals_mode: gbuffer_spec::NormalsMode,
         gi_divisor: u32,
+        compact_gi_history: bool,
     ) -> Self {
         let gbuf_formats = gbuffer_spec::gbuffer_formats(normals_mode);
         // Native async compute (GRAPHON_ASYNC_COMPUTE=1): только таргеты,
@@ -1093,7 +1101,7 @@ impl RenderTargets {
                 device,
                 "gi history",
                 gbuffer_spec::GI_FORMAT,
-                gi_size,
+                if compact_gi_history { (1, 1) } else { gi_size },
                 TextureUsages::COPY_DST,
             );
             // Мип-цепочка — LOD-размытие отражённой пробы по roughness.
@@ -1363,8 +1371,12 @@ impl RenderTargets {
             });
         let this = Self {
             rgb_audit: graphon_runtime_config::Key::SsrtgiAudit.text().as_ref() != "off",
+            transparency_debug: None,
+            compact_gi_history,
+            ycocg: None,
             rgb_motion: None,
             world_cascade: super::world_cascade::WorldCascade::new(device),
+            ambient_cube: super::ambient_cube::AmbientCube::new(device),
             size: internal,
             full_size: full,
             gi_divisor,
@@ -1416,6 +1428,7 @@ impl RenderTargets {
             reflect,
             scene_color,
             scene_color_mips,
+            hybrid_snapshot: None,
             scene_color_tex,
             transparency_color,
             transparency_color_tex,

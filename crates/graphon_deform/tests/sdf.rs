@@ -139,11 +139,104 @@ fn gpu_sparse_bvh_bake_and_dense_fallback() {
         }
         queue.submit([encoder.finish()]);
     }
-    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    assert!(
-        pollster::block_on(scope.pop()).is_none(),
-        "unexpected GPU validation error"
+    // A vertex moves all the way through the tetrahedron. Both endpoints are
+    // outside: this only stops on the entrance face if binding 3 is correct.
+    // The pinned vertex and a parallel miss provide exact negative controls.
+    let bound = sampler.bind(&device, &dense, &buffers);
+    for speed in [0.0, 1.2] {
+        let transform = SdfTransform {
+            linear_velocity: glam::Vec3::new(speed, 0., 0.),
+            ..Default::default()
+        };
+        bound
+            .update(&queue, transform, ContactMaterial::default(), 1.0 / 60.)
+            .unwrap();
+        let previous = [
+            [-0.4f32, 0.2, 0.2, 1.],
+            [-0.4, 0.2, 0.2, 1.],
+            [-0.4, 1.5, 0.2, 1.],
+            [-0.4, 0.58, 0.58, 1.],
+        ];
+        let candidate = previous.map(|p| [1.2f32, p[1], p[2], p[3]]);
+        let out = swept_positions(
+            &device, &queue, &sampler, &bound, &buffers, previous, candidate,
+        );
+        let x = -0.012 + speed / 60.;
+        println!(
+            "swept SDF: moving={speed}, x={} expected={x}, pinned/miss/grazing={}/{}/{}",
+            out[0][0], out[1][0], out[2][0], out[3][0]
+        );
+        assert!(
+            (out[0][0] - x).abs() < 0.005,
+            "SDF sweep missed entry face: {:?}",
+            out[0]
+        );
+        assert_eq!(out[1..], candidate[1..]);
+    }
+    bound
+        .update(
+            &queue,
+            SdfTransform::default(),
+            ContactMaterial::default(),
+            1.0 / 60.,
+        )
+        .unwrap();
+    let started = [[0.15f32, 0.2, 0.2, 1.]; 4];
+    let ended = [[0.10f32, 0.2, 0.2, 1.]; 4];
+    let out = swept_positions(&device, &queue, &sampler, &bound, &buffers, started, ended);
+    println!(
+        "initial overlap corrected x={}, pinned={}",
+        out[0][0], out[1][0]
     );
+    assert!((out[0][0] + 0.012).abs() < 0.005);
+    assert_eq!(out[1], ended[1]);
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    if let Some(error) = pollster::block_on(scope.pop()) {
+        panic!("GPU validation: {error}");
+    }
+}
+
+fn swept_positions(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    sampler: &graphon_deform::sdf::SdfContactPipelines,
+    bound: &graphon_deform::sdf::BoundSdfContact,
+    buffers: &graphon_deform::gpu::simulation_buffers::SimulationBuffers,
+    previous: [[f32; 4]; 4],
+    candidate: [[f32; 4]; 4],
+) -> [[f32; 4]; 4] {
+    let velocity = [[0f32; 4], [0., 0., 0., 1.], [0.; 4], [0.; 4]];
+    for (name, data) in [
+        ("pos_curr", &previous),
+        ("candidate", &candidate),
+        ("vel_curr", &velocity),
+    ] {
+        queue.write_buffer(buffers.get(name), 0, bytemuck::cast_slice(data));
+    }
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("swept SDF contact result"),
+        size: 64,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        sampler.encode_projection(&mut pass, bound);
+    }
+    enc.copy_buffer_to_buffer(buffers.get("candidate"), 0, &staging, 0, 64);
+    queue.submit([enc.finish()]);
+    let slice = staging.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    rx.recv().unwrap().unwrap();
+    let result = slice.get_mapped_range().unwrap();
+    let out: &[[f32; 4]] = bytemuck::cast_slice(&result);
+    let out = out.try_into().unwrap();
+    drop(result);
+    staging.unmap();
+    out
 }
 
 #[test]

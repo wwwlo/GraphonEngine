@@ -45,7 +45,14 @@ mod shadow_local;
 mod shadow_penumbra;
 mod shadow_tiles;
 pub(crate) mod world_cascade;
+pub(crate) mod ambient_cube;
 pub(crate) mod rgb_motion;
+pub(crate) mod ycocg_history;
+pub(crate) mod transparency_debug;
+pub(crate) mod hybrid_kbuffer;
+pub(crate) mod hybrid_material;
+pub(crate) mod hybrid_frame;
+mod hybrid_draw_policy;
 use bgl_specs::*;
 
 pub(crate) mod decal_graph;
@@ -82,6 +89,10 @@ use texture_descriptor_table::GpuTextureDescriptorTable;
 pub use texture_descriptor_table::{DescriptorSyncStats, GpuTextureDescriptor};
 mod ray_cache;
 mod ray_pipeline;
+pub(crate) mod ssrtgi_hybrid;
+pub(crate) mod ssrtgi_miss_queue;
+#[cfg(test)]
+mod ssrtgi_transport_tests;
 mod render_targets;
 pub(crate) mod sh_adaptive;
 pub(crate) mod signal_spatial;
@@ -156,9 +167,23 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
         "triangle_intersect.wgsl",
         include_str!("../../../shaders/triangle_intersect.wgsl"),
     ),
+    ("terrain_query.wgsl", graphon_sdf::terrain::TERRAIN_QUERY),
+    ("proxy_trace_policy.wgsl", include_str!("../../../shaders/proxy_trace_policy.wgsl")),
+    ("ambient_cube_policy.wgsl", include_str!("../../../shaders/ambient_cube_policy.wgsl")),
+    ("ambient_cube_job.wgsl", include_str!("../../../shaders/ambient_cube_job.wgsl")),
+    ("hybrid_surface_light.wgsl", include_str!("../../../shaders/hybrid_surface_light.wgsl")),
+    ("ssrtgi_world_miss.wgsl", include_str!("../../../shaders/ssrtgi_world_miss.wgsl")),
     (
         "proxies.wgsl",
         include_str!("../../../shaders/proxies.wgsl"),
+    ),
+    (
+        "ambient_cube_lookup.wgsl",
+        include_str!("../../../shaders/ambient_cube_lookup.wgsl"),
+    ),
+    (
+        "ambient_cube.wgsl",
+        include_str!("../../../shaders/ambient_cube.wgsl"),
     ),
     (
         "world_cascade.wgsl",
@@ -225,9 +250,19 @@ pub(crate) fn resolve_imports(src: &str) -> String {
 /// Не-паникующий вариант для пользовательских входов (SG16): рукописный
 /// шейдер с неизвестным `#import` — ошибка валидации, а не падение кадра.
 pub(crate) fn try_resolve_imports(src: &str) -> Result<String, String> {
+    try_resolve_imports_for(src, true)
+}
+
+fn try_resolve_imports_for(src: &str, terrain: bool) -> Result<String, String> {
     let mut out = String::with_capacity(src.len() * 2);
-    try_expand_imports(src, &mut out, &mut std::collections::HashSet::new(), true)?;
+    try_expand_imports(src, &mut out, &mut std::collections::HashSet::new(), true, terrain, None)?;
     Ok(out)
+}
+
+#[derive(Clone, Copy)]
+struct GiHybridImports {
+    bvh: crate::bvh::ProxyBvhOptions,
+    cache: bool,
 }
 
 fn try_expand_imports(
@@ -235,6 +270,8 @@ fn try_expand_imports(
     out: &mut String,
     seen: &mut std::collections::HashSet<&'static str>,
     triangles: bool,
+    terrain: bool,
+    hybrid: Option<GiHybridImports>,
 ) -> Result<(), String> {
     for line in src.lines() {
         let Some(name) = line.trim_start().strip_prefix("#import ") else {
@@ -254,27 +291,84 @@ fn try_expand_imports(
                 let (abi, _) = module_src
                     .split_once("//%RT_QUERY_IMPLEMENTATION%")
                     .expect("triangle query ABI marker");
-                try_expand_imports(abi, out, seen, triangles)?;
+                try_expand_imports(abi, out, seen, triangles, terrain, hybrid)?;
                 out.push_str(include_str!("../../../shaders/triangle_query_proxy.wgsl"));
                 out.push('\n');
             } else if *module_name == "proxies.wgsl" {
-                let source = crate::bvh::ProxyBvhOptions::runtime().specialize(module_src);
-                try_expand_imports(&source, out, seen, triangles)?;
+                let options = hybrid.map(|s| s.bvh).unwrap_or_else(crate::bvh::ProxyBvhOptions::runtime);
+                let source = options.specialize(module_src);
+                try_expand_imports(&source, out, seen, triangles, terrain, hybrid)?;
+            } else if *module_name == "proxy_trace_policy.wgsl" && hybrid.is_some() {
+                let cache = hybrid.unwrap().cache;
+                out.push_str("@group(2) @binding(6) var<storage,read> proxies:array<vec4f>;\n");
+                out.push_str(if cache {
+                    "@group(2) @binding(7) var<uniform> hybrid_control:HybridControl;\n"
+                } else {
+                    "const hybrid_control=HybridControl(vec2u(0),0u,0u);\n"
+                });
+                out.push_str("fn hybrid_instrumented()->bool{return PT_AUDIT_PAGE==12u;}\n");
+                crate::hybrid_trace::append_trace_library(out, cache);
+            } else if hybrid.is_some() && matches!(*module_name,
+                "ssrtgi_world_miss.wgsl" | "ambient_cube_policy.wgsl" | "ambient_cube_job.wgsl") {
+                let implementation = match *module_name {
+                    "ssrtgi_world_miss.wgsl" => include_str!("../../../shaders/ssrtgi_hybrid.wgsl"),
+                    "ambient_cube_policy.wgsl" => include_str!("../../../shaders/ambient_cube_hybrid.wgsl"),
+                    _ => include_str!("../../../shaders/ambient_cube_dirty_job.wgsl"),
+                };
+                try_expand_imports(implementation, out, seen, triangles, terrain, hybrid)?;
+            } else if *module_name == "terrain_query.wgsl" {
+                if terrain {
+                    out.push_str("const GE_TERRAIN_PROGRAM: bool = true;\n");
+                    try_expand_imports(module_src, out, seen, triangles, terrain, hybrid)?;
+                } else {
+                    out.push_str(include_str!("../../../shaders/terrain_query_disabled.wgsl"));
+                    out.push('\n');
+                }
             } else {
-                try_expand_imports(module_src, out, seen, triangles)?;
+                try_expand_imports(module_src, out, seen, triangles, terrain, hybrid)?;
             }
         }
     }
     Ok(())
 }
 
+/// Only used for a ready RGB/YCoCg Hybrid scene. The native RT, SH, legacy cascade
+/// and ordinary proxy pipelines keep their original programs and resource layouts.
+pub(crate) fn resolve_ssrtgi_hybrid_source(cache: bool, options: crate::bvh::ProxyBvhOptions) -> String {
+    resolve_hybrid_gi_program(include_str!("../../../shaders/gi_trace.wgsl"), cache, options)
+}
+
+pub(crate) fn resolve_ambient_hybrid_update_source(cache: bool, options: crate::bvh::ProxyBvhOptions) -> String {
+    resolve_hybrid_gi_program(include_str!("../../../shaders/ambient_cube_update.wgsl"), cache, options)
+}
+
+fn resolve_hybrid_gi_program(root: &str, cache: bool, options: crate::bvh::ProxyBvhOptions) -> String {
+    let mut out = String::new();
+    try_expand_imports(
+        root,
+        &mut out,
+        &mut std::collections::HashSet::new(),
+        false,
+        true,
+        Some(GiHybridImports { bvh: options, cache }),
+    )
+    .expect("built-in Hybrid GI shader imports");
+    out
+}
+
 pub(crate) fn resolve_ray_source(src: &str, triangles: bool) -> String {
+    resolve_ray_source_for(src, triangles, true)
+}
+
+fn resolve_ray_source_for(src: &str, triangles: bool, terrain: bool) -> String {
     let mut out = String::new();
     try_expand_imports(
         src,
         &mut out,
         &mut std::collections::HashSet::new(),
         triangles,
+        terrain,
+        None,
     )
     .unwrap_or_else(|error| panic!("RT shader #import: {error}"));
     if triangles && RuntimeKey::RtSegmentMasks.enabled() {
@@ -313,7 +407,11 @@ pub(crate) fn ray_material_source(device: &Device, source: String) -> String {
 }
 
 fn shader(device: &Device, label: &str, src: &str) -> wgpu::ShaderModule {
-    let resolved = resolve_imports(src);
+    shader_for_terrain(device, label, src, true)
+}
+
+fn shader_for_terrain(device: &Device, label: &str, src: &str, terrain: bool) -> wgpu::ShaderModule {
+    let resolved = try_resolve_imports_for(src, terrain).unwrap_or_else(|e| panic!("shader #import: {e}"));
     let resolved = if crate::raytracing::wide_bvh_width() == 2 {
         resolved
             .replace(

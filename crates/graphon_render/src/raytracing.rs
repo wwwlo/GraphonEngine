@@ -981,6 +981,10 @@ impl RaySceneCache {
         h.finish()
     }
 
+    pub(crate) fn deformable_meshes(&self) -> &std::collections::HashSet<MeshId> {
+        &self.deformable_meshes
+    }
+
     pub(crate) fn has_displacement(&self) -> bool {
         !self.displacement.active.is_empty()
     }

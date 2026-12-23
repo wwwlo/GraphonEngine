@@ -1,7 +1,7 @@
 //! Conservative 8^3 virtual bricks with one-voxel trilinear halo.
 //! Exterior space beyond the surface band is omitted; all interior bricks stay resident.
 use super::bvh::SdfBvh;
-use crate::sdf::SdfMesh;
+use crate::SdfMesh;
 use glam::Vec3;
 
 pub const BRICK: u32 = 8;
@@ -16,14 +16,19 @@ pub struct SparsePlan {
     pub atlas_resolution: u32,
 }
 impl SparsePlan {
-    pub fn physical_bytes(&self) -> u64 {
-        u64::from(self.atlas_resolution).pow(3) * 8
+    pub fn physical_bytes(&self, texel_bytes: u32) -> u64 {
+        u64::from(self.atlas_resolution).pow(3) * u64::from(texel_bytes)
     }
-    pub fn resident_bytes(&self) -> u64 {
-        self.physical_bytes() + (self.virtual_to_page.len() as u64) * 4
+    pub fn resident_bytes(&self, texel_bytes: u32) -> u64 {
+        self.physical_bytes(texel_bytes) + (self.virtual_to_page.len() as u64) * 4
     }
 }
-pub fn plan(mesh: &SdfMesh, bvh: &SdfBvh, max_dimension: u32) -> Option<SparsePlan> {
+pub fn plan(
+    mesh: &SdfMesh,
+    bvh: &SdfBvh,
+    max_dimension: u32,
+    texel_bytes: u32,
+) -> Option<SparsePlan> {
     let n = mesh.resolution.size();
     let side = n / BRICK;
     let count = (side as usize).pow(3);
@@ -96,7 +101,7 @@ pub fn plan(mesh: &SdfMesh, bvh: &SdfBvh, max_dimension: u32) -> Option<SparsePl
         atlas_bricks,
         atlas_resolution,
     };
-    if plan.resident_bytes() >= mesh.resolution.bytes() {
+    if plan.resident_bytes(texel_bytes) >= u64::from(n).pow(3) * u64::from(texel_bytes) {
         return None;
     }
     Some(plan)

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+graphon_sdf = { path = "../graphon_sdf" }
 graphon_gfx = { path = "../graphon_gfx" }
 graphon_physics = { path = "../graphon_physics" }
 wgpu = "30.0.1"

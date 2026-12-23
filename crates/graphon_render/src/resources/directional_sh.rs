@@ -223,6 +223,7 @@ impl DirectionalShResources {
         device: &Device,
         variants: &RayPipeline<RenderPipeline>,
         triangles: bool,
+        terrain: bool,
     ) -> Result<(), &'static str> {
         let limits = device.limits();
         // Both supported LightBuffer formats fit a conservative 8-byte
@@ -230,7 +231,7 @@ impl DirectionalShResources {
         if limits.max_color_attachments < 5 || limits.max_color_attachment_bytes_per_sample < 40 {
             return Err("Directional SH trace requires five MRT attachments / 40 bytes per sample");
         }
-        self.trace_pipeline = Some(variants.get(triangles).clone());
+        self.trace_pipeline = Some(variants.get_for(triangles, terrain).clone());
         Ok(())
     }
 

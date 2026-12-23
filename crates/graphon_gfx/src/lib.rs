@@ -320,6 +320,15 @@ pub fn native_compute_timestamps(device: &Device) -> bool {
     }
 }
 
+/// Optional: Sorted transparency stays functional on adapters without fragment storage or primitive IDs.
+pub fn hybrid_refraction_features(adapter: &wgpu::Adapter) -> wgpu::Features {
+    if adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE) {
+        adapter.features() & wgpu::Features::PRIMITIVE_INDEX
+    } else {
+        wgpu::Features::empty()
+    }
+}
+
 pub fn desktop_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
     let mut limits = adapter.limits();
     limits.max_color_attachment_bytes_per_sample = 64;
@@ -426,6 +435,7 @@ impl Gfx {
             required_features |= adapter.features() & wgpu::Features::PIPELINE_CACHE;
         }
         // Optional deformable compute tiers; FP32 remains available on every device.
+        required_features |= hybrid_refraction_features(&adapter);
         required_features |=
             adapter.features() & (wgpu::Features::SHADER_F16 | wgpu::Features::SUBGROUP);
         // Native .gtex BC pools opt in only on BC-capable adapters. Devices

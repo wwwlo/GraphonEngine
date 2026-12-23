@@ -1525,6 +1525,9 @@ impl Renderer {
             .uses_weighted_oit(!glass_buckets.is_empty(), !has_refractive_glass);
         // Glass color may use weighted OIT, but motion uses ordered alpha-over.
 
+        let want_hybrid = snapshot.glass_enabled && snapshot.debug_view != crate::DebugView::PathTrace
+            && snapshot.transparency_mode.uses_hybrid(!glass_buckets.is_empty(), has_refractive_glass);
+        let mut hybrid_keys = resources::hybrid_frame::DrawKeys::new();
         let mut slot = 0usize;
         // Бакет эмитится ЧАНКАМИ по GRAPH_SLOT_ENTRIES инстансов: слот региона
         // вмещает 256 записей, и прежний .min(256) молча отрезал хвост бакета
@@ -1662,6 +1665,12 @@ impl Renderer {
                         depth,
                     };
                     draws.push(gd);
+                    if li == 1 && want_hybrid {
+                        if let Some(inst) = chunk.first().and_then(|i| snapshot.instances.get(*i as usize)) {
+                            let priority = self.resources.surface_variants.get(*vi).map_or(0, |v| v.glass_sort_priority);
+                            hybrid_keys.insert(gd.byte_offset, (priority, inst.object_id, *mesh, *section));
+                        }
+                    }
                     // Э6: glass-бакеты (li == 1) дублируются в зеркальный
                     // список с ключом от зеркальной камеры.
                     if li == 1 {
@@ -1901,6 +1910,8 @@ impl Renderer {
             &mut self.resources.planar_glass_draws,
             glass_priority,
         );
+        let visible = snapshot.glass_enabled && snapshot.debug_view!=crate::DebugView::PathTrace && !self.resources.glass_graph_draws.is_empty();
+        self.resources.prepare_hybrid(device, queue, snapshot.transparency_mode, visible, want_hybrid && visible, &hybrid_keys);
         // Э5 v2: ленивая сборка forward-пайплайнов вариантов — только у
         // вариантов с forward-бакетами этого кадра (compile_surface_variant
         // их не собирает). Строго после построения списков: forward_graph_

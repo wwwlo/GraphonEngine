@@ -83,6 +83,8 @@ pub(super) fn fixture(device: &Device, queue: &Queue) {
         // these pure functions for its packed blue-noise helpers.
         include_str!("../../../../../shaders/alpha_hash.wgsl"),
         include_str!("../../../../../shaders/common.wgsl"),
+        include_str!("../../../../../shaders/terrain_query_disabled.wgsl"),
+        include_str!("../../../../../shaders/proxy_trace_policy.wgsl"),
         include_str!("../../../../../shaders/proxies.wgsl"),
         include_str!("../../../../../shaders/proxy_shading.wgsl"),
         TEST,

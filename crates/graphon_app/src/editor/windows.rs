@@ -483,10 +483,10 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
         .show(ui, |ui| main_body_scroll_ui(ui, world, session));
 }
 
-fn ssrtgi_quality_ui(ui: &mut egui::Ui, quality: &mut graphon_render::snapshot::SsrtgiSettings) {
+fn ssrtgi_quality_ui(ui: &mut egui::Ui, mode: crate::world::GiMode, quality: &mut graphon_render::snapshot::SsrtgiSettings) {
     use graphon_render::snapshot::SsrtgiSettings;
 
-    ui.strong("SSRTGI RGB");
+    ui.strong(mode.name_ru());
     ui.horizontal(|ui| {
         ui.label("GI Resolution");
         let choices = [(8, "1/8"), (4, "1/4"), (2, "1/2"), (1, "Full")];
@@ -538,6 +538,13 @@ fn ssrtgi_quality_ui(ui: &mut egui::Ui, quality: &mut graphon_render::snapshot::
             "World-space Cascade (experimental)",
         )
         .on_hover_text("Reuse exact local Proxy hits and flat-face radiance on screen misses. Uncertain queries use the full BVH.");
+        ui.checkbox(&mut quality.ambient_cube, "Ambient Cube GI")
+            .on_hover_text("Дальнее непрямое освещение из трёх мировых каскадов. На ближних поверхностях и при недостоверной пробе остаётся SSRTGI. Требуется режим Proxy BVH. Если включён Hybrid Trace, тот же backend обновляет пробы и проверяет видимость до поверхности.");
+        if quality.ambient_cube {
+            ui.add(egui::Slider::new(&mut quality.ambient_cube_near, 0.0..=64.0)
+                .text("SSRTGI Near").suffix(" м"))
+                .on_hover_text("До этой дистанции SSRTGI не изменяется. Далее за 2 м выполняется переход к Ambient Cube.");
+        }
         let mut limited = quality.proxy_trace_distance.is_some();
         if ui.checkbox(&mut limited, "Limit Proxy Distance").changed() {
             quality.proxy_trace_distance =
@@ -635,11 +642,15 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                     });
             })
             .response
-            .on_hover_text(
-                "Auto: Weighted OIT для совместимых Alpha/Additive, иначе Sorted. \
+            .on_hover_ui(|ui| {
+                ui.label("Auto: Weighted OIT для Alpha/Additive, Hybrid для преломления. \
                  Weighted OIT: предпочитать OIT; Replace/Refraction безопасно \
-                 переключают кадр на Sorted. Sorted: всегда сортировать Back-to-Front.",
-            );
+                 переключают кадр на Sorted. Hybrid: до восьми слоёв на пиксель (четыре при ограничениях памяти); при переполнении, нехватке памяти или несовместимости весь кадр использует Sorted. Sorted: всегда сортировать Back-to-Front.");
+                if let Some(status) = session.profiler_panel.last_report.as_ref().and_then(|report|report.transparency_status.as_deref()) {
+                    ui.separator();
+                    ui.label(status);
+                }
+            });
         });
     // Сглаживание и денойз: вес истории TAA и фильтры трассировщика.
     // Без world.touch(): ручки не мутируют контент сцены, сброс
@@ -745,6 +756,7 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                         for mode in [
                             crate::world::GiMode::Off,
                             crate::world::GiMode::Ssrtgi,
+                            crate::world::GiMode::SsrtgiYcocg,
                             crate::world::GiMode::DirectionalSh,
                             crate::world::GiMode::ProbeVolume,
                             crate::world::GiMode::Webray,
@@ -805,15 +817,15 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                 if ui.button("Сброс качества GI").clicked() {
                     *quality = Default::default();
                 }
-            } else if world.gi_mode == crate::world::GiMode::Ssrtgi {
+            } else if matches!(world.gi_mode, crate::world::GiMode::Ssrtgi | crate::world::GiMode::SsrtgiYcocg) {
                 // Capture reads these preferences each frame. Touching the
                 // scene here would also reset raw history on apply-only edits.
-                ssrtgi_quality_ui(ui, &mut world.ssrtgi);
+                ssrtgi_quality_ui(ui, world.gi_mode, &mut world.ssrtgi);
             }
             ui.checkbox(&mut world.gi_accum_enabled, "Temporal GI")
                 .on_hover_text(
                     "Directional SH: репроекция по движению и накопление до 32 сэмплов. \
-                     SSRTGI RGB: накопление статики, сброс при движении камеры.",
+                     SSRTGI RGB / YCoCg: история с проверкой глубины, нормали и движения.",
                 )
                 .changed()
                 .then(|| world.touch());
@@ -2679,6 +2691,7 @@ mod tests {
         let mut session = crate::editor::test_session();
         session.main_open = true;
         let mut world = World::new();
+        world.transparency_mode = graphon_render::snapshot::TransparencyMode::Hybrid;
 
         // Док-вариант. Экран высокий — открытая секция должна влезть без
         // скролла (иначе «+ Лента» уйдёт под валик и не попадёт в shapes).
@@ -2708,7 +2721,7 @@ mod tests {
             probe(&full)
         };
         let texts = run(&mut world, &mut session, vec![]);
-        for needle in ["Туман", "Экспозиция"] {
+        for needle in ["Hybrid Layered", "Туман", "Экспозиция"] {
             assert!(
                 texts.iter().any(|(t, _)| t.contains(needle)),
                 "док: «{needle}» пропала: {texts:?}"
@@ -2792,7 +2805,7 @@ mod tests {
         };
         let _warmup = run(&mut world, &mut session, vec![]);
         let texts = run(&mut world, &mut session, vec![]);
-        for needle in ["Туман", "Экспозиция"] {
+        for needle in ["Hybrid Layered", "Туман", "Экспозиция"] {
             assert!(
                 texts.iter().any(|(t, _)| t.contains(needle)),
                 "плавающее окно: «{needle}» пропала: {texts:?}"
@@ -2951,6 +2964,7 @@ mod tests {
         for docked in [true, false] {
             for mode in [
                 crate::world::GiMode::Ssrtgi,
+                crate::world::GiMode::SsrtgiYcocg,
                 crate::world::GiMode::DirectionalSh,
             ] {
                 let mut session = crate::editor::test_session();
@@ -3001,7 +3015,8 @@ mod tests {
                         .collect();
                 }
                 let shows = |needle: &str| texts.iter().any(|text| text.contains(needle));
-                let rgb = mode == crate::world::GiMode::Ssrtgi;
+                let rgb = matches!(mode, crate::world::GiMode::Ssrtgi | crate::world::GiMode::SsrtgiYcocg);
+                if rgb { assert!(shows(mode.name_ru()), "active SSRTGI heading missing"); }
                 for label in [
                     "GI Resolution",
                     "Rays per Texel",
@@ -3011,6 +3026,7 @@ mod tests {
                     "Surface Thickness",
                     "Proxy Fallback",
                     "World-space Cascade (experimental)",
+                    "Ambient Cube GI",
                     "Limit Proxy Distance",
                     "Filter Radius",
                     "Depth Tolerance",
@@ -3069,7 +3085,7 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        super::ssrtgi_quality_ui(ui, quality);
+                        super::ssrtgi_quality_ui(ui, crate::world::GiMode::Ssrtgi, quality);
                     });
                 },
             );
@@ -3117,6 +3133,9 @@ mod tests {
             "World-space Cascade (experimental)",
         );
         assert!(world.ssrtgi.world_cascade);
+        click(&mut world.ssrtgi, &mut time, "Ambient Cube GI");
+        assert!(world.ssrtgi.ambient_cube && world.ssrtgi.world_cascade);
+        assert!(draw(&ctx, &mut world.ssrtgi, &mut time, vec![]).iter().any(|(s,_)|s=="SSRTGI Near"));
         click(&mut world.ssrtgi, &mut time, "Limit Proxy Distance");
         assert_eq!(
             world.ssrtgi.proxy_trace_distance,

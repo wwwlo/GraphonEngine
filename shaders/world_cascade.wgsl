@@ -24,6 +24,9 @@ fn ws_slot(c: vec3i) -> u32 {
 }
 // Same primitive and inside-box convention as the production Proxy walk.
 fn ws_intersect(id:u32, ro:vec3f, rd:vec3f) -> f32 {
+    return ws_intersect_bounded(id,ro,rd,1e30);
+}
+fn ws_intersect_bounded(id:u32, ro:vec3f, rd:vec3f, cutoff:f32) -> f32 {
     let ns = u32(proxies[0].x);
     if id < ns {
         let s = proxies[1u+id]; let oc=ro-s.xyz; let b=dot(oc,rd);
@@ -32,6 +35,8 @@ fn ws_intersect(id:u32, ro:vec3f, rd:vec3f) -> f32 {
         return -1.0;
     }
     let base=1u+ns+(id-ns)*4u;
+    let tile=proxy_terrain_tile(base);
+    if tile!=0u {return terrain_trace(tile,ro,rd,0.01,cutoff);}
     let inv=mat4x4f(proxies[base],proxies[base+1u],proxies[base+2u],proxies[base+3u]);
     let lo=(inv*vec4f(ro,1.0)).xyz; let ld=(inv*vec4f(rd,0.0)).xyz;
     let v=proxy_box_interval(lo,ld);
@@ -46,7 +51,7 @@ fn ws_trace_cell(cell:WsCell, ro:vec3f, rd:vec3f, cutoff:f32)->ProxyHit {
     let prefix = cell.info.x > WS_LIMIT;
     if prefix && PROXY_MEDIAN_RANKS {return hit;}
     for(var i=0u;i<min(cell.info.x,WS_LIMIT);i++){
-        let id=cell.ids[i]; let t=ws_intersect(id,ro,rd);
+        let id=cell.ids[i]; let t=ws_intersect_bounded(id,ro,rd,cutoff);
         if t<=0.0 || t>cutoff {continue;}
         if !PROXY_MEDIAN_RANKS && t==0.01 {
             hit.t=t; hit.id=id; tied=false; break;
@@ -58,7 +63,7 @@ fn ws_trace_cell(cell:WsCell, ro:vec3f, rd:vec3f, cutoff:f32)->ProxyHit {
     if prefix && hit.t<=0.0 && cell.info.w!=WS_NONE {
         // The earliest possibly overlapping box follows only spheres or
         // boxes proven disjoint. A box at the Proxy near clamp is unbeatable.
-        if cutoff>=0.01 && ws_intersect(cell.info.w,ro,rd)==0.01 {hit.t=0.01; hit.id=cell.info.w;}
+        if cutoff>=0.01 && ws_intersect_bounded(cell.info.w,ro,rd,cutoff)==0.01 {hit.t=0.01; hit.id=cell.info.w;}
     }
     let p=ro+rd*hit.t;
     let local=p-vec3f(cell.tag.xyz)*WS_WIDTH;

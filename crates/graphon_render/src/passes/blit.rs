@@ -10,7 +10,7 @@
 use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 
 pub fn run(ctx: &mut FrameContext) {
-    if (0.999..=1.001).contains(&ctx.render_scale) {
+    if (0.999..=1.001).contains(&ctx.render_scale) || ctx.snapshot.debug_view.transparency_producers().is_some() {
         let stamp = ctx.gpu_stamp("blit passthrough");
         fullscreen_draw(
             ctx.encoder,

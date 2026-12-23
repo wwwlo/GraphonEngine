@@ -2,8 +2,14 @@
 
 use super::*;
 pub(crate) const FRAME_BASE_UNIFORM_SIZE: u64 = 1024;
+/// Frame.gi_accum.y; validated against Naga layout in ambient_cube tests.
+pub(crate) const FRAME_GI_RESET_OFFSET: u64 = 820;
+/// Frame.shadows.z: reset WebRay history when typed terrain is atomically (un)published.
+pub(crate) const FRAME_PT_RESET_OFFSET:u64=776;
 pub(crate) const FRAME_DITHER_UNIFORM_SIZE: u64 =
     FRAME_BASE_UNIFORM_SIZE + 16 + (super::blue_noise::BLUE_NOISE_TILE.pow(2) as u64);
+/// Frame.ssrtgi_filter.w is the last scalar; effective legacy GI cache flags.
+pub(crate) const FRAME_SSRTGI_WORLD_FLAGS_OFFSET: u64 = FRAME_UNIFORM_SIZE - 4;
 pub const FRAME_UNIFORM_SIZE: u64 = FRAME_DITHER_UNIFORM_SIZE + 3 * 16;
 /// Uniform-массив точечного света (этап 36):
 /// 32 × { vec4 pos_radius, vec4 color, vec4 dir_kind, vec4 cone } = 64 Б.

@@ -99,7 +99,13 @@ fn agi_proxy_blocked(a: vec3f, b: vec3f) -> bool {
         sp--; let node = stack[sp];
         if node >= h.z { return true; }
         let lo = proxies[base + node * 2u]; let hi = proxies[base + node * 2u + 1u];
-        if !agi_box(a, d, lo.xyz, hi.xyz) { continue; }
+        let intersects=agi_box(a,d,lo.xyz,hi.xyz);
+        // Classification is closed at both endpoints. A donor already inside a terrain
+        // heightfield is unsafe even when its horizontal chord never crosses the surface.
+        let check_columns=proxy_has_terrain(proxies[0]) &&
+            ((all(a.xz>=lo.xz)&&all(a.xz<=hi.xz)&&a.y<=hi.y)
+             || (all(b.xz>=lo.xz)&&all(b.xz<=hi.xz)&&b.y<=hi.y));
+        if !intersects && !check_columns {continue;}
         if lo.w >= 0.0 {
             if sp + 2u > 48u { return true; }
             stack[sp] = proxy_left_child(node, lo.w); stack[sp+1u] = u32(hi.w); sp += 2u;
@@ -114,8 +120,16 @@ fn agi_proxy_blocked(a: vec3f, b: vec3f) -> bool {
                 } else {
                     if id >= h.x+h.y { return true; }
                     let o=1u+h.x+4u*(id-h.x);
+                    let tile=proxy_terrain_tile(o);
+                    if tile!=0u {
+                        let length_d=length(d);
+                        if terrain_reuse_blocked(tile,a) || terrain_reuse_blocked(tile,b) || terrain_near(tile,a,0.00001)
+                            || terrain_near(tile,b,0.00001) {return true;}
+                        if length_d>0.0 && terrain_occluded(tile,a,d/length_d,0.0,length_d) {return true;}
+                        continue;
+                    }
                     let inv=mat4x4f(proxies[o],proxies[o+1u],proxies[o+2u],proxies[o+3u]);
-                    if agi_box((inv*vec4f(a,1.0)).xyz,(inv*vec4f(d,0.0)).xyz,
+                    if intersects && agi_box((inv*vec4f(a,1.0)).xyz,(inv*vec4f(d,0.0)).xyz,
                                vec3f(-0.5),vec3f(0.5)) { return true; }
                 }
             }

@@ -1,0 +1,17 @@
+[package]
+name = "graphon_sdf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared local-space GPU distance fields, independent of physics and rendering"
+
+[dependencies]
+wgpu = "30.0.1"
+glam = "0.33.8"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+sha2 = "0.10.9"
+half = "2.7.1"
+
+[dev-dependencies]
+pollster = "1.0.1"
+naga = { version = "30.0.1", features = ["wgsl-in"] }

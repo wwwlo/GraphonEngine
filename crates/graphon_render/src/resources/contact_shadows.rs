@@ -387,9 +387,9 @@ impl ContactShadows {
         contact_rt_queue::hybrid_source()
     }
 
-    pub(crate) fn prewarm_hybrid(&self, local: bool, sun: bool) {
+    pub(crate) fn prewarm_hybrid(&self, local: bool, sun: bool, terrain: bool) {
         if local || sun {
-            self.hybrid.prewarm();
+            self.hybrid.prewarm(terrain);
         }
     }
 

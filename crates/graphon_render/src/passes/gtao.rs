@@ -46,7 +46,7 @@ pub fn run<E: ComputeEncoder>(ctx: &mut FrameContext<'_, E>) {
         pass.set_pipeline(
             ctx.resources
                 .gtao_main_pipeline
-                .get(crate::stage::needs_rtao(ctx.snapshot)),
+                .get_for(crate::stage::needs_rtao(ctx.snapshot), ctx.resources.terrain_sdf_published),
         );
         pass.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
         pass.set_bind_group(1, ctx.resources.gtao_main_group(), &[]);

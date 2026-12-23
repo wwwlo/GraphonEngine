@@ -516,17 +516,19 @@ impl FrameResources {
             + self.camera_graph_slot(byte_offset) * GRAPH_SLOT_ENTRIES)
             * 4) as u32
     }
+    pub(crate) fn camera_graph_indirect_offset(&self, gd: &GraphDraw, late: bool) -> Option<u64> {
+        self.frame_two_phase.then(|| (cull_camera_graph_args_base(self.frame_mesh_count, late, self.instance_capacity)
+            + self.camera_graph_slot(gd.byte_offset) * CULL_ARGS_STRIDE) * 4)
+    }
+
     pub(crate) fn draw_camera_graph<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         gd: &GraphDraw,
         late: bool,
     ) {
-        if self.frame_two_phase {
-            let at =
-                cull_camera_graph_args_base(self.frame_mesh_count, late, self.instance_capacity)
-                    + self.camera_graph_slot(gd.byte_offset) * CULL_ARGS_STRIDE;
-            pass.draw_indexed_indirect(&self.cull_buffer, at * 4);
+        if let Some(at) = self.camera_graph_indirect_offset(gd, late) {
+            pass.draw_indexed_indirect(&self.cull_buffer, at);
         } else {
             pass.draw_indexed(
                 gd.first_index..gd.first_index + gd.index_count,

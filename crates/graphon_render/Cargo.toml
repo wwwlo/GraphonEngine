@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+bytemuck = { version = "1.25.2", features = ["derive"] }
+graphon_sdf = { path = "../graphon_sdf" }
 graphon_runtime_config = { path = "../graphon_runtime_config" }
 bevy_mikktspace = "1.0.0"
 glam = "0.33.8"

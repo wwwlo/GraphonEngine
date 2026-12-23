@@ -104,21 +104,26 @@ fn voxel_sdf_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
     atomicAddF32_v(base + 2u, g.z);
 }
 
-// Conservative advancement on the actual world-space segment from previous
-// position to the candidate. Rigid-body linear/angular surface motion is
-// included in the relative sweep. The distance outside the texture AABB is
-// a conservative lower bound (the collision mesh lies inside those bounds).
-fn sweep_distance(p: vec3<f32>) -> f32 {
-    let local = local_position(p);
-    let uvw = (local - vsdf.bmin.xyz) * vsdf.inv_size.xyz;
-    let exterior = max(max(-uvw, uvw-vec3<f32>(1.0)), vec3<f32>(0.0));
-    if (any(exterior > vec3<f32>(0.0))) {
-        let size = vec3<f32>(1.0) / vsdf.inv_size.xyz;
-        return length(exterior * size) * vsdf.contact.w;
+// Clip the world-space sweep to the local field in parametric segment units.
+// AABB entry is a sampling bound, never a contact surface. This avoids
+// phantom collisions on the padding when both endpoints are outside the field.
+fn sweep_interval(start:vec3f,end:vec3f)->vec2f {
+    var interval=vec2f(0.0,1.0);
+    let direction=end-start;
+    for(var axis=0u;axis<3u;axis++){
+        if direction[axis]==0.0 {
+            if start[axis]<0.0 || start[axis]>1.0 {return vec2f(1.0,0.0);}
+        }else{
+            let a=(0.0-start[axis])/direction[axis];
+            let b=(1.0-start[axis])/direction[axis];
+            interval.x=max(interval.x,min(a,b));interval.y=min(interval.y,max(a,b));
+        }
     }
-    // Sparse fields must resolve virtual bricks before sampling. The dense
-    // texture coordinates are unrelated to the packed physical brick atlas.
-    return sample_sdf(uvw).w * vsdf.contact.w;
+    return interval;
+}
+fn sweep_distance(p:vec3f)->f32{
+    let uvw=clamp((local_position(p)-vsdf.bmin.xyz)*vsdf.inv_size.xyz,vec3f(0),vec3f(1));
+    return sample_sdf(uvw).w*vsdf.contact.w;
 }
 
 fn sweep_normal(p:vec3<f32>) -> vec3<f32> {
@@ -152,20 +157,19 @@ fn voxel_sdf_project(@builtin(global_invocation_id) gid: vec3<u32>) {
     let relative_end = p - dt * surface_velocity;
     let local_start = local_position(previous);
     let local_end = local_position(relative_end);
-    let margin = vsdf.contact.x / vsdf.contact.w;
-    let local_max = vsdf.bmin.xyz + vec3<f32>(1.0) / vsdf.inv_size.xyz;
-    if (any(max(local_start, local_end) < vsdf.bmin.xyz - vec3<f32>(margin))
-        || any(min(local_start, local_end) > local_max + vec3<f32>(margin))) {
-        return;
-    }
-
+    let uv_start=(local_start-vsdf.bmin.xyz)*vsdf.inv_size.xyz;
+    let uv_end=(local_end-vsdf.bmin.xyz)*vsdf.inv_size.xyz;
+    let interval=sweep_interval(uv_start,uv_end);
+    let started_outside=any(uv_start<vec3f(0)) || any(uv_start>vec3f(1));
     let delta = relative_end - previous;
     let travel = length(delta);
     // Initial interpenetration is handled by the endpoint projector below.
     // Sphere tracing only starts from a separated point; otherwise an
     // already resting cloth vertex would become stuck at its old position.
-    if (travel > 1.0e-5 && sweep_distance(previous) > vsdf.contact.x + 1.0e-4) {
-        var marched = 0.0;
+    if (travel > 1.0e-5 && interval.y>=interval.x
+        && (started_outside || sweep_distance(previous)>vsdf.contact.x+1.0e-4)) {
+        var marched = interval.x*travel;
+        let exit_distance=interval.y*travel;
         let sparse = vsdf.counts.y > 0u;
         let max_steps = select(48u, 192u, sparse);
         let brick_world = vec3<f32>(8.0 / f32(max(vsdf.counts.z, 8u)))
@@ -173,16 +177,14 @@ fn voxel_sdf_project(@builtin(global_invocation_id) gid: vec3<u32>) {
         let missing_brick_step = max(0.25 * min(brick_world.x, min(brick_world.y, brick_world.z)), 1.0e-4);
         for (var step = 0u; step < max_steps; step++) {
             let probe = previous + delta * (marched / travel);
-            let sdf_distance = sweep_distance(probe);
-            let probe_uvw = (local_position(probe) - vsdf.bmin.xyz) * vsdf.inv_size.xyz;
+            let probe_uvw=clamp(mix(uv_start,uv_end,marched/travel),vec3f(0),vec3f(1));
+            let sdf_distance=sample_sdf(probe_uvw).w*vsdf.contact.w;
             // An unallocated sparse brick returns +65504, not a geometric
             // distance. Never use that sentinel as a sphere-tracing step:
             // doing so skips a whole colliding brick along a fast sweep.
-            if (sparse && all(probe_uvw >= vec3<f32>(0.0))
-                && all(probe_uvw <= vec3<f32>(1.0))
-                && sdf_distance >= 65500.0 * vsdf.contact.w) {
+            if (sparse && sdf_distance >= 65500.0 * vsdf.contact.w) {
                 marched += missing_brick_step;
-                if (marched >= travel) { break; }
+                if (marched > exit_distance) { break; }
                 continue;
             }
             let clearance = sdf_distance - vsdf.contact.x;
@@ -195,7 +197,7 @@ fn voxel_sdf_project(@builtin(global_invocation_id) gid: vec3<u32>) {
                 return;
             }
             marched += max(0.75 * clearance, 1.0e-4);
-            if (marched >= travel) { break; }
+            if (marched > exit_distance) { break; }
         }
     }
 

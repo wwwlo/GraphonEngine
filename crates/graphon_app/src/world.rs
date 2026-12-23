@@ -1022,6 +1022,8 @@ pub enum GiMode {
     Webray,
     /// SSRTGI «полный картофель» Tiny Glade: 1 косинус-луч на ¼-тексель.
     Ssrtgi,
+    /// SSRTGI with full-resolution luma and half-resolution chroma history.
+    SsrtgiYcocg,
     /// Directional SH L1, optional baked APV fallback.
     DirectionalSh,
     /// Запечённый объём световых проб (APV этап 1): gi_trace сэмплит
@@ -1034,11 +1036,12 @@ pub enum GiMode {
 }
 
 impl GiMode {
-    /// Цикл G: Webray → SSRTGI RGB → Directional SH → APV → Off.
+    /// Цикл G: Webray → SSRTGI RGB → SSRTGI YCoCg → Directional SH → APV → Off.
     pub fn next(self) -> Self {
         match self {
             GiMode::Webray => GiMode::Ssrtgi,
-            GiMode::Ssrtgi => GiMode::DirectionalSh,
+            GiMode::Ssrtgi => GiMode::SsrtgiYcocg,
+            GiMode::SsrtgiYcocg => GiMode::DirectionalSh,
             GiMode::DirectionalSh => GiMode::ProbeVolume,
             GiMode::ProbeVolume => GiMode::Off,
             GiMode::Off => GiMode::Webray,
@@ -1050,6 +1053,7 @@ impl GiMode {
         match self {
             GiMode::Webray => "webray",
             GiMode::Ssrtgi => "SSRTGI RGB",
+            GiMode::SsrtgiYcocg => "SSRTGI YCoCg",
             GiMode::DirectionalSh => "Directional SH L1",
             GiMode::ProbeVolume => "объём проб",
             GiMode::Off => "выкл",
@@ -1061,6 +1065,7 @@ impl GiMode {
         match self {
             GiMode::Webray => "webray",
             GiMode::Ssrtgi => "ssrtgi",
+            GiMode::SsrtgiYcocg => "ssrtgi_ycocg",
             GiMode::DirectionalSh => "directional_sh",
             GiMode::ProbeVolume => "probevolume",
             GiMode::Off => "off",
@@ -1071,6 +1076,7 @@ impl GiMode {
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "webray" | "indirect" | "1" => Some(GiMode::Webray),
+            "ssrtgi_ycocg" | "ycocg" => Some(GiMode::SsrtgiYcocg),
             "ssrtgi" | "gi" => Some(GiMode::Ssrtgi),
             "directional_sh" | "sh" | "sh_l1" => Some(GiMode::DirectionalSh),
             "probevolume" | "probe_volume" | "probes" | "apv" => Some(GiMode::ProbeVolume),

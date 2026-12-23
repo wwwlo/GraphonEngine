@@ -45,7 +45,22 @@ fn pt_audit_query(depth: u32, distance: f32) {
     }
 }
 
-@group(1) @binding(9) var<storage, read> proxies: array<vec4f>;
+#import "terrain_query.wgsl"
+#import "proxy_trace_policy.wgsl"
+
+// Extended box slot: an affine inverse has column[0].w == 0. A terrain slot
+// instead stores [bounds.min,-1], [bounds.max,absolute tile header], padding.
+// AABB is broad phase only. The optional payload ends at the original material table.
+fn proxy_terrain_tile(slot:u32)->u32 {
+    if GE_TERRAIN_PROGRAM && proxies[slot].w == -1.0 { return u32(proxies[slot+1u].w); }
+    return 0u;
+}
+fn proxy_terrain_bounds_overlap(slot:u32,p:vec3f,r:f32)->bool {
+    return all(p+vec3f(r)>=proxies[slot].xyz) && all(p-vec3f(r)<=proxies[slot+1u].xyz);
+}
+fn proxy_has_terrain(h:vec4f)->bool {
+    return GE_TERRAIN_PROGRAM && u32(h.w)>1u+u32(h.x)+4u*u32(h.y)+2u*u32(h.z);
+}
 
 // Use PBRT's split-axis sign ordering. This never tests a child AABB
 // prematurely and leaves the existing slab test and stack capacity intact.
@@ -63,7 +78,7 @@ fn proxy_children(left_link: f32, right_link: f32, rd: vec3f) -> vec2u {
 // Opt-in OBB interval with the unchanged scalar division and parallel-axis
 // semantics. Keep parallel slabs unconstrained only if the origin is in them.
 fn proxy_box_interval(lo: vec3f, ld: vec3f) -> vec2f {
-    let parallel = abs(ld) < vec3f(1e-8);
+    let parallel = select(abs(ld) < vec3f(1e-8), ld == vec3f(0.0), GE_HYBRID_RAY);
     if any(select(vec3<bool>(false), abs(lo) > vec3f(0.5), parallel)) {
         return vec2f(1e30, -1e30);
     }
@@ -99,10 +114,31 @@ fn proxy_closer(node_base: u32, t: f32, best_t: f32, order: u32, best_order: u32
 
 // Ближайшее попадание луча (МИР) по прокси-BVH; t > 0.01, промах −1.
 // В *hit_id пишется id прокси — нормали и материалы считаются снаружи по id.
-fn proxy_trace_id_bounded(ro: vec3f, rd: vec3f, max_distance: f32, hit_id: ptr<function, u32>) -> f32 {
+// Use exactly the same analytical roots for a Hybrid closest query and a
+// separate light visibility query. The upper endpoint is chosen by the caller.
+fn proxy_sphere_candidate(sph:vec4f,ro:vec3f,rd:vec3f,ray_min:f32)->f32 {
+    let oc=ro-sph.xyz;
+    let b=dot(oc,rd);
+    if GE_HYBRID_RAY {
+        let dd=dot(rd,rd);
+        let c=cross(oc,rd);
+        let disc=dd*sph.w*sph.w-dot(c,c);
+        if disc<0. {return -1.;}
+        let root=sqrt(disc);
+        let enter=(-b-root)/dd;
+        return select((-b+root)/dd,enter,enter>ray_min);
+    }
+    let disc=b*b-(dot(oc,oc)-sph.w*sph.w);
+    if disc<0. {return -1.;}
+    return -b-sqrt(disc);
+}
+
+fn proxy_walk_closest(ro: vec3f, rd: vec3f, ray_min:f32, max_distance: f32, hit_id: ptr<function, u32>, hit_face:ptr<function,u32>) -> f32 {
+    if PT_AUDIT_PAGE == 11u { pt_audit_rays.w++; } // actual primary BVH walks, not shadow rays
     var best_t = -1.0;
     var best_order = 0u;
     *hit_id = 0u;
+    *hit_face = 0xffffffffu;
 
     let header = proxies[0];
     let num_spheres = u32(header.x);
@@ -144,12 +180,17 @@ fn proxy_trace_id_bounded(ro: vec3f, rd: vec3f, max_distance: f32, hit_id: ptr<f
         if PT_AUDIT_PAGE == 3u { pt_audit_proxy.x++; }
 
         // Slab-тест узла против текущего best_t.
-        var t_min = 0.0;
+        var t_min = select(0.,ray_min,GE_HYBRID_RAY);
         var t_max = select(best_t, max_distance, best_t < 0.0);
         var hit_aabb = true;
         for (var a = 0; a < 3; a++) {
-            let t0 = (v0[a] - ro[a]) * inv_rd[a];
-            let t1 = (v1[a] - ro[a]) * inv_rd[a];
+            if GE_HYBRID_RAY && rd[a]==0. {
+                if ro[a]<v0[a] || ro[a]>v1[a] { hit_aabb=false;break; }
+                continue;
+            }
+            var t0 = (v0[a] - ro[a]) * inv_rd[a];
+            var t1 = (v1[a] - ro[a]) * inv_rd[a];
+            if GE_HYBRID_RAY {t0=(v0[a]-ro[a])/rd[a];t1=(v1[a]-ro[a])/rd[a];}
             t_min = max(t_min, min(t0, t1));
             t_max = min(t_max, max(t0, t1));
             if (t_min > t_max) {
@@ -172,21 +213,23 @@ fn proxy_trace_id_bounded(ro: vec3f, rd: vec3f, max_distance: f32, hit_id: ptr<f
                 let order = (n << 2u) | k;
                 if (id < num_spheres) {
                     let sph = proxies[1u + id];
-                    let oc = ro - sph.xyz;
-                    let b = dot(oc, rd);
-                    let c = dot(oc, oc) - sph.w * sph.w;
-                    let disc = b * b - c;
-                    if (disc < 0.0) {
-                        continue;
-                    }
-                    let t = -b - sqrt(disc);
-                    if (t > 0.01 && t <= max_distance && proxy_closer(node_base, t, best_t, order, best_order)) {
+                    let t = proxy_sphere_candidate(sph,ro,rd,ray_min);
+                    if (t > ray_min && t <= max_distance && proxy_closer(node_base, t, best_t, order, best_order)) {
                         best_t = t;
                         best_order = order;
-                        *hit_id = id;
+                        *hit_id = id; *hit_face=0xffffffffu;
                     }
                 } else {
                     let base = 1u + num_spheres + (id - num_spheres) * 4u;
+                    let tile = proxy_terrain_tile(base);
+                    if tile != 0u {
+                        let candidate = trace_tile_candidate(tile,ro,rd,ray_min,select(max_distance,best_t,best_t>=0.0));
+                        let t=candidate.t;
+                        if t>0.0 && proxy_closer(node_base,t,best_t,order,best_order) {
+                            best_t=t; best_order=order; *hit_id=id; *hit_face=candidate.face;
+                        }
+                        continue;
+                    }
                     let inv = mat4x4<f32>(
                         proxies[base], proxies[base + 1u],
                         proxies[base + 2u], proxies[base + 3u],
@@ -196,7 +239,7 @@ fn proxy_trace_id_bounded(ro: vec3f, rd: vec3f, max_distance: f32, hit_id: ptr<f
                     var b_min = -1e30;
                     var b_max = 1e30;
                     var ok = true;
-                    if PROXY_VECTOR_BOX {
+                    if PROXY_VECTOR_BOX && !GE_HYBRID_RAY {
                         let interval = proxy_box_interval(lo, ld);
                         b_min = interval.x;
                         b_max = interval.y;
@@ -204,7 +247,7 @@ fn proxy_trace_id_bounded(ro: vec3f, rd: vec3f, max_distance: f32, hit_id: ptr<f
                         for (var a = 0; a < 3; a++) {
                             let o = lo[a];
                             let d = ld[a];
-                            if (abs(d) < 1e-8) {
+                            if (select(abs(d) < 1e-8,d==0.,GE_HYBRID_RAY)) {
                                 if (abs(o) > 0.5) { ok = false; }
                                 continue;
                             }
@@ -214,12 +257,15 @@ fn proxy_trace_id_bounded(ro: vec3f, rd: vec3f, max_distance: f32, hit_id: ptr<f
                             b_max = min(b_max, max(t0, t1));
                         }
                     }
-                    if (ok && b_max >= max(b_min, 0.01)) {
-                        let t = max(b_min, 0.01);
+                    if (ok && b_max >= max(b_min, ray_min)) {
+                        var t = max(b_min, ray_min);
+                        if GE_HYBRID_RAY {
+                            t=select(b_max,b_min,b_min>ray_min);if t<=ray_min {continue;}
+                        }
                         if (t <= max_distance && proxy_closer(node_base, t, best_t, order, best_order)) {
                             best_t = t;
                             best_order = order;
-                            *hit_id = id;
+                            *hit_id = id; *hit_face=0xffffffffu;
                         }
                     }
                 }
@@ -238,6 +284,11 @@ fn proxy_trace_id_bounded(ro: vec3f, rd: vec3f, max_distance: f32, hit_id: ptr<f
 }
 
 // Legacy SSR/PT/debug callers retain their unbounded traversal.
+fn proxy_trace_id_bounded(ro:vec3f,rd:vec3f,max_distance:f32,hit_id:ptr<function,u32>)->f32 {
+    var face:u32;
+    return proxy_walk_closest(ro,rd,0.01,max_distance,hit_id,&face);
+}
+
 fn proxy_trace_id(ro: vec3f, rd: vec3f, hit_id: ptr<function, u32>) -> f32 {
     return proxy_trace_id_bounded(ro, rd, 1e30, hit_id);
 }
@@ -270,7 +321,7 @@ fn proxy_material(id: u32) -> ProxyMat {
 // Any-hit для теневых лучей (NEE): true — между 0.01 и t_max есть блокер.
 // Тот же обход BVH, но с ранним выходом на первом попадании.
 fn proxy_visible(ro: vec3f, rd: vec3f, t_max: f32) -> bool {
-    if PT_AUDIT_PAGE == 2u || PT_AUDIT_PAGE == 4u { pt_audit_rays.z++; }
+    if PT_AUDIT_PAGE == 2u || PT_AUDIT_PAGE == 4u || PT_AUDIT_PAGE == 12u { pt_audit_rays.z++; }
     let header = proxies[0];
     let num_spheres = u32(header.x);
     let num_boxes = u32(header.y);
@@ -315,8 +366,13 @@ fn proxy_visible(ro: vec3f, rd: vec3f, t_max: f32) -> bool {
         var t_max_node = t_max;
         var hit_aabb = true;
         for (var a = 0; a < 3; a++) {
-            let t0 = (v0[a] - ro[a]) * inv_rd[a];
-            let t1 = (v1[a] - ro[a]) * inv_rd[a];
+            if GE_HYBRID_RAY && rd[a]==0. {
+                if ro[a]<v0[a] || ro[a]>v1[a] { hit_aabb=false;break; }
+                continue;
+            }
+            var t0=(v0[a]-ro[a])*inv_rd[a];
+            var t1=(v1[a]-ro[a])*inv_rd[a];
+            if GE_HYBRID_RAY { t0=(v0[a]-ro[a])/rd[a];t1=(v1[a]-ro[a])/rd[a]; }
             t_min = max(t_min, min(t0, t1));
             t_max_node = min(t_max_node, max(t0, t1));
             if (t_min > t_max_node) {
@@ -338,19 +394,18 @@ fn proxy_visible(ro: vec3f, rd: vec3f, t_max: f32) -> bool {
                 if PT_AUDIT_PAGE == 3u || PT_AUDIT_PAGE == 5u { pt_audit_proxy.w++; }
                 if (id < num_spheres) {
                     let sph = proxies[1u + id];
-                    let oc = ro - sph.xyz;
-                    let b = dot(oc, rd);
-                    let c = dot(oc, oc) - sph.w * sph.w;
-                    let disc = b * b - c;
-                    if (disc < 0.0) {
-                        continue;
-                    }
-                    let t = -b - sqrt(disc);
+                    let t = proxy_sphere_candidate(sph,ro,rd,0.01);
                     if (t > 0.01 && t < t_max) {
                         return true;
                     }
                 } else {
                     let base = 1u + num_spheres + (id - num_spheres) * 4u;
+                    let tile = proxy_terrain_tile(base);
+                    if tile != 0u {
+                        // Match the open light endpoint of the legacy shadow test.
+                        if t_max>0.01 && trace_shadow_tile(tile,ro,rd,0.01,bitcast<f32>(bitcast<u32>(t_max)-1u)) {return true;}
+                        continue;
+                    }
                     let inv = mat4x4<f32>(
                         proxies[base], proxies[base + 1u],
                         proxies[base + 2u], proxies[base + 3u],
@@ -360,7 +415,7 @@ fn proxy_visible(ro: vec3f, rd: vec3f, t_max: f32) -> bool {
                     var b_min = -1e30;
                     var b_max = 1e30;
                     var ok = true;
-                    if PROXY_VECTOR_BOX {
+                    if PROXY_VECTOR_BOX && !GE_HYBRID_RAY {
                         let interval = proxy_box_interval(lo, ld);
                         b_min = interval.x;
                         b_max = interval.y;
@@ -368,7 +423,7 @@ fn proxy_visible(ro: vec3f, rd: vec3f, t_max: f32) -> bool {
                         for (var a = 0; a < 3; a++) {
                             let o = lo[a];
                             let d = ld[a];
-                            if (abs(d) < 1e-8) {
+                            if (select(abs(d) < 1e-8,d==0.,GE_HYBRID_RAY)) {
                                 if (abs(o) > 0.5) { ok = false; }
                                 continue;
                             }
@@ -378,7 +433,10 @@ fn proxy_visible(ro: vec3f, rd: vec3f, t_max: f32) -> bool {
                             b_max = min(b_max, max(t0, t1));
                         }
                     }
-                    if (ok && b_max >= max(b_min, 0.01) && b_min < t_max) {
+                    if GE_HYBRID_RAY {
+                        let t=select(b_max,b_min,b_min>0.01);
+                        if ok && b_max>=b_min && t>0.01 && t<t_max {return true;}
+                    } else if (ok && b_max >= max(b_min, 0.01) && b_min < t_max) {
                         return true;
                     }
                 }

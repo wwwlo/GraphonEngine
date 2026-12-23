@@ -220,7 +220,39 @@ fn probe_reflection(
 // Фильтр апсемпла ¼-буфера (фаза 5c): ядро 3×3 в ¼-текселях, радиус
 // масштабируется BRDF-лобой (roughness), веса — глубина, нормаль (лоба),
 // SSAO (гид-стоппер).
+// Four taps instead of the full 3x3 RGB kernel. Guide the actual texel being
+// sampled (centre depth, normal and AO), not a different bilinear footprint.
+fn ycocg_filter(uv:vec2f, depth:f32, n:vec3f, ao:f32, rough:f32)->vec3f {
+    let dim=vec2i(textureDimensions(gi));
+    let full=vec2i(textureDimensions(g_depth));
+    let lattice=uv*vec2f(dim)-0.5;
+    let base=vec2i(floor(lattice));
+    let f=fract(lattice);
+    let radius=frame.ssrtgi_quality.w;
+    if radius==0.0 {return textureSampleLevel(gi,linear_sampler,uv,0).rgb;}
+    let extent=clamp(radius*mix(0.6,2.4,rough),0.25,8.0);
+    let z=linear_depth(depth);
+    var sum=vec3f(0);var total=0.0;
+    for(var i=0u;i<4u;i++) {
+        let off=vec2i(i32(i&1u),i32(i>>1u));
+        let wi=select(1-f,f,off==vec2i(1));let bilinear=wi.x*wi.y;
+        let tap=clamp(vec2i(round(lattice+(vec2f(base+off)-lattice)*extent)),vec2i(0),dim-1);
+        let uv_t=(vec2f(tap)+0.5)/vec2f(dim);
+        let px=min(vec2i(uv_t*vec2f(full)),full-1);
+        let dz=abs(linear_depth(textureLoad(g_depth,px,0))-z);
+        let wz=1.0-clamp(dz/max(frame.ssrtgi_filter.x*max(z,0.5),1.e-6),0.0,1.0);
+        let n_t=g1_normal(textureLoad(g_normal_rough,px,0));
+        let wn=select(1.0,pow(max(dot(n,n_t),0.0),max(0.001,frame.ssrtgi_filter.y)),frame.ssrtgi_filter.y>0);
+        let ao_t=textureSampleLevel(ssao_tex,linear_sampler,uv_t,0).r;
+        let w=bilinear*wz*wn*exp(-abs(ao_t-ao)*6.0);
+        sum+=w*textureLoad(gi,tap,0).rgb;total+=w;
+    }
+    if total<0.001 {return textureLoad(gi,clamp(vec2i(round(lattice)),vec2i(0),dim-1),0).rgb;}
+    return sum/total;
+}
+
 fn gi_filter(uv: vec2f, depth: f32, n_c: vec3f, ao_c: f32, rough: f32) -> vec3f {
+    if frame.ssrtgi_filter.z > 1.5 {return ycocg_filter(uv,depth,n_c,ao_c,rough);}
     let rgb = frame.ssrtgi_filter.z > 0.5;
     let radius = select(1.0, frame.ssrtgi_quality.w, rgb);
     if radius == 0.0 {

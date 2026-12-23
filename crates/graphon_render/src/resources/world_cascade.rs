@@ -4,12 +4,14 @@ use wgpu::*;
 const CELL_BYTES: u64 = 96;
 const HEADER_BYTES: u64 = 16;
 struct Update {
+    terrain: bool,
     pipeline: ComputePipeline,
     frame: BindGroup,
     scene: BindGroup,
     proxy: Buffer,
 }
 pub(crate) struct WorldCascade {
+    pub(crate) terrain_program: bool,
     pub(crate) table: Buffer,
     pub(crate) header: [u32; 4],
     key: Option<u64>,
@@ -25,7 +27,7 @@ fn table(device: &Device, cells: u64) -> Buffer {
     })
 }
 
-fn bind(
+pub(super) fn bind(
     device: &Device,
     pipeline: &ComputePipeline,
     group: u32,
@@ -46,8 +48,12 @@ fn bind(
 }
 
 impl WorldCascade {
+    /// Force the next enabled frame to rebuild its legacy visibility epoch.
+    pub(crate) fn invalidate_scene(&mut self) { self.key=None; }
+
     pub(crate) fn new(device: &Device) -> Self {
         Self {
+            terrain_program: false,
             table: table(device, 1),
             header: [0; 4],
             key: None,
@@ -65,13 +71,14 @@ impl WorldCascade {
         uniform: &Buffer,
     ) -> bool {
         let rollover = self.key != Some(key) && self.header[0] == u32::MAX;
-        let allocate = self.update.is_none() || rollover;
+        let allocate = self.update.as_ref().is_none_or(|u| u.terrain != self.terrain_program) || rollover;
         if allocate {
             self.table = table(device, 4096);
-            let shader = super::shader(
+            let shader = super::shader_for_terrain(
                 device,
                 "SSRTGI world update",
                 include_str!("../../../../shaders/world_cascade_update.wgsl"),
+                self.terrain_program,
             );
             let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
                 label: Some("SSRTGI world update"),
@@ -84,6 +91,7 @@ impl WorldCascade {
             let frame = bind(device, &pipeline, 0, &[(0, uniform)]);
             let scene = bind(device, &pipeline, 1, &[(9, proxy), (13, &self.table)]);
             self.update = Some(Update {
+                terrain: self.terrain_program,
                 pipeline,
                 frame,
                 scene,

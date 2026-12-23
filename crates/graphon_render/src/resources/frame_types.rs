@@ -289,6 +289,8 @@ pub(crate) struct SurfaceVariant {
     /// Weighted blended OIT pipeline for Alpha/Additive glass graphs.
     /// Replace/refraction variants keep this None and use globally sorted draws.
     pub glass_oit: Option<RenderPipeline>,
+    /// Native per-pixel gather/replay. None for raw WGSL, unsupported devices or compile failure.
+    pub hybrid: Option<super::hybrid_material::HybridMaterial>,
     /// Glass material motion pass; fragment discard and alpha match glass color.
     pub glass_motion: Option<RenderPipeline>,
     pub glass_deform_motion: Option<RenderPipeline>,
@@ -751,6 +753,10 @@ pub struct FrameResources {
     pub(crate) native_rt: Option<crate::raytracing::hardware::LiveHardwareScene>,
     /// Вместимость gi_proxy_buffer (байт); растёт по требованию.
     pub(crate) gi_proxy_capacity: u64,
+    /// True only when the currently bound GPU arena contains validated terrain records.
+    pub(crate) terrain_sdf_published: bool,
+    pub(crate) ssrtgi_hybrid: super::ssrtgi_hybrid::GpuPass,
+    pub(crate) ssrtgi_miss_queue: super::ssrtgi_miss_queue::State,
     /// Meta/SH запечённого объёма проб (APV этап 1) — заливка в stage.rs.
     pub probe_meta_buffer: Buffer,
     pub probe_sh_buffer: Buffer,
@@ -894,6 +900,8 @@ pub struct FrameResources {
     /// True only when the current transparent frame can use weighted OIT
     /// without crossing a refractive/Replace layer.
     pub(crate) frame_transparency_oit: bool,
+    pub(crate) hybrid: super::hybrid_frame::HybridFrame,
+    pub(crate) hybrid_default: Option<super::hybrid_material::HybridMaterial>,
     /// То же для непрозрачного forward (render_path=Forward, пасс
     /// forward_lit): fill-бакеты рисуются masked-заливкой gbuffer, lit — в
     /// forward_lit поверх gi_applied; пайплайны — варианта (.forward).

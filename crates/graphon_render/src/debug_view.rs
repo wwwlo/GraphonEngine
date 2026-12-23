@@ -51,11 +51,12 @@ pub enum DebugCategory {
     /// Сегментация (42c): объекты/классы/материалы по id инстанса —
     /// различимость дро-путей, секций и материалов одним взглядом.
     Segmentation,
+    Transparency,
 }
 
 impl DebugCategory {
     /// Порядок обхода клавишей `B`.
-    pub const ALL: [DebugCategory; 11] = [
+    pub const ALL: [DebugCategory; 12] = [
         DebugCategory::Frame,
         DebugCategory::Geometry,
         DebugCategory::Shadows,
@@ -67,6 +68,7 @@ impl DebugCategory {
         DebugCategory::Material,
         DebugCategory::Spaces,
         DebugCategory::Segmentation,
+        DebugCategory::Transparency,
     ];
 
     /// Короткое русское имя для заголовка окна.
@@ -83,6 +85,7 @@ impl DebugCategory {
             DebugCategory::Material => "Материал",
             DebugCategory::Spaces => "Пространства",
             DebugCategory::Segmentation => "Сегментация",
+            DebugCategory::Transparency => "Прозрачность",
         }
     }
 
@@ -100,6 +103,7 @@ impl DebugCategory {
             DebugCategory::Material => "material",
             DebugCategory::Spaces => "spaces",
             DebugCategory::Segmentation => "segmentation",
+            DebugCategory::Transparency => "transparency",
         }
     }
 
@@ -192,6 +196,14 @@ impl DebugCategory {
                 DebugView::PosView,
                 DebugView::PosAbsWorld,
                 DebugView::TangentBasis,
+            ],
+            DebugCategory::Transparency => &[
+                DebugView::TransparentCoverage,
+                DebugView::TransparentDepthOrder,
+                DebugView::RefractionSource,
+                DebugView::TransparentResolved,
+                DebugView::RefractionChange,
+                DebugView::TransparencyPath,
             ],
             DebugCategory::Segmentation => &[
                 DebugView::SegObjects,
@@ -366,11 +378,17 @@ pub enum DebugView {
     /// ИЗОЛИРОВАННЫЙ вклад GI (gi_applied − reflect, как «DiffuseIndirect»
     /// в UE) — проба, что сэмплит отражение стекла, без сцены.
     GlassProbe,
+    TransparentCoverage,
+    TransparentDepthOrder,
+    RefractionSource,
+    TransparentResolved,
+    RefractionChange,
+    TransparencyPath,
 }
 
 impl DebugView {
     /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
-    pub const ALL: [DebugView; 78] = [
+    pub const ALL: [DebugView; 84] = [
         // Кадр
         DebugView::Final,
         DebugView::Unlit,
@@ -460,11 +478,23 @@ impl DebugView {
         DebugView::SegLods,
         DebugView::Tessellated,
         DebugView::TessStage2,
+        DebugView::TransparentCoverage,
+        DebugView::TransparentDepthOrder,
+        DebugView::RefractionSource,
+        DebugView::TransparentResolved,
+        DebugView::RefractionChange,
+        DebugView::TransparencyPath,
     ];
 
     /// Группа режима.
     pub fn category(self) -> DebugCategory {
         match self {
+            DebugView::TransparentCoverage
+            | DebugView::TransparentDepthOrder
+            | DebugView::RefractionSource
+            | DebugView::TransparentResolved
+            | DebugView::RefractionChange
+            | DebugView::TransparencyPath => DebugCategory::Transparency,
             DebugView::Final
             | DebugView::Unlit
             | DebugView::LightBuffer
@@ -550,12 +580,70 @@ impl DebugView {
         matches!(self.mode(), 52..=61)
     }
 
+    /// These diagnostics inspect a normally shaded scene, not a G-buffer override.
+    pub(crate) fn scene_view(self) -> Self {
+        if self.transparency_producers().is_some() {
+            Self::Final
+        } else {
+            self
+        }
+    }
+
+    pub fn transparency_help(self) -> Option<&'static str> {
+        Some(match self {
+            Self::TransparentCoverage => {
+                "Накопленное покрытие всех прозрачных слоёв: белый = 1, чёрный = 0. Это не альфа отдельного материала."
+            }
+            Self::TransparentDepthOrder => {
+                "Ближайшая поверхность из TransparentDepth: зелёная перед непрозрачной, красная за ней, жёлтая при совпадении. Чёрный: нет поверхности или выключен Transparent Depth."
+            }
+            Self::RefractionSource => {
+                "Первый mip SceneColor перед первым прозрачным слоем; показ HDR с фиксированной компрессией x/(1+x) и sRGB."
+            }
+            Self::TransparentResolved => {
+                "Результат Sorted/OIT после resolve и до TAA. Та же фиксированная компрессия, что у SceneColor."
+            }
+            Self::RefractionChange => {
+                "Сумма абсолютных изменений линейного HDR по рефракционным слоям. Включает отражение и окраску, это не смещение UV и не карта попаданий."
+            }
+            Self::TransparencyPath => {
+                "Фиолетовый: Hybrid K-Buffer; красный: весь кадр перешёл на Sorted из-за переполнения; оранжевый: Sorted, включая ограничения устройства/памяти; голубой: Weighted OIT. Яркость показывает покрытие."
+            }
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn transparency_producers(self) -> Option<&'static [&'static str]> {
+        Some(match self {
+            Self::TransparentDepthOrder => &["gbuffer", "glass_depth"],
+            Self::RefractionSource => &["volumetric_fog", "forward_scene_color_pyramid"],
+            Self::TransparentCoverage
+            | Self::TransparentResolved
+            | Self::RefractionChange
+            | Self::TransparencyPath => &[
+                "volumetric_fog",
+                "forward_scene_color_pyramid",
+                "forward_transparent",
+                "forward_refraction",
+                "forward_transparency_resolve",
+            ],
+            _ => return None,
+        })
+    }
+
     pub fn is_vgsf(self) -> bool {
         matches!(self.mode(), 69..=77)
     }
 
     pub fn mode(self) -> u32 {
         match self {
+            DebugView::TransparentCoverage => 78,
+            DebugView::TransparentDepthOrder => 79,
+            DebugView::RefractionSource => 80,
+            DebugView::TransparentResolved => 81,
+            DebugView::RefractionChange => 82,
+            DebugView::TransparencyPath => 83,
+
             DebugView::Final => 0,
             DebugView::Unlit => 1,
             DebugView::LightBuffer => 2,
@@ -640,6 +728,13 @@ impl DebugView {
     /// Человекочитаемая метка для заголовка/таблицы.
     pub fn label(self) -> &'static str {
         match self {
+            DebugView::TransparentCoverage => "Покрытие прозрачных слоёв",
+            DebugView::TransparentDepthOrder => "Порядок глубины прозрачной поверхности",
+            DebugView::RefractionSource => "SceneColor до прозрачных слоёв",
+            DebugView::TransparentResolved => "HDR после разрешения прозрачности",
+            DebugView::RefractionChange => "Изменение HDR рефракционными слоями",
+            DebugView::TransparencyPath => "Путь прозрачности кадра",
+
             DebugView::Final => "финальный кадр (ACES + виньетка)",
             DebugView::Unlit => "альбедо+AO без света",
             DebugView::LightBuffer => "LightBuffer (HDR, тонмап)",
@@ -779,6 +874,13 @@ impl DebugView {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            DebugView::TransparentCoverage => "transparent_coverage",
+            DebugView::TransparentDepthOrder => "transparent_depth_order",
+            DebugView::RefractionSource => "refraction_source",
+            DebugView::TransparentResolved => "transparent_resolved",
+            DebugView::RefractionChange => "refraction_change",
+            DebugView::TransparencyPath => "transparency_path",
+
             DebugView::Final => "final",
             DebugView::Unlit => "unlit",
             DebugView::LightBuffer => "light_buffer",
@@ -866,6 +968,26 @@ mod tests {
     use super::{DebugCategory, DebugView};
     use std::collections::HashSet;
 
+    #[test]
+    fn transparency_menu_exposes_independent_diagnostic_products() {
+        let category = DebugCategory::ALL
+            .iter()
+            .find(|c| c.as_key() == "transparency")
+            .expect("Transparency diagnostics category missing from editor menu");
+        let keys: Vec<_> = category.members().iter().map(|v| v.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "transparent_coverage",
+                "transparent_depth_order",
+                "refraction_source",
+                "transparent_resolved",
+                "refraction_change",
+                "transparency_path"
+            ]
+        );
+    }
+
     /// Номера режимов уникальны и покрывают 0..len без дыр: номер — это
     /// контракт с композитом, дыра или дубль молча ломают ветку шейдера.
     #[test]
@@ -883,7 +1005,7 @@ mod tests {
         modes.sort_unstable();
         assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(DebugView::Final.mode(), 0);
-        assert_eq!(DebugView::ALL.len(), 78);
+        assert_eq!(DebugView::ALL.len(), 84);
     }
 
     /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок

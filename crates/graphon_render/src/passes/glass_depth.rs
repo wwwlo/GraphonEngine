@@ -101,4 +101,10 @@ pub fn run(ctx: &mut FrameContext) {
         }
         ctx.resources.draw_camera_graph(&mut pass, &gd, false);
     }
+    drop(pass);
+    if ctx.snapshot.debug_view == DebugView::TransparentDepthOrder {
+        if let Some(debug) = &rt.transparency_debug {
+            debug.capture(ctx.encoder, rt, DebugView::TransparentDepthOrder, false);
+        }
+    }
 }

@@ -19,16 +19,29 @@ use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 // ломает цепочку.
 
 pub fn run_trace(ctx: &mut FrameContext) {
-    if ctx.snapshot.world_cascade_active() {
+    let hybrid=ctx.resources.ssrtgi_hybrid.ready();
+    let legacy=!crate::stage::ssrtgi_hybrid::requested(ctx.snapshot);
+    if legacy && ctx.snapshot.world_cascade_active() {
         let stamp = ctx.gpu_stamp_compute("gi world cascade update");
         ctx.resources.rt.world_cascade.update(ctx.encoder, stamp);
     }
-    let stamp = ctx.gpu_stamp("gi trace");
+    if let Some((source,program))=hybrid.as_ref().and_then(|h|h.ambient.map(|p|(h.group,p))) {
+        let cube=&ctx.resources.rt.ambient_cube.hybrid;
+        if cube.active && cube.planned {
+            let scan_stamp=ctx.gpu_stamp_compute("gi ambient cube compact");
+            let integrate_stamp=ctx.gpu_stamp_compute("gi ambient cube update");
+            cube.encode(ctx.encoder,program,source,scan_stamp,integrate_stamp);
+        }
+    }
+    if legacy && ctx.snapshot.ambient_cube_active() && ctx.resources.rt.ambient_cube.ready() {
+        let stamp = ctx.gpu_stamp_compute("gi ambient cube update");
+        ctx.resources.rt.ambient_cube.update(ctx.encoder, stamp);
+    }
+    let compacted = hybrid.is_some() && ctx.resources.ssrtgi_miss_queue.status.active;
+    let stamp = (!compacted).then(|| ctx.gpu_stamp("gi trace")).flatten();
     let parity = (ctx.frame_index % 2) as u32;
     let rt = &ctx.resources.rt;
-    if let Some((sh, pipeline)) = rt
-        .directional_sh()
-        .and_then(|sh| sh.trace_pipeline().map(|pipeline| (sh, pipeline)))
+    if let Some(sh) = rt.directional_sh().filter(|sh| sh.trace_pipeline().is_some())
     {
         let [l00, y, z, x] = sh
             .set(DirectionalShSet::Current)
@@ -54,7 +67,7 @@ pub fn run_trace(ctx: &mut FrameContext) {
             timestamp_writes: stamp,
             ..Default::default()
         });
-        pass.set_pipeline(pipeline);
+        pass.set_pipeline(ctx.resources.gi_directional_trace_pipeline.get_for(ctx.snapshot.ray_backend.uses_triangles(), ctx.resources.terrain_sdf_published));
         pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
         pass.set_bind_group(1, ctx.resources.gi_trace_group(parity), &[]);
         if let Some(native) = &ctx.resources.native_rt {
@@ -79,6 +92,11 @@ pub fn run_trace(ctx: &mut FrameContext) {
             // Filtered already contains the temporal output when spatial is disabled.
         }
     } else {
+        if let Some(h) = hybrid.as_ref().filter(|_|compacted) {
+            let resources=ctx.resources;
+            let output=rt.rgb_motion.as_ref().map_or(&rt.gi,|m|&m.fresh);
+            resources.ssrtgi_miss_queue.encode(ctx,h.group,output,parity);
+        } else {
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("gi trace"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -93,22 +111,40 @@ pub fn run_trace(ctx: &mut FrameContext) {
             timestamp_writes: stamp,
             ..Default::default()
         });
-        let pipeline = if ctx.snapshot.world_cascade_active() {
-            &ctx.resources.gi_world_trace_pipeline
+        if let Some(hybrid) = hybrid {
+            pass.set_pipeline(hybrid.pipeline);
+            pass.set_bind_group(2, hybrid.group, &[]);
         } else {
-            &ctx.resources.gi_trace_pipeline
-        };
-        pass.set_pipeline(pipeline.get(crate::stage::needs_gi_triangle_trace(ctx.snapshot)));
+            let pipeline = if ctx.snapshot.world_cascade_active() || ctx.snapshot.ambient_cube_active() {
+                &ctx.resources.gi_world_trace_pipeline
+            } else {
+                &ctx.resources.gi_trace_pipeline
+            };
+            pass.set_pipeline(pipeline.get_for(crate::stage::needs_gi_triangle_trace(ctx.snapshot), ctx.resources.terrain_sdf_published));
+            if let Some(native) = &ctx.resources.native_rt { pass.set_bind_group(2, &native.group, &[]); }
+        }
         pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
         pass.set_bind_group(1, ctx.resources.gi_trace_group(parity), &[]);
-        if let Some(native) = &ctx.resources.native_rt {
-            pass.set_bind_group(2, &native.group, &[]);
-        }
         pass.draw(0..3, 0..1);
         drop(pass);
-        if let Some(history) = &rt.rgb_motion {
+        }
+        if let Some(capture)=&ctx.resources.ssrtgi_hybrid.capture {
+            let source=rt.rgb_motion.as_ref().map_or(&rt.gi_tex,|m|m.fresh.texture());
+            ctx.encoder.copy_texture_to_texture(source.as_image_copy(),capture.as_image_copy(),capture.size());
+        }
+        if ctx.resources.rt.ycocg.is_some() {
+            let pack_stamp = ctx.gpu_stamp_compute("gi YCoCg temporal");
+            let decode_stamp = ctx.gpu_stamp("gi YCoCg reconstruct");
+            let rt = &ctx.resources.rt;
+            rt.ycocg.as_ref().unwrap().resolve(ctx.encoder, &rt.gi, parity as usize, pack_stamp, decode_stamp);
+            // No full-resolution RGB history copy. Strict-camera filtering alone
+            // retains the copy below as confidence metadata for its a-trous pass.
+            if rt.signal_filters.as_ref().and_then(|f| f.gi.as_ref()).is_none() {
+                return;
+            }
+        } else if let Some(history) = &ctx.resources.rt.rgb_motion {
             let stamp = ctx.gpu_stamp("gi rgb temporal");
-            history.resolve(ctx.encoder, &rt.gi, parity as usize, stamp);
+            history.resolve(ctx.encoder, &ctx.resources.rt.gi, parity as usize, stamp);
         }
     }
 
@@ -116,6 +152,7 @@ pub fn run_trace(ctx: &mut FrameContext) {
     // No consumer can read RGB history while accumulation is disabled.
     // The scene key includes both flags, so re-enable always starts fresh.
     // Directional SH's separate history/guide is still committed above.
+    let rt = &ctx.resources.rt;
     let filter = rt.signal_filters.as_ref().and_then(|f| f.gi.as_ref());
     let filter_rgb = filter.is_some() && rt.directional_sh().is_none() && ctx.snapshot.gi_enabled;
     if (!ctx.snapshot.gi_accum_enabled || !ctx.snapshot.gi_enabled) && !filter_rgb {

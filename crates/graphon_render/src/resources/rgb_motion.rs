@@ -16,7 +16,7 @@ impl RgbMotionHistory {
         let size = (rt.gi_tex.width(), rt.gi_tex.height());
         let target =
             |label, format| rt_texture(device, label, format, size, TextureUsages::empty()).1;
-        let fresh = target("RGB GI current", TextureFormat::Rgba16Float);
+        let fresh = rt_texture(device,"RGB GI current",TextureFormat::Rgba16Float,size,TextureUsages::COPY_SRC).1;
         let guide =
             std::array::from_fn(|_| target("RGB GI depth/normal/ID", TextureFormat::Rg32Uint));
         let module = shader(

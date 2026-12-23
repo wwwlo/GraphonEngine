@@ -13,7 +13,7 @@ pub fn run(ctx: &mut FrameContext) {
         return;
     }
     if !matches!(
-        ctx.snapshot.debug_view,
+        ctx.snapshot.debug_view.scene_view(),
         crate::debug_view::DebugView::Final | crate::debug_view::DebugView::PlanarReflection
     ) {
         ctx.note_skip("не Final-вид");

@@ -120,6 +120,14 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
 /// Один композитный пасс: exposure + ACES + виньетка + пульс аномалий
 /// (Material Mask) / debug views. Источник HDR — выход TAA текущего паритета.
 pub fn run_composite(ctx: &mut FrameContext) {
+    if ctx.snapshot.debug_view.transparency_producers().is_some() {
+        let rt = &ctx.resources.rt;
+        if rt.transparency_debug.is_none() {
+            crate::resources::transparency_debug::unavailable(ctx.encoder, &rt.intermediate);
+        }
+        // The producer has already captured the selected output into intermediate.
+        return;
+    }
     if ctx.snapshot.debug_view.is_vgsf() {
         let stamp = ctx.gpu_stamp("shadow VGSF debug");
         if let Some(denoiser) = &ctx.resources.rt.shadow_denoiser {
@@ -166,8 +174,13 @@ pub fn run_composite(ctx: &mut FrameContext) {
 /// При выключенном CAS strength=0 в uniform — passthrough. SMAA включён —
 /// читает smaa_output вместо intermediate (второй вариант CAS-группы).
 pub fn run_cas(ctx: &mut FrameContext) {
+    if ctx.snapshot.debug_view.transparency_producers().is_some() && ctx.resources.rt.transparency_debug.is_none() {
+        // Even explicitly skipping post_composite must not leak the previous frame.
+        crate::resources::transparency_debug::unavailable(ctx.encoder, &ctx.resources.rt.sharpened);
+        return;
+    }
     let stamp = ctx.gpu_stamp("cas sharpen");
-    let smaa_on = ctx.snapshot.post.smaa_threshold != 0.0;
+    let smaa_on = ctx.snapshot.post.smaa_threshold != 0.0 && ctx.snapshot.debug_view.transparency_producers().is_none();
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,

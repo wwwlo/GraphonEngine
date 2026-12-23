@@ -928,6 +928,10 @@ impl CpuMesh {
                 usage: BufferUsages::INDEX | BufferUsages::STORAGE,
             }),
             index_count: self.indices.len() as u32,
+            // Prove the maximum fixed-function fetch once per upload, never per camera/frame.
+            bounded_vertex_bytes: self.indices.iter().copied().max()
+                .filter(|&idx| (idx as usize) < self.vertices.len())
+                .map(|idx| (u64::from(idx) + 1) * size_of::<[f32; 16]>() as u64),
             edge_buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(&format!("{label} edges")),
                 contents: bytemuck_view(&edge_indices(&self.indices)),
@@ -1027,6 +1031,10 @@ fn bytemuck_view<T>(data: &[T]) -> &[u8] {
 }
 
 pub struct GpuMesh {
+    /// Proven upper byte bound of every vertex referenced by the uploaded immutable index data.
+    /// GPU-written topology carries no such claim. Some passes may submit a clipped triangle
+    /// that fetches real vertices; use indirect draws unless this bound is known.
+    pub(crate) bounded_vertex_bytes: Option<u64>,
     pub vertex_buffer: Buffer,
     pub index_buffer: Buffer,
     pub index_count: u32,

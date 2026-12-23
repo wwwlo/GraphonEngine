@@ -1,6 +1,6 @@
 //! CPU-built, GPU-traversed median BVH for mesh SDF baking.
 //! Balanced binary tree, 4 triangles per leaf. Flat, 48-byte GPU ABI.
-use crate::sdf::SdfMesh;
+use crate::SdfMesh;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 
@@ -20,21 +20,25 @@ pub struct SdfBvh {
 }
 
 pub fn build(mesh: &SdfMesh) -> Result<SdfBvh, String> {
-    let count = mesh.triangles.len() / 3;
+    build_triangles(&mesh.triangles)
+}
+
+pub(super) fn build_triangles(source: &[[f32; 4]]) -> Result<SdfBvh, String> {
+    let count = source.len() / 3;
     if count == 0 || count > u32::MAX as usize / 2 {
         return Err("unsupported SDF BVH triangle count".into());
     }
     let mut ids: Vec<usize> = (0..count).collect();
     let mut nodes = Vec::with_capacity(count * 2);
-    fn bounds(mesh: &SdfMesh, id: usize) -> (Vec3, Vec3, Vec3) {
-        let v = |i: usize| Vec3::from_array(mesh.triangles[3 * id + i][..3].try_into().unwrap());
+    fn bounds(source: &[[f32; 4]], id: usize) -> (Vec3, Vec3, Vec3) {
+        let v = |i: usize| Vec3::from_array(source[3 * id + i][..3].try_into().unwrap());
         let a = v(0);
         let b = v(1);
         let c = v(2);
         (a.min(b).min(c), a.max(b).max(c), (a + b + c) / 3.0)
     }
     fn recurse(
-        mesh: &SdfMesh,
+        source: &[[f32; 4]],
         ids: &mut [usize],
         first: usize,
         nodes: &mut Vec<BvhNode>,
@@ -43,7 +47,7 @@ pub fn build(mesh: &SdfMesh) -> Result<SdfBvh, String> {
         let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
         let (mut cl, mut ch) = (lo, hi);
         for &id in ids.iter() {
-            let (a, b, c) = bounds(mesh, id);
+            let (a, b, c) = bounds(source, id);
             lo = lo.min(a);
             hi = hi.max(b);
             cl = cl.min(c);
@@ -71,22 +75,25 @@ pub fn build(mesh: &SdfMesh) -> Result<SdfBvh, String> {
                 2
             };
             ids.sort_unstable_by(|&a, &b| {
-                bounds(mesh, a).2[axis]
-                    .total_cmp(&bounds(mesh, b).2[axis])
+                bounds(source, a).2[axis]
+                    .total_cmp(&bounds(source, b).2[axis])
                     .then(a.cmp(&b))
             });
             let mid = ids.len() / 2;
             let (lhs, rhs) = ids.split_at_mut(mid);
-            let left = recurse(mesh, lhs, first, nodes)?;
-            let right = recurse(mesh, rhs, first + mid, nodes)?;
+            let left = recurse(source, lhs, first, nodes)?;
+            let right = recurse(source, rhs, first + mid, nodes)?;
             nodes[index as usize].meta = [left, right, 0, 0];
         }
         Ok(index)
     }
-    recurse(mesh, &mut ids, 0, &mut nodes)?;
-    let mut triangles = Vec::with_capacity(mesh.triangles.len());
+    recurse(source, &mut ids, 0, &mut nodes)?;
+    let mut triangles = Vec::with_capacity(source.len());
     for id in ids {
-        triangles.extend_from_slice(&mesh.triangles[id * 3..id * 3 + 3]);
+        let mut triangle: [[f32; 4]; 3] = source[id * 3..id * 3 + 3].try_into().unwrap();
+        // Word 3 is a u32 in WGSL (no fp conversion), not a position component.
+        triangle[0][3] = f32::from_bits(id as u32);
+        triangles.extend_from_slice(&triangle);
     }
     Ok(SdfBvh { nodes, triangles })
 }
@@ -94,48 +101,47 @@ pub fn build(mesh: &SdfMesh) -> Result<SdfBvh, String> {
 impl SdfBvh {
     /// Odd/even ray crossing against the same balanced BVH used by the GPU.
     pub fn contains(&self, point: Vec3) -> bool {
-        let ray = Vec3::new(1.0, 0.371, 0.197).normalize();
-        fn box_hit(p: Vec3, d: Vec3, min: Vec3, max: Vec3) -> bool {
-            let mut near = f32::NEG_INFINITY;
-            let mut far = f32::INFINITY;
-            for k in 0..3 {
-                if d[k].abs() < 1e-9 {
-                    if p[k] < min[k] || p[k] > max[k] {
-                        return false;
-                    }
+        fn triangle_hit(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> bool {
+            fn edge(a: Vec3, b: Vec3) -> f32 {
+                let (ab, ba) = (a.y * b.z, a.z * b.y);
+                if (ab - ba).abs() <= 0.00000048 * (ab.abs() + ba.abs()) {
+                    return 0.;
+                }
+                if a.y > b.y || (a.y == b.y && a.z > b.z) {
+                    -(b.y * a.z - b.z * a.y)
                 } else {
-                    let a = (min[k] - p[k]) / d[k];
-                    let b = (max[k] - p[k]) / d[k];
-                    near = near.max(a.min(b));
-                    far = far.min(a.max(b));
+                    a.y * b.z - a.z * b.y
                 }
             }
-            far >= near.max(0.0)
-        }
-        fn triangle_hit(p: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> bool {
-            let e1 = b - a;
-            let e2 = c - a;
-            let h = d.cross(e2);
-            let det = e1.dot(h);
-            if det.abs() < 1e-9 {
+            fn accept(e: f32, a: Vec3, b: Vec3) -> bool {
+                e > 0. || (e == 0. && (b.z > a.z || (b.z == a.z && b.y < a.y)))
+            }
+            let orientation = edge(b - a, c - a);
+            if orientation == 0. {
                 return false;
             }
-            let inv = det.recip();
-            let s = p - a;
-            let u = s.dot(h) * inv;
-            if !(0.0..=1.0).contains(&u) {
-                return false;
+            let (mut b, mut c) = (b - p, c - p);
+            let a = a - p;
+            if orientation < 0. {
+                std::mem::swap(&mut b, &mut c);
             }
-            let q = s.cross(e1);
-            let v = d.dot(q) * inv;
-            v >= 0.0 && u + v <= 1.0 && e2.dot(q) * inv > 1e-6
+            let (ea, eb, ec) = (edge(b, c), edge(c, a), edge(a, b));
+            accept(ea, b, c)
+                && accept(eb, c, a)
+                && accept(ec, a, b)
+                && ea * a.x + eb * b.x + ec * c.x > 0.
         }
         let mut stack = vec![0usize];
         let mut parity = false;
         while let Some(index) = stack.pop() {
             let node = &self.nodes[index];
             let to = |arr: [f32; 4]| Vec3::new(arr[0], arr[1], arr[2]);
-            if !box_hit(point, ray, to(node.min), to(node.max)) {
+            if node.max[0] < point.x
+                || point.y < node.min[1]
+                || point.y > node.max[1]
+                || point.z < node.min[2]
+                || point.z > node.max[2]
+            {
                 continue;
             }
             if node.meta[3] > 0 {
@@ -144,7 +150,7 @@ impl SdfBvh {
                     let a = to(self.triangles[base]);
                     let b = to(self.triangles[base + 1]);
                     let c = to(self.triangles[base + 2]);
-                    if triangle_hit(point, ray, a, b, c) {
+                    if triangle_hit(point, a, b, c) {
                         parity = !parity;
                     }
                 }
@@ -160,7 +166,7 @@ impl SdfBvh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sdf::{OpenMeshPolicy, SdfResolution};
+    use crate::{OpenMeshPolicy, SdfResolution};
     #[test]
     fn bvh_covers_all_triangles() {
         let v = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];

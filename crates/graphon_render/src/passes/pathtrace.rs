@@ -80,7 +80,7 @@ pub fn run(ctx: &mut FrameContext) {
             c.set_pipeline(
                 ctx.resources
                     .pt_trace_pipeline
-                    .get(ctx.snapshot.ray_backend.uses_triangles()),
+                    .get_for(ctx.snapshot.ray_backend.uses_triangles(), ctx.resources.terrain_sdf_published),
             );
             if let Some(native) = &ctx.resources.native_rt {
                 c.set_bind_group(2, &native.group, &[]);

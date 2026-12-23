@@ -22,7 +22,7 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("probes выключены/нет проб");
         return;
     }
-    if !matches!(ctx.snapshot.debug_view, crate::debug_view::DebugView::Final) {
+    if !matches!(ctx.snapshot.debug_view.scene_view(), crate::debug_view::DebugView::Final) {
         ctx.note_skip("не Final-вид");
         return;
     }

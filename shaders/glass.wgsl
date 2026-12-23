@@ -54,6 +54,7 @@ struct VsIn {
 };
 
 struct GlassVsOut {
+    //%GLASS_POSITION_INVARIANT%
     @builtin(position) pos: vec4f,
     @location(0) world: vec3f,
     @location(1) normal: vec3f,
@@ -288,7 +289,10 @@ fn fs_glass(in: GlassVsOut, @builtin(front_facing) ff: bool) -> @location(0) vec
 // NDC motion into RGBA16F; the final resolve blends it over opaque velocity.
 @fragment
 fn fs_glass_motion(in: GlassVsOut, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
-    let alpha = clamp(shade_glass(in, ff).a, 0.0, 1.0);
+    return glass_motion_value(in, clamp(shade_glass(in, ff).a, 0.0, 1.0));
+}
+
+fn glass_motion_value(in: GlassVsOut, alpha: f32) -> vec4f {
     let now = in.clip_now;
     let prev = in.clip_prev;
     let motion = select(vec2f(0.0), clamp(now.xy / max(now.w, 0.000001) - prev.xy / max(prev.w, 0.000001), vec2f(-2.0), vec2f(2.0)), now.w > 0.0 && prev.w > 0.0);

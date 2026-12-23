@@ -23,6 +23,7 @@ fn main() {
     .expect("нет GPU-адаптера");
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("screenshot device"),
+        required_features: graphon_gfx::hybrid_refraction_features(&adapter),
         // 5-MRT GBuffer — см. комментарий в graphon_gfx::Gfx::new.
         // Лимиты — desktop_limits() (5-MRT GBuffer + текстуры композита).
         required_limits: graphon_gfx::desktop_limits(&adapter),
@@ -36,6 +37,8 @@ fn main() {
         .and_then(|v| v.parse::<f32>().ok())
         .unwrap_or(1.0);
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), render_scale);
+    // Test harness only: stress the allocator without changing project/editor settings.
+    if let Some(bytes) = std::env::var("GRAPHON_SCREENSHOT_HYBRID_BUDGET_BYTES").ok().and_then(|s|s.parse().ok()) { renderer.set_hybrid_refraction_budget(bytes); }
 
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("screenshot target"),
@@ -421,6 +424,7 @@ fn main() {
                 "auto" => graphon_render::snapshot::TransparencyMode::Auto,
                 "weighted_oit" => graphon_render::snapshot::TransparencyMode::WeightedOit,
                 "sorted" => graphon_render::snapshot::TransparencyMode::Sorted,
+                "hybrid" => graphon_render::snapshot::TransparencyMode::Hybrid,
                 _ => panic!("invalid GRAPHON_TRANSPARENCY_MODE: {mode}"),
             };
         }
@@ -751,6 +755,7 @@ fn main() {
             .expect("poll");
         rx.recv().expect("map callback").expect("map failed");
 
+        println!("transparency: {}", renderer.transparency_status(snapshot.transparency_mode));
         let data = readback.slice(..).get_mapped_range().expect("map failed");
         let path = out_dir.join(format!("phase1_{}.png", view.as_str()));
         let (cat, i, n) = view.position();

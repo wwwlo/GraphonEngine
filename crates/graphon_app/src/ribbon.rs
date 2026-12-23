@@ -1202,33 +1202,74 @@ fn tab_edit(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
 
 // ─── Таб «Вид» ─────────────────────────────────────────────────────────────
 
+fn debug_caption(view: graphon_render::DebugView) -> &'static str {
+    use graphon_render::DebugView::*;
+    match view {
+        TransparentCoverage => "Покрытие слоёв",
+        TransparentDepthOrder => "Порядок глубины",
+        RefractionSource => "Фон до стекла",
+        TransparentResolved => "Цвет после стекла",
+        RefractionChange => "Изменение HDR",
+        TransparencyPath => "Путь прозрачности",
+        _ => view.as_str(),
+    }
+}
+
+fn debug_item(
+    ui: &mut egui::Ui,
+    active: bool,
+    icon: RibIcon,
+    label: &str,
+    tip: &str,
+) -> egui::Response {
+    // Match rib_item's actual painted font; reserve the full hit area and a gutter.
+    let text = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        egui::FontId::proportional(10.0),
+        theme::GHOST,
+    );
+    let width = ITEM_W.max(text.size().x.ceil() + 8.0);
+    rib_item_sized(ui, width, true, active, icon, label, tip)
+}
+
 fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     rib_group(ui, "Debug-виды", |ui| {
         rib_cell(ui, 176.0, "режим", |ui| {
-            egui::ComboBox::from_id_salt("ribbon_debug_view")
-                .selected_text(format!(
-                    "[{}] {}",
-                    world.debug_view.category().name_ru(),
-                    world.debug_view.as_str()
-                ))
-                .width(168.0)
+            let debug_combo = egui::ComboBox::from_id_salt("ribbon_debug_view")
+                .selected_text(debug_caption(world.debug_view))
+                // width alone is a minimum in egui; truncate enforces the cell limit.
+                .width(ui.available_width())
+                .truncate()
                 .show_ui(ui, |ui| {
                     ui.set_min_width(320.0);
                     for cat in graphon_render::DebugCategory::ALL {
                         ui.weak(cat.name_ru());
                         for v in cat.members() {
-                            ui.selectable_value(
+                            let item = ui.selectable_value(
                                 &mut world.debug_view,
                                 *v,
                                 format!("{} — {}", v.as_str(), v.label()),
                             );
+                            if let Some(help) = v.transparency_help() {
+                                item.on_hover_text(help);
+                            }
                         }
                     }
-                });
+                })
+                .response;
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(egui::Id::new("probe debug combo rect"), debug_combo.rect)
+            });
+            debug_combo.on_hover_text(format!(
+                "[{}] {}\n{}",
+                world.debug_view.category().name_ru(),
+                world.debug_view.as_str(),
+                world.debug_view.label(),
+            ));
         });
-        if rib_item(
+        if debug_item(
             ui,
-            true,
             false,
             RibIcon::ChevronLeft,
             "назад",
@@ -1238,9 +1279,8 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         {
             world.debug_view = world.debug_view.prev_in_category();
         }
-        if rib_item(
+        if debug_item(
             ui,
-            true,
             false,
             RibIcon::ChevronRight,
             "вперёд",
@@ -1250,9 +1290,8 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         {
             world.debug_view = world.debug_view.next_in_category();
         }
-        if rib_item(
+        if debug_item(
             ui,
-            true,
             world.forward_mask_debug,
             RibIcon::Multi,
             "fwd mask",
@@ -1263,9 +1302,8 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             world.forward_mask_debug = !world.forward_mask_debug;
         }
         if world.project.alife.is_enabled()
-            && rib_item(
+            && debug_item(
                 ui,
-                true,
                 crate::editor::simulation_global_graph::is_open(ui.ctx()),
                 RibIcon::Navmesh,
                 "граф симуляции",
@@ -1277,9 +1315,8 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         }
 
         if world.project.alife.is_enabled()
-            && rib_item(
+            && debug_item(
                 ui,
-                true,
                 crate::editor::simulation_lod_panel::is_open(ui.ctx()),
                 RibIcon::AiDebug,
                 "Simulation LOD",
@@ -2352,8 +2389,20 @@ fn rib_item(
     label: &str,
     tip: &str,
 ) -> egui::Response {
+    rib_item_sized(ui, ITEM_W, enabled, active, icon, label, tip)
+}
+
+fn rib_item_sized(
+    ui: &mut egui::Ui,
+    width: f32,
+    enabled: bool,
+    active: bool,
+    icon: RibIcon,
+    label: &str,
+    tip: &str,
+) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ITEM_W, ITEM_H),
+        egui::vec2(width, ITEM_H),
         if enabled {
             egui::Sense::click()
         } else {
@@ -2366,6 +2415,13 @@ fn rib_item(
     } else if enabled && response.hovered() {
         painter.rect_filled(rect, ITEM_RADIUS, theme::HOVER_BG);
     }
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            egui::Id::new(("probe ribbon item rect", label)),
+            response.rect,
+        )
+    });
     let color = if enabled {
         theme::GHOST
     } else {
@@ -2452,6 +2508,13 @@ mod tests {
             egui::Pos2::ZERO,
             egui::vec2(width, height),
         ));
+        // RawInput coordinates are logical points; the harness may specify a physical DPI.
+        if let Some(ppp) = ctx.data(|d| d.get_temp::<f32>(egui::Id::new("ribbon test dpi"))) {
+            raw.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(ppp);
+        }
         raw.events = events;
         let mut rect = None;
         let mut full = ctx.run_ui(raw, |ui| {
@@ -2508,6 +2571,145 @@ mod tests {
     }
 
     /// Дымовой тест иконок: каждая отрисовывается без паники и даёт шейпы.
+    #[test]
+    fn ribbon_debug_controls_separate_at_native_and_double_dpi() {
+        use graphon_render::DebugView;
+        for dpi in [1.0_f32, 2.0] {
+            let ctx = egui::Context::default();
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("ribbon test dpi"), dpi));
+            let (w, h) = (1280.0 / dpi, 720.0 / dpi);
+            let mut session = crate::editor::test_session();
+            session.ribbon.tab = RibbonTab::View;
+            let mut world = World::new();
+            let mut alife = world.project.alife.settings();
+            alife.enabled = true;
+            world.project.alife = graphon_simulation::SimulationConfig::try_new(alife).unwrap();
+            let names = [
+                "назад",
+                "вперёд",
+                "fwd mask",
+                "граф симуляции",
+                "Simulation LOD",
+                "сетка",
+            ];
+            let item = |name: &str| {
+                ctx.data(|d| {
+                    d.get_temp::<egui::Rect>(egui::Id::new(("probe ribbon item rect", name)))
+                })
+                .unwrap()
+            };
+            let selected = || {
+                ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("probe debug combo rect")))
+                    .unwrap()
+            };
+            let mut first = None;
+            let longest = *DebugView::ALL
+                .iter()
+                .filter(|v| v.category() != graphon_render::DebugCategory::Transparency)
+                .max_by_key(|v| v.as_str().len())
+                .unwrap();
+            let mut errors = Vec::new();
+            for v in [DebugView::Final, DebugView::RefractionChange, longest] {
+                world.debug_view = v;
+                run_sized(&ctx, &mut world, &mut session, vec![], w, h);
+                let f = run_sized(&ctx, &mut world, &mut session, vec![], w, h);
+                assert!((ctx.pixels_per_point() - dpi).abs() < 0.01);
+                let combo = selected();
+                let mut right = combo.right();
+                for name in names {
+                    let bbox = item(name);
+                    let (_, txt) = f.places.iter().find(|(t, _)| t == name).unwrap();
+                    if bbox.left() < right - 0.1
+                        || txt.left() < bbox.left() - 0.1
+                        || txt.right() > bbox.right() + 0.1
+                        || bbox.right() > w
+                    {
+                        errors.push(format!("{} @{}x {}: previous right {:.1}, cell {:.1}..{:.1}, text {:.1}..{:.1}, screen {w}",v.as_str(),dpi,name,right,bbox.left(),bbox.right(),txt.left(),txt.right()));
+                    }
+                    right = bbox.right();
+                }
+                if let Some(width) = first {
+                    if (combo.width() - width as f32).abs() > 1.0 {
+                        errors.push(format!("unstable combo: {width} -> {}", combo.width()));
+                    }
+                } else {
+                    first = Some(combo.width());
+                }
+            }
+            println!(
+                "dpi={dpi} combo={}..{}, back={}..{}, grid={}..{}",
+                selected().left(),
+                selected().right(),
+                item("назад").left(),
+                item("назад").right(),
+                item("сетка").left(),
+                item("сетка").right()
+            );
+            assert!(errors.is_empty(), "{}", errors.join("\n"));
+            world.debug_view = DebugView::RefractionChange;
+            for name in names.into_iter().take(5) {
+                let f = run_sized(&ctx, &mut world, &mut session, vec![], w, h);
+                run_sized(&ctx, &mut world, &mut session, click_events(&f, name), w, h);
+                match name {
+                    "назад" => assert_eq!(world.debug_view, DebugView::TransparentResolved),
+                    "вперёд" => assert_eq!(world.debug_view, DebugView::RefractionChange),
+                    "fwd mask" => assert!(world.forward_mask_debug),
+                    "граф симуляции" => {
+                        assert!(crate::editor::simulation_global_graph::is_open(&ctx))
+                    }
+                    "Simulation LOD" => assert!(crate::editor::simulation_lod_panel::is_open(&ctx)),
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+
+    /// The new group at the end of the actual scrollable combo remains reachable
+    /// at a normal editor window size (not merely present in the debug enum).
+    #[test]
+    fn ribbon_transparency_debug_scroll_select() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        session.ribbon.tab = RibbonTab::View;
+        let mut world = World::new();
+        let mut frame = |events| run_sized(&ctx, &mut world, &mut session, events, 1280., 720.);
+        frame(vec![]);
+        let f = frame(vec![]);
+        let caption = f
+            .places
+            .iter()
+            .find(|(t, _)| t == "final")
+            .expect("current debug view");
+        let anchor = caption.1.center();
+        frame(click_events(&f, &caption.0));
+        frame(vec![]);
+        let pointer = anchor + egui::vec2(0., 75.);
+        frame(vec![egui::Event::PointerMoved(pointer)]);
+        for _ in 0..5 {
+            frame(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., -1800.),
+                modifiers: egui::Modifiers::default(),
+                phase: egui::TouchPhase::Move,
+            }]);
+        }
+        let mut f = frame(vec![]);
+        for _ in 0..12 {
+            f = frame(vec![]);
+        }
+        let row = f
+            .places
+            .iter()
+            .find(|(title, _)| title.starts_with("refraction_change") && title.contains("HDR"))
+            .expect("visible refraction diagnostic");
+        assert!(row.1.center().y < 720.0);
+        frame(click_events(&f, &row.0));
+        assert_eq!(
+            world.debug_view,
+            graphon_render::DebugView::RefractionChange
+        );
+    }
+
     #[test]
     fn ribbon_icons_paint_all() {
         let ctx = egui::Context::default();

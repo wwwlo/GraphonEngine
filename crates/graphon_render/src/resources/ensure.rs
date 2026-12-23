@@ -288,8 +288,7 @@ impl FrameResources {
             self.gi_proxy_capacity,
             capacity
         );
-        self.gi_proxy_capacity = capacity;
-        self.gi_proxy_buffer = graphon_gfx::create_buffer_with_sharing(
+        let candidate = graphon_gfx::create_buffer_with_sharing(
             device,
             &BufferDescriptor {
                 label: Some("gi proxies"),
@@ -299,6 +298,39 @@ impl FrameResources {
             },
             graphon_gfx::device_has_async_compute(device),
         );
+        self.install_gi_proxy_buffer(device,candidate,capacity);
+    }
+
+    /// Validate all sections in one ordered transaction. Allocation/upload failure
+    /// leaves the original bind groups usable; the caller immediately writes legacy proxies.
+    pub(crate) fn upload_terrain_proxy_prefix(&mut self, device:&Device, queue:&wgpu::Queue,
+        size:u64, sections:[&[u8];3], write_terrain:bool)->Result<(),String> {
+        let capacity=size.checked_add(4095).ok_or("GI arena capacity overflow")? & !4095;
+        let growing=capacity>self.gi_proxy_capacity;
+        let internal=device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let oom=device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let invalid=device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let candidate=if growing {
+            graphon_gfx::create_buffer_with_sharing(device,&BufferDescriptor{
+                label:Some("terrain + proxy arena"),size:capacity,
+                usage:BufferUsages::STORAGE|BufferUsages::COPY_DST|BufferUsages::COPY_SRC,mapped_at_creation:false,
+            },graphon_gfx::device_has_async_compute(device))
+        } else {self.gi_proxy_buffer.clone()};
+        let [before,terrain,after]=sections;
+        queue.write_buffer(&candidate,0,before);
+        if growing || write_terrain {queue.write_buffer(&candidate,before.len() as u64,terrain);}
+        queue.write_buffer(&candidate,(before.len()+terrain.len()) as u64,after);
+        let errors=[super::hybrid_kbuffer::error_in(invalid),super::hybrid_kbuffer::error_in(oom),super::hybrid_kbuffer::error_in(internal)];
+        for result in errors {
+            if let Some(reason)=result.map_err(|_|"backend did not confirm terrain allocation/upload")? {return Err(reason);}
+        }
+        if growing {self.install_gi_proxy_buffer(device,candidate,capacity);}
+        Ok(())
+    }
+
+    fn install_gi_proxy_buffer(&mut self,device:&Device,buffer:wgpu::Buffer,capacity:u64) {
+        self.gi_proxy_capacity=capacity;
+        self.gi_proxy_buffer=buffer;
         self.contact_shadows.rebuild_targets(
             device,
             &self.rt,
@@ -1046,7 +1078,14 @@ impl FrameResources {
         full: (u32, u32),
         gi_divisor: u32,
     ) -> bool {
-        if self.rt.size != internal || self.rt.full_size != full || self.rt.gi_divisor != gi_divisor
+        self.ensure_size_with_gi_layout(device, internal, full, gi_divisor, self.rt.compact_gi_history)
+    }
+
+    pub(crate) fn ensure_size_with_gi_layout(
+        &mut self, device: &Device, internal: (u32,u32), full: (u32,u32),
+        gi_divisor: u32, compact_history: bool,
+    ) -> bool {
+        if self.rt.size != internal || self.rt.full_size != full || self.rt.gi_divisor != gi_divisor || self.rt.compact_gi_history != compact_history
         {
             let had_directional_sh = self.rt.directional_sh().is_some();
             self.rt = RenderTargets::new_with_gi(
@@ -1056,6 +1095,7 @@ impl FrameResources {
                 full,
                 self.normals_mode,
                 gi_divisor,
+                compact_history,
             );
             // Keep the opt-in allocation across resize, but never carry stale SH history.
             if had_directional_sh {
@@ -1435,6 +1475,7 @@ impl FrameResources {
         self.rt.gbuffer1 = view;
         // The reprojection bind group retains the previous normal texture view.
         self.rt.rgb_motion = None;
+        self.rt.ycocg = None;
         self.sss_diffusion.rebuild_targets(device, &self.rt);
         self.contact_shadows.rebuild_targets(
             device,
@@ -3187,28 +3228,21 @@ impl FrameResources {
         if let Err(e) = shader_graph::validate_wgsl(&src) {
             return Self::error_variant(uid, static_key, e);
         }
+        // Lower native texture bindings once: Sorted and optional Hybrid replay must
+        // use exactly the same resolved Shader Graph source and typed sampling helpers.
+        let native_src = native_material_source(
+            device,
+            resolve_imports(&src),
+            if matches!(graph.kind, SgKind::Post | SgKind::Sky) {
+                NativeMaterialPass::PostSky
+            } else {
+                NativeMaterialPass::Frame
+            },
+        );
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&label),
-            // #import раскрывается здесь же — wgpu не знает директиву движка
-            // (validate_wgsl резолвит у себя, сюда приходит сырой шаблон).
-            source: ShaderSource::Wgsl(
-                native_material_source(
-                    device,
-                    resolve_imports(&src),
-                    if matches!(graph.kind, SgKind::Post | SgKind::Sky) {
-                        NativeMaterialPass::PostSky
-                    } else {
-                        NativeMaterialPass::Frame
-                    },
-                )
-                .into(),
-            ),
+            source: ShaderSource::Wgsl(native_src.as_str().into()),
         });
-        // Теневой модуль варианта (per-графный срез альфы в тенях):
-        // блок графа редуцирован до порта «Альфы» над шаблоном sg_shadow.
-        // Ошибка кодогена/валидации — чистый шаблон: дефолтное тело
-        // повторяет семантику fs_shadow, тень не пропадает. Только
-        // surface-класс; остальные живут общим default-пайплайном.
         let shadow_module = if graph.kind == SgKind::Surface {
             let shadow_src = match shader_graph::shadow_fragment_source(
                 SHADOW_TEMPLATE,
@@ -3288,6 +3322,16 @@ impl FrameResources {
         // and default unconnected tint) samples the already-composited scene.
         // Keep its Alpha/Additive blend but render it in the layered sorted
         // stream alongside Replace and ordinary PBR refraction.
+        if graph.kind == SgKind::Glass && variant.error.is_none() {
+            variant.hybrid = super::hybrid_material::HybridMaterial::graph(
+                device,
+                &self.bgl_frame,
+                &self.bgl_glass_sg,
+                &native_src,
+                &label,
+                graph.render_state,
+            );
+        }
         if graph.kind == SgKind::Glass
             && shader_graph::graph_requires_layered_refraction(graph, fns)
         {
@@ -4017,6 +4061,7 @@ impl FrameResources {
             shadow_point_skinned: None,
             glass: None,
             glass_oit: None,
+            hybrid: None,
             glass_motion: None,
             glass_deform_motion: None,
             glass_deform_motion_reset: None,
@@ -4110,6 +4155,7 @@ impl FrameResources {
                     shadow_point_skinned: shadow_quad.3,
                     glass: None,
                     glass_oit: None,
+                    hybrid: None,
                     glass_motion: None,
                     glass_deform_motion: None,
                     glass_deform_motion_reset: None,
@@ -4151,6 +4197,7 @@ impl FrameResources {
                     shadow_point_skinned: None,
                     glass: Some(glass),
                     glass_oit,
+                    hybrid: None,
                     glass_motion: Some(glass_motion),
                     glass_deform_motion: Some(glass_deform_motion),
                     glass_deform_motion_reset: Some(glass_deform_motion_reset),
@@ -4182,6 +4229,7 @@ impl FrameResources {
                     shadow_point_skinned: None,
                     glass: None,
                     glass_oit: None,
+                    hybrid: None,
                     glass_motion: None,
                     glass_deform_motion: None,
                     glass_deform_motion_reset: None,
@@ -4213,6 +4261,7 @@ impl FrameResources {
                     shadow_point_skinned: None,
                     glass: None,
                     glass_oit: None,
+                    hybrid: None,
                     glass_motion: None,
                     glass_deform_motion: None,
                     glass_deform_motion_reset: None,
@@ -4244,6 +4293,7 @@ impl FrameResources {
                     shadow_point_skinned: None,
                     glass: None,
                     glass_oit: None,
+                    hybrid: None,
                     glass_motion: None,
                     glass_deform_motion: None,
                     glass_deform_motion_reset: None,

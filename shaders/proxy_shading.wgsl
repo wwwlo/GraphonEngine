@@ -55,6 +55,11 @@ fn proxy_hit_normal(hit_id:u32,p:vec3f,rd:vec3f)->vec3f {
         n=(p-sph.xyz)/sph.w;
     } else {
         let base=1u+spheres+(hit_id-spheres)*4u;
+        let tile=proxy_terrain_tile(base);
+        if tile!=0u {
+            let tn=terrain_normal(tile,p);
+            return select(tn,-tn,dot(tn,rd)>0.0);
+        }
         let inv=mat4x4f(proxies[base],proxies[base+1u],proxies[base+2u],proxies[base+3u]);
         let lp=(inv*vec4f(p,1.0)).xyz;
         var axis=select(0u,1u,abs(lp.y)>abs(lp.x));

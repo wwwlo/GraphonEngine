@@ -42,7 +42,7 @@ pub(crate) fn ssr_acc_scene_key(
         *h ^= v;
         *h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    mix(&mut h, snapshot.debug_view.mode() as u64);
+    mix(&mut h, snapshot.debug_view.scene_view().mode() as u64);
     mix(&mut h, snapshot.scene_version);
     mix(&mut h, snapshot.ssr_enabled as u64);
     mix(&mut h, snapshot.ray_backend.uses_triangles() as u64);
@@ -78,6 +78,35 @@ pub(crate) fn transport_scene_key(s: &RenderSnapshot) -> u64 {
     k
 }
 
+/// World transport inputs only: camera pose/projection, RGB vs YCoCg, near
+/// blending, screen-space ray quality and cache residency do not relight probes.
+/// Authoritative terrain/source publication separately invalidates the epoch.
+pub(crate) fn ambient_hybrid_transport_key(s:&RenderSnapshot,proxy:u64)->u64 {
+    use std::hash::{Hash,Hasher};
+    let mut h=std::collections::hash_map::DefaultHasher::new();
+    proxy.hash(&mut h);
+    s.scene_serial.hash(&mut h);
+    s.ssrtgi.sanitized().fallback_limit().to_bits().hash(&mut h);
+    s.sun.is_some().hash(&mut h);
+    if let Some(sun)=&s.sun {
+        sun.dir_to_light.to_array().map(f32::to_bits).hash(&mut h);
+        sun.color.to_array().map(f32::to_bits).hash(&mut h);
+        sun.intensity.to_bits().hash(&mut h);
+    }
+    for l in s.lights.iter().take(32) {
+        l.position.to_array().map(f32::to_bits).hash(&mut h);
+        l.color.to_array().map(f32::to_bits).hash(&mut h);
+        l.radius.to_bits().hash(&mut h);
+        l.spot.is_some().hash(&mut h);
+        if let Some(spot)=&l.spot {
+            spot.dir.to_array().map(f32::to_bits).hash(&mut h);
+            spot.angle_deg.to_bits().hash(&mut h);
+            spot.softness.to_bits().hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 fn gi_key(snapshot: &RenderSnapshot, reproject: bool) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     pub(crate) fn mix(h: &mut u64, v: u64) {
@@ -93,7 +122,7 @@ fn gi_key(snapshot: &RenderSnapshot, reproject: bool) -> u64 {
     let mode = if reproject && snapshot.debug_view.is_directional_gi_debug() {
         0
     } else {
-        snapshot.debug_view.mode()
+        snapshot.debug_view.scene_view().mode()
     };
     mix(&mut h, mode as u64);
     mix(&mut h, snapshot.scene_version);
@@ -102,6 +131,7 @@ fn gi_key(snapshot: &RenderSnapshot, reproject: bool) -> u64 {
     mix(&mut h, snapshot.indirect_enabled as u64);
     mix(&mut h, snapshot.gi_accum_enabled as u64);
     mix(&mut h, snapshot.directional_gi_enabled as u64);
+    mix(&mut h, snapshot.ssrtgi_ycocg_enabled as u64);
     let quality = snapshot.directional_gi.sanitized();
     mix(&mut h, quality.resolution_divisor as u64);
     mix(&mut h, quality.rays_per_texel as u64);
@@ -123,6 +153,8 @@ fn gi_key(snapshot: &RenderSnapshot, reproject: bool) -> u64 {
             rgb.march_steps,
             rgb.refinement_steps,
             snapshot.world_cascade_active() as u32,
+            snapshot.ambient_cube_active() as u32,
+            if snapshot.ambient_cube_active() { rgb.ambient_cube_near.to_bits() } else { 0 },
             rgb.screen_distance.to_bits(),
             rgb.surface_thickness.to_bits(),
             rgb.fallback_limit().to_bits(),
@@ -286,7 +318,7 @@ pub(crate) fn pt_scene_key(snapshot: &RenderSnapshot, temporal: bool) -> u64 {
             mix(h, c.to_bits() as u64);
         }
     }
-    mix(&mut h, snapshot.debug_view.mode() as u64);
+    mix(&mut h, snapshot.debug_view.scene_view().mode() as u64);
     mix(&mut h, snapshot.ray_backend.uses_triangles() as u64);
     // Мутация контента (редактор, этап 3): правка трансформа/материала
     // инстанса инвалидирует накопитель во всех режимах — старая история

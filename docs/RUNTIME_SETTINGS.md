@@ -104,6 +104,11 @@
 | `GRAPHON_DEFORM_REBUILD_FRAME` | bool (0/1) | выкл. | перезапуск | render/displacement.rs | Принудительное обновление применимых динамических данных треугольников. |
 | `GRAPHON_RT_WAVEFRONT` | bool (0/1) | выкл. | перезапуск | render/wavefront.rs | Выбирает экспериментальный раздельный RT-путь для поддерживаемых режимов. |
 | `GRAPHON_RT_RAY_SORT` | bool (0/1) | вкл. | перезапуск | render/wavefront.rs | Используется только при активном Wavefront. |
+| `GRAPHON_TERRAIN_SDF` | bool (0/1) | выкл. | сразу | render/stage/terrain_sdf.rs | Отдельный P0.2: заменяет только прошедшие проверку OBB рельефа в трассировке; не нужен для работы GPU Clipmap. |
+| `GRAPHON_SDF_CLIPMAP` | bool (0/1) | выкл. | Сразу | render/stage/sdf_clipmap.rs | Три мировых каскада SDF, 12 МиБ полей без метаданных. Ускоряют точные промахи SSRTGI только с Hybrid; без достоверной страницы используется точная геометрия. |
+| `GRAPHON_SDF_SPARSE_BRICKS` | bool (0/1) | выкл. | Сразу | render/stage/sdf_clipmap.rs | Экспериментальные sparse/narrow-band bricks для GPU Clipmap; неизвестные и отсутствующие данные требуют exact fallback. |
+| `GRAPHON_SSRTGI_MISS_QUEUE` | bool (0/1) | выкл. | Сразу | render/resources/ssrtgi_miss_queue.rs | Экспериментальная GPU-компактификация промахов RGB/YCoCg Hybrid Trace; DispatchIndirect, при ограничении ресурсов обычный путь. |
+| `GRAPHON_SSRTGI_HYBRID` | bool (0/1) | выкл. | Сразу | render/stage/ssrtgi_hybrid.rs | RGB/YCoCg: экранные попадания не меняются, промахи идут в Hybrid. Без Clipmap работает Exact, при неподготовленном источнике или ошибке остаётся штатный путь. [Подробности](SSRTGI_HYBRID_RUNTIME.md). |
 | `GRAPHON_PROXY_BVH_NEAR_FIRST` | bool (0/1) | выкл. | перезапуск | render/bvh.rs | Экспериментальный обход по оси разбиения. Несовместим с threaded-обходом. |
 | `GRAPHON_PROXY_BVH_SAH` | bool (0/1) | выкл. | перезапуск | render/bvh.rs | Альтернатива median. Время подготовки CPU и качество дерева могут меняться. |
 | `GRAPHON_PROXY_BVH_THREADED` | bool (0/1) | выкл. | перезапуск | render/bvh.rs | Экспериментальный стеклесс-обход слева направо. По умолчанию выключен; несовместим с near-first. |
@@ -184,7 +189,7 @@
 | `GRAPHON_SG_SKIP` | имена стадий через запятую (до 1024 символов) | пусто | перезапуск | render/encode_plan.rs; render/renderer_encode.rs | Имена стадий через запятую, например dof,bloom_down. Может нарушать изображение; только для диагностики, не для обычной работы. |
 | `GRAPHON_TRANSPORT_DIAGNOSTICS` | bool (0/1) | выкл. | перезапуск | render/profiler_export.rs; render/transport_links.rs; render/transport.rs; render/transport_probe.rs | Добавляет ресурсы и счётчики диагностического readback. |
 | `GRAPHON_PATH_AUDIT` | off / work / rays / proxy | off | перезапуск | render/profiler_export.rs; render/webray_profile.rs | Требует диагностику путей освещения для экспорта счётчиков. При активной странице staged WebRay может отказаться от запуска. |
-| `GRAPHON_SSRTGI_AUDIT` | off / paths / closest / shadow | off | перезапуск | render/ray_pipeline.rs | Специализированные счётчики путей, ближайших попаданий или теней для RGB-трассировки. |
+| `GRAPHON_SSRTGI_AUDIT` | off / paths / closest / shadow / cascade / cascade-coverage / cascade-verify / ambient-cube / hybrid-routes / hybrid-results / hybrid-work | off | перезапуск | render/resources/ray_pipeline.rs, ssrtgi_hybrid.rs | Подменяет сырой сигнал RGB/YCoCg на диагностические значения. Время этого режима не сравнивать с обычным рендером. [Каналы](SSRTGI_HYBRID_SHADER.md). |
 | `GRAPHON_WEBRAY_PROFILE` | bool (0/1) | выкл. | перезапуск | render/webray_profile.rs | Запрашивает отдельные проходы замера. Несовместимые настройки оставляют fused-путь. |
 | `GRAPHON_WEBRAY_PROXY_BREAKDOWN` | bool (0/1) | выкл. | перезапуск | render/webray_profile.rs | В раздельном WebRay отдельно измеряет поиск геометрии и обработку попадания; включает цену промежуточного буфера. |
 | `GRAPHON_RT_WAVEFRONT_VALIDATE` | bool (0/1) | выкл. | перезапуск | render/wavefront.rs | Включает дополнительные контрольные данные и проверку экспериментального RT-пути. |

@@ -159,8 +159,8 @@ impl ContactRtQueue {
         }
     }
 
-    pub(super) fn prewarm(&self) {
-        let _ = self.trace.prewarm(true);
+    pub(super) fn prewarm(&self, terrain: bool) {
+        let _ = self.trace.prewarm(true, terrain);
     }
 
     pub(super) fn targets(
@@ -292,7 +292,7 @@ impl ContactRtQueue {
 
     pub(super) fn run<E: ComputeEncoder>(&self, ctx: &mut FrameContext<E>, targets: &QueueTargets) {
         let frame = ctx.resources.frame_group_compute();
-        let trace = self.trace.get(true);
+        let trace = self.trace.get_for(true, ctx.resources.terrain_sdf_published);
         for batch in &targets.batches {
             ctx.encoder
                 .clear_buffer(&targets.control, 0, Some(CONTROL_BYTES));

@@ -8,6 +8,7 @@
 pub mod anim;
 pub mod blend_space;
 pub mod bvh;
+pub mod hybrid_trace;
 pub mod compute_preview;
 pub mod csm;
 pub mod debug_view;
@@ -107,6 +108,7 @@ pub mod tri_bvh;
 pub mod ui_designer;
 
 pub use debug_view::{DebugCategory, DebugView};
+pub use resources::ssrtgi_miss_queue::SsrtgiMissQueueStatus;
 pub use render_graph::{EdgeKind, FrameReport, PassCategory, ReportSlot};
 pub use shader_code::{
     validate_shader_code, STARTER_COMPUTE, STARTER_GLASS, STARTER_MATERIAL_PASS, STARTER_POST,
@@ -324,6 +326,10 @@ mod tests {
         .expect("directional SH math and compute harness must validate");
         for (name, src) in [
             ("common.wgsl", include_str!("../../../shaders/common.wgsl")),
+            (
+                "ambient_cube_update.wgsl",
+                include_str!("../../../shaders/ambient_cube_update.wgsl"),
+            ),
             (
                 "world_cascade_update.wgsl",
                 include_str!("../../../shaders/world_cascade_update.wgsl"),

@@ -1099,6 +1099,9 @@ impl FrameResources {
             &ssr_miss_buffer,
             ssr_indirect,
         );
+        let hybrid_default = super::hybrid_material::HybridMaterial::stock(
+            device, &bgl_frame, &bgl_glass,
+        );
         let mut result = Self {
             bgl_frame,
             bgl_geometry,
@@ -1268,6 +1271,7 @@ impl FrameResources {
             pt_filter_pipeline,
             pt_post_pipeline,
             indirect_apply_pipeline,
+            hybrid_default,
             glass_pipeline,
             glass_motion_pipeline,
             glass_deform_motion_pipeline,
@@ -1294,6 +1298,9 @@ impl FrameResources {
             cluster_buffer,
             gi_proxy_buffer,
             gi_proxy_capacity: GI_PROXY_BUFFER_SIZE,
+            terrain_sdf_published: false,
+            ssrtgi_hybrid: Default::default(),
+            ssrtgi_miss_queue: Default::default(),
             probe_meta_buffer,
             probe_sh_buffer,
             probe_sh_capacity: PROBE_SH_INITIAL,
@@ -1481,6 +1488,7 @@ impl FrameResources {
             graph_draws: Vec::new(),
             glass_graph_draws: Vec::new(),
             frame_transparency_oit: false,
+            hybrid: Default::default(),
             forward_graph_draws: Vec::new(),
             shadow_graph_draws: Vec::new(),
             shadow_graph_volume_mask: Vec::new(),

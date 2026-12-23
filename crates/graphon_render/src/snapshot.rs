@@ -18,25 +18,31 @@ use crate::textures::TextureLibrary;
 pub enum TransparencyMode {
     WeightedOit,
     Sorted,
+    Hybrid,
     #[default]
     #[serde(other)]
     Auto,
 }
 
 impl TransparencyMode {
-    pub const ALL: [Self; 3] = [Self::Auto, Self::WeightedOit, Self::Sorted];
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Hybrid, Self::WeightedOit, Self::Sorted];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Auto => "Auto",
             Self::WeightedOit => "Weighted OIT",
             Self::Sorted => "Sorted",
+            Self::Hybrid => "Hybrid Layered",
         }
+    }
+
+    pub const fn uses_hybrid(self, has_draws: bool, has_refraction: bool) -> bool {
+        has_draws && (matches!(self, Self::Hybrid) || (matches!(self, Self::Auto) && has_refraction))
     }
 
     pub const fn uses_weighted_oit(self, has_transparent: bool, all_compatible: bool) -> bool {
         match self {
-            Self::Sorted => false,
+            Self::Sorted | Self::Hybrid => false,
             Self::Auto | Self::WeightedOit => has_transparent && all_compatible,
         }
     }
@@ -1496,6 +1502,10 @@ pub struct SsrtgiSettings {
     pub proxy_fallback: bool,
     /// A single world-anchored, conservative cache for RGB Proxy misses.
     pub world_cascade: bool,
+    /// Three world-anchored, six-face diffuse irradiance clipmaps.
+    pub ambient_cube: bool,
+    /// Keep SSRTGI unmodified this far from the camera, in metres.
+    pub ambient_cube_near: f32,
     /// None means unlimited if fallback is enabled.
     pub proxy_trace_distance: Option<f32>,
     pub intensity: f32,
@@ -1517,6 +1527,8 @@ impl Default for SsrtgiSettings {
             surface_thickness: 0.25,
             proxy_fallback: true,
             world_cascade: false,
+            ambient_cube: false,
+            ambient_cube_near: 3.0,
             proxy_trace_distance: None,
             intensity: 1.0,
             filter_radius: 1.0,
@@ -1553,6 +1565,7 @@ impl SsrtgiSettings {
             march_steps: self.march_steps.clamp(4, 32),
             refinement_steps: self.refinement_steps.min(8),
             screen_distance: bounded(self.screen_distance, 0.5, 128.0, d.screen_distance),
+            ambient_cube_near: bounded(self.ambient_cube_near, 0.0, 64.0, d.ambient_cube_near),
             surface_thickness: bounded(self.surface_thickness, 0.0, 4.0, d.surface_thickness),
             proxy_trace_distance: self.proxy_trace_distance.map(|distance| {
                 bounded(distance, 0.25, 1024.0, Self::DEFAULT_LIMITED_PROXY_DISTANCE)
@@ -1992,6 +2005,7 @@ pub struct RenderSnapshot {
     /// только статика: камера всегда в ключе сброса). false — свежий
     /// 1-spp за кадр, как до накопления.
     pub gi_accum_enabled: bool,
+    pub ssrtgi_ycocg_enabled: bool,
     pub directional_gi_enabled: bool,
     pub directional_gi: DirectionalGiSettings,
     pub ssrtgi: SsrtgiSettings,
@@ -2106,6 +2120,18 @@ impl RenderSnapshot {
             && self.ssrtgi.proxy_fallback
             && self.ssrtgi_rgb_active()
             && !self.ray_backend.uses_triangles()
+    }
+
+    pub(crate) fn ambient_cube_active(&self) -> bool {
+        self.ssrtgi.ambient_cube && self.ssrtgi.proxy_fallback && self.ssrtgi_rgb_active()
+            && !self.ray_backend.uses_triangles()
+            && !matches!(self.debug_view.scene_view().mode(), 12..=14 | 43 | 62..=66)
+    }
+
+    /// Trace diagnostic pages expose individual ray IDs/work, not irradiance.
+    pub(crate) fn ssrtgi_ycocg_active(&self) -> bool {
+        self.ssrtgi_rgb_active() && self.ssrtgi_ycocg_enabled
+            && !matches!(self.debug_view.scene_view().mode(), 12..=14 | 43 | 62..=66)
     }
 
     pub(crate) fn ssrtgi_rgb_active(&self) -> bool {
@@ -2647,6 +2673,7 @@ mod transparency_mode_tests {
             (TransparencyMode::Auto, "auto"),
             (TransparencyMode::WeightedOit, "weighted_oit"),
             (TransparencyMode::Sorted, "sorted"),
+            (TransparencyMode::Hybrid, "hybrid"),
         ];
         for (mode, key) in modes {
             let serialized = serde_yaml_ng::to_string(&mode).unwrap();
@@ -2659,6 +2686,12 @@ mod transparency_mode_tests {
         assert!(TransparencyMode::Auto.uses_weighted_oit(true, true));
         assert!(TransparencyMode::WeightedOit.uses_weighted_oit(true, true));
         assert!(!TransparencyMode::Sorted.uses_weighted_oit(true, true));
+        assert!(TransparencyMode::Auto.uses_hybrid(true, true));
+        assert!(!TransparencyMode::Auto.uses_hybrid(true, false));
+        assert!(!TransparencyMode::WeightedOit.uses_hybrid(true, true));
+        assert!(!TransparencyMode::Sorted.uses_hybrid(true, true));
+        assert!(TransparencyMode::Hybrid.uses_hybrid(true, false));
+        assert!(!TransparencyMode::Hybrid.uses_hybrid(false, true));
         let unknown: TransparencyMode = serde_yaml_ng::from_str("new_future_mode").unwrap();
         assert_eq!(unknown, TransparencyMode::Auto);
         assert_eq!(TransparencyMode::default(), TransparencyMode::Auto);

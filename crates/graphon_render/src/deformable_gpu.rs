@@ -994,6 +994,7 @@ impl DeformableGpuBridge {
                     stream.mesh,
                     RasterGeometry {
                         effective: Arc::new(GpuMesh {
+                            bounded_vertex_bytes: None, // GPU-owned streams may change topology
                             vertex_buffer,
                             index_buffer,
                             index_count,

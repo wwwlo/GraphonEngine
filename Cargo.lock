@@ -1648,6 +1648,7 @@ dependencies = [
  "glam",
  "graphon_gfx",
  "graphon_physics",
+ "graphon_sdf",
  "half",
  "naga",
  "pollster 1.0.1",
@@ -1705,9 +1706,11 @@ name = "graphon_render"
 version = "0.1.0"
 dependencies = [
  "bevy_mikktspace",
+ "bytemuck",
  "glam",
  "graphon_gfx",
  "graphon_runtime_config",
+ "graphon_sdf",
  "graphon_ui",
  "log",
  "lz4_flex",
@@ -1724,6 +1727,19 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_yaml_ng",
+]
+
+[[package]]
+name = "graphon_sdf"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "half",
+ "naga",
+ "pollster 1.0.1",
+ "sha2",
+ "wgpu",
 ]
 
 [[package]]

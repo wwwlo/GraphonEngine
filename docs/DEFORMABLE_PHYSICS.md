@@ -617,7 +617,8 @@ it exercises the physical GPU dispatch and the post-overflow buffer lifecycle.
 
 ## Stage 18 — BVH-accelerated sparse GPU mesh SDF
 
-The pinned upstream mesh_to_sdf.wgsl and voxel_sdf.wgsl are adapted in graphon_deform.
+The pinned upstream mesh baker is adapted in graphon_sdf; graphon_deform retains
+the voxel contact shader, solver adapter and the existing public SDF names.
 Prepare indexed local-space geometry with SdfMesh::prepare, choosing resolution
 R32/R64/R128/R256 and positive padding. Exact position welding is used for
 the oriented edge-incidence closure test. Reject invalid topology or opt into
@@ -661,23 +662,20 @@ prediction/application. Sampling uses trilinear texture filtering in local
 space; rigid transforms and positive uniform scaling are supported. Moving
 surface velocity includes angular velocity. Nonuniform scale requires rebaking
 transformed vertices. Ensure padding covers the contact margin and motion;
-queries outside the texture bounds are skipped. Do not simultaneously register
-the same geometry as a Stage 16 triangle collider. Automatic scene/editor SDF registration is not implemented. The GPU SDF
-projection pass now traces a bounded conservative segment from the previous
-cloth vertex position toward its candidate, sampling either the dense field
-or the virtual-brick sparse atlas. Empty sparse bricks are crossed in bounded
-sub-brick increments rather than treating their +65504 sentinel as a distance.
-The sweep accounts for first-order collider surface velocity and falls back
-to endpoint penetration correction. This is not a full continuous deformable
-collision solver: initially penetrating vertices, rapidly rotating colliders,
-and sweeps exceeding the iteration budget still require dedicated acceptance. Sparse GSDF serialization is not introduced: GSDF0001 remains
-an intentionally dense interchange format. Sparse atlas construction uses CPU
-mesh metadata and does not perform GPU-driven brick allocation. Hardware
-performance comparisons and very large mesh stress tests remain to be done.
-Projection hooks are not a full SDF-aware Planar-DAT separator implementation.
-Tests in tests/sdf.rs cover size, closure policy, cache key, serialized asset
-integrity and WGSL validation; GPU numerical and performance validation remain
-required.
+point samples outside the texture bounds are skipped. Do not simultaneously
+register the same geometry as a Stage 16 triangle collider. The editor supports
+loading explicitly assigned collider assets; it does not automatically register
+scene geometry as GI fields. The projection sweep clips its search interval to the
+padded SDF box before testing actual samples. Empty sparse bricks are crossed in
+bounded sub-brick increments, not by using a +65504 sentinel as distance.
+First-order collider surface velocity and endpoint penetration correction are
+supported, not a full continuous deformable collision solver or an SDF-aware
+Planar-DAT separator. Extreme travel and angular velocity still need separate
+acceptance. GSDF0001 is an intentionally dense interchange; the editor's
+BakedSdfFile GSDF/GSDB/legacy JSON formats are separate and unchanged. Sparse
+allocation is planned from CPU mesh metadata, not on the GPU. Numerical tests,
+real contact readback, format checks, bake latency and limits are documented in
+[SDF_FOUNDATION.md](SDF_FOUNDATION.md).
 
 
 

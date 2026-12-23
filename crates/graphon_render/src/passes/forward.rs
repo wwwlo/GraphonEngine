@@ -10,7 +10,10 @@
 
 use crate::debug_view::DebugView;
 use crate::resources;
+#[path = "hybrid_refraction.rs"]
+mod hybrid;
 use crate::stage::FrameContext;
+use hybrid::DrawGate;
 
 /// Transparent geometry can only originate in the snapshot's transparent
 /// region; shader-graph and submesh draw buckets are derived from these same
@@ -87,6 +90,11 @@ pub fn prepare_scene_color(ctx: &mut FrameContext) {
             down.draw(0..3, 0..1);
         }
     }
+    if ctx.snapshot.debug_view == DebugView::RefractionSource {
+        if let Some(debug) = &rt.transparency_debug {
+            debug.capture(ctx.encoder, rt, DebugView::RefractionSource, false);
+        }
+    }
 }
 
 /// Seed the transparent HDR layer and execute weighted blended OIT when
@@ -97,6 +105,9 @@ pub fn run_transparent(ctx: &mut FrameContext) {
     // disappears. TAA samples coverage even over sky and must never see
     // stale velocity from an earlier frame.
     reset_transparent_motion(ctx);
+    if let Some(debug) = &ctx.resources.rt.transparency_debug {
+        debug.clear_delta(ctx.encoder);
+    }
     if !transparent_enabled(ctx) {
         ctx.note_skip("нет прозрачной геометрии");
         return;
@@ -119,7 +130,7 @@ pub fn run_transparent(ctx: &mut FrameContext) {
         // OIT is only enabled for screen-independent alpha/additive graphs;
         // the deterministic per-instance stream supplies their motion.
         let count = ctx.resources.glass_graph_draws().len();
-        accumulate_transparent_motion(ctx, 0..count);
+        accumulate_transparent_motion(ctx, 0..count, DrawGate::Direct);
         ctx.note_pass("weighted blended OIT alpha/additive");
     } else {
         // Sorting is executed by forward_refraction. Keep Alpha/Additive in
@@ -139,8 +150,16 @@ pub fn run_refraction(ctx: &mut FrameContext) {
         ctx.note_skip("нет sorted/layered refraction");
         return;
     }
-    draw_sorted_layered(ctx);
-    ctx.note_pass("global sorted transparency + layered refraction");
+    if ctx.resources.hybrid.active {
+        hybrid::run(ctx);
+    } else {
+        draw_sorted_layered(ctx, DrawGate::Direct);
+        if ctx.resources.hybrid.reason.is_some() {
+            ctx.note_pass("Sorted fallback (see Transparency status)");
+        } else {
+            ctx.note_pass("global sorted transparency + layered refraction");
+        }
+    }
 }
 
 /// Publish sorted/OIT transparent color into fogged and resolve transparent
@@ -173,6 +192,22 @@ pub fn run_resolve(ctx: &mut FrameContext) {
     pass.draw(0..3, 0..1);
     drop(pass);
     publish_transparent_motion(ctx);
+    let rt = &ctx.resources.rt;
+    let mode = ctx.snapshot.debug_view;
+    if let Some(debug) = &rt.transparency_debug {
+        if mode == DebugView::TransparencyPath && ctx.resources.hybrid.active {
+            debug.capture_gpu_path(
+                ctx.encoder,
+                rt,
+                ctx.resources.hybrid.buffer.as_ref().unwrap(),
+            );
+        } else if !matches!(
+            mode,
+            DebugView::RefractionSource | DebugView::TransparentDepthOrder
+        ) {
+            debug.capture(ctx.encoder, rt, mode, ctx.resources.frame_transparency_oit);
+        }
+    }
     ctx.note_pass("transparent HDR + OIT + weighted MV resolve");
 }
 
@@ -211,7 +246,11 @@ fn reset_transparent_motion(ctx: &mut FrameContext) {
 /// Must execute immediately after the matching transparent HDR draws, before
 /// any layered scene-color snapshot changes. Shader Graph alpha/discard may
 /// depend on those already-composited HDR layers.
-fn accumulate_transparent_motion(ctx: &mut FrameContext, range: std::ops::Range<usize>) {
+fn accumulate_transparent_motion(
+    ctx: &mut FrameContext,
+    range: std::ops::Range<usize>,
+    gate: DrawGate,
+) {
     let rt = &ctx.resources.rt;
     {
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -236,7 +275,8 @@ fn accumulate_transparent_motion(ctx: &mut FrameContext, range: std::ops::Range<
         });
         pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
 
-        for gd in ctx.resources.glass_graph_draws()[range].iter().copied() {
+        for idx in range {
+            let gd = ctx.resources.glass_graph_draws()[idx];
             debug_assert_eq!(gd.count, 1, "transparent motion must be per-instance");
             let mesh = crate::mesh::MeshId(gd.mesh);
             // Tessellation may replace the vertex topology; its LOD0 raster
@@ -292,7 +332,7 @@ fn accumulate_transparent_motion(ctx: &mut FrameContext, range: std::ops::Range<
                     &[ctx.resources.camera_graph_offset(gd.byte_offset, false)],
                 );
             }
-            ctx.resources.draw_camera_graph(&mut pass, &gd, false);
+            gate.draw_mesh(&mut pass, ctx.resources, &gd, idx, false);
         }
     }
 }
@@ -467,17 +507,36 @@ fn sorted_layer_batches(refractive: &[bool]) -> Vec<(std::ops::Range<usize>, boo
 /// so rough screen probes see the same layered background as mip level zero.
 /// This must only run BETWEEN render passes (never while sampling a writable
 /// attachment). Both images have the same internal size and HDR format.
-fn snapshot_previous_transparent_layers(ctx: &mut FrameContext) {
+fn snapshot_previous_transparent_layers(ctx: &mut FrameContext, gate: DrawGate) {
     let rt = &ctx.resources.rt;
-    ctx.encoder.copy_texture_to_texture(
-        rt.transparency_color_tex.as_image_copy(),
-        rt.scene_color_tex.as_image_copy(),
-        wgpu::Extent3d {
-            width: rt.size.0.max(1),
-            height: rt.size.1.max(1),
-            depth_or_array_layers: 1,
-        },
-    );
+    let gated = gate.bank().map(|bank| {
+        (
+            rt.hybrid_snapshot
+                .as_ref()
+                .expect("hybrid snapshot prepared"),
+            bank,
+        )
+    });
+    if let Some((copy, bank)) = gated {
+        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("conditional HDR layer snapshot"),
+            color_attachments: &[Some(hybrid::load_color(&rt.scene_color_mips[0]))],
+            ..Default::default()
+        });
+        pass.set_pipeline(&copy.copy_pipeline);
+        pass.set_bind_group(0, &copy.copy_group, &[]);
+        pass.draw(0..3, bank..bank + 1);
+    } else {
+        ctx.encoder.copy_texture_to_texture(
+            rt.transparency_color_tex.as_image_copy(),
+            rt.scene_color_tex.as_image_copy(),
+            wgpu::Extent3d {
+                width: rt.size.0.max(1),
+                height: rt.size.1.max(1),
+                depth_or_array_layers: 1,
+            },
+        );
+    }
     for (level, group) in ctx.resources.scene_color_mip_groups().iter().enumerate() {
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("layered refraction scene-color mip"),
@@ -485,7 +544,11 @@ fn snapshot_previous_transparent_layers(ctx: &mut FrameContext) {
                 view: &rt.scene_color_mips[level + 1],
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: if gated.is_some() {
+                        wgpu::LoadOp::Load
+                    } else {
+                        wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+                    },
                     store: wgpu::StoreOp::Store,
                 },
                 depth_slice: None,
@@ -495,14 +558,20 @@ fn snapshot_previous_transparent_layers(ctx: &mut FrameContext) {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&ctx.resources.mip_blit_pipeline);
-        pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
-        pass.set_bind_group(1, group, &[]);
-        pass.draw(0..3, 0..1);
+        if let Some((copy, bank)) = gated {
+            pass.set_pipeline(&copy.mip_pipeline);
+            pass.set_bind_group(0, &copy.mip_groups[level], &[]);
+            pass.draw(0..3, bank..bank + 1);
+        } else {
+            pass.set_pipeline(&ctx.resources.mip_blit_pipeline);
+            pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+            pass.set_bind_group(1, group, &[]);
+            pass.draw(0..3, 0..1);
+        }
     }
 }
 
-fn draw_sorted_layered(ctx: &mut FrameContext) {
+fn draw_sorted_layered(ctx: &mut FrameContext, gate: DrawGate) {
     // Replace and default PBR glass are always refractive. Glass Shader
     // Graphs that sample screen color deliberately have no OIT pipeline;
     // their Alpha/Additive variants are refractive here as well. A malformed
@@ -511,25 +580,25 @@ fn draw_sorted_layered(ctx: &mut FrameContext) {
         .resources
         .glass_graph_draws()
         .iter()
-        .map(|gd| {
-            gd.variant == resources::DEFAULT_PIPELINE_VARIANT || {
-                let variant = ctx.resources.surface_variant(gd.variant);
-                variant.error.is_some() || !variant.glass_blended || variant.glass_oit.is_none()
-            }
-        })
+        .map(|gd| hybrid::is_refractive(ctx.resources, gd))
         .collect();
     for (range, needs_snapshot) in sorted_layer_batches(&refractive) {
         if needs_snapshot {
-            snapshot_previous_transparent_layers(ctx);
+            snapshot_previous_transparent_layers(ctx, gate);
         }
-        draw_globally_sorted(ctx, range.clone());
+        draw_globally_sorted(ctx, range.clone(), gate);
+        if ctx.snapshot.debug_view == DebugView::RefractionChange && refractive[range.start] {
+            if let Some(debug) = &ctx.resources.rt.transparency_debug {
+                debug.add_layer(ctx.encoder, gate.args(ctx.resources));
+            }
+        }
         // Re-evaluate the exact SG alpha/discard with this layer's HDR snapshot,
         // before refraction refreshes scene_color for the next draw.
-        accumulate_transparent_motion(ctx, range);
+        accumulate_transparent_motion(ctx, range, gate);
     }
 }
 
-fn draw_globally_sorted(ctx: &mut FrameContext, range: std::ops::Range<usize>) {
+fn draw_globally_sorted(ctx: &mut FrameContext, range: std::ops::Range<usize>, gate: DrawGate) {
     let stamp = ctx.gpu_stamp("global transparent sort");
     let rt = &ctx.resources.rt;
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -554,7 +623,8 @@ fn draw_globally_sorted(ctx: &mut FrameContext, range: std::ops::Range<usize>) {
     });
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
 
-    for gd in ctx.resources.glass_graph_draws()[range].iter().copied() {
+    for idx in range {
+        let gd = ctx.resources.glass_graph_draws()[idx];
         debug_assert_eq!(gd.count, 1, "sorted transparency must be per-instance");
         let default_material = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
         let variant = (!default_material).then(|| ctx.resources.surface_variant(gd.variant));
@@ -586,7 +656,8 @@ fn draw_globally_sorted(ctx: &mut FrameContext, range: std::ops::Range<usize>) {
                 &[ctx.resources.camera_graph_offset(gd.byte_offset, false)],
             );
         }
-        ctx.resources.draw_camera_graph(&mut pass, &gd, false);
+        // The overflow path uses the original vertex and fragment pipelines exactly.
+        gate.draw_mesh(&mut pass, ctx.resources, &gd, idx, false);
     }
 }
 

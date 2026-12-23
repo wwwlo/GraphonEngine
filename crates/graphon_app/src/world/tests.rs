@@ -4693,10 +4693,11 @@ fn hierarchy_children_of_hopper_move_with_it() {
 /// Цикл G: webray → SSRTGI → объём проб → выкл → webray (без пропусков
 /// и залипаний; APV этап 1 добавил ProbeVolume четвёртым состоянием).
 #[test]
-fn gi_mode_cycles_through_five_states() {
+fn gi_mode_cycles_through_six_states() {
     use super::GiMode;
     assert_eq!(GiMode::Webray.next(), GiMode::Ssrtgi);
-    assert_eq!(GiMode::Ssrtgi.next(), GiMode::DirectionalSh);
+    assert_eq!(GiMode::Ssrtgi.next(), GiMode::SsrtgiYcocg);
+    assert_eq!(GiMode::SsrtgiYcocg.next(), GiMode::DirectionalSh);
     assert_eq!(GiMode::DirectionalSh.next(), GiMode::ProbeVolume);
     assert_eq!(GiMode::ProbeVolume.next(), GiMode::Off);
     assert_eq!(GiMode::Off.next(), GiMode::Webray);
@@ -4704,6 +4705,7 @@ fn gi_mode_cycles_through_five_states() {
     let names: Vec<&str> = [
         GiMode::Webray,
         GiMode::Ssrtgi,
+        GiMode::SsrtgiYcocg,
         GiMode::DirectionalSh,
         GiMode::ProbeVolume,
         GiMode::Off,
@@ -4716,6 +4718,7 @@ fn gi_mode_cycles_through_five_states() {
         vec![
             "webray",
             "SSRTGI RGB",
+            "SSRTGI YCoCg",
             "Directional SH L1",
             "объём проб",
             "выкл"
@@ -4731,6 +4734,7 @@ fn extract_maps_gi_mode_to_flags() {
     let expected = [
         (GiMode::Webray, true, false),
         (GiMode::Ssrtgi, false, true),
+        (GiMode::SsrtgiYcocg, false, true),
         (GiMode::DirectionalSh, false, true),
         (GiMode::Off, false, false),
     ];
@@ -4741,6 +4745,7 @@ fn extract_maps_gi_mode_to_flags() {
         assert_eq!(snap.indirect_enabled, indirect, "{:?}: indirect", mode);
         assert_eq!(snap.gi_enabled, gi, "{:?}: gi", mode);
         assert_eq!(snap.directional_gi_enabled, mode == GiMode::DirectionalSh);
+        assert_eq!(snap.ssrtgi_ycocg_enabled, mode == GiMode::SsrtgiYcocg);
     }
 }
 
@@ -7406,4 +7411,19 @@ fn transparency_mode_editor_prefs_survive_scene_and_snapshot() {
     let unknown: crate::editor_settings::RenderPrefs =
         serde_yaml_ng::from_str("transparency_mode: future_mode").unwrap();
     assert_eq!(unknown.transparency_mode, TransparencyMode::Auto);
+}
+
+#[test]
+fn ycocg_is_an_independent_persisted_gi_mode() {
+    let m = super::GiMode::parse("ssrtgi_ycocg").expect("missing YCoCg mode");
+    assert_ne!(m, super::GiMode::Ssrtgi);
+    assert_eq!(m.name_ru(), "SSRTGI YCoCg");
+    assert_eq!(m.as_key(), "ssrtgi_ycocg");
+    let mut world = World::new();
+    world.gi_mode = m;
+    let saved = serde_yaml_ng::to_string(&world.render_prefs()).unwrap();
+    let mut reopened = World::from_scene_in(&SceneData::empty(), &world.assets);
+    reopened.apply_render_prefs(&serde_yaml_ng::from_str(&saved).unwrap());
+    assert_eq!(reopened.gi_mode,m);
+    assert!(reopened.extract(1.0,50.0,0.1,80.0).ssrtgi_ycocg_enabled);
 }

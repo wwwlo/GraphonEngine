@@ -33,7 +33,15 @@ mod scene_asset_database;
 mod scene_keys;
 #[cfg(test)]
 mod tests;
+pub(crate) mod ssrtgi_hybrid;
+pub use ssrtgi_hybrid::{SsrtgiHybridPhase, SsrtgiHybridStatus};
+mod hybrid_scene;
+pub use hybrid_scene::{HybridGeometry, HybridGeometryCacheStats, HybridSceneState};
+mod terrain_sdf;
+pub(crate) mod sdf_clipmap;
+pub use sdf_clipmap::{SdfClipmapPhase, SdfClipmapStatus};
 mod upload_ring;
+pub use terrain_sdf::TerrainSdfStatus;
 
 pub(crate) use encode_plan::*;
 pub use encode_plan::{

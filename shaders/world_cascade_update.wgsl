@@ -17,6 +17,7 @@ fn ws_may_overlap(id:u32, center:vec3f)->bool {
         return length(nearest)<=s.w+eps && length(farthest)>=s.w-eps;
     }
     let b=1u+ns+(id-ns)*4u;
+    if proxy_terrain_tile(b)!=0u {return proxy_terrain_bounds_overlap(b,center,half);}
     let m=mat4x4f(proxies[b],proxies[b+1u],proxies[b+2u],proxies[b+3u]);
     let local=(m*vec4f(center,1.0)).xyz;
     let ext=(abs(m[0].xyz)+abs(m[1].xyz)+abs(m[2].xyz))*half;

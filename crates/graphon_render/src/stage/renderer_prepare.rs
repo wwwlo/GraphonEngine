@@ -566,7 +566,17 @@ impl Renderer {
 
         // A RGB history only exists for temporal SSRTGI; never allocate it for
         // debug counters, strict frame rendering or other GI algorithms.
-        let rgb_active = snapshot.ssrtgi_rgb_active()
+        let ycocg_active = snapshot.ssrtgi_ycocg_active() && !self.resources.rt.rgb_audit
+            && self.resources.rt.directional_sh().is_none();
+        let new_ycocg_history = ycocg_active && self.resources.rt.ycocg.is_none();
+        if new_ycocg_history {
+            self.resources.rt.ycocg = Some(crate::resources::ycocg_history::YcocgHistory::new(
+                device, &self.resources.rt, &self.resources.frame_buffer,
+            ));
+        } else if !ycocg_active {
+            self.resources.rt.ycocg = None;
+        }
+        let rgb_active = snapshot.ssrtgi_rgb_active() && !ycocg_active
             && snapshot.gi_accum_enabled
             && !strict
             && !self.resources.rt.rgb_audit;
@@ -585,7 +595,13 @@ impl Renderer {
             snapshot.reset_history || self.prev_camera_pos.is_some_and(|p| p.distance(cam.position) > 5.0)
                 || previous_forward.is_none_or(|f| f.dot(forward) < 0.5)
         });
-        let gi_reset = strict || new_rgb_history || rgb_cut
+        let ycocg_cut = self.resources.rt.ycocg.as_mut().is_some_and(|history| {
+            let forward = -cam.inv_view.z_axis.truncate().normalize_or_zero();
+            let previous = history.previous_forward.replace(forward);
+            snapshot.reset_history || self.prev_camera_pos.is_some_and(|p| p.distance(cam.position) > 5.0)
+                || previous.is_none_or(|f| f.dot(forward) < 0.5)
+        });
+        let gi_reset = strict || new_rgb_history || rgb_cut || new_ycocg_history || ycocg_cut
             || self.gi_prev_key != Some(gi_key) || self.prev_view_proj.is_none();
         self.gi_prev_key = (!strict).then_some(gi_key);
 
@@ -668,7 +684,7 @@ impl Renderer {
             taa_alpha,
             internal_size,
             target_size,
-            snapshot.cas_enabled,
+            snapshot.cas_enabled && snapshot.debug_view.transparency_producers().is_none(),
             self.prev_csm.is_some(),
             self.frame_index,
             pt_reset,
@@ -739,7 +755,7 @@ impl Renderer {
         // aspect его, viewport его, inv_res в PlanarParams его.
         if snapshot.planar.enabled
             && matches!(
-                snapshot.debug_view,
+                snapshot.debug_view.scene_view(),
                 crate::debug_view::DebugView::Final
                     | crate::debug_view::DebugView::PlanarReflection
             )
@@ -931,7 +947,7 @@ impl Renderer {
                 .collect();
             let active = snapshot.reflection_probes_enabled
                 && !realtime.is_empty()
-                && snapshot.debug_view == crate::debug_view::DebugView::Final;
+                && snapshot.debug_view.scene_view() == crate::debug_view::DebugView::Final;
             // Заливка запечённых слоёв: один раз на ассет (ключ — Arc
             // данных), смена слота/ассета перезаливает.
             if snapshot.reflection_probes_enabled {
@@ -2462,12 +2478,30 @@ impl Renderer {
                 && snapshot.occlusion.active(snapshot.instances.len()));
         let ray_consumers = needs_gi_proxies(snapshot);
         let gi_needed = ray_consumers || occlusion_gpu_bounds;
+        let old_terrain=self.terrain_sdf.status.ready.then_some(self.terrain_sdf.revision);
+        let key_start = Instant::now(); // includes the original proxy content hash, as before
+        let clipmap_enabled = RuntimeKey::SdfClipmap.enabled();
+        let clipmap_source = self.sdf_clipmap.requests_source(device, clipmap_enabled);
+        let typed_terrain = ray_consumers && RuntimeKey::TerrainSdf.enabled();
+        let ssrtgi_hybrid = super::ssrtgi_hybrid::requested(snapshot);
+        let hybrid_terrain = ssrtgi_hybrid || self.hybrid_scene.requires_exact_source();
+        let legacy_key = ray_consumers.then(|| gi_proxy_key(snapshot));
+        let proxy_key = if self.hybrid_scene.enabled() { self.hybrid_scene.proxy_key(snapshot, legacy_key) } else { legacy_key.unwrap_or(0) };
+        self.terrain_sdf.request_proxy(typed_terrain);
+        let source_key = if typed_terrain || clipmap_source || hybrid_terrain {
+            let deformed = self.ray_scene.deformable_meshes();
+            let programs = snapshot.surface_graphs.iter().fold(0u64, |h,g| h.rotate_left(11)^g.identity_hash);
+            let deform = deformed.iter().fold(0u64, |h,id| h^u64::from(id.0).wrapping_mul(0x9E3779B97F4A7C15));
+            let geo = self.terrain_sdf.source_key(snapshot, (ray_consumers || self.hybrid_scene.enabled()).then_some(proxy_key));
+            geo ^ programs ^ deform
+        } else { 0 };
+        self.terrain_sdf.update(snapshot, source_key, typed_terrain || clipmap_source || hybrid_terrain, self.ray_scene.deformable_meshes());
         let mut native_update: Option<Option<u32>> = None;
         self.last_prep_breakdown.gi_proxy_needed = gi_needed;
         self.last_prep_breakdown.gi_proxy_count = self.gi_proxy_cache.proxy_count;
         self.last_prep_breakdown.gi_proxy_bytes = self.gi_proxy_cache.byte_len;
+        let mut current_frame_proxy_published = false;
         if gi_needed {
-            let key_start = Instant::now();
             let triangle_requested = snapshot.ray_backend.uses_triangles();
             let bounds_only = occlusion_gpu_bounds && !triangle_requested;
             let triangle_enabled = triangle_requested || occlusion_gpu_bounds;
@@ -2483,11 +2517,30 @@ impl Renderer {
                 &self.resources,
                 triangle_enabled && (occlusion_gpu_bounds || RuntimeKey::RtTess.enabled()),
             );
-            let proxy_key = if ray_consumers {
-                gi_proxy_key(snapshot)
-            } else {
-                0
-            };
+            // Start the actual consumers' terrain specialization alongside the CPU worker.
+            // If cold driver compilation outlasts baking, first use joins the same OnceLock.
+            if typed_terrain && self.terrain_sdf.status.pending {
+                let r = &self.resources;
+                let triangles = snapshot.ray_backend.uses_triangles();
+                if snapshot.gi_enabled || matches!(snapshot.debug_view, DebugView::Gi | DebugView::GiHits | DebugView::GiScene | DebugView::GiProxy) {
+                    let p = if r.rt.directional_sh().is_some_and(|sh| sh.trace_pipeline().is_some()) {
+                        &r.gi_directional_trace_pipeline
+                    } else if snapshot.world_cascade_active() || snapshot.ambient_cube_active() {
+                        &r.gi_world_trace_pipeline
+                    } else {
+                        &r.gi_trace_pipeline
+                    };
+                    let _ = p.prewarm(needs_gi_triangle_trace(snapshot), true);
+                }
+                if snapshot.ssr_enabled { let _ = r.ssr_fallback_pipeline.prewarm(triangles, true); }
+                if snapshot.indirect_enabled || matches!(snapshot.debug_view, DebugView::Indirect | DebugView::PathTrace) {
+                    let _ = r.pt_trace_pipeline.prewarm(triangles, true);
+                }
+                if snapshot.ssao.enabled && snapshot.free_compute.is_empty() && snapshot.compute_graphs.is_empty() {
+                    let _ = r.gtao_main_pipeline.prewarm(needs_rtao(snapshot), true);
+                }
+            }
+            let proxy_key=proxy_key^if typed_terrain {self.terrain_sdf.revision.rotate_left(31)} else {0};
             let base_key = if bounds_only {
                 self.ray_scene
                     .occlusion_bounds_scene_key(snapshot, proxy_key)
@@ -2504,17 +2557,24 @@ impl Renderer {
                 if bounds_only { 0 } else { self.frame_index },
             );
             self.last_prep_breakdown.gi_key_ms = key_start.elapsed().as_secs_f32() * 1000.0;
-            let cache_valid = self.gi_proxy_cache.key == Some(key)
-                && self.gi_proxy_cache.capacity == self.resources.gi_proxy_capacity;
-            if !cache_valid {
+            // A GPU allocation refusal can change the published representation even
+            // when the source key did not change. All GPU cache epochs use the actual one.
+            let publication_key=|typed| if typed {key^0xA72D_9D21_C096_1785} else {key};
+            let expected_typed=self.terrain_sdf.typed().is_some();
+            let cache_valid=self.gi_proxy_cache.key==Some(publication_key(expected_typed))
+                && self.gi_proxy_cache.capacity==self.resources.gi_proxy_capacity
+                && (!expected_typed || self.terrain_sdf.current_buffer(&self.resources.gi_proxy_buffer));
+            let mut needs_rebuild=!cache_valid;
+            while needs_rebuild {
+                // One retry on the *same* snapshot with legacy OBBs. Never publish a partial owner.
+                let typed=self.terrain_sdf.typed().is_some();
                 let build_start = Instant::now();
                 // Bounds-only Two-Phase does not need analytical GI proxies.
                 // Keep the canonical empty proxy header so triangle arena
                 // offsets and all existing shader ABI remain unchanged.
                 let mut gi_scene = if ray_consumers {
-                    let (arena, bvh, ms) = build_gi_scene_with_options(
-                        snapshot,
-                        crate::bvh::ProxyBvhOptions::runtime(),
+                    let (arena,bvh,ms)=build_gi_proxy_sections(
+                        snapshot,crate::bvh::ProxyBvhOptions::runtime(),self.terrain_sdf.typed(),false,
                     );
                     self.last_prep_breakdown.gi_proxy_bvh_ms = ms;
                     self.last_prep_breakdown.gi_proxy_bvh_nodes = bvh.nodes;
@@ -2528,7 +2588,13 @@ impl Renderer {
                 let max_bytes = (limits.max_storage_buffer_binding_size as u64)
                     .min(limits.max_buffer_size)
                     & !4095;
-                let proxy_bytes = (gi_scene.len() * 4) as u64;
+                let field_bytes=self.terrain_sdf.typed().map_or(0,|p|p.field.words.len() as u64*16);
+                let proxy_bytes = (gi_scene.len() * 4) as u64+field_bytes;
+                // The old shader material pointer uses f32(+0.5). Its largest exact unit index
+                // is below 2^23. Reserve the triangle header + shared-map sentinel as well.
+                if typed && (proxy_bytes+32>max_bytes || gi_scene[3]>=8_388_608.0) {
+                    self.terrain_sdf.reject_proxy("terrain arena exceeds adapter/address limit".into()); continue;
+                }
                 self.ray_scene.gpu_refit = true;
                 self.ray_scene.set_gpu_build(
                     self.ray_scene.has_displacement()
@@ -2542,9 +2608,17 @@ impl Renderer {
                     proxy_bytes,
                     bounds_only,
                 );
+                if typed && triangle_enabled && !triangle_ready {
+                    // Distinguish a real terrain budget regression from an already unavailable
+                    // triangle sidecar. Retain the latter's existing canonical disabled header.
+                    let legacy=build_gi_scene_with_options(snapshot,crate::bvh::ProxyBvhOptions::runtime()).0;
+                    if self.ray_scene.prepare(snapshot,true,max_bytes,legacy.len() as u64*4,bounds_only) {
+                        self.terrain_sdf.reject_proxy("preserving native/bounds geometry budget".into()); continue;
+                    }
+                }
                 gi_scene.extend(self.ray_scene.header);
                 self.last_prep_breakdown.gi_build_ms = build_start.elapsed().as_secs_f32() * 1000.0;
-                let prefix_bytes = (gi_scene.len() * 4) as u64;
+                let prefix_bytes = (gi_scene.len() * 4) as u64+field_bytes;
                 if triangle_requested {
                     native_update = Some(triangle_ready.then_some((prefix_bytes / 16 - 1) as u32));
                 }
@@ -2593,8 +2667,23 @@ impl Renderer {
                 );
                 let proxy_count = (gi_scene[0] + gi_scene[1]) as u32;
                 let upload_start = Instant::now();
-                self.resources.ensure_gi_proxy_capacity(device, gi_bytes);
-                uploads.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&gi_scene));
+                if typed {
+                    let payload=self.terrain_sdf.prepared.as_ref().expect("typed terrain").field.words.as_flattened();
+                    let payload_at=(1+gi_scene[0] as usize+4*gi_scene[1] as usize+2*gi_scene[2] as usize)*4;
+                    let byte_offset=payload_at as u64*4;
+                    let (before,after)=gi_scene.split_at(payload_at);
+                    let write_payload=self.terrain_sdf.needs_payload(&self.resources.gi_proxy_buffer,byte_offset);
+                    if let Err(error)=self.resources.upload_terrain_proxy_prefix(device,queue,gi_bytes,
+                        [f32_bytes(before),f32_bytes(payload),f32_bytes(after)],write_payload) {
+                        self.terrain_sdf.reject_proxy(error);
+                        self.ray_scene.invalidate_upload();
+                        continue;
+                    }
+                    self.terrain_sdf.published(&self.resources.gi_proxy_buffer,byte_offset);
+                } else {
+                    self.resources.ensure_gi_proxy_capacity(device, gi_bytes);
+                    uploads.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&gi_scene));
+                }
                 if let Some(plan) = &wide_plan {
                     uploads.write_buffer(
                         &self.resources.gi_proxy_buffer,
@@ -2755,7 +2844,7 @@ impl Renderer {
                 self.last_prep_breakdown.gi_upload_ms =
                     upload_start.elapsed().as_secs_f32() * 1000.0;
                 self.gi_proxy_cache = super::renderer_service::GiProxyCache {
-                    key: Some(key),
+                    key: Some(publication_key(typed)),
                     capacity: self.resources.gi_proxy_capacity,
                     proxy_count,
                     byte_len: gi_bytes,
@@ -2763,7 +2852,12 @@ impl Renderer {
                 self.last_prep_breakdown.gi_proxy_count = proxy_count;
                 self.last_prep_breakdown.gi_proxy_bytes = gi_bytes;
                 self.last_prep_breakdown.gi_proxy_rebuilt = true;
-            } else {
+                needs_rebuild=false;
+            }
+            current_frame_proxy_published = ray_consumers
+                && self.gi_proxy_cache.key == Some(publication_key(self.terrain_sdf.typed().is_some()))
+                && self.gi_proxy_cache.capacity == self.resources.gi_proxy_capacity;
+            if cache_valid {
                 // The bounds-only cache keeps BLAS allocations and topology
                 // across frames, not vertex positions. Current cloth/tess
                 // output must still be transferred and refitted *before*
@@ -2887,7 +2981,71 @@ impl Renderer {
             uploads.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&[0.0; 4]));
         }
 
-        if snapshot.world_cascade_active() {
+        let borrowed_hybrid=self.prepare_hybrid_provider(device,snapshot,ssrtgi_hybrid,proxy_key,current_frame_proxy_published,uploads);
+        self.sdf_clipmap.update(device, queue, uploads, &self.terrain_sdf, clipmap_enabled,
+            self.hybrid_scene.resident_field(self.terrain_sdf.generation()).or_else(||self.ssrtgi_provider.resident_field(self.terrain_sdf.generation())), snapshot.scene_serial, snapshot.camera.position.to_array());
+        let new_terrain=self.terrain_sdf.status.ready.then_some(self.terrain_sdf.revision);
+        self.prepare_ssrtgi_route(device,snapshot,ssrtgi_hybrid,borrowed_hybrid,proxy_key);
+        self.prepare_ssrtgi_miss_queue(device,snapshot);
+        let using_hybrid=self.resources.ssrtgi_hybrid.ready().is_some();
+        if self.ssrtgi_hybrid_state.status.history_reset {
+            uploads.write_buffer(&self.resources.frame_buffer,crate::resources::FRAME_GI_RESET_OFFSET,f32_bytes(&[1.0]));
+            self.resources.rt.world_cascade.invalidate_scene();
+            self.resources.rt.ambient_cube.invalidate_scene();
+        }
+        // A pending exact source is not proof of free space. Suppress both
+        // legacy caches until its matching geometry/irradiance can be bound.
+        let mut cube_ready=false;
+        if ssrtgi_hybrid && snapshot.ambient_cube_active() {
+            let r=&mut self.resources;
+            if let Some(program)=r.ssrtgi_hybrid.ready().and_then(|ready|ready.ambient) {
+                let key=super::scene_keys::ambient_hybrid_transport_key(snapshot,proxy_key);
+                let before=r.rt.ambient_cube.header[0];
+                match r.rt.ambient_cube.prepare_hybrid(device,program,key,snapshot.camera.position.to_array(),
+                    snapshot.ssrtgi.sanitized().ambient_cube_near,&r.frame_buffer,&r.lights_buffer) {
+                    Ok(rebuilt)=>{
+                        if rebuilt {r.rebuild_rt_groups(device);}
+                        let cube=&mut r.rt.ambient_cube;
+                        cube.header[3]=r.rt.gi_tex.width() | (r.rt.gi_tex.height()<<16);
+                        uploads.write_buffer(&cube.table,0,cluster_bytes(&cube.header));
+                        if before!=cube.header[0] {
+                            self.ssrtgi_hybrid_state.status.history_reset=true;
+                            uploads.write_buffer(&r.frame_buffer,crate::resources::FRAME_GI_RESET_OFFSET,f32_bytes(&[1.]));
+                        }
+                        self.ssrtgi_hybrid_state.status.ambient_update_planned=cube.hybrid.planned;
+                        cube_ready=true;
+                    }
+                    Err(reason)=>{ self.ssrtgi_hybrid_state.status.reason=Some(reason); }
+                }
+            }
+        }
+        if self.ssrtgi_hybrid_state.publish_ambient(cube_ready) {
+            uploads.write_buffer(&self.resources.frame_buffer,crate::resources::FRAME_GI_RESET_OFFSET,f32_bytes(&[1.]));
+        }
+        if !cube_ready {self.resources.rt.ambient_cube.suspend_hybrid();}
+        if ssrtgi_hybrid && (snapshot.world_cascade_active() || snapshot.ambient_cube_active()) {
+            uploads.write_buffer(&self.resources.frame_buffer,crate::resources::FRAME_SSRTGI_WORLD_FLAGS_OFFSET,
+                f32_bytes(&[if cube_ready {2.0} else {0.0}]));
+            if !cube_ready {
+                self.resources.rt.ambient_cube.invalidate_scene();
+                self.resources.rt.ambient_cube.header=[0;4];
+            }
+        }
+        self.resources.terrain_sdf_published = new_terrain.is_some();
+        self.resources.rt.ambient_cube.terrain_program = new_terrain.is_some();
+        self.resources.rt.world_cascade.terrain_program = new_terrain.is_some();
+        if old_terrain!=new_terrain {
+            // Frame uniforms are already staged: discard legacy/previous-generation transport
+            // in the first frame that actually consumes the newly published proxy arena.
+            let reset=f32_bytes(&[1.0]);
+            if !using_hybrid {
+                uploads.write_buffer(&self.resources.frame_buffer,crate::resources::FRAME_GI_RESET_OFFSET,reset);
+            }
+            uploads.write_buffer(&self.resources.frame_buffer,crate::resources::FRAME_PT_RESET_OFFSET,reset);
+            uploads.write_buffer(&self.resources.ssr_acc_params,0,reset);
+        }
+
+        if !ssrtgi_hybrid && snapshot.world_cascade_active() {
             if let Some(key) = self.gi_proxy_cache.key {
                 let r = &mut self.resources;
                 if r.rt.world_cascade.prepare(
@@ -2903,6 +3061,44 @@ impl Renderer {
                     &r.rt.world_cascade.table,
                     0,
                     cluster_bytes(&r.rt.world_cascade.header),
+                );
+            }
+        }
+        if !ssrtgi_hybrid && snapshot.ambient_cube_active() {
+            // Light transport changes independently of proxy membership (sun, spot, punctual).
+            let key = self.gi_proxy_cache.key.map(|geometry| {
+                geometry.rotate_left(21) ^ transport_scene_key(snapshot)
+                    ^ u64::from(snapshot.ssrtgi.sanitized().fallback_limit().to_bits())
+            });
+            let r = &mut self.resources;
+            let previous_epoch = r.rt.ambient_cube.header[0];
+            if r.rt.ambient_cube.prepare(
+                device,
+                key,
+                self.frame_index,
+                snapshot.ssrtgi.sanitized().ambient_cube_near,
+                &r.gi_proxy_buffer,
+                &r.frame_buffer,
+                &r.lights_buffer,
+            ) {
+                r.rebuild_rt_groups(device);
+            }
+            // The GI lattice follows output size, depth follows internal size.
+            // Compact YCoCg intentionally binds a 1x1 legacy history texture.
+            r.rt.ambient_cube.header[3] = r.rt.gi_tex.width() | (r.rt.gi_tex.height() << 16);
+            uploads.write_buffer(
+                &r.rt.ambient_cube.table,
+                0,
+                cluster_bytes(&r.rt.ambient_cube.header),
+            );
+            // The final prepared geometry key is known after frame uniforms have
+            // been staged. Invalidate RGB/YCoCg temporal history in this frame too,
+            // not one frame later and not merely the world-space probe table.
+            if r.rt.ambient_cube.header[0] != previous_epoch {
+                uploads.write_buffer(
+                    &r.frame_buffer,
+                    crate::resources::FRAME_GI_RESET_OFFSET,
+                    f32_bytes(&[1.0]),
                 );
             }
         }

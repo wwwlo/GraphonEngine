@@ -266,7 +266,7 @@ impl SssDiffusion {
     pub(crate) fn needed(&self, snapshot: &crate::snapshot::RenderSnapshot) -> bool {
         self.enabled
             && !snapshot.shadow_debug
-            && matches!(snapshot.debug_view.mode(), 0 | 2)
+            && matches!(snapshot.debug_view.scene_view().mode(), 0 | 2)
             && snapshot.instances.iter().any(|i| {
                 !i.transparent
                     && !i.material.forward

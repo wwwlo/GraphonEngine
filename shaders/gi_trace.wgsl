@@ -28,7 +28,9 @@
 #import "common.wgsl"
 #import "proxies.wgsl"
 #import "proxy_shading.wgsl"
+#import "ssrtgi_world_miss.wgsl"
 #import "world_cascade.wgsl"
+#import "ambient_cube_lookup.wgsl"
 @group(1) @binding(13) var<storage,read> gi_world: WsTable;
 override GI_WORLD_CASCADE: bool = false;
 var<private> audit_world: vec4u;
@@ -77,6 +79,7 @@ const EDGE_FADE = 5.0;
 const HIT_SKY = 0u;
 const HIT_SCREEN = 1u;
 const HIT_PROXY = 2u;
+const HIT_UNKNOWN = 3u; // invalid world query, not sky and not a temporal sample
 
 struct TraceHit {
     uv: vec2f,   // экранная точка попадания; x < 0 — промах
@@ -88,6 +91,16 @@ struct TraceHit {
 // индекс ровно на dims). Небо (depth = 1) — не поверхность, проверяется отдельно.
 // Only page 4 uses these per-fragment audit counters.
 var<private> audit_screen_steps: vec2u;
+// Diagnostic variants only, per fragment. Counters span every requested sample, not only ray 0.
+var<private> audit_ssrtgi_routes:vec4u;
+var<private> audit_ssrtgi_outcomes:vec3u;
+fn ssrtgi_sample_output(value:vec4f)->vec4f {
+    if PT_AUDIT_PAGE == 10u { return vec4f(audit_ssrtgi_routes); }
+    if PT_AUDIT_PAGE == 11u { return vec4f(vec3f(audit_ssrtgi_outcomes),f32(pt_audit_rays.w)); }
+    if PT_AUDIT_PAGE == 13u { return vec4f(f32(audit_ssrtgi_routes.x),f32(audit_ssrtgi_routes.y),f32(audit_ssrtgi_routes.w),0); }
+    if PT_AUDIT_PAGE == 12u { return vec4f(f32(pt_audit_rays.z),vec3f(ssrtgi_tile_work())); }
+    return value;
+}
 
 fn surface_depth(uv: vec2f) -> f32 {
     let dims = vec2f(textureDimensions(g_depth));
@@ -334,6 +347,7 @@ fn proxy_scene_viz(uv: vec2f, mode:i32) -> vec3f {
 // Дебаг gi_hits: зелёный — экранное попадание, синий — прокси, красный —
 // небо; к дальним тон светлее (тепловая полоса по дистанции).
 fn hit_viz(hit: TraceHit, screen_distance: f32) -> vec3f {
+    if hit.source == HIT_UNKNOWN {return vec3f(1,0,1);}
     let heat = clamp(hit.dist / screen_distance, 0.0, 1.0);
     if (hit.source == HIT_SCREEN) {
         return mix(vec3f(0.1, 1.0, 0.2), vec3f(0.95, 0.95, 0.15), heat);
@@ -349,20 +363,26 @@ struct GiRayResult {
     radiance: vec3f,
 }
 
+fn ssrtgi_screen_light(uv:vec2f)->vec3f {
+    return textureSampleLevel(scene,linear_sampler,uv,0).rgb*edge_fade(uv,EDGE_FADE);
+}
+
 // Shared screen -> BVH proxy -> sky transport, used by both trace variants.
 fn trace_gi_ray(p_view: vec3f, n_world: vec3f, dir: vec3f, quality: GiTraceQuality) -> GiRayResult {
+    if PT_AUDIT_PAGE == 10u || PT_AUDIT_PAGE == 13u { audit_ssrtgi_routes.x++; }
     let dir_view = normalize((frame.view * vec4f(dir, 0.0)).xyz);
 
     // Экранный марш; промах — физическая подсветка прокси-попадания
     // (зеркало pathtrace.wgsl), и только полный промах — небо.
     var hit = march_screen(p_view, dir_view, quality);
     if (hit.uv.x >= 0.0) {
+        if PT_AUDIT_PAGE == 10u || PT_AUDIT_PAGE == 13u { audit_ssrtgi_routes.y++; }
         hit.source = HIT_SCREEN;
-        let radiance = textureSampleLevel(scene, linear_sampler, hit.uv, 0).rgb
-            * edge_fade(hit.uv, EDGE_FADE);
+        let radiance = ssrtgi_screen_light(hit.uv);
         return GiRayResult(hit, radiance);
     }
-    if quality.fallback_distance <= 0.0 {
+    if quality.fallback_distance <= 0.0 || (GE_HYBRID_RAY && quality.fallback_distance <= 0.01) {
+        if PT_AUDIT_PAGE == 10u || PT_AUDIT_PAGE == 13u { audit_ssrtgi_routes.z++; }
         return GiRayResult(hit, sky_radiance(dir, 0.0));
     }
     let ro = (frame.inv_view * vec4f(p_view, 1.0)).xyz + n_world * 0.01;
@@ -382,58 +402,37 @@ fn trace_gi_ray(p_view: vec3f, n_world: vec3f, dir: vec3f, quality: GiTraceQuali
         }
         return GiRayResult(hit, sky_radiance(dir, 0.0));
     }
-    if GI_WORLD_CASCADE && frame.ssrtgi_filter.w > 0.5 {
-        let cell = ws_cell(ro);
-        if PT_AUDIT_PAGE == 6u {audit_world.x++;}
-        if ws_in_window(cell) {
-            let cached = gi_world.cells[ws_slot(cell)];
-            let current=all(cached.tag == vec4i(cell, bitcast<i32>(gi_world.header.x)));
-            if PT_AUDIT_PAGE == 7u {
-                audit_world_coverage=vec4u(1u,u32(current),u32(current && cached.info.x>WS_LIMIT),select(0u,cached.info.x,current));
-            }
-            if current {
-                if PT_AUDIT_PAGE == 6u && cached.info.x <= WS_LIMIT {audit_world.y++;}
-                let found = ws_trace_cell(cached, ro, rd, quality.fallback_distance);
-                if found.t > 0.0 {
-                    hit.source = HIT_PROXY;
-                    hit.dist = found.t;
-                    if PT_AUDIT_PAGE == 6u {audit_world.z++;}
-                    let surface = ro + rd * found.t;
-                    let reuse=ws_reuse_radiance(cached, found, surface);
-                    if PT_AUDIT_PAGE == 8u {
-                        // Diagnostic only. Compare the selected ID, distance bits and
-                        // raw RGB before the GI knee/accumulation, on the very same ray.
-                        let reference=hit_proxies_bounded(ro,rd,quality.fallback_distance);
-                        var expected=vec3f(0);
-                        if reference.t>0.0 {expected=proxy_direct_light(reference,ro+rd*reference.t);}
-                        var actual=cached.radiance.xyz;
-                        if !reuse {actual=proxy_direct_light(found,surface);}
-                        audit_world_verify=vec4u(1u,u32(reference.t<=0.0 || reference.id!=found.id),
-                            u32(bitcast<u32>(reference.t)!=bitcast<u32>(found.t)),u32(any(actual!=expected)));
-                    }
-                    if reuse {
-                        if PT_AUDIT_PAGE == 6u {audit_world.w++;}
-                        return GiRayResult(hit, cached.radiance.xyz);
-                    }
-                    return GiRayResult(hit, proxy_direct_light(found, surface));
-                }
-            }
-        }
-    }
-    let proxy = hit_proxies_bounded(ro, rd, quality.fallback_distance);
-    if proxy.t > 0.0 {
-        hit.source = HIT_PROXY;
-        hit.dist = proxy.t;
-        return GiRayResult(hit, proxy_direct_light(proxy, ro + rd * proxy.t));
-    }
-    // Sky transport is evaluated only on actual misses.
-    return GiRayResult(hit, sky_radiance(dir, 0.0));
+    return ssrtgi_world_miss(hit,ro,rd,dir,quality.fallback_distance);
 }
 
 // Exact integer transport through RGBA16Float for up to 2^21-1 work items.
 fn pack_gi_work(c: vec2u) -> vec4f {
     return vec4f(f32(c.x & 1023u), f32(c.x >> 10u),
                  f32(c.y & 1023u), f32(c.y >> 10u));
+}
+
+fn ssrtgi_receiver_cube(in:VsOut,depth:f32,n_world:vec3f)->AcLookup {
+    var cube:AcLookup;
+    // The downsampled UV often lies exactly BETWEEN full-resolution texels.
+    // surface_depth() picks one integer texel. Mixing its depth with the
+    // nominal lattice UV moved Cornell receivers 2-7 mm behind their own
+    // face (striped rejection). Unproject the actual sample, including jitter.
+    let dims=textureDimensions(g_depth);
+    let lattice=max(vec2u(ambient.header.w&65535u,ambient.header.w>>16u),vec2u(1));
+    let pix=ac_depth_texel(vec2u(in.pos.xy),lattice,dims);
+    let sample_depth=textureLoad(g_depth,pix,0);
+    let sample_uv=(vec2f(pix)+0.5)/vec2f(dims);
+    let clip=vec4f(sample_uv*vec2f(2,-2)+vec2f(-1,1),sample_depth,1);
+    let point=frame.inv_view_proj*clip;
+    let normal=g1_normal_world(textureLoad(g_normal_rough,pix,0));
+    // At a silhouette the chosen full-resolution surface may differ from
+    // the legacy filtered receiver. Do not mix transport across that edge.
+    let z=linear_depth(depth);
+    if sample_depth<1.0 && abs(point.w)>1e-8 && dot(normal,n_world)>0.7
+        && abs(linear_depth(sample_depth)-z)<max(0.05,0.03*z) {
+        cube=ac_lookup(point.xyz/point.w,normal);
+    }
+    return cube;
 }
 
 @fragment
@@ -476,6 +475,25 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
         return accumulate_gi(full_uv, out_probe);
     }
 
+    // Fuse estimates once per receiver in E/pi space. Never substitute probe
+    // irradiance for incident radiance inside the per-ray screen tracer.
+    var cube:AcLookup;
+    let use_cubes=select(GI_WORLD_CASCADE,GE_HYBRID_AMBIENT,GE_HYBRID_RAY);
+    if use_cubes && frame.ssrtgi_filter.w>=2.0 && (PT_AUDIT_PAGE==0u || PT_AUDIT_PAGE==9u || PT_AUDIT_PAGE==13u) {
+        cube=ssrtgi_receiver_cube(in,depth,n_world);
+        if PT_AUDIT_PAGE==9u {
+            // receiver, first usable level (1..3), final cache weight, accepted donors
+            return vec4f(1.0,f32(cube.level),cube.weight,f32(cube.donors));
+        }
+        cube.light=knee(cube.light);
+        if cube.weight>=1.0 {
+            if PT_AUDIT_PAGE==13u {
+                return vec4f(0,0,0,select(1.,frame.ssrtgi_quality.x,frame.ssrtgi_filter.z>0.5));
+            }
+            return vec4f(cube.light,1);
+        }
+    }
+    if PT_AUDIT_PAGE==9u {return vec4f(1,0,0,0);}
     let u = hemisphere_random(vec2u(in.pos.xy));
     let dir = hemisphere_direction(n_world, u);
     if mode == 13 { return vec4f(0.5 + 0.5 * dir, 0.0); }
@@ -510,11 +528,12 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
     // хранит их вечно), а блум раздувает пиксель в чёрный блок. w = 0
     // помечает кадр невалидным — накопление на следующем кадре сбрасывается.
     let first = knee(raw_radiance);
-    let first_valid = all(abs(first) < vec3f(1.0e30));
+    let first_valid = hit.source != HIT_UNKNOWN && all(abs(first) < vec3f(1.0e30));
     let rays = select(1u, u32(frame.ssrtgi_quality.x), frame.ssrtgi_filter.z > 0.5);
     if rays == 1u {
-        if !first_valid { return vec4f(0.0); }
-        return vec4f(first, 1.0); // RGB reprojection runs on the completed fresh lattice.
+        if !first_valid { return ssrtgi_sample_output(vec4f(0.0)); }
+        if cube.weight>0.0 {return ssrtgi_sample_output(vec4f(mix(first,cube.light,cube.weight),1));}
+        return ssrtgi_sample_output(vec4f(first, 1.0)); // RGB reprojection runs on the completed fresh lattice.
     }
     var sum = select(vec3f(0.0), first, first_valid);
     var count = select(0.0, 1.0, first_valid);
@@ -522,14 +541,17 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
         // Distinct Cranley-Patterson offsets of the unchanged ray-zero STBN seed.
         let random = fract(u + f32(i) * vec2f(0.754877666, 0.569840296));
         let next_dir = hemisphere_direction(n_world, random);
-        let sample = knee(trace_gi_ray(p_view, n_world, next_dir, quality).radiance);
-        if all(abs(sample) < vec3f(1.0e30)) {
+        let next = trace_gi_ray(p_view, n_world, next_dir, quality);
+        let sample = knee(next.radiance);
+        if next.hit.source != HIT_UNKNOWN && all(abs(sample) < vec3f(1.0e30)) {
             sum += sample;
             count += 1.0;
         }
     }
-    if count == 0.0 { return vec4f(0.0); }
-    return vec4f(sum / count, 1.0);
+    if count == 0.0 { return ssrtgi_sample_output(vec4f(0.0)); }
+    let estimate=sum/count;
+    if cube.weight>0.0 {return ssrtgi_sample_output(vec4f(mix(estimate,cube.light,cube.weight),1));}
+    return ssrtgi_sample_output(vec4f(estimate, 1.0));
 }
 
 // Directional stage 3: sample a geometric hemisphere reconstructed from

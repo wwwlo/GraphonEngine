@@ -105,6 +105,18 @@ fn gsdf_binary_roundtrip_and_legacy_json_migration() {
     assert_eq!(loaded.texels, data.texels);
     assert_eq!(loaded.min, [-1.; 3]);
     assert!(loaded.signed);
+    // GSDB remains the editor's sparse on-disk encoding, distinct from
+    // the GPU baker GSDF0001 interchange. A near-band brick stays exact.
+    let mut mixed = data.clone();
+    mixed.texels[3] = 0x1000;
+    mixed.save_sparse(&path, 0.5).unwrap();
+    assert_eq!(&fs::read(&path).unwrap()[..4], b"GSDB");
+    let expanded = BakedSdfFile::load(&path).unwrap();
+    assert_eq!(&expanded.texels[..4], &mixed.texels[..4]);
+    assert_eq!(
+        expanded.texels[(31 * 32 * 32) * 4 + 3],
+        half::f16::from_f32(0.5).to_bits()
+    );
     let legacy = serde_json::to_vec(&data).unwrap();
     fs::write(&path, legacy).unwrap();
     assert_eq!(BakedSdfFile::load(&path).unwrap().resolution, 32);

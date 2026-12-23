@@ -6,6 +6,11 @@ use std::sync::{
     Arc, OnceLock,
 };
 
+// Match the exact bound arena, not the user preference or a pending CPU bake.
+fn ray_variant(triangles: bool, terrain: bool) -> usize {
+    usize::from(triangles) | (usize::from(terrain) << 1)
+}
+
 #[derive(Clone)]
 pub(crate) struct RayShader(Arc<RayShaderInner>);
 
@@ -13,7 +18,7 @@ struct RayShaderInner {
     device: Device,
     label: &'static str,
     source: String,
-    modules: [OnceLock<CompiledShader>; 2],
+    modules: [OnceLock<CompiledShader>; 4],
 }
 
 struct CompiledShader {
@@ -32,10 +37,10 @@ impl RayShader {
         }))
     }
 
-    fn compiled(&self, triangles: bool) -> &CompiledShader {
-        self.0.modules[usize::from(triangles)].get_or_init(|| {
+    fn compiled(&self, triangles: bool, terrain: bool) -> &CompiledShader {
+        self.0.modules[ray_variant(triangles, terrain)].get_or_init(|| {
             let start = std::time::Instant::now();
-            let source = resolve_ray_source(&self.0.source, triangles);
+            let source = resolve_ray_source_for(&self.0.source, triangles, terrain);
             let source = if triangles && crate::raytracing::hardware::available(&self.0.device) {
                 native_ray_source(source)
             } else {
@@ -48,7 +53,7 @@ impl RayShader {
                 source: ShaderSource::Wgsl(source.into()),
             });
             log::info!(
-                "RT shader {} triangles={triangles} hash={hash:016x}: {:.2} ms",
+                "RT shader {} triangles={triangles} terrain={terrain} hash={hash:016x}: {:.2} ms",
                 self.0.label,
                 start.elapsed().as_secs_f64() * 1000.0
             );
@@ -60,12 +65,13 @@ impl RayShader {
         })
     }
 
-    pub(crate) fn get(&self, triangles: bool) -> &wgpu::ShaderModule {
-        &self.compiled(triangles).module
+    /// Eager callers are strictly screen-space filtering/resolve, never ray traversal.
+    pub(crate) fn filter_module(&self) -> &wgpu::ShaderModule {
+        &self.compiled(false, false).module
     }
 
-    fn cache(&self, triangles: bool) -> Option<&PersistentRayCache> {
-        let compiled = self.compiled(triangles);
+    fn cache(&self, triangles: bool, terrain: bool) -> Option<&PersistentRayCache> {
+        let compiled = self.compiled(triangles, terrain);
         compiled
             .cache
             .get_or_init(|| PersistentRayCache::open(&self.0.device, compiled.hash))
@@ -78,9 +84,9 @@ impl RayShader {
 pub struct RayPipeline<P>(Arc<RayPipelineInner<P>>);
 
 struct RayPipelineInner<P> {
-    variants: [OnceLock<P>; 2],
-    queued: [AtomicBool; 2],
-    create: Box<dyn Fn(bool) -> P + Send + Sync>,
+    variants: [OnceLock<P>; 4],
+    queued: [AtomicBool; 4],
+    create: Box<dyn Fn(bool, bool) -> P + Send + Sync>,
     label: &'static str,
 }
 
@@ -91,7 +97,7 @@ impl<P> Clone for RayPipeline<P> {
 }
 
 impl<P> RayPipeline<P> {
-    fn new(label: &'static str, create: impl Fn(bool) -> P + Send + Sync + 'static) -> Self {
+    fn new(label: &'static str, create: impl Fn(bool, bool) -> P + Send + Sync + 'static) -> Self {
         Self(Arc::new(RayPipelineInner {
             variants: Default::default(),
             queued: Default::default(),
@@ -101,15 +107,19 @@ impl<P> RayPipeline<P> {
     }
 
     pub fn get(&self, triangles: bool) -> &P {
-        let slot = &self.0.variants[usize::from(triangles)];
+        self.get_for(triangles, true)
+    }
+
+    pub(crate) fn get_for(&self, triangles: bool, terrain: bool) -> &P {
+        let slot = &self.0.variants[ray_variant(triangles, terrain)];
         if let Some(pipeline) = slot.get() {
             return pipeline;
         }
         slot.get_or_init(|| {
             let start = std::time::Instant::now();
-            let pipeline = (self.0.create)(triangles);
+            let pipeline = (self.0.create)(triangles, terrain);
             log::info!(
-                "RT pipeline {} triangles={triangles}: {:.2} ms",
+                "RT pipeline {} triangles={triangles} terrain={terrain}: {:.2} ms",
                 self.0.label,
                 start.elapsed().as_secs_f64() * 1000.0
             );
@@ -117,24 +127,24 @@ impl<P> RayPipeline<P> {
         })
     }
 
-    pub fn is_ready(&self, triangles: bool) -> bool {
-        self.0.variants[usize::from(triangles)].get().is_some()
+    pub fn is_ready(&self, triangles: bool, terrain: bool) -> bool {
+        self.0.variants[ray_variant(triangles, terrain)].get().is_some()
     }
 }
 
 impl<P: Send + Sync + 'static> RayPipeline<P> {
     /// Queue a single worker per variant. First use joins the same OnceLock;
     /// never render with a lower-quality fallback just because compilation is pending.
-    pub(crate) fn prewarm(&self, triangles: bool) -> Option<std::thread::JoinHandle<()>> {
-        let index = usize::from(triangles);
-        if self.is_ready(triangles) || self.0.queued[index].swap(true, Ordering::AcqRel) {
+    pub(crate) fn prewarm(&self, triangles: bool, terrain: bool) -> Option<std::thread::JoinHandle<()>> {
+        let index = ray_variant(triangles, terrain);
+        if self.is_ready(triangles, terrain) || self.0.queued[index].swap(true, Ordering::AcqRel) {
             return None;
         }
         let pipeline = self.clone();
         match std::thread::Builder::new()
             .name(format!("rt-{}", self.0.label))
             .spawn(move || {
-                pipeline.get(triangles);
+                pipeline.get_for(triangles, terrain);
                 pipeline.0.queued[index].store(false, Ordering::Release);
             }) {
             Ok(worker) => Some(worker),
@@ -163,9 +173,9 @@ impl RayPipeline<ComputePipeline> {
             ("cs_trace", "proxy") => &[("PT_AUDIT_PAGE", 3.0)],
             _ => &[],
         };
-        Self::new(label, move |triangles| {
-            let module = shader.get(triangles);
-            let cache = shader.cache(triangles);
+        Self::new(label, move |triangles, terrain| {
+            let module = &shader.compiled(triangles, terrain).module;
+            let cache = shader.cache(triangles, terrain);
             let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
@@ -218,6 +228,11 @@ impl RayPipeline<RenderPipeline> {
         // SSRTGI work instrumentation is opt-in and only in the RGB trace pass.
         let audit = RuntimeKey::SsrtgiAudit.text();
         let page: &[(&str, f64)] = match (entry, audit.as_ref()) {
+            ("fs_gi_trace","ambient-hybrid-routes")=>&[("PT_AUDIT_PAGE",13.0)],
+            ("fs_gi_trace", "hybrid-routes") => &[("PT_AUDIT_PAGE", 10.0)],
+            ("fs_gi_trace", "hybrid-results") => &[("PT_AUDIT_PAGE", 11.0)],
+            ("fs_gi_trace", "hybrid-work") => &[("PT_AUDIT_PAGE", 12.0)],
+            ("fs_gi_trace", "ambient-cube") => &[("PT_AUDIT_PAGE", 9.0)],
             ("fs_gi_trace", "cascade-verify") => &[("PT_AUDIT_PAGE", 8.0)],
             ("fs_gi_trace", "cascade-coverage") => &[("PT_AUDIT_PAGE", 7.0)],
             ("fs_gi_trace", "cascade") => &[("PT_AUDIT_PAGE", 6.0)],
@@ -240,9 +255,9 @@ impl RayPipeline<RenderPipeline> {
                 })
             })
             .collect::<Vec<_>>();
-        Self::new(label, move |triangles| {
-            let module = shader.get(triangles);
-            let cache = shader.cache(triangles);
+        Self::new(label, move |triangles, terrain| {
+            let module = &shader.compiled(triangles, terrain).module;
+            let cache = shader.cache(triangles, terrain);
             let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
@@ -282,20 +297,26 @@ mod tests {
     fn rt_pipeline_lazy_prewarm_and_first_use_share_one_compilation() {
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = calls.clone();
-        let variants = RayPipeline::new("test", move |triangles| {
+        let variants = RayPipeline::new("test", move |triangles, terrain| {
             counter.fetch_add(1, Ordering::Relaxed);
-            usize::from(triangles)
+            ray_variant(triangles, terrain)
         });
-        assert!(!variants.is_ready(false) && !variants.is_ready(true));
-        let worker = variants.prewarm(true).unwrap();
-        assert_eq!(*variants.get(true), 1);
+        assert!(!variants.is_ready(false, false) && !variants.is_ready(true, false));
+        let worker = variants.prewarm(true, false).unwrap();
+        assert_eq!(*variants.get_for(true, false), 1);
         worker.join().unwrap();
-        assert!(variants.prewarm(true).is_none());
+        assert!(variants.prewarm(true, false).is_none());
         assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert!(!variants.is_ready(false));
-        assert_eq!(*variants.get(false), 0);
-        assert_eq!(*variants.get(false), 0);
+        assert!(!variants.is_ready(false, false));
+        assert_eq!(*variants.get_for(false, false), 0);
+        assert_eq!(*variants.get_for(false, false), 0);
         assert_eq!(calls.load(Ordering::Relaxed), 2);
+        // Same backend with a real, resident terrain field must never see the legacy program.
+        assert!(!variants.is_ready(false, true));
+        assert_eq!(*variants.get_for(false, true), 2);
+        assert_eq!(*variants.get_for(true, true), 3);
+        assert_eq!(*variants.get_for(false, false), 0);
+        assert_eq!(calls.load(Ordering::Relaxed), 4);
     }
 
     #[test]
@@ -394,9 +415,33 @@ mod tests {
                 } else {
                     &[false, true][..]
                 } {
-                    let _built = pipeline.get(triangles);
+                    for terrain in [false, true] { let _built = pipeline.get_for(triangles, terrain); }
                     println!("{entry}: native={native} triangles={triangles} {info:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn terrain_sdf_shader_program_follows_resident_geometry() {
+        let modules = [
+            include_str!("../../../../shaders/gi_trace.wgsl"),
+            include_str!("../../../../shaders/ssr_fallback.wgsl"),
+            include_str!("../../../../shaders/gtao.wgsl"),
+            include_str!("../../../../shaders/pathtrace.wgsl"),
+            include_str!("../../../../shaders/ambient_cube_update.wgsl"),
+            include_str!("../../../../shaders/world_cascade_update.wgsl"),
+        ];
+        for module in modules {
+            for terrain in [false, true] {
+                let src = resolve_ray_source_for(module, false, terrain);
+                let parsed = naga::front::wgsl::parse_str(&src)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&parsed).expect("terrain program validates");
+                let field_code = parsed.functions.iter().any(|(_, f)| f.name.as_deref() == Some("terrain_header_valid"));
+                assert_eq!(field_code, terrain, "an empty arena must not even compile field traversal");
+                assert!(src.contains(if terrain { "GE_TERRAIN_PROGRAM: bool = true" } else { "GE_TERRAIN_PROGRAM: bool = false" }));
             }
         }
     }

@@ -36,7 +36,7 @@ impl Aabb {
 /// Process-scoped experimental settings, shared by the CPU packer and all
 /// shaders importing the analytical proxy ABI. Disabled unless opted in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ProxyBvhOptions {
+pub struct ProxyBvhOptions {
     pub(crate) near_first: bool,
     pub(crate) sah: bool,
     pub(crate) threaded: bool,
@@ -44,7 +44,7 @@ pub(crate) struct ProxyBvhOptions {
 }
 
 impl ProxyBvhOptions {
-    pub(crate) fn runtime() -> Self {
+    pub fn runtime() -> Self {
         static OPTIONS: std::sync::OnceLock<ProxyBvhOptions> = std::sync::OnceLock::new();
         *OPTIONS.get_or_init(|| {
             let options = Self {

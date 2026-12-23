@@ -91,7 +91,7 @@ struct Frame {
     dither_ranks: array<vec4u, 256>, // 64x64 R8, four ranks per u32
     ssrtgi_trace: vec4f, // screen distance, thickness, coarse steps, refinement steps
     ssrtgi_quality: vec4f, // rays, fallback limit (0 off), intensity, radius multiplier
-    ssrtgi_filter: vec4f, // depth tolerance, normal power, RGB settings active, reserved
+    ssrtgi_filter: vec4f, // depth tolerance, normal power, mode (0 legacy/1 RGB/2 YCoCg/3 YCoCg static VP), world flags (1 exact Proxy cache, 2 Ambient Cube)
 }
 
 struct PointLight {

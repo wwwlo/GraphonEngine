@@ -2432,6 +2432,10 @@ impl FrameResources {
                     resource: rt.world_cascade.table.as_entire_binding(),
                 },
                 BindGroupEntry {
+                    binding: 14,
+                    resource: rt.ambient_cube.table.as_entire_binding(),
+                },
+                BindGroupEntry {
                     binding: 0,
                     resource: BindingResource::TextureView(radiance),
                 },

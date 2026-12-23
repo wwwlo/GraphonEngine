@@ -1,6 +1,8 @@
 //! Тесты stage: pt_scene_tests (ключи сцен) + tests_41c (блоки кастомных параметров) (этап R6: механический вынос без изменения логики).
 
 mod proxy_bvh;
+mod ycocg_switch;
+mod transparency_debug;
 
 #[test]
 fn camera_lod_changes_invalidate_only_affected_instance_records() {
@@ -457,6 +459,7 @@ mod pt_scene_tests {
             pt_denoise_enabled: true,
             pt_accum_enabled: true,
             gi_accum_enabled: true,
+            ssrtgi_ycocg_enabled: false,
             directional_gi_enabled: false,
             directional_gi: Default::default(),
             ssrtgi: Default::default(),
@@ -1235,6 +1238,33 @@ mod pt_scene_tests {
     /// gi_accum — последний vec4 uniform (после sky): x = вкл (SSRTGI
     /// активен И тогл накопления), y = сброс; не зависит от webray-флагов.
     #[test]
+    fn ambient_cube_routing_is_independent_and_proxy_only() {
+        let mut s = snap_with_cube(Mat4::IDENTITY);
+        s.gi_enabled = true;
+        s.indirect_enabled = false;
+        s.directional_gi_enabled = false;
+        s.probe_gi = false;
+        s.ray_backend = crate::raytracing::RayTracingBackend::Proxy;
+        s.ssrtgi.world_cascade = false;
+        s.ssrtgi.ambient_cube = true;
+        s.ssrtgi.proxy_fallback = true;
+        assert!(s.ambient_cube_active() && !s.world_cascade_active());
+        s.ssrtgi_ycocg_enabled = true;
+        assert!(s.ambient_cube_active());
+        s.ssrtgi.proxy_fallback = false;
+        assert!(!s.ambient_cube_active());
+        s.ssrtgi.proxy_fallback = true;
+        s.directional_gi_enabled = true;
+        assert!(!s.ambient_cube_active());
+        s.directional_gi_enabled = false;
+        s.probe_gi = true;
+        assert!(!s.ambient_cube_active());
+        s.probe_gi = false;
+        s.ray_backend = crate::raytracing::RayTracingBackend::SoftwareTriangles;
+        assert!(!s.ambient_cube_active());
+    }
+
+    #[test]
     fn ssrtgi_trace_only_history_invalidation_and_sanitization() {
         use super::super::{gi_scene_key, gi_sh_scene_key};
         use crate::snapshot::SsrtgiSettings;
@@ -1255,6 +1285,11 @@ mod pt_scene_tests {
         assert_ne!(gi_scene_key(&s), base_key, "projection changes reset RGB");
         (s.camera.view, s.camera.proj) = original;
         assert!(!d.world_cascade);
+        // Old settings must be backwards compatible: opt-in, finite units, no implicit proxy enable.
+        assert!(!d.ambient_cube);
+        assert_eq!(d.ambient_cube_near, 3.0);
+        let invalid = crate::snapshot::SsrtgiSettings { ambient_cube_near: f32::NAN, ..d };
+        assert_eq!(invalid.sanitized().ambient_cube_near, 3.0);
         for quality in [
             SsrtgiSettings {
                 world_cascade: true,
@@ -1527,8 +1562,12 @@ mod pt_scene_tests {
             );
             assert_eq!(
                 u[params_y] as u32,
-                view.mode(),
-                "{}: params.y ≠ mode",
+                if view.category() == crate::debug_view::DebugCategory::Transparency {
+                    0 // This view captures the normal shaded scene at an earlier pass boundary.
+                } else {
+                    view.mode()
+                },
+                "{}: wrong scene shading mode",
                 view.as_str()
             );
         }

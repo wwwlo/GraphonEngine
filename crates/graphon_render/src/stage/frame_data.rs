@@ -822,7 +822,7 @@ pub(crate) fn build_frame_uniform(
     v4(
         &mut u,
         snapshot.time_s,
-        snapshot.debug_view.mode() as f32,
+        snapshot.debug_view.scene_view().mode() as f32,
         snapshot.exposure,
         num_lights as f32,
     );
@@ -1229,11 +1229,15 @@ pub(crate) fn build_frame_uniform(
         ssrtgi.depth_tolerance,
         ssrtgi.normal_sensitivity,
         if !planar && snapshot.ssrtgi_rgb_active() {
-            1.0
+            if snapshot.ssrtgi_ycocg_enabled {
+                if view_proj == prev_view_proj { 3.0 } else { 2.0 }
+            } else { 1.0 }
         } else {
             0.0
         },
-        if !planar && snapshot.world_cascade_active() {
+        if !planar && snapshot.ambient_cube_active() {
+            if snapshot.world_cascade_active() { 3.0 } else { 2.0 }
+        } else if !planar && snapshot.world_cascade_active() {
             1.0
         } else {
             0.0
@@ -2099,7 +2103,13 @@ pub(crate) fn gi_proxy_key(snapshot: &RenderSnapshot) -> u64 {
             gi_key_mix(&mut key, value.to_bits() as u64);
         }
         if instance.mesh != MeshId::SPHERE {
-            gi_key_mix(&mut key, snapshot.meshes.asset(instance.mesh).generation);
+            let asset=snapshot.meshes.asset(instance.mesh);
+            gi_key_mix(&mut key,asset.generation);
+            if !material.forward && super::terrain_sdf::terrain_name(&asset.name) {
+                for value in [instance.object_id,instance.transparent as u64,material.shader,material.sg_params_key,
+                    material.sg_statics_key,material.tess.is_some() as u64,(!instance.morph_weights.is_empty()) as u64,
+                    instance.lod_override.unwrap_or(0) as u64] {gi_key_mix(&mut key,value);}
+            }
         }
     }
     key
@@ -2136,6 +2146,53 @@ pub(crate) fn build_gi_scene_with_options(
     snapshot: &RenderSnapshot,
     options: bvh::ProxyBvhOptions,
 ) -> (Vec<f32>, bvh::ProxyBvhStats, f32) {
+    build_gi_scene_with_terrain(snapshot, options, None)
+}
+
+/// Typed terrain is part of the same arena and draw-time BVH, not a second renderer.
+pub(super) fn build_gi_scene_with_terrain(
+    snapshot: &RenderSnapshot,
+    options: bvh::ProxyBvhOptions,
+    terrain: Option<&super::terrain_sdf::Prepared>,
+) -> (Vec<f32>, bvh::ProxyBvhStats, f32) {
+    build_gi_proxy_sections(snapshot,options,terrain,true)
+}
+
+/// When `inline` is false the returned prefix/suffix omit the immutable SDF payload,
+/// while all pointers address its final resident position. No CPU copy on material rebuild.
+pub(super) fn build_gi_proxy_sections(
+    snapshot: &RenderSnapshot, options:bvh::ProxyBvhOptions,
+    terrain:Option<&super::terrain_sdf::Prepared>,inline:bool,
+)->(Vec<f32>,bvh::ProxyBvhStats,f32) {
+    pack_gi_proxies(snapshot, options, terrain, inline, None)
+}
+
+/// Attribution is emitted exactly where geometry is emitted, including multiple tiles/OBBs per object.
+/// Do not encode identity in material floats: scene object IDs occupy all 64 bits.
+pub(super) fn pack_gi_proxies(
+    snapshot: &RenderSnapshot, options: bvh::ProxyBvhOptions, terrain: Option<&super::terrain_sdf::Prepared>,
+    inline: bool, object_ids: Option<&mut Vec<[u32; 2]>>,
+) -> (Vec<f32>, bvh::ProxyBvhStats, f32) {
+    pack_proxy_range(snapshot, options, terrain, inline, object_ids, 0..snapshot.instances.len(), None, true)
+}
+
+/// Populated only by a consumer retaining independent static and dynamic records.
+#[derive(Default)]
+pub(super) struct ProxyPackingMetadata {
+    pub bounds: Vec<Aabb>,
+    pub owners: Vec<usize>,
+}
+
+/// Restrict packing to the requested source slots. A dynamic update of one instance
+/// reuses the canonical packer and all its format/geometry rules, not a second ABI.
+pub(super) fn pack_proxy_range(
+    snapshot: &RenderSnapshot, options: bvh::ProxyBvhOptions, terrain: Option<&super::terrain_sdf::Prepared>,
+    inline: bool, mut object_ids: Option<&mut Vec<[u32; 2]>>, source_range: std::ops::Range<usize>,
+    mut metadata: Option<&mut ProxyPackingMetadata>, build_hierarchy: bool,
+) -> (Vec<f32>, bvh::ProxyBvhStats, f32) {
+    let mut box_ids = Vec::new();
+    let mut box_owners = Vec::new();
+    let object_words = |id:u64| [id as u32,(id>>32) as u32];
     // ID прокси — индекс его AABB в BVH и записи в упакованном буфере.
     // Держим отдельные списки AABB: сферы (включая Forward) идут перед
     // боксами независимо от порядка инстансов в снимке сцены.
@@ -2145,29 +2202,13 @@ pub(crate) fn build_gi_scene_with_options(
     let mut box_mats: Vec<[f32; 4]> = Vec::new();
     let mut sphere_aabbs: Vec<Aabb> = Vec::new();
     let mut box_aabbs: Vec<Aabb> = Vec::new();
+    let mut typed_offsets:Vec<(usize,u32)>=Vec::new();
 
     // Материальная тройка прокси (webray-материалы, 2026-09-24):
     // [albedo, metal], [albedo·emissive, transmission], [roughness, ior, 0, 0]
     // (emissive = albedo × интенсивность, как пишет GBuffer-пасс).
-    let material_of = |inst: &InstanceSnapshot| {
-        (
-            [
-                inst.material.albedo.x,
-                inst.material.albedo.y,
-                inst.material.albedo.z,
-                inst.material.metalness,
-            ],
-            [
-                inst.material.albedo.x * inst.material.emissive_intensity,
-                inst.material.albedo.y * inst.material.emissive_intensity,
-                inst.material.albedo.z * inst.material.emissive_intensity,
-                inst.material.transmission,
-            ],
-            [inst.material.roughness, inst.material.ior, 0.0, 0.0],
-        )
-    };
-
-    for inst in snapshot.instances.iter() {
+    for instance_index in source_range.clone() {
+        let inst = &snapshot.instances[instance_index];
         // Секции (41c): прокси — один на объект, дубли секций пропускаются.
         if !inst.material.base_pass || (inst.sectioned && inst.section != 0) {
             continue;
@@ -2175,10 +2216,12 @@ pub(crate) fn build_gi_scene_with_options(
         if inst.mesh != MeshId::SPHERE {
             continue;
         }
-        let (mat, em, ext) = material_of(inst);
+        let [mat, em, ext] = proxy_material_words(inst);
         let c = (inst.model.w_axis).truncate();
         let r = inst.model.x_axis.length();
         spheres.push([c.x, c.y, c.z, r]);
+        if let Some(v) = metadata.as_deref_mut() { v.owners.push(instance_index); }
+        if let Some(v) = object_ids.as_deref_mut() { v.push(object_words(inst.object_id)); }
         sphere_mats.push(mat);
         sphere_mats.push(em);
         sphere_mats.push(ext);
@@ -2188,7 +2231,8 @@ pub(crate) fn build_gi_scene_with_options(
         });
     }
 
-    for inst in snapshot.instances.iter() {
+    for instance_index in source_range {
+        let inst = &snapshot.instances[instance_index];
         // Секции (41c): прокси — один на объект, дубли секций пропускаются.
         if !inst.material.base_pass || (inst.sectioned && inst.section != 0) {
             continue;
@@ -2199,7 +2243,7 @@ pub(crate) fn build_gi_scene_with_options(
         if inst.mesh == MeshId::SPHERE {
             continue;
         }
-        let (mat, em, ext) = material_of(inst);
+        let [mat, em, ext] = proxy_material_words(inst);
         // Э6 v2: forward-геометрия (листва, render_path=Forward) — не набор
         // k-OBB/AABB, а одна bounds-сфера в сферной секции (приём существующего
         // proxies.wgsl): крона окклюдирует GI/PT-лучи аналитической сферой.
@@ -2220,6 +2264,8 @@ pub(crate) fn build_gi_scene_with_options(
                 .max(inst.model.z_axis.length());
             let r = r_local * scale_max;
             spheres.push([center.x, center.y, center.z, r]);
+            if let Some(v) = metadata.as_deref_mut() { v.owners.push(instance_index); }
+        if let Some(v) = object_ids.as_deref_mut() { v.push(object_words(inst.object_id)); }
             sphere_mats.push(mat);
             sphere_mats.push(em);
             sphere_mats.push(ext);
@@ -2230,6 +2276,18 @@ pub(crate) fn build_gi_scene_with_options(
             continue;
         }
         let asset = snapshot.meshes.asset(inst.mesh);
+        if let Some((prepared,tiles))=terrain.and_then(|p|p.owners.get(&(instance_index as u32)).map(|tiles|(p,tiles))) {
+            for &tile_index in tiles {
+                let tile=&prepared.field.tiles[tile_index];
+                typed_offsets.push((boxes.len()+1,tile.start));
+                boxes.extend([[tile.min[0],tile.min[1],tile.min[2],-1.0],[tile.max[0],tile.max[1],tile.max[2],0.0],[0.;4],[0.;4]]);
+                box_aabbs.push(Aabb{min:tile.min,max:tile.max});
+                box_mats.extend([mat,em,ext]);
+                if metadata.is_some() { box_owners.push(instance_index); }
+            if object_ids.is_some() { box_ids.push(object_words(inst.object_id)); }
+            }
+            continue;
+        }
         // k-OBB прокси (из TriBvh меша): инстанс разворачивается в k коробок
         // вместо одной. Пустой список — fallback на единый AABB меша
         // (процедурные меши без BVH) — тот же объём, что и раньше.
@@ -2303,14 +2361,19 @@ pub(crate) fn build_gi_scene_with_options(
             box_mats.push(mat);
             box_mats.push(em);
             box_mats.push(ext);
+            if metadata.is_some() { box_owners.push(instance_index); }
+            if object_ids.is_some() { box_ids.push(object_words(inst.object_id)); }
             box_aabbs.push(aabb);
         }
     }
 
+    if let Some(v) = object_ids { v.append(&mut box_ids); }
     let mut aabbs = sphere_aabbs;
     aabbs.extend(box_aabbs);
     let start = std::time::Instant::now();
-    let tree = if options == bvh::ProxyBvhOptions::default() {
+    let tree = if !build_hierarchy {
+        bvh::FlatBvh { nodes: Vec::new(), stats: Default::default() }
+    } else if options == bvh::ProxyBvhOptions::default() {
         bvh::build(&aabbs)
     } else {
         bvh::build_proxy(&aabbs, options)
@@ -2326,16 +2389,41 @@ pub(crate) fn build_gi_scene_with_options(
     // (интерьер 2 vec4, лист 4), из заголовка её не вывести — пишем явно.
     v.push(0.0);
     v.extend(spheres.iter().flat_map(|s| s.iter().copied()));
+    let payload_base=1+spheres.len()+boxes.len()+tree.nodes.len();
+    for (index,relative) in typed_offsets {boxes[index][3]=(payload_base+relative as usize) as f32;}
     v.extend(boxes.iter().flat_map(|b| b.iter().copied()));
     v.extend(tree.nodes.iter().flat_map(|n| n.iter().copied()));
-    v[3] = (v.len() / 4) as f32;
+    if let Some(p)=terrain.filter(|_|inline) {v.extend_from_slice(p.field.words.as_flattened());}
+    v[3] = (payload_base+terrain.map_or(0,|p|p.field.words.len())) as f32;
     v.extend(
         sphere_mats
             .iter()
             .chain(box_mats.iter())
             .flat_map(|m| m.iter().copied()),
     );
+    if let Some(meta) = metadata {
+        meta.bounds = aabbs;
+        meta.owners.append(&mut box_owners);
+    }
     (v, tree.stats, bvh_ms)
+}
+
+pub(super) fn proxy_material_words(inst: &InstanceSnapshot) -> [[f32; 4]; 3] {
+        [
+            [
+                inst.material.albedo.x,
+                inst.material.albedo.y,
+                inst.material.albedo.z,
+                inst.material.metalness,
+            ],
+            [
+                inst.material.albedo.x * inst.material.emissive_intensity,
+                inst.material.albedo.y * inst.material.emissive_intensity,
+                inst.material.albedo.z * inst.material.emissive_intensity,
+                inst.material.transmission,
+            ],
+            [inst.material.roughness, inst.material.ior, 0.0, 0.0],
+        ]
 }
 
 /// Отбор огней в атлас точечных теней (38d): отмеченные cast_shadows,

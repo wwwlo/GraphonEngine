@@ -3,7 +3,625 @@ use crate::bvh::ProxyBvhOptions;
 use crate::mesh::{MeshId, MeshLibrary};
 use glam::{Mat4, Vec3};
 use std::sync::Arc;
-use wgpu::{BufferUsages, util::DeviceExt};
+use wgpu::{util::DeviceExt, BufferUsages};
+
+fn terrain_fixture() -> crate::snapshot::RenderSnapshot {
+    let mut lib = MeshLibrary::procedural();
+    let mut vertices = Vec::new();
+    for p in [[-17., 0., -17.], [-17., 0., 17.], [17., 2., -17.]] {
+        let mut v = [0.; 16];
+        v[..3].copy_from_slice(&p);
+        v[4] = 1.;
+        vertices.push(v);
+    }
+    let geo = crate::mesh::CpuMesh {
+        vertices,
+        indices: vec![0, 1, 2],
+    };
+    let terrain = lib.push("file:fixture.blend#_Terrain.004".into(), geo.clone());
+    let water = lib.push("file:fixture.blend#Water".into(), geo);
+    let mut s = snap_with(Arc::new(lib), terrain, Mat4::IDENTITY);
+    let terrain = s.instances[0].clone();
+    let mut water_source = terrain.clone();
+    water_source.mesh = water;
+    water_source.model = Mat4::from_translation(Vec3::new(60., 0., 0.));
+    water_source.object_id = 12;
+    water_source.material.albedo = Vec3::new(0.125, 0.5, 0.25);
+    let mut sphere = water_source.clone();
+    sphere.mesh = MeshId::SPHERE;
+    sphere.object_id = 13;
+    sphere.model = Mat4::from_translation(Vec3::new(90., 0., 0.));
+    s.instances = vec![terrain, water_source, sphere].into();
+    s
+}
+
+#[test]
+fn hybrid_provenance_matches_every_terrain_tile_and_preserves_legacy_bytes() {
+    use super::super::{frame_data, terrain_sdf::TerrainCache};
+    let mut scene = terrain_fixture();
+    let mut instances = scene.instances.iter().cloned().collect::<Vec<_>>();
+    instances[0].object_id = 0xffc0_0001_7f80_0001;
+    instances[1].object_id = 7;
+    // The true sphere is declared last but packs before all OBBs/terrain.
+    assert_eq!(instances[2].mesh, MeshId::SPHERE);
+    instances[2].object_id = 0xffff_ffff_0123_4567;
+    scene.instances=instances.into();
+    let mut cache=TerrainCache::default();
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(8);
+    while cache.prepared.is_none(){
+        cache.update(&scene, 1, true, &Default::default());
+        assert!(std::time::Instant::now()<deadline,"{:?}", cache.status);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let field=cache.prepared.as_ref().unwrap();
+    let mut owners=Vec::new();
+    let (a,_,_)=frame_data::pack_gi_proxies(&scene,Default::default(),Some(field),true,Some(&mut owners));
+    let (b,_,_)=frame_data::build_gi_proxy_sections(&scene,Default::default(),Some(field),true);
+    assert_eq!(super::super::f32_bytes(&a),super::super::f32_bytes(&b));
+    assert_eq!(owners[0],[0x0123_4567,0xffff_ffff]);
+    let n=field.owners.get(&0).unwrap().len();
+    assert!(n>1);
+    assert!(owners[1..=n].iter().all(|id|*id==[0x7f80_0001,0xffc0_0001]));
+    assert_eq!(owners.last(),Some(&[7,0]));
+    let legacy_key=frame_data::gi_proxy_key(&scene);
+    scene.instances[2].object_id^=0x1000_0000_0000_0000;
+    assert_eq!(legacy_key,frame_data::gi_proxy_key(&scene),"do not invalidate legacy GI material geometry on a pure sphere identity change");
+    let mut ids=Vec::new();
+    let (c,_,_)=frame_data::pack_gi_proxies(&scene,Default::default(),Some(field),true,Some(&mut ids));
+    assert_eq!(super::super::f32_bytes(&c),super::super::f32_bytes(&a));
+    assert_ne!(ids[0],owners[0]);
+}
+
+#[test]
+fn clipmap_source_changes_only_dirty_the_old_and_new_world_footprints() {
+    use super::super::terrain_sdf::TerrainCache;
+    let mut scene = terrain_fixture();
+    let mut instances = scene.instances.iter().cloned().collect::<Vec<_>>();
+    let mut second = instances[0].clone();
+    second.object_id = 71;
+    second.model = Mat4::from_translation(Vec3::new(2048., 0., 0.));
+    instances.push(second);
+    scene.instances = instances.into();
+    let mut cache = TerrainCache::default();
+    let deformed = Default::default();
+    cache.update(&scene, 1, true, &deformed);
+    let initial_epoch = cache.generation();
+    let mut moved = scene.instances.iter().cloned().collect::<Vec<_>>();
+    moved[0].model = Mat4::from_translation(Vec3::new(128., 0., 0.));
+    scene.instances = moved.into();
+    cache.update(&scene, 2, true, &deformed);
+    let delta = cache
+        .dirty_bounds()
+        .expect("old and new conservative bounds");
+    assert_eq!(delta.len(), 2);
+    assert!(delta.iter().all(|(lo, hi)| lo[0] < 200. && hi[0] < 200.));
+    assert_ne!(initial_epoch, cache.generation());
+    assert!(cache.prepared.is_none());
+    let moved_epoch = cache.generation();
+    cache.update(&scene, 3, true, &deformed);
+    assert_eq!(
+        cache.generation(),
+        moved_epoch,
+        "a nonterrain change is not a geometry edit"
+    );
+    scene.scene_serial += 1;
+    cache.update(&scene, 3, true, &deformed);
+    assert_ne!(
+        cache.generation(),
+        moved_epoch,
+        "a new world may reuse all object IDs"
+    );
+    assert!(
+        cache.dirty_bounds().is_none(),
+        "scene change must reject old pages"
+    );
+}
+
+#[test]
+fn clipmap_camera_only_and_unrelated_mesh_edits_do_not_rescan_terrain_membership() {
+    use super::super::terrain_sdf::TerrainCache;
+    use crate::snapshot::{FoliageSnapshot, InstanceChange};
+    let mut s = terrain_fixture();
+    let mut cache = TerrainCache::default();
+    let mut stamp =
+        |s: &mut crate::snapshot::RenderSnapshot, rev: u64, events: Vec<InstanceChange>| {
+            s.foliage = FoliageSnapshot::new(&s.instances, Arc::default())
+                .with_instance_changes(rev, events);
+            let token = cache.source_key(s, None);
+            cache.update(s, token, true, &Default::default());
+            token
+        };
+    let a = stamp(&mut s, 1, vec![]);
+    let b = stamp(&mut s, 2, vec![]);
+    assert_eq!(a, b, "a camera frame must not rescan all instances");
+    let evt = |index| InstanceChange {
+        index,
+        object_id: 0,
+        flags: InstanceChange::TRANSFORM,
+    };
+    assert_eq!(
+        a,
+        stamp(&mut s, 3, vec![evt(1)]),
+        "moving water should not rescan terrain"
+    );
+    let c = stamp(&mut s, 4, vec![evt(0)]);
+    assert_ne!(
+        a, c,
+        "check actual model/source if a terrain owner was touched"
+    );
+    assert_ne!(
+        c,
+        stamp(&mut s, 8, vec![]),
+        "a gap in the source journal is fail-closed"
+    );
+}
+
+#[test]
+fn clipmap_cpu_source_survives_typed_arena_budget_rejection() {
+    let s = terrain_fixture();
+    let mut cache = super::super::terrain_sdf::TerrainCache::default();
+    cache.request_proxy(true);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while cache.prepared.is_none() {
+        cache.update(&s, 11, true, &Default::default());
+        assert!(std::time::Instant::now() < deadline, "{:?}", cache.status);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(cache.typed().is_some());
+    cache.reject_proxy("simulated ray arena capacity refusal".into());
+    assert!(cache.prepared.is_some() && cache.typed().is_none() && !cache.status.ready);
+    cache.request_proxy(false);
+    cache.update(&s, 11, true, &Default::default());
+    assert!(cache.prepared.is_some() && cache.typed().is_none());
+    cache.request_proxy(true);
+    assert!(cache.typed().is_some() && !cache.status.ready);
+}
+
+#[test]
+#[ignore = "requires a physical GPU; run serially with runtime overrides unset"]
+fn clipmap_live_no_ray_consumer_hot_switch_no_terrain_and_abort_gpu() {
+    use crate::stage::SdfClipmapPhase as Phase;
+    use graphon_runtime_config::{Key, Overrides, Value};
+    let mut prefs = Overrides::default();
+    let runtime = graphon_runtime_config::install_editor(&prefs);
+    assert!(Key::SdfClipmap.external().is_none() && Key::TerrainSdf.external().is_none());
+    let mut live = |key: Key, on| {
+        prefs.set(key, Value::Bool(on)).unwrap();
+        runtime.apply_live(key, &prefs);
+        assert_eq!(key.enabled(), on);
+    };
+    let mut s = terrain_fixture();
+    s.gi_enabled = false;
+    s.ssr_enabled = false;
+    s.indirect_enabled = false;
+    s.ssao.enabled = false;
+    s.shadows.contact.enabled = false;
+    s.debug_view = crate::DebugView::Final;
+    assert!(!super::super::needs_gi_proxies(&s));
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let a = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .unwrap();
+    assert!(matches!(
+        a.get_info().device_type,
+        wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+    ));
+    let (d, q) = pollster::block_on(a.request_device(&wgpu::DeviceDescriptor {
+        required_limits: graphon_gfx::desktop_limits(&a),
+        ..Default::default()
+    }))
+    .unwrap();
+    let fmt = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let size = (96, 64);
+    let dst = d.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: fmt,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = dst.create_view(&Default::default());
+    let mut r = crate::Renderer::new(&d, fmt, size, 1.);
+    let submit = |r: &mut crate::Renderer, s: &crate::snapshot::RenderSnapshot| {
+        q.submit(r.render_batched(&d, &q, s, &view, size, false));
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    };
+    live(Key::SdfClipmap, false);
+    submit(&mut r, &s);
+    assert_eq!(r.sdf_clipmap_status().phase, Phase::Disabled);
+    assert!(r.sdf_clipmap_diagnostics().is_none());
+    live(Key::SdfClipmap, true);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        submit(&mut r, &s);
+        assert!(!r.terrain_sdf_status().ready && !r.resources.terrain_sdf_published);
+        if r.sdf_clipmap_status().phase == Phase::Active {
+            break;
+        }
+        assert_eq!(
+            r.sdf_clipmap_status().phase,
+            Phase::Preparing,
+            "{:?}",
+            r.sdf_clipmap_status()
+        );
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let status = r.sdf_clipmap_status();
+    assert_eq!(status.field_bytes, 12 << 20);
+    assert_eq!(status.owned_terrain_bytes, status.terrain_payload_bytes);
+    assert!(status.owned_terrain_bytes > 0 && status.frame.built == 8);
+    let (_, fields) = r.sdf_clipmap_diagnostics().unwrap();
+    assert!(fields
+        .iter()
+        .all(|t| t.format() == wgpu::TextureFormat::R16Float && t.width() == 128));
+    let actual = clipmap_gpu_resident_counts(&d, &q, &r);
+    assert_eq!(actual, r.sdf_clipmap_status().frame.resident_by_level);
+    let discarded = r.render_batched(&d, &q, &s, &view, size, false);
+    assert_eq!(r.sdf_clipmap_status().frame.resident, 16);
+    assert_eq!(
+        clipmap_gpu_resident_counts(&d, &q, &r),
+        actual,
+        "encoding is not submission"
+    );
+    drop(discarded);
+    r.abort_frame();
+    assert!(r.sdf_clipmap_diagnostics().is_none());
+    submit(&mut r, &s);
+    assert_eq!(
+        r.sdf_clipmap_status().frame.resident,
+        8,
+        "aborted work must not be published"
+    );
+    assert_eq!(
+        clipmap_gpu_resident_counts(&d, &q, &r),
+        r.sdf_clipmap_status().frame.resident_by_level
+    );
+    // Transition to/from the existing P0.2 ray arena without resetting a single cached
+    // brick. Allocation bytes of a borrowed source must not be charged twice.
+    s.gi_enabled = true;
+    s.probe_gi = false;
+    live(Key::TerrainSdf, true);
+    submit(&mut r, &s);
+    assert!(r.terrain_sdf_status().ready && r.resources.terrain_sdf_published);
+    assert_eq!(r.sdf_clipmap_status().owned_terrain_bytes, 0);
+    assert_eq!(r.sdf_clipmap_status().frame.resident, 16);
+    assert_eq!(
+        clipmap_gpu_resident_counts(&d, &q, &r),
+        r.sdf_clipmap_status().frame.resident_by_level
+    );
+    live(Key::TerrainSdf, false);
+    s.gi_enabled = false;
+    submit(&mut r, &s);
+    assert!(!r.terrain_sdf_status().ready && !r.resources.terrain_sdf_published);
+    assert!(r.sdf_clipmap_status().owned_terrain_bytes > 0);
+    assert_eq!(r.sdf_clipmap_status().frame.resident, 24);
+    assert_eq!(
+        clipmap_gpu_resident_counts(&d, &q, &r),
+        r.sdf_clipmap_status().frame.resident_by_level
+    );
+    live(Key::SdfClipmap, false);
+    submit(&mut r, &s);
+    assert_eq!(r.sdf_clipmap_status().cache_bytes, 0);
+    assert!(r.sdf_clipmap_diagnostics().is_none());
+    live(Key::SdfClipmap, true);
+    let mut cooked_without_terrain = s.instances.iter().cloned().collect::<Vec<_>>();
+    cooked_without_terrain.remove(0);
+    s.instances = cooked_without_terrain.into();
+    submit(&mut r, &s);
+    assert_eq!(r.sdf_clipmap_status().phase, Phase::NoTerrain);
+    assert_eq!(r.sdf_clipmap_status().cache_bytes, 0);
+    live(Key::SdfClipmap, false);
+    submit(&mut r, &s);
+    assert!(r.sdf_clipmap_diagnostics().is_none());
+}
+
+/// Independent count of accessible world bricks in the *GPU* buffers, not the
+/// scheduler's prediction. A matching generation alone does not establish residency.
+fn clipmap_gpu_resident_counts(d: &wgpu::Device, q: &wgpu::Queue, r: &crate::Renderer) -> [u32; 3] {
+    let (b, _) = r.sdf_clipmap_diagnostics().unwrap();
+    let nt = b.tags.size();
+    let ne = b.expected.size();
+    let read = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 64 + nt + ne,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = d.create_command_encoder(&Default::default());
+    enc.copy_buffer_to_buffer(b.params, 0, &read, 0, 64);
+    enc.copy_buffer_to_buffer(b.tags, 0, &read, 64, nt);
+    enc.copy_buffer_to_buffer(b.expected, 0, &read, 64 + nt, ne);
+    q.submit([enc.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    read.slice(..)
+        .map_async(wgpu::MapMode::Read, move |v| tx.send(v).unwrap());
+    d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    rx.recv().unwrap().unwrap();
+    let m = read.slice(..).get_mapped_range().unwrap();
+    let words = m
+        .chunks_exact(4)
+        .map(|p| u32::from_le_bytes(p.try_into().unwrap()))
+        .collect::<Vec<_>>();
+    drop(m);
+    read.unmap();
+    let mut count = [0; 3];
+    if words[12] == 0 {
+        return count;
+    }
+    for slot in 0..12288 {
+        let l = slot / 4096;
+        let cell = [slot & 15, (slot >> 4) & 15, (slot >> 8) & 15];
+        let off = 16 + slot * 4;
+        let tag = &words[off..off + 4];
+        if tag[3] != 0
+            && tag[3] == words[16 + 12288 * 4 + slot]
+            && (0..3).all(|a| {
+                let p = tag[a] as i32;
+                let lo = words[l * 4 + a] as i32;
+                (lo..lo + 16).contains(&p) && p.rem_euclid(16) as usize == cell[a]
+            })
+        {
+            count[l] += 1;
+        }
+    }
+    count
+}
+
+#[test]
+fn terrain_sdf_packed_arena_preserves_unrelated_sphere_obb_and_triangle_header() {
+    let s = terrain_fixture();
+    let opt = ProxyBvhOptions::default();
+    let old = super::super::build_gi_scene_with_options(&s, opt).0;
+    let field = super::super::terrain_sdf::prepare_for_test(&s).unwrap();
+    let new = super::super::build_gi_scene_with_terrain(&s, opt, Some(&field)).0;
+    assert_eq!(field.owners.len(), 1);
+    assert_eq!(field.replaced_obbs, 1);
+    assert_eq!((old[0], old[1]), (1., 2.));
+    assert_eq!(new[0], 1.);
+    assert_eq!(new[1] as usize, 1 + field.field.tiles.len());
+    assert_eq!(slot(&old, 1), slot(&new, 1)); // nonterrain sphere
+    let water = 2 + field.field.tiles.len() * 4;
+    assert_eq!(
+        &old[(2 + 4) * 4..(2 + 8) * 4],
+        &new[water * 4..(water + 4) * 4]
+    ); // unchanged Water OBB
+    assert_eq!(&old[old.len() - 12..], &new[new.len() - 12..]);
+    let mat = new[3] as usize;
+    let start = 1 + new[0] as usize + 4 * new[1] as usize + 2 * new[2] as usize;
+    assert_eq!(mat - start, field.field.words.len());
+    let split = super::super::build_gi_proxy_sections(&s, opt, Some(&field), false).0;
+    assert_eq!(&split[..4 * start], &new[..4 * start]);
+    assert_eq!(&split[4 * start..], &new[4 * mat..]);
+    assert_eq!(split.len() + 4 * field.field.words.len(), new.len());
+    for (i, tile) in field.field.tiles.iter().enumerate() {
+        assert_eq!(slot(&new, 2 + 4 * i)[3], -1.);
+        assert_eq!(
+            slot(&new, 3 + 4 * i)[3] as usize,
+            start + tile.start as usize
+        );
+    }
+    assert_eq!(4 * (mat + 3 * (new[0] + new[1]) as usize), new.len());
+}
+
+#[test]
+fn terrain_sdf_async_replacement_is_fail_closed_across_bake_invalidation_and_budget_rejection() {
+    use super::super::terrain_sdf::TerrainCache;
+    let mut scene = terrain_fixture();
+    let disabled = std::collections::HashSet::new();
+    let mut cache = TerrainCache::default();
+    cache.update(&scene, 1, true, &disabled);
+    assert!(cache.status.pending && !cache.status.ready && cache.prepared.is_none());
+    // A render snapshot changes before the first result is consumed.
+    let mut moved = scene.instances.iter().cloned().collect::<Vec<_>>();
+    moved[0].model = Mat4::from_translation(Vec3::new(192., 0., 0.));
+    scene.instances = moved.into();
+    cache.update(&scene, 2, true, &disabled);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while cache.prepared.is_none() && std::time::Instant::now() < deadline {
+        cache.update(&scene, 2, true, &disabled);
+        assert!(cache.status.reason.is_none(), "{:?}", cache.status);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let field = cache.prepared.as_ref().unwrap();
+    assert!(
+        field.field.tiles.iter().all(|t| t.min[0] > 100.),
+        "superseded generation leaked"
+    );
+    assert!(!cache.status.ready, "CPU completion is not GPU publication");
+    cache.reject("simulated device budget".into());
+    cache.update(&scene, 2, true, &disabled);
+    assert!(!cache.status.ready && !cache.status.pending && cache.prepared.is_none());
+    assert_eq!(
+        super::super::build_gi_scene_with_terrain(
+            &scene,
+            Default::default(),
+            cache.prepared.as_ref()
+        )
+        .0,
+        super::super::build_gi_scene_with_options(&scene, Default::default()).0
+    );
+    cache.update(&scene, 2, false, &disabled);
+    assert!(cache.prepared.is_none() && !cache.status.ready);
+}
+
+#[test]
+#[ignore = "requires a physical GPU"]
+fn terrain_sdf_gpu_proxy_consumers_match_independent_ramp_and_hole() {
+    let s = terrain_fixture();
+    let opt = ProxyBvhOptions::default();
+    let field = super::super::terrain_sdf::prepare_for_test(&s).unwrap();
+    let arena = super::super::build_gi_scene_with_terrain(&s, opt, Some(&field)).0;
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        ..Default::default()
+    }))
+    .unwrap();
+    assert!(matches!(
+        adapter.get_info().device_type,
+        wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+    ));
+    let (d, q) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let buffer = || {
+        d.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 64,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        })
+    };
+    let (a, b) = (buffer(), buffer());
+    let mut residency = super::super::terrain_sdf::TerrainCache::default();
+    residency.prepared = Some(super::super::terrain_sdf::prepare_for_test(&s).unwrap());
+    assert!(residency.needs_payload(&a, 16));
+    residency.published(&a, 16);
+    assert!(!residency.needs_payload(&a, 16));
+    assert!(residency.needs_payload(&a, 32) && residency.needs_payload(&b, 16));
+    residency.revision += 1;
+    assert!(residency.needs_payload(&a, 16));
+    // Ray directly on a tile seam and both sides of it. Last three expose a hole inside
+    // the old giant OBB, an unaffected Water AABB and the unrelated sphere.
+    let samples = [
+        (-8., -6., 6.),
+        (-0.001, -6., 6.),
+        (0., -6., 6.),
+        (0.001, -6., 6.),
+        (-16., -8., 6.),
+        (2., -9., 2.),
+        (13., 6., 6.),
+        (60., 3., 6.),
+        (90., 0., 6.),
+    ];
+    let rays = samples.map(|(x, z, t)| [x, 4., z, t, 0., -1., 0., 0.]);
+    let update = include_str!("../../../../../shaders/ambient_cube_update.wgsl");
+    let shader = GPU_QUERY
+        .replace(
+            "#import \"proxy_shading.wgsl\"",
+            &format!("{update}\n#import \"world_cascade.wgsl\""),
+        )
+        .replace(
+            "result.audit = vec4f(pt_audit_proxy);",
+            r#"
+            let column=vec2i(floor(ray.xz));
+            let below=ac_classify(vec3i(column.x,-32,column.y),0u,1);
+            let above=ac_classify(vec3i(column.x,4,column.y),0u,1);
+            result.audit.z=f32(below.flags.z);
+            result.audit.w=f32(above.flags.z);
+            if hit.t>0.0 {
+                result.audit.x=ws_intersect(hit.id,ray.xyz,rd);
+                result.audit.y=select(0.,1.,ac_blocks(hit.id,ray.xyz,rd*ray.w,vec3f(0.,1.,0.)));
+            }
+        "#,
+        );
+    let rows = gpu_queries_source(&d, &q, arena, &rays, opt, &shader);
+    let baseline = gpu_queries(
+        &d,
+        &q,
+        super::super::build_gi_scene_with_options(&s, opt).0,
+        &rays,
+        opt,
+    );
+    let mut corrected = 0u32;
+    for ((x, z, cap), row) in samples.into_iter().zip(&rows) {
+        let t = if x == 90. {
+            Some(3.)
+        } else if x == 60. {
+            Some(2.)
+        } else if x + z <= 0. && x >= -17. && z >= -17. {
+            Some(4. - (x + 17.) / 17.)
+        } else {
+            None
+        };
+        let expected = t.filter(|t| *t <= cap);
+        assert_eq!(row[3] > 0., expected.is_some(), "x={x},z={z} t={}", row[3]);
+        assert_eq!(row[5] > 0., t.is_some_and(|v| v < cap));
+        if x < 30. {
+            let below_x = x.floor() + 0.5;
+            let below_z = z.floor() + 0.5;
+            let solid = below_x >= -17. && below_z >= -17. && below_x + below_z <= 0.;
+            assert_eq!(row[22] == 4., solid, "deep column at {x},{z}");
+            assert_eq!(row[23], 0., "above-terrain center wrongly rejected {x},{z}");
+        }
+        if let Some(t) = expected {
+            assert!(
+                (t - row[3]).abs() < 4e-4 && (t - row[20]).abs() < 4e-4,
+                "({x},{z}) {t} {:?}",
+                &row[20..]
+            );
+            assert_eq!(row[21] > 0., t < cap);
+            if x < 30. {
+                let n = Vec3::new(-1. / 17., 1., 0.).normalize();
+                assert!(Vec3::from_slice(&row[..3]).dot(n) > 0.99999);
+                assert_eq!(&row[8..11], s.instances[0].material.albedo.as_ref());
+            }
+        }
+        let old = baseline[rays.iter().position(|v| v[0] == x && v[2] == z).unwrap()][3];
+        corrected += u32::from((old - row[3]).abs() > 0.01);
+    }
+    assert!(
+        corrected >= 5,
+        "fixture should detect the original solid-bounds error"
+    );
+    // Two actual terrain surfaces enclose a column whose solid sign cannot be
+    // inferred. Reject reuse there; do not turn the open air segment into a blocker.
+    let mut shelf_scene = s;
+    let mut objects = shelf_scene.instances.to_vec();
+    let mut shelf = objects[0].clone();
+    shelf.object_id = 99;
+    shelf.model = Mat4::from_translation(Vec3::new(0., 3., 0.));
+    objects.push(shelf);
+    shelf_scene.instances = objects.into();
+    let shelf_field = super::super::terrain_sdf::prepare_for_test(&shelf_scene).unwrap();
+    let shelf_arena =
+        super::super::build_gi_scene_with_terrain(&shelf_scene, opt, Some(&shelf_field)).0;
+    let source = GPU_QUERY
+        .replace("#import \"proxy_shading.wgsl\"", update)
+        .replace(
+            "result.audit = vec4f(pt_audit_proxy);",
+            r#"
+        result.audit.x=f32(ac_classify(vec3i(-10,1,-10),0u,1).flags.z);
+        result.audit.y=f32(ac_classify(vec3i(-10,4,-10),0u,1).flags.z);
+        for(var id=u32(proxies[0].x);id<u32(proxies[0].x+proxies[0].y);id++){
+            if ac_blocks(id,ray.xyz,rd*ray.w,vec3f(0.,1.,0.)){result.audit.z=1.;}
+        }"#,
+        );
+    let output = gpu_queries_source(
+        &d,
+        &q,
+        shelf_arena,
+        &[[-9.5, 1.5, -9.5, 0.75, 1., 0., 0., 0.]],
+        opt,
+        &source,
+    );
+    assert_eq!(
+        &output[0][20..23],
+        &[4.0, 0.0, 0.0],
+        "uncertain donor is separate from physical ray visibility"
+    );
+    assert!(output[0][3] < 0. && output[0][5] == 0.);
+    eprintln!(
+        "terrain GPU: adapter={} rays={} corrected={} tile-owner leaves={}",
+        adapter.get_info().name,
+        rays.len(),
+        corrected,
+        field.field.tiles.len()
+    );
+}
 
 const CENTERS: [[f32; 3]; 9] = [
     [20.0, 0.0, 0.0], // Built-in sphere.
@@ -417,6 +1035,17 @@ fn gpu_queries(
     query_rays: &[[f32; 8]],
     options: ProxyBvhOptions,
 ) -> Vec<[f32; 24]> {
+    gpu_queries_source(device, queue, arena, query_rays, options, GPU_QUERY)
+}
+
+fn gpu_queries_source(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    arena: Vec<f32>,
+    query_rays: &[[f32; 8]],
+    options: ProxyBvhOptions,
+    source: &str,
+) -> Vec<[f32; 24]> {
     let storage = |label, values: Vec<f32>| {
         let bytes: Vec<_> = values.into_iter().flat_map(f32::to_ne_bytes).collect();
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -430,7 +1059,7 @@ fn gpu_queries(
         "mixed proxy rays",
         query_rays.iter().flatten().copied().collect(),
     );
-    let source = crate::resources::try_resolve_imports(GPU_QUERY)
+    let source = crate::resources::try_resolve_imports(source)
         .unwrap()
         .replace(
             "const PROXY_NEAR_FIRST: bool = true;",
@@ -530,4 +1159,16 @@ fn gpu_queries(
     drop(mapped);
     readback.unmap();
     results
+}
+
+mod hybrid;
+
+mod ssrtgi;
+mod geometry_cache;
+
+#[test]
+fn ssrtgi_hybrid_is_deliberate_and_has_a_world_flags_abi() {
+    use graphon_runtime_config::Key;
+    let _ = Key::SsrtgiHybrid;
+    assert_eq!(crate::resources::FRAME_SSRTGI_WORLD_FLAGS_OFFSET + 4, crate::resources::FRAME_UNIFORM_SIZE);
 }
