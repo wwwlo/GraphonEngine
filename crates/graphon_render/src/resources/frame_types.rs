@@ -333,7 +333,7 @@ pub(crate) struct SurfaceVariant {
     /// Fullscreen-пайплайн пост-эффекта (SG4; Post-графы).
     pub post: Option<RenderPipeline>,
     /// Fullscreen-пайплайн бейка неба (класс Sky): радианс → equirect.
-    pub sky_bake: Option<RenderPipeline>,
+    pub sky_bake: Option<(RenderPipeline, crate::passes::sky::SkyDependencies)>,
     /// Compute-пайплайн стека сцены (SG15; Compute-графы).
     pub compute: Option<ComputePipeline>,
 }
@@ -991,7 +991,10 @@ pub struct FrameResources {
     pub(crate) env_spec_group: BindGroup,
     /// Хэш параметров неба последнего бейка (0 — не запечено). Смена —
     /// перебейк в пассе env_spec.
-    pub(crate) env_spec_hash: u64,
+    pub(crate) env_spec_hash: Option<u64>,
+    pub(crate) brdf_lut_ready: bool,
+    pub(crate) sky_bake_hash: Option<u64>,
+    pub(crate) sky_plan: crate::passes::env_spec::SkyPlan,
     /// Planar reflections (Этап 5): зеркальный кадр. Размер таргета —
     /// доля внутреннего кадра (planar_target_size, Э2 плана снятия
     /// ограничений; смена доли/ресайз пересоздают таргет и группы в
@@ -1125,7 +1128,7 @@ pub struct FrameResources {
     pub(crate) probe_capture_slot: i32,
     /// Группы пост-графов (SG4): 0 = taa_b (чётный кадр), 1 = taa_a
     /// (нечётный), 2 = post_a, 3 = post_b. Ресайз/рост массива — пересборка.
-    pub(crate) post_groups: [BindGroup; 4],
+    pub(crate) post_groups: [BindGroup; 5],
     /// Readback одиночного пост-графа: post_a → light_buffer (формат HDR,
     /// потому не общий blit_pipeline — тот собран под свопчейн).
     pub post_blit_pipeline: RenderPipeline,
@@ -1595,7 +1598,7 @@ pub(crate) struct FrameGroups {
     pub(crate) cull_group: BindGroup,
     pub(crate) rt: RenderTargets,
     pub(crate) groups: RtGroups,
-    pub(crate) post_groups: [BindGroup; 4],
+    pub(crate) post_groups: [BindGroup; 5],
     pub(crate) post_blit_group: BindGroup,
     /// DLAA: edge (src intermediate → dlaa) и fuse (src dlaa → intermediate);
     /// общий bgl_dlaa. Ресайз — пересборка в rebuild_post_groups.

@@ -41,6 +41,29 @@ pub const ASSETS_ROOT: &str = "assets";
 /// в начале имени и исключена изо всех сканов/реестра/браузера.
 pub const RUNTIMES_DIR: &str = ".runtimes";
 
+/// Filesystem asset-scan/mutation boundary. Windows junctions/mount points are reparse
+/// points even when FileType::is_symlink() is false.
+pub(crate) fn is_redirected(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Reject symlinks, Windows reparse points, and special files during scans.
+pub(crate) fn asset_scan_metadata(path: &Path) -> Option<fs::Metadata> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    (!is_redirected(&meta) && (meta.is_file() || meta.is_dir())).then_some(meta)
+}
+
 /// Тип ассета в .meta (диагностика и фильтры браузера; резолв не смотрит).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MetaKind {
@@ -1183,14 +1206,19 @@ impl AssetRegistry {
     }
 
     fn walk(&mut self, root: &Path, dir: &Path, refresh: bool) {
+        if !asset_scan_metadata(dir).is_some_and(|meta| meta.is_dir()) {
+            return;
+        }
         let Ok(read) = fs::read_dir(dir) else { return };
         for e in read.flatten() {
             let Some(name) = e.file_name().into_string().ok() else {
                 continue;
             };
-            let Ok(ft) = e.file_type() else { continue };
             let path = e.path();
-            if ft.is_dir() {
+            let Some(meta) = asset_scan_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
                 // Runtime-конверсии — служебная папка, в реестр не попадают.
                 if name == RUNTIMES_DIR {
                     continue;

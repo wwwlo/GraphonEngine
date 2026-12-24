@@ -34,14 +34,21 @@ pub fn decode_png_rgba_bytes(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String
 fn decode_png_rgba_bytes_reader<R: std::io::BufRead + std::io::Seek>(
     reader: R,
 ) -> Result<(Vec<u8>, u32, u32), String> {
-    let decoder = png::Decoder::new(reader);
+    let mut decoder = png::Decoder::new(reader);
+    // Декодер распаковывает индексы построчно и применяет PLTE/tRNS;
+    // без записи альфы в tRNS цвет непрозрачен.
+    let header = decoder.read_header_info().map_err(|e| e.to_string())?;
+    if header.color_type == png::ColorType::Indexed {
+        decoder.set_transformations(png::Transformations::ALPHA);
+    }
     let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
-    let mut buf = vec![0; reader.output_buffer_size().expect("размер буфера PNG")];
+    let mut buf = vec![0; reader.output_buffer_size().ok_or("слишком большой PNG")?];
     let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
     let (w, h) = (info.width, info.height);
-    let bytes = &buf[..info.buffer_size()];
+    buf.truncate(info.buffer_size());
+    let bytes = buf.as_slice();
     match (info.color_type, info.bit_depth) {
-        (png::ColorType::Rgba, png::BitDepth::Eight) => Ok((bytes.to_vec(), w, h)),
+        (png::ColorType::Rgba, png::BitDepth::Eight) => Ok((buf, w, h)),
         // Unity-паки сплошь RGB-альбедо и 16-бит карты — расширяем до
         // RGBA8 (альфа 255; у 16-бит берётся старший байт — PNG хранит
         // сэмплы big-endian).

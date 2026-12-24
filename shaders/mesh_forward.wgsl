@@ -267,7 +267,8 @@ fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {
     let b0 = sg_bit_raw - geom_n * dot(sg_bit_raw, geom_n) - sg_tan * dot(sg_bit_raw, sg_tan);
     let sg_bit = select(normalize(cross(geom_n, sg_tan)), normalize(b0), length(b0) > 1e-9);
     let n_layer = i32(object.params3.x + 0.5);
-    let map_n = textureSample(material_data_tex, material_sampler, in.uv, n_layer).rgb * 2.0 - 1.0;
+    let map_n = sg_material_normal(material_data_tex, n_layer,
+        textureSample(material_data_tex, material_sampler, in.uv, n_layer).rgb);
     let tan_w = normalize(in.tangent.xyz);
     let map_tbn = mat3x3f(tan_w, in.tangent.w * normalize(cross(geom_n, tan_w)), geom_n);
     let map_n_world = normalize(map_tbn * map_n);
@@ -330,6 +331,6 @@ fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {
     // Directional SH GI replaces diffuse ambient only when frame.output.w
     // marks the main-camera SH resolve. Probe/planar camera uniforms carry
     // output.w = 0 and retain their original hemi/probe lighting.
-    result += deferred_ambient_lighting(in.world, n, v, sg_albedo, rough, f0, ao);
+    result += deferred_ambient_lighting(in.world, n, v, sg_albedo, metal, rough, f0, ao);
     return vec4f(result, 1.0);
 }

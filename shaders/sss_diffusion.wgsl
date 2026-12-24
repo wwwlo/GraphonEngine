@@ -1,5 +1,5 @@
 // Screen-space separable RGB diffusion of the isolated diffuse-light layer.
-// All lighting is linear HDR. No emissive, GGX, sheen or SSR enters the filter.
+// All lighting is linear HDR. No emissive, GGX or SSR enters the filter.
 #import "common.wgsl"
 
 @group(1) @binding(0) var sss_input: texture_2d<f32>;

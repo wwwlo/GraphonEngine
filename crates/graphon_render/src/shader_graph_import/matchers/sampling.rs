@@ -178,11 +178,55 @@ pub(crate) fn match_comp(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
     Ok(None)
 }
 
-/// SampleNormal: normalize(pow(sample.rgb, vec3f(0.4545…)) * 2.0 − vec3f(1.0)).
+/// Current semantic SampleNormal, and its older gamma-encoded spelling.
 pub(crate) fn match_sample_normal(
     im: &mut BlockParse,
     arg: &Rhs,
 ) -> Result<Option<Matched>, SgImportError> {
+    if let Rhs::Call(name, wrapper) = arg {
+        use crate::shader_graph::SgMipMode;
+        if name != "sg_material_normal"
+            || wrapper.len() != 3
+            || wrapper[0].render() != "material_data_tex"
+            || wrapper[1].render() != "i32((object.params3.x + 0.5))"
+        {
+            return Ok(None);
+        }
+        let Rhs::Comp(sample, mask) = &wrapper[2] else {
+            return Ok(None);
+        };
+        let Rhs::Call(op, args) = &**sample else {
+            return Ok(None);
+        };
+        let (mip, arity) = match op.as_str() {
+            "textureSample" => (SgMipMode::Standard, 4),
+            "textureSampleLevel" => (SgMipMode::Lod, 5),
+            "textureSampleBias" => (SgMipMode::Bias, 5),
+            "textureSampleGrad" => (SgMipMode::Gradient, 6),
+            _ => return Ok(None),
+        };
+        if mask != "rgb"
+            || args.len() != arity
+            || args[0].render() != wrapper[0].render()
+            || args[3].render() != wrapper[1].render()
+            || args[1].render() != "material_sampler"
+        {
+            return Ok(None);
+        }
+        let mut in_ports = vec![im.bind_slot(&args[2], "in.uv", false)?];
+        if arity > 4 {
+            in_ports.push(PortVal::Free);
+            for extra in &args[4..] {
+                in_ports.push(im.bind_slot(extra, "0.0", false)?);
+            }
+        }
+        return Ok(Some(Matched {
+            kind: SgNodeKind::SampleNormal { mip },
+            in_ports,
+            out_port: 0,
+            out_ty: (false, 3),
+        }));
+    }
     let Rhs::Bin(op, a, b) = arg else {
         return Ok(None);
     };

@@ -183,7 +183,7 @@ fn fs_copy_mints_meta_when_source_has_none() {
 /// Move-батч: конфликт одного элемента — ошибка, остальные обрабатываются,
 /// исходник конфликта и цель не тронуты.
 #[test]
-fn transfer_batch_continues_after_move_collision() {
+fn transfer_batch_rejects_move_collision_atomically() {
     let t = TempRoot::new("batch_move");
     let root = t.0.clone();
     touch(&root.join("meshes/a.glb"));
@@ -191,25 +191,13 @@ fn transfer_batch_continues_after_move_collision() {
     std::fs::create_dir_all(root.join("dst")).unwrap();
     std::fs::write(root.join("dst/b.glb"), b"target").unwrap();
     let rels = vec!["meshes/a.glb".to_string(), "meshes/b.glb".to_string()];
-
     let report = transfer_files(&root, &rels, "dst", false);
-    assert_eq!(
-        report.pairs,
-        vec![("meshes/a.glb".to_string(), "dst/a.glb".to_string())],
-        "успешный элемент попал в пары"
-    );
-    assert_eq!(report.errors.len(), 1, "конфликт — ошибка элемента");
-    assert!(report.errors[0].contains("уже существует"));
-    assert_eq!(report.skipped, 0);
-    assert!(root.join("meshes/b.glb").is_file(), "исходник не тронут");
-    assert_eq!(
-        std::fs::read(root.join("dst/b.glb")).unwrap(),
-        b"target",
-        "цель конфликта не затёрта"
-    );
-    assert!(root.join("dst/a.glb").is_file());
+    assert!(report.pairs.is_empty());
+    assert_eq!(report.errors.len(), 1);
+    assert!(root.join("meshes/a.glb").is_file() && root.join("meshes/b.glb").is_file());
+    assert_eq!(std::fs::read(root.join("dst/b.glb")).unwrap(), b"target");
+    assert!(!root.join("dst/a.glb").is_file());
 }
-
 /// Copy-батч: keep both через свободные имена; дубли rel и пустой rel
 /// пропускаются счётчиком, ошибок нет.
 #[test]
@@ -225,7 +213,6 @@ fn transfer_copy_keeps_both_and_dedups() {
         "a.glb".to_string(),
         "b.glb".to_string(),
         "a.glb".to_string(),
-        String::new(),
     ];
 
     let report = transfer_files(&root, &rels, "dst", true);
@@ -237,7 +224,7 @@ fn transfer_copy_keeps_both_and_dedups() {
             ("b.glb".to_string(), "dst/b_1.glb".to_string()),
         ]
     );
-    assert_eq!(report.skipped, 2, "дубль и пустой rel пропущены");
+    assert_eq!(report.skipped, 1, "duplicate skipped");
     assert!(root.join("a.glb").is_file() && root.join("b.glb").is_file());
     assert!(root.join("dst/a.glb").is_file() && root.join("dst/b.glb").is_file());
     assert!(root.join("dst/a_1.glb").is_file() && root.join("dst/b_1.glb").is_file());
@@ -429,14 +416,711 @@ fn fs_move_rolls_back_when_uid_cannot_be_created() {
 
 /// Папки в наборе rel (имя с точкой) — skipped, а не ложная ошибка.
 #[test]
-fn transfer_skips_directories_as_skipped() {
-    let t = TempRoot::new("skip_dir");
+fn transfer_moves_directory_with_dot_in_name() {
+    let t = TempRoot::new("move_dir");
     let root = t.0.clone();
     std::fs::create_dir_all(root.join("pack.v2")).unwrap();
+    std::fs::create_dir_all(root.join("dst")).unwrap();
     let rels = vec!["pack.v2".to_string()];
     let report = transfer_files(&root, &rels, "dst", false);
+    assert!(report.errors.is_empty());
+    assert_eq!(report.pairs, vec![("pack.v2".into(), "dst/pack.v2".into())]);
+    assert!(!root.join("pack.v2").exists() && root.join("dst/pack.v2").is_dir());
+}
+
+#[test]
+fn folder_operations_reject_unsafe_paths_and_names() {
+    let t = TempRoot::new("folder_path_guard");
+    let root = t.0.join("assets");
+    std::fs::create_dir_all(root.join("pack")).unwrap();
+    let outside = t.0.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    touch(&outside.join("witness.png"));
+    for invalid in [
+        "",
+        ".",
+        "..",
+        "../outside",
+        "pack/../../outside",
+        "/absolute",
+        "C:/absolute",
+        "pack\\..\\outside",
+    ] {
+        assert!(fs_delete_folder(&root, invalid).is_err(), "{invalid}");
+        assert!(
+            fs_rename_dir(&root, invalid, "renamed").is_err(),
+            "{invalid}"
+        );
+    }
+    for name in [
+        "CON", "nul.txt", "COM1", "LPT2.png", "new.", "new ", "x:y", "a#b", "a*b",
+    ] {
+        assert!(!valid_entry_name(name), "{name}");
+        assert!(fs_rename_dir(&root, "pack", name).is_err(), "{name}");
+    }
+    assert!(root.join("pack").is_dir());
+    assert!(outside.join("witness.png").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn folder_operations_refuse_links_to_other_trees() {
+    let t = TempRoot::new("folder_symlink_guard");
+    let root = t.0.join("assets");
+    let other = t.0.join("other");
+    std::fs::create_dir_all(root.join("pack")).unwrap();
+    std::fs::create_dir_all(other.join("nested")).unwrap();
+    touch(&other.join("nested/witness.png"));
+    std::os::unix::fs::symlink(&other, root.join("pack/redirect")).unwrap();
+    assert!(fs_delete_folder(&root, "pack/redirect/nested").is_err());
+    assert!(fs_delete_folder(&root, "pack").is_err());
+    assert!(fs_rename_dir(&root, "pack", "new").is_err());
+    assert!(other.join("nested/witness.png").is_file());
+    assert!(crate::asset_ids::AssetRegistry::scan(&root).is_empty());
+    assert!(crate::asset_db::AssetDatabase::scan(&root).is_empty());
+    assert!(!crate::asset_ids::meta_path_of(&other.join("nested/witness.png")).exists());
+}
+
+#[test]
+fn new_folder_refuses_file_parent_and_invalid_destination() {
+    let t = TempRoot::new("new_folder_error");
+    touch(&t.0.join("file.png"));
+    assert!(new_folder_at(&t.0, "file.png").is_err());
+    assert!(new_folder_at(&t.0, "../escape").is_err());
+    assert!(!t.0.join("file.png/Новая папка").exists());
+}
+
+#[test]
+fn delete_warning_includes_only_external_users_of_subtree() {
+    let mut index = crate::refs_index::RefsIndex::default();
+    index.users_of.insert(
+        "pack/sub/g.gsg".into(),
+        vec!["pack/s.ges".into(), "other/s.ges".into()],
+    );
+    index.users_of.insert(
+        "pack/a.png".into(),
+        vec!["other/s.ges".into(), "project.gproj".into()],
+    );
+    index.users_of.insert(
+        "pack-other/a.png".into(),
+        vec!["other/untouched.ges".into()],
+    );
+    assert_eq!(
+        deletion_users(&index, &[("pack".into(), true)]),
+        vec!["other/s.ges", "project.gproj"]
+    );
+}
+
+#[test]
+fn folder_rename_updates_nested_browser_state_and_editor_paths() {
+    let mut session = crate::editor::test_session();
+    session.scene_path = "assets/pack/sub/s.ges".into();
+    session.shader_editing = Some("pack/sub/g.gsg".into());
+    session.behavior_editing = Some("pack/sub/b.geb".into());
+    session.ui_tabs = vec!["pack/sub/a.gui".into(), "pack-other/b.gui".into()];
+    session.browser.navigate("pack/sub");
+    session
+        .browser
+        .expanded
+        .extend(["pack".into(), "pack/sub".into(), "pack-other".into()]);
+    session.browser.select_single("file:pack/sub/a.gem#Part");
+    session.browser.settings.favorite_folders = vec!["pack/sub".into(), "pack-other".into()];
+    session.browser.settings.favorite_assets = vec!["pack/sub/a.gem".into()];
+    retarget_open_editors(&mut session, "pack", "bag");
+    session.browser.remap_folder_state("pack", "bag");
+    assert_eq!(session.scene_path, "assets/bag/sub/s.ges");
+    assert_eq!(session.shader_editing.as_deref(), Some("bag/sub/g.gsg"));
+    assert_eq!(session.behavior_editing.as_deref(), Some("bag/sub/b.geb"));
+    assert_eq!(session.ui_tabs, ["bag/sub/a.gui", "pack-other/b.gui"]);
+    assert_eq!(session.browser.cwd, "bag/sub");
+    assert_eq!(
+        session.browser.selected.as_deref(),
+        Some("file:bag/sub/a.gem#Part")
+    );
+    assert!(session.browser.expanded.contains("bag/sub"));
+    assert!(!session.browser.expanded.contains("pack/sub"));
+    assert_eq!(
+        session.browser.settings.favorite_folders,
+        ["bag/sub", "pack-other"]
+    );
+    assert_eq!(session.browser.settings.favorite_assets, ["bag/sub/a.gem"]);
+}
+
+#[test]
+fn folder_rename_retargets_scene_and_graph_moving_together() {
+    let t = TempRoot::new("folder_refs");
+    let root = &t.0;
+    let scene = scene_with_shader("pack/sub/g.gsg");
+    touch(&root.join("pack/sub/g.gsg"));
+    std::fs::write(root.join("pack/s.ges"), &scene).unwrap();
+    let uid = asset_ids::ensure_uid(&root.join("pack/sub/g.gsg"), MetaKind::ShaderGraph).unwrap();
+    let index = crate::refs_index::RefsIndex::build(root);
+    let rel = rename_folder_transaction(root, &index, "pack", "bag", &[]).unwrap();
+    assert_eq!(rel, "bag");
+    assert_eq!(
+        asset_ids::read_meta(&root.join("bag/sub/g.gsg"))
+            .unwrap()
+            .uid,
+        uid
+    );
+    let moved_scene = std::fs::read_to_string(root.join("bag/s.ges")).unwrap();
+    assert!(moved_scene.contains("bag/sub/g.gsg"));
+    assert!(!moved_scene.contains("pack/sub/g.gsg"));
+}
+
+#[test]
+fn folder_rename_preflight_failure_leaves_tree_and_references_intact() {
+    let t = TempRoot::new("folder_rename_preflight");
+    let root = &t.0;
+    touch(&root.join("pack/sub/g.gsg"));
+    let bad = "unknown_reference: pack/sub/g.gsg\n";
+    std::fs::write(root.join("unknown.gsg"), bad).unwrap();
+    let index = crate::refs_index::RefsIndex::build(root);
+    assert!(rename_folder_transaction(root, &index, "pack", "bag", &[]).is_err());
+    assert!(root.join("pack/sub/g.gsg").is_file());
+    assert!(!root.join("bag").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("unknown.gsg")).unwrap(),
+        bad
+    );
+}
+
+#[test]
+fn folder_rename_retargets_uid_path_and_path_only_material_refs() {
+    let t = TempRoot::new("folder_rename_material_ref");
+    let root = &t.0;
+    touch(&root.join("pack/t.png"));
+    touch(&root.join("pack/sub/g.gsg"));
+    // The test uses an explicit empty index to prove preflight does not rely
+    // solely on diagnostic coverage (a .gsm reference is not indexed).
+    let source = "parent: { uid: 19, path: pack/sub/g.gsg }\ntexture: { path: pack/t.png }\nname: unchanged\n";
+    std::fs::write(root.join("a.gsm"), source).unwrap();
+    let index = crate::refs_index::RefsIndex::default();
+    assert_eq!(
+        rename_folder_transaction(root, &index, "pack", "bag", &[]).unwrap(),
+        "bag"
+    );
+    let saved = std::fs::read_to_string(root.join("a.gsm")).unwrap();
+    assert!(saved.contains("bag/sub/g.gsg"));
+    assert!(saved.contains("bag/t.png"));
+    assert!(saved.contains("uid: 19"));
+    assert!(!saved.contains("pack/"));
+}
+
+#[test]
+fn folder_rename_refuses_to_overwrite_an_open_dependent_document() {
+    let t = TempRoot::new("folder_open_dependent");
+    let root = &t.0;
+    touch(&root.join("pack/g.gsg"));
+    let scene = scene_with_shader("pack/g.gsg");
+    std::fs::write(root.join("current.ges"), &scene).unwrap();
+    let index = crate::refs_index::RefsIndex::build(root);
+    assert!(
+        rename_folder_transaction(root, &index, "pack", "bag", &["assets/current.ges".into()])
+            .is_err()
+    );
+    assert!(root.join("pack/g.gsg").is_file());
+    assert_eq!(
+        std::fs::read_to_string(root.join("current.ges")).unwrap(),
+        scene
+    );
+}
+
+#[test]
+fn folder_reference_preflight_rejects_ambiguous_and_missing_paths() {
+    let t = TempRoot::new("folder_ambiguous_ref");
+    let root = &t.0;
+    touch(&root.join("pack/t.png"));
+    let index = crate::refs_index::RefsIndex::default();
+    for value in [
+        "source: pack/t.png\n",
+        "texture: { path: pack/missing.png }\n",
+    ] {
+        std::fs::write(root.join("a.gsm"), value).unwrap();
+        assert!(rename_folder_transaction(root, &index, "pack", "bag", &[]).is_err());
+        assert!(root.join("pack/t.png").is_file());
+        assert_eq!(std::fs::read_to_string(root.join("a.gsm")).unwrap(), value);
+    }
+}
+
+#[test]
+fn folder_reference_preflight_includes_loaded_and_draft_documents() {
+    let mut session = crate::editor::test_session();
+    session.shader_panel.loaded = Some("pack/loaded.gsg".into());
+    session.behavior_panel.loaded = Some("pack/loaded.geb".into());
+    session.ui_panel.loaded = Some("pack/loaded.gui".into());
+    session.curve_draft_rel = Some("pack/draft.gecv".into());
+    session.nla_draft_rel = Some("pack/draft.genla".into());
+    session.machine_draft_rel = Some("pack/draft.geam".into());
+    session.sequence_draft_rel = Some("pack/draft.geseq".into());
+    let open = open_reference_documents(&session);
+    for rel in [
+        "pack/loaded.gsg",
+        "pack/loaded.geb",
+        "pack/loaded.gui",
+        "pack/draft.gecv",
+        "pack/draft.genla",
+        "pack/draft.geam",
+        "pack/draft.geseq",
+    ] {
+        assert!(open.iter().any(|path| path == rel), "{rel}");
+    }
+}
+
+#[test]
+fn reference_preflight_does_not_backfill_metadata() {
+    let t = TempRoot::new("refs_read_only");
+    let asset = t.0.join("t.png");
+    touch(&asset);
+    let meta = crate::asset_ids::meta_path_of(&asset);
+    assert!(!meta.exists());
+    let _ = crate::refs_index::RefsIndex::build_with_project(
+        &t.0,
+        &crate::project::ProjectSettings::default(),
+    );
+    assert!(!meta.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_junction_is_not_traversed_by_folder_operations_or_scans() {
+    let t = TempRoot::new("folder_junction_guard");
+    let root = t.0.join("assets");
+    let outside = t.0.join("outside");
+    std::fs::create_dir_all(root.join("pack")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    touch(&outside.join("witness.png"));
+    std::fs::write(outside.join("outside.gsg"), "texture: assets/t.png\n").unwrap();
+    let junction = root.join("pack").join("redirect");
+    // Junction creation in this controlled temporary fixture does not
+    // require symbolic-link privileges, unlike symlink_dir on Windows.
+    let output = std::process::Command::new("cmd.exe")
+        .args(["/D", "/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&outside)
+        .output()
+        .expect("cmd.exe");
+    assert!(
+        output.status.success(),
+        "mklink /J: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Collect results before removing the fixture link. No recursive
+    // deletion is used on the junction.
+    let rename_rejected = fs_rename_dir(&root, "pack", "bag").is_err();
+    let delete_rejected = fs_delete_folder(&root, "pack/redirect").is_err();
+    let index = crate::refs_index::RefsIndex::build(&root);
+    let registry = crate::asset_ids::AssetRegistry::scan(&root);
+    let database = crate::asset_db::AssetDatabase::scan(&root);
+    for link in [junction, root.join("bag").join("redirect")] {
+        if let Ok(meta) = std::fs::symlink_metadata(&link) {
+            assert!(is_redirected(&meta), "fixture link is not a reparse point");
+            std::fs::remove_dir(&link).expect("remove fixture junction only");
+        }
+    }
+    assert!(rename_rejected && delete_rejected);
+    assert!(!index.uses_of.contains_key("pack/redirect/outside.gsg"));
+    assert!(registry.is_empty());
+    assert!(database.is_empty());
+    assert!(outside.join("witness.png").is_file());
+    assert!(!crate::asset_ids::meta_path_of(&outside.join("witness.png")).exists());
+}
+
+#[test]
+fn typed_project_references_warn_for_delete_and_block_rename_without_writes() {
+    let t = TempRoot::new("folder_project_refs");
+    let root = &t.0;
+    let main = root.join("pack/main.ges");
+    let other = root.join("pack/other.ges");
+    let input = root.join("pack/play.geim");
+    let cursor = root.join("pack/cursor.png");
+    std::fs::create_dir_all(root.join("pack")).unwrap();
+    std::fs::write(&main, scene_with_shader("external.gsg")).unwrap();
+    std::fs::write(&other, scene_with_shader("external.gsg")).unwrap();
+    touch(&input);
+    touch(&cursor);
+    let uid = crate::asset_ids::ensure_uid(&main, MetaKind::Scene).unwrap();
+    let meta = crate::asset_ids::meta_path_of(&main);
+    let before = std::fs::read(&meta).unwrap();
+    let mut project = crate::project::ProjectSettings::default();
+    project.start_scene = Some(crate::scene::GesRef {
+        uid,
+        path: String::new(),
+    });
+    project.scenes.push(crate::scene::GesRef {
+        uid: 0,
+        path: "pack/other.ges".into(),
+    });
+    project.input_map = Some("pack/play.geim".into());
+    project.cursor = "pack/cursor.png".into();
+    let original_project = project.clone();
+
+    let index = crate::refs_index::RefsIndex::build_with_project(root, &project);
+    for rel in [
+        "pack/main.ges",
+        "pack/other.ges",
+        "pack/play.geim",
+        "pack/cursor.png",
+    ] {
+        assert!(
+            index
+                .users_of(rel)
+                .iter()
+                .any(|u| u == crate::refs_index::PROJECT_USER),
+            "{rel}"
+        );
+    }
+    assert_eq!(
+        deletion_users(&index, &[("pack".into(), true)]),
+        vec![crate::refs_index::PROJECT_USER]
+    );
+    let error = rename_folder_transaction(root, &index, "pack", "bag", &[]).unwrap_err();
+    assert!(error.contains("project.gproj"), "{error}");
+    assert_eq!(project, original_project);
+    assert_eq!(std::fs::read(&meta).unwrap(), before);
+    for path in [&other, &input, &cursor] {
+        assert!(path.is_file());
+        assert!(!crate::asset_ids::meta_path_of(path).exists());
+    }
+    assert!(!root.join("bag").exists());
+}
+
+#[test]
+fn batch_move_folder_preserves_uid_and_normalizes_children() {
+    let t = TempRoot::new("batch_folder_move");
+    let root = &t.0;
+    let file = root.join("pack/sub/a.png");
+    touch(&file);
+    let uid = asset_ids::ensure_uid(&file, MetaKind::Texture).unwrap();
+    let runtime = runtime_dir(file.parent().unwrap(), uid).join(format!("{uid:016x}.gtex"));
+    touch(&runtime);
+    std::fs::create_dir_all(root.join("dst")).unwrap();
+    let report = transfer_files(
+        root,
+        &["pack/sub/a.png".into(), "pack".into()],
+        "dst",
+        false,
+    );
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(report.pairs, vec![("pack".into(), "dst/pack".into())]);
+    assert!(!root.join("pack").exists());
+    let moved = root.join("dst/pack/sub/a.png");
+    assert_eq!(asset_ids::read_meta(&moved).unwrap().uid, uid);
+    assert!(runtime_dir(moved.parent().unwrap(), uid)
+        .join(format!("{uid:016x}.gtex"))
+        .is_file());
+}
+
+#[test]
+fn batch_copy_folders_remaps_cross_sibling_uid_path_without_copying_runtime() {
+    let t = TempRoot::new("batch_folder_copy");
+    let root = &t.0;
+    let graph = root.join("graphs/g.gsg");
+    std::fs::create_dir_all(graph.parent().unwrap()).unwrap();
+    let graph_doc = graphon_render::ShaderGraph::new_surface("fixture");
+    std::fs::write(&graph, graph_doc.to_gsg_string().unwrap()).unwrap();
+    let old_uid = asset_ids::ensure_uid(&graph, MetaKind::ShaderGraph).unwrap();
+    let texture = root.join("graphs/t.png");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    std::fs::copy(repo.join("assets/textures/grid.png"), &texture).unwrap();
+    let tex_uid = asset_ids::ensure_uid(&texture, MetaKind::Texture).unwrap();
+    touch(&runtime_dir(texture.parent().unwrap(), tex_uid).join(format!("{tex_uid:016x}.gtex")));
+    let mat = root.join("materials/m.gmat");
+    std::fs::create_dir_all(mat.parent().unwrap()).unwrap();
+    let document = crate::graphon_material::GraphonMaterial {
+        name: "fixture".into(),
+        shader: Some(crate::scene::GesRef {
+            uid: old_uid,
+            path: "graphs/g.gsg".into(),
+        }),
+        texture: Some(crate::scene::GesRef {
+            uid: tex_uid,
+            path: "graphs/t.png".into(),
+        }),
+        ..Default::default()
+    };
+    let source = document.to_gmat_string().unwrap();
+    std::fs::write(&mat, &source).unwrap();
+    let mat_uid = asset_ids::ensure_uid(&mat, MetaKind::Material).unwrap();
+    std::fs::create_dir_all(root.join("dest")).unwrap();
+    let report = transfer_files(root, &["graphs".into(), "materials".into()], "dest", true);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(report.pairs.len(), 2);
+    let copied_graph = asset_ids::read_meta(&root.join("dest/graphs/g.gsg"))
+        .unwrap()
+        .uid;
+    let copied_tex = asset_ids::read_meta(&root.join("dest/graphs/t.png"))
+        .unwrap()
+        .uid;
+    assert_ne!(copied_graph, old_uid);
+    assert_ne!(copied_tex, tex_uid);
+    assert_ne!(
+        asset_ids::read_meta(&root.join("dest/materials/m.gmat"))
+            .unwrap()
+            .uid,
+        mat_uid
+    );
+    let saved = std::fs::read_to_string(root.join("dest/materials/m.gmat")).unwrap();
+    let copied = crate::graphon_material::GraphonMaterial::from_gmat_str(&saved).unwrap();
+    let shader = copied.shader.unwrap();
+    let tex = copied.texture.unwrap();
+    assert_eq!(
+        (shader.uid, shader.path.as_str()),
+        (copied_graph, "dest/graphs/g.gsg")
+    );
+    assert_eq!(
+        (tex.uid, tex.path.as_str()),
+        (copied_tex, "dest/graphs/t.png")
+    );
+    assert_eq!(std::fs::read_to_string(&mat).unwrap(), source);
+    assert_eq!(
+        std::fs::read(&texture).unwrap(),
+        std::fs::read(root.join("dest/graphs/t.png")).unwrap()
+    );
+    assert!(!root.join("dest/graphs/.runtimes").exists());
+}
+#[test]
+fn batch_transfer_rejects_collision_before_any_move() {
+    let t = TempRoot::new("atomic_move_collision");
+    let root = &t.0;
+    touch(&root.join("a/a.png"));
+    touch(&root.join("b/b.png"));
+    std::fs::create_dir_all(root.join("dst/b")).unwrap();
+    let report = transfer_files(root, &["a/a.png".into(), "b".into()], "dst", false);
+    assert!(!report.errors.is_empty());
     assert!(report.pairs.is_empty());
-    assert!(report.errors.is_empty(), "папка не должна давать ошибку");
-    assert_eq!(report.skipped, 1);
-    assert!(root.join("pack.v2").is_dir(), "папка на месте");
+    assert!(root.join("a/a.png").is_file() && root.join("b/b.png").is_file());
+    assert!(!root.join("dst/a.png").exists());
+}
+
+#[test]
+fn batch_copy_uid_only_and_external_refs_and_conflict() {
+    let t = TempRoot::new("batch_uid_refs");
+    let root = &t.0;
+    touch(&root.join("pack/a.gsg"));
+    touch(&root.join("pack-other/b.gsg"));
+    let a_uid = asset_ids::ensure_uid(&root.join("pack/a.gsg"), MetaKind::ShaderGraph).unwrap();
+    let b_uid =
+        asset_ids::ensure_uid(&root.join("pack-other/b.gsg"), MetaKind::ShaderGraph).unwrap();
+    let original =
+        format!("parent: {{ uid: {a_uid} }}\nshader: {{ uid: {b_uid}, path: pack-other/b.gsg }}\n");
+    std::fs::write(root.join("pack/a.gsm"), &original).unwrap();
+    std::fs::create_dir_all(root.join("dest")).unwrap();
+    let report = transfer_files(root, &["pack".into()], "dest", true);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let new_uid = asset_ids::read_meta(&root.join("dest/pack/a.gsg"))
+        .unwrap()
+        .uid;
+    assert_ne!(a_uid, new_uid);
+    let saved = std::fs::read_to_string(root.join("dest/pack/a.gsm")).unwrap();
+    let yaml: serde_yaml_ng::Value = serde_yaml_ng::from_str(&saved).unwrap();
+    assert_eq!(yaml["parent"]["uid"].as_u64(), Some(new_uid));
+    assert_eq!(yaml["parent"]["path"].as_str(), Some("dest/pack/a.gsg"));
+    assert_eq!(yaml["shader"]["uid"].as_u64(), Some(b_uid));
+    assert_eq!(yaml["shader"]["path"].as_str(), Some("pack-other/b.gsg"));
+    assert_eq!(
+        std::fs::read_to_string(root.join("pack/a.gsm")).unwrap(),
+        original
+    );
+    let conflicting = format!("shader: {{ uid: {a_uid}, path: pack-other/b.gsg }}\n");
+    std::fs::write(root.join("pack/a.gsm"), &conflicting).unwrap();
+    let rejected = transfer_files(root, &["pack".into()], "dest", true);
+    assert!(
+        !rejected.errors.is_empty() && rejected.pairs.is_empty(),
+        "{rejected:?}"
+    );
+    assert!(!root.join("dest/pack_1").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("pack/a.gsm")).unwrap(),
+        conflicting
+    );
+}
+
+#[test]
+fn batch_move_multiple_roots_rewrites_external_scene_once() {
+    let t = TempRoot::new("batch_move_refs");
+    let root = &t.0;
+    touch(&root.join("graphs/g.gsg"));
+    let uid = asset_ids::ensure_uid(&root.join("graphs/g.gsg"), MetaKind::ShaderGraph).unwrap();
+    std::fs::write(root.join("view.ges"), scene_with_shader("graphs/g.gsg")).unwrap();
+    std::fs::create_dir_all(root.join("scenes")).unwrap();
+    std::fs::write(root.join("scenes/s.ges"), scene_with_shader("graphs/g.gsg")).unwrap();
+    std::fs::create_dir_all(root.join("dest")).unwrap();
+    let result = transfer_files(root, &["graphs".into(), "scenes".into()], "dest", false);
+    assert!(result.errors.is_empty(), "{result:?}");
+    assert_eq!(
+        asset_ids::read_meta(&root.join("dest/graphs/g.gsg"))
+            .unwrap()
+            .uid,
+        uid
+    );
+    for rel in ["view.ges", "dest/scenes/s.ges"] {
+        let saved = std::fs::read_to_string(root.join(rel)).unwrap();
+        assert!(saved.contains("dest/graphs/g.gsg"));
+        let scene =
+            crate::scene::SceneData::from_ges_str(&saved, &asset_ids::AssetRegistry::empty())
+                .unwrap();
+        assert_eq!(
+            scene.objects[0].material.shader.as_deref(),
+            Some("assets/dest/graphs/g.gsg")
+        );
+    }
+}
+
+#[test]
+fn batch_folder_rejects_root_descendant_and_preserves_empty_dirs() {
+    let t = TempRoot::new("batch_folder_guard");
+    let root = &t.0;
+    std::fs::create_dir_all(root.join("pack/sub/empty")).unwrap();
+    for copy in [false, true] {
+        assert!(!transfer_files(root, &[String::new()], "pack", copy)
+            .errors
+            .is_empty());
+        assert!(!transfer_files(root, &["pack".into()], "pack/sub", copy)
+            .errors
+            .is_empty());
+    }
+    let copied = transfer_files(root, &["pack".into()], "", true);
+    assert!(copied.errors.is_empty(), "{copied:?}");
+    assert_eq!(copied.pairs, vec![("pack".into(), "pack_1".into())]);
+    assert!(root.join("pack_1/sub/empty").is_dir());
+}
+
+#[test]
+fn batch_gltf_relative_buffers_require_preserved_resolution() {
+    let t = TempRoot::new("batch_gltf_dependencies");
+    let root = &t.0;
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    let fixture = repo.join("assets/meshes");
+    std::fs::create_dir_all(root.join("pack")).unwrap();
+    std::fs::create_dir_all(root.join("dest")).unwrap();
+    for file in ["crystal.gltf", "crystal.bin"] {
+        std::fs::copy(fixture.join(file), root.join("pack").join(file)).unwrap();
+    }
+    let refused = transfer_files(root, &["pack/crystal.gltf".into()], "dest", true);
+    assert!(
+        !refused.errors.is_empty() && refused.pairs.is_empty(),
+        "{refused:?}"
+    );
+    assert!(!root.join("dest/crystal.gltf").exists());
+    let copied = transfer_files(root, &["pack".into()], "dest", true);
+    assert!(copied.errors.is_empty(), "{copied:?}");
+    assert!(root.join("dest/pack/crystal.gltf").is_file());
+    assert_eq!(
+        std::fs::read(root.join("dest/pack/crystal.bin")).unwrap(),
+        std::fs::read(root.join("pack/crystal.bin")).unwrap()
+    );
+}
+
+#[test]
+fn explicit_file_and_folder_rename_are_atomic_and_retarget_sibling_and_external_refs() {
+    let t = TempRoot::new("batch_explicit_rename");
+    let root = &t.0;
+    let graph = root.join("pack/g.gsg");
+    std::fs::create_dir_all(graph.parent().unwrap()).unwrap();
+    let graph_doc = graphon_render::ShaderGraph::new_surface("fixture");
+    std::fs::write(&graph, graph_doc.to_gsg_string().unwrap()).unwrap();
+    let uid = asset_ids::ensure_uid(&graph, MetaKind::ShaderGraph).unwrap();
+    touch(&root.join("pack/taken.gsg"));
+    let mat = crate::graphon_material::GraphonMaterial {
+        name: "fixture".into(),
+        shader: Some(crate::scene::GesRef {
+            uid: 0,
+            path: "pack/g.gsg".into(),
+        }),
+        ..Default::default()
+    };
+    let source = mat.to_gmat_string().unwrap();
+    std::fs::write(root.join("pack/m.gmat"), &source).unwrap();
+    let mut uid_mat = mat;
+    uid_mat.shader.as_mut().unwrap().uid = uid;
+    std::fs::write(
+        root.join("pack/uid.gmat"),
+        uid_mat.to_gmat_string().unwrap(),
+    )
+    .unwrap();
+    std::fs::write(root.join("view.ges"), scene_with_shader("pack/g.gsg")).unwrap();
+    let index = crate::refs_index::RefsIndex::build(root);
+    assert!(rename_entry_in(root, &index, "pack/g.gsg", "taken.gsg", &[]).is_err());
+    assert!(graph.is_file());
+    assert!(!root.join("pack/taken_1.gsg").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("pack/m.gmat")).unwrap(),
+        source
+    );
+    assert_eq!(
+        rename_entry_in(root, &index, "pack/g.gsg", "final.gsg", &[]).unwrap(),
+        "pack/final.gsg"
+    );
+    assert!(!graph.exists());
+    assert_eq!(
+        asset_ids::read_meta(&root.join("pack/final.gsg"))
+            .unwrap()
+            .uid,
+        uid
+    );
+    let index = crate::refs_index::RefsIndex::build(root);
+    assert_eq!(
+        rename_entry_in(root, &index, "pack", "renamed", &[]).unwrap(),
+        "renamed"
+    );
+    let saved = std::fs::read_to_string(root.join("renamed/m.gmat")).unwrap();
+    let mat = crate::graphon_material::GraphonMaterial::from_gmat_str(&saved).unwrap();
+    let shader = mat.shader.unwrap();
+    assert_eq!((shader.uid, shader.path.as_str()), (0, "renamed/final.gsg"));
+    let saved = std::fs::read_to_string(root.join("renamed/uid.gmat")).unwrap();
+    let mat = crate::graphon_material::GraphonMaterial::from_gmat_str(&saved).unwrap();
+    let shader = mat.shader.unwrap();
+    assert_eq!(
+        (shader.uid, shader.path.as_str()),
+        (uid, "renamed/final.gsg")
+    );
+    let saved = std::fs::read_to_string(root.join("view.ges")).unwrap();
+    let scene =
+        crate::scene::SceneData::from_ges_str(&saved, &asset_ids::AssetRegistry::empty()).unwrap();
+    assert_eq!(
+        scene.objects[0].material.shader.as_deref(),
+        Some("assets/renamed/final.gsg")
+    );
+    assert_eq!(
+        asset_ids::read_meta(&root.join("renamed/final.gsg"))
+            .unwrap()
+            .uid,
+        uid
+    );
+}
+
+#[test]
+fn batch_copy_preserves_valid_external_uid_with_stale_fallback_exactly() {
+    let t = TempRoot::new("batch_external_stale_ref");
+    let root = &t.0;
+    touch(&root.join("pack-other/b.gsg"));
+    let uid = asset_ids::ensure_uid(&root.join("pack-other/b.gsg"), MetaKind::ShaderGraph).unwrap();
+    std::fs::create_dir_all(root.join("pack")).unwrap();
+    std::fs::create_dir_all(root.join("dest")).unwrap();
+    let mat = crate::graphon_material::GraphonMaterial {
+        shader: Some(crate::scene::GesRef {
+            uid,
+            path: "pack/missing.gsg".into(),
+        }),
+        ..Default::default()
+    };
+    let source = mat.to_gmat_string().unwrap();
+    std::fs::write(root.join("pack/m.gmat"), &source).unwrap();
+    let report = transfer_files(root, &["pack".into()], "dest", true);
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("dest/pack/m.gmat")).unwrap(),
+        source
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("pack/m.gmat")).unwrap(),
+        source
+    );
 }

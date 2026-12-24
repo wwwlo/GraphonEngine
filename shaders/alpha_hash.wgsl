@@ -136,6 +136,13 @@ fn sg_material_levels(t: texture_2d_array<f32>, logical: i32) -> u32 {
     return textureNumLevels(t);
 }
 
+// Logical normal read on indexed-only adapters: the physical RGBA pool
+// already contains a complete RGB normal (including CPU-expanded BC5).
+// Native lowering specializes this semantic operation, not ordinary RG reads.
+fn sg_material_normal(t: texture_2d_array<f32>, logical: i32, encoded: vec3f) -> vec3f {
+    return encoded * 2.0 - 1.0;
+}
+
 // A slice is an index *within* one logical texture, not a material library ID.
 // The native pass specializes this call to the role of the bound array.
 // An indexed-only adapter cannot represent arbitrary scalar array data.

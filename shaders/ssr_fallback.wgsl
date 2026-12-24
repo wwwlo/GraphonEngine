@@ -10,8 +10,8 @@
 //    (proxy_direct_light из proxy_shading.wgsl — солнце/огни/ambient,
 //    план отражений Этап 3). Промах трассировки — префильтр окружения
 //    env_spec (пасс env_spec, Этап 1): тот же радианс, что у видимого неба
-//    (аналитика/HDRI/sky-граф), с размытием по шероховатости; при
-//    выключенном IBL (frame.sky.w) — процедурное небо.
+//    (аналитика/HDRI/sky-граф), с размытием по шероховатости.
+//    IBL OFF disables the sky; reflection probes remain independent.
 // Компакция гарантирует: тяжёлый трейсинг выполняют только потоки промахов.
 
 #import "common.wgsl"
@@ -31,68 +31,112 @@
 // proxies (storage, read) объявлен в proxies.wgsl на group(1) binding(9).
 // Префильтр окружения env_spec (пасс env_spec) — небо-фолбэк, Этап 3.
 @group(1) @binding(10) var env_spec: texture_cube<f32>;
-// Параметры reflection-проб (Этап 4 плана «аналог HDRP»): полный промах
-// в объёме пробы покрывает gi_apply — небо-фолбэк там гасим. Декларация
-// и вес — здесь (номера биндингов свои у gi_apply/ssr_fallback).
-@group(1) @binding(11) var<uniform> probe_params_fb: array<ProbeParamsFb, 16>;
-// Маска GBuffer (R32U): код reflection-пробы объекта (биты 25..29, этап Г):
-// Off — небо не гасим, Simple — гасим только якорной пробой.
+// Reflection probes are blended only after both screen and geometry rays miss.
+@group(1) @binding(11) var<uniform> probe_params: array<ProbeParams, 16>;
 @group(1) @binding(12) var g_mask: texture_2d<u32>;
-// Тот же blue-noise тайл 64², что у основного SSR: общий шумовой
-// паттерн вместо белого hash-шума упрощает пространственный денойз.
 @group(1) @binding(13) var blue_noise: texture_2d<f32>;
+@group(1) @binding(14) var brdf_lut: texture_2d<f32>;
+@group(1) @binding(15) var ssao_tex: texture_2d<f32>;
+@group(1) @binding(16) var sao_tex: texture_2d<f32>;
+@group(1) @binding(17) var probe_cubes: texture_cube_array<f32>;
 
-// Зеркало ProbeParams из gi_apply.wgsl (7 vec4 на пробу; раскладка
-// упаковки — renderer_prepare.rs).
-struct ProbeParamsFb {
-    pos_radius: vec4f, // xyz = точка захвата, w = радиус сферы (0 — пуст; у бокса 1.0)
+struct ProbeParams {
+    pos_radius: vec4f, // xyz = точка захвата, w = радиус сферы (0 — слот пуст; у бокса 1.0 — маркер занятости)
     blend_int: vec4f,  // x = ширина кромки бленда, y = интенсивность, z = форма (0 сфера / 1 бокс), w = box projection
-    box_center: vec4f, // xyz = мировой центр бокса
+    box_center: vec4f, // xyz = мировой центр бокса (точка захвата + поворот·смещение)
     box_ext: vec4f,    // xyz = полуразмеры бокса
-    inv_rot0: vec4f,   // обратный поворот бокса (мир → локаль), строки
+    inv_rot0: vec4f,   // обратный поворот бокса (мир → локаль бокса), строки 0..2
     inv_rot1: vec4f,
     inv_rot2: vec4f,
 }
 
-// Вес влияния проб в точке (0..1, максимум по объёмам). Сфера — как в v1;
-// бокс — SDF с фейдом от граней (зеркало probe_weight в gi_apply.wgsl).
-// pcode — код пробы объекта (этап Г): 1 → 0 (Off), 2+n → только слот n.
-fn probe_influence_fb(world: vec3f, pcode: u32) -> f32 {
-    if (pcode == 1u) {
-        return 0.0;
-    }
-    var w = 0.0;
-    for (var i = 0u; i < 16u; i++) {
-        if (pcode >= 2u && i != pcode - 2u) {
-            continue; // Simple: только якорная проба
-        }
-        let p = probe_params_fb[i];
-        if (p.pos_radius.w <= 0.0) {
-            continue;
-        }
-        var wi = 0.0;
-        if (p.blend_int.z < 0.5) {
-            let d = distance(world, p.pos_radius.xyz);
-            wi = 1.0 - smoothstep(p.pos_radius.w - p.blend_int.x, p.pos_radius.w, d);
-        } else {
-            let d0 = world - p.box_center.xyz;
-            let pl = vec3f(
-                dot(p.inv_rot0.xyz, d0),
-                dot(p.inv_rot1.xyz, d0),
-                dot(p.inv_rot2.xyz, d0),
-            );
-            let q = abs(pl) - p.box_ext.xyz;
-            if (q.x <= 0.0 && q.y <= 0.0 && q.z <= 0.0) {
-                let d_in = -max(q.x, max(q.y, q.z));
-                wi = smoothstep(0.0, max(p.blend_int.x, 1e-3), d_in);
-            }
-        }
-        w = max(w, wi);
-    }
-    return clamp(w, 0.0, 1.0);
+// Локальные координаты точки/направления в боксе пробы (мир → локаль).
+// Дублируется в ssr_fallback.wgsl (номера биндингов свои — прецедент
+// дублирования g1_smith в env_spec_bake).
+fn probe_box_local(p: ProbeParams, world: vec3f) -> vec3f {
+    let d = world - p.box_center.xyz;
+    return vec3f(
+        dot(p.inv_rot0.xyz, d),
+        dot(p.inv_rot1.xyz, d),
+        dot(p.inv_rot2.xyz, d),
+    );
 }
 
-// Зеркало ENV_SPEC_MIPS в env_spec_bake.wgsl/shading.wgsl.
+// Вес пробы в точке (этап Б плана «отражения объектами сцены»):
+// сфера — дистанционная кромка (поведение v1, бит-паритет); бокс —
+// SDF: снаружи 0, внутри фейд от ближайшей грани на кромку бленда
+// (семантика Unity Blend Distance).
+fn probe_weight(p: ProbeParams, world: vec3f) -> f32 {
+    if (p.blend_int.z < 0.5) {
+        let d = distance(world, p.pos_radius.xyz);
+        if (p.blend_int.x <= 0.0) { return select(0.0, 1.0, d < p.pos_radius.w); }
+        return 1.0 - smoothstep(p.pos_radius.w - p.blend_int.x, p.pos_radius.w, d);
+    }
+    let pl = probe_box_local(p, world);
+    let q = abs(pl) - p.box_ext.xyz;
+    if (q.x > 0.0 || q.y > 0.0 || q.z > 0.0) {
+        return 0.0; // снаружи бокса
+    }
+    let d_in = -max(q.x, max(q.y, q.z)); // дистанция до ближайшей грани
+    return smoothstep(0.0, max(p.blend_int.x, 1e-3), d_in);
+}
+
+// Box projection (параллакс-коррекция, как у Unity): направление сэмпла —
+// из точки захвата в пересечение луча (фрагмент + R) с внутренностью
+// бокса. Промах/фрагмент снаружи — направление без коррекции.
+fn probe_project_dir(p: ProbeParams, world: vec3f, r: vec3f) -> vec3f {
+    let pl = probe_box_local(p, world);
+    var rl = vec3f(
+        dot(p.inv_rot0.xyz, r),
+        dot(p.inv_rot1.xyz, r),
+        dot(p.inv_rot2.xyz, r),
+    );
+    // Страж деления: нулевая компонента луча — «бесконечный» шаг (слеб
+    // по этой оси не ограничивает пересечение).
+    rl = select(vec3f(1e-9), rl, abs(rl) > vec3f(1e-9));
+    let he = p.box_ext.xyz;
+    let t1 = (-he - pl) / rl;
+    let t2 = (he - pl) / rl;
+    let tmin = max(max(min(t1.x, t2.x), min(t1.y, t2.y)), min(t1.z, t2.z));
+    let tmax = min(min(max(t1.x, t2.x), max(t1.y, t2.y)), max(t1.z, t2.z));
+    if (tmax <= 0.0 || tmin > tmax) {
+        return r;
+    }
+    let hit_local = pl + rl * tmax;
+    // Локаль → мир: поворот вперёд = транспонирование обратного
+    // (ортонормированный).
+    let hit_world = p.box_center.xyz + p.inv_rot0.xyz * hit_local.x
+        + p.inv_rot1.xyz * hit_local.y + p.inv_rot2.xyz * hit_local.z;
+    return normalize(hit_world - p.pos_radius.xyz);
+}
+
+
+// Consume the same remaining radiance weight for probes and sky; overlapping
+// probes cannot exceed one. Off=1; Simple=2+slot; an absent slot leaves sky.
+fn environment_miss(world: vec3f, r: vec3f, rough: f32, pcode: u32) -> vec3f {
+    let lod = rough * (ENV_SPEC_MIPS - 1.0);
+    var radiance = vec3f(0.0);
+    var remaining = 1.0;
+    for (var i = 0u; i < 16u; i++) {
+        if (pcode == 1u || remaining <= 0.0) { break; }
+        if (pcode >= 2u && i != pcode - 2u) { continue; }
+        let p = probe_params[i];
+        if (p.pos_radius.w <= 0.0) { continue; }
+        let w = min(remaining, probe_weight(p, world));
+        if (w <= 0.0) { continue; }
+        var dir = r;
+        if (p.blend_int.z > 0.5 && p.blend_int.w > 0.5) {
+            dir = probe_project_dir(p, world, r);
+        }
+        radiance += textureSampleLevel(probe_cubes, linear_sampler, dir, i32(i), lod).rgb
+            * (w * p.blend_int.y);
+        remaining -= w;
+    }
+    if (frame.sky.w > 0.5 && remaining > 0.0) {
+        radiance += textureSampleLevel(env_spec, linear_sampler, r, lod).rgb * remaining;
+    }
+    return radiance;
+}
 const ENV_SPEC_MIPS: f32 = 8.0;
 // Общий A/B с основным SSR: =0 возвращает прежний идеальный fallback,
 // поэтому GRAPHON_SSR_VNDF=0 сравнивает старый конвейер без гибрида путей.
@@ -182,42 +226,29 @@ fn trace_miss(i: u32, dims: vec2u) {
     // Та же стохастическая GGX-лоба и тот же blue-noise паттерн, что в
     // ssr.wgsl: α = rough², два тапа тайла + золотая фаза по кадрам.
     // Сходимость и пространственный денойз обеспечивает ssr_accumulate.
-    let bn_uv = (vec2f(pix) + vec2f(0.5)) / 64.0;
-    let bn = vec2f(
-        textureSampleLevel(blue_noise, linear_sampler, bn_uv, 0.0).r,
-        textureSampleLevel(blue_noise, linear_sampler, bn_uv + vec2f(0.5, 0.31), 0.0).r,
-    );
-    let xi = vec2f(
-        fract(bn.x + frame.shadows.y * 0.61803398875),
-        fract(bn.y + frame.shadows.y * 0.38196601125),
-    );
-    let alpha = pow(max(rough, 0.045), 2.0);
-    let h = sample_ggx_vndf(n, v, alpha, xi);
-    let r_sample = normalize(reflect(-v, h));
-    let valid_dir = dot(n, r_sample) > 0.0;
-    let r = select(r_base, r_sample, trace_enabled && SSR_VNDF && valid_dir);
+    var r = r_base;
+    var valid_dir = false;
+    if (trace_enabled && SSR_VNDF) {
+        let bn_uv = (vec2f(pix) + vec2f(0.5)) / 64.0;
+        let bn = vec2f(
+            textureSampleLevel(blue_noise, linear_sampler, bn_uv, 0.0).r,
+            textureSampleLevel(blue_noise, linear_sampler, bn_uv + vec2f(0.5, 0.31), 0.0).r,
+        );
+        let xi = vec2f(
+            fract(bn.x + frame.shadows.y * 0.61803398875),
+            fract(bn.y + frame.shadows.y * 0.38196601125),
+        );
+        let alpha = pow(max(rough, 0.045), 2.0);
+        let h = sample_ggx_vndf(n, v, alpha, xi);
+        let r_sample = normalize(reflect(-v, h));
+        valid_dir = dot(n, r_sample) > 0.0;
+        r = select(r_base, r_sample, valid_dir);
+    }
 
-    // Небо-фолбэк: префильтр окружения из пасса env_spec — тот же радианс,
-    // что у видимого неба (аналитика/HDRI/sky-граф, солнечный диск в бейке),
-    // размытие по шероховатости пикселя. Куб актуален только при включённом
-    // IBL (frame.sky.w — иначе бейк мимо GPU); выключен — процедурное небо.
-    let sky_prefilter = textureSampleLevel(
-        env_spec, linear_sampler, r, rough * (ENV_SPEC_MIPS - 1.0),
-    ).rgb;
-    let sky_procedural = sky_radiance(r, frame.sun_dir.w * 0.2) * 0.6;
-    // В объёме reflection-проб небо-фолбэк не пишем — пиксель покроет
-    // gi_apply пробой (иначе двойной радианс: небо + проба).
-    let pcode = (textureLoad(g_mask, vec2i(pix), 0).x
-        >> MASK_PROBE_SHIFT) & MASK_PROBE_MASK;
-    let probe_w = probe_influence_fb(world, pcode);
-    let sky_refl = select(sky_procedural, sky_prefilter, frame.sky.w > 0.5)
-        * (1.0 - probe_w);
-
-    // Трасса по прокси-сцене (BVH + земля); попадание шейдится по месту
-    // попадания (Этап 3): on-screen — LightBuffer, оффскрин — NEE.
-    // Сэмпл под поверхностью не трассируем: остаётся префильтрованное небо,
-    // а не чёткий идеальный луч (такой сэмпл отсеивает и основной SSR).
-    var reflection = sky_refl;
+    // Geometry hit radiance has its directional Fresnel; only an environment
+    // miss uses prefiltered radiance along the unjittered reflection vector.
+    var reflection = vec3f(0.0);
+    var geometric_hit = false;
     if (trace_enabled && (!SSR_VNDF || valid_dir) && rt_enabled()) {
         let origin = world + n * 0.02;
         let projection = frame.view_proj * frame.inv_view;
@@ -227,6 +258,7 @@ fn trace_miss(i: u32, dims: vec2u) {
         ray.cone_spread = spread;
         let triangle = trace_surface(ray);
         if (triangle.t > 0.0) {
+            geometric_hit = true;
             // A screen-space miss is not evidence that the triangle is visible
             // to the camera. Shade the actual hit, never an unrelated pixel.
             reflection = rt_direct_light(triangle,origin+r*triangle.t);
@@ -234,6 +266,7 @@ fn trace_miss(i: u32, dims: vec2u) {
     } else if (trace_enabled && (!SSR_VNDF || valid_dir)) {
         let hit = hit_proxies(world + n * 0.02, r);
         if (hit.t > 0.0) {
+            geometric_hit = true;
             // Точка попадания — от СМЕЩЁННОГО начала луча (n·0.02 против acne).
             let hit_point = world + n * 0.02 + r * hit.t;
             let clip = frame.view_proj * vec4f(hit_point, 1.0);
@@ -254,9 +287,17 @@ fn trace_miss(i: u32, dims: vec2u) {
 
     // Френель Шлика по углу взгляда.
     let cos_theta = clamp(dot(n, v), 0.0, 1.0);
-    let fresnel = fresnel_schlick(cos_theta, f0);
-
+    var contribution = reflection * fresnel_schlick(cos_theta, f0);
+    if (!geometric_hit) {
+        let pcode = (textureLoad(g_mask, vec2i(pix), 0).x >> MASK_PROBE_SHIFT) & MASK_PROBE_MASK;
+        let radiance = environment_miss(world, r_base, rough, pcode);
+        var ao = textureSampleLevel(ssao_tex, linear_sampler, uv, 0.0).r;
+        if (frame.sao.x > 0.5) {
+            ao = min(ao, textureSampleLevel(sao_tex, linear_sampler, uv, 0.0).r);
+        }
+        contribution = radiance * ibl_brdf_weight(brdf_lut, cos_theta, rough, f0) * ao;
+    }
     let base = textureLoad(scene, vec2i(pix), 0).rgb;
-    let result = base + reflection * fresnel;
+    let result = base + contribution;
     textureStore(reflect_out, vec2i(pix), vec4f(result, 1.0));
 }

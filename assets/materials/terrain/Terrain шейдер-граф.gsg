@@ -21,8 +21,8 @@ params:
 nodes:
 - id: 1
   pos:
-  - 913.1755
-  - -100.44443
+  - 1062.3726
+  - -104.370636
   kind: surface-output
 - id: 2
   pos:
@@ -49,8 +49,8 @@ nodes:
   clamp: false
 - id: 7
   pos:
-  - -477.2865
-  - 468.7982
+  - -458.54337
+  - 557.82855
   kind: constant-texture
   path: assets/textures/Tile/Gropund_01_AlbedoTransparency.png
   clamp: false
@@ -64,15 +64,15 @@ nodes:
   aniso: none
 - id: 9
   pos:
-  - 106.977974
-  - 519.9991
+  - 102.292114
+  - 611.3725
   kind: constant-texture
   path: assets/textures/Tile/Gropund_02_AlbedoTransparency.png
   clamp: false
 - id: 10
   pos:
-  - 102.577835
-  - 391.37085
+  - 96.72055
+  - 488.60132
   kind: constant-texture
   path: assets/textures/Tile/Moss_03_BaseColor.png
   clamp: false
@@ -83,8 +83,8 @@ nodes:
   kind: lerp
 - id: 12
   pos:
-  - 606.05896
-  - 458.48602
+  - 659.9458
+  - 472.5434
   kind: lerp
 - id: 13
   pos:
@@ -111,10 +111,10 @@ nodes:
   name: roughness
 - id: 16
   pos:
-  - 72.584305
+  - 115.74398
   - 18.722536
   kind: triplanar-texture
-  path: assets/textures/Sponza/texture_0_normal.png
+  path: assets/textures/Tile/Gropund_01_Normal.png
   clamp: false
 - id: 17
   pos:

@@ -1259,10 +1259,7 @@ impl FrameResources {
             radiance: &'a TextureView,
             rt: &'a RenderTargets,
             linear: &'a Sampler,
-            probe_cubes: &'a TextureView,
-            probe_params: &'a Buffer,
-            brdf_lut: &'a TextureView,
-        ) -> [BindGroupEntry<'a>; 13] {
+        ) -> [BindGroupEntry<'a>; 9] {
             [
                 BindGroupEntry {
                     binding: 0,
@@ -1296,23 +1293,6 @@ impl FrameResources {
                     binding: 7,
                     resource: tex(&rt.gbuffer2),
                 },
-                // Reflection-пробы (Этап 4 плана «аналог HDRP»).
-                BindGroupEntry {
-                    binding: 8,
-                    resource: tex(probe_cubes),
-                },
-                BindGroupEntry {
-                    binding: 9,
-                    resource: probe_params.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 10,
-                    resource: tex(brdf_lut),
-                },
-                BindGroupEntry {
-                    binding: 11,
-                    resource: tex(&rt.ssr_miss),
-                },
                 BindGroupEntry {
                     // Код reflection-пробы объекта (этап Г) — биты 25..29.
                     binding: 12,
@@ -1323,26 +1303,12 @@ impl FrameResources {
         let gi_apply_a = device.create_bind_group(&BindGroupDescriptor {
             label: Some("gi apply group (ssr acc b)"),
             layout: gi_apply,
-            entries: &gi_apply_entries(
-                &rt.ssr_hist_b,
-                rt,
-                linear,
-                probe_cubes,
-                probe_params,
-                brdf_lut,
-            ),
+            entries: &gi_apply_entries(&rt.ssr_hist_b, rt, linear),
         });
         let gi_apply_b = device.create_bind_group(&BindGroupDescriptor {
             label: Some("gi apply group (ssr acc a)"),
             layout: gi_apply,
-            entries: &gi_apply_entries(
-                &rt.ssr_hist_a,
-                rt,
-                linear,
-                probe_cubes,
-                probe_params,
-                brdf_lut,
-            ),
+            entries: &gi_apply_entries(&rt.ssr_hist_a, rt, linear),
         });
         // Поздний custom-indirect проход: b0 = gi, b1 = ssr_delta выхода
         // текущего кадра (паритет — как у gi_trace/gi_apply), b2 = depth.
@@ -1939,6 +1905,22 @@ impl FrameResources {
                     // Общий blue-noise тайл GGX/VNDF (паритет ssr.wgsl).
                     binding: 13,
                     resource: tex(blue_noise),
+                },
+                BindGroupEntry {
+                    binding: 14,
+                    resource: tex(brdf_lut),
+                },
+                BindGroupEntry {
+                    binding: 15,
+                    resource: tex(&rt.ssao),
+                },
+                BindGroupEntry {
+                    binding: 16,
+                    resource: tex(&rt.sao),
+                },
+                BindGroupEntry {
+                    binding: 17,
+                    resource: tex(probe_cubes),
                 },
             ],
         });
@@ -3866,12 +3848,19 @@ impl FrameResources {
         sampler: &Sampler,
         params: &Buffer,
         native: &GpuTextureDescriptorTable,
-    ) -> [BindGroup; 4] {
+    ) -> [BindGroup; 5] {
         // 0 = taa_b (чётный кадр — выход TAA композита), 1 = taa_a
         // (нечётный), 2 = post_a, 3 = post_b (ping-pong цепочки). b4 —
         // страницы параметров (SG8), offset выбирает draw пост-цепочки;
         // b3/b5 — цветной и линейный массивы (ParamTexture по знаку слоя).
-        [&rt.taa_b, &rt.taa_a, &rt.post_a, &rt.post_b].map(|src| {
+        // An unavailable scene history is black, never a texture from another world.
+        let empty_history = device.create_texture(&TextureDescriptor {
+            label: Some("sky empty scene history"),
+            size: Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm, usage: TextureUsages::TEXTURE_BINDING, view_formats: &[],
+        }).create_view(&Default::default());
+        [&rt.taa_b, &rt.taa_a, &rt.post_a, &rt.post_b, &empty_history].map(|src| {
             let mut entries = vec![
                 BindGroupEntry {
                     binding: 0,

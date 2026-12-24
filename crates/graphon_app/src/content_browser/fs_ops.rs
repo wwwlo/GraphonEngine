@@ -1,5 +1,6 @@
 //! FS-слой браузера: чтение мешей, перемещение/переименование/удаление, retarget редакторов (этап R7: механический вынос из content_browser.rs без изменения логики).
 use super::*;
+mod batch;
 
 /// Имена мешей внутри glTF-файла (JSON читается без загрузки буферов).
 /// Неименованные получают «mesh_N»; нечитаемый файл — пустой список.
@@ -79,7 +80,99 @@ pub fn unique_dest(dir: &Path, file_name: &str) -> PathBuf {
 /// Корректность нового имени: не пустое, без разделителей пути, не
 /// скрытое (точка в начале — служебные: .meta, .runtimes).
 pub(crate) fn valid_entry_name(name: &str) -> bool {
-    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\'])
+    if name.is_empty()
+        || name.starts_with('.')
+        || name.ends_with(['.', ' '])
+        || name.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '#'
+                )
+        })
+    {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    !matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) && !["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(*prefix).is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    })
+}
+
+pub(crate) use crate::asset_ids::is_redirected;
+
+fn checked_rel(root: &Path, rel: &str, allow_root: bool) -> Result<PathBuf, String> {
+    let root_meta =
+        std::fs::symlink_metadata(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    if !root_meta.is_dir() || is_redirected(&root_meta) {
+        return Err("Недопустимый корень ассетов".into());
+    }
+    if rel.is_empty() {
+        return if allow_root {
+            Ok(root.to_path_buf())
+        } else {
+            Err("Операция над корнем ассетов запрещена".into())
+        };
+    }
+    let mut path = root.to_path_buf();
+    for component in rel.split('/') {
+        if !valid_entry_name(component) {
+            return Err(format!("Недопустимый путь ассета: {rel}"));
+        }
+        path.push(component);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if is_redirected(&meta) => {
+                return Err(format!(
+                    "Переадресованный путь запрещён: {}",
+                    path.display()
+                ))
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+    Ok(path)
+}
+
+fn check_tree_no_links(path: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if is_redirected(&meta) {
+        return Err(format!(
+            "Переадресованный путь запрещён: {}",
+            path.display()
+        ));
+    }
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))? {
+            let child = entry.map_err(|e| format!("{}: {e}", path.display()))?;
+            check_tree_no_links(&child.path())?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn remap_rel(rel: &str, old: &str, new: &str) -> Option<String> {
+    if rel == old {
+        Some(new.to_string())
+    } else {
+        rel.strip_prefix(old)
+            .and_then(|tail| tail.strip_prefix('/'))
+            .map(|tail| format!("{new}/{tail}"))
+    }
 }
 
 /// Перемещение файла ассета на новый rel: файл + .meta (критичный uid) +
@@ -88,8 +181,8 @@ pub(crate) fn valid_entry_name(name: &str) -> bool {
 /// файла: ошибка — Err без изменения диска; ошибка заведения .meta на новом
 /// месте откатывает и файл, и .meta (best effort).
 pub(crate) fn fs_move_rel(root: &Path, old_rel: &str, new_rel: &str) -> Result<(), String> {
-    let src = root.join(old_rel);
-    let dst = root.join(new_rel);
+    let src = checked_rel(root, old_rel, false)?;
+    let dst = checked_rel(root, new_rel, false)?;
     if !src.is_file() {
         return Err(format!("{ROOT}/{old_rel}: файла нет"));
     }
@@ -347,11 +440,11 @@ fn unique_copy_dest(dir: &Path, file_name: &str) -> PathBuf {
 /// бы постфикс-пресет. Runtime-кэш не копируется: копия конвертируется
 /// заново под свой uid.
 pub(crate) fn fs_copy_rel(root: &Path, old_rel: &str, new_rel: &str) -> Result<String, String> {
-    let src = root.join(old_rel);
+    let src = checked_rel(root, old_rel, false)?;
     if !src.is_file() {
         return Err(format!("{ROOT}/{old_rel}: файла нет"));
     }
-    let wanted = root.join(new_rel);
+    let wanted = checked_rel(root, new_rel, false)?;
     let parent = wanted.parent().unwrap_or(root);
     let name = wanted
         .file_name()
@@ -444,14 +537,15 @@ pub(crate) fn fs_rename_dir(root: &Path, old_rel: &str, new_name: &str) -> Resul
     if new_rel == old_rel {
         return Ok(old_rel.to_string());
     }
-    let src = root.join(old_rel);
-    let dst = root.join(&new_rel);
+    let src = checked_rel(root, old_rel, false)?;
+    let dst = checked_rel(root, &new_rel, false)?;
     if !src.is_dir() {
         return Err(format!("{ROOT}/{old_rel}: папки нет"));
     }
     if dst.exists() {
         return Err(format!("{ROOT}/{new_rel}: уже существует"));
     }
+    check_tree_no_links(&src)?;
     std::fs::rename(&src, &dst).map_err(|e| format!("{old_rel} → {new_rel}: {e}"))?;
     Ok(new_rel)
 }
@@ -460,7 +554,7 @@ pub(crate) fn fs_rename_dir(root: &Path, old_rel: &str, new_name: &str) -> Resul
 /// сайдкар набора кистей, если есть) + runtime-файлы конверсии. Отсутствие
 /// sidecar — не ошибка.
 pub(crate) fn fs_delete_file(root: &Path, rel: &str) -> Result<(), String> {
-    let path = root.join(rel);
+    let path = checked_rel(root, rel, false)?;
     if !path.is_file() {
         return Err(format!("{ROOT}/{rel}: файла нет"));
     }
@@ -521,19 +615,69 @@ pub(crate) fn remove_runtime_files(source: &Path, uid: u64) {
     }
 }
 
+/// Batch targets are disjoint: selecting a folder and a descendant must
+/// not schedule deletion of the descendant a second time.
+pub(crate) fn normalize_deletion_targets(mut targets: Vec<(String, bool)>) -> Vec<(String, bool)> {
+    targets.sort();
+    targets.dedup();
+    let folders: Vec<String> = targets
+        .iter()
+        .filter(|(_, dir)| *dir)
+        .map(|(rel, _)| rel.clone())
+        .collect();
+    targets.retain(|(rel, _)| {
+        !folders.iter().any(|folder| {
+            rel.strip_prefix(folder.as_str())
+                .is_some_and(|tail| tail.starts_with('/'))
+        })
+    });
+    targets
+}
+
+pub(crate) fn deletion_users(
+    index: &crate::refs_index::RefsIndex,
+    targets: &[(String, bool)],
+) -> Vec<String> {
+    let deleted = |rel: &str| {
+        targets.iter().any(|(target, dir)| {
+            rel == target
+                || (*dir
+                    && rel
+                        .strip_prefix(target.as_str())
+                        .is_some_and(|tail| tail.starts_with('/')))
+        })
+    };
+    let mut users: Vec<String> = index
+        .users_of
+        .iter()
+        .filter(|(rel, _)| deleted(rel))
+        .flat_map(|(_, users)| users.iter())
+        .filter(|user| !deleted(user))
+        .cloned()
+        .collect();
+    users.sort();
+    users.dedup();
+    users
+}
+
 /// Безвозвратное удаление папки: рекурсивно, вместе с .meta и прочими
 /// сайдкарами внутри (лежат рядом с источниками).
 pub(crate) fn fs_delete_folder(root: &Path, rel: &str) -> Result<(), String> {
-    let path = root.join(rel);
+    let path = checked_rel(root, rel, false)?;
     if !path.is_dir() {
         return Err(format!("{ROOT}/{rel}: папки нет"));
     }
+    check_tree_no_links(&path)?;
     std::fs::remove_dir_all(&path).map_err(|e| format!("{rel}: {e}"))
 }
 
 /// Свободное имя «Новая папка», «Новая папка (2)», (3)… в `dir` и создание
 /// каталога. Возвращает rel созданной папки.
-pub(crate) fn new_folder_at(root: &Path, dir: &str) -> String {
+pub(crate) fn new_folder_at(root: &Path, dir: &str) -> Result<String, String> {
+    let parent = checked_rel(root, dir, true)?;
+    if !parent.is_dir() {
+        return Err(format!("{ROOT}/{dir}: папки нет"));
+    }
     let base = "Новая папка";
     for i in 0..1000 {
         let name = if i == 0 {
@@ -542,70 +686,81 @@ pub(crate) fn new_folder_at(root: &Path, dir: &str) -> String {
             format!("{base} ({})", i + 1)
         };
         let rel = if dir.is_empty() {
-            name
+            name.clone()
         } else {
             format!("{dir}/{name}")
         };
-        if !root.join(&rel).exists() {
-            if let Err(e) = std::fs::create_dir_all(root.join(&rel)) {
-                log::warn!("новая папка {rel}: {e}");
-            }
-            return rel;
+        match std::fs::create_dir(parent.join(&name)) {
+            Ok(()) => return Ok(rel),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{rel}: {e}")),
         }
     }
-    dir.to_string() // крайне маловероятно
+    Err(format!("{ROOT}/{dir}: нет свободного имени папки"))
 }
 
 /// Открытые из файла редакторы (сцена, шейдер-граф, скрипт) продолжают
 /// работать по новому пути — иначе Ctrl+S пересоздаст старый файл.
 pub(crate) fn retarget_open_editors(session: &mut EditorSession, old_rel: &str, new_rel: &str) {
-    let old = format!("{ROOT}/{old_rel}");
-    let new = format!("{ROOT}/{new_rel}");
-    if session.scene_path == old {
-        session.scene_path = new;
-    } else if session.scene_path.starts_with(&format!("{old}/")) {
-        let tail = session.scene_path[old.len()..].to_string();
-        session.scene_path = format!("{new}{tail}");
-    }
-    if session.shader_editing.as_deref() == Some(old_rel) {
-        session.shader_editing = Some(new_rel.to_string());
-    }
-    if session.behavior_editing.as_deref() == Some(old_rel) {
-        session.behavior_editing = Some(new_rel.to_string());
-    }
-    if session.ui_tabs.iter().any(|t| t == old_rel) {
-        // Мультидок дизайнера (2v волна 4): вкладка и стейт переименованы.
-        for t in session.ui_tabs.iter_mut() {
-            if t == old_rel {
-                *t = new_rel.to_string();
+    fn path_remap(path: &mut String, old: &str, new: &str) {
+        if let Some(rel) = path.strip_prefix("assets/") {
+            if let Some(mapped) = remap_rel(rel, old, new) {
+                *path = format!("assets/{mapped}");
             }
+        } else if let Some(mapped) = remap_rel(path, old, new) {
+            *path = mapped;
         }
-        if let Some(st) = session.ui_stash.remove(old_rel) {
-            session.ui_stash.insert(new_rel.to_string(), st);
+    }
+    path_remap(&mut session.scene_path, old_rel, new_rel);
+    for scene in &mut session.scenes {
+        path_remap(&mut scene.path, old_rel, new_rel);
+    }
+    for path in &mut session.recent_scenes {
+        path_remap(path, old_rel, new_rel);
+    }
+    for field in [
+        &mut session.shader_editing,
+        &mut session.shader_panel.loaded,
+        &mut session.behavior_editing,
+        &mut session.behavior_panel.loaded,
+        &mut session.ui_editing,
+        &mut session.ui_panel.loaded,
+        &mut session.curve_editing,
+        &mut session.curve_draft_rel,
+        &mut session.nla_editing,
+        &mut session.nla_draft_rel,
+        &mut session.machine_editing,
+        &mut session.machine_draft_rel,
+        &mut session.sequence_editing,
+        &mut session.sequence_draft_rel,
+        &mut session.input_draft_rel,
+    ] {
+        if let Some(path) = field {
+            path_remap(path, old_rel, new_rel);
         }
     }
-    if session.ui_editing.as_deref() == Some(old_rel) {
-        session.ui_editing = Some(new_rel.to_string());
+    for path in &mut session.ui_tabs {
+        path_remap(path, old_rel, new_rel);
     }
-    if session.ui_panel.loaded.as_deref() == Some(old_rel) {
-        session.ui_panel.loaded = Some(new_rel.to_string());
-    }
-    // SG17c-хвост: панель инстанса — сам открытый .gsm и ссылка на родителя.
-    let p = &mut session.shader_panel;
-    let dir_old = format!("{old_rel}/");
-    let dir_new = format!("{new_rel}/");
-    let remap = |s: &str| -> Option<String> {
-        if s == old_rel {
-            Some(new_rel.to_string())
-        } else if s.starts_with(&dir_old) {
-            Some(format!("{dir_new}{}", &s[dir_old.len()..]))
-        } else {
-            None
-        }
-    };
-    if let Some(nu) = remap(p.loaded.as_deref().unwrap_or("")) {
-        p.loaded = Some(nu);
-    }
+    let stash = std::mem::take(&mut session.ui_stash);
+    session.ui_stash = stash
+        .into_iter()
+        .map(|(mut path, mut state)| {
+            path_remap(&mut path, old_rel, new_rel);
+            if let Some(loaded) = &mut state.loaded {
+                path_remap(loaded, old_rel, new_rel);
+            }
+            (path, state)
+        })
+        .collect();
+    let views = std::mem::take(&mut session.scene_camera_views);
+    session.scene_camera_views = views
+        .into_iter()
+        .map(|(mut path, view)| {
+            path_remap(&mut path, old_rel, new_rel);
+            (path, view)
+        })
+        .collect();
 }
 
 /// SG17c-хвост: перезаписать parent.path в .gsm-файлах, ссылающихся на
@@ -836,7 +991,14 @@ pub(crate) fn move_asset(
                 .replace_asset_rel(old_rel, &new_rel);
             session.browser.settings.save();
             retarget_open_editors(session, old_rel, &new_rel);
-            retarget_instance_parents(world, session, old_rel, &new_rel, false);
+            let pairs = [(old_rel.to_string(), new_rel.clone())];
+            session.browser.remap_file_selection(&pairs);
+            session.browser.remap_clipboard(&pairs);
+            let old = format!("assets/{old_rel}");
+            let new = format!("assets/{new_rel}");
+            if let Some(path) = remap_rel(&world.scene_path, &old, &new) {
+                world.scene_path = path;
+            }
             after_fs_change(world, session, old_rel);
             log::info!("{old_rel} → {new_rel}");
         }
@@ -865,34 +1027,11 @@ pub(crate) fn transfer_files(
     dest_dir: &str,
     copy: bool,
 ) -> TransferReport {
-    let mut report = TransferReport::default();
-    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for rel in rels {
-        if rel.is_empty() || root.join(rel).is_dir() || !seen.insert(rel.as_str()) {
-            report.skipped += 1;
-            continue;
-        }
-        let result = if copy {
-            fs_copy(root, rel, dest_dir)
-        } else {
-            fs_move(root, rel, dest_dir)
-        };
-        match result {
-            // move в свою папку — no-op, отдельной пары нет.
-            Ok(new_rel) if !copy && new_rel == *rel => report.skipped += 1,
-            Ok(new_rel) => report.pairs.push((rel.clone(), new_rel)),
-            Err(e) => report.errors.push(e),
-        }
-    }
-    report
+    let index = crate::refs_index::RefsIndex::build(root);
+    batch::transfer(root, &index, rels, dest_dir, copy, &[])
 }
 
-/// Пакетный перенос/копирование ассетов с явным корнем (тесты гоняют во
-/// временном каталоге). После batch — один рескан/инвалидация, чтобы новые
-/// имена сразу появились в реестре и сетке. Move дополнительно: настройки
-/// браузера (избранное) с записью на диск и ретаргет открытых редакторов/
-/// ссылок сцен. Copy не ретаргетит сцены и не меняет выделение. О
-/// результате — тосты (подробности ошибок в логе).
+/// User-facing batch transfer: read-only dependency snapshot precedes mutation.
 pub(crate) fn transfer_assets_in(
     root: &Path,
     world: &mut World,
@@ -901,35 +1040,40 @@ pub(crate) fn transfer_assets_in(
     dest_dir: &str,
     copy: bool,
 ) -> TransferReport {
-    let report = transfer_files(root, rels, dest_dir, copy);
+    let index = crate::refs_index::RefsIndex::build_with_project(root, &world.project);
+    let open_users = open_reference_documents(session);
+    let report = batch::transfer(root, &index, rels, dest_dir, copy, &open_users);
     if !report.pairs.is_empty() {
         if !copy {
             for (old, new) in &report.pairs {
-                session.browser.settings.replace_asset_rel(old, new);
+                if root.join(new).is_dir() {
+                    session.browser.remap_folder_state(old, new);
+                } else {
+                    session.browser.settings.replace_asset_rel(old, new);
+                    session
+                        .browser
+                        .remap_file_selection(&[(old.clone(), new.clone())]);
+                    session.browser.invalidate_asset(old);
+                }
+                retarget_open_editors(session, old, new);
+                let old_scene = format!("assets/{old}");
+                let new_scene = format!("assets/{new}");
+                if let Some(path) = remap_rel(&world.scene_path, &old_scene, &new_scene) {
+                    world.scene_path = path;
+                }
             }
             session.browser.settings.save();
-            for (old, new) in &report.pairs {
-                retarget_open_editors(session, old, new);
-            }
-            // Графы ретаргетятся общим батчем: юзер-сцена могла переехать
-            // в этом же наборе — старый rel из session.refs отображается
-            // через pairs до чтения файла.
-            retarget_instance_parents_batch(root, session, &report.pairs);
-            session.refs_dirty = true;
-            for (old, new) in &report.pairs {
-                log::info!("{old} → {new}");
-            }
+            session.browser.remap_clipboard(&report.pairs);
         }
-        // Один рескан и одна панорамная инвалидация на весь батч; копия
-        // тоже должна появиться в реестре и сетке сразу.
+        session.refs_dirty = true;
         world.assets.rescan(root);
         world.asset_db = crate::asset_db::AssetDatabase::scan(root);
         session.browser.invalidate();
-        if !copy {
-            for (old, _) in &report.pairs {
-                session.browser.invalidate_asset(old);
-            }
-        }
+    } else if report.errors.iter().any(|e| e.contains("ОШИБКИ ОТКАТА")) {
+        world.assets.rescan(root);
+        world.asset_db = crate::asset_db::AssetDatabase::scan(root);
+        session.refs_dirty = true;
+        session.browser.invalidate();
     }
     let action = if copy {
         "Копирование"
@@ -997,13 +1141,25 @@ pub(crate) fn transfer_assets(
 }
 
 /// Переименование файла (попап из контекст-меню тайла).
+pub(crate) fn rename_entry_in(
+    root: &Path,
+    index: &crate::refs_index::RefsIndex,
+    old_rel: &str,
+    new_name: &str,
+    open_users: &[String],
+) -> Result<String, String> {
+    batch::rename_one(root, index, old_rel, new_name, open_users)
+}
 pub(crate) fn rename_asset(
     world: &mut World,
     session: &mut EditorSession,
     old_rel: &str,
     new_name: &str,
 ) {
-    match fs_rename(&PathBuf::from(ROOT), old_rel, new_name) {
+    let root = Path::new(ROOT);
+    let index = crate::refs_index::RefsIndex::build_with_project(root, &world.project);
+    let open_users = open_reference_documents(session);
+    match rename_entry_in(root, &index, old_rel, new_name, &open_users) {
         Ok(new_rel) if new_rel == old_rel => {}
         Ok(new_rel) => {
             session
@@ -1012,12 +1168,446 @@ pub(crate) fn rename_asset(
                 .replace_asset_rel(old_rel, &new_rel);
             session.browser.settings.save();
             retarget_open_editors(session, old_rel, &new_rel);
-            retarget_instance_parents(world, session, old_rel, &new_rel, false);
+            let pairs = [(old_rel.to_string(), new_rel.clone())];
+            session.browser.remap_file_selection(&pairs);
+            session.browser.remap_clipboard(&pairs);
+            let old = format!("assets/{old_rel}");
+            let new = format!("assets/{new_rel}");
+            if let Some(path) = remap_rel(&world.scene_path, &old, &new) {
+                world.scene_path = path;
+            }
             after_fs_change(world, session, old_rel);
             log::info!("{old_rel} → {new_rel}");
         }
-        Err(e) => log::warn!("переименование: {e}"),
+        Err(e) => {
+            log::warn!("переименование: {e}");
+            session.add_toast(crate::toast::Kind::Error, format!("Переименование: {e}"));
+        }
     }
+}
+
+/// Filesystem rename preflight is intentionally distinct from the diagnostic
+/// index. Inspect known authored YAML formats for exact structural asset
+/// references, including path-only links. Never substitute arbitrary strings
+/// in source code or comments. An ambiguous reference blocks the operation.
+fn reference_documents(root: &Path) -> Result<Vec<String>, String> {
+    fn walk(root: &Path, path: &Path, out: &mut Vec<String>) -> Result<(), String> {
+        for entry in std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let child = entry.path();
+            let meta = std::fs::symlink_metadata(&child)
+                .map_err(|e| format!("{}: {e}", child.display()))?;
+            if is_redirected(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
+                walk(root, &child, out)?;
+            } else if meta.is_file()
+                && matches!(
+                    child
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(str::to_ascii_lowercase)
+                        .as_deref(),
+                    Some(
+                        "ges"
+                            | "gesp"
+                            | "gmat"
+                            | "gdm"
+                            | "gsg"
+                            | "gsf"
+                            | "gsm"
+                            | "geb"
+                            | "gui"
+                            | "guivm"
+                            | "guit"
+                            | "geseq"
+                            | "geam"
+                            | "genla"
+                            | "gdf"
+                            | "gdfm"
+                            | "geim"
+                    )
+                )
+            {
+                out.push(root_rel(root, &child));
+            }
+        }
+        Ok(())
+    }
+    let mut documents = Vec::new();
+    walk(root, root, &mut documents)?;
+    documents.sort();
+    Ok(documents)
+}
+
+fn remap_ref_string(value: &str, old: &str, new: &str) -> Option<(String, String)> {
+    let (mut prefix, mut rel) = (String::new(), value);
+    while let Some(rest) = rel.strip_prefix("file:") {
+        prefix.push_str("file:");
+        rel = rest;
+    }
+    if let Some(rest) = rel.strip_prefix("assets/") {
+        prefix.push_str("assets/");
+        rel = rest;
+    }
+    let (rel, fragment) = rel
+        .split_once('#')
+        .map_or((rel, String::new()), |(path, name)| {
+            (path, format!("#{name}"))
+        });
+    let normalized = rel.replace('\\', "/");
+    remap_rel(&normalized, old, new)
+        .map(|mapped| (format!("{prefix}{mapped}{fragment}"), normalized))
+}
+
+fn is_ref_field(field: &str) -> bool {
+    matches!(
+        field,
+        "shader"
+            | "texture"
+            | "texture_normal"
+            | "texture_mr"
+            | "texture_emissive"
+            | "texture_height"
+            | "normal_texture"
+            | "flow_texture"
+            | "distortion_texture"
+            | "noise_texture"
+            | "albedo"
+            | "normal"
+            | "mr"
+            | "material"
+            | "mesh"
+            | "source"
+            | "buffer"
+            | "scene"
+            | "document"
+            | "doc"
+            | "view_model"
+            | "template"
+            | "sky_env"
+            | "sky_graph"
+            | "ui_doc"
+            | "navmesh"
+            | "probe_volume_rel"
+            | "baked_rel"
+            | "heightmap"
+            | "noise"
+            | "behavior_graph"
+            | "post_graphs"
+            | "compute_graphs"
+            | "sequence"
+            | "sequences"
+            | "animation_nla"
+            | "animation_machine"
+            | "skeleton"
+            | "parent"
+            | "function"
+            | "asset"
+            | "pass"
+            | "clip"
+            | "rel"
+    )
+}
+
+fn rewrite_ref_yaml(
+    value: &mut serde_yaml_ng::Value,
+    root: &Path,
+    document_ext: &str,
+    old: &str,
+    new: &str,
+    field: &str,
+    is_reference: bool,
+) -> Result<bool, String> {
+    use serde_yaml_ng::Value;
+    let mut changed = false;
+    match value {
+        Value::String(path) => {
+            if let Some((mapped, source_rel)) = remap_ref_string(path, old, new) {
+                if is_reference {
+                    let ambiguous_scalar = matches!(
+                        field,
+                        "source" | "asset" | "pass" | "parent" | "clip" | "rel" | "normal"
+                    ) && !path.starts_with("assets/")
+                        && !path.starts_with("file:")
+                        && !(field == "normal" && document_ext == "gdm")
+                        && !(field == "rel"
+                            && matches!(document_ext, "ges" | "gesp")
+                            && (source_rel.ends_with(".gepv") || source_rel.ends_with(".gecube")));
+                    if ambiguous_scalar || !checked_rel(root, &source_rel, false)?.is_file() {
+                        return Err(format!(
+                            "Неоднозначная или отсутствующая ссылка: {field} = {path}"
+                        ));
+                    }
+                    *path = mapped;
+                    changed = true;
+                } else if !matches!(
+                    field,
+                    "name" | "label" | "description" | "comment" | "title" | "text"
+                ) {
+                    return Err(format!("Неизвестный тип ссылки: {field} = {path}"));
+                }
+            }
+        }
+        Value::Sequence(items) => {
+            for item in items {
+                changed |=
+                    rewrite_ref_yaml(item, root, document_ext, old, new, field, is_reference)?;
+            }
+        }
+        Value::Mapping(map) => {
+            let has_uid = map.iter().any(|(key, value)| {
+                key.as_str() == Some("uid")
+                    && (value.as_u64().is_some()
+                        || value.as_str().is_some_and(|s| s.parse::<u64>().is_ok()))
+            });
+            let map_keys_are_assets = matches!(field, "post_params" | "compute_params");
+            let entries = std::mem::take(map);
+            for (mut key, mut item) in entries {
+                let key_name = key.as_str().unwrap_or("").to_string();
+                if map_keys_are_assets {
+                    changed |=
+                        rewrite_ref_yaml(&mut key, root, document_ext, old, new, field, true)?;
+                } else if key
+                    .as_str()
+                    .is_some_and(|key| remap_ref_string(key, old, new).is_some())
+                {
+                    return Err(format!("Неизвестный ключ ссылки: {key_name}"));
+                }
+                // GesRef and SgAssetRef encode a path with a UID; legacy
+                // path-only wrappers have a schema field like shader/source.
+                let path_field = key_name == "path" && (has_uid || is_reference);
+                changed |= rewrite_ref_yaml(
+                    &mut item,
+                    root,
+                    document_ext,
+                    old,
+                    new,
+                    &key_name,
+                    path_field || is_ref_field(&key_name),
+                )?;
+                if map.insert(key, item).is_some() {
+                    return Err("Коллизия ключей после переименования".into());
+                }
+            }
+        }
+        Value::Tagged(tagged) => {
+            changed |= rewrite_ref_yaml(
+                &mut tagged.value,
+                root,
+                document_ext,
+                old,
+                new,
+                field,
+                is_reference,
+            )?;
+        }
+        _ => {}
+    }
+    Ok(changed)
+}
+
+struct RefRewrite {
+    rel: String,
+    before: String,
+    after: String,
+}
+
+fn folder_reference_plan(
+    root: &Path,
+    index: &crate::refs_index::RefsIndex,
+    old: &str,
+    new: &str,
+) -> Result<Vec<RefRewrite>, String> {
+    let mut indexed_users: HashSet<String> = index
+        .users_of
+        .iter()
+        .filter(|(rel, _)| remap_rel(rel, old, new).is_some())
+        .flat_map(|(_, users)| users.iter().cloned())
+        .collect();
+    if indexed_users.contains(crate::refs_index::PROJECT_USER) {
+        return Err("На папку ссылается project.gproj; сначала измените ссылку проекта".into());
+    }
+    let mut result = Vec::new();
+    for rel in reference_documents(root)? {
+        let indexed = indexed_users.remove(&rel);
+        let path = checked_rel(root, &rel, false)?;
+        let before = std::fs::read_to_string(&path).map_err(|e| format!("{rel}: {e}"))?;
+        let mut yaml: serde_yaml_ng::Value = match serde_yaml_ng::from_str(&before) {
+            Ok(value) => value,
+            Err(e)
+                if indexed || before.contains(old) || before.contains(&old.replace('/', "\\")) =>
+            {
+                return Err(format!(
+                    "{rel}: не удалось разобрать потенциальную зависимость: {e}"
+                ));
+            }
+            Err(_) => continue,
+        };
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let changed = rewrite_ref_yaml(&mut yaml, root, &extension, old, new, "", false)
+            .map_err(|e| format!("{rel}: {e}"))?;
+        if changed {
+            // Detect any unresolved structural references before committing,
+            // not after moving the tree.
+            let after = serde_yaml_ng::to_string(&yaml).map_err(|e| format!("{rel}: {e}"))?;
+            result.push(RefRewrite { rel, before, after });
+        } else if indexed {
+            return Err(format!(
+                "{rel}: ссылка есть в индексе, но безопасный ретаргет не найден"
+            ));
+        }
+    }
+    if !indexed_users.is_empty() {
+        let mut unsupported: Vec<_> = indexed_users.into_iter().collect();
+        unsupported.sort();
+        return Err(format!(
+            "Не удалось проверить зависимости: {}",
+            unsupported.join(", ")
+        ));
+    }
+    Ok(result)
+}
+
+fn replace_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let temp = path.with_file_name(format!(
+        ".graphon-folder-rename-{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|e| format!("{}: {e}", temp.display()))?;
+    let wrote = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    let result = wrote.and_then(|_| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result.map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub(crate) fn rename_folder_transaction(
+    root: &Path,
+    index: &crate::refs_index::RefsIndex,
+    old: &str,
+    name: &str,
+    open_users: &[String],
+) -> Result<String, String> {
+    let src = checked_rel(root, old, false)?;
+    if !src.is_dir() || !valid_entry_name(name) {
+        return Err(format!("Переименование папки {old}: недопустимое имя/путь"));
+    }
+    let new = if parent_of(old).is_empty() {
+        name.to_string()
+    } else {
+        format!("{}/{name}", parent_of(old))
+    };
+    if old == new {
+        return Ok(new);
+    }
+    let dst = checked_rel(root, &new, false)?;
+    if dst.exists() {
+        return Err(format!("{ROOT}/{new}: уже существует"));
+    }
+    check_tree_no_links(&src)?;
+    let plan = folder_reference_plan(root, index, old, &new)?;
+    // A disk rewrite must not be overwritten later by an already open
+    // document's stale in-memory snapshot; moving its path alone is fine.
+    if let Some(rewrite) = plan.iter().find(|r| {
+        open_users
+            .iter()
+            .any(|p| p == &r.rel || p.strip_prefix("assets/") == Some(r.rel.as_str()))
+    }) {
+        return Err(format!(
+            "Закройте зависимый открытый документ {} перед переименованием",
+            rewrite.rel
+        ));
+    }
+    fs_rename_dir(root, old, name)?;
+    let mut written: Vec<(String, &[u8])> = Vec::new();
+    for rewrite in &plan {
+        let rel = remap_rel(&rewrite.rel, old, &new).unwrap_or_else(|| rewrite.rel.clone());
+        let result = checked_rel(root, &rel, false).and_then(|path| {
+            let current = std::fs::read_to_string(&path).map_err(|e| format!("{rel}: {e}"))?;
+            if current != rewrite.before {
+                return Err(format!("{rel}: файл изменился после проверки"));
+            }
+            replace_file_atomic(&path, rewrite.after.as_bytes())
+        });
+        if let Err(error) = result {
+            let mut rollback_errors = Vec::new();
+            for (written_rel, original) in written.into_iter().rev() {
+                if let Err(e) = checked_rel(root, &written_rel, false)
+                    .and_then(|path| replace_file_atomic(&path, original))
+                {
+                    rollback_errors.push(e);
+                }
+            }
+            if let Err(e) = std::fs::rename(&dst, &src) {
+                rollback_errors.push(format!("Откат папки: {e}"));
+            }
+            return if rollback_errors.is_empty() {
+                Err(format!("{error}; переименование отменено"))
+            } else {
+                Err(format!(
+                    "{error}; ОШИБКИ ОТКАТА: {}",
+                    rollback_errors.join("; ")
+                ))
+            };
+        }
+        written.push((rel, rewrite.before.as_bytes()));
+    }
+    Ok(new)
+}
+
+pub(crate) fn open_reference_documents(session: &EditorSession) -> Vec<String> {
+    let mut paths = vec![session.scene_path.clone()];
+    paths.extend(session.scenes.iter().map(|scene| scene.path.clone()));
+    paths.extend(session.ui_tabs.iter().cloned());
+    paths.extend(
+        [
+            &session.shader_editing,
+            &session.shader_panel.loaded,
+            &session.behavior_editing,
+            &session.behavior_panel.loaded,
+            &session.ui_editing,
+            &session.ui_panel.loaded,
+            &session.curve_editing,
+            &session.curve_draft_rel,
+            &session.nla_editing,
+            &session.nla_draft_rel,
+            &session.machine_editing,
+            &session.machine_draft_rel,
+            &session.sequence_editing,
+            &session.sequence_draft_rel,
+            &session.input_draft_rel,
+        ]
+        .into_iter()
+        .filter_map(|path| path.as_ref().cloned()),
+    );
+    paths.extend(session.ui_stash.keys().cloned());
+    paths.extend(
+        session
+            .ui_stash
+            .values()
+            .filter_map(|state| state.loaded.clone()),
+    );
+    paths
 }
 
 /// Переименование папки дерева (inline-редактирование строки).
@@ -1027,20 +1617,33 @@ pub(crate) fn rename_folder(
     old_rel: &str,
     new_name: &str,
 ) {
-    match fs_rename_dir(&PathBuf::from(ROOT), old_rel, new_name) {
+    let root = Path::new(ROOT);
+    let index = crate::refs_index::RefsIndex::build_with_project(root, &world.project);
+    let open_users = open_reference_documents(session);
+    match rename_entry_in(root, &index, old_rel, new_name, &open_users) {
         Ok(new_rel) if new_rel == old_rel => {}
         Ok(new_rel) => {
+            session.browser.remap_folder_state(old_rel, &new_rel);
             session
                 .browser
-                .settings
-                .replace_folder_rel(old_rel, &new_rel);
+                .remap_clipboard(&[(old_rel.to_string(), new_rel.clone())]);
             session.browser.settings.save();
             retarget_open_editors(session, old_rel, &new_rel);
-            retarget_instance_parents(world, session, old_rel, &new_rel, true);
+            let old = format!("assets/{old_rel}");
+            let new = format!("assets/{new_rel}");
+            if let Some(path) = remap_rel(&world.scene_path, &old, &new) {
+                world.scene_path = path;
+            }
             after_fs_change(world, session, old_rel);
             log::info!("папка {old_rel} → {new_rel}");
         }
-        Err(e) => log::warn!("переименование папки: {e}"),
+        Err(e) => {
+            log::warn!("переименование папки: {e}");
+            session.add_toast(
+                crate::toast::Kind::Error,
+                format!("Переименование папки: {e}"),
+            );
+        }
     }
 }
 
@@ -1058,6 +1661,7 @@ pub(crate) fn confirm_delete(
     let root = PathBuf::from(ROOT);
     let mut done: Vec<(String, bool)> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
+    let targets = normalize_deletion_targets(targets);
     for (rel, is_dir) in &targets {
         let r = if *is_dir {
             fs_delete_folder(&root, rel)
@@ -1082,9 +1686,16 @@ pub(crate) fn confirm_delete(
         }
     }
     if !errors.is_empty() {
+        // remove_dir_all may have removed some children before returning Err.
+        world.rescan_assets();
+        session.refs_dirty = true;
+        session.browser.invalidate();
         session.add_toast(
             crate::toast::Kind::Error,
-            format!("Удаление не удалось: {}", errors.join("; ")),
+            format!(
+                "Удаление не удалось: {}. Проверьте содержимое папки.",
+                errors.join("; ")
+            ),
         );
     }
     if !done.is_empty() {
@@ -1098,7 +1709,16 @@ pub(crate) fn confirm_delete(
 /// «Новая папка» в `dir` (rel; "" — корень): создание на диске, сразу
 /// inline-переименование новой строки дерева.
 pub(crate) fn new_folder(session: &mut EditorSession, dir: &str) {
-    let rel = new_folder_at(&PathBuf::from(ROOT), dir);
+    let rel = match new_folder_at(Path::new(ROOT), dir) {
+        Ok(rel) => rel,
+        Err(error) => {
+            session.add_toast(
+                crate::toast::Kind::Error,
+                format!("Создание папки: {error}"),
+            );
+            return;
+        }
+    };
     session.browser.listing = None;
     session.browser.tree_dirs.clear();
     session.browser.expanded.insert(dir.to_string());

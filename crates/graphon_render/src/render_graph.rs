@@ -1055,6 +1055,7 @@ fn build_topology() -> Topology {
         "tess_geometry",
         EdgeKind::SameFrame,
     );
+    r(&mut topo, "planar_reflection", "env_spec", EdgeKind::PrevFrame);
     w(&mut topo, "planar_reflection", "planar_reflect");
     r(&mut topo, "gbuffer", "planar_reflect", EdgeKind::SameFrame);
     // Sample Reflection Probe в surface-графе: rolling capture идёт после
@@ -1261,12 +1262,13 @@ fn build_topology() -> Topology {
     w(&mut topo, "shadow_taa", "shadow_hist");
 
     // --- Свет и непрямое ---------------------------------------------------
-    // env_spec (спекулярный IBL, Этап 1 плана отражений): читает источник
-    // неба — в режиме sky-графа это бейк ПРОШЛОГО кадра (пасс идёт до
-    // deferred_light, а sky_bake — после; лаг один кадр), в HDRI-режиме
-    // статичный env. Пишет кубмапу + BRDF LUT; deferred_light и
-    // forward_lit их читают.
-    r(&mut topo, "env_spec", "sky_bake", EdgeKind::PrevFrame);
+    // Sky graphs can sample depth/coverage and the previous TAA image, never
+    // this frame's lighting. The environment and its consumers are same-frame.
+    r(&mut topo, "sky_bake", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "sky_bake", "gbuffer0", EdgeKind::SameFrame);
+    r(&mut topo, "sky_bake", "taa_hist", EdgeKind::PrevFrame);
+    w(&mut topo, "sky_bake", "sky_bake");
+    r(&mut topo, "env_spec", "sky_bake", EdgeKind::SameFrame);
     w(&mut topo, "env_spec", "env_spec");
     // Reflection-пробы (Этап 4 плана «аналог HDRP»): захват граней рисует
     // те же CPU-бакеты, что gbuffer/forward_lit (косвенное чтение
@@ -1326,7 +1328,6 @@ fn build_topology() -> Topology {
         EdgeKind::PrevFrame,
     );
     w(&mut topo, "indirect_apply", "light_buffer");
-    w(&mut topo, "sky_bake", "sky_bake");
     r(&mut topo, "sky", "sky_bake", EdgeKind::SameFrame);
     r(&mut topo, "sky", "depth", EdgeKind::SameFrame);
     w(&mut topo, "sky", "light_buffer");
@@ -1345,6 +1346,9 @@ fn build_topology() -> Topology {
         "light_buffer",
         "blue_noise",
         "env_spec",
+        "ssao",
+        "sao",
+        "mask",
     ] {
         r(&mut topo, "ssr", res, EdgeKind::SameFrame);
     }
@@ -1427,7 +1431,7 @@ fn build_topology() -> Topology {
     // reflection-пробы (Этап 4 плана «аналог HDRP») — остаток веса после
     // SSR (маска промахов × сфера влияния) добавляется к выходу.
     r(&mut topo, "gi_apply", "ssr_acc", EdgeKind::SameFrame);
-    r(&mut topo, "gi_apply", "probe_cubes", EdgeKind::SameFrame);
+    // Probe and sky reflection are already in the SSR radiance.
     for res in [
         "gi_sh_filtered_0",
         "gi_sh_filtered_y",
@@ -1580,6 +1584,7 @@ fn build_topology() -> Topology {
         EdgeKind::SameFrame,
     );
     for pass in ["forward_opaque_base", "forward_opaque_resolve"] {
+        r(&mut topo, pass, "env_spec", EdgeKind::SameFrame);
         for res in [
             "shadow_hist",
             "local_shadow_mask",
@@ -2413,6 +2418,31 @@ mod tests {
         let stage_names: Vec<&str> = crate::default_stages().iter().map(|s| s.name).collect();
         let topo_names: Vec<&str> = topo.passes.iter().map(|p| p.name).collect();
         assert_eq!(stage_names, topo_names);
+    }
+
+    #[test]
+    fn ibl_bakes_current_sky_before_lighting() {
+        let t = topology();
+        let planar = t.pass("planar_reflection");
+        assert!(planar < t.pass("sky_bake"));
+        assert!(t.reads.contains(&(planar, t.resource("env_spec"), EdgeKind::PrevFrame)));
+        assert!(!t.reads.contains(&(planar, t.resource("env_spec"), EdgeKind::SameFrame)));
+        for (writer, texture, reader) in [
+            ("sky_bake", "sky_bake", "env_spec"),
+            ("env_spec", "env_spec", "probe_capture"),
+            ("env_spec", "env_spec", "deferred_light"),
+            ("env_spec", "env_spec", "forward_opaque_base"),
+            ("env_spec", "env_spec", "ssr"),
+        ] {
+            let (w, id, r) = (t.pass(writer), t.resource(texture), t.pass(reader));
+            assert!(w < r, "{writer} must run before {reader}");
+            assert!(t.writes.contains(&(w, id)));
+            assert!(t.reads.contains(&(r, id, EdgeKind::SameFrame)));
+            assert!(!t.reads.contains(&(r, id, EdgeKind::PrevFrame)));
+            assert!(t.concurrent_hazards(w..w + 1, r..r + 1).contains(
+                &ConcurrentHazard { resource: id, kind: ConcurrentHazardKind::ReadAfterWrite }
+            ));
+        }
     }
 
     #[test]

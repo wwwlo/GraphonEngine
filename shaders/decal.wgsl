@@ -152,7 +152,8 @@ fn decal_normal(decal: Decal, normal: vec3f, projector: vec3f,
     if (layer <= 0) {
         return projector;
     }
-    let map_n = textureSampleGrad(material_data_tex, material_sampler, uv, layer, dx, dy).rgb * 2.0 - 1.0;
+    let map_n = sg_material_normal(material_data_tex, layer,
+        textureSampleGrad(material_data_tex, material_sampler, uv, layer, dx, dy).rgb);
     return decal_tangent_normal(decal, normal, map_n);
 }
 

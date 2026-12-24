@@ -11,9 +11,9 @@ settings:
     - 0.0
   sun:
     dir:
-    - -0.15068243
-    - 0.96814764
-    - 0.19996232
+    - -0.114831775
+    - 0.98162717
+    - 0.15238689
     color:
     - 1.0
     - 0.9386859
@@ -117,8 +117,8 @@ nodes:
       transmission: 0.0
       ior: 1.5
       texture:
-        uid: 12700827288048350091
-        path: textures/Sponza/texture_1.png
+        uid: 9998078516068801379
+        path: textures/Sponza/texture_24_normal.png
       texture_normal:
         uid: 12308425223107667608
         path: textures/Sponza/texture_0_normal.png
@@ -1142,9 +1142,9 @@ nodes:
       name: surface_46
       material:
         albedo:
-        - 0.588
-        - 0.588
-        - 0.588
+        - 0.63759696
+        - 0.63759696
+        - 0.63759696
         roughness: 1.0
         metalness: 1.0
         emissive: 0.0

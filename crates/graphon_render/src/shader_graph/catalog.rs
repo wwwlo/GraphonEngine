@@ -3867,16 +3867,16 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
     }
 
     /// Выборки текстур и чтение кадра сцены.
-    pub(crate) fn decode_texture_sample(&self, sample: &str, out: usize) -> String {
+    pub(crate) fn decode_texture_sample(&self, sample: &str, layer: &str, out: usize) -> String {
         if self.tex_type() == SgTexType::Default {
             return tex_out(sample, out);
         }
-        // SG46e: Normal — распаковка *2−1. Векторные выходы несут
+        // Normal: native BC5 reconstructs +Z; RGB keeps all three channels.
         // нормаль в выбранном пространстве (sg_nrm_to_world — TBN
         // вершинных тангентов шаблона: in.tangent + geom_n; View —
         // ещё поворот frame.view); скалярные (a/r/g/b) — сырые
         // каналы сэмпла.
-        let unpacked = format!("normalize({sample}.rgb * 2.0 - vec3f(1.0))");
+        let unpacked = format!("normalize(sg_material_normal(material_data_tex, {layer}, {sample}.rgb))");
         let normal = match self.normal_space() {
             SgNormalSpace::Tangent => unpacked,
             SgNormalSpace::World => {
@@ -3959,7 +3959,7 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                     "material_tex"
                 };
                 let sample = tex_sample(tex, &smp, &ins[0], &layer, self.mip_mode(), &ins[2..]);
-                self.decode_texture_sample(&sample, out)
+                self.decode_texture_sample(&sample, &layer, out)
             }
             // Слой — дословно (i32-выражение: ребро от FunctionInput i32
             // или дефолт «слой материала»; скаляр-константа даёт naga-ошибку
@@ -4025,8 +4025,8 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                 tex_out(&sample, out)
             }
             SgNodeKind::SampleNormal { .. } => {
-                // Карта нормалей материала (44b): линейный data-массив,
-                // слой params3.x — сырье [0,1], *2−1 → tangent-space [-1,1].
+                // Normal semantics are applied after linear filtering on the material data role.
+                // Native BC5 supplies only XY; RGB sources keep their actual blue.
                 // Декод на сэмпле не применяется — pow не нужен. Сэмплер:
                 // пресет из порта «sampler» либо легаси material_sampler
                 // (флага clamp у нормал-карты нет). Порты: uv, sampler,
@@ -4044,7 +4044,7 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                     self.mip_mode(),
                     &ins[2..],
                 );
-                format!("normalize({sample}.rgb * 2.0 - vec3f(1.0))")
+                format!("normalize(sg_material_normal(material_data_tex, i32(object.params3.x + 0.5), {sample}.rgb))")
             }
             SgNodeKind::NormalFromHeight { .. } => {
                 // Нормаль из высоты (SG43): data-слой нормал-карты

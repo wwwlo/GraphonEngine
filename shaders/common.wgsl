@@ -464,6 +464,20 @@ fn spot_factor(pl: PointLight, l: vec3f) -> f32 {
 }
 
 // Френель Шлика.
+// Split-sum single-scattering GGX: LUT stores the F0 and Schlick-bias
+// coefficients separately. All prefiltered radiance uses the same lookup.
+fn ibl_brdf_weight(lut: texture_2d<f32>, n_dot_v: f32, rough: f32, f0: vec3f) -> vec3f {
+    let dims = textureDimensions(lut);
+    let uv = clamp(vec2f(n_dot_v, rough), vec2f(0.0), vec2f(1.0));
+    let brdf = textureLoad(lut, vec2i(uv * vec2f(dims - vec2u(1u)) + vec2f(0.5)), 0).rg;
+    return f0 * brdf.x + brdf.y;
+}
+
+// Lambert reflectance for indirect irradiance (ambient, RGB/YCoCg and SH).
+fn indirect_diffuse_reflectance(albedo: vec3f, metal: f32) -> vec3f {
+    return albedo * (0.96 * (1.0 - clamp(metal, 0.0, 1.0)));
+}
+
 fn fresnel_schlick(cos_theta: f32, f0: vec3f) -> vec3f {
     return f0 + (vec3f(1.0) - f0) * pow(1.0 - cos_theta, 5.0);
 }

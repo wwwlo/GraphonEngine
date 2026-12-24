@@ -25,6 +25,17 @@ fn graphon_native_descriptor(role: u32, logical: i32) -> GraphonNativeTextureDes
     return graphon_native_data_desc[select(logical_u, missing, logical_u >= count) + 1u];
 }
 
+// Only the use as a normal map gives BC5.RG a positive-hemisphere Z.
+// Other BC5 reads (masks, flow, GrassGA) keep native RG01 semantics.
+fn graphon_native_normal(role: u32, t: texture_2d_array<f32>, logical: i32, encoded: vec3f) -> vec3f {
+    let n = encoded * 2.0 - 1.0;
+    let d = graphon_native_descriptor(role, logical);
+    if d.slot_plus_one != 0u && d.format == 9u { // NativeTextureFormat::Bc5 (linear UNORM)
+        return vec3f(n.xy, sqrt(max(0.0, 1.0 - dot(n.xy, n.xy))));
+    }
+    return n;
+}
+
 fn graphon_native_load(role: u32, fallback: texture_2d_array<f32>, coord: vec2i, logical: i32, mip: i32) -> vec4f {
     let d = graphon_native_descriptor(role, logical);
     if d.format == 255u { return vec4f(1, 0, 1, 1); }

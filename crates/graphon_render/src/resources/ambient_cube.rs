@@ -219,6 +219,8 @@ mod tests {
         assert_eq!(u64::from(span), STRIDE);
         let frame = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Frame")).unwrap().1;
         let naga::TypeInner::Struct { members, .. } = &frame.inner else { panic!("frame ABI") };
+        let sky = members.iter().find(|m| m.name.as_deref() == Some("sky")).unwrap();
+        assert_eq!(super::super::FRAME_IBL_ENABLE_OFFSET, u64::from(sky.offset) + 12);
         let gi = members.iter().find(|m| m.name.as_deref() == Some("gi_accum")).unwrap();
         assert_eq!(super::super::FRAME_GI_RESET_OFFSET, u64::from(gi.offset) + 4);
         let filter=members.iter().find(|m|m.name.as_deref()==Some("ssrtgi_filter")).unwrap();

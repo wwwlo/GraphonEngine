@@ -4945,11 +4945,11 @@ impl<'g> Codegen<'g> {
                 tex_sample(texture, sampler, &uv, layer, mip, &inputs[2..])
             }
         };
-        let decode = |sample: &str| {
+        let decode = |sample: &str, layer: &str| {
             if triplanar {
                 tex_out(sample, out)
             } else {
-                node.kind.decode_texture_sample(sample, out)
+                node.kind.decode_texture_sample(sample, layer, out)
             }
         };
         let missing = tex_out("vec4f(1.0, 0.0, 1.0, 1.0)", out);
@@ -4976,12 +4976,8 @@ impl<'g> Codegen<'g> {
             } else {
                 sampler
             };
-            Ok(Some(decode(&sample(
-                role_texture(data),
-                sampler,
-                &layer.to_string(),
-                None,
-            ))))
+            let layer = layer.to_string();
+            Ok(Some(decode(&sample(role_texture(data), sampler, &layer, None), &layer)))
         };
         match &producer.kind {
             SgNodeKind::BakedTextureAsset2D { layer, role } => baked(*layer, *role),
@@ -5014,25 +5010,24 @@ impl<'g> Codegen<'g> {
                 } else {
                     sampler
                 };
-                let sample_role = |data: bool| {
-                    let tex = role_texture(data);
-                    let layer=format!("min(i32(sg_params.data[{slot}].x + 0.5), i32(textureNumLayers({tex})) - 1)");
-                    sample(tex, sampler, &layer, Some(transform))
-                };
+                let layer_for = |tex: &str| format!(
+                    "min(i32(sg_params.data[{slot}].x + 0.5), i32(textureNumLayers({tex})) - 1)"
+                );
+                let data_layer = layer_for("material_data_tex");
+                let data = sample("material_data_tex", sampler, &data_layer, Some(transform));
                 let role_test = format!("sg_params.data[{slot}].y > 0.5");
                 let valid = format!("sg_params.data[{slot}].z < 0.5");
                 if normal {
                     Ok(Some(format!(
                         "select({missing}, {}, ({valid}) && ({role_test}))",
-                        decode(&sample_role(true))
+                        decode(&data, &data_layer)
                     )))
                 } else {
                     // Both samples execute in uniform control flow, as in ParamTexture.
-                    let color = sample_role(false);
-                    let data = sample_role(true);
+                    let color = sample("material_tex", sampler, &layer_for("material_tex"), Some(transform));
                     Ok(Some(format!(
                         "select({missing}, {}, {valid})",
-                        decode(&format!("select({color}, {data}, {role_test})"))
+                        tex_out(&format!("select({color}, {data}, {role_test})"), out)
                     )))
                 }
             }

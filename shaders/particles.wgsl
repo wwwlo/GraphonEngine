@@ -323,21 +323,21 @@ fn particle_shade(in: ParticleVsOut) -> ParticleShade {
     let normal_layer = i32(system.layers.w + 0.5);
     var normal_tangent = vec3f(0.0, 0.0, 1.0);
     if (normal_layer > 0) {
-        var map_n = textureSampleLevel(
+        var map_n = sg_material_normal(material_data_tex, normal_layer, textureSampleLevel(
             material_data_tex,
             material_sampler,
             uv0,
             normal_layer,
             0.0,
-        ).xyz * 2.0 - 1.0;
+        ).rgb);
         if (flow_enabled) {
-            let map_n1 = textureSampleLevel(
+            let map_n1 = sg_material_normal(material_data_tex, normal_layer, textureSampleLevel(
                 material_data_tex,
                 material_sampler,
                 uv1,
                 normal_layer,
                 0.0,
-            ).xyz * 2.0 - 1.0;
+            ).rgb);
             map_n = mix(map_n, map_n1, flow_blend);
         }
         normal_tangent = normalize(vec3f(map_n.xy * system.flags.y, map_n.z));

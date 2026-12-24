@@ -91,18 +91,8 @@ fn shade(n: vec3f, l: vec3f, v: vec3f, f0: vec3f, rough: f32, albedo: vec3f, met
     let specular = d * vis * f;
     let kd = (vec3f(1.0) - f) * (1.0 - metal);
     let diffuse = kd * albedo / 3.14159265;
-    // Sheen (ткань): распределение Charlie + велвет-видимость вместо Smith —
-    // энергия на скользящих углах, где GGX почти пуст (SPI SIGGRAPH 2017,
-    // игровой разбор Narkowicz «Cloth Shading»). Smith пропущен целиком;
-    // знаменатель V > 0 всегда (n_dot_l > 0, n_dot_v ≥ 1e-4), sin_th ∈ [0,1]
-    // при rough ≥ 0.045 — NaN нет.
-    // shortcut: sheen без ручек (цвет = albedo, сила фиксирована) — свободных
-    // слотов в записи инстанса нет; развести при её расширении
-    let sin_th = sqrt(max(0.0, 1.0 - n_dot_h * n_dot_h));
-    let d_charlie = (2.0 + 1.0 / rough) * pow(sin_th, 0.5 / rough) / 6.2831853;
-    let v_charlie = 1.0 / (4.0 * max(n_dot_l + n_dot_v - n_dot_l * n_dot_v, 1e-4));
-    let sheen = albedo * d_charlie * v_charlie;
-    return (diffuse + specular + sheen) * n_dot_l;
+    // Standard metallic-roughness GGX has no implicit cloth sheen.
+    return (diffuse + specular) * n_dot_l;
 }
 
 // Комбинация SSAO (GTAO) со вторым AO (GShade AO_SAO): min вместо умножения —
@@ -214,15 +204,15 @@ fn clustered_points(
 // SH, двойного счёта для глянца нет.
 fn ambient_lighting(
     world: vec3f, n: vec3f, v: vec3f,
-    albedo: vec3f, rough: f32, f0: vec3f, ao: f32,
+    albedo: vec3f, metal: f32, rough: f32, f0: vec3f, ao: f32,
 ) -> vec3f {
     var diffuse = vec3f(0.0);
     if (frame.gi_accum.z < 0.5) {
         if (probe_has_volume() && probe_contains(world)) {
-            diffuse = probe_irradiance(world, n) * albedo * ao;
+            diffuse = probe_irradiance(world, n) * indirect_diffuse_reflectance(albedo, metal) * ao;
         } else {
             let hemi = mix(frame.ambient_ground.rgb, frame.ambient_sky.rgb, n.y * 0.5 + 0.5);
-            diffuse = hemi * albedo * ao;
+            diffuse = hemi * indirect_diffuse_reflectance(albedo, metal) * ao;
         }
     }
     return diffuse + env_specular(n, v, rough, f0, ao);
@@ -232,12 +222,12 @@ fn ambient_lighting(
 // planar/probe cameras keep their existing ambient. No diffuse double count.
 fn deferred_ambient_lighting(
     world: vec3f, n: vec3f, v: vec3f,
-    albedo: vec3f, rough: f32, f0: vec3f, ao: f32,
+    albedo: vec3f, metal: f32, rough: f32, f0: vec3f, ao: f32,
 ) -> vec3f {
     if frame.output.w > 0.5 {
         return env_specular(n, v, rough, f0, ao);
     }
-    return ambient_lighting(world, n, v, albedo, rough, f0, ao);
+    return ambient_lighting(world, n, v, albedo, metal, rough, f0, ao);
 }
 
 // Спекулярный IBL (split-sum): префильтр окружения по отражённому лучу ×
@@ -257,12 +247,6 @@ fn env_specular(n: vec3f, v: vec3f, rough: f32, f0: vec3f, ao: f32) -> vec3f {
     let r = reflect(-v, n);
     let prefiltered = textureSampleLevel(env_spec, linear_sampler, r, rough * (ENV_SPEC_MIPS - 1.0)).rgb;
     let n_dot_v = clamp(dot(n, v), 0.0, 1.0);
-    let dims = textureDimensions(brdf_lut);
-    let brdf = textureLoad(
-        brdf_lut,
-        vec2i(vec2f(n_dot_v, rough) * vec2f(dims - vec2u(1u)) + vec2f(0.5)),
-        0,
-    ).rg;
     let ssr_off = 1.0 - frame.post.y;
-    return prefiltered * (f0 * brdf.x + brdf.y) * ao * ssr_off;
+    return prefiltered * ibl_brdf_weight(brdf_lut, n_dot_v, rough, f0) * ao * ssr_off;
 }

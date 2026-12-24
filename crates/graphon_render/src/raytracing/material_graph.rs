@@ -324,6 +324,67 @@ impl Compiler<'_> {
         }
         None
     }
+    fn parameter_texture_uv(
+        &mut self,
+        name: &str,
+        uv: Register,
+        require_valid: bool,
+    ) -> Option<(u32, bool, Register)> {
+        let mut row = 0usize;
+        let mut found = false;
+        for p in &self.graph.params {
+            if p.name == name {
+                if p.is_static
+                    || p.count.is_some()
+                    || p.sampler.is_some()
+                    || !matches!(p.default, SgParamValue::Texture(_))
+                {
+                    return None;
+                }
+                found = true;
+                break;
+            }
+            if !p.is_static {
+                row += p.count.unwrap_or(1) as usize;
+            }
+        }
+        if !found {
+            return None;
+        }
+        let page = &self.frame.params_page;
+        let layer = (*page.get(row * 4)? + 0.5).max(0.0) as u32;
+        let data = *page.get(row * 4 + 1)? > 0.5;
+        if require_valid && *page.get(row * 4 + 2)? >= 0.5 {
+            return None;
+        }
+        let transform = (crate::shader_graph::SG_TEX_TRANSFORM_BASE + row) * 4;
+        let transform = page.get(transform..transform + 4)?;
+        let scale = self.literal([transform[0], transform[1], 0.0, 0.0], 2)?;
+        let offset = self.literal([transform[2], transform[3], 0.0, 0.0], 2)?;
+        let uv = self.emit(Op::Mul, [uv.id, scale.id, 0], [0.0; 4], 2)?;
+        let uv = self.emit(Op::Add, [uv.id, offset.id, 0], [0.0; 4], 2)?;
+        Some((layer, data, uv))
+    }
+
+    /// Resolve the optional Texture2D pin, including reroutes. An unsupported
+    /// wired source cannot silently become the object's unrelated normal map.
+    fn wired_texture(&self, id: u64, port: usize) -> Option<&K> {
+        let mut target = (id, port as u32);
+        for _ in 0..=self.graph.nodes.len() {
+            let edge = self
+                .graph
+                .edges
+                .iter()
+                .find(|e| (e.to_node, e.to_port) == target)?;
+            let node = self.graph.nodes.iter().find(|n| n.id == edge.from_node)?;
+            if !matches!(node.kind, K::Reroute) {
+                return Some(&node.kind);
+            }
+            target = (node.id, 0);
+        }
+        None
+    }
+
     fn texture_sample(
         &mut self,
         id: u64,
@@ -365,7 +426,16 @@ impl Compiler<'_> {
             4,
         )?;
         match port {
-            0 if normal => self.emit(Op::UnpackNormal, [sample.id, 0, 0], [0.0; 4], 3),
+            0 if normal => {
+                // Immediate layer, or the material's dynamic normal slot. The
+                // shader resolves its current descriptor even after reimport.
+                let source = if matches!(op, Op::MaterialNormal) {
+                    2
+                } else {
+                    1
+                };
+                self.emit(Op::UnpackNormal, [sample.id, layer, source], [0.0; 4], 3)
+            }
             2 if normal => None,
             0 => self.coerce(sample, 3),
             1 => self.emit(Op::Component, [sample.id, 3, 0], [0.0; 4], 1),
@@ -777,38 +847,9 @@ impl Compiler<'_> {
                 clamp: false,
                 mip,
             } => {
-                let mut row = 0usize;
-                let mut found = false;
-                for p in &self.graph.params {
-                    if p.name == name {
-                        if p.is_static
-                            || p.count.is_some()
-                            || p.sampler.is_some()
-                            || !matches!(p.default, SgParamValue::Texture(_))
-                        {
-                            return None;
-                        }
-                        found = true;
-                        break;
-                    }
-                    if !p.is_static {
-                        row += p.count.unwrap_or(1) as usize;
-                    }
-                }
-                if !found {
-                    return None;
-                }
-                let page = &self.frame.params_page;
-                let layer = (*page.get(row * 4)? + 0.5).max(0.0) as u32;
-                let data = *page.get(row * 4 + 1)? > 0.5;
-                let transform = (crate::shader_graph::SG_TEX_TRANSFORM_BASE + row) * 4;
-                let transform = page.get(transform..transform + 4)?;
-                let scale = self.literal([transform[0], transform[1], 0.0, 0.0], 2)?;
-                let offset = self.literal([transform[2], transform[3], 0.0, 0.0], 2)?;
                 let uv = self.input(id, 0, depth)?;
                 let uv = self.coerce(uv, 2)?;
-                let uv = self.emit(Op::Mul, [uv.id, scale.id, 0], [0.0; 4], 2)?;
-                let uv = self.emit(Op::Add, [uv.id, offset.id, 0], [0.0; 4], 2)?;
+                let (layer, data, uv) = self.parameter_texture_uv(&name, uv, false)?;
                 self.texture_sample(
                     id,
                     port,
@@ -820,7 +861,8 @@ impl Compiler<'_> {
                     false,
                 )
             }
-            K::SampleTexture {
+            K::SampleNormal { mip }
+            | K::SampleTexture {
                 mip,
                 space: crate::shader_graph::SgNormalSpace::Tangent,
                 ..
@@ -842,19 +884,53 @@ impl Compiler<'_> {
                 }
                 let uv = self.input(id, 0, depth)?;
                 let uv = self.coerce(uv, 2)?;
-                let normal = kind.tex_type() == SgTexType::Normal;
-                let (op, layer) = match kind {
-                    K::BakedTexture { layer, .. } => {
-                        (if normal { Op::DataTexture } else { Op::Texture }, layer)
+                let normal =
+                    matches!(kind, K::SampleNormal { .. }) || kind.tex_type() == SgTexType::Normal;
+                let wire = kind.texture_asset_input().filter(|&p| {
+                    self.graph
+                        .edges
+                        .iter()
+                        .any(|e| e.to_node == id && e.to_port == p as u32)
+                });
+                let (op, layer, uv) = if let Some(pin) = wire {
+                    let (layer, data, uv) = match self.wired_texture(id, pin)?.clone() {
+                        K::BakedTextureAsset2D { layer, role }
+                            if layer != crate::textures::MISSING_TEXTURE_LAYER =>
+                        {
+                            (
+                                layer,
+                                role == crate::shader_graph::SgTextureObj::MaterialData,
+                                uv,
+                            )
+                        }
+                        K::TextureAssetParameter { name, legacy_clamp }
+                            if legacy_clamp != Some(true) =>
+                        {
+                            self.parameter_texture_uv(&name, uv, true)?
+                        }
+                        _ => return None,
+                    };
+                    if normal && !data {
+                        return None;
                     }
-                    _ => (
-                        if normal {
-                            Op::MaterialNormal
-                        } else {
-                            Op::MaterialTexture
-                        },
-                        0,
-                    ),
+                    (if data { Op::DataTexture } else { Op::Texture }, layer, uv)
+                } else {
+                    match kind {
+                        K::BakedTexture { layer, .. } => (
+                            if normal { Op::DataTexture } else { Op::Texture },
+                            layer,
+                            uv,
+                        ),
+                        _ => (
+                            if normal {
+                                Op::MaterialNormal
+                            } else {
+                                Op::MaterialTexture
+                            },
+                            0,
+                            uv,
+                        ),
+                    }
                 };
                 self.texture_sample(id, port, depth, mip, uv, op, layer, normal)
             }
@@ -998,6 +1074,118 @@ impl MaterialGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rt_normal_unpack_carries_sample_provenance_after_register_allocation() {
+        use crate::shader_graph::{
+            SgCustomParams, SgEdge, SgNode, SgNormalSpace, SgTextureObj, SG_PARAMS_PAGE_FLOATS,
+        };
+        let normal = K::SampleTexture {
+            mip: SgMipMode::Standard,
+            ty: SgTexType::Normal,
+            space: SgNormalSpace::Tangent,
+        };
+        for (kind, wired, expected, source) in [
+            (
+                K::SampleNormal {
+                    mip: SgMipMode::Standard,
+                },
+                false,
+                0,
+                2,
+            ),
+            (normal.clone(), false, 0, 2),
+            (normal.clone(), true, 12, 1),
+            (
+                K::BakedTexture {
+                    layer: 37,
+                    mip: SgMipMode::Standard,
+                    sampler: None,
+                    clamp: false,
+                    ty: SgTexType::Normal,
+                    space: SgNormalSpace::Tangent,
+                },
+                false,
+                37,
+                1,
+            ),
+        ] {
+            let mut graph = ShaderGraph::new_surface("normal");
+            graph.nodes.push(SgNode::new(8, [0.; 2], kind.clone()));
+            if wired {
+                graph.nodes.push(SgNode::new(
+                    9,
+                    [0.; 2],
+                    K::BakedTextureAsset2D {
+                        layer: expected,
+                        role: SgTextureObj::MaterialData,
+                    },
+                ));
+                graph.nodes.push(SgNode::new(10, [0.; 2], K::Reroute));
+                graph.edges.extend([
+                    SgEdge {
+                        from_node: 9,
+                        from_port: 0,
+                        to_node: 10,
+                        to_port: 0,
+                    },
+                    SgEdge {
+                        from_node: 10,
+                        from_port: 0,
+                        to_node: 8,
+                        to_port: kind.texture_asset_input().unwrap() as u32,
+                    },
+                ]);
+            }
+            let frame = SgFrameGraph {
+                uid: 1,
+                graph,
+                params_key: 0,
+                params_page: [0.; SG_PARAMS_PAGE_FLOATS],
+                statics: Default::default(),
+                identity_hash: 0,
+                code: None,
+            };
+            let custom = SgCustomParams::default();
+            let mut compiler = Compiler {
+                graph: &frame.graph,
+                frame: &frame,
+                functions: &[],
+                custom: &custom,
+                call_stack: vec![],
+                arguments: HashMap::new(),
+                instructions: vec![],
+                cache: HashMap::new(),
+                visiting: HashSet::new(),
+            };
+            let result = compiler.node(8, 0, 0).expect("supported normal node");
+            let program = Program {
+                instructions: compiler.instructions,
+                result,
+            }
+            .allocate()
+            .unwrap();
+            let ops: Vec<_> = program
+                .instructions
+                .chunks_exact(2)
+                .map(|p| p[0].map(f32::to_bits))
+                .collect();
+            let (sample, unpack) = (ops[ops.len() - 2], ops[ops.len() - 1]);
+            assert_eq!(
+                sample[0] & 255,
+                if source == 2 {
+                    Op::MaterialNormal as u32
+                } else {
+                    Op::DataTexture as u32
+                }
+            );
+            assert_eq!(unpack[0] & 255, Op::UnpackNormal as u32);
+            assert_eq!(
+                (unpack[1], unpack[2], unpack[3]),
+                (sample[0] >> 8, expected, source)
+            );
+        }
+    }
 
     #[test]
     fn register_allocator_reuses_last_use_slots() {

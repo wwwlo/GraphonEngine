@@ -63,7 +63,7 @@ fn fs_sss_light(in: VsOut) -> SssLightOut {
             local += sun_lighting(n, normalize(frame.sun_dir.xyz), v, f0, rough, albedo, metal, trans, world, view_dist, in.uv);
         }
         local += clustered_contact_points(in.uv, view_dist, world, n, v, f0, rough, albedo, metal, trans);
-        local += deferred_ambient_lighting(world, n, v, albedo, rough, f0, ao);
+        local += deferred_ambient_lighting(world, n, v, albedo, metal, rough, f0, ao);
         out.local_light = vec4f(local, 1.0);
         return out;
     }
@@ -112,9 +112,9 @@ fn fs_sss_light(in: VsOut) -> SssLightOut {
     // Diffuse ambient follows the exact same APV / hemi selection as shading.
     if (frame.gi_accum.z < 0.5 && frame.output.w < 0.5) {
         if (probe_has_volume() && probe_contains(world)) {
-            diffuse += probe_irradiance(world, n) * albedo * ao;
+            diffuse += probe_irradiance(world, n) * indirect_diffuse_reflectance(albedo, metal) * ao;
         } else {
-            diffuse += mix(frame.ambient_ground.rgb, frame.ambient_sky.rgb, n.y * 0.5 + 0.5) * albedo * ao;
+            diffuse += mix(frame.ambient_ground.rgb, frame.ambient_sky.rgb, n.y * 0.5 + 0.5) * indirect_diffuse_reflectance(albedo, metal) * ao;
         }
     }
     local += env_specular(n, v, rough, f0, ao);

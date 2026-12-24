@@ -990,19 +990,19 @@ fn sg46e_tex_type_space_codegen() {
     for (space, want) in [
         (
             SgNormalSpace::Tangent,
-            "let sg10_0 = normalize(textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb * 2.0 - vec3f(1.0));",
+            "let sg10_0 = normalize(sg_material_normal(material_data_tex, 5, textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb));",
         ),
         (
             SgNormalSpace::World,
-            "let sg10_0 = sg_nrm_to_world(normalize(textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb * 2.0 - vec3f(1.0)), geom_n, in.tangent);",
+            "let sg10_0 = sg_nrm_to_world(normalize(sg_material_normal(material_data_tex, 5, textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb)), geom_n, in.tangent);",
         ),
         (
             SgNormalSpace::View,
-            "let sg10_0 = (frame.view * vec4f(sg_nrm_to_world(normalize(textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb * 2.0 - vec3f(1.0)), geom_n, in.tangent), 0.0)).xyz;",
+            "let sg10_0 = (frame.view * vec4f(sg_nrm_to_world(normalize(sg_material_normal(material_data_tex, 5, textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb)), geom_n, in.tangent), 0.0)).xyz;",
         ),
         (
             SgNormalSpace::Object,
-            "let sg10_0 = normalize((object.normal_mat * vec4f(normalize(textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb * 2.0 - vec3f(1.0)), 0.0)).xyz);",
+            "let sg10_0 = normalize((object.normal_mat * vec4f(normalize(sg_material_normal(material_data_tex, 5, textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb)), 0.0)).xyz);",
         ),
     ] {
         let g = ShaderGraph {
@@ -1242,7 +1242,7 @@ fn sample_normal_feeds_tbn_epilogue() {
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains(
-        "textureSample(material_data_tex, material_sampler, in.uv, i32(object.params3.x + 0.5)).rgb * 2.0 - vec3f(1.0)"
+        "sg_material_normal(material_data_tex, i32(object.params3.x + 0.5), textureSample(material_data_tex, material_sampler, in.uv, i32(object.params3.x + 0.5)).rgb)"
     ));
     assert!(
         !src.contains("0.4545"),

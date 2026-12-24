@@ -888,6 +888,17 @@ impl Renderer {
     pub fn abort_frame(&mut self) {
         // The discarded upload encoder may contain page data/tag publication.
         // Never allow CPU-predicted residency to survive an aborted frame.
+        // The discarded upload encoder can contain the changed sky graph's
+        // dynamic parameter page; do not skip that upload on retry.
+        self.graph_pages_cache.clear();
+        self.resources.sky_bake_hash = None;
+        self.resources.env_spec_hash = None;
+        self.resources.brdf_lut_ready = false;
+        // A discarded first/transition GTAO command cannot have published neutral AO.
+        self.resources
+            .rt
+            .ssao_neutralized
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         self.sdf_clipmap.abort();
         self.hybrid_scene.abort_frame();
         self.ssrtgi_provider.abort_frame();
@@ -2358,6 +2369,11 @@ impl Renderer {
         if let Some(timer) = &mut self.gpu_timer {
             timer.ensure_period(queue);
         }
+        // All shader variants, pages and typed textures are prepared; workers
+        // see the same source revision, regardless of parallel range placement.
+        self.resources.sky_plan = crate::passes::env_spec::SkyPlan::for_frame(
+            snapshot, &self.resources, self.frame_index,
+        );
         let encoded = self.encode_frame_ranges(
             device,
             queue,

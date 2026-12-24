@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::asset_ids::{refresh_meta, ImportSettings, MetaKind, RUNTIMES_DIR};
+use crate::asset_ids::{asset_scan_metadata, refresh_meta, ImportSettings, MetaKind, RUNTIMES_DIR};
 
 /// Запись об ассете: идентичность (uid, путь, тип) + отпечаток контента.
 #[derive(Clone, Debug)]
@@ -50,6 +50,9 @@ impl AssetDatabase {
     }
 
     fn walk(&mut self, root: &Path, dir: &Path) {
+        if !asset_scan_metadata(dir).is_some_and(|meta| meta.is_dir()) {
+            return;
+        }
         let Ok(read) = std::fs::read_dir(dir) else {
             return;
         };
@@ -57,9 +60,11 @@ impl AssetDatabase {
             let Some(name) = e.file_name().into_string().ok() else {
                 continue;
             };
-            let Ok(ft) = e.file_type() else { continue };
             let path = e.path();
-            if ft.is_dir() {
+            let Some(meta) = asset_scan_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
                 if name == RUNTIMES_DIR {
                     continue;
                 }

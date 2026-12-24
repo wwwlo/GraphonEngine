@@ -111,7 +111,7 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
 
         // Ambient: APV-пробы при покрытии объёмом, иначе hemi; плюс
         // спекулярный IBL окружения (shading.wgsl).
-        result += deferred_ambient_lighting(world, n, v, albedo, rough, f0, ao);
+        result += deferred_ambient_lighting(world, n, v, albedo, metal, rough, f0, ao);
     }
 
     return vec4f(result, 1.0);

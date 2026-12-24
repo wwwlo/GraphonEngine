@@ -23,11 +23,11 @@ params:
 nodes:
 - id: 1
   pos:
-  - 748.3232
-  - -42.297672
+  - 827.5685
+  - -68.56184
   kind: surface-output
   defaults:
-    custom_lighting: '0.0'
+    custom_lighting: '2.0'
 - id: 3
   pos:
   - -446.42166

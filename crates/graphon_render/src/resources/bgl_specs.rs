@@ -2101,6 +2101,19 @@ pub(super) fn bgl_ssr_fallback_entries() -> Vec<BindGroupLayoutEntry> {
         },
         // Blue-noise тайл GGX/VNDF — общий с основным SSR (b13).
         compute_tex_entry(13, true),
+        compute_tex_entry(14, false), // BRDF LUT (textureLoad)
+        compute_tex_entry(15, true), // SSAO
+        compute_tex_entry(16, true), // SAO
+        BindGroupLayoutEntry {
+            binding: 17,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::CubeArray,
+                multisampled: false,
+            },
+            count: None,
+        },
     ]
 }
 /// Uniform-буфер на compute-стадии (параметры reflection-проб и др.).
@@ -2132,18 +2145,7 @@ pub(super) fn bgl_gi_apply_entries() -> Vec<BindGroupLayoutEntry> {
         color_tex_entry(5, true), // нормали+roughness (BRDF-lobe радиус)
         color_tex_entry(6, true), // SSAO (гид денойзера)
         color_tex_entry(7, true), // gbuffer2 (shading model, SG12)
-        // Reflection-пробы (Этап 4 плана «аналог HDRP»): куб-array кэша
-        // проб (сэмпл R с LOD по roughness), параметры проб и BRDF LUT
-        // (split-sum масштаб Френеля — паритет env_specular). Вклад —
-        // остаток веса после SSR: маска промахов читается композитом
-        // (b13 там); здесь ssr_miss для веса «SSR промахнулся».
-        float_tex_entry(8, TextureViewDimension::CubeArray),
-        uniform_ro_entry(9), // reflection probe params (16 × 2 vec4)
-        float_tex_entry(10, TextureViewDimension::D2), // brdf lut
-        color_tex_entry(11, true), // ssr_miss (R8Unorm — filterable float)
-        // Маска GBuffer (R32U): код reflection-пробы объекта в битах
-        // 25..29 (этап Г плана «отражения объектами сцены» — per-object
-        // Blend/Off/Simple).
+        // Surface mask for directional GI. Reflections already resolved in SSR.
         uint_tex_entry(12),
     ]
 }
@@ -2695,8 +2697,8 @@ mod tests {
         ("bgl_shadow_taa", 4),
         ("bgl_shadow_blur", 2),
         ("bgl_gi_trace", 11),
-        ("bgl_ssr_fallback", 14),
-        ("bgl_gi_apply", 13),
+        ("bgl_ssr_fallback", 18),
+        ("bgl_gi_apply", 9),
         (
             "bgl_probe_prefilter",
             2 + (crate::resources::PROBE_CUBE_MIPS - 1) as usize,

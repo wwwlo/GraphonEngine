@@ -3318,6 +3318,9 @@ impl FrameResources {
             shadow_module.as_ref(),
             graph.render_state,
         );
+        if let Some((_, deps)) = variant.sky_bake.as_mut() {
+            *deps = crate::passes::sky::SkyDependencies::of(&native_src);
+        }
         // OIT is inappropriate when a Glass graph (including .gsf calls
         // and default unconnected tint) samples the already-composited scene.
         // Keep its Alpha/Additive blend but render it in the layered sorted
@@ -4005,20 +4008,16 @@ impl FrameResources {
         let Ok(resolved) = try_resolve_imports(source) else {
             return Self::error_variant(uid, static_key, "раскрытие #import не удалось".into());
         };
+        let source_native = native_material_source(
+            device, resolved, if matches!(kind, SgKind::Post | SgKind::Sky) {
+                NativeMaterialPass::PostSky
+            } else {
+                NativeMaterialPass::Frame
+            }
+        );
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&label),
-            source: ShaderSource::Wgsl(
-                native_material_source(
-                    device,
-                    resolved,
-                    if matches!(kind, SgKind::Post | SgKind::Sky) {
-                        NativeMaterialPass::PostSky
-                    } else {
-                        NativeMaterialPass::Frame
-                    },
-                )
-                .into(),
-            ),
+            source: ShaderSource::Wgsl(source_native.as_str().into()),
         });
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         // Рукописный .wgsl (SG16) — графа и его настроек нет: дефолт.
@@ -4036,6 +4035,9 @@ impl FrameResources {
             Some(e) => Self::error_variant(uid, static_key, e),
             None => {
                 let mut variant = variant;
+                if let Some((_, deps)) = variant.sky_bake.as_mut() {
+                    *deps = crate::passes::sky::SkyDependencies::of(&source_native);
+                }
                 if kind == SgKind::Surface {
                     variant.early_depth = self.build_raw_depth_pipelines(device, source, &label);
                 }
@@ -4274,7 +4276,7 @@ impl FrameResources {
                     planar_attempted: false,
                     late: None,
                     post: None,
-                    sky_bake: Some(sky_bake),
+                    sky_bake: Some((sky_bake, Default::default())),
                     compute: None,
                 }
             }

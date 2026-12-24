@@ -600,6 +600,10 @@ fn delete_popup_visible_headless() {
     // RefsIndex::build не дёргаем (прогон по assets/ не нужен —
     // users_of пуст = «нигде не используется»).
     session.refs_dirty = false;
+    session.browser.delete_preflight = Some((
+        normalize_deletion_targets(session.browser.delete_pending.clone().unwrap()),
+        vec!["other/s.ges".into()],
+    ));
     let mut world = crate::world::World::new();
     let ctx = egui::Context::default();
     let mut run = |world: &mut crate::world::World,
@@ -633,6 +637,8 @@ fn delete_popup_visible_headless() {
     let _ = run(&mut world, &mut session);
     for needle in [
         "Безвозвратно удалить",
+        "Используется в",
+        "other/s.ges",
         "grid.png",
         "packs",
         "Удалить",
@@ -649,6 +655,8 @@ fn delete_popup_visible_headless() {
     let _ = run(&mut world, &mut session);
     for needle in [
         "Безвозвратно удалить",
+        "Используется в",
+        "other/s.ges",
         "grid.png",
         "packs",
         "Удалить",
@@ -1881,11 +1889,11 @@ fn fs_move_relocates_fresh_runtime_glb() {
 fn new_folder_picks_free_name() {
     let t = TempDir::new("new_dir");
     let root = t.0.clone();
-    assert_eq!(new_folder_at(&root, ""), "Новая папка");
+    assert_eq!(new_folder_at(&root, "").unwrap(), "Новая папка");
     assert!(root.join("Новая папка").is_dir());
-    assert_eq!(new_folder_at(&root, ""), "Новая папка (2)");
+    assert_eq!(new_folder_at(&root, "").unwrap(), "Новая папка (2)");
     assert_eq!(
-        new_folder_at(&root, "Новая папка"),
+        new_folder_at(&root, "Новая папка").unwrap(),
         "Новая папка/Новая папка"
     );
 }
@@ -2452,4 +2460,234 @@ fn mesh_tile_lazy_loads_asset_for_preview() {
         2,
         "повторный кадр шлёт запрос снова (retry до появления результата)"
     );
+}
+
+#[test]
+fn navigation_clears_previous_folder_selection() {
+    let mut browser = Browser::default();
+    browser.navigate("old");
+    browser.select_single("old/a.png");
+    browser.selected_extra.push("old/b.png".to_string());
+    browser.navigate("new");
+    assert!(browser.selected.is_none());
+    assert!(browser.selected_extra.is_empty());
+}
+
+#[test]
+fn deleting_folder_and_child_has_one_target() {
+    let t = TempDir::new("delete_nested_selection");
+    std::fs::create_dir_all(t.0.join("pack/sub")).unwrap();
+    std::fs::write(t.0.join("pack/sub/a.png"), b"a").unwrap();
+    let mut browser = Browser::default();
+    browser.selected = Some("pack/sub/a.png".into());
+    browser.selected_extra = vec!["pack".into(), "pack/sub".into()];
+    assert_eq!(delete_targets(&browser, &t.0), vec![("pack".into(), true)]);
+}
+
+#[test]
+fn tree_selection_ranges_use_visible_folders_and_mixed_assets() {
+    let mut browser = Browser::default();
+    browser.tree_dirs = vec!["a".into(), "b".into(), "b/hidden".into(), "c".into()];
+    browser.rebuild_tree_order();
+    browser.tree_click("a", false, false);
+    browser.rebuild_tree_order();
+    browser.tree_click("c", false, true);
+    assert_eq!(browser.cwd_rel(), "a");
+    assert_eq!(browser.selected_source_rels(), vec!["a", "b", "c"]);
+    assert!(!browser
+        .selected_source_rels()
+        .contains(&"b/hidden".to_string()));
+    browser.click_select("a/tex.png", true, false);
+    let drag = DragAsset {
+        key: "b".into(),
+        label: "b".into(),
+        kind: AssetKind::Folder,
+        rel: "b".into(),
+    };
+    let rels = browser.file_drag_rels(&drag);
+    assert!(
+        rels.contains(&"a".to_string())
+            && rels.contains(&"b".to_string())
+            && rels.contains(&"a/tex.png".to_string())
+    );
+    browser.asset_clipboard = Some(AssetClipboard {
+        rels: vec!["b/child".into(), "b-other/x.png".into()],
+        cut: false,
+    });
+    browser.remap_clipboard(&[("b".into(), "dst/b".into())]);
+    assert_eq!(
+        browser.asset_clipboard.as_ref().unwrap().rels,
+        ["dst/b/child", "b-other/x.png"]
+    );
+    browser.purge_deleted(&[("dst/b".into(), true)]);
+    assert_eq!(
+        browser.asset_clipboard.as_ref().unwrap().rels,
+        ["b-other/x.png"]
+    );
+    browser.purge_deleted(&[("b-other/x.png".into(), false)]);
+    assert!(browser.asset_clipboard.is_none());
+}
+
+#[test]
+fn asset_shortcuts_require_browser_ownership_and_leave_text_input_alone() {
+    use crate::editor_hotkeys::Chord;
+    use winit::keyboard::KeyCode;
+    let ctx = egui::Context::default();
+    let mut session = crate::editor::test_session();
+    session.visible = true;
+    session.browser.open = true;
+    let chords = [
+        Chord::key(KeyCode::KeyC, true, false, false),
+        Chord::key(KeyCode::KeyX, true, false, false),
+        Chord::key(KeyCode::KeyV, true, false, false),
+        Chord::key(KeyCode::F2, false, false, false),
+        Chord::key(KeyCode::Delete, false, false, false),
+    ];
+    for chord in chords {
+        assert!(!queue_browser_shortcut(&mut session, &ctx, chord));
+    }
+    session.browser.keyboard_focus = true;
+    for chord in chords {
+        assert!(queue_browser_shortcut(&mut session, &ctx, chord));
+    }
+    assert_eq!(
+        session.browser.shortcuts,
+        [
+            BrowserShortcut::Copy,
+            BrowserShortcut::Cut,
+            BrowserShortcut::Paste,
+            BrowserShortcut::Rename,
+            BrowserShortcut::Delete
+        ]
+    );
+    session.browser.shortcuts.clear();
+    let mut text = String::new();
+    for _ in 0..2 {
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.text_edit_singleline(&mut text).request_focus();
+            });
+        });
+        full.textures_delta.clear();
+    }
+    assert!(ctx.egui_wants_keyboard_input());
+    for chord in chords {
+        assert!(!queue_browser_shortcut(&mut session, &ctx, chord));
+    }
+    assert!(session.browser.shortcuts.is_empty());
+}
+
+#[test]
+fn asset_actions_visible_dock_and_float_at_two_scales() {
+    for docked in [true, false] {
+        for zoom in [1.0, 2.0] {
+            let mut world = crate::world::World::new();
+            let mut session = crate::editor::test_session();
+            session.browser.open = true;
+            session.browser.docked = docked;
+            session.browser.cwd = "scenes".into();
+            session.browser.listing = Some(vec![AssetEntry::new(
+                "Fixture.ges".into(),
+                "scenes/Fixture.ges".into(),
+                AssetKind::Scene,
+                None,
+            )]);
+            session.browser.select_single("scenes/Fixture.ges");
+            session.browser.asset_clipboard = Some(AssetClipboard {
+                rels: vec!["scenes/Fixture.ges".into()],
+                cut: false,
+            });
+            session.capture_float_rect(
+                "Ассеты",
+                egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(760.0, 420.0)),
+            );
+            let previews: PreviewStore =
+                std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+            let ctx = egui::Context::default();
+            ctx.set_zoom_factor(zoom);
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ui| {
+                    if docked {
+                        browser_docked_ui(ui, &mut world, &mut session, &previews);
+                    } else {
+                        browser_float_ui(ui, &mut world, &mut session, &previews);
+                    }
+                });
+                full.textures_delta.clear();
+                texts = full
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::epaint::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            for label in [
+                "Копировать",
+                "Вырезать",
+                "Вставить",
+                "Переименовать",
+                "Удалить",
+                "В буфере",
+            ] {
+                assert!(
+                    texts.iter().any(|text| text.contains(label)),
+                    "docked={docked} zoom={zoom}: {label} отсутствует: {texts:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn builtin_selection_never_targets_real_same_named_folders() {
+    let tmp = TempDir::new("builtin_folder_collision");
+    let root = &tmp.0;
+    std::fs::create_dir_all(root.join("cube")).unwrap();
+    let sentinel = root.join("cube/sentinel.png");
+    std::fs::write(&sentinel, b"preserve").unwrap();
+    std::fs::create_dir_all(root.join("assets/cube")).unwrap();
+    let mut browser = Browser::default();
+    browser.navigate(BUILTIN_REL);
+    browser.select_single("cube");
+    assert!(browser.selected_source_rels().is_empty());
+    let targets = delete_targets(&browser, root);
+    assert!(targets.is_empty());
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"preserve");
+    let drag = DragAsset {
+        key: "cube".into(),
+        label: "cube".into(),
+        rel: String::new(),
+        kind: AssetKind::Mesh,
+    };
+    assert!(browser.file_drag_rels(&drag).is_empty());
+
+    browser.set_search_str("cube".into());
+    assert!(browser.selected_source_rels().is_empty());
+    // Search results are real root-relative entries, unlike builtins.
+    browser.select_single("cube");
+    assert_eq!(delete_targets(&browser, root), vec![("cube".into(), true)]);
+
+    browser.navigate(BUILTIN_REL);
+    browser.select_single("cube");
+    browser.select_for_context("cube"); // real folder tree context menu
+    assert_eq!(browser.selected_source_rels(), vec!["cube"]);
+    assert_eq!(delete_targets(&browser, root), vec![("cube".into(), true)]);
+    browser.navigate(BUILTIN_REL);
+    browser.tree_click("cube", true, false);
+    assert_eq!(browser.cwd_rel(), "cube");
+    assert_eq!(browser.selected_source_rels(), vec!["cube"]);
+    browser.select_single("assets/cube");
+    assert_eq!(
+        delete_targets(&browser, root),
+        vec![("assets/cube".into(), true)]
+    );
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"preserve");
 }

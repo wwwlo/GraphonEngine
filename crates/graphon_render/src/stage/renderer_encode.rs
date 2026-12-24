@@ -3362,8 +3362,12 @@ impl Renderer {
                 st.pending = false;
             }
         }
+        self.resources.brdf_lut_ready |= effects.brdf_lut_ready;
         if let Some(hash) = effects.env_spec_hash {
-            self.resources.env_spec_hash = hash;
+            self.resources.env_spec_hash = Some(hash);
+        }
+        if let Some(hash) = effects.sky_bake_hash {
+            self.resources.sky_bake_hash = Some(hash);
         }
         if let Some(content) = effects.ui_overlay_content {
             self.resources.ui_overlay_content = content;

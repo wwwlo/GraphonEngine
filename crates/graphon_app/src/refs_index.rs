@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::asset_ids::AssetRegistry;
+use crate::asset_ids::{asset_scan_metadata, AssetRegistry};
 use crate::project::ProjectSettings;
 
 /// «Пользователь» ассетов, живущий вне дерева scenes: сам файл проекта.
@@ -391,21 +391,26 @@ impl RefsIndex {
         index
     }
 
-    /// Индекс + ссылки таблицы surfaces project.gproj (footsteps): звуки,
-    /// на которые не ссылается ни одна сцена, тоже видны в «Используется в».
+    /// Build the diagnostic index with typed project dependencies.
     pub fn build_with_project(root: &Path, project: &ProjectSettings) -> Self {
         let mut index = Self::build(root);
-        let registry = AssetRegistry::scan(root);
+        // Dependency preflight must not backfill metadata before confirmation.
+        let registry = AssetRegistry::scan_read_only(root);
         index.add_project_usage(project, &registry);
         index
     }
 
-    /// Дополнить индекс ссылками project.gproj: `source` таблицы surfaces
-    /// резолвится как везде — uid через реестр, путь фолбэком; `procedural:*`
-    /// и пустые — мимо. Существующие users других файлов сохраняются.
+    /// Include project scenes, surface sounds, input map and custom cursor.
+    /// UID references resolve first; path-only resources use their authored rel.
     pub fn add_project_usage(&mut self, project: &ProjectSettings, registry: &AssetRegistry) {
         let mut uses: Vec<String> = Vec::new();
-        for r in project.surface_audio_refs() {
+        let uid_references = project
+            .start_scene
+            .iter()
+            .chain(&project.scenes)
+            .cloned()
+            .chain(project.surface_audio_refs());
+        for r in uid_references {
             // uid в приоритете, путь — фолбэк (семантика загрузчика).
             let Some(path) = crate::project::resolve_scene_path(&r, registry) else {
                 continue;
@@ -414,6 +419,16 @@ impl RefsIndex {
                 continue;
             };
             uses.push(rel);
+        }
+        // Input map and custom cursor are path-only runtime dependencies.
+        for path in project
+            .input_map
+            .iter()
+            .chain(std::iter::once(&project.cursor))
+        {
+            if let Some(rel) = asset_rel_from_key(path) {
+                uses.push(rel);
+            }
         }
         if uses.is_empty() {
             return;
@@ -468,11 +483,17 @@ fn walk_scenes(root: &Path, rel: &str, out: &mut Vec<String>) {
     } else {
         root.join(rel)
     };
+    if !asset_scan_metadata(&dir).is_some_and(|meta| meta.is_dir()) {
+        return;
+    }
     let Ok(read) = std::fs::read_dir(&dir) else {
         return;
     };
     for e in read.flatten() {
-        let Ok(ft) = e.file_type() else { continue };
+        let Some(meta) = asset_scan_metadata(&e.path()) else {
+            continue;
+        };
+        let ft = meta.file_type();
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
@@ -497,11 +518,17 @@ fn walk_material_assets(root: &Path, rel: &str, out: &mut Vec<String>) {
     } else {
         root.join(rel)
     };
+    if !asset_scan_metadata(&dir).is_some_and(|meta| meta.is_dir()) {
+        return;
+    }
     let Ok(read) = std::fs::read_dir(&dir) else {
         return;
     };
     for e in read.flatten() {
-        let Ok(ft) = e.file_type() else { continue };
+        let Some(meta) = asset_scan_metadata(&e.path()) else {
+            continue;
+        };
+        let ft = meta.file_type();
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
@@ -526,11 +553,17 @@ fn walk_decal_materials(root: &Path, rel: &str, out: &mut Vec<String>) {
     } else {
         root.join(rel)
     };
+    if !asset_scan_metadata(&dir).is_some_and(|meta| meta.is_dir()) {
+        return;
+    }
     let Ok(read) = std::fs::read_dir(&dir) else {
         return;
     };
     for e in read.flatten() {
-        let Ok(ft) = e.file_type() else { continue };
+        let Some(meta) = asset_scan_metadata(&e.path()) else {
+            continue;
+        };
+        let ft = meta.file_type();
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
@@ -557,11 +590,17 @@ fn walk_shader_graphs(root: &Path, rel: &str, out: &mut Vec<String>) {
     } else {
         root.join(rel)
     };
+    if !asset_scan_metadata(&dir).is_some_and(|meta| meta.is_dir()) {
+        return;
+    }
     let Ok(read) = std::fs::read_dir(&dir) else {
         return;
     };
     for e in read.flatten() {
-        let Ok(ft) = e.file_type() else { continue };
+        let Some(meta) = asset_scan_metadata(&e.path()) else {
+            continue;
+        };
+        let ft = meta.file_type();
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
@@ -586,11 +625,17 @@ fn walk_behavior_graphs(root: &Path, rel: &str, out: &mut Vec<String>) {
     } else {
         root.join(rel)
     };
+    if !asset_scan_metadata(&dir).is_some_and(|meta| meta.is_dir()) {
+        return;
+    }
     let Ok(read) = std::fs::read_dir(&dir) else {
         return;
     };
     for e in read.flatten() {
-        let Ok(ft) = e.file_type() else { continue };
+        let Some(meta) = asset_scan_metadata(&e.path()) else {
+            continue;
+        };
+        let ft = meta.file_type();
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
@@ -611,13 +656,17 @@ fn walk_behavior_graphs(root: &Path, rel: &str, out: &mut Vec<String>) {
 /// Collect reusable item templates so their nested assets enter the build graph.
 fn walk_item_templates(root: &Path, rel: &str, out: &mut Vec<String>) {
     let dir = root.join(rel);
+    if !asset_scan_metadata(&dir).is_some_and(|meta| meta.is_dir()) {
+        return;
+    }
     let Ok(read) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in read.flatten() {
-        let Ok(kind) = entry.file_type() else {
+        let Some(meta) = asset_scan_metadata(&entry.path()) else {
             continue;
         };
+        let kind = meta.file_type();
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
@@ -642,11 +691,17 @@ fn walk_sequences(root: &Path, rel: &str, out: &mut Vec<String>) {
     } else {
         root.join(rel)
     };
+    if !asset_scan_metadata(&dir).is_some_and(|meta| meta.is_dir()) {
+        return;
+    }
     let Ok(read) = std::fs::read_dir(&dir) else {
         return;
     };
     for e in read.flatten() {
-        let Ok(ft) = e.file_type() else { continue };
+        let Some(meta) = asset_scan_metadata(&e.path()) else {
+            continue;
+        };
+        let ft = meta.file_type();
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;

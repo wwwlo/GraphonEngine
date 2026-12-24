@@ -221,7 +221,17 @@ fn rt_graph_eval(base: u32, length_slots: u32, program: u32, ctx: RtGraphContext
                     else {value=textureSampleLevel(material_data_tex,rt_material_sampler,a.xy,i32(layer),select(select(lod,lod+c.x,mode==2u),c.x,mode==1u));}
                 }
             }
-            case 36u: { value=vec4f(normalize(a.xyz*2.0-1.0),0.0); }
+            case 36u: {
+                // Older programs used zero source tags: retain their RGB-only ABI.
+                var n = a.xyz * 2.0 - 1.0;
+                if instruction.w != 0u {
+                    let layer = select(instruction.z, ctx.normal_layer, instruction.w == 2u);
+                    if layer < textureNumLayers(material_data_tex) {
+                        n = sg_material_normal(material_data_tex, i32(layer), a.xyz);
+                    }
+                }
+                value=vec4f(normalize(n),0.0);
+            }
             case 37u: {
                 switch instruction.z { case 2u:{value=vec4f(normalize(a.xy),0.0,0.0);} case 3u:{value=vec4f(normalize(a.xyz),0.0);} default:{value=normalize(a);} }
             }
@@ -374,7 +384,8 @@ fn rt_shade_candidate(base:u32,length_slots:u32,instance:u32,ray:Ray,
             bn = normalize(cross(sn,tn))*sign(local_t.w)*sign(det);
             graph_ctx.tangent=tn;
             if (!any_hit && layers.y>0u && layers.y<textureNumLayers(material_data_tex)) {
-                map_n=textureSampleLevel(material_data_tex,rt_material_sampler,uv,i32(layers.y),rt_data_lod(footprint, layers.y)).rgb*2.0-1.0;
+                map_n=sg_material_normal(material_data_tex, i32(layers.y),
+                    textureSampleLevel(material_data_tex,rt_material_sampler,uv,i32(layers.y),rt_data_lod(footprint, layers.y)).rgb);
             }
         }
     }

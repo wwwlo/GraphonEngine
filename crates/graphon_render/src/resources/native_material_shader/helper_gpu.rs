@@ -125,6 +125,42 @@ fn sample_outputs(
     shader: String,
     count: u64,
 ) -> Vec<f32> {
+    sample_on_pipeline(
+        device,
+        queue,
+        res,
+        sampler,
+        plain_view,
+        &sample_pipeline(device, shader),
+        count,
+    )
+}
+
+fn sample_pipeline(device: &Device, shader: String) -> ComputePipeline {
+    let source = native_material_source(device, shader, NativeMaterialPass::Frame);
+    let module = device.create_shader_module(ShaderModuleDescriptor {
+        label: Some("nested material helper roles"),
+        source: ShaderSource::Wgsl(source.into()),
+    });
+    device.create_compute_pipeline(&ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("cs"),
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
+fn sample_on_pipeline(
+    device: &Device,
+    queue: &Queue,
+    res: &FrameResources,
+    sampler: &Sampler,
+    plain_view: Option<&TextureView>,
+    pipeline: &ComputePipeline,
+    count: u64,
+) -> Vec<f32> {
     let size = count * 16;
     let output = device.create_buffer(&BufferDescriptor {
         label: None,
@@ -137,19 +173,6 @@ fn sample_outputs(
         size,
         usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
         mapped_at_creation: false,
-    });
-    let source = native_material_source(device, shader, NativeMaterialPass::Frame);
-    let module = device.create_shader_module(ShaderModuleDescriptor {
-        label: Some("nested material helper roles"),
-        source: ShaderSource::Wgsl(source.into()),
-    });
-    let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-        label: None,
-        layout: None,
-        module: &module,
-        entry_point: Some("cs"),
-        compilation_options: Default::default(),
-        cache: None,
     });
     let table = &res.gpu_texture_descriptors;
     let mut entries = vec![
@@ -193,7 +216,7 @@ fn sample_outputs(
             label: None,
             timestamp_writes: None,
         });
-        pass.set_pipeline(&pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &material, &[]);
         pass.set_bind_group(1, &aux, &[]);
         pass.dispatch_workgroups(1, 1, 1);
@@ -482,4 +505,142 @@ fn grass_pair_native_pixels_gpu() {
         let (_, second) = colors.grass_binding(id as usize).unwrap();
         assert!(!colors.asset(second as usize).has_cpu_pixels());
     }
+}
+
+/// A normal is a *use*, not a data-texture format. Exercise the generated
+/// Shader Graph SampleNormal expression, the physical pool, and a hot format
+/// change at the very same logical ID. Raw samples are negative controls.
+#[test]
+#[ignore = "requires a hardware GPU with BC texture support"]
+fn bc5_normal_semantic_decode_gpu() {
+    use crate::shader_graph::{SgMipMode, SgNodeKind, SgType};
+    use crate::textures::{
+        NativeTextureFormat, NativeTextureMip, NativeTexturePayload, TextureAsset,
+    };
+    let adapter = pollster::block_on(Instance::default().request_adapter(&RequestAdapterOptions {
+        power_preference: PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        ..Default::default()
+    }))
+    .unwrap();
+    assert_ne!(adapter.get_info().device_type, DeviceType::Cpu);
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        required_features: Features::TEXTURE_COMPRESSION_BC,
+        ..Default::default()
+    }))
+    .unwrap();
+    let mut res = FrameResources::new(
+        &device,
+        TextureFormat::Bgra8UnormSrgb,
+        (32, 32),
+        (32, 32),
+        crate::passes::gbuffer::NormalsMode::default(),
+    );
+    let colors = TextureLibrary::with_white_layer();
+    let mut data = TextureLibrary::with_white_layer();
+    let packed = |x, y| {
+        TextureAsset::encoded(
+            "normal".into(),
+            NativeTexturePayload {
+                format: NativeTextureFormat::Bc5,
+                srgb: false,
+                mips: vec![NativeTextureMip {
+                    width: 4,
+                    height: 4,
+                    bytes: vec![x, x, 0, 0, 0, 0, 0, 0, y, y, 0, 0, 0, 0, 0, 0],
+                }],
+            },
+            |_| panic!("BC5 should remain GPU-native"),
+        )
+        .unwrap()
+    };
+    let id = data.push_asset(packed(191, 64));
+    let rgb = data.push("RGB negative Z".into(), &[191, 64, 32, 255], 1, 1);
+    let rim = data.push_asset(packed(255, 255));
+    let expr = SgNodeKind::SampleNormal {
+        mip: SgMipMode::Lod,
+    }
+    .expr(
+        &["vec2f(0.5)".into(), "sm".into(), "0.0".into()],
+        0,
+        SgType::Vec3,
+    );
+    let shader = format!(
+        r#"
+{}
+@group(0) @binding(3) var colors: texture_2d_array<f32>;
+@group(0) @binding(4) var sm: sampler;
+@group(0) @binding(6) var material_data_tex: texture_2d_array<f32>;
+@group(1) @binding(0) var<storage,read_write> output:array<vec4f,5>;
+struct Object {{params3:vec4f}}
+fn mapped(index:i32)->vec4f {{
+    let object=Object(vec4f(f32(index),0.,0.,0.));
+    return vec4f({expr},1.);
+}}
+@compute @workgroup_size(1) fn cs() {{
+    output[0]=mapped({id});
+    output[1]=textureSampleLevel(material_data_tex,sm,vec2f(.5),{id},0.);
+    output[2]=mapped({rgb});
+    output[3]=mapped({rim});
+    output[4]=textureSampleLevel(colors,sm,vec2f(.5),0,0.);
+}}"#,
+        include_str!("../../../../../shaders/alpha_hash.wgsl")
+    );
+    let sampler = device.create_sampler(&Default::default());
+    let oracle_rgb = glam::vec3(191., 64., 32.) * (2. / 255.) - glam::Vec3::ONE;
+    let (x, y) = (191. * 2. / 255. - 1., 64. * 2. / 255. - 1.);
+    let oracle_bc5 = glam::vec3(x, y, (1.0_f32 - x * x - y * y).max(0.).sqrt());
+    let check = |v: &[f32], want: glam::Vec3, label: &str| {
+        let n = glam::Vec3::from_slice(v);
+        assert!(
+            n.is_finite() && n.distance(want) < 2e-5,
+            "{label}: {n:?} != {want:?}"
+        );
+    };
+    res.ensure_textures(&device, &queue, &colors, &data);
+    assert_eq!(
+        res.checked_texture_descriptor(TextureRole::Data, id, data.generation(id as usize))
+            .unwrap()
+            .format_code(),
+        9
+    );
+    let pipeline = sample_pipeline(&device, shader);
+    let read = sample_on_pipeline(&device, &queue, &res, &sampler, None, &pipeline, 5);
+    eprintln!(
+        "{}: mapped={:?}, raw={:?}, RGB={:?}, rim={:?}",
+        adapter.get_info().name,
+        &read[0..4],
+        &read[4..8],
+        &read[8..12],
+        &read[12..16]
+    );
+    check(
+        &read[4..7],
+        glam::vec3(191. / 255., 64. / 255., 0.),
+        "raw RG is not a normal",
+    );
+    check(&read[..3], oracle_bc5, "BC5 normal must face outward");
+    check(
+        &read[8..11],
+        oracle_rgb.normalize(),
+        "RGB normal must retain B",
+    );
+    check(
+        &read[12..15],
+        glam::vec3(1., 1., 0.).normalize(),
+        "outside unit disk",
+    );
+    let old = data.generation(id as usize);
+    assert!(data.replace_asset(id as usize, data.asset(rgb as usize).clone()));
+    res.upload_texture_layers_subset(&device, &queue, &colors, &data, &[], &[id as usize]);
+    assert!(res
+        .checked_texture_descriptor(TextureRole::Data, id, old)
+        .is_none());
+    let reloaded = sample_on_pipeline(&device, &queue, &res, &sampler, None, &pipeline, 5);
+    check(
+        &reloaded[..3],
+        oracle_rgb.normalize(),
+        "hot BC5 to RGB changed interpretation",
+    );
 }

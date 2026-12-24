@@ -5,7 +5,7 @@ size: 2227970
 mtime: 1792594563
 runtime:
   hash: 2085650599039120897
-  settings: 11920258957954028980
+  settings: 12942482094702148429
   tex: 1
 tex:
   preset: albedo
@@ -15,4 +15,4 @@ tex:
   srgb: null
   invert_g: false
   gamma_mips: true
-  quality: normal
+  quality: none

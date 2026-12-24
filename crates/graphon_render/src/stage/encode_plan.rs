@@ -599,6 +599,7 @@ impl EncodePlan {
         }
         enforce_forward_transparency_dependencies(stage_names, &mut skips);
         enforce_composite_depth_dependencies(stage_names, &mut skips);
+        enforce_sky_bake_dependencies(stage_names, &mut skips);
         let parallel = parallel && ranges.len() > 1;
         EncodePlan {
             ranges,
@@ -616,6 +617,15 @@ impl EncodePlan {
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.ranges.is_empty()
+    }
+}
+
+// A diagnostic skip must not feed stale sky texels to an active consumer.
+fn enforce_sky_bake_dependencies(names: &[&str], skips: &mut [Option<&'static str>]) {
+    if names.iter().zip(skips.iter()).any(|(name, skip)| matches!(*name, "env_spec" | "sky") && skip.is_none()) {
+        if let Some(bake) = names.iter().position(|name| *name == "sky_bake") {
+            skips[bake] = None;
+        }
     }
 }
 
@@ -792,6 +802,20 @@ pub(super) fn stage_skip(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ibl_debug_skip_preserves_source_for_active_consumers() {
+        let names = ["sky_bake", "env_spec", "sky"];
+        for i in [1, 2] {
+            let mut skips = [Some("manual"); 3];
+            skips[i] = None;
+            enforce_sky_bake_dependencies(&names, &mut skips);
+            assert!(skips[0].is_none());
+        }
+        let mut all_off = [Some("manual"); 3];
+        enforce_sky_bake_dependencies(&names, &mut all_off);
+        assert!(all_off[0].is_some());
+    }
 
     #[test]
     fn depth_pyramid_is_optional_in_the_explicit_skip_plan() {
@@ -1212,16 +1236,22 @@ mod tests {
         let a = RangeSideEffects {
             tess_done: vec![MeshId(1), MeshId(2)],
             env_spec_hash: Some(7),
+            brdf_lut_ready: true,
+            sky_bake_hash: Some(11),
             ui_overlay_content: None,
         };
         let b = RangeSideEffects {
             tess_done: vec![MeshId(3)],
             env_spec_hash: Some(8),
+            brdf_lut_ready: false,
+            sky_bake_hash: None,
             ui_overlay_content: Some(true),
         };
         let c = RangeSideEffects {
             tess_done: Vec::new(),
             env_spec_hash: None,
+            brdf_lut_ready: false,
+            sky_bake_hash: None,
             ui_overlay_content: Some(false),
         };
         let merged = FrameSideEffects::merge([&a, &b, &c]);
@@ -1229,6 +1259,8 @@ mod tests {
         // Поздний диапазон — единственный писатель в кадре, его значение и
         // побеждает; пустой эффект прошлых не стирает.
         assert_eq!(merged.env_spec_hash, Some(8));
+        assert!(merged.brdf_lut_ready);
+        assert_eq!(merged.sky_bake_hash, Some(11));
         assert_eq!(merged.ui_overlay_content, Some(false));
         let merged = FrameSideEffects::merge([&a, &RangeSideEffects::default()]);
         assert_eq!(merged.env_spec_hash, Some(7));
@@ -1238,6 +1270,7 @@ mod tests {
         let empty = FrameSideEffects::merge(std::iter::empty());
         assert!(empty.tess_done.is_empty());
         assert_eq!(empty.env_spec_hash, None);
+        assert!(!empty.brdf_lut_ready);
     }
 
     /// Общие для параллельного энкода данные обязаны быть Sync: диапазоны

@@ -29,6 +29,149 @@ fn png(root: &Path) -> PathBuf {
 }
 
 #[test]
+fn indexed_png_unpacks_rows_and_preserves_palette_alpha() {
+    use png::BitDepth::{Eight, Four, One, Two};
+    // Two 5-pixel rows. Non-zero padding must not become pixels of the next row.
+    let cases: &[(png::BitDepth, &[u8], &[usize])] = &[
+        (One, &[0xb7, 0x4f], &[1, 0, 1, 1, 0, 0, 1, 0, 0, 1]),
+        (
+            Two,
+            &[0xd2, 0x7f, 0x2d, 0xbf],
+            &[3, 1, 0, 2, 1, 0, 2, 3, 1, 2],
+        ),
+        (
+            Four,
+            &[0xf0, 0x38, 0x2f, 0x19, 0xd0, 0x4f],
+            &[15, 0, 3, 8, 2, 1, 9, 13, 0, 4],
+        ),
+        (
+            Eight,
+            &[255, 0, 3, 128, 2, 1, 95, 193, 0, 4],
+            &[255, 0, 3, 128, 2, 1, 95, 193, 0, 4],
+        ),
+    ];
+    for &(depth, packed, indices) in cases {
+        let colors = 1usize << depth as usize;
+        let palette: Vec<_> = (0..colors)
+            .flat_map(|i| {
+                let i = i as u8;
+                [i, 255 - i, i.wrapping_mul(47)]
+            })
+            .collect();
+        let alpha = [0, 73, 161];
+        for trns in [&[][..], &alpha[..colors.min(alpha.len())]] {
+            let mut png = Vec::new();
+            let mut enc = png::Encoder::new(&mut png, 5, 2);
+            enc.set_color(png::ColorType::Indexed);
+            enc.set_depth(depth);
+            enc.set_palette(palette.as_slice());
+            if !trns.is_empty() {
+                enc.set_trns(trns);
+            }
+            enc.set_source_gamma(png::ScaledFloat::from_scaled(45455));
+            enc.write_header()
+                .unwrap()
+                .write_image_data(packed)
+                .unwrap();
+            let (rgba, w, h) = crate::gltf::decode_png_rgba_bytes(&png).unwrap();
+            let expected: Vec<_> = indices
+                .iter()
+                .flat_map(|&i| {
+                    [
+                        palette[3 * i],
+                        palette[3 * i + 1],
+                        palette[3 * i + 2],
+                        trns.get(i).copied().unwrap_or(255),
+                    ]
+                })
+                .collect();
+            assert_eq!((w, h), (5, 2));
+            assert_eq!(rgba, expected, "{depth:?}, tRNS={trns:?}");
+        }
+    }
+}
+
+#[test]
+fn indexed_png_fix_keeps_non_palette_sample_values() {
+    use png::{
+        BitDepth::{Eight, Sixteen},
+        ColorType::{Grayscale, GrayscaleAlpha, Rgb, Rgba},
+    };
+    let cases: &[(png::ColorType, png::BitDepth, &[u8], [u8; 4])] = &[
+        (Rgb, Eight, &[19, 43, 81], [19, 43, 81, 255]),
+        (Rgba, Eight, &[19, 43, 81, 11], [19, 43, 81, 11]),
+        (Grayscale, Sixteen, &[19, 201], [19, 19, 19, 255]),
+        (
+            GrayscaleAlpha,
+            Sixteen,
+            &[19, 201, 11, 199],
+            [19, 19, 19, 11],
+        ),
+        (
+            Rgb,
+            Sixteen,
+            &[19, 201, 43, 200, 81, 199],
+            [19, 43, 81, 255],
+        ),
+    ];
+    for &(color, depth, data, expected) in cases {
+        let mut png = Vec::new();
+        let mut enc = png::Encoder::new(&mut png, 1, 1);
+        enc.set_color(color);
+        enc.set_depth(depth);
+        enc.write_header().unwrap().write_image_data(data).unwrap();
+        let (rgba, w, h) = crate::gltf::decode_png_rgba_bytes(&png).unwrap();
+        assert_eq!((w, h), (1, 1));
+        assert_eq!(rgba, expected, "{color:?}/{depth:?}");
+    }
+}
+
+#[test]
+fn indexed_png_sponza_shading_map_cooks_with_original_settings() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/textures/Sponza");
+    let temp = Temp::new("indexed-sponza");
+    let image = "texture_11_mr.png";
+    let meta = "texture_11_mr.png.meta";
+    for name in [image, meta] {
+        std::fs::copy(assets.join(name), temp.0.join(name)).unwrap();
+    }
+    let path = temp.0.join(image);
+    let settings = tex_settings_of(&path);
+    let uid = asset_ids::read_meta(&path).unwrap().uid;
+    assert_eq!(settings.preset(), TexPreset::Shading);
+    let out = ensure_gtex(&path).unwrap();
+    assert_eq!(out, runtime_gtex_path(&path, uid));
+    let cooked_meta = asset_ids::read_meta(&path).unwrap();
+    assert_eq!(cooked_meta.uid, uid);
+    assert_eq!(tex_settings_of(&path), settings);
+    assert!(tex_runtime_fresh(&cooked_meta, &settings, &out));
+    let gtex = tex_codec::read_gtex(&out).unwrap();
+    assert_eq!(
+        (gtex.width, gtex.height, gtex.levels.len()),
+        (1024, 1024, 11)
+    );
+    assert_eq!(gtex.format, GtexFormat::Bc3);
+    assert!(!gtex.srgb);
+    let SourcePixels::U8 { rgba, w, h } = decode_source(&path).unwrap() else {
+        panic!("expected RGBA8")
+    };
+    assert_eq!((w, h), (1024, 1024));
+    assert!(rgba.chunks_exact(4).all(|p| p == [0, 255, 1, 255]));
+    for (mip, level) in gtex.levels.iter().enumerate() {
+        assert_eq!((level.width, level.height), (w >> mip, h >> mip));
+        let decoded = decode_level_rgba8(gtex.format, level);
+        assert_eq!(decoded.len(), (level.width * level.height * 4) as usize);
+        // BC3 can quantize blue 1 to 0; roughness G and alpha must be exact.
+        assert!(
+            decoded
+                .chunks_exact(4)
+                .all(|p| p[0] == 0 && p[1] == 255 && p[2].abs_diff(1) <= 1 && p[3] == 255),
+            "mip {mip}"
+        );
+    }
+}
+
+#[test]
 fn old_meta_keeps_the_same_fingerprint_and_gtx_output() {
     let old: TextureSettings = serde_yaml_ng::from_str("preset: albedo").unwrap();
     let bytes = b"albedo\0boxauto\x02\0\x01normal";

@@ -2,6 +2,8 @@
 
 use super::*;
 pub(crate) const FRAME_BASE_UNIFORM_SIZE: u64 = 1024;
+/// Frame.sky.w: planar capture cannot sample a different world's environment.
+pub(crate) const FRAME_IBL_ENABLE_OFFSET: u64 = 812;
 /// Frame.gi_accum.y; validated against Naga layout in ambient_cube tests.
 pub(crate) const FRAME_GI_RESET_OFFSET: u64 = 820;
 /// Frame.shadows.z: reset WebRay history when typed terrain is atomically (un)published.

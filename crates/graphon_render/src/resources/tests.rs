@@ -922,7 +922,7 @@ fn forward_fill_writes_pbr_gbuffer_contract() {
 fn forward_opaque_ambient_does_not_double_count_directional_gi() {
     let source = include_str!("../../../../shaders/mesh_forward.wgsl");
     assert!(source.contains(
-        "result += deferred_ambient_lighting(in.world, n, v, sg_albedo, rough, f0, ao);"
+        "result += deferred_ambient_lighting(in.world, n, v, sg_albedo, metal, rough, f0, ao);"
     ));
     let shading = include_str!("../../../../shaders/shading.wgsl");
     assert!(shading.contains("fn deferred_ambient_lighting("));
@@ -1081,10 +1081,9 @@ fn ssr_miss_reflections_use_world_normals() {
 
     let gi_apply = include_str!("../../../../shaders/gi_apply.wgsl");
     assert!(
-        gi_apply.contains("let n_world = g1_normal_world(g1);")
-            && gi_apply
-                .contains("probe_reflection(in.uv, world, n_world, view_dir, rough, f0, ao)",),
-        "gi_apply: probe_reflection обязан получать мировую нормаль"
+        fallback.contains("let r_base = reflect(-v, n);")
+            && fallback.contains("environment_miss(world, r_base, rough, pcode)"),
+        "environment miss must use reflection of the world-space normal"
     );
     assert!(
         gi_apply.contains("gi_filter(in.uv, depth, n_c, ao, rough)"),
@@ -1117,7 +1116,7 @@ fn ssr_fallback_preserves_roughness_lobe() {
     assert!(
         fallback.contains("let r_base = reflect(-v, n);")
             && fallback.contains(
-                "let r = select(r_base, r_sample, trace_enabled && SSR_VNDF && valid_dir);"
+                "r = select(r_base, r_sample, valid_dir);"
             )
             && fallback.contains(
                 "if (trace_enabled && (!SSR_VNDF || valid_dir)) {\n        let hit = hit_proxies"
@@ -1155,9 +1154,9 @@ fn ssr_roughness_threshold_gates_primary_and_fallback() {
     let fallback = include_str!("../../../../shaders/ssr_fallback.wgsl");
     for marker in [
         "let trace_enabled = rough <= frame.output.z;",
-        "let r = select(r_base, r_sample, trace_enabled && SSR_VNDF && valid_dir);",
+        "r = select(r_base, r_sample, valid_dir);",
         "if (trace_enabled && (!SSR_VNDF || valid_dir)) {\n        let hit = hit_proxies",
-        "let sky_prefilter = textureSampleLevel(",
+        "environment_miss(world, r_base, rough, pcode)",
     ] {
         assert!(fallback.contains(marker), "fallback: нет `{marker}`");
     }
@@ -1274,10 +1273,6 @@ fn probe_code_mask_bits_plumbed() {
         );
     }
     for (path, src) in [
-        (
-            "gi_apply.wgsl",
-            include_str!("../../../../shaders/gi_apply.wgsl"),
-        ),
         (
             "ssr_fallback.wgsl",
             include_str!("../../../../shaders/ssr_fallback.wgsl"),

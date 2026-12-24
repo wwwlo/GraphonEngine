@@ -363,22 +363,7 @@ pub(crate) fn rel_from_key(key: &str) -> Option<String> {
 /// is_dir — папка по диску (папки удаляются рекурсивно).
 pub(crate) fn delete_targets(browser: &Browser, root: &Path) -> Vec<(String, bool)> {
     let mut out: Vec<(String, bool)> = Vec::new();
-    let mut keys: Vec<&str> = Vec::new();
-    if let Some(a) = &browser.selected {
-        keys.push(a);
-    }
-    keys.extend(browser.selected_extra.iter().map(String::as_str));
-    for key in keys {
-        // rel из ключа; папки — голый rel без «file:» и точки (rel_from_key
-        // их режет) — ключ берём как есть.
-        let rel = match rel_from_key(key) {
-            Some(r) => r,
-            None if !key.contains('.') && !key.starts_with(':') => key.to_string(),
-            None => continue,
-        };
-        if out.iter().any(|(r, _)| *r == rel) {
-            continue;
-        }
+    for rel in browser.selected_source_rels() {
         let path = root.join(&rel);
         let is_dir = path.is_dir();
         if !is_dir && !path.is_file() {
@@ -386,7 +371,7 @@ pub(crate) fn delete_targets(browser: &Browser, root: &Path) -> Vec<(String, boo
         }
         out.push((rel, is_dir));
     }
-    out
+    normalize_deletion_targets(out)
 }
 
 /// Тип ассета по ключу тайла — для доп. ключей мультивыделения при дропе
@@ -787,7 +772,7 @@ fn sequence_tile(
 
 /// Папка: двойной клик — навигация; drop ассета — перенос в соседнюю папку;
 /// контекст-меню — удаление.
-fn folder_tile(ui: &mut egui::Ui, _world: &mut World, session: &mut EditorSession, e: &AssetEntry) {
+fn folder_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetEntry) {
     let rel = e.rel.clone();
     let resp = tile_frame(
         ui,
@@ -797,28 +782,17 @@ fn folder_tile(ui: &mut egui::Ui, _world: &mut World, session: &mut EditorSessio
         &rel,
         &e.name,
         e.rel.clone(),
-        |p, r| {
-            paint_folder_big(p, r);
-        },
+        |p, r| paint_folder_big(p, r),
     );
+    folder_drag_source(ui, session, &resp, &rel);
     folder_drop_target(ui, session, &resp, &rel);
     if resp.double_clicked() {
         session.browser.navigate(&rel);
+        session.browser.select_single(&rel);
         session.browser.expanded.insert(rel.clone());
     }
-    // Контекст-меню тайла папки (как у строки дерева): удаление.
-    resp.context_menu(|ui| {
-        if ui
-            .button("🗑 Удалить")
-            .on_hover_text("Безвозвратно удалить папку со всем содержимым")
-            .clicked()
-        {
-            session.browser.delete_pending = Some(vec![(rel.clone(), true)]);
-            ui.close();
-        }
-    });
+    folder_context_menu(&resp, world, session, &rel);
 }
-
 fn texture_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetEntry) {
     let rel = e.rel.clone();
     let thumb = texture_thumb(ui, session, &rel);

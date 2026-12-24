@@ -28,6 +28,6 @@ fn gi_sh_reconstruct(uv: vec2f, z: f32, n: vec3f, mask: u32, nearest: bool) -> G
 // Lambert diffuse reflectance includes dielectric F0 energy compensation.
 // No specular, no exposure, no intermediate [0,1] HDR clamp.
 fn gi_sh_diffuse(irradiance: vec3f, albedo: vec3f, metal: f32, ao: f32) -> vec3f {
-    let reflectance = albedo * (0.96 * (1.0 - clamp(metal, 0.0, 1.0)));
+    let reflectance = indirect_diffuse_reflectance(albedo, metal);
     return max(irradiance, vec3f(0.0)) * (1.0 / SH_PI) * reflectance * mix(1.0, clamp(ao, 0.0, 1.0), 0.4);
 }

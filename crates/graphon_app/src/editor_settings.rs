@@ -969,6 +969,8 @@ impl EditorSettings {
         for s in &mut self.favorite_folders {
             if s == old {
                 *s = new.to_string();
+            } else if let Some(tail) = s.strip_prefix(&format!("{old}/")) {
+                *s = format!("{new}/{tail}");
             }
         }
         let prefix = format!("{old}/");

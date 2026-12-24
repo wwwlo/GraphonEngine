@@ -6,11 +6,8 @@
 // sky-графа) при frame.sky.x > 0, иначе процедурное небо sky_radiance из
 // common.wgsl — единый источник правды о цвете неба (без CPU-порта).
 //
-// Перебейк — только по смене хэша параметров неба (пасс env_spec на Rust);
-// анимированный sky-граф живьём НЕ добейкивается (shortcut: апгрейд —
-// ребейк N раз/сек, пока rough-отражения графа статичны это не заметно).
-// В режиме sky-графа пасс идёт до deferred_light, т.е. читает бейк
-// ПРОШЛОГО кадра — лаг один кадр, на старте графа — один кадр мусора.
+// Graph-backed radiance is written by sky_bake before this dispatch in the
+// same frame. The runtime keys both caches on the actual source revision.
 //
 // Константы ENV_SPEC_* — зеркало констант на Rust (dispatch/BGL); менять
 // в обоих местах. Запись по мипам: storage-текстура биндит один уровень,
@@ -168,8 +165,9 @@ fn cs_brdf_lut(@builtin(global_invocation_id) gid: vec3u) {
         if (n_dot_l > 0.0) {
             let g = g1_smith(n_dot_l, a2) * g1_smith(n_dot_v, a2);
             let g_vis = g * v_dot_h / (n_dot_h * n_dot_v);
-            a_acc += pow(1.0 - v_dot_h, 5.0) * g_vis;
-            b_acc += g_vis;
+            let fc = pow(1.0 - v_dot_h, 5.0);
+            a_acc += (1.0 - fc) * g_vis;
+            b_acc += fc * g_vis;
         }
     }
     let inv = 1.0 / f32(BRDF_LUT_SAMPLES);

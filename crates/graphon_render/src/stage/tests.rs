@@ -1,8 +1,10 @@
 //! Тесты stage: pt_scene_tests (ключи сцен) + tests_41c (блоки кастомных параметров) (этап R6: механический вынос без изменения логики).
 
+mod ibl_bake;
 mod proxy_bvh;
 mod ycocg_switch;
 mod transparency_debug;
+mod smaa;
 
 #[test]
 fn camera_lod_changes_invalidate_only_affected_instance_records() {

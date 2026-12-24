@@ -828,6 +828,13 @@ impl Renderer {
                 false,
                 Some(&mcam),
             );
+            let requested_sky = crate::passes::env_spec::SkyPlan::for_frame(
+                snapshot, &self.resources, self.frame_index,
+            );
+            let last = self.resources.sky_plan;
+            if last.source != requested_sky.source || self.resources.env_spec_hash != Some(last.key) {
+                mirror_uniform[(crate::resources::FRAME_IBL_ENABLE_OFFSET / 4) as usize] = 0.0;
+            }
             // Only coverage follows the main frame; capture RNG keeps its
             // original fixed seed for the legacy and opt-in modes.
             mirror_uniform[(crate::resources::FRAME_BASE_UNIFORM_SIZE / 4) as usize] =

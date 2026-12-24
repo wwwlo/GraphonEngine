@@ -5,7 +5,7 @@ size: 1417348
 mtime: 1792594563
 runtime:
   hash: 6665108458381631999
-  settings: 18110531918382221054
+  settings: 7056942482661642471
   tex: 1
 tex:
   preset: normal
@@ -15,4 +15,4 @@ tex:
   srgb: null
   invert_g: false
   gamma_mips: true
-  quality: normal
+  quality: none

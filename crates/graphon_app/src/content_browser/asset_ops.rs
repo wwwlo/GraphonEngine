@@ -747,15 +747,20 @@ pub(crate) fn drop_payload(
         if rels.is_empty() {
             session.add_toast(
                 crate::toast::Kind::Warn,
-                "Нет файлов для переноса: встроенные ассеты и папки пропущены",
+                "Нет файлов или папок для переноса",
             );
             return;
         }
         let copy = ui.input(|input| input.modifiers.ctrl || input.modifiers.command);
-        let report = transfer_assets(world, session, &rels, &dest, copy);
-        if !copy {
-            session.browser.remap_file_selection(&report.pairs);
-        }
+        transfer_assets(world, session, &rels, &dest, copy);
+        return;
+    }
+    if drag.kind == AssetKind::Folder {
+        egui::DragAndDrop::clear_payload(ui.ctx());
+        session.add_toast(
+            crate::toast::Kind::Warn,
+            "Папку можно переносить только в папку".to_string(),
+        );
         return;
     }
     // Hierarchy и Inspector регистрируют цель в текущем кадре. Даже
@@ -2357,24 +2362,7 @@ pub(crate) fn asset_context_menu(
             session.browser.listing = None;
             ui.close();
         }
-        if ui.button("Переименовать").clicked() {
-            session.browser.rename_file = Some(rel.to_string());
-            session.browser.rename_buffer = last_seg(rel).to_string();
-            session.browser.edit_focus_pending = true;
-            ui.close();
-        }
-        // Безвозвратное удаление (файл + .meta + .paint): диалог
-        // подтверждения применяет confirm_delete. Папки — свои меню
-        // (дерево/тайл сетки).
-        if kind != AssetKind::Folder
-            && ui
-                .button("🗑 Удалить")
-                .on_hover_text("Безвозвратно удалить файл (+ .meta)")
-                .clicked()
-        {
-            session.browser.delete_pending = Some(vec![(rel.to_string(), false)]);
-            ui.close();
-        }
+        selection_context_entries(ui, session, rel);
         if matches!(
             kind,
             AssetKind::Mesh

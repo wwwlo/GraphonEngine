@@ -48,6 +48,13 @@ impl App {
         let action = crate::editor_hotkeys::match_action(chord, self.hotkey_rebinds(), false);
         // X над шейдер-графом принадлежит узлам, в сцене — гизмо.
         if let Some(editor) = &mut self.editor {
+            if crate::content_browser::queue_browser_shortcut(
+                &mut editor.session,
+                &editor.ctx,
+                chord,
+            ) {
+                return true;
+            }
             if crate::shader_graph_panel::queue_node_shortcut(
                 &mut editor.session,
                 &editor.ctx,

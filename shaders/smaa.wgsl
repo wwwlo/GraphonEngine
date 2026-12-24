@@ -8,20 +8,20 @@
 //                     (area LUT 160×560, bilinear; диагонали — правая половина
 //                     текстуры) + детект углов → rt.smaa_weights;
 //   fs_smaa_blend   — neighborhood blending (линейные веса соседей) →
-//                     rt.smaa_output (sRGB-view, как rt.intermediate).
+//                     rt.smaa_output (manual sRGB encoding, like rt.intermediate).
 // Отличия от оригинала:
 //   • luma edge detection вместо color (паритет DLAA/дешевле; оригинал тоже
 //     её предлагает, SMAALumaEdgeDetectionPS);
 //   • subsample-индексы 1x = 0 → смещения по subtex area-LUT опущены;
-//   • поиск рёбер — формула three.js SMAAShader.js (point-sampled packed
-//     search-текстура) вместо linear 66×33 оригинала: меньше сэмплеров;
+//   Search uses the shipped v2.8 66x33 LUT (point sampled, integer lengths 0/1/2).
+//
 //     предел поиска offset2 — в UV-размере пикселя (viewport.zwzw): в
 //     three.js resolution = 1/size, у нас .xxyy дал бы пиксели и while-поиск
 //     ушёл бы в ~32·W² итераций (GPU-TDR, surface status: Timeout);
-//   • гамма: intermediate — ldr-таргет с ручным sRGB-энкодом, sqrt при
-//     чтении возвращает в гамму (канонический SMAA метит в display-space),
-//     blend кодирует результат назад (srgb_encode) — тот же трюк, что в
-//     dlaa.wgsl;
+//   Intermediate stores display-space sRGB in an unorm target. Edge detection
+//   reads it directly. Neighborhood decoding precedes fractional interpolation,
+//   and encoding happens once, including RGB10A2 (no sRGB view format).
+//
 //   • MAX_SEARCH_STEPS 32 / DIAG 16 / порог 0.05 — пресет Ultra; порог и
 //     corner rounding (0..100, дефолт 25) — из post.smaa;
 //   • знак post.smaa.x < 0 — debug-визуализация весов (паритет DLAA);
@@ -58,10 +58,10 @@ fn fs_smaa_edge(in: VsOut) -> @location(0) vec4f {
     let offset1 = in.uv.xyxy + px.xyxy * vec4f(1.0, 0.0, 0.0, 1.0);
     let offset2 = in.uv.xyxy + px.xyxy * vec4f(-2.0, 0.0, 0.0, -2.0);
 
-    // sqrt: sRGB-view отдаёт линейный, метрики SMAA — в гамма-пространстве.
-    let l = smaa_luma(sqrt(srgb_decode(textureSampleLevel(color_tex, color_sampler, in.uv, 0.0).rgb)));
-    let l_left = smaa_luma(sqrt(srgb_decode(textureSampleLevel(color_tex, color_sampler, offset0.xy, 0.0).rgb)));
-    let l_top = smaa_luma(sqrt(srgb_decode(textureSampleLevel(color_tex, color_sampler, offset0.zw, 0.0).rgb)));
+    // Luma detection uses the already encoded display-space values.
+    let l = smaa_luma(textureSampleLevel(color_tex, color_sampler, in.uv, 0.0).rgb);
+    let l_left = smaa_luma(textureSampleLevel(color_tex, color_sampler, offset0.xy, 0.0).rgb);
+    let l_top = smaa_luma(textureSampleLevel(color_tex, color_sampler, offset0.zw, 0.0).rgb);
 
     let delta_left_top = abs(l - vec2f(l_left, l_top));
     var edges = step(vec2f(threshold), delta_left_top);
@@ -69,13 +69,13 @@ fn fs_smaa_edge(in: VsOut) -> @location(0) vec4f {
         discard;
     }
 
-    let l_right = smaa_luma(sqrt(srgb_decode(textureSampleLevel(color_tex, color_sampler, offset1.xy, 0.0).rgb)));
-    let l_bottom = smaa_luma(sqrt(srgb_decode(textureSampleLevel(color_tex, color_sampler, offset1.zw, 0.0).rgb)));
+    let l_right = smaa_luma(textureSampleLevel(color_tex, color_sampler, offset1.xy, 0.0).rgb);
+    let l_bottom = smaa_luma(textureSampleLevel(color_tex, color_sampler, offset1.zw, 0.0).rgb);
     let delta_right_bottom = abs(l - vec2f(l_right, l_bottom));
     var max_delta = max(delta_left_top, delta_right_bottom);
 
-    let l_leftleft = smaa_luma(sqrt(srgb_decode(textureSampleLevel(color_tex, color_sampler, offset2.xy, 0.0).rgb)));
-    let l_toptop = smaa_luma(sqrt(srgb_decode(textureSampleLevel(color_tex, color_sampler, offset2.zw, 0.0).rgb)));
+    let l_leftleft = smaa_luma(textureSampleLevel(color_tex, color_sampler, offset2.xy, 0.0).rgb);
+    let l_toptop = smaa_luma(textureSampleLevel(color_tex, color_sampler, offset2.zw, 0.0).rgb);
     let delta_leftleft_toptop = abs(vec2f(l_left, l_top) - vec2f(l_leftleft, l_toptop));
     max_delta = max(max_delta, delta_leftleft_toptop);
     let final_delta = max(max_delta.x, max_delta.y);
@@ -102,80 +102,66 @@ fn smaa_sample_edges_at(uv: vec2f, off: vec2i) -> vec2f {
     return textureSampleLevel(edges_tex, linear_sampler, uv + vec2f(off) * frame.viewport.zw, 0.0).rg;
 }
 
-/// Раскодировать два бинарных флага из билинейной выборки между текселами
-/// (сэмпл точно на границе 0.25/0.75, см. @PSEUDO_GATHER4 оригинала).
-fn smaa_decode_diag_bilinear2(e: vec2f) -> vec2f {
-    var r = e;
-    r.x = r.x * abs(5.0 * r.x - 5.0 * 0.75);
-    return round(r);
-}
-
-fn smaa_decode_diag_bilinear4(e: vec4f) -> vec4f {
-    let dec = e.xz * abs(5.0 * e.xz - 5.0 * 0.75);
-    return round(vec4f(dec.x, e.y, dec.y, e.w));
-}
-
-/// Длина добора последнего шага поиска из search LUT (three.js-формула:
-/// u = bias + e.r*scale — левая/правая половина, v = e.y, point sampling).
+// Unpacked v2.8 LUT: return the integer last-step length (0, 1, or 2).
 fn smaa_search_length(e: vec2f, bias: f32, scale: f32) -> f32 {
     var t = e;
     t.x = bias + t.x * scale;
-    return 255.0 * textureSampleLevel(search_tex, nearest_sampler, t, 0.0).r;
+    return round(255.0 * textureSampleLevel(search_tex, nearest_sampler, t, 0.0).r);
 }
 
 fn smaa_search_x_left(texcoord: vec2f, end: f32) -> f32 {
     var e = vec2f(0.0, 1.0);
     var tc = texcoord;
-    loop {
+    for (var i = 0i; i < SMAA_MAX_SEARCH_STEPS; i = i + 1) {
         if !(tc.x > end && e.y > SMAA_EDGE_CONTINUE && e.x == 0.0) {
             break;
         }
         e = smaa_sample_edges(tc);
         tc.x -= 2.0 * frame.viewport.z;
     }
-    let off = -(255.0 / 127.0) * smaa_search_length(e, 0.0, 0.5) + 3.25;
+    let off = 3.25 - smaa_search_length(e, 0.0, 0.5);
     return tc.x + frame.viewport.z * off;
 }
 
 fn smaa_search_x_right(texcoord: vec2f, end: f32) -> f32 {
     var e = vec2f(0.0, 1.0);
     var tc = texcoord;
-    loop {
+    for (var i = 0i; i < SMAA_MAX_SEARCH_STEPS; i = i + 1) {
         if !(tc.x < end && e.y > SMAA_EDGE_CONTINUE && e.x == 0.0) {
             break;
         }
         e = smaa_sample_edges(tc);
         tc.x += 2.0 * frame.viewport.z;
     }
-    let off = -(255.0 / 127.0) * smaa_search_length(e, 0.5, 0.5) + 3.25;
+    let off = 3.25 - smaa_search_length(e, 0.5, 0.5);
     return tc.x - frame.viewport.z * off;
 }
 
 fn smaa_search_y_up(texcoord: vec2f, end: f32) -> f32 {
     var e = vec2f(1.0, 0.0);
     var tc = texcoord;
-    loop {
+    for (var i = 0i; i < SMAA_MAX_SEARCH_STEPS; i = i + 1) {
         if !(tc.y > end && e.x > SMAA_EDGE_CONTINUE && e.y == 0.0) {
             break;
         }
         e = smaa_sample_edges(tc);
         tc.y -= 2.0 * frame.viewport.w;
     }
-    let off = -(255.0 / 127.0) * smaa_search_length(e.yx, 0.0, 0.5) + 3.25;
+    let off = 3.25 - smaa_search_length(e.yx, 0.0, 0.5);
     return tc.y + frame.viewport.w * off;
 }
 
 fn smaa_search_y_down(texcoord: vec2f, end: f32) -> f32 {
     var e = vec2f(1.0, 0.0);
     var tc = texcoord;
-    loop {
+    for (var i = 0i; i < SMAA_MAX_SEARCH_STEPS; i = i + 1) {
         if !(tc.y < end && e.x > SMAA_EDGE_CONTINUE && e.y == 0.0) {
             break;
         }
         e = smaa_sample_edges(tc);
         tc.y += 2.0 * frame.viewport.w;
     }
-    let off = -(255.0 / 127.0) * smaa_search_length(e.yx, 0.5, 0.5) + 3.25;
+    let off = 3.25 - smaa_search_length(e.yx, 0.5, 0.5);
     return tc.y - frame.viewport.w * off;
 }
 
@@ -195,87 +181,52 @@ fn smaa_area_diag(dist: vec2f, e: vec2f) -> vec2f {
     return textureSampleLevel(area_tex, linear_sampler, t, 0.0).rg;
 }
 
-fn smaa_search_diag1(texcoord: vec2f, dir: vec2f) -> vec2f {
-    var coord = vec4f(texcoord, -1.0, 1.0);
-    var e = vec2f(0.0);
+// Original v2.8 diagonal pattern geometry. Both shipped LUTs are
+// byte-identical to that release. Direct crossing-edge reads avoid the newer
+// version's packed bilinear access and channel swizzle contract.
+fn smaa_search_diag(uv: vec2f, dir: vec2f, shifted: bool, extend_end: bool) -> f32 {
     let px = frame.viewport.zw;
-    loop {
-        if !(coord.z < f32(SMAA_MAX_SEARCH_STEPS_DIAG - 1) && coord.w > 0.9) {
-            break;
-        }
-        coord = vec4f(coord.xy + dir * px, coord.z + 1.0, coord.w);
-        e = smaa_sample_edges(coord.xy);
-        coord.w = dot(e, vec2f(0.5));
+    var p = uv + dir * px;
+    var e = vec2f(0.0);
+    var i = 0i;
+    for (; i < SMAA_MAX_SEARCH_STEPS_DIAG; i = i + 1) {
+        e = smaa_sample_edges(p);
+        if shifted { e.x = smaa_sample_edges_at(p, vec2i(1, 0)).x; }
+        if e.x + e.y < 1.9 { break; }
+        p += dir * px;
     }
-    return coord.zw;
+    return f32(i) + select(0.0, 1.0, extend_end && e.y > 0.9);
 }
 
-fn smaa_search_diag2(texcoord: vec2f, dir: vec2f) -> vec2f {
-    var coord = vec4f(texcoord + vec2f(0.25 * frame.viewport.z, 0.0), -1.0, 1.0);
-    var e = vec2f(0.0);
+fn smaa_diag_weights(uv: vec2f, e: vec2f) -> vec2f {
+    var w = vec2f(0.0);
     let px = frame.viewport.zw;
-    loop {
-        if !(coord.z < f32(SMAA_MAX_SEARCH_STEPS_DIAG - 1) && coord.w > 0.9) {
-            break;
-        }
-        coord = vec4f(coord.xy + dir * px, coord.z + 1.0, coord.w);
-        // @SearchDiag2Optimization: два флага одной билинейной выборкой.
-        e = smaa_decode_diag_bilinear2(smaa_sample_edges(coord.xy));
-        coord.w = dot(e, vec2f(0.5));
+    let end_limit = vec2f(f32(SMAA_MAX_SEARCH_STEPS_DIAG - 1));
+    // Slash: north + west edge in the same texel.
+    var d = vec2f(0.0);
+    if e.x > 0.0 { d.x = smaa_search_diag(uv, vec2f(-1.0, 1.0), false, true); }
+    d.y = smaa_search_diag(uv, vec2f(1.0, -1.0), false, false);
+    if d.x + d.y > 2.0 {
+        let a = uv + vec2f(-d.x, d.x) * px;
+        let b = uv + vec2f(d.y, -d.y) * px;
+        let left = 2.0 * smaa_sample_edges_at(a, vec2i(-1, 0)).y + smaa_sample_edges(a).x;
+        let right = 2.0 * smaa_sample_edges_at(b, vec2i(1, 0)).y + smaa_sample_edges_at(b, vec2i(1, -1)).x;
+        w += smaa_area_diag(d, vec2f(left, right) * step(d, end_limit));
     }
-    return coord.zw;
-}
-
-/// Веса диагональных паттернов (SMAACalculateDiagWeights).
-fn smaa_diag_weights(texcoord: vec2f, e: vec2f) -> vec2f {
-    var weights = vec2f(0.0);
-    let px = frame.viewport.zw;
-
-    // Поиск концов линии («/» направление): x = дистанция, y = флаг конца.
-    var d1_left = vec2f(0.0);
-    if e.x > 0.0 {
-        d1_left = smaa_search_diag1(texcoord, vec2f(-1.0, 1.0));
-        d1_left.x += select(0.0, 1.0, d1_left.y > 0.9);
+    // Backslash: west edge is in the neighboring texel.
+    d = vec2f(smaa_search_diag(uv, vec2f(-1.0, -1.0), true, false), 0.0);
+    if smaa_sample_edges_at(uv, vec2i(1, 0)).x > 0.0 {
+        d.y = smaa_search_diag(uv, vec2f(1.0, 1.0), true, true);
     }
-    let d1_right = smaa_search_diag1(texcoord, vec2f(1.0, -1.0));
-    let d1 = vec2f(d1_left.x, d1_right.x);
-    let d1_ends = vec2f(d1_left.y, d1_right.y);
-
-    if d1.x + d1.y > 2.0 {
-        // Crossing edges по обе стороны (парами, билинейное декодирование).
-        let coords = texcoord.xyxy + vec4f(-d1.x + 0.25, d1.x, d1.y, -d1.y - 0.25) * px.xyxy;
-        let c1 = smaa_sample_edges_at(coords.xy, vec2i(-1, 0));
-        let c2 = smaa_sample_edges_at(coords.zw, vec2i(1, 0));
-        let c = smaa_decode_diag_bilinear4(vec4f(c1, c2));
-        // Слияние пары флагов в значение crossing edge (0/1/2).
-        var cc = 2.0 * vec2f(c.x, c.z) + vec2f(c.y, c.w);
-        // Если конец линии не найден — crossing edge не засчитываем.
-        cc = select(cc, vec2f(0.0), vec2<bool>(d1_ends.x >= 0.9, d1_ends.y >= 0.9));
-        weights += smaa_area_diag(d1, cc);
+    if d.x + d.y > 2.0 {
+        let a = uv - d.x * px;
+        let b = uv + d.y * px;
+        let c = smaa_sample_edges_at(b, vec2i(1, 0));
+        let left = 2.0 * smaa_sample_edges_at(a, vec2i(-1, 0)).y + smaa_sample_edges_at(a, vec2i(0, -1)).x;
+        let right = 2.0 * c.y + c.x;
+        w += smaa_area_diag(d, vec2f(left, right) * step(d, end_limit)).yx;
     }
-
-    // Поиск концов линии («\» направление).
-    let d2_left = smaa_search_diag2(texcoord, vec2f(-1.0, -1.0));
-    var d2_right = vec2f(0.0);
-    if smaa_sample_edges_at(texcoord, vec2i(1, 0)).x > 0.0 {
-        d2_right = smaa_search_diag2(texcoord, vec2f(1.0, 1.0));
-        d2_right.x += select(0.0, 1.0, d2_right.y > 0.9);
-    }
-    let d2 = vec2f(d2_left.x, d2_right.x);
-    let d2_ends = vec2f(d2_left.y, d2_right.y);
-
-    if d2.x + d2.y > 2.0 {
-        let coords = texcoord.xyxy + vec4f(-d2.x, -d2.x, d2.y, d2.y) * px.xyxy;
-        let c1 = smaa_sample_edges_at(coords.xy, vec2i(-1, 0)).y;
-        let c2 = smaa_sample_edges_at(coords.xy, vec2i(0, -1)).x;
-        let c3 = smaa_sample_edges_at(coords.zw, vec2i(1, 0)).y;
-        let c4 = smaa_sample_edges_at(coords.zw, vec2i(1, 0)).x;
-        var cc = 2.0 * vec2f(c1, c3) + vec2f(c2, c4);
-        cc = select(cc, vec2f(0.0), vec2<bool>(d2_ends.x >= 0.9, d2_ends.y >= 0.9));
-        weights += smaa_area_diag(d2, cc).yx;
-    }
-
-    return weights;
+    return w;
 }
 
 /// Детект углов: срезает бленд у острых углов (corner rounding, 0..100 → норм.).
@@ -312,7 +263,7 @@ fn fs_smaa_weights(in: VsOut) -> @location(0) vec4f {
     let px = frame.viewport.zw;
     let pixcoord = in.uv * frame.viewport.xy;
     // Оффсеты SMAABlendingWeightCalculationVS (v вниз, HLSL-оригинал).
-    let offset0 = in.uv.xyxy + px.xyxy * vec4f(-0.25, 0.125, 1.25, -0.125);
+    let offset0 = in.uv.xyxy + px.xyxy * vec4f(-0.25, -0.125, 1.25, -0.125);
     let offset1 = in.uv.xyxy + px.xyxy * vec4f(-0.125, -0.25, -0.125, 1.25);
     let offset2 = vec4f(offset0.xz, offset1.yw) +
         vec4f(-2.0, 2.0, -2.0, 2.0) * frame.viewport.zwzw * f32(SMAA_MAX_SEARCH_STEPS);
@@ -370,6 +321,23 @@ fn fs_smaa_weights(in: VsOut) -> @location(0) vec4f {
 @group(1) @binding(1) var blend_weights_tex: texture_2d<f32>;
 @group(1) @binding(2) var blend_sampler: sampler;
 
+// A neighborhood coordinate moves along exactly one axis. Decode the two
+// contributing texels before interpolation, including fractional offsets beyond
+// one texel when strength is increased. This emulates sRGB bilinear reads
+// on all supported unorm formats without double gamma or four texture loads.
+fn smaa_linear_axis_sample(uv: vec2f, horizontal: bool) -> vec3f {
+    let dims = vec2i(textureDimensions(blend_color_tex));
+    let p = uv * vec2f(dims) - 0.5;
+    let axis = select(vec2i(0, 1), vec2i(1, 0), horizontal);
+    let base = select(vec2i(i32(round(p.x)), i32(floor(p.y))),
+                      vec2i(i32(floor(p.x)), i32(round(p.y))), horizontal);
+    let fraction = select(fract(p.y), fract(p.x), horizontal);
+    let lo = clamp(base, vec2i(0), dims - 1);
+    let hi = clamp(base + axis, vec2i(0), dims - 1);
+    return mix(srgb_decode(textureLoad(blend_color_tex, lo, 0).rgb),
+               srgb_decode(textureLoad(blend_color_tex, hi, 0).rgb), fraction);
+}
+
 @fragment
 fn fs_smaa_blend(in: VsOut) -> @location(0) vec4f {
     let px = frame.viewport.zw;
@@ -381,8 +349,8 @@ fn fs_smaa_blend(in: VsOut) -> @location(0) vec4f {
     a.x = textureSampleLevel(blend_weights_tex, blend_sampler, offset.xy, 0.0).a;
     a.y = textureSampleLevel(blend_weights_tex, blend_sampler, offset.zw, 0.0).g;
     let self_w = textureSampleLevel(blend_weights_tex, blend_sampler, in.uv, 0.0);
-    a.z = self_w.x;
-    a.w = self_w.z;
+    a.z = self_w.z; // Left: own B.
+    a.w = self_w.x; // Negative Y: own R.
 
     let debug = post.smaa.x < 0.0;
     // Не-канонический множитель силы (post.smaa.z, 0..2): масштабирует
@@ -405,11 +373,10 @@ fn fs_smaa_blend(in: VsOut) -> @location(0) vec4f {
     blending_weight /= dot(blending_weight, vec2f(1.0));
 
     let blending_coord = in.uv.xyxy + blending_offset * vec4f(px.x, px.y, -px.x, -px.y);
-    // Гамма-пространство (канонический SMAA): sqrt на линейном после
-    // srgb_decode; запись — ручной sRGB-энкод в ldr-таргет smaa_output.
-    let c1 = sqrt(srgb_decode(textureSampleLevel(blend_color_tex, blend_sampler, blending_coord.xy, 0.0).rgb));
-    let c2 = sqrt(srgb_decode(textureSampleLevel(blend_color_tex, blend_sampler, blending_coord.zw, 0.0).rgb));
+    // Linear-light neighborhood reconstruction, written once in manual sRGB.
+    let c1 = smaa_linear_axis_sample(blending_coord.xy, h);
+    let c2 = smaa_linear_axis_sample(blending_coord.zw, h);
     let mixed = c1 * blending_weight.x + c2 * blending_weight.y;
-    let rgb = select(mixed, self_w.rgb, debug);
-    return vec4f(srgb_encode(clamp(rgb, vec3f(0.0), vec3f(1.0))), 1.0);
+    let encoded = srgb_encode(clamp(mixed, vec3f(0.0), vec3f(1.0)));
+    return vec4f(select(encoded, self_w.rgb, debug), 1.0);
 }

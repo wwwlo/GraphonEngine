@@ -1,13 +1,7 @@
-//! `env_spec` — спекулярный IBL (план отражений, Этап 1): бейк
-//! префильтрованной кубмапы окружения + split-sum BRDF LUT
-//! (shaders/env_spec_bake.wgsl). Перебейк — только при смене хэша
-//! параметров неба (солнце, ambient, HDRI/sky-граф, яркость, флаг
-//! включения); совпадение — стадия мимо GPU (note_skip).
-//!
-//! Источник радианса в группе бейка — тот же вью, что у sky-группы
-//! (`sky_env_binding`), поэтому группа пересобирается в ensure_sky_env.
-//! Порядок в стадиях: ДО deferred_light (шейдинг читает кубмапу); в режиме
-//! sky-графа бейк графа идёт после света — читаем его с лагом в один кадр.
+//! Current-frame sky GGX prefilter and split-sum BRDF LUT.
+//! Source identity includes the selected Sky variant and its actual inputs.
+//! The recording workers publish cache keys through ordered side effects.
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::stage::FrameContext;
 
@@ -23,7 +17,6 @@ struct SkyInput {
     sky_env_key: u64,
     sky_graph_uid: u64,
     sky_env_intensity: f32,
-    enabled: bool,
 }
 
 fn sky_input(s: &crate::snapshot::RenderSnapshot) -> SkyInput {
@@ -42,7 +35,6 @@ fn sky_input(s: &crate::snapshot::RenderSnapshot) -> SkyInput {
         sky_env_key: s.sky_env.as_ref().map_or(0, |e| e.key),
         sky_graph_uid: s.sky_graph.as_ref().map_or(0, |g| g.uid),
         sky_env_intensity: s.sky_env_intensity,
-        enabled: s.env_spec_enabled,
     }
 }
 
@@ -62,25 +54,118 @@ fn sky_hash(i: &SkyInput) -> u64 {
     }
     bytes.extend_from_slice(&i.sky_env_key.to_le_bytes());
     bytes.extend_from_slice(&i.sky_graph_uid.to_le_bytes());
-    bytes.push(i.enabled as u8);
     crate::hash::fnv1a(&bytes)
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SkyPlan {
+    pub key: u64,
+    pub source: u64,
+    pub variant: Option<usize>,
+    pub scene_history: bool,
+}
+
+impl SkyPlan {
+    pub(crate) fn for_frame(
+        s: &crate::snapshot::RenderSnapshot,
+        r: &crate::resources::FrameResources,
+        frame: u64,
+    ) -> Self {
+        let mut h = DefaultHasher::new();
+        s.scene_serial.hash(&mut h);
+        sky_hash(&sky_input(s)).hash(&mut h);
+        // Option discriminants distinguish a raw HDRI (even key zero) from
+        // procedural sky, and a requested-but-unavailable graph from both.
+        s.sky_env.as_ref().map(|e| e.key).hash(&mut h);
+        let mut temporal = DefaultHasher::new();
+        let mut plan = Self::default();
+        if let Some(g) = &s.sky_graph {
+            let statics = if g.code.is_some() {
+                0
+            } else {
+                crate::shader_graph::ShaderGraph::static_hash_of(&g.statics)
+            };
+            let variant_key = (g.uid, statics);
+            let revision = if g.code.is_some() {
+                g.identity_hash
+            } else {
+                g.identity_hash ^ s.custom_params.layout.layout_hash()
+            };
+            plan.variant = r
+                .surface_variant_of
+                .get(&variant_key)
+                .copied()
+                .filter(|&i| {
+                    r.variant_hashes.get(&variant_key) == Some(&revision)
+                        && r.surface_variants[i].sky_bake.is_some()
+                        && r.surface_variants[i].error.is_none()
+                });
+            (variant_key, revision, g.params_key, plan.variant.is_some()).hash(&mut h);
+            if let Some((_, deps)) = plan
+                .variant
+                .and_then(|i| r.surface_variants[i].sky_bake.as_ref())
+            {
+                plan.scene_history = deps.history;
+                if deps.textures {
+                    (
+                        s.textures.gpu_change_sequence(),
+                        s.textures_data.gpu_change_sequence(),
+                    )
+                        .hash(&mut h);
+                    for layer in &s.sg_envs {
+                        layer.key.hash(&mut h);
+                    }
+                }
+                if deps.globals {
+                    for word in &s.custom_params.global_words {
+                        word.to_bits().hash(&mut h);
+                    }
+                }
+                if deps.params {
+                    (
+                        s.time_s.to_bits(),
+                        s.debug_view.scene_view().mode(),
+                        s.exposure.to_bits(),
+                        s.lights.len().min(crate::snapshot::MAX_POINT_LIGHTS),
+                    )
+                        .hash(&mut temporal);
+                }
+                if deps.camera {
+                    s.camera
+                        .position
+                        .to_array()
+                        .map(f32::to_bits)
+                        .hash(&mut temporal);
+                }
+                if deps.frame || deps.history {
+                    frame.hash(&mut temporal);
+                }
+            }
+        }
+        plan.source = h.finish();
+        temporal.finish().hash(&mut h);
+        plan.key = h.finish();
+        plan
+    }
+}
+
 pub fn run(ctx: &mut FrameContext) {
-    let hash = sky_hash(&sky_input(ctx.snapshot));
-    if hash == ctx.resources.env_spec_hash {
-        ctx.note_skip("env spec: небо без изменений");
+    let needs_probe_lut = ctx.snapshot.ssr_enabled
+        && ctx.snapshot.reflection_probes_enabled
+        && !ctx.snapshot.reflection_probes.is_empty();
+    let bake_lut = !ctx.resources.brdf_lut_ready
+        && (ctx.snapshot.env_spec_enabled || needs_probe_lut);
+    let hash = ctx.resources.sky_plan.key;
+    let bake_cube = ctx.snapshot.env_spec_enabled && Some(hash) != ctx.resources.env_spec_hash;
+    if !bake_lut && !bake_cube {
+        ctx.note_skip(if ctx.snapshot.env_spec_enabled {
+            "env spec: source unchanged"
+        } else {
+            "env spec disabled"
+        });
         return;
     }
-    // Хэш фиксируем до диспетчей: совпадение дальше — обычный пропуск.
-    // Запись — через сайд-эффекты диапазона (ресурсы в энкоде только для
-    // чтения, этап 4); владелец применит после join.
-    ctx.side_effects.env_spec_hash = Some(hash);
-    if !ctx.snapshot.env_spec_enabled {
-        ctx.note_skip("env spec выключен");
-        return;
-    }
-    {
+    if bake_cube {
         let stamp = ctx.gpu_stamp_compute("env spec bake");
         let mut c = ctx
             .encoder
@@ -98,8 +183,10 @@ pub fn run(ctx: &mut FrameContext) {
             crate::resources::ENV_SPEC_SIZE / 8,
             6 * crate::resources::ENV_SPEC_MIPS,
         );
+        // A failed sky graph has a distinct negative-cache identity.
+        ctx.side_effects.env_spec_hash = Some(hash);
     }
-    {
+    if bake_lut {
         // Второй диспетч бейка (split-sum BRDF LUT) — отдельный пасс отчёта
         // со своей парой; имена прежних меток не меняются.
         let stamp = ctx.gpu_stamp_compute("env spec brdf lut");
@@ -117,6 +204,7 @@ pub fn run(ctx: &mut FrameContext) {
             crate::resources::BRDF_LUT_SIZE / 8,
             1,
         );
+        ctx.side_effects.brdf_lut_ready = true;
     }
 }
 
@@ -134,7 +222,6 @@ mod tests {
             sky_env_key: 0,
             sky_graph_uid: 0,
             sky_env_intensity: 1.0,
-            enabled: true,
         }
     }
 
@@ -172,9 +259,6 @@ mod tests {
         let mut s = sample();
         s.sky_env_intensity = 1.5;
         assert_ne!(base, sky_hash(&s), "sky_env_intensity");
-        let mut s = sample();
-        s.enabled = false;
-        assert_ne!(base, sky_hash(&s), "enabled");
     }
 
     #[test]

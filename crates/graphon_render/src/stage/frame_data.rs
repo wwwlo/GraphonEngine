@@ -20,6 +20,8 @@ pub struct RangeSideEffects {
     /// Новый хэш параметров неба (env_spec): перебейк в следующем кадре
     /// пропустится, пока небо не изменится.
     pub(crate) env_spec_hash: Option<u64>,
+    pub(crate) brdf_lut_ready: bool,
+    pub(crate) sky_bake_hash: Option<u64>,
     /// Новое состояние «в overlay-таргете есть контент» (стадия ui_overlay):
     /// без него кадр без UI не погасил бы протухшее меню.
     pub(crate) ui_overlay_content: Option<bool>,
@@ -34,6 +36,8 @@ pub struct FrameSideEffects {
     pub(crate) tess_done: Vec<MeshId>,
     /// Хэш параметров неба от стадии env_spec (она одна в кадре).
     pub(crate) env_spec_hash: Option<u64>,
+    pub(crate) brdf_lut_ready: bool,
+    pub(crate) sky_bake_hash: Option<u64>,
     /// Состояние overlay-таргета от стадии ui_overlay (она одна в кадре).
     pub(crate) ui_overlay_content: Option<bool>,
 }
@@ -46,6 +50,10 @@ impl FrameSideEffects {
         let mut out = FrameSideEffects::default();
         for part in parts {
             out.tess_done.extend(part.tess_done.iter().copied());
+            out.brdf_lut_ready |= part.brdf_lut_ready;
+            if part.sky_bake_hash.is_some() {
+                out.sky_bake_hash = part.sky_bake_hash;
+            }
             if part.env_spec_hash.is_some() {
                 out.env_spec_hash = part.env_spec_hash;
             }
@@ -423,8 +431,7 @@ pub fn default_stages() -> Vec<Stage> {
         // мини-атлас теней зеркала (planar_shadow, Э4).
         // Тени/AO зеркалу не нужны — атлас солнца зависимостью не является;
         // IBL зеркала (env-куб/LUT в planar_fwd_group) читает контент
-        // прошлого кадра (env_spec ниже) — тот же лаг, что у неба env_spec
-        // в sky-граф режиме.
+        // прошлого кадра (env_spec ниже); чужая история при смене сцены выключена.
         Stage {
             name: "planar_reflection",
             run: crate::passes::planar::run,
@@ -493,10 +500,11 @@ pub fn default_stages() -> Vec<Stage> {
             name: "shadow_taa",
             run: crate::passes::shadow_taa::run,
         },
-        // Спекулярный IBL: бейк префильтрованной кубмапы окружения +
-        // BRDF LUT (Этап 1 плана отражений). До deferred_light — свет-пасс
-        // сэмплит кубмапу; в режиме sky-графа читает бейк прошлого кадра
-        // (лаг один кадр). Перебейк по хэшу неба — в самом пассе.
+        // A graph-backed environment must exist before its first IBL convolution.
+        Stage {
+            name: "sky_bake",
+            run: crate::passes::sky::run_bake,
+        },
         Stage {
             name: "env_spec",
             run: crate::passes::env_spec::run,
@@ -517,10 +525,6 @@ pub fn default_stages() -> Vec<Stage> {
         Stage {
             name: "deferred_light",
             run: crate::passes::light::run,
-        },
-        Stage {
-            name: "sky_bake",
-            run: crate::passes::sky::run_bake,
         },
         Stage {
             name: "sky",
