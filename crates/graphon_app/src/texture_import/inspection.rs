@@ -6,6 +6,7 @@ pub(crate) struct ImportInspection {
     pub source: Option<(u32, u32)>,
     pub cooked: Option<RuntimeInspection>,
     pub editable: bool,
+    pub normal_source: Option<NormalSourceConvention>,
 }
 
 pub(crate) struct RuntimeInspection {
@@ -50,6 +51,7 @@ pub(crate) fn inspect_texture(path: &Path) -> ImportInspection {
     });
     ImportInspection {
         editable,
+        normal_source: settings.normal_source_convention(),
         source,
         cooked,
     }

@@ -1,6 +1,9 @@
 use super::import_params::TEX_HDR_MIPS;
 use super::*;
-use crate::texture_import::{self, ImportInspection, TexPreset};
+use crate::texture_import::{self, ImportInspection, NormalSourceConvention, TexPreset};
+
+const NORMAL_GL_LABEL: &str = "OpenGL (+Y)";
+const NORMAL_DX_LABEL: &str = "DirectX (−Y)";
 
 pub(super) fn texture_settings_ui(
     ui: &mut egui::Ui,
@@ -40,6 +43,15 @@ pub(super) fn texture_settings_ui_in(
     if !editable {
         ui.add(egui::Label::new(path.display().to_string()).wrap());
         ui.label("Нативная текстура: формат, слои, каналы и мипы берутся из файла.");
+        if let Some(source) = inspection.normal_source {
+            ui.add(egui::Label::new(
+                "Для карт нормалей требуется исходник OpenGL (+Y). Нативные данные не конвертируются.",
+            ).wrap());
+            if source == NormalSourceConvention::DirectX {
+                ui.colored_label(ui.visuals().warn_fg_color,
+                    "DirectX задан в старых метаданных. Подготовьте OpenGL (+Y) исходник до импорта.");
+            }
+        }
         if let Some((_, error)) = browser
             .texture_import_error
             .as_ref()
@@ -89,32 +101,57 @@ pub(super) fn texture_settings_ui_in(
             });
     }
 
-    if matches("Текстура Texture Power of Two Mode Разрешение Padding Color Заполнение sRGB Гамма Инвертировать нормаль") {
-        egui::CollapsingHeader::new("Текстура").default_open(true).open(open.then_some(true)).show(ui, |ui| {
-            ui.label("Разрешение (степень двойки)");
-            choose(ui, "tex_resolution", &mut st.resolution, &TEX_RESOLUTIONS);
-            if matches!(st.resolution.as_str(), "pad" | "pad_square") {
-                ui.label("Цвет заполнения");
-                ui.color_edit_button_srgba_unmultiplied(&mut st.padding_color)
-                    .on_hover_text("Справа и снизу; исходные пиксели не растягиваются.");
-            }
-            ui.label("Цветовое пространство");
-            if st.supports_color_adjustments() {
-                let current = st.srgb.map_or("Авто (по пресету)", |v| if v { "sRGB" } else { "Linear" });
-                egui::ComboBox::from_id_salt("tex_srgb").selected_text(current).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut st.srgb, None, "Авто (по пресету)");
-                    ui.selectable_value(&mut st.srgb, Some(true), "sRGB");
-                    ui.selectable_value(&mut st.srgb, Some(false), "Linear");
-                });
-            } else {
-                ui.weak("По пресету (каналы данных или HDR).");
-            }
-            if st.preset() == TexPreset::Normal {
-                ui.checkbox(&mut st.invert_g, "Инвертировать G (нормаль)");
-            }
-            ui.add_enabled(st.effective_srgb() && st.mipmap != "none",
-                egui::Checkbox::new(&mut st.gamma_mips,"Гамма-коррекция мипов"));
-        });
+    if st.preset() == TexPreset::Normal
+        && matches(
+            "Карта нормалей нормаль Normal Map конвенция источника OpenGL DirectX Инвертировать G +Y −Y",
+        )
+    {
+        egui::CollapsingHeader::new("Карта нормалей")
+            .default_open(true)
+            .open(open.then_some(true))
+            .show(ui, |ui| normal_source_selector(ui, &mut st));
+    }
+
+    if matches(
+        "Текстура Texture Power of Two Mode Разрешение Padding Color Заполнение sRGB Гамма Linear",
+    ) {
+        egui::CollapsingHeader::new("Текстура")
+            .default_open(true)
+            .open(open.then_some(true))
+            .show(ui, |ui| {
+                ui.label("Разрешение (степень двойки)");
+                choose(ui, "tex_resolution", &mut st.resolution, &TEX_RESOLUTIONS);
+                if matches!(st.resolution.as_str(), "pad" | "pad_square") {
+                    ui.label("Цвет заполнения");
+                    ui.color_edit_button_srgba_unmultiplied(&mut st.padding_color)
+                        .on_hover_text("Справа и снизу; исходные пиксели не растягиваются.");
+                }
+                ui.label("Цветовое пространство");
+                if st.supports_color_adjustments() {
+                    let current = st.srgb.map_or("Авто (по пресету)", |v| {
+                        if v {
+                            "sRGB"
+                        } else {
+                            "Linear"
+                        }
+                    });
+                    egui::ComboBox::from_id_salt("tex_srgb")
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut st.srgb, None, "Авто (по пресету)");
+                            ui.selectable_value(&mut st.srgb, Some(true), "sRGB");
+                            ui.selectable_value(&mut st.srgb, Some(false), "Linear");
+                        });
+                } else if st.preset() == TexPreset::Normal {
+                    ui.weak("Linear (карта нормалей)");
+                } else {
+                    ui.weak("По пресету (каналы данных или HDR).");
+                }
+                ui.add_enabled(
+                    st.effective_srgb() && st.mipmap != "none",
+                    egui::Checkbox::new(&mut st.gamma_mips, "Гамма-коррекция мипов"),
+                );
+            });
     }
 
     if matches("Путь к файлу File Path Source Исходный файл") {
@@ -218,6 +255,25 @@ pub(super) fn texture_settings_ui_in(
     browser.tex_draft = Some((rel.into(), if reset { stored } else { st }));
 }
 
+fn normal_source_selector(ui: &mut egui::Ui, draft: &mut texture_import::TextureSettings) {
+    let Some(mut source) = draft.normal_source_convention() else {
+        return;
+    };
+    ui.label("Конвенция источника");
+    ui.horizontal_wrapped(|ui| {
+        ui.radio_value(&mut source, NormalSourceConvention::OpenGl, NORMAL_GL_LABEL)
+            .on_hover_text("Исходник OpenGL: канал G сохраняется при импорте.");
+        ui.radio_value(
+            &mut source,
+            NormalSourceConvention::DirectX,
+            NORMAL_DX_LABEL,
+        )
+        .on_hover_text("Исходник DirectX: канал G инвертируется один раз при реимпорте.");
+    });
+    ui.small("В движке: OpenGL (+Y), Linear.");
+    draft.set_normal_source_convention(source);
+}
+
 fn choose(ui: &mut egui::Ui, id: &str, value: &mut String, options: &[(&str, &str)]) {
     egui::ComboBox::from_id_salt(id)
         .selected_text(tex_option_label(value, options))
@@ -268,6 +324,10 @@ fn summary(ui: &mut egui::Ui, info: &ImportInspection) {
         ui.weak("Нет свежих данных импорта.");
     }
 }
+
+#[cfg(test)]
+#[path = "normal_source_selector_tests.rs"]
+mod normal_source_selector_tests;
 
 #[cfg(test)]
 mod tests {

@@ -52,7 +52,7 @@ pub enum TexPreset {
     Albedo,
     /// Диффуз: sRGB, BC1/BC3 (семантика как альбедо, постфикс `_d`).
     Diffuse,
-    /// Нормаль: линейная, BC5 (XY), опция «Инвертировать G».
+    /// Нормаль: линейная, BC5 (XY), конвенция источника OpenGL/DirectX.
     Normal,
     /// Шейдинг (rough/metal): линейный, BC3.
     Shading,
@@ -113,6 +113,14 @@ impl TexPreset {
             TexPreset::Albedo | TexPreset::Diffuse | TexPreset::Emission | TexPreset::Lightmap
         )
     }
+}
+
+/// Convention of the imported source, not a runtime sampling mode.
+/// Persist through the existing invert_g flag; no second metadata field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NormalSourceConvention {
+    OpenGl,
+    DirectX,
 }
 
 /// Настройки импорта текстуры: читаются из `.meta` (поле `tex`), пишутся
@@ -216,6 +224,20 @@ impl Default for TextureSettings {
 impl TextureSettings {
     pub fn preset(&self) -> TexPreset {
         TexPreset::parse(&self.preset)
+    }
+
+    pub(crate) fn normal_source_convention(&self) -> Option<NormalSourceConvention> {
+        (self.preset() == TexPreset::Normal).then_some(if self.invert_g {
+            NormalSourceConvention::DirectX
+        } else {
+            NormalSourceConvention::OpenGl
+        })
+    }
+
+    pub(crate) fn set_normal_source_convention(&mut self, source: NormalSourceConvention) {
+        if self.preset() == TexPreset::Normal {
+            self.invert_g = source == NormalSourceConvention::DirectX;
+        }
     }
 
     pub fn supports_color_adjustments(&self) -> bool {
