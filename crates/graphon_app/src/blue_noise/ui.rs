@@ -1,4 +1,6 @@
 //! Blue Noise asset authoring window. Generation and analysis run off the UI thread.
+mod temporal;
+
 use super::{analysis, codec, Algorithm, BitDepth, Parameters, Profile, Texture};
 use crate::editor::EditorSession;
 use crate::world::World;
@@ -50,10 +52,46 @@ impl PreviewMode {
 
 struct Finished {
     texture: Texture,
-    analysis: analysis::Analysis,
+    slices: Vec<analysis::Analysis>,
+    temporal: Option<analysis::TemporalAnalysis>,
     timing: super::GenerationTiming,
     fft_ms: f64,
 }
+impl Finished {
+    fn slice(&self, frame: usize) -> &analysis::Analysis {
+        &self.slices[frame % self.slices.len()]
+    }
+
+    fn analyze(
+        texture: Texture,
+        timing: super::GenerationTiming,
+        progress: &AtomicU32,
+        cancel: &AtomicBool,
+    ) -> Result<Self, String> {
+        let start = std::time::Instant::now();
+        let mut slices = Vec::with_capacity(texture.layers());
+        for frame in 0..texture.layers() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Generation cancelled".into());
+            }
+            slices.push(analysis::analyze_slice(&texture, frame));
+            progress.store(
+                900 + (75 * (frame + 1) / texture.layers()) as u32,
+                Ordering::Relaxed,
+            );
+        }
+        let temporal = (texture.layers() > 1).then(|| super::temporal::analyze(&texture));
+        progress.store(1000, Ordering::Relaxed);
+        Ok(Self {
+            texture,
+            slices,
+            temporal,
+            timing,
+            fft_ms: start.elapsed().as_secs_f64() * 1000.0,
+        })
+    }
+}
+
 struct Job {
     progress: Arc<AtomicU32>,
     cancel: Arc<AtomicBool>,
@@ -61,39 +99,33 @@ struct Job {
     comparison: bool,
 }
 impl Job {
-    fn new(params: Parameters, comparison: bool, gpu: Option<(wgpu::Device, wgpu::Queue)>) -> Self {
+    fn generate(
+        params: Parameters,
+        comparison: bool,
+        gpu: Option<(wgpu::Device, wgpu::Queue)>,
+    ) -> Self {
+        Self::spawn(comparison, move |progress, cancel| {
+            let (texture, timing) = super::generate_backend(
+                &params,
+                gpu.as_ref().map(|(d, q)| (d, q)),
+                |value| progress.store((value * 900.0) as u32, Ordering::Relaxed),
+                || cancel.load(Ordering::Relaxed),
+            )?;
+            Finished::analyze(texture, timing, progress, cancel)
+        })
+    }
+
+    fn spawn(
+        comparison: bool,
+        run: impl FnOnce(&AtomicU32, &AtomicBool) -> Result<Finished, String> + Send + 'static,
+    ) -> Self {
         let progress = Arc::new(AtomicU32::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::channel();
         let write_progress = Arc::clone(&progress);
         let read_cancel = Arc::clone(&cancel);
         std::thread::spawn(move || {
-            let result = super::generate_backend(
-                &params,
-                gpu.as_ref().map(|(d, q)| (d, q)),
-                |value| {
-                    write_progress.store((value * 950.0) as u32, Ordering::Relaxed);
-                },
-                || read_cancel.load(Ordering::Relaxed),
-            )
-            .and_then(|(texture, timing)| {
-                if read_cancel.load(Ordering::Relaxed) {
-                    return Err("Generation cancelled".into());
-                }
-                let start = std::time::Instant::now();
-                let analysis = analysis::analyze(&texture);
-                let fft_ms = start.elapsed().as_secs_f64() * 1000.0;
-                if read_cancel.load(Ordering::Relaxed) {
-                    return Err("Generation cancelled".into());
-                }
-                write_progress.store(1000, Ordering::Relaxed);
-                Ok(Finished {
-                    texture,
-                    analysis,
-                    timing,
-                    fft_ms,
-                })
-            });
+            let result = run(&write_progress, &read_cancel);
             let _ = sender.send(result);
         });
         Self {
@@ -148,7 +180,7 @@ pub struct WindowState {
     image_b: Option<egui::TextureHandle>,
     spectrum: Option<egui::TextureHandle>,
     spectrum_b: Option<egui::TextureHandle>,
-    tiled: Option<egui::TextureHandle>,
+    show_temporal: bool,
     error: Option<String>,
     message: String,
     last_export_ms: f64,
@@ -190,7 +222,7 @@ impl WindowState {
             image_b: None,
             spectrum: None,
             spectrum_b: None,
-            tiled: None,
+            show_temporal: true,
             error: None,
             message: String::new(),
             last_export_ms: 0.0,
@@ -221,6 +253,7 @@ impl WindowState {
         let mut state = Self::new(folder);
         if let Some(p) = prefs {
             state.apply(p);
+            state.params.generation_version = super::GENERATOR_VERSION;
         }
         state
     }
@@ -273,9 +306,6 @@ impl WindowState {
         }
         let mut texture = texture;
         texture.parameters = params.clone();
-        let start = std::time::Instant::now();
-        let analysis = analysis::analyze(&texture);
-        let fft_ms = start.elapsed().as_secs_f64() * 1000.0;
         let folder = path
             .parent()
             .and_then(|v| v.strip_prefix(crate::content_browser::ROOT).ok())
@@ -283,21 +313,14 @@ impl WindowState {
             .unwrap_or_default();
         let mut state = Self::new(&folder);
         state.params = params;
-        state.first = Some(Finished {
-            texture,
-            analysis,
-            timing: Default::default(),
-            fft_ms,
-        });
+        state.job = Some(Job::spawn(false, move |progress, cancel| {
+            Finished::analyze(texture, Default::default(), progress, cancel)
+        }));
         state.editing = Some(path.to_owned());
         state.export_path = path.to_string_lossy().to_string();
         Ok(state)
     }
     fn generate(&mut self, comparison: bool) {
-        if self.job.is_some() {
-            return;
-        }
-        self.error = None;
         let params = if comparison {
             let Some(first) = &self.first else {
                 self.error = Some("Generate A before comparing".into());
@@ -310,16 +333,23 @@ impl WindowState {
         } else {
             self.params.clone()
         };
+        self.start_generation(params, comparison);
+    }
+    fn start_generation(&mut self, params: Parameters, comparison: bool) {
+        if self.job.is_some() {
+            return;
+        }
+        self.error = None;
         if let Err(e) = params.validate() {
             self.error = Some(e);
             return;
         }
-        self.job = Some(Job::new(
+        self.job = Some(Job::generate(
             params,
             comparison,
             self.device.clone().filter(|_| self.use_gpu),
         ));
-        self.message = "Generating...".into();
+        self.message.clear();
     }
     fn poll(&mut self, ctx: &egui::Context) {
         let done = self
@@ -351,7 +381,7 @@ impl WindowState {
                         self.frame = 0;
                     }
                     self.invalidate_images();
-                    self.message = "Generation finished".into();
+                    self.message = "Analysis complete".into();
                 }
                 Err(error) => {
                     if error != "Generation cancelled" {
@@ -371,7 +401,6 @@ impl WindowState {
         self.image_b = None;
         self.spectrum = None;
         self.spectrum_b = None;
-        self.tiled = None;
     }
     fn create_preview(
         texture: &Texture,
@@ -490,9 +519,9 @@ impl WindowState {
                 self.image_a = Some(ctx.load_texture("blue-noise-a", image, options));
             }
             if self.spectrum.is_none() {
-                let n = a.analysis.side;
+                let n = a.texture.width();
                 let raw: Vec<u8> = a
-                    .analysis
+                    .slice(self.frame)
                     .fft
                     .iter()
                     .flat_map(|&v| {
@@ -509,9 +538,9 @@ impl WindowState {
         }
         if let Some(b) = &self.second {
             if self.spectrum_b.is_none() {
-                let n = b.analysis.side;
+                let n = b.texture.width();
                 let raw: Vec<u8> = b
-                    .analysis
+                    .slice(self.frame)
                     .fft
                     .iter()
                     .flat_map(|&v| {
@@ -649,6 +678,12 @@ impl WindowState {
     }
     fn settings(&mut self, ui: &mut egui::Ui) {
         ui.heading("Generation");
+        if self.params.generation_version == 1 {
+            ui.small("Legacy v1 keeps the original direction and display model.");
+            if ui.button("Use v2 for next generation").clicked() {
+                self.params.generation_version = super::GENERATOR_VERSION;
+            }
+        }
         if self
             .first
             .as_ref()
@@ -704,6 +739,9 @@ impl WindowState {
         }
         let old_spectrum = self.params.spectrum.clone();
         ui.collapsing("Spectral optimizer", |ui| {
+            let directional = self.params.algorithm == Algorithm::Anisotropic
+                && self.params.generation_version >= 2;
+            let mut strength = self.params.directional_strength();
             let s = &mut self.params.spectrum;
             ui.add(
                 egui::Slider::new(&mut s.low_frequency_suppression, 0.0..=1.0)
@@ -719,10 +757,13 @@ impl WindowState {
                 egui::Slider::new(&mut s.anisotropy_direction, -180.0..=180.0)
                     .text("Anisotropy angle"),
             );
-            ui.add(
-                egui::Slider::new(&mut s.anisotropy_strength, 0.0..=1.0)
-                    .text("Anisotropy strength"),
-            );
+            let min = if directional { 0.01 } else { 0.0 };
+            if ui
+                .add(egui::Slider::new(&mut strength, min..=1.0).text("Anisotropy strength"))
+                .changed()
+            {
+                s.anisotropy_strength = strength;
+            }
             ui.add(egui::Slider::new(&mut s.optimization_iterations, 0..=30000).text("Iterations"));
             ui.add(egui::Slider::new(&mut s.spatial_weight, 0.01..=5.0).text("Spatial weight"));
             ui.add(egui::Slider::new(&mut s.temporal_weight, 0.01..=5.0).text("Temporal weight"));
@@ -730,15 +771,52 @@ impl WindowState {
         if self.params.spectrum != old_spectrum {
             self.params.profile = Profile::Custom;
         }
+        if self.params.algorithm == Algorithm::Spatiotemporal {
+            if let Some(first) = self.first.as_ref().filter(|a| a.temporal.is_some()) {
+                let base = &first.texture.parameters;
+                let changed = self.params.spectrum != base.spectrum
+                    || self.params.temporal_tileable != base.temporal_tileable;
+                let compare = ui.add_enabled(
+                    changed && self.job.is_none(),
+                    egui::Button::new("Compare STBN settings"),
+                );
+                if compare
+                    .on_disabled_hover_text("Finish A, then change the spectrum or Temporal loop.")
+                    .on_hover_text(
+                        "Use the draft spectrum and loop with A’s seed, frames, size and depth.",
+                    )
+                    .clicked()
+                {
+                    let params = Parameters {
+                        spectrum: self.params.spectrum.clone(),
+                        profile: self.params.profile,
+                        temporal_tileable: self.params.temporal_tileable,
+                        ..base.clone()
+                    };
+                    self.show_temporal = true;
+                    self.start_generation(params, true);
+                }
+            }
+        }
         ui.collapsing("Viewing profile (CSF approximation)", |ui| {
             let v = &mut self.params.viewing;
             ui.add(egui::Slider::new(&mut v.distance_cm, 20.0..=150.0).text("Distance, cm"));
             ui.add(egui::Slider::new(&mut v.ppi, 60.0..=400.0).text("Display PPI"));
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut v.display_width).prefix("W "));
-                ui.add(egui::DragValue::new(&mut v.display_height).prefix("H "));
+                ui.add(
+                    egui::DragValue::new(&mut v.display_width)
+                        .range(1..=u32::MAX)
+                        .prefix("W "),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut v.display_height)
+                        .range(1..=u32::MAX)
+                        .prefix("H "),
+                );
             });
-            ui.add(egui::Slider::new(&mut v.luminance_cd_m2, 20.0..=500.0).text("Luminance"));
+            ui.add(
+                egui::Slider::new(&mut v.luminance_cd_m2, 20.0..=500.0).text("Luminance, cd/m²"),
+            );
             ui.add(egui::Slider::new(&mut v.contrast, 0.0..=1.0).text("Contrast"));
             ui.add(egui::Slider::new(&mut v.amplitude, 0.0..=1.0).text("Amplitude"));
             ui.small("Default: 60 cm, 96 PPI, 1920×1080, 120 cd/m².");
@@ -766,6 +844,7 @@ impl WindowState {
             }
             ui.checkbox(&mut self.animated, "Animated");
         });
+        let previous_frame = self.frame;
         let frame_count = self
             .first
             .iter()
@@ -828,6 +907,10 @@ impl WindowState {
             self.image_a = None;
             self.image_b = None;
         }
+        if previous_frame != self.frame {
+            self.spectrum = None;
+            self.spectrum_b = None;
+        }
         self.ensure_images(ui.ctx());
         // A and B use identical texel magnification, including every tile of the 4x4 preview.
         // Scroll the image, never expand the surrounding column or silently scale a large mask.
@@ -863,71 +946,95 @@ impl WindowState {
     }
     fn diagnostic(&mut self, ui: &mut egui::Ui) {
         ui.heading("Measured FFT");
-        if self.first.as_ref().is_some_and(|f| f.texture.layers() > 1) {
-            ui.small("Spatial diagnostics: slice 0; temporal correlation: all slices.");
+        let Some(first) = &self.first else {
+            ui.label("Generate a mask to measure its spectrum.");
+            return;
+        };
+        let has_temporal =
+            first.temporal.is_some() || self.second.as_ref().is_some_and(|b| b.temporal.is_some());
+        if has_temporal {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.show_temporal, false, "Spatial");
+                ui.selectable_value(&mut self.show_temporal, true, "Temporal");
+            });
+        }
+        if has_temporal && self.show_temporal {
+            temporal::show(ui, first, self.second.as_ref());
+        } else {
+            self.spatial_diagnostics(ui, first);
+        }
+        ui.separator();
+        ui.label(format!(
+            "Texture memory: {} bytes",
+            first.texture.byte_len()
+        ));
+        if first.timing.sampling_ms > 0.0 {
+            ui.label(format!("Backend: {}", first.timing.backend.label()));
+        }
+        ui.label(format!("Generation: {:.2} ms", first.timing.sampling_ms));
+        ui.label(format!(
+            "Spectral optimization: {:.2} ms",
+            first.timing.optimization_ms
+        ));
+        ui.label(format!(
+            "Fourier projection incl. transfers: {:.2} ms",
+            first.timing.projection_ms
+        ));
+        ui.label(format!("FFT + metrics: {:.2} ms", first.fft_ms));
+        ui.label(format!("Last export: {:.2} ms", self.last_export_ms));
+    }
+    fn spatial_diagnostics(&self, ui: &mut egui::Ui, first: &Finished) {
+        if first.temporal.is_some() {
+            ui.small(format!(
+                "A · frame {} of {} (zero-based)",
+                self.frame,
+                first.slices.len()
+            ));
         }
         if let Some(handle) = &self.spectrum {
             ui.image((handle.id(), egui::vec2(220.0, 220.0)));
         }
-        if let Some(first) = &self.first {
-            ui.label("Radial Power Spectrum");
-            draw_lines(ui, &first.analysis.radial, &first.analysis.target_radial);
-            ui.label("Histogram");
-            draw_histogram(ui, &first.analysis.histogram);
-            let m = &first.analysis.metrics;
-            egui::Grid::new("noise_metrics")
-                .num_columns(2)
-                .striped(true)
-                .show(ui, |ui| {
-                    for (title, value) in [
-                        ("Low-frequency energy", m.low_frequency_energy_ratio),
-                        ("Spectral peak", m.spectral_peak),
-                        ("Spectral flatness", m.spectral_flatness),
-                        ("Radial deviation", m.radial_spectrum_deviation),
-                        ("Angular anisotropy", m.angular_anisotropy),
-                        ("Histogram uniformity", m.histogram_uniformity),
-                        ("Spatial autocorrelation", m.spatial_autocorrelation),
-                        ("Temporal correlation", m.temporal_correlation),
-                        ("Perceptual error", m.perceptual_error_score),
-                    ] {
-                        ui.label(title);
-                        ui.label(format!("{value:.5}"));
-                        ui.end_row();
-                    }
-                });
-            ui.label(format!(
-                "Texture memory: {} bytes",
-                first.texture.byte_len()
-            ));
-            if first.timing.sampling_ms > 0.0 {
-                ui.label(format!("Backend: {}", first.timing.backend.label()));
-            }
-            ui.label(format!("Generation: {:.2} ms", first.timing.sampling_ms));
-            ui.label(format!(
-                "Spectral optimization: {:.2} ms",
-                first.timing.optimization_ms
-            ));
-            ui.label(format!(
-                "Fourier projection incl. transfers: {:.2} ms",
-                first.timing.projection_ms
-            ));
-            ui.label(format!("FFT + metrics: {:.2} ms", first.fft_ms));
-            ui.label(format!("Last export: {:.2} ms", self.last_export_ms));
-            if let Some(second) = &self.second {
-                ui.separator();
-                ui.label("FFT B (measured)");
-                if let Some(texture) = &self.spectrum_b {
-                    ui.image((texture.id(), egui::vec2(220.0, 220.0)));
+        let slice = first.slice(self.frame);
+        ui.label("Radial Power Spectrum");
+        draw_lines(ui, &slice.radial, &slice.target_radial);
+        ui.label("Histogram");
+        draw_histogram(ui, &slice.histogram);
+        let m = &slice.metrics;
+        egui::Grid::new("noise_metrics")
+            .num_columns(2)
+            .striped(true)
+            .show(ui, |ui| {
+                for (title, value) in [
+                    ("Low-frequency energy", m.low_frequency_energy_ratio),
+                    ("Spectral peak", m.spectral_peak),
+                    ("Spectral flatness", m.spectral_flatness),
+                    ("Radial deviation", m.radial_spectrum_deviation),
+                    ("Angular anisotropy", m.angular_anisotropy),
+                    ("Histogram uniformity", m.histogram_uniformity),
+                    ("Spatial autocorrelation", m.spatial_autocorrelation),
+                    ("Perceptual error", m.perceptual_error_score),
+                ] {
+                    ui.label(title);
+                    ui.label(format!("{value:.5}"));
+                    ui.end_row();
                 }
-                ui.label("Radial Power Spectrum A/B");
-                draw_lines(ui, &first.analysis.radial, &second.analysis.radial);
-                ui.label(format!(
-                    "Perceptual error A={:.6}, B={:.6}",
-                    m.perceptual_error_score, second.analysis.metrics.perceptual_error_score
-                ));
+            });
+        if let Some(second) = &self.second {
+            ui.separator();
+            ui.label(format!(
+                "FFT B · frame {}",
+                self.frame % second.slices.len()
+            ));
+            if let Some(texture) = &self.spectrum_b {
+                ui.image((texture.id(), egui::vec2(220.0, 220.0)));
             }
-        } else {
-            ui.label("FFT and metrics use generated texture pixels.");
+            ui.label("Radial Power Spectrum A/B");
+            draw_lines(ui, &slice.radial, &second.slice(self.frame).radial);
+            ui.label(format!(
+                "Perceptual error A={:.6}, B={:.6}",
+                m.perceptual_error_score,
+                second.slice(self.frame).metrics.perceptual_error_score
+            ));
         }
     }
 }
@@ -1019,6 +1126,7 @@ pub fn show(ctx: &egui::Context, world: &mut World, session: &mut EditorSession)
                     }
                     if ui
                         .add_enabled(state.first.is_some(), egui::Button::new("Compare"))
+                        .on_disabled_hover_text("Generate A before comparing.")
                         .clicked()
                     {
                         state.generate(true);
@@ -1026,7 +1134,11 @@ pub fn show(ctx: &egui::Context, world: &mut World, session: &mut EditorSession)
                 } else {
                     let job = state.job.as_ref().unwrap();
                     let progress = job.progress.load(Ordering::Relaxed);
-                    ui.label(format!("Generating: {:.1}%", progress as f32 / 10.0));
+                    if progress >= 900 {
+                        ui.label(format!("Analyzing {}%", progress - 900));
+                    } else {
+                        ui.label(format!("Generating {:.1}%", progress as f32 / 9.0));
+                    }
                     if ui.button("Cancel").clicked() {
                         job.cancel.store(true, Ordering::Relaxed);
                     }
@@ -1042,22 +1154,34 @@ pub fn show(ctx: &egui::Context, world: &mut World, session: &mut EditorSession)
                             );
                         }
                     });
-                if ui.button("Save Asset").clicked() {
+                if ui
+                    .add_enabled(state.first.is_some(), egui::Button::new("Save Asset"))
+                    .on_disabled_hover_text("Wait for a completed mask A.")
+                    .clicked()
+                {
                     state.save_asset(world, session);
                 }
                 if ui
-                    .button(
-                        if state.first.as_ref().is_some_and(|f| f.texture.layers() > 1) {
-                            "Export frame PNG"
-                        } else {
-                            "Export PNG"
-                        },
+                    .add_enabled(
+                        state.first.is_some(),
+                        egui::Button::new(
+                            if state.first.as_ref().is_some_and(|f| f.texture.layers() > 1) {
+                                "Export frame PNG"
+                            } else {
+                                "Export PNG"
+                            },
+                        ),
                     )
+                    .on_disabled_hover_text("Wait for a completed mask A.")
                     .clicked()
                 {
                     state.export("png");
                 }
-                if ui.button("Export KTX2").clicked() {
+                if ui
+                    .add_enabled(state.first.is_some(), egui::Button::new("Export KTX2"))
+                    .on_disabled_hover_text("Wait for a completed mask A.")
+                    .clicked()
+                {
                     state.export("ktx2");
                 }
                 if ui.button("Reset Settings").clicked() {
@@ -1165,20 +1289,22 @@ mod tests {
         );
         assert!(restored.job.is_none());
     }
+    fn wait(w: &mut WindowState) {
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while w.job.is_some() && std::time::Instant::now() < deadline {
+            w.poll(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(w.job.is_none());
+        assert!(w.error.is_none(), "{:?}", w.error);
+    }
+
     #[test]
     fn compare_uses_published_snapshot_and_cancel_preserves_a() {
         let mut w = WindowState::new("textures");
         w.params.size = 16;
         w.params.algorithm = Algorithm::White;
-        let ctx = egui::Context::default();
-        let wait = |w: &mut WindowState| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while w.job.is_some() && std::time::Instant::now() < deadline {
-                w.poll(&ctx);
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            assert!(w.job.is_none());
-        };
         w.generate(false);
         wait(&mut w);
         let p = w.params.clone();
@@ -1248,7 +1374,9 @@ mod tests {
             array
         );
         assert_eq!(uid(&array), id);
-        let reopened = WindowState::from_asset(&array).unwrap();
+        let mut reopened = WindowState::from_asset(&array).unwrap();
+        wait(&mut reopened);
+        assert!(reopened.first.as_ref().unwrap().temporal.is_some());
         assert_eq!(reopened.params, p);
         assert_eq!(reopened.first.as_ref().unwrap().texture.pixels, next.pixels);
         p.layers = 64;
@@ -1290,7 +1418,9 @@ mod tests {
         codec::export(&texture, &path).unwrap();
         let uid = crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::Texture).unwrap();
         assert!(crate::asset_ids::set_blue_noise_parameters(&path, &params));
-        let opened = WindowState::from_asset(&path).unwrap();
+        let mut opened = WindowState::from_asset(&path).unwrap();
+        wait(&mut opened);
+        assert!(opened.first.as_ref().unwrap().temporal.is_some());
         assert_eq!(opened.params, params);
         assert_eq!(
             &opened.first.as_ref().unwrap().texture.pixels,
@@ -1303,6 +1433,82 @@ mod tests {
         let _ = std::fs::remove_file(crate::asset_ids::meta_path_of(&path));
         let _ = std::fs::remove_file(&path);
     }
+    #[test]
+    fn temporal_diagnostics_visible_in_dock_and_window() {
+        for size in [egui::vec2(1280., 720.), egui::vec2(3840., 2160.)] {
+            let mut session = crate::editor::test_session();
+            let mut world = World::new();
+            let mut state = WindowState::new("textures");
+            state.params.algorithm = Algorithm::Spatiotemporal;
+            state.params.size = 16;
+            state.params.layers = 8;
+            state.generate(false);
+            wait(&mut state);
+            state.frame = 5;
+            let first = state.first.as_ref().unwrap();
+            assert_ne!(first.slice(0).fft, first.slice(5).fft);
+            let mut reference = first.texture.clone();
+            reference.parameters.algorithm = Algorithm::Classic;
+            reference.pixels = reference.pixels[5 * 256..6 * 256].to_vec();
+            assert_eq!(first.slice(5).fft, analysis::analyze(&reference).fft);
+            state.params.temporal_tileable = false;
+            state.start_generation(state.params.clone(), true);
+            wait(&mut state);
+            session.blue_noise_generator = Some(state);
+            for dock in [true, false] {
+                let ctx = egui::Context::default();
+                let mut visible = Vec::new();
+                for _ in 0..4 {
+                    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                    let raw = egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    };
+                    let mut out = ctx.run_ui(raw, |ui| {
+                        if dock {
+                            egui::Panel::right("diagnostics")
+                                .exact_size(360.)
+                                .show(ui, |ui| {
+                                    egui::ScrollArea::vertical().show(ui, |ui| {
+                                        session
+                                            .blue_noise_generator
+                                            .as_mut()
+                                            .unwrap()
+                                            .diagnostic(ui);
+                                    });
+                                });
+                        } else {
+                            show(ui, &mut world, &mut session);
+                        }
+                    });
+                    out.textures_delta.clear();
+                    visible.clear();
+                    for shape in out.shapes {
+                        if let egui::epaint::Shape::Text(t) = shape.shape {
+                            let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                            if shape.clip_rect.intersect(screen).contains(rect.center()) {
+                                visible.push(t.galley.job.text.clone());
+                            }
+                        }
+                    }
+                }
+                for text in [
+                    "A · 8 frames · loop",
+                    "B · 8 frames · open",
+                    "Temporal power",
+                    "Autocorrelation",
+                    "RMS frame change",
+                    "Loop seam ratio",
+                ] {
+                    assert!(
+                        visible.iter().any(|label| label.contains(text)),
+                        "missing {text}, dock={dock}, {size:?}, {visible:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn window_is_visible_in_small_and_large_viewports() {
         for size in [[1280.0, 720.0], [3840.0, 2160.0]] {
@@ -1347,6 +1553,16 @@ mod tests {
     #[test]
     #[ignore = "hardware/offscreen editor visual acceptance"]
     fn blue_noise_editor_visual_gpu() {
+        capture_window(Algorithm::Optimized);
+    }
+
+    #[test]
+    #[ignore = "hardware/offscreen temporal diagnostics"]
+    fn blue_noise_temporal_visual_gpu() {
+        capture_window(Algorithm::Spatiotemporal);
+    }
+
+    fn capture_window(algorithm: Algorithm) {
         let (device, queue) = super::super::acceptance::hardware();
         let mut world = World::new();
         let mut session = crate::editor::test_session();
@@ -1355,7 +1571,12 @@ mod tests {
         device_slot.set((device.clone(), queue.clone())).unwrap();
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("noise.compute"), device_slot));
         let mut state = WindowState::new("textures");
-        state.params.algorithm = Algorithm::Optimized;
+        state.params.algorithm = algorithm;
+        if algorithm == Algorithm::Spatiotemporal {
+            state.params.layers = 16;
+            state.params.spectrum.optimization_iterations = 256;
+            state.secondary_algorithm = Algorithm::Spatiotemporal;
+        }
         state.params.size = 64;
         state.params.seed = 11;
         state.params.bit_depth = BitDepth::R16;
@@ -1413,7 +1634,12 @@ mod tests {
             let mut out = ctx.run_ui(raw, |ui| show(ui, &mut world, &mut session));
             for clipped in &out.shapes {
                 if let egui::epaint::Shape::Text(t) = &clipped.shape {
-                    for (i, label) in ["Use GPU compute", "Generate / Regenerate", "Compare"]
+                    let compare = if algorithm == Algorithm::Spatiotemporal {
+                        "Compare STBN settings"
+                    } else {
+                        "Compare"
+                    };
+                    for (i, label) in ["Use GPU compute", "Generate / Regenerate", compare]
                         .iter()
                         .enumerate()
                     {
@@ -1454,6 +1680,10 @@ mod tests {
                     state.first.as_ref().unwrap().timing.backend,
                     super::super::GenerationBackend::GpuFourier
                 );
+                if algorithm == Algorithm::Spatiotemporal {
+                    state.params.spectrum.temporal_weight = 0.1;
+                    state.params.profile = Profile::Custom;
+                }
             }
             if frame == 9 {
                 let state = session.blue_noise_generator.as_mut().unwrap();
@@ -1472,6 +1702,13 @@ mod tests {
                 let b = state.second.as_ref().unwrap();
                 assert_eq!(a.texture.parameters.seed, b.texture.parameters.seed);
                 assert_ne!(a.texture.pixels, b.texture.pixels);
+                if algorithm == Algorithm::Spatiotemporal {
+                    assert_ne!(
+                        a.temporal.as_ref().unwrap().power,
+                        b.temporal.as_ref().unwrap().power
+                    );
+                    assert_eq!(b.texture.parameters.spectrum.temporal_weight, 0.1);
+                }
             }
             if frame == 11 {
                 fn clash(s: &egui::epaint::Shape) -> bool {

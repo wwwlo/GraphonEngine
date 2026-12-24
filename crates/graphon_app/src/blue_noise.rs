@@ -8,6 +8,7 @@ mod gpu_fft;
 #[cfg(test)]
 mod material_acceptance;
 mod spectral;
+mod temporal;
 pub mod ui;
 mod void_cluster;
 
@@ -194,11 +195,16 @@ impl Default for Viewing {
 }
 
 /// Version of the deterministic generation recipe; missing in earlier assets means v1.
-pub const GENERATOR_VERSION: u32 = 1;
+pub const GENERATOR_VERSION: u32 = 2;
+
+fn legacy_version() -> u32 {
+    1
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Parameters {
+    #[serde(default = "legacy_version")]
     pub generation_version: u32,
     pub algorithm: Algorithm,
     pub size: u32,
@@ -230,7 +236,7 @@ impl Default for Parameters {
 }
 impl Parameters {
     pub fn validate(&self) -> Result<(), String> {
-        if self.generation_version != GENERATOR_VERSION {
+        if !(1..=GENERATOR_VERSION).contains(&self.generation_version) {
             return Err(format!(
                 "Unsupported Blue Noise generator version {}",
                 self.generation_version
@@ -282,6 +288,18 @@ impl Parameters {
             self.layers as usize
         } else {
             1
+        }
+    }
+
+    // Keep the shared spectrum untouched when switching modes or comparing A/B.
+    fn directional_strength(&self) -> f32 {
+        if self.generation_version >= 2
+            && self.algorithm == Algorithm::Anisotropic
+            && self.spectrum.anisotropy_strength == 0.0
+        {
+            1.0
+        } else {
+            self.spectrum.anisotropy_strength
         }
     }
 }
@@ -371,7 +389,7 @@ fn progressive_rank(
     let radius = (sigma * 2.5).ceil() as i32;
     let ang = s.anisotropy_direction.to_radians();
     let (sin, cos) = ang.sin_cos();
-    let anisotropy = (s.anisotropy_strength * (1.0 - s.isotropy * 0.5)).clamp(0.0, 0.95);
+    let anisotropy = (p.directional_strength() * (1.0 - s.isotropy * 0.5)).clamp(0.0, 0.95);
     let mut kernel = Vec::new();
     for dy in -radius..=radius {
         for dx in -radius..=radius {
@@ -498,16 +516,28 @@ struct Mode {
     weight: f64,
 }
 
-fn csf(freq: f64, viewing: &Viewing) -> f64 {
-    // Documented Mannos–Sakrison-type CSF approximation: band-pass shape
-    // S(f)=2.6*(0.0192+0.114*f)*exp(-(0.114*f)^1.1).
-    // Viewing geometry maps cycles/pixel to cycles/degree.
-    let degrees_per_pixel = 2.0
-        * (0.5 / (viewing.ppi as f64 / 2.54 * viewing.distance_cm as f64))
-            .atan()
-            .to_degrees();
-    let f = freq / degrees_per_pixel.max(1.0e-5);
-    2.6 * (0.0192 + 0.114 * f) * (-(0.114 * f).powf(1.1)).exp()
+fn csf(p: &Parameters, fx: i32, fy: i32) -> f64 {
+    let v = &p.viewing;
+    let distance_px = v.ppi as f64 / 2.54 * v.distance_cm as f64;
+    let x = fx as f64 / p.size as f64;
+    let y = fy as f64 / p.size as f64;
+    let (f, gain) = if p.generation_version == 1 {
+        let degrees = 2.0 * (0.5 / distance_px).atan().to_degrees();
+        ((x.powi(2) + y.powi(2)).sqrt() / degrees.max(1.0e-5), 1.0)
+    } else {
+        // Average angular sampling across a flat panel, one texel per display pixel.
+        let pixels_per_degree = |pixels: u32| {
+            let span = 2.0 * (0.5 * pixels as f64 / distance_px).atan().to_degrees();
+            pixels as f64 / span
+        };
+        let cpd =
+            (x * pixels_per_degree(v.display_width)).hypot(y * pixels_per_degree(v.display_height));
+        // Bounded adaptation heuristic with unit gain at the reference display.
+        let l = v.luminance_cd_m2 as f64;
+        let reference = Viewing::default().luminance_cd_m2 as f64;
+        (cpd, (2.0 * l / (l + reference)).sqrt())
+    };
+    2.6 * (0.0192 + 0.114 * f) * (-(0.114 * f).powf(1.1)).exp() * gain
 }
 
 fn mode_target(p: &Parameters, fx: i32, fy: i32, ft: i32) -> (f64, f64) {
@@ -517,7 +547,7 @@ fn mode_target(p: &Parameters, fx: i32, fy: i32, ft: i32) -> (f64, f64) {
     let ang = (fy as f64).atan2(fx as f64);
     let diff = ang - (s.anisotropy_direction as f64).to_radians();
     let directional = 1.0
-        + s.anisotropy_strength.clamp(0.0, 1.0) as f64
+        + p.directional_strength().clamp(0.0, 1.0) as f64
             * (1.0 - s.isotropy.clamp(0.0, 1.0) as f64 * 0.5)
             * (2.0 * diff).cos();
     let band = (-(fr - s.peak_frequency as f64).powi(2)
@@ -537,7 +567,7 @@ fn mode_target(p: &Parameters, fx: i32, fy: i32, ft: i32) -> (f64, f64) {
         s.temporal_weight.max(0.01) as f64
     };
     if p.algorithm == Algorithm::Perceptual {
-        weight *= csf(fr, &p.viewing).powi(2) + 0.01;
+        weight *= csf(p, fx, fy).powi(2) + 0.01;
     }
     if p.algorithm == Algorithm::Spatiotemporal {
         let temporal_frequency = ft.unsigned_abs() as f64 / p.layers as f64;

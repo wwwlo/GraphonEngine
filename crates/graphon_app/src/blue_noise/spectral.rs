@@ -45,7 +45,7 @@ fn transform_3d(
     }
 }
 
-fn weighted_target(p: &Parameters, fx: i32, fy: i32, ft: i32) -> f64 {
+pub(super) fn weighted_target(p: &Parameters, fx: i32, fy: i32, ft: i32) -> f64 {
     if fx == 0 && fy == 0 {
         return 0.0;
     }

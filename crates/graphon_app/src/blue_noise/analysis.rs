@@ -1,5 +1,6 @@
 //! Measured (not synthetic) frequency-domain diagnostics.
-use super::{csf, mode_target, Texture};
+pub use super::temporal::TemporalAnalysis;
+use super::{csf, mode_target, Algorithm, Texture};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Complex {
@@ -111,7 +112,7 @@ pub struct Metrics {
 #[derive(Clone, Debug)]
 pub struct Analysis {
     pub side: usize,
-    /// FFT-shifted log10(1+power) of the centered first layer, normalized 0..1.
+    /// FFT-shifted ln(1+power) of the centered layer, normalized 0..1.
     pub fft: Vec<f32>,
     /// Radial power spectral density normalized to mean 1.
     pub radial: Vec<f32>,
@@ -119,14 +120,25 @@ pub struct Analysis {
     /// Distribution over 256 bins, counts rather than assumed flat distribution.
     pub histogram: Vec<u32>,
     pub metrics: Metrics,
+    pub temporal: Option<TemporalAnalysis>,
 }
 fn sample_norm(px: u16) -> f64 {
     px as f64 / 65535.0
 }
 pub fn analyze(texture: &Texture) -> Analysis {
+    let mut result = analyze_slice(texture, 0);
+    if texture.layers() > 1 {
+        let temporal = super::temporal::analyze(texture);
+        result.metrics.temporal_correlation = temporal.correlation[1];
+        result.temporal = Some(temporal);
+    }
+    result
+}
+
+pub(super) fn analyze_slice(texture: &Texture, frame: usize) -> Analysis {
     let side = texture.width();
     let plane = side * side;
-    let input = &texture.pixels[..plane];
+    let input = &texture.pixels[frame * plane..(frame + 1) * plane];
     let mean = input.iter().map(|&v| sample_norm(v)).sum::<f64>() / plane as f64;
     let mut field: Vec<_> = input
         .iter()
@@ -137,7 +149,6 @@ pub fn analyze(texture: &Texture) -> Analysis {
         .collect();
     fft2d(&mut field, side, false);
     let inverse_n = 1.0 / plane as f64;
-    let mut spectrum = vec![0.0f64; plane];
     let mut log_spectrum = vec![0.0f64; plane];
     let mut histogram = vec![0u32; 256];
     for &px in input {
@@ -172,7 +183,6 @@ pub fn analyze(texture: &Texture) -> Analysis {
             let shifted_x = (x + side / 2) % side;
             let shifted_y = (y + side / 2) % side;
             log_spectrum[shifted_y * side + shifted_x] = (1.0 + power).ln();
-            spectrum[index] = power;
             if fx == 0 && fy == 0 {
                 continue;
             }
@@ -180,8 +190,11 @@ pub fn analyze(texture: &Texture) -> Analysis {
             let cycles = radius / side as f64;
             let band = (radius.round() as usize).min(bands - 1);
             radial[band] += power;
-            let (t, _) = mode_target(&texture.parameters, fx, fy, 0);
-            target[band] += t;
+            target[band] += if texture.parameters.algorithm == Algorithm::Perceptual {
+                super::spectral::weighted_target(&texture.parameters, fx, fy, 0)
+            } else {
+                mode_target(&texture.parameters, fx, fy, 0).0
+            };
             counts[band] += 1;
             ac_total += power;
             if cycles < 0.1 {
@@ -192,7 +205,7 @@ pub fn analyze(texture: &Texture) -> Analysis {
             flat_count += 1;
             angular_real += power * (2.0 * (fy as f64).atan2(fx as f64)).cos();
             angular_imag += power * (2.0 * (fy as f64).atan2(fx as f64)).sin();
-            let sensitivity = csf(cycles, &texture.parameters.viewing);
+            let sensitivity = csf(&texture.parameters, fx, fy);
             perceptual_total += power * sensitivity * sensitivity;
         }
     }
@@ -234,25 +247,6 @@ pub fn analyze(texture: &Texture) -> Analysis {
             variance += a * a;
         }
     }
-    let temporal = if texture.layers() > 1 {
-        let layers = texture.layers();
-        let global_mean = texture.pixels.iter().map(|&v| sample_norm(v)).sum::<f64>()
-            / texture.pixels.len() as f64;
-        let mut c = 0.0;
-        let mut v = 0.0;
-        for t in 0..layers {
-            let next = (t + 1) % layers;
-            for k in 0..plane {
-                let a = sample_norm(texture.pixels[t * plane + k]) - global_mean;
-                let b = sample_norm(texture.pixels[next * plane + k]) - global_mean;
-                c += a * b;
-                v += a * a;
-            }
-        }
-        c / v.max(1e-12)
-    } else {
-        0.0
-    };
     let variance_amplitude = texture.parameters.viewing.amplitude as f64;
     let contrast = texture.parameters.viewing.contrast as f64;
     let metrics = Metrics {
@@ -264,7 +258,7 @@ pub fn analyze(texture: &Texture) -> Analysis {
         angular_anisotropy: angular_real.hypot(angular_imag) / ac_total.max(1e-12),
         histogram_uniformity: (1.0 - hist_err).clamp(0.0, 1.0),
         spatial_autocorrelation: covariance / variance.max(1e-12),
-        temporal_correlation: temporal,
+        temporal_correlation: 0.0,
         perceptual_error_score: perceptual_total / ac_total.max(1e-12)
             * variance_amplitude
             * variance_amplitude
@@ -284,6 +278,7 @@ pub fn analyze(texture: &Texture) -> Analysis {
             .collect(),
         histogram,
         metrics,
+        temporal: None,
     }
 }
 

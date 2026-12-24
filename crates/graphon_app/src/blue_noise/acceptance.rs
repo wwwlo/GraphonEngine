@@ -77,6 +77,85 @@ fn seams(t: &Texture) -> [f64; 3] {
     })
 }
 #[test]
+fn directional_defaults_rotate_and_preserve_explicit_settings() {
+    for seed in [11, 37, 105] {
+        let mut p = params(Algorithm::Anisotropic, 64, seed);
+        let horizontal = generated(&p);
+        let measured = analysis::analyze(&horizontal).metrics.angular_anisotropy;
+        assert!(measured > 0.20, "{measured}");
+        let axis = |t: &Texture| {
+            let n = t.width();
+            let mut field: Vec<_> = t
+                .pixels
+                .iter()
+                .map(|&v| analysis::Complex {
+                    re: v as f64,
+                    im: 0.0,
+                })
+                .collect();
+            analysis::fft2d(&mut field, n, false);
+            field
+                .iter()
+                .enumerate()
+                .map(|(i, f)| {
+                    let x = (i % n).min(n - i % n);
+                    let y = (i / n).min(n - i / n);
+                    f.norm2() * (x as f64 - y as f64)
+                })
+                .sum::<f64>()
+        };
+        p.spectrum.anisotropy_direction = 90.;
+        assert!(axis(&horizontal) > 0. && axis(&generated(&p)) < 0.);
+        p.spectrum.anisotropy_strength = 0.25;
+        assert!(analysis::analyze(&generated(&p)).metrics.angular_anisotropy < measured);
+        p.algorithm = Algorithm::Optimized;
+        p.spectrum.anisotropy_strength = 0.;
+        assert_ne!(horizontal.pixels, generated(&p).pixels);
+    }
+}
+
+#[test]
+fn perceptual_display_geometry_and_luminance_change_solution_and_score() {
+    let p = params(Algorithm::Perceptual, 32, 37);
+    let base = generated(&p);
+    let score = |texture: &Texture| analysis::analyze(texture).metrics.perceptual_error_score;
+    for change in [
+        |v: &mut Viewing| v.display_width *= 2,
+        |v: &mut Viewing| v.display_height *= 2,
+        |v: &mut Viewing| v.luminance_cd_m2 = 30.,
+        |v: &mut Viewing| v.ppi = 160.,
+        |v: &mut Viewing| v.distance_cm = 100.,
+    ] {
+        let mut same_samples = base.clone();
+        change(&mut same_samples.parameters.viewing);
+        let updated = generated(&same_samples.parameters);
+        assert_ne!(base.pixels, updated.pixels);
+        assert_ne!(score(&base), score(&same_samples));
+        assert_eq!(updated.pixels, generated(&updated.parameters).pixels);
+    }
+}
+
+#[test]
+fn legacy_recipe_preserves_v1_generation() {
+    let mut p: Parameters = serde_yaml_ng::from_str("algorithm: anisotropic\nsize: 16").unwrap();
+    assert_eq!(p.generation_version, 1);
+    let original = generated(&p);
+    p.algorithm = Algorithm::Optimized;
+    assert_eq!(original.pixels, generated(&p).pixels);
+    p.algorithm = Algorithm::Perceptual;
+    let previous = generated(&p);
+    p.viewing.display_width *= 2;
+    p.viewing.luminance_cd_m2 = 25.;
+    assert_eq!(previous.pixels, generated(&p).pixels);
+    p.generation_version = GENERATOR_VERSION;
+    let yaml = serde_yaml_ng::to_string(&p).unwrap();
+    assert_eq!(p, serde_yaml_ng::from_str(&yaml).unwrap());
+    assert_ne!(previous.pixels, generated(&p).pixels);
+    p.generation_version += 1;
+    assert!(p.validate().is_err());
+}
+
+#[test]
 fn blue_noise_quantitative_conformance() {
     for seed in [11, 37, 105] {
         let white = generated(&params(Algorithm::White, 64, seed));
@@ -139,6 +218,9 @@ fn blue_noise_quantitative_conformance() {
         let blue = temporal_low(&st);
         let white = temporal_low(&white3);
         let seam = seams(&st);
+        let measured = analysis::analyze(&st).temporal.unwrap();
+        assert!((measured.low_energy - blue).abs() < 1e-8);
+        assert!((measured.seam_ratio.unwrap() - seam[2]).abs() < 1e-8);
         println!("STBN seed={seed}: temporal_low={blue:.5} white={white:.5} seams={seam:?}");
         assert!(blue < white * 0.85);
         assert!(seam.iter().all(|v| (0.70..1.30).contains(v)));

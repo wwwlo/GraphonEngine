@@ -41,6 +41,32 @@ contrast 0.5, amplitude 0.05. This is an approximate perceptual error
 model, **not** a guarantee that noise is invisible on all displays.
 TAA and volumetric preview modes are explicitly synthetic demonstrations.
 
+### Recipe v2
+
+New masks use v2. Opening an existing v1 asset keeps its original generation
+math, including the central-pixel CSF and explicit direction strength.
+**Use v2 for next generation** changes the draft. Generate and save to
+update the asset. Recipes without a version still decode as v1.
+
+- **Anisotropic** treats zero strength in the shared settings as the mode
+  default (1.0). The slider shows the effective value and allows 0.01–1.0.
+  At default isotropy the resulting directional coefficient is 0.5.
+  Both the density kernel and the Fourier objective use the direction.
+  Switching from a default Balanced mask to Anisotropic leaves the original
+  settings available for an isotropic Optimized comparison. The angle
+  describes the power spectrum's major axis, in degrees from +X toward +Y.
+- **Perceptual** assumes a centered viewer and one texel per display pixel.
+  For each panel dimension N, pixels per degree are
+  `P(N) = N / degrees(2 atan(N / (2 d)))`, with
+  `d = distance_cm × PPI / 2.54`. This averages over the flat panel's angular
+  extent. For frequencies in cycles/pixel the CSF input is
+  `hypot(fx × P(width), fy × P(height))`. The CSF response is multiplied
+  by `sqrt(2 L / (L + 120))` for luminance L in cd/m². This bounded
+  adaptation heuristic has unit gain at 120 cd/m². Both optimization and
+  scoring use that response. Contrast and amplitude scale the error score.
+  The plotted Perceptual target includes the Fourier projection's CSF
+  weighting. Set Iterations above zero to run spectral optimization.
+
 ## FFT and measured metrics
 Each spatial layer is mean-centered before radix-2 FFT2D, FFT shifted and
 displayed as log(1+|F|²/N). Metrics use actual samples:
@@ -53,11 +79,40 @@ displayed as log(1+|F|²/N). Metrics use actual samples:
 - Histogram uniformity: one minus L1 deviation from 256-bin uniform
   histogram divided by 2N.
 - Spatial autocorrelation: nearest-neighbor periodic covariance / variance.
-- Temporal correlation: cyclic lag-one covariance / variance across layers.
+- Temporal correlation: normalized lag-one covariance across layers, cyclic
+  only when **Temporal loop** is enabled.
 - Perceptual error: CSF²-weighted power / total power times squared
   amplitude and contrast.
 The comparison uses identical amplitude, exposure and display transform
 for both candidates.
+
+### STBN inspection
+
+After generating or opening an array, use **Temporal** in Measured FFT.
+The time axis advances one step per stored layer, independent of preview
+speed. Hover either plot to read individual bins or lags.
+
+- Each pixel contributes the squared magnitude of its T-point time FFT
+  after subtraction of the volume mean. Summing power keeps opposite phases
+  from cancelling. The one-sided plot folds conjugate pairs and counts DC
+  and Nyquist once. Bin k is at k/T cycles/frame. Fractions sum to one
+  for nonconstant volumes.
+- DC measures persistent spatial bias. The low band includes DC and all
+  frequencies strictly below 0.125 cycles/frame (only DC at T=8). Peak
+  excludes DC. AC flatness uses the geometric/arithmetic mean ratio over the
+  original two-sided non-DC bins. A static series has no AC peak.
+- Autocorrelation covers lags 0 through T−1. For a loop it divides circular
+  covariance by variance. For an open sequence a zero-padded FFT gives
+  linear covariance, normalized by both overlapping segments' L2 norms.
+  Only real adjacent pairs enter RMS frame change. The loop seam ratio
+  divides the last-to-first mean squared step by the mean interior squared
+  step. A dash indicates an undefined or inapplicable measurement.
+- **Compare STBN settings** uses the draft spectrum and Temporal loop for B
+  while retaining A's seed, dimensions, depth and frame count. A static 2D
+  comparison has no temporal curve. **Spatial** follows the selected frame
+  for both candidates. Per-frame FFTs, histograms and metrics are cached
+  by the worker, including when reopening an asset. The standalone
+  `analysis::analyze` API reports spatial slice zero and the whole time series.
 
 ## Formats and engine integration
 Grayscale PNG8/PNG16 are exported losslessly; PNG16 stores network-order
@@ -106,8 +161,7 @@ TAA averages the actual past samples; a static 2D texture stays static. The
 volumetric model integrates absorption through two density bands at eight jittered
 steps. These are synthetic visibility experiments, not timings or quality scores
 for the game renderer. Display Scale changes mask footprint in the scene;
-Zoom changes magnification. STBN spatial FFT/histogram use slice 0; temporal
-correlation uses the volume. A/B images update without recomputing their FFTs.
+Zoom changes magnification. A/B images update without recomputing their FFTs.
 
 Save creates an editable texture in the current Content Browser folder, reusing
 the UID on regeneration. Changing an existing PNG to a multi-slice result creates
