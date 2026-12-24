@@ -787,7 +787,17 @@ fn native_extension(base: u32, slots: u32, post: bool) -> String {
     let template = include_str!("../../../../shaders/material_native_inline.wgsl")
         .replace("__C_DESC__", &base.to_string())
         .replace("__D_DESC__", &data.to_string());
-    let mut extension = String::new();
+    // Native lowering also runs on standalone material WGSL without common.wgsl.
+    // Generate a separately named copy from the one canonical normal decoder,
+    // rather than requiring a source-sensitive import or a second formula.
+    let mut extension = include_str!("../../../../shaders/alpha_hash.wgsl")
+        .split_once("// GRAPHON_NORMAL_DECODE_BEGIN")
+        .unwrap()
+        .1
+        .split_once("// GRAPHON_NORMAL_DECODE_END")
+        .unwrap()
+        .0
+        .replace("graphon_tangent_", "graphon_native_tangent_");
     for line in template.lines() {
         if line.contains("__SLOT__") && !line.starts_with("//") {
             for slot in 0..slots {

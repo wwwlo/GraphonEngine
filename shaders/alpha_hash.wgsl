@@ -136,11 +136,35 @@ fn sg_material_levels(t: texture_2d_array<f32>, logical: i32) -> u32 {
     return textureNumLevels(t);
 }
 
+// GRAPHON_NORMAL_DECODE_BEGIN
+// Internal tangent-space normal contract: signed X = +T, signed Y = +B
+// (OpenGL +Y), signed Z = +N. Normal data is linear, with no runtime Y flip.
+fn graphon_tangent_unit(n: vec3f) -> vec3f {
+    let len2 = dot(n, n);
+    // The full 8-bit quantization cell around encoded 0.5 is indistinguishable
+    // from a zero direction. Avoid diagonal normals or NaNs for invalid data.
+    if ((bitcast<u32>(len2) & 0x7f800000u) == 0x7f800000u || len2 <= 0.00005) {
+        return vec3f(0.0, 0.0, 1.0);
+    }
+    return n * inverseSqrt(len2);
+}
+
+fn graphon_tangent_decode(encoded: vec3f, bc5: bool) -> vec3f {
+    var n = encoded * 2.0 - 1.0;
+    if (bc5) {
+        // BC5 has XY only. Reconstruct the positive hemisphere AFTER native
+        // texture filtering; full RGB maps instead preserve authored signed Z.
+        n.z = sqrt(max(0.0, 1.0 - dot(n.xy, n.xy)));
+    }
+    return graphon_tangent_unit(n);
+}
+// GRAPHON_NORMAL_DECODE_END
+
 // Logical normal read on indexed-only adapters: the physical RGBA pool
 // already contains a complete RGB normal (including CPU-expanded BC5).
 // Native lowering specializes this semantic operation, not ordinary RG reads.
 fn sg_material_normal(t: texture_2d_array<f32>, logical: i32, encoded: vec3f) -> vec3f {
-    return encoded * 2.0 - 1.0;
+    return graphon_tangent_decode(encoded, false);
 }
 
 // A slice is an index *within* one logical texture, not a material library ID.

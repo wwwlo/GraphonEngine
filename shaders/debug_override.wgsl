@@ -2,9 +2,8 @@
 // «Материал»/«Пространства»): вся геометрия gbuffer-пасса рисуется этим
 // пайплайном, атрибут пишется прямо в MRT0 (LightBuffer); свет-стадии
 // скипнуты гейтом в encode_stages, композит показывает light_raw.
-// Vertex-логика — зеркало mesh.wgsl (статик + скин), у GE нет COLOR_0/
-// тангентов — тангент-базис считается экранными производными (тот же
-// приём, что эпилог SG7b).
+// Vertex/fragment tangent basis matches the built-in mesh surface passes.
+// This diagnostic displays the mesh UV0/Mikk basis before authored graph vertex deformation.
 
 #import "common.wgsl"
 #import "objects.wgsl"
@@ -21,12 +20,14 @@ struct VsIn {
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
+    @location(3) tangent: vec4f,
 };
 
 struct VsInSkin {
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
+    @location(3) tangent: vec4f,
     @location(4) joints: vec4u,
     @location(5) weights: vec4f,
 };
@@ -47,6 +48,7 @@ struct OverrideVertex {
     // Локальная позиция вершины (сырой атрибут) для режима pos_object (35);
     // у скиннеда — локаль bind-позы, до скиннинга.
     @location(4) local: vec3f,
+    @location(5) tangent: vec4f,
 };
 
 @vertex
@@ -58,6 +60,7 @@ fn vs_override(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * vec4f(morph_normal(object,vi,in.normal), 0.0)).xyz);
+    out.tangent = surface_world_tangent(object.model, morph_tangent(object, vi, in.tangent.xyz), in.tangent.w);
     out.obj = oi;
     out.uv = in.uv;
     out.local = in.pos;
@@ -76,6 +79,8 @@ fn vs_override_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * (skin * vec4f(morph_normal(object,vi,in.normal), 0.0))).xyz);
+    let skinned_tangent = (skin * vec4f(morph_tangent(object, vi, in.tangent.xyz), 0.0)).xyz;
+    out.tangent = surface_world_tangent(object.model, skinned_tangent, in.tangent.w * surface_transform_handedness(skin));
     out.obj = oi;
     out.uv = in.uv;
     out.local = in.pos;
@@ -95,21 +100,16 @@ struct OverrideOut {
 };
 
 @fragment
-fn fs_override(in: OverrideVertex) -> OverrideOut {
+fn fs_override(in: OverrideVertex, @builtin(front_facing) ff: bool) -> OverrideOut {
     let mode = i32(frame.params.y + 0.5);
     var color = vec3f(0.0);
+    let geom_n = select(-in.normal, in.normal, ff);
     if (mode == 27) {
         // normal_world: мировые нормали (0.5n + 0.5).
         color = normalize(in.normal) * 0.5 + vec3f(0.5);
     } else if (mode == 28) {
-        // normal_tangent: касательный базис из экранных производных
-        // world/uv (SG7b); без нормал-карт это производные UV-развёртки.
-        let t1 = dpdx(in.world);
-        let t2 = dpdy(in.world);
-        let u1 = dpdx(in.uv);
-        let u2 = dpdy(in.uv);
-        let tan = normalize(t1 * u2.y - t2 * u1.y);
-        color = tan * 0.5 + vec3f(0.5);
+        let basis = surface_tangent_frame(geom_n, in.normal, in.tangent, in.world, in.uv);
+        color = basis.t * 0.5 + vec3f(0.5);
     } else if (mode == 29) {
         // texcoord0: шахматка 8×8, R/G подсвечивают fract(uv) — стыки
         // островов и ориентация развёртки читаются сразу.
@@ -208,18 +208,10 @@ fn fs_override(in: OverrideVertex) -> OverrideOut {
             color = select(vec3f(0.12), vec3f(0.1, 0.9, 1.0), object.params5.y > 0.5);
         }
     } else if (mode == 38) {
-        // tangent_basis (Пространства, 34f): полный котангент-базис SG7b.
-        // Три оси-вектора в RGB не влезают, поэтому канал показывает
-        // выравнивание по мировой диагонали: R = X тангента, G = Y
-        // битангента, B = Z нормали (зеркала/перекосы дают сдвиг цвета).
-        let t1 = dpdx(in.world);
-        let t2 = dpdy(in.world);
-        let u1 = dpdx(in.uv);
-        let u2 = dpdy(in.uv);
-        let tan = normalize(t1 * u2.y - t2 * u1.y);
-        let bit = normalize(t2 * u1.x - t1 * u2.x);
-        let n = normalize(in.normal);
-        color = vec3f(0.5 + 0.5 * tan.x, 0.5 + 0.5 * bit.y, 0.5 + 0.5 * n.z);
+        // R = T.x, G = B.y, B = N.z, in the same oriented basis as PBR.
+        let basis = surface_tangent_frame(geom_n, in.normal, in.tangent, in.world, in.uv);
+        color = vec3f(basis.t.x, basis.b.y, basis.geom.z) * 0.5 + vec3f(0.5);
+
     }
     return OverrideOut(
         vec4f(color, 1.0),

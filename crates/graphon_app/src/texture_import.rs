@@ -135,7 +135,8 @@ pub struct TextureSettings {
     /// Цветовое пространство: None — по пресету.
     #[serde(default)]
     pub srgb: Option<bool>,
-    /// Инвертировать канал G нормали (OpenGL-конвенция источника).
+    /// Legacy source convention: true = DirectX (-Y) input, false = OpenGL (+Y).
+    /// Converted at import only; cooked normal data is always OpenGL (+Y).
     #[serde(default)]
     pub invert_g: bool,
     /// sRGB gamma correction мипмапов: фильтровать в линейном пространстве.
@@ -241,7 +242,9 @@ impl TextureSettings {
 
     /// Цветовое пространство с учётом «по пресету».
     pub fn effective_srgb(&self) -> bool {
-        self.srgb.unwrap_or_else(|| self.preset().is_srgb())
+        // Normal components are linear data, even when legacy metadata
+        // explicitly requested sRGB. This also controls the material texture role.
+        self.preset() != TexPreset::Normal && self.srgb.unwrap_or_else(|| self.preset().is_srgb())
     }
 }
 
@@ -261,6 +264,15 @@ pub fn tex_settings_fingerprint(s: &TextureSettings) -> u64 {
     bytes.push(u8::from(s.invert_g));
     bytes.push(u8::from(s.gamma_mips));
     bytes.extend_from_slice(s.quality.as_bytes());
+    // Keep correct legacy +Y/linear imports byte-for-byte fresh. Old
+    // normal+sRGB imports may have gamma-filtered mips; recook only those.
+    // DX sources were formerly flipped AFTER resize and padding.
+    if s.preset() == TexPreset::Normal
+        && (s.srgb == Some(true)
+            || (s.invert_g && matches!(s.resolution.as_str(), "auto" | "pad" | "pad_square")))
+    {
+        bytes.extend_from_slice(b"normal-linear-boundary-v1");
+    }
     // Authored masks have a native scalar runtime contract; toggling provenance changes the cache type.
     if s.blue_noise.is_some() {
         bytes.extend_from_slice(b"blue-noise-scalar-v1");
@@ -756,6 +768,13 @@ fn prepare_u8(
     preset: TexPreset,
     srgb: bool,
 ) -> Result<(Vec<(u32, u32, Vec<u8>)>, u32, u32), String> {
+    // Source-only conversion, before filtering or generating runtime texels.
+    // Padding colors are already expressed in the cooked (+Y) convention.
+    if preset == TexPreset::Normal && settings.invert_g {
+        for px in rgba.chunks_exact_mut(4) {
+            px[1] = 255 - px[1];
+        }
+    }
     settings
         .adjustments
         .apply_rgba8(&mut rgba, settings.supports_color_adjustments(), srgb);
@@ -771,11 +790,6 @@ fn prepare_u8(
     }
     if settings.discard_alpha {
         rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
-    }
-    if preset == TexPreset::Normal && settings.invert_g {
-        for px in rgba.chunks_exact_mut(4) {
-            px[1] = 255 - px[1];
-        }
     }
     let mips = if settings.mipmap == "none" {
         Vec::new()
@@ -1156,6 +1170,11 @@ pub fn ensure_gtex(source: &Path) -> Result<PathBuf, String> {
     }
     let gtex = runtime_gtex_path(source, record.uid);
     let scalar = scalar_source(source, &settings);
+    if scalar && settings.preset() == TexPreset::Normal && settings.invert_g {
+        // Direct KTX2/R8/R16 assets keep their typed, authored texels. The
+        // image importer cannot apply a normal-source conversion to them.
+        return Err("Direct native texture: provide OpenGL (+Y) texels before import; invert_g is unavailable".into());
+    }
     if record.hash.is_some()
         && tex_runtime_fresh(&record, &settings, &gtex)
         && (!scalar || scalar_runtime(&gtex))
@@ -1512,6 +1531,268 @@ mod tests {
         let path = tmp.join(name);
         std::fs::write(&path, out).unwrap();
         path
+    }
+
+    #[test]
+    fn normal_import_linear_gl_dx_equivalence() {
+        let tmp = std::env::temp_dir().join(format!("normal_gl_dx_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        // Unequal signed X and Y, opposing Y signs and nontrivial alpha.
+        let gl = [153u8, 217, 214, 200];
+        let gl2 = [166u8, 64, 230, 120];
+        let mut pixels = Vec::new();
+        for y in 0..8 {
+            for x in 0..8 {
+                pixels.extend_from_slice(if (x + y) % 2 == 0 { &gl } else { &gl2 });
+            }
+        }
+        let mut dx = pixels.clone();
+        dx.iter_mut().skip(1).step_by(4).for_each(|g| *g = 255 - *g);
+        let gl = write_png(&tmp, "gl_normal.png", &pixels, 8, 8);
+        let dx = write_png(&tmp, "dx_normal.png", &dx, 8, 8);
+        for (quality, unchanged) in [("none", false), ("normal", false), ("normal", true)] {
+            let settings = TextureSettings {
+                preset: "normal".into(),
+                resolution: "original".into(),
+                quality: quality.into(),
+                unchanged,
+                srgb: Some(true),
+                gamma_mips: true,
+                ..Default::default()
+            };
+            assert!(
+                !settings.effective_srgb(),
+                "normal semantics must override invalid sRGB metadata"
+            );
+            let a = build_gtex(&gl, &settings).unwrap();
+            let b = build_gtex(
+                &dx,
+                &TextureSettings {
+                    invert_g: true,
+                    ..settings.clone()
+                },
+            )
+            .unwrap();
+            assert!(!a.srgb && !b.srgb);
+            assert!(!a.invert_g && b.invert_g);
+            assert_eq!(a.levels.len(), 4);
+            for (i, (a, b)) in a.levels.iter().zip(b.levels.iter()).enumerate() {
+                assert_eq!(
+                    a.data, b.data,
+                    "mip {i}: source convention converts exactly once"
+                );
+            }
+        }
+        for mipmap in ["point", "blur", "sharpen", "combine", "none"] {
+            let settings = TextureSettings {
+                preset: "normal".into(),
+                resolution: "original".into(),
+                mipmap: mipmap.into(),
+                quality: "none".into(),
+                srgb: Some(true),
+                ..Default::default()
+            };
+            let a = build_gtex(&gl, &settings).unwrap();
+            let b = build_gtex(
+                &dx,
+                &TextureSettings {
+                    invert_g: true,
+                    ..settings.clone()
+                },
+            )
+            .unwrap();
+            let c = build_gtex(
+                &gl,
+                &TextureSettings {
+                    srgb: Some(false),
+                    ..settings
+                },
+            )
+            .unwrap();
+            assert_eq!(a.levels.len(), b.levels.len());
+            assert!(
+                a.levels.iter().zip(b.levels).all(|(a, b)| a.data == b.data),
+                "{mipmap}"
+            );
+            assert!(
+                a.levels.iter().zip(c.levels).all(|(a, c)| a.data == c.data),
+                "{mipmap} gamma disabled"
+            );
+        }
+        // Correct linear signed average G: (217+64)/2 = 140.5, not a gamma mean.
+        let linear = build_gtex(
+            &gl,
+            &TextureSettings {
+                preset: "normal".into(),
+                srgb: Some(true),
+                quality: "none".into(),
+                resolution: "original".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(&linear.levels[1].data[..4], &[160, 141, 222, 160]);
+        // A non-normal color retains the explicit color-space flag and never
+        // changes its pixels because of the legacy invert_g flag.
+        let color = TextureSettings {
+            preset: "albedo".into(),
+            quality: "none".into(),
+            mipmap: "none".into(),
+            ..Default::default()
+        };
+        let raw = build_gtex(
+            &gl,
+            &TextureSettings {
+                invert_g: true,
+                ..color.clone()
+            },
+        )
+        .unwrap();
+        assert!(raw.srgb && !raw.invert_g);
+        assert_eq!(raw.levels[0].data, pixels);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn normal_reimport_preserves_uid_and_invalidates_only_bad_legacy_keys() {
+        use graphon_render::textures::TextureLibrary;
+        let old_key = |s: &TextureSettings| {
+            let mut b = Vec::new();
+            b.extend_from_slice(s.preset.as_bytes());
+            b.push(u8::from(s.unchanged));
+            b.extend_from_slice(s.mipmap.as_bytes());
+            b.extend_from_slice(s.resolution.as_bytes());
+            b.push(match s.srgb {
+                None => 2,
+                Some(true) => 1,
+                Some(false) => 0,
+            });
+            b.push(u8::from(s.invert_g));
+            b.push(u8::from(s.gamma_mips));
+            b.extend_from_slice(s.quality.as_bytes());
+            fnv1a(&b)
+        };
+        let settings = TextureSettings {
+            preset: "normal".into(),
+            resolution: "original".into(),
+            quality: "none".into(),
+            ..Default::default()
+        };
+        assert_eq!(tex_settings_fingerprint(&settings), old_key(&settings));
+        let bad = TextureSettings {
+            srgb: Some(true),
+            ..settings.clone()
+        };
+        assert_ne!(tex_settings_fingerprint(&bad), old_key(&bad));
+        let tmp = std::env::temp_dir().join(format!("normal_reload_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let source = write_png(
+            &tmp,
+            "fixture_normal.png",
+            &[153, 217, 214, 255].repeat(64),
+            8,
+            8,
+        );
+        let runtime = ensure_gtex(&source).unwrap();
+        assert!(asset_ids::set_tex_settings(&source, &bad));
+        // Simulate a cooked legacy file with the old fingerprint and bad metadata.
+        let mut cooked = build_gtex(&source, &settings).unwrap();
+        cooked.srgb = true;
+        tex_codec::write_gtex(&runtime, &cooked).unwrap();
+        let rec = asset_ids::read_meta(&source).unwrap();
+        asset_ids::set_tex_runtime(&source, rec.hash.unwrap(), old_key(&bad), CONV_TEX_VERSION);
+        assert!(!tex_runtime_fresh(
+            &asset_ids::read_meta(&source).unwrap(),
+            &bad,
+            &runtime
+        ));
+        let same = ensure_gtex(&source).unwrap();
+        assert_eq!(same, runtime);
+        assert!(!tex_codec::read_gtex(&same).unwrap().srgb);
+        let mut lib = TextureLibrary::with_white_layer();
+        let id = lib.push_asset(load_material_asset_at("fixture", &source).unwrap());
+        let generation = lib.generation(id as usize);
+        // Same source, changed source convention: rebuild once from source,
+        // never apply a flip to already cooked GTEX.
+        let dx = TextureSettings {
+            invert_g: true,
+            ..bad
+        };
+        assert!(asset_ids::set_tex_settings(&source, &dx));
+        assert_eq!(ensure_gtex(&source).unwrap(), same);
+        assert!(lib.replace_asset(
+            id as usize,
+            load_material_asset_at("fixture", &source).unwrap()
+        ));
+        assert_ne!(lib.generation(id as usize), generation);
+        assert_eq!(asset_ids::read_meta(&source).unwrap().uid, rec.uid);
+        let new = tex_codec::read_gtex(&runtime).unwrap();
+        assert_eq!(&new.levels[0].data[..4], &[153, 38, 214, 255]);
+        let raw = std::fs::read(&runtime).unwrap();
+        ensure_gtex(&source).unwrap();
+        assert_eq!(std::fs::read(&runtime).unwrap(), raw);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn normal_dx_converts_before_resize_and_padding() {
+        let tmp = std::env::temp_dir().join(format!("normal_resize_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let gl = [133, 214, 220, 200, 163, 71, 225, 230, 174, 197, 195, 255].repeat(3);
+        let mut dx = gl.clone();
+        dx.iter_mut().skip(1).step_by(4).for_each(|g| *g = 255 - *g);
+        let gl = write_png(&tmp, "gl.png", &gl, 3, 3);
+        let dx = write_png(&tmp, "dx.png", &dx, 3, 3);
+        for resolution in ["auto", "pad", "pad_square"] {
+            let settings = TextureSettings {
+                preset: "normal".into(),
+                quality: "none".into(),
+                resolution: resolution.into(),
+                padding_color: [128, 128, 255, 0],
+                ..Default::default()
+            };
+            let a = build_gtex(&gl, &settings).unwrap();
+            let b = build_gtex(
+                &dx,
+                &TextureSettings {
+                    invert_g: true,
+                    ..settings
+                },
+            )
+            .unwrap();
+            assert_eq!(a.levels.len(), b.levels.len());
+            assert!(
+                a.levels.iter().zip(b.levels).all(|(a, b)| a.data == b.data),
+                "{resolution}"
+            );
+        }
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn direct_typed_image_normal_naming_keeps_raw_texels() {
+        let tmp =
+            std::env::temp_dir().join(format!("normal_typed_identity_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        // Scalar KTX2 is a raw typed image, not an ordinary RGB normal map.
+        // Its filename or preset alone must not block passthrough.
+        let source = tmp.join("height_normal.ktx2");
+        let raw =
+            crate::blue_noise::codec::encode_scalar_ktx2(4, 4, 0, 1, &(0..16).collect::<Vec<u8>>())
+                .unwrap();
+        std::fs::write(&source, &raw).unwrap();
+        let runtime = ensure_gtex(&source).unwrap();
+        assert_eq!(std::fs::read(&runtime).unwrap(), raw);
+        let mut settings = tex_settings_of(&source);
+        assert_eq!(settings.preset(), TexPreset::Normal);
+        settings.invert_g = true;
+        assert!(asset_ids::set_tex_settings(&source, &settings));
+        assert!(ensure_gtex(&source)
+            .unwrap_err()
+            .contains("invert_g is unavailable"));
+        assert_eq!(std::fs::read(&runtime).unwrap(), raw);
+        assert_eq!(std::fs::read(&source).unwrap(), raw);
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     fn high_quality_images(tmp: &Path) -> [GtexImage; 2] {

@@ -160,6 +160,8 @@ pub fn apply_import_settings(
         v[2] *= sc;
         if flip {
             v[7] = 1.0 - v[7];
+            // V' = 1 - V preserves dP/dU and negates dP/dV.
+            v[11] = -v[11];
         }
     }
     // Сглаживание (48): усреднить нормали по позициям и пересчитать тангенты
@@ -1892,6 +1894,8 @@ mod tests {
         for (a, b) in scaled.vertices.iter().zip(&plain.vertices) {
             assert!((a[0] - b[0] * 2.0).abs() < 1e-5);
             assert!((a[7] - (1.0 - b[7])).abs() < 1e-6, "V перевёрнут");
+            assert_eq!(a[8..11], b[8..11], "V flip preserves T");
+            assert_eq!(a[11], -b[11], "V flip reverses bitangent sign");
         }
 
         let fox = repo_path("assets/meshes/fox.glb");
@@ -1905,6 +1909,7 @@ mod tests {
         assert_eq!(skin2.joints, skin.joints, "джойнты вершин не тронуты");
         for (a, b) in cpu2.vertices.iter().zip(&cpu.vertices) {
             assert!((a[1] - b[1] * 2.0).abs() < 1e-4);
+            assert_eq!(a[11], -b[11], "skinned mesh flips B as well");
         }
         for (rest2, rest) in skin2
             .skeleton

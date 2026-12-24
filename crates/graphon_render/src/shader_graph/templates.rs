@@ -35,33 +35,9 @@ pub const SG_PASS_READ_DECLS: &str = "//%SG_PASS_READ_DECLS%";
 /// Маркер полей fragment output MaterialPass-пасса.
 pub const SG_PASS_OUT_FIELDS: &str = "//%SG_PASS_OUT_FIELDS%";
 
-/// Эпилог surface-блока (SG7b): tangent-space нормаль графа → мир через
-/// screen-space TBN (cotangent frame по производным мировой позиции и UV).
-/// Читает sg_normal (порт normal выхода; (0,0,1) — «карты нет»), пишет
-/// n_view — его код ниже маркеров ждёт так же, как раньше ждала строка с
-/// in.normal. Базис строится вокруг geom_n (развёрнутая на бэкфейсе
-/// нормаль, как в дефолтном теле) — иначе SG-поверхность шейдит обратную
-/// сторону нормалью ОТ зрителя: один ambient, выбитая автоэкспозицией.
-/// Эпилог в шаблоне не живёт: дефолтный пайплайн (без графа)
-/// компилирует mesh.wgsl как есть, а генератор дописывает его в блок.
-/// select, не ветвление — dpdx обязаны быть в uniform control flow.
-/// Фрейм ортонормирован вокруг N (Грам–Шмидт): сырой dpdx-фрейм лежит в
-/// плоскости треугольника и не ортогонален гладкой нормали — реконструкция
-/// через незамкнутый фрейм скашивала нормаль к плоскости грани (фасеты на
-/// гладкой поверхности с нормал-картой, 48).
+/// Decode the tangent-space surface output with the same frame used by built-in PBR.
 pub const SURFACE_EPILOGUE: &str = concat!(
-    "    // Нормаль графа (SG7b): screen-space TBN; (0,0,1) — бит-в-бит геометрия.\n",
-    "    let sg_t1 = dpdx(in.world);\n",
-    "    let sg_t2 = dpdy(in.world);\n",
-    "    let sg_u1 = dpdx(in.uv);\n",
-    "    let sg_u2 = dpdy(in.uv);\n",
-    "    let sg_tan_raw = sg_t1 * sg_u2.y - sg_t2 * sg_u1.y;\n",
-    "    let sg_bit_raw = sg_t2 * sg_u1.x - sg_t1 * sg_u2.x;\n",
-    "    let t0 = sg_tan_raw - geom_n * dot(sg_tan_raw, geom_n);\n",
-    "    let sg_tan = select(normalize(cross(geom_n, normalize(sg_bit_raw))), normalize(t0), length(t0) > 1e-9);\n",
-    "    let b0 = sg_bit_raw - geom_n * dot(sg_bit_raw, geom_n) - sg_tan * dot(sg_bit_raw, sg_tan);\n",
-    "    let sg_bit = select(normalize(cross(geom_n, sg_tan)), normalize(b0), length(b0) > 1e-9);\n",
-    "    let sg_n = resolve_surface_normal(geom_n, sg_tan, sg_bit, sg_normal);\n",
+    "    let sg_n = surface_normal_to_world(sg_frame, sg_normal);\n",
     "    let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;\n",
 );
 

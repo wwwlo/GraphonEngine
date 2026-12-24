@@ -118,10 +118,7 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
-    out.tangent = vec4f(
-        normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
-        in.tangent.w,
-    );
+    out.tangent = surface_world_tangent(object.model, vs_tan, in.tangent.w);
     out.clip_now = out.pos;
     out.clip_prev = select(out.clip_now, frame.prev_view_proj * object.prev_model * vec4f(vs_prev_pos, 1.0), graphon_history_valid != 0u);
     out.obj = oi;
@@ -165,10 +162,7 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(vert
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
-    out.tangent = vec4f(
-        normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
-        in.tangent.w,
-    );
+    out.tangent = surface_world_tangent(object.model, vs_tan, in.tangent.w * surface_transform_handedness(skin));
     out.clip_now = out.pos;
     out.clip_prev = select(out.clip_now, frame.prev_view_proj * object.prev_model * vec4f(vs_prev_pos, 1.0), graphon_history_valid != 0u);
     out.obj = oi;
@@ -203,6 +197,7 @@ fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {
     // Двусторонность — как в mesh.wgsl (UE Two Sided Foliage): бэкфейс
     // разворачивает нормаль к зрителю.
     let geom_n = select(-in.normal, in.normal, ff);
+    let sg_frame = surface_tangent_frame(geom_n, in.normal, in.tangent, in.world, in.uv);
     // Материал — дефолтное тело mesh.wgsl (%SG_BEGIN%/%SG_END% оставлены
     // маркерами для forward-класса шейдер-графов). Отличия эпилога: shading
     // model кастомного освещения (SG12) здесь не читается — forward-путь
@@ -254,30 +249,11 @@ fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {
     let mr_tex = textureSample(material_data_tex, material_sampler, in.uv, mr_layer);
     sg_rough = sg_rough * select(1.0, mr_tex.g, mr_layer > 0);
     sg_metal = sg_metal * select(1.0, mr_tex.b, mr_layer > 0);
-    // Нормаль-карта (44b): MikkTSpace-знак, Грам–Шмидт TBN — бит-в-бит
-    // mesh.wgsl (dpdx-дисциплина: весь блок ДО alpha-discard ниже).
-    let sg_t1 = dpdx(in.world);
-    let sg_t2 = dpdy(in.world);
-    let sg_u1 = dpdx(in.uv);
-    let sg_u2 = dpdy(in.uv);
-    let sg_tan_raw = sg_t1 * sg_u2.y - sg_t2 * sg_u1.y;
-    let sg_bit_raw = sg_t2 * sg_u1.x - sg_t1 * sg_u2.x;
-    let t0 = sg_tan_raw - geom_n * dot(sg_tan_raw, geom_n);
-    let sg_tan = select(normalize(cross(geom_n, normalize(sg_bit_raw))), normalize(t0), length(t0) > 1e-9);
-    let b0 = sg_bit_raw - geom_n * dot(sg_bit_raw, geom_n) - sg_tan * dot(sg_bit_raw, sg_tan);
-    let sg_bit = select(normalize(cross(geom_n, sg_tan)), normalize(b0), length(b0) > 1e-9);
     let n_layer = i32(object.params3.x + 0.5);
     let map_n = sg_material_normal(material_data_tex, n_layer,
         textureSample(material_data_tex, material_sampler, in.uv, n_layer).rgb);
-    let tan_w = normalize(in.tangent.xyz);
-    let map_tbn = mat3x3f(tan_w, in.tangent.w * normalize(cross(geom_n, tan_w)), geom_n);
-    let map_n_world = normalize(map_tbn * map_n);
-    let sg_normal = select(
-        vec3f(0.0, 0.0, 1.0),
-        vec3f(dot(map_n_world, sg_tan), dot(map_n_world, sg_bit), dot(map_n_world, geom_n)),
-        n_layer > 0,
-    );
-    let sg_n = resolve_surface_normal(geom_n, sg_tan, sg_bit, sg_normal);
+    let sg_normal = select(vec3f(0.0, 0.0, 1.0), map_n, n_layer > 0);
+    let sg_n = surface_normal_to_world(sg_frame, sg_normal);
     // Просвечивание (backlight): маска из записи инстанса (params2.x —
     // «Пропускание» × «Сила просвета», как gbuffer2.a у deferred).
     let sg_shading_model = 0.0;

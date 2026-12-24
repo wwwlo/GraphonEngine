@@ -12,65 +12,226 @@ struct Vertex {
     uv: [f32; 2],
     normal_map: [f32; 3],
     geom_n: [f32; 3],
+    tangent: [f32; 4],
+    // xyz: model diagonal; w: face orientation.
+    transform: [f32; 4],
 }
 
+#[derive(Clone, Copy)]
 struct Case {
     name: &'static str,
     uv_scale: [f32; 2],
+    rotate_uv: bool,
+    reverse_screen: bool,
     normal: [f32; 3],
     geom_n: [f32; 3],
+    local_tangent: [f32; 4],
+    transform: [f32; 4],
     expected: [f32; 3],
 }
 
-const CASES: [Case; 7] = [
+const X: [f32; 3] = [0.6, 0.0, 0.8];
+const Y: [f32; 3] = [0.0, 0.6, 0.8];
+const Z: [f32; 3] = [0.0, 0.0, 1.0];
+const NX: [f32; 3] = [-0.6, 0.0, 0.8];
+const NY: [f32; 3] = [0.0, -0.6, 0.8];
+const BASE: Case = Case {
+    name: "derivative U",
+    uv_scale: [1.0, 1.0],
+    rotate_uv: false,
+    reverse_screen: false,
+    normal: X,
+    geom_n: Z,
+    local_tangent: [0.0; 4],
+    transform: [1.0; 4],
+    expected: X,
+};
+const MIKK: Case = Case {
+    local_tangent: [1.0, 0.0, 0.0, 1.0],
+    ..BASE
+};
+const CASES: &[Case] = &[
+    BASE,
     Case {
-        name: "valid derivatives with tilted normal",
-        uv_scale: [1.0, 1.0],
-        normal: [0.6, 0.0, 0.8],
-        geom_n: [0.0, 0.0, 1.0],
-        expected: [-0.6, 0.0, 0.8],
+        name: "derivative V",
+        normal: Y,
+        expected: Y,
+        ..BASE
     },
     Case {
-        name: "mirrored UVs preserve bitangent sign",
+        name: "mirror U / X",
         uv_scale: [-1.0, 1.0],
-        normal: [0.0, 0.6, 0.8],
-        geom_n: [0.0, 0.0, 1.0],
-        expected: [0.0, 0.6, 0.8],
+        expected: NX,
+        ..BASE
     },
     Case {
-        name: "neutral map preserves geometric normal",
-        uv_scale: [1.0, 1.0],
-        normal: [0.0, 0.0, 1.0],
-        geom_n: [0.0, 0.0, 1.0],
-        expected: [0.0, 0.0, 1.0],
+        name: "mirror U / Y",
+        uv_scale: [-1.0, 1.0],
+        normal: Y,
+        expected: Y,
+        ..BASE
     },
     Case {
-        name: "zero sampled normal with valid derivatives",
-        uv_scale: [1.0, 1.0],
-        normal: [0.0, 0.0, 0.0],
-        geom_n: [0.0, 0.0, 1.0],
-        expected: [0.0, 0.0, 1.0],
+        name: "mirror V / X",
+        uv_scale: [1.0, -1.0],
+        ..BASE
     },
     Case {
-        name: "collapsed UVs with a mapped normal",
+        name: "mirror V / Y",
+        uv_scale: [1.0, -1.0],
+        normal: Y,
+        expected: NY,
+        ..BASE
+    },
+    Case {
+        name: "rotate UV / X",
+        rotate_uv: true,
+        expected: Y,
+        ..BASE
+    },
+    Case {
+        name: "rotate UV / Y",
+        rotate_uv: true,
+        normal: Y,
+        expected: NX,
+        ..BASE
+    },
+    Case {
+        name: "screen projection invariance",
+        reverse_screen: true,
+        ..BASE
+    },
+    Case {
+        name: "small UV footprint",
+        uv_scale: [1e-10, 1e-10],
+        ..BASE
+    },
+    Case {
+        name: "neutral map",
+        normal: Z,
+        expected: Z,
+        ..BASE
+    },
+    Case {
+        name: "zero map",
+        normal: [0.0; 3],
+        expected: Z,
+        ..BASE
+    },
+    Case {
+        name: "singular UV",
+        uv_scale: [0.0, 1.0],
+        expected: Z,
+        ..BASE
+    },
+    Case {
+        name: "no UV",
+        uv_scale: [0.0; 2],
+        expected: Z,
+        ..BASE
+    },
+    Case {
+        name: "undefined geometric normal",
+        geom_n: [0.0; 3],
+        expected: [0.0, 1.0, 0.0],
+        ..BASE
+    },
+    Case {
+        name: "backface derivative / V",
+        transform: [1.0, 1.0, 1.0, -1.0],
+        normal: Y,
+        expected: [0.0, -0.6, -0.8],
+        ..BASE
+    },
+    Case {
+        name: "Mikk with rotated sampled UV",
+        rotate_uv: true,
+        ..MIKK
+    },
+    Case {
+        name: "Mikk mirror U",
+        uv_scale: [-1.0, 1.0],
+        local_tangent: [-1.0, 0.0, 0.0, -1.0],
+        expected: NX,
+        ..MIKK
+    },
+    Case {
+        name: "Mikk mirror V",
+        uv_scale: [1.0, -1.0],
+        local_tangent: [1.0, 0.0, 0.0, -1.0],
+        normal: Y,
+        expected: NY,
+        ..MIKK
+    },
+    Case {
+        name: "negative object scale / U",
+        transform: [-2.0, 1.0, 1.0, 1.0],
+        expected: NX,
+        ..MIKK
+    },
+    Case {
+        name: "negative object scale / V",
+        transform: [-2.0, 1.0, 1.0, 1.0],
+        normal: Y,
+        expected: Y,
+        ..MIKK
+    },
+    Case {
+        name: "negative object scale + mirror V",
+        uv_scale: [1.0, -1.0],
+        transform: [-2.0, 1.0, 1.0, 1.0],
+        local_tangent: [1.0, 0.0, 0.0, -1.0],
+        normal: Y,
+        expected: NY,
+        ..MIKK
+    },
+    Case {
+        name: "welded mirror / stale Mikk sign",
+        uv_scale: [-1.0, 1.0],
+        expected: NX,
+        ..MIKK
+    },
+    Case {
+        name: "welded mirror / interpolated sign",
+        uv_scale: [1.0, -1.0],
+        local_tangent: [1.0, 0.0, 0.0, 0.5],
+        normal: Y,
+        expected: NY,
+        ..MIKK
+    },
+    Case {
+        name: "no UV but generated perpendicular",
         uv_scale: [0.0, 0.0],
-        normal: [0.6, 0.0, 0.8],
-        geom_n: [0.0, 0.0, 1.0],
-        expected: [0.0, 0.0, 1.0],
+        expected: Z,
+        ..MIKK
+    },
+    // Model * (1,1,0) = (2,1,0), whereas the inverse transpose gives (0.5,1,0).
+    Case {
+        name: "nonuniform / oblique tangent",
+        local_tangent: [1.0, 1.0, 0.0, 1.0],
+        transform: [2.0, 1.0, 1.0, 1.0],
+        normal: [1.0, 0.0, 0.0],
+        expected: [0.8944272, 0.4472136, 0.0],
+        ..MIKK
     },
     Case {
-        name: "neutral map and invalid geometric normal",
-        uv_scale: [1.0, 1.0],
-        normal: [0.0, 0.0, 1.0],
-        geom_n: [0.0, 0.0, 0.0],
-        expected: [0.0, 1.0, 0.0],
+        name: "Gram-Schmidt projects tangent",
+        local_tangent: [0.4, 0.0, 1.0, 1.0],
+        ..MIKK
     },
     Case {
-        name: "zero map and invalid geometric normal",
-        uv_scale: [1.0, 1.0],
-        normal: [0.0, 0.0, 0.0],
-        geom_n: [0.0, 0.0, 0.0],
-        expected: [0.0, 1.0, 0.0],
+        name: "invalid parallel tangent falls back",
+        local_tangent: [0.0, 0.0, 1.0, 1.0],
+        rotate_uv: true,
+        expected: Y,
+        ..MIKK
+    },
+    Case {
+        name: "Mikk backface / V",
+        transform: [1.0, 1.0, 1.0, -1.0],
+        normal: Y,
+        expected: [0.0, -0.6, -0.8],
+        ..MIKK
     },
 ];
 
@@ -84,6 +245,8 @@ struct ProbeVarying {{
     @location(1) uv: vec2f,
     @location(2) @interpolate(flat) normal_map: vec3f,
     @location(3) @interpolate(flat) geom_n: vec3f,
+    @location(4) @interpolate(flat) tangent: vec4f,
+    @location(5) @interpolate(flat) face_sign: f32,
 }}
 @vertex fn vs_main(
     @location(0) position: vec2f,
@@ -91,11 +254,16 @@ struct ProbeVarying {{
     @location(2) uv: vec2f,
     @location(3) normal_map: vec3f,
     @location(4) geom_n: vec3f,
+    @location(5) local_tangent: vec4f,
+    @location(6) transform: vec4f,
 ) -> ProbeVarying {{
-    return ProbeVarying(vec4f(position, 0.0, 1.0), world, uv, normal_map, geom_n);
+    let m = mat4x4f(vec4f(transform.x,0,0,0),vec4f(0,transform.y,0,0),vec4f(0,0,transform.z,0),vec4f(0,0,0,1));
+    let t = surface_world_tangent(m, local_tangent.xyz, local_tangent.w);
+    return ProbeVarying(vec4f(position, 0.0, 1.0), (m * vec4f(world,1)).xyz, uv, normal_map, geom_n,t,transform.w);
 }}
 @fragment fn fs_main(in: ProbeVarying) -> @location(0) vec4f {{
-    let geom_n = in.geom_n;
+    let geom_n = in.geom_n * in.face_sign;
+    let sg_frame = surface_tangent_frame(geom_n, in.geom_n, in.tangent, in.world, in.uv);
     let sg_normal = in.normal_map;
     {epilogue}
     return vec4f(sg_n, 1.0);
@@ -115,7 +283,7 @@ struct ProbeVarying {{
     let vertices = VertexBufferLayout {
         array_stride: std::mem::size_of::<Vertex>() as u64,
         step_mode: VertexStepMode::Vertex,
-        attributes: &vertex_attr_array![0 => Float32x2, 1 => Float32x3, 2 => Float32x2, 3 => Float32x3, 4 => Float32x3],
+        attributes: &vertex_attr_array![0 => Float32x2, 1 => Float32x3, 2 => Float32x2, 3 => Float32x3, 4 => Float32x3, 5 => Float32x4, 6 => Float32x4],
     };
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some("Shader Graph surface normal fallback"),
@@ -146,10 +314,16 @@ fn render_normals(device: &Device, queue: &Queue) -> Vec<[f32; 3]> {
         .flat_map(|case| {
             [[-1.0, -1.0], [3.0, -1.0], [-1.0, 3.0]].map(|[x, y]| Vertex {
                 position: [x, y],
-                world: [x, y, 0.0],
-                uv: [x * case.uv_scale[0], y * case.uv_scale[1]],
+                world: [if case.reverse_screen { -x } else { x }, y, 0.0],
+                uv: {
+                    let x = if case.reverse_screen { -x } else { x };
+                    let [u, v] = if case.rotate_uv { [y, -x] } else { [x, y] };
+                    [u * case.uv_scale[0], v * case.uv_scale[1]]
+                },
                 normal_map: case.normal,
                 geom_n: case.geom_n,
+                tangent: case.local_tangent,
+                transform: case.transform,
             })
         })
         .collect();
@@ -162,6 +336,8 @@ fn render_normals(device: &Device, queue: &Queue) -> Vec<[f32; 3]> {
                 .chain(v.uv)
                 .chain(v.normal_map)
                 .chain(v.geom_n)
+                .chain(v.tangent)
+                .chain(v.transform)
         })
         .flat_map(f32::to_le_bytes)
         .collect();

@@ -144,6 +144,62 @@ fn sg19_function_emission_and_validation() {
 }
 
 #[test]
+fn nested_surface_normal_function_receives_the_callers_frame_in_all_lit_passes() {
+    // Same public .gsf pin signature: the backend-only frame is carried even
+    // through an intermediate .gsf which contains no TBN node of its own.
+    let mut inner = triplanar_like_fn(1.0);
+    inner.nodes.retain(|n| n.id != 2);
+    inner.edges.retain(|e| e.from_node != 2);
+    inner.nodes.iter_mut().find(|n| n.id == 3).unwrap().kind = SgNodeKind::TangentNormalToWorld;
+    let mut outer = triplanar_like_fn(1.0);
+    outer.nodes.retain(|n| n.id != 2);
+    outer.edges.retain(|e| e.from_node != 2);
+    let g = caller_graph();
+    let mut inner_call = g.nodes.iter().find(|n| n.id == 11).unwrap().kind.clone();
+    if let SgNodeKind::FunctionCall {
+        name, uid, path, ..
+    } = &mut inner_call
+    {
+        *name = "basis".into();
+        *uid = 78;
+        *path = "basis.gsf".into();
+    }
+    outer.nodes.iter_mut().find(|n| n.id == 3).unwrap().kind = inner_call;
+    let fns = fn_map(vec![
+        ("basis.gsf", 78, inner),
+        ("shader_graphs/functions/tint.gsf", 77, outer),
+    ]);
+    for base in [
+        MESH_WGSL,
+        include_str!("../../../../../shaders/mesh_forward.wgsl"),
+        include_str!("../../../../../shaders/mesh_forward_fill.wgsl"),
+    ] {
+        let src =
+            fragment_source_with(base, &g, &BTreeMap::new(), &fns, &SgCustomParams::default())
+                .unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("c: vec3f, sg_frame: SurfaceTangentFrame"));
+        assert!(src.contains("sg_fn_tint(sg10_0, sg_frame)"));
+        assert!(src.contains("surface_normal_to_world(sg_frame,"));
+    }
+    // Same .gsf used by the alpha branch of the actual shadow shader.
+    let mut shadow = g.clone();
+    shadow.nodes.push(n(12, 0.0, 0.0, SgNodeKind::SplitVec3));
+    shadow.edges.push(e(11, 0, 12, 0));
+    shadow.edges.push(e(12, 0, g.nodes[0].id, 6));
+    let src = shadow_fragment_source(
+        SG_SHADOW_WGSL,
+        &shadow,
+        &BTreeMap::new(),
+        &fns,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("sg_fn_tint(sg10_0, sg_frame)"));
+}
+
+#[test]
 fn sg19_shadow_screen_position_gets_main_camera_hidden_arg() {
     let mut function = ShaderGraph::new_function("shadow_uv_x");
     function.nodes[0].kind = SgNodeKind::FunctionOutput {

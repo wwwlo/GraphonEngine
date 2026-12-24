@@ -24,6 +24,25 @@ fn layout_one_color() -> crate::material_pass::MaterialPassLayout {
 }
 
 #[test]
+fn material_pass_uses_the_same_fragment_frame_as_the_lit_surface() {
+    let mut g = ShaderGraph::new_material_pass("tbn", 1, false);
+    g.nodes
+        .push(n(2, 0.0, 0.0, SgNodeKind::TangentNormalToWorld));
+    g.edges.push(e(2, 0, 1, 0));
+    let src = material_pass_fragment_source(
+        MATERIAL_PASS_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        &layout_one_color(),
+    )
+    .unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg2_0 = surface_normal_to_world(sg_frame,"));
+}
+
+#[test]
 fn empty_material_pass_generates_valid_mrt_wgsl() {
     let g = ShaderGraph::new_material_pass("pass", 1, false);
     let layout = layout_one_color();

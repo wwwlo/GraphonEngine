@@ -54,10 +54,7 @@ fn vertex_gbuffer(in: VsIn, ii: u32) -> VsOutGBuffer {
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * vec4f(in.normal, 0.0)).xyz);
-    out.tangent = vec4f(
-        normalize((object.normal_mat * vec4f(in.tangent.xyz, 0.0)).xyz),
-        in.tangent.w,
-    );
+    out.tangent = surface_world_tangent(object.model, in.tangent.xyz, in.tangent.w);
     out.clip_now = out.pos;
     out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(in.pos, 1.0);
     out.obj = oi;

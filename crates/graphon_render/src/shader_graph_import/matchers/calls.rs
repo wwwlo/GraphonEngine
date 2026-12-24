@@ -620,6 +620,12 @@ pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
     let Rhs::Call(name, args) = r else {
         return Ok(None);
     };
+    if name == "sg_material_normal" {
+        if let Some(m) = match_sample_normal(im, r)? {
+            return Ok(Some(m));
+        }
+    }
+    // Older serialized/generated code redundantly normalized the semantic result.
     if name == "normalize" && args.len() == 1 {
         if let Some(m) = match_sample_normal(im, &args[0])? {
             return Ok(Some(m));

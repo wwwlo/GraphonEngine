@@ -585,6 +585,8 @@ struct FnPlan {
     object_params6w: HashSet<String>,
     /// Функции с ScreenPosition/DepthFade (прямо или транзитивно).
     shadow_camera_pos: HashSet<String>,
+    // Functions capture the caller's already computed frame, never fragment derivatives.
+    surface_frame: HashSet<String>,
 }
 
 fn plan_functions(root: &ShaderGraph, fns: &dyn SgFnSource) -> Result<FnPlan, SgError> {
@@ -597,6 +599,7 @@ fn plan_functions(root: &ShaderGraph, fns: &dyn SgFnSource) -> Result<FnPlan, Sg
     // родителями. Итерации до неподвижной точки покрывают произвольный DAG.
     let mut object_params6w = HashSet::new();
     let mut shadow_camera_pos = HashSet::new();
+    let mut surface_frame = HashSet::new();
     loop {
         let mut changed = false;
         for (fname, uid, path) in order.iter().rev() {
@@ -617,6 +620,22 @@ fn plan_functions(root: &ShaderGraph, fns: &dyn SgFnSource) -> Result<FnPlan, Sg
                     || matches!(&n.kind, SgNodeKind::FunctionCall { uid, path, .. }
                         if names.get(&(*uid, path.clone())).is_some_and(|child| shadow_camera_pos.contains(child)))
             });
+            let nodes = fg.nodes.iter().map(|n| (n.id, n)).collect();
+            let reachable = Codegen::collect_reachable(
+                &nodes,
+                &fg.incoming(),
+                Codegen::find_output(&fg, SgStage::Fragment)?,
+                &BTreeMap::new(),
+                None,
+            )?;
+            let needs_frame = reachable.iter().map(|id| nodes[id]).any(|n| {
+                n.kind.uses_surface_frame()
+                    || matches!(&n.kind, SgNodeKind::FunctionCall { uid, path, .. }
+                        if names.get(&(*uid, path.clone())).is_some_and(|child| surface_frame.contains(child)))
+            });
+            if needs_frame {
+                changed |= surface_frame.insert(fname.clone());
+            }
             if needs_shadow_camera {
                 changed |= shadow_camera_pos.insert(fname.clone());
             }
@@ -630,6 +649,7 @@ fn plan_functions(root: &ShaderGraph, fns: &dyn SgFnSource) -> Result<FnPlan, Sg
         order,
         object_params6w,
         shadow_camera_pos,
+        surface_frame,
     })
 }
 
@@ -785,6 +805,7 @@ struct CgEnv<'a> {
     fn_names: &'a HashMap<(u64, String), String>,
     fn_object_params6w: &'a HashSet<String>,
     fn_shadow_camera_pos: &'a HashSet<String>,
+    fn_surface_frame: &'a HashSet<String>,
     custom: &'a SgCustomParams,
     /// Теневой вариант: ScreenPosition/DepthFade используют отдельный
     /// varying позиции в основной камере, а не @builtin(position) атласа.
@@ -825,6 +846,7 @@ fn fn_def(
         env.fn_names,
         env.fn_object_params6w,
         env.fn_shadow_camera_pos,
+        env.fn_surface_frame,
         env.custom,
         host,
         None,
@@ -937,6 +959,9 @@ fn fn_def(
     if env.fn_object_params6w.contains(fname) {
         sig.push(format!("{SG_FN_OBJECT_PARAMS6W}: f32"));
     }
+    if env.fn_surface_frame.contains(fname) {
+        sig.push("sg_frame: SurfaceTangentFrame".into());
+    }
     if env.shadow && env.fn_shadow_camera_pos.contains(fname) {
         sig.push(format!("{SG_FN_SHADOW_CAMERA_POS}: vec4f"));
     }
@@ -1031,6 +1056,7 @@ pub(crate) fn vertex_compute_source(
         fn_names: &plan.names,
         fn_object_params6w: &plan.object_params6w,
         fn_shadow_camera_pos: &plan.shadow_camera_pos,
+        fn_surface_frame: &plan.surface_frame,
         custom,
         shadow: false,
     };
@@ -1124,6 +1150,7 @@ fn generate_fragment(
         fn_names: &plan.names,
         fn_object_params6w: &plan.object_params6w,
         fn_shadow_camera_pos: &plan.shadow_camera_pos,
+        fn_surface_frame: &plan.surface_frame,
         custom,
         shadow,
     };
@@ -1916,6 +1943,7 @@ fn surface_block_mode(
         env.fn_names,
         env.fn_object_params6w,
         env.fn_shadow_camera_pos,
+        env.fn_surface_frame,
         env.custom,
         graph.kind,
         prune_ports.as_deref(),
@@ -2003,6 +2031,7 @@ pub(crate) fn decal_graph_function(
         fn_names: &plan.names,
         fn_object_params6w: &plan.object_params6w,
         fn_shadow_camera_pos: &plan.shadow_camera_pos,
+        fn_surface_frame: &plan.surface_frame,
         custom: &custom,
         shadow: false,
     };
@@ -2254,6 +2283,7 @@ fn vertex_block(
         env.fn_names,
         env.fn_object_params6w,
         env.fn_shadow_camera_pos,
+        env.fn_surface_frame,
         env.custom,
         graph.kind,
         None,
@@ -2540,6 +2570,7 @@ struct Codegen<'g> {
     fn_object_params6w: HashSet<String>,
     /// Имена функций с экранными нодами, которым shadow передаёт camera clip.
     fn_shadow_camera_pos: HashSet<String>,
+    fn_surface_frame: HashSet<String>,
     /// Источник params6.w в текущей области: surface entry point или .gsf-аргумент.
     object_params6w: &'static str,
     /// Main-camera clip: varying entry point либо скрытый аргумент .gsf.
@@ -2771,6 +2802,7 @@ impl<'g> Codegen<'g> {
             &HashMap::new(),
             &HashSet::new(),
             &HashSet::new(),
+            &HashSet::new(),
             custom,
             graph.kind,
             None,
@@ -2789,6 +2821,7 @@ impl<'g> Codegen<'g> {
         fn_names: &HashMap<(u64, String), String>,
         fn_object_params6w: &HashSet<String>,
         fn_shadow_camera_pos: &HashSet<String>,
+        fn_surface_frame: &HashSet<String>,
         custom: &'g SgCustomParams,
         host: SgKind,
         prune_ports: Option<&[u32]>,
@@ -2815,6 +2848,7 @@ impl<'g> Codegen<'g> {
             fn_names,
             fn_object_params6w,
             fn_shadow_camera_pos,
+            fn_surface_frame,
             custom,
             inline_consts,
             host,
@@ -2897,6 +2931,7 @@ impl<'g> Codegen<'g> {
             &HashMap::new(),
             &HashSet::new(),
             &HashSet::new(),
+            &HashSet::new(),
             custom,
             inline_consts,
             graph.kind,
@@ -2920,6 +2955,7 @@ impl<'g> Codegen<'g> {
         fn_names: &HashMap<(u64, String), String>,
         fn_object_params6w: &HashSet<String>,
         fn_shadow_camera_pos: &HashSet<String>,
+        fn_surface_frame: &HashSet<String>,
         custom: &'g SgCustomParams,
         inline_consts: bool,
         host: SgKind,
@@ -2973,6 +3009,7 @@ impl<'g> Codegen<'g> {
             fn_names: fn_names.clone(),
             fn_object_params6w: fn_object_params6w.clone(),
             fn_shadow_camera_pos: fn_shadow_camera_pos.clone(),
+            fn_surface_frame: fn_surface_frame.clone(),
             object_params6w: if graph.kind == SgKind::Function {
                 SG_FN_OBJECT_PARAMS6W
             } else {
@@ -3904,8 +3941,15 @@ impl<'g> Codegen<'g> {
                 // Функциональные пины (SG19) живут только в .gsf; вызов —
                 // в любом шаблонном классе (кросс-класс, см. ниже).
                 Some("вход/выход функции — только в графах-функциях (.gsf)".to_string())
+            } else if kind.uses_surface_frame()
+                && !matches!(
+                    class,
+                    SgKind::Surface | SgKind::MaterialPass | SgKind::Glass
+                )
+            {
+                Some("мировой TBN есть только у surface, glass и MaterialPass".into())
             } else if matches!(kind, SgNodeKind::TangentWorld)
-                && !matches!(graph.kind, SgKind::Surface | SgKind::MaterialPass)
+                && !matches!(class, SgKind::Surface | SgKind::MaterialPass)
             {
                 Some("тангент (мир) есть только у surface/MaterialPass-графов".to_string())
             } else if matches!(kind, SgNodeKind::SurfaceParameters { .. })
@@ -5711,6 +5755,9 @@ impl<'g> Codegen<'g> {
         }
         if self.fn_object_params6w.contains(fname) {
             argv.push(self.object_params6w.to_string());
+        }
+        if self.fn_surface_frame.contains(fname) {
+            argv.push("sg_frame".into());
         }
         if self.shadow && self.fn_shadow_camera_pos.contains(fname) {
             argv.push(self.shadow_camera_pos.to_string());

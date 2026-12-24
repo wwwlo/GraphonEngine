@@ -223,12 +223,7 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
-    // w знака сквозь скин/деформацию не проходит — скин жёсткий, деформация
-    // тангент-плоскость не разворачивает.
-    out.tangent = vec4f(
-        normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
-        in.tangent.w,
-    );
+    out.tangent = surface_world_tangent(object.model, vs_tan, in.tangent.w);
     out.clip_now = out.pos;
     out.clip_prev = select(out.clip_now, frame.prev_view_proj * object.prev_model * vec4f(vs_prev_pos, 1.0), graphon_history_valid != 0u);
     out.obj = oi;
@@ -276,10 +271,7 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(vert
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
-    out.tangent = vec4f(
-        normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
-        in.tangent.w,
-    );
+    out.tangent = surface_world_tangent(object.model, vs_tan, in.tangent.w * surface_transform_handedness(skin));
     out.clip_now = out.pos;
     // Match the static-mesh approximation: carry the current graph offset
     // into the previous pose. Exact animated graph history is separate.
@@ -397,6 +389,7 @@ fn sg_surface(in: VsOutGBuffer, ff: bool) -> SgSurfaceVals {
     // (UE Two Sided Foliage). Тангент не флипается — базис остаётся
     // ортогональным, битангент пересчитывается через cross.
     let geom_n = select(-in.normal, in.normal, ff);
+    let sg_frame = surface_tangent_frame(geom_n, in.normal, in.tangent, in.world, in.uv);
     // Шейдер-граф (этап SG1): кодогенератор shader_graph.rs заменяет блок
     // между маркерами %SG_BEGIN%/%SG_END% сгенерированным телом графа,
     // обязанным определить sg_albedo/sg_rough/sg_metal/sg_emissive/sg_normal
@@ -475,18 +468,7 @@ fn sg_surface(in: VsOutGBuffer, ff: bool) -> SgSurfaceVals {
     let sg_subsurface_radius = 0.035;
     let sg_thickness = 0.0;
     let sg_custom_diffuse = sg36_0;
-    // Нормаль графа (SG7b): screen-space TBN; (0,0,1) — бит-в-бит геометрия.
-    let sg_t1 = dpdx(in.world);
-    let sg_t2 = dpdy(in.world);
-    let sg_u1 = dpdx(in.uv);
-    let sg_u2 = dpdy(in.uv);
-    let sg_tan_raw = sg_t1 * sg_u2.y - sg_t2 * sg_u1.y;
-    let sg_bit_raw = sg_t2 * sg_u1.x - sg_t1 * sg_u2.x;
-    let t0 = sg_tan_raw - geom_n * dot(sg_tan_raw, geom_n);
-    let sg_tan = select(normalize(cross(geom_n, normalize(sg_bit_raw))), normalize(t0), length(t0) > 1e-9);
-    let b0 = sg_bit_raw - geom_n * dot(sg_bit_raw, geom_n) - sg_tan * dot(sg_bit_raw, sg_tan);
-    let sg_bit = select(normalize(cross(geom_n, sg_tan)), normalize(b0), length(b0) > 1e-9);
-    let sg_n = resolve_surface_normal(geom_n, sg_tan, sg_bit, sg_normal);
+    let sg_n = surface_normal_to_world(sg_frame, sg_normal);
     let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;
 
 

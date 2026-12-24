@@ -4,7 +4,7 @@
 //! по запросу, рендер получает исходные блоки.
 //!
 //! Контейнер (little-endian): `GTEX` | version | format | flags
-//! (bit0 sRGB, bit1 invert_g применён) | width | height | уровни
+//! (bit0 sRGB, bit1 source DirectX→OpenGL conversion already applied; provenance only) | width | height | уровни
 //! (w | h | размер | данные)…
 
 use std::path::Path;

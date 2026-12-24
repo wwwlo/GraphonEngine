@@ -240,21 +240,86 @@ fn usable_surface_normal(value: vec3f) -> bool {
     return finite && len_sq > 1e-20;
 }
 
-// Normalize mapped normals only when they have a defined direction. A black
-// map sample or collapsed UV frame must not seed NaNs in the HDR mip chain.
+// A tangent is a surface direction, not a normal covector. A world reflection
+// reverses handedness exactly once (independently of a mirrored UV island).
+fn surface_transform_handedness(model: mat4x4f) -> f32 {
+    return sign(dot(cross(model[0].xyz, model[1].xyz), model[2].xyz));
+}
+
+fn surface_world_tangent(model: mat4x4f, local: vec3f, handedness: f32) -> vec4f {
+    let v = (model * vec4f(local, 0.0)).xyz;
+    if (!usable_surface_normal(v)) { return vec4f(0.0); }
+    return vec4f(normalize(v), handedness * surface_transform_handedness(model));
+}
+
+struct SurfaceTangentFrame {
+    t: vec3f,
+    b: vec3f,
+    geom: vec3f,
+}
+
+// Derivatives are evaluated before any varying branch or alpha discard.
+// The imported MikkTSpace tangent belongs to mesh UV0; changing the sample
+// coordinates alone does not change the tangent-space convention of a material.
+fn surface_tangent_frame(geom: vec3f, mesh_n: vec3f, tangent: vec4f,
+                         p: vec3f, uv: vec2f) -> SurfaceTangentFrame {
+    let dx = dpdx(p);
+    let dy = dpdy(p);
+    let ux = dpdx(uv);
+    let uy = dpdy(uv);
+    var result: SurfaceTangentFrame;
+    result.geom = vec3f(0.0, 1.0, 0.0);
+    if (!usable_surface_normal(geom)) { return result; }
+    result.geom = geom;
+    let n = normalize(geom);
+    // A mesh can contain a welded vertex shared by opposite UV charts.
+    // The per-corner Mikk handedness then cannot fit in one vertex. Recover
+    // this fragment's chart (also covers stale/bad vertex tangents).
+    let uv_scale = max(max(abs(ux.x), abs(ux.y)), max(abs(uy.x), abs(uy.y)));
+    if (!(uv_scale > 0.0)) { return result; }
+    let u = ux / uv_scale;
+    let v = uy / uv_scale;
+    let det = u.x * v.y - u.y * v.x;
+    if (!(abs(det) > 1e-6 * length(u) * length(v))) { return result; }
+    let chart_sign = sign(dot(cross(dx, dy), mesh_n)) * sign(det);
+    var t = tangent.xyz - n * dot(tangent.xyz, n);
+    var h = sign(tangent.w);
+    let valid_mikk = usable_surface_normal(t) && abs(abs(tangent.w) - 1.0) < 1e-4
+        && h == chart_sign;
+    if (!valid_mikk) {
+        // dP/du and dP/dv are cofactors DIVIDED by det. Their lengths
+        // cancel on normalization but the sign of det must never be dropped.
+        let du = (dx * v.y - dy * u.y) * sign(det);
+        let dv = (dy * u.x - dx * v.x) * sign(det);
+        t = du - n * dot(du, n);
+        if (!usable_surface_normal(t) || !usable_surface_normal(dv)) { return result; }
+        // Establish UV handedness relative to the original mesh normal.
+        // On backfaces N and B flip, exactly as with a vertex Mikk tangent.
+        let orientation = dot(cross(normalize(mesh_n), normalize(t)), normalize(dv));
+        if (!(abs(orientation) > 1e-6)) { return result; }
+        h = sign(orientation);
+    }
+    result.t = normalize(t);
+    result.b = cross(n, result.t) * h;
+    return result;
+}
+
+fn surface_normal_to_world(basis: SurfaceTangentFrame, map_n: vec3f) -> vec3f {
+    // Preserve the exact geometric normal for a neutral map (including no
+    // normal texture), a zero sample, or an undefined UV frame.
+    if (all(map_n == vec3f(0.0, 0.0, 1.0)) || all(basis.t == vec3f(0.0))) {
+        return basis.geom;
+    }
+    let mapped = basis.t * map_n.x + basis.b * map_n.y + normalize(basis.geom) * map_n.z;
+    if (!usable_surface_normal(mapped)) { return basis.geom; }
+    return normalize(mapped);
+}
+
+// Compatibility ABI for custom shaders generated before the unified frame.
+// Built-in PBR, Forward, G-buffer and new graphs go through surface_tangent_frame.
 fn resolve_surface_normal(geom_n: vec3f, tangent: vec3f, bitangent: vec3f, map_n: vec3f) -> vec3f {
-    if (any(map_n != vec3f(0.0, 0.0, 1.0))) {
-        let mapped = tangent * map_n.x + bitangent * map_n.y + geom_n * map_n.z;
-        if (usable_surface_normal(mapped)) {
-            return normalize(mapped);
-        }
-    }
-    // Preserve the exact face-oriented geometry normal for the neutral map
-    // and failed mappings. Only an unusable geometry normal needs world up.
-    if (usable_surface_normal(geom_n)) {
-        return geom_n;
-    }
-    return vec3f(0.0, 1.0, 0.0);
+    if (!usable_surface_normal(geom_n)) { return vec3f(0.0, 1.0, 0.0); }
+    return surface_normal_to_world(SurfaceTangentFrame(tangent, bitangent, geom_n), map_n);
 }
 
 // === Октаэдральная упаковка нормалей (Unigine-style) ========================
@@ -772,9 +837,18 @@ fn sg_triplanar_grad(t: texture_2d_array<f32>, s: sampler, layer: i32,
 // текстурной ноды, SG46e): n — geom_n шаблона (включая бэкфейс-флип),
 // t — мировой тангент varying (xyz — вектор, w — знак битангента).
 fn sg_nrm_to_world(n_t: vec3f, n: vec3f, t: vec4f) -> vec3f {
-    let tt = normalize(t.xyz - n * dot(t.xyz, n));
-    let b = cross(n, tt) * t.w;
-    return normalize(tt * n_t.x + b * n_t.y + n * n_t.z);
+    var basis: SurfaceTangentFrame;
+    basis.geom = vec3f(0.0, 1.0, 0.0);
+    if (usable_surface_normal(n)) {
+        basis.geom = n;
+        let unit = normalize(n);
+        let ortho = t.xyz - unit * dot(t.xyz, unit);
+        if (usable_surface_normal(ortho) && abs(sign(t.w)) == 1.0) {
+            basis.t = normalize(ortho);
+            basis.b = cross(unit, basis.t) * sign(t.w);
+        }
+    }
+    return surface_normal_to_world(basis, n_t);
 }
 
 // Material-specific SSS contract. Packed integer target avoids filtering the

@@ -340,7 +340,7 @@ fn particle_shade(in: ParticleVsOut) -> ParticleShade {
             ).rgb);
             map_n = mix(map_n, map_n1, flow_blend);
         }
-        normal_tangent = normalize(vec3f(map_n.xy * system.flags.y, map_n.z));
+        normal_tangent = graphon_tangent_unit(vec3f(map_n.xy * system.flags.y, map_n.z));
     }
     // Хост-дефолт normal; lighting/distortion ниже вычисляются уже из
     // sg_particle_normal, поэтому подключённая нормаль управляет обоими.

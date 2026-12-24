@@ -21,9 +21,13 @@ fn sg_resource_projection(x: vec4f, y: vec4f, z: vec4f, normal: vec3f, sharp: f3
     let weights = pow(abs(normal), vec3f(sharp));
     return (x * weights.x + y * weights.y + z * weights.z) / max(dot(weights, vec3f(1)), 1e-8);
 }
-fn sg_resource_height_normal(left: f32, right: f32, down: f32, up: f32, step: f32, strength: f32) -> vec3f {
+// T points along increasing U, B along increasing V (UV0, including image
+// row direction). For h(U,V), the outward +Y-basis normal is (-dh/du,
+// -dh/dv,+1). This is already OpenGL signed tangent space.
+// v_minus/v_plus refer to UV coordinates, not screen/world up/down.
+fn sg_resource_height_normal(left: f32, right: f32, v_minus: f32, v_plus: f32, step: f32, strength: f32) -> vec3f {
     let scale = strength / (2.0 * max(step, 1e-5));
-    return normalize(vec3f((left-right)*scale, (down-up)*scale, 1));
+    return normalize(vec3f((left-right)*scale, (v_minus-v_plus)*scale, 1));
 }
 
 // Legacy pages have exact 0/1 roles and .zw validity flags. Production

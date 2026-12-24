@@ -786,6 +786,175 @@ fn mapped(index:i32)->vec4f {{
     );
 }
 
+/// Independent asymmetric signed vectors through the material normal decoder.
+/// A compatibility-expanded layer must remain linear, while the BC5 RG mask
+/// sampled without normal semantics must remain exactly raw RG01.
+#[test]
+#[ignore = "requires hardware Vulkan with BC5 texture support"]
+fn opengl_normal_contract_vulkan() {
+    use crate::textures::{
+        NativeTextureFormat, NativeTextureMip, NativeTexturePayload, TextureAsset,
+    };
+    let mut desc = InstanceDescriptor::new_without_display_handle();
+    desc.backends = Backends::VULKAN;
+    let instance = Instance::new(desc);
+    let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
+        power_preference: PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .unwrap();
+    assert_ne!(adapter.get_info().device_type, DeviceType::Cpu);
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
+        required_features: Features::TEXTURE_COMPRESSION_BC,
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .unwrap();
+    let mut res = FrameResources::new(
+        &device,
+        TextureFormat::Bgra8UnormSrgb,
+        (32, 32),
+        (32, 32),
+        Default::default(),
+    );
+    let colors = TextureLibrary::with_white_layer();
+    let mut data = TextureLibrary::with_white_layer();
+    let (r, g) = (153u8, 217u8);
+    let encoded = |r: u8, g: u8| vec![r, r, 0, 0, 0, 0, 0, 0, g, g, 0, 0, 0, 0, 0, 0];
+    let packed = |g| {
+        TextureAsset::encoded(
+            "normal".into(),
+            NativeTexturePayload {
+                format: NativeTextureFormat::Bc5,
+                srgb: false,
+                mips: vec![
+                    NativeTextureMip {
+                        width: 8,
+                        height: 8,
+                        bytes: encoded(r, g).repeat(4),
+                    },
+                    NativeTextureMip {
+                        width: 4,
+                        height: 4,
+                        bytes: encoded(r, 255 - g),
+                    },
+                ],
+            },
+            |_| panic!("Unexpected BC5 CPU materialization"),
+        )
+        .unwrap()
+    };
+    let bc5 = data.push_asset(packed(g));
+    let opposite = data.push_asset(packed(255 - g));
+    let expected = |g: u8| {
+        let x = r as f32 / 127.5 - 1.;
+        let y = g as f32 / 127.5 - 1.;
+        glam::vec3(x, y, (1. - x * x - y * y).max(0.).sqrt())
+    };
+    let p = expected(g);
+    let b = ((p.z * 0.5 + 0.5) * 255.).round() as u8;
+    let expanded = data.push("compatibility RGBA".into(), &[r, g, b, 255], 1, 1);
+    data.set_native_rgba_enabled(expanded, false);
+    let negative_z = data.push("RGB negative Z".into(), &[r, g, 32, 255], 1, 1);
+    let zero = data.push("invalid normal".into(), &[128, 128, 128, 255], 1, 1);
+    let shader = format!(
+        r#"
+{}
+{}
+@group(0) @binding(3) var colors: texture_2d_array<f32>;
+@group(0) @binding(4) var sm:sampler;
+@group(0) @binding(6) var material_data_tex:texture_2d_array<f32>;
+@group(1) @binding(0) var<storage,read_write> output:array<vec4f,13>;
+fn mapped(id:i32,lod:f32)->vec4f {{
+    return vec4f(sg_material_normal(material_data_tex,id,
+        textureSampleLevel(material_data_tex,sm,vec2f(.5),id,lod).rgb),1.);
+}}
+@compute @workgroup_size(1) fn cs() {{
+    output[0]=mapped({bc5},0.);
+    output[1]=mapped({opposite},0.);
+    output[2]=mapped({bc5},1.);
+    output[3]=mapped({bc5},.5);
+    output[4]=mapped({expanded},0.);
+    output[5]=mapped({negative_z},0.);
+    output[6]=mapped({zero},0.);
+    output[7]=vec4f(graphon_tangent_decode(vec3f(.5),false),1.);
+    output[8]=vec4f(graphon_tangent_decode(vec3f(bitcast<f32>(textureNumLayers(material_data_tex) | 0x7fc00000u),.5,1.),false),1.);
+    output[9]=textureSampleLevel(material_data_tex,sm,vec2f(.5),{bc5},0.);
+    output[10]=textureSampleLevel(colors,sm,vec2f(.5),0,0.);
+    output[11]=vec4f(sg_resource_height_normal(.0,.4,.1,.75,.5,1.),1.);
+    output[12]=vec4f(sg_resource_height_normal(.0,.4,.75,.1,.5,1.),1.);
+}}
+"#,
+        include_str!("../../../../../shaders/alpha_hash.wgsl"),
+        include_str!("../../../../../shaders/sg_texture_ref.wgsl")
+    );
+    let sampler = device.create_sampler(&SamplerDescriptor {
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
+        mipmap_filter: MipmapFilterMode::Linear,
+        ..Default::default()
+    });
+    res.ensure_textures(&device, &queue, &colors, &data);
+    assert_eq!(
+        res.checked_texture_descriptor(TextureRole::Data, bc5, data.generation(bc5 as usize))
+            .unwrap()
+            .format_code(),
+        9
+    );
+    assert_eq!(
+        res.checked_texture_descriptor(
+            TextureRole::Data,
+            expanded,
+            data.generation(expanded as usize)
+        )
+        .unwrap()
+        .slot_plus_one,
+        0
+    );
+    let pipeline = sample_pipeline(&device, shader);
+    let read = sample_on_pipeline(&device, &queue, &res, &sampler, None, &pipeline, 13);
+    println!(
+        "{:?}: {:?}",
+        adapter.get_info(),
+        read.chunks_exact(4).collect::<Vec<_>>()
+    );
+    let check = |row: usize, want: glam::Vec3, tol: f32| {
+        let got = glam::Vec3::from_slice(&read[row * 4..row * 4 + 3]);
+        assert!(
+            got.is_finite() && got.distance(want) < tol,
+            "row {row}: {got:?}, expected {want:?}"
+        );
+    };
+    check(0, p, 0.00005);
+    check(1, expected(255 - g), 0.00005);
+    check(2, expected(255 - g), 0.00005);
+    check(3, glam::vec3(p.x, 0., (1. - p.x * p.x).sqrt()), 0.00005);
+    check(4, p, 0.006);
+    check(
+        5,
+        (glam::vec3(r as f32, g as f32, 32.) / 127.5 - glam::Vec3::ONE).normalize(),
+        0.00005,
+    );
+    check(6, glam::Vec3::Z, 0.00005);
+    check(7, glam::Vec3::Z, 0.00005);
+    check(8, glam::Vec3::Z, 0.00005);
+    check(9, glam::vec3(r as f32 / 255., g as f32 / 255., 0.), 0.00005);
+    check(11, glam::vec3(-0.4, -0.65, 1.).normalize(), 0.00005);
+    check(12, glam::vec3(-0.4, 0.65, 1.).normalize(), 0.00005);
+    let gen = data.generation(bc5 as usize);
+    assert!(data.replace_asset(bc5 as usize, packed(255 - g)));
+    res.upload_texture_layers_subset(&device, &queue, &colors, &data, &[], &[bc5 as usize]);
+    assert!(res
+        .checked_texture_descriptor(TextureRole::Data, bc5, gen)
+        .is_none());
+    let next = sample_on_pipeline(&device, &queue, &res, &sampler, None, &pipeline, 13);
+    let got = glam::Vec3::from_slice(&next[..3]);
+    assert!(
+        got.distance(expected(255 - g)) < 0.00005,
+        "hot reimport wrong orientation: {got:?}"
+    );
+}
+
 mod unified_sampling;
 
 mod migration_acceptance;

@@ -223,6 +223,7 @@ fn shade_glass(in: GlassVsOut, ff: bool) -> vec4f {
     // эмиссия SG-нод (TangentNormalToWorld) читает geom_n из шаблона.
     let glass_n = normalize(in.normal);
     let geom_n = select(-glass_n, glass_n, ff);
+    let sg_frame = surface_tangent_frame(geom_n, in.normal, vec4f(0.0), in.world, in.uv);
 
     let rd = normalize(in.world - cam);
     var n = normalize(in.normal);

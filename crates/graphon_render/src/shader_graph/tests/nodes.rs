@@ -255,7 +255,7 @@ fn sg26b_screen_geometry_nodes_codegen_validates() {
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg1_0 = (in.pos.xy * frame.viewport.zw);"));
     assert!(src.contains("let sg3_0 = normalize(frame.camera_pos.xyz - in.world);"));
-    assert!(src.contains("let sg4_0 = in.tangent.w * normalize(cross(in.normal, in.tangent.xyz));"));
+    assert!(src.contains("let sg4_0 = sg_frame.b;"));
     // Фрагментные: в vertex-цепочку не входят.
     assert!(!SgNodeKind::ScreenPosition.vertex_allowed());
     assert!(!SgNodeKind::ViewDirection.vertex_allowed());
@@ -990,19 +990,19 @@ fn sg46e_tex_type_space_codegen() {
     for (space, want) in [
         (
             SgNormalSpace::Tangent,
-            "let sg10_0 = normalize(sg_material_normal(material_data_tex, 5, textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb));",
+            "let sg10_0 = sg_material_normal(material_data_tex, 5, textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb);",
         ),
         (
             SgNormalSpace::World,
-            "let sg10_0 = sg_nrm_to_world(normalize(sg_material_normal(material_data_tex, 5, textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb)), geom_n, in.tangent);",
+            "let sg10_0 = surface_normal_to_world(sg_frame, sg_material_normal(material_data_tex, 5, textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb));",
         ),
         (
             SgNormalSpace::View,
-            "let sg10_0 = (frame.view * vec4f(sg_nrm_to_world(normalize(sg_material_normal(material_data_tex, 5, textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb)), geom_n, in.tangent), 0.0)).xyz;",
+            "let sg10_0 = (frame.view * vec4f(surface_normal_to_world(sg_frame, sg_material_normal(material_data_tex, 5, textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb)), 0.0)).xyz;",
         ),
         (
             SgNormalSpace::Object,
-            "let sg10_0 = normalize((object.normal_mat * vec4f(normalize(sg_material_normal(material_data_tex, 5, textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb)), 0.0)).xyz);",
+            "let sg10_0 = normalize((object.normal_mat * vec4f(sg_material_normal(material_data_tex, 5, textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb), 0.0)).xyz);",
         ),
     ] {
         let g = ShaderGraph {
@@ -1249,7 +1249,7 @@ fn sample_normal_feeds_tbn_epilogue() {
         "sRGB-поправка карты нормалей удалена"
     );
     assert!(src.contains("let sg_normal = sg1_0;"));
-    assert!(src.contains("resolve_surface_normal(geom_n, sg_tan, sg_bit, sg_normal)"));
+    assert!(src.contains("surface_normal_to_world(sg_frame, sg_normal)"));
     // Незапечённый ConstantTexture (панель до extract) валиден: белый слой.
     let mut g2 = g.clone();
     g2.nodes[0].kind = SgNodeKind::ConstantTexture {
@@ -1336,7 +1336,7 @@ fn math_nodes_codegen() {
     ));
 }
 
-/// SG10b: TBN-нода — cotangent-фрейм в теле графа (surface-шаблон).
+/// SG10b: TBN-нода читает тот же базис, что и выход поверхности.
 #[test]
 fn tangent_normal_to_world_node() {
     let g = ShaderGraph {
@@ -1364,8 +1364,22 @@ fn tangent_normal_to_world_node() {
     };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("dpdx(in.world) * dpdy(in.uv).y"));
+    assert!(src.contains("let sg1_0 = surface_normal_to_world(sg_frame,"));
     assert!(src.contains("let sg_normal = sg1_0;"));
+}
+
+#[test]
+fn glass_normal_to_world_uses_uv_fallback_without_a_tangent_varying() {
+    let mut g = ShaderGraph::new_surface("basis");
+    g.kind = SgKind::Glass;
+    g.nodes[0].kind = SgNodeKind::GlassOutput;
+    g.nodes
+        .push(n(2, 0.0, 0.0, SgNodeKind::TangentNormalToWorld));
+    g.edges.push(e(2, 0, g.nodes[0].id, 0));
+    let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("surface_tangent_frame(geom_n, in.normal, vec4f(0.0),"));
+    assert!(src.contains("let sg2_0 = surface_normal_to_world(sg_frame,"));
 }
 
 /// SG11b: статический переключатель — мёртвая ветка не эмитится,

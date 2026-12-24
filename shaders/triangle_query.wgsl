@@ -223,14 +223,14 @@ fn rt_graph_eval(base: u32, length_slots: u32, program: u32, ctx: RtGraphContext
             }
             case 36u: {
                 // Older programs used zero source tags: retain their RGB-only ABI.
-                var n = a.xyz * 2.0 - 1.0;
+                var n = graphon_tangent_decode(a.xyz, false);
                 if instruction.w != 0u {
                     let layer = select(instruction.z, ctx.normal_layer, instruction.w == 2u);
                     if layer < textureNumLayers(material_data_tex) {
                         n = sg_material_normal(material_data_tex, i32(layer), a.xyz);
                     }
                 }
-                value=vec4f(normalize(n),0.0);
+                value=vec4f(n,0.0);
             }
             case 37u: {
                 switch instruction.z { case 2u:{value=vec4f(normalize(a.xy),0.0,0.0);} case 3u:{value=vec4f(normalize(a.xyz),0.0);} default:{value=normalize(a);} }

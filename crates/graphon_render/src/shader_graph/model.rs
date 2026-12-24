@@ -332,7 +332,7 @@ impl SgTexType {
 
 /// Пространство выходной нормали (аналог Space; влияет только при
 /// SgTexType::Normal): Tangent — распакованный вектор как есть; World —
-/// через TBN вершинных тангентов (in.tangent + geom_n шаблона); View —
+/// через общий мировой TBN поверхности (Mikk или производные UV); View —
 /// мировая, повёрнутая frame.view; Object — объектная, в мировую через
 /// object.normal_mat (поле инстанса, objects.wgsl).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -1995,9 +1995,8 @@ pub enum SgNodeKind {
     Reflect,
     /// Шлик: f0 + (1−f0)·(1−cosθ)^5.
     Fresnel,
-    /// Нормаль из касательного пространства в мир (SG10b): cotangent-фрейм
-    /// по производным мировой позиции и UV — только в surface-шаблоне
-    /// (нужны in.world/in.uv; в glass/post даст ошибку валидации).
+    /// Тангентная нормаль → мир через единый фрагментный TBN.
+    /// Surface и MaterialPass используют Mikk/UV, Glass без тангента — UV.
     TangentNormalToWorld,
 
     // ── UV-трансформы (SG26a) ──

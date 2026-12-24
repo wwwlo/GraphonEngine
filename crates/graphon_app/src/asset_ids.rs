@@ -304,6 +304,12 @@ pub fn settings_fingerprint(s: &ImportSettings) -> u64 {
     bytes.extend_from_slice(&s.scale.to_bits().to_le_bytes());
     bytes.push(u8::from(s.flip_uv_v));
     bytes.push(u8::from(s.smooth_normals));
+    // Older flipped-V conversions kept the original tangent handedness.
+    // Smoothed normals already regenerate Mikk after the flip; keep their keys
+    // and all non-flipped runtime meshes valid.
+    if s.flip_uv_v && !s.smooth_normals {
+        bytes.extend_from_slice(b"flip-v-tangent-v2");
+    }
     fnv1a(&bytes)
 }
 
@@ -1364,6 +1370,25 @@ mod tests {
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn only_flipped_v_without_tangent_rebuild_invalidates_old_runtime_key() {
+        for flip_uv_v in [false, true] {
+            for smooth_normals in [false, true] {
+                let s = ImportSettings {
+                    flip_uv_v,
+                    smooth_normals,
+                    ..Default::default()
+                };
+                let mut old = s.scale.to_bits().to_le_bytes().to_vec();
+                old.extend([u8::from(flip_uv_v), u8::from(smooth_normals)]);
+                assert_eq!(
+                    settings_fingerprint(&s) != fnv1a(&old),
+                    flip_uv_v && !smooth_normals
+                );
+            }
         }
     }
 

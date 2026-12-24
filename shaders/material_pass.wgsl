@@ -89,10 +89,7 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
-    out.tangent = vec4f(
-        normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
-        in.tangent.w,
-    );
+    out.tangent = surface_world_tangent(object.model, vs_tan, in.tangent.w);
     out.clip_now = out.pos;
     out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(vs_pos+morph_motion, 1.0);
     out.obj = oi;
@@ -120,10 +117,7 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(vert
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
-    out.tangent = vec4f(
-        normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
-        in.tangent.w,
-    );
+    out.tangent = surface_world_tangent(object.model, vs_tan, in.tangent.w * surface_transform_handedness(skin));
     out.clip_now = out.pos;
     out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(prev_pos, 1.0);
     out.obj = oi;
@@ -163,10 +157,7 @@ fn vs_material_pass_fullscreen(@builtin(vertex_index) vi: u32) -> VsOutGBuffer {
     out.pos = vec4f(xy, 0.0, 1.0);
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
-    out.tangent = vec4f(
-        normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
-        in.tangent.w,
-    );
+    out.tangent = surface_world_tangent(object.model, vs_tan, in.tangent.w);
     out.clip_now = out.pos;
     out.clip_prev = out.pos;
     out.obj = oi;
@@ -182,8 +173,10 @@ struct MaterialPassOut {
 };
 
 @fragment
-fn fs_material_pass(in: VsOutGBuffer) -> MaterialPassOut {
+fn fs_material_pass(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> MaterialPassOut {
     let object = instances[in.obj];
+    let geom_n = select(-in.normal, in.normal, ff);
+    let sg_frame = surface_tangent_frame(geom_n, in.normal, in.tangent, in.world, in.uv);
     var mp_out: MaterialPassOut;
     //%SG_BEGIN%
     //%SG_END%

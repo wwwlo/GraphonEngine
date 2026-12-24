@@ -119,6 +119,7 @@ fn sg_shadow_cutout(in: VsOutSgShadow, ff: bool) {
     // Двусторонняя геометрия (ткань/листва): бэкфейс разворачивает нормаль
     // к источнику — как geom_n в mesh.wgsl (ноды Normal/нормали графа).
     let geom_n = select(-in.normal, in.normal, ff);
+    let sg_frame = surface_tangent_frame(geom_n, in.normal, in.tangent, in.world, in.uv);
     // Шейдер-граф: кодоген заменяет блок между маркерами телом графа,
     // редуцированным до порта «Альфа» (обязан определить sg_alpha и
     // sg_alpha_from_graph); дефолтное тело — альфа материала, бит-в-бит
@@ -232,10 +233,7 @@ fn vs_sg_shadow(
     out.world = world.xyz;
     out.camera_pos = frame.view_proj * world;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
-    out.tangent = vec4f(
-        normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
-        in.tangent.w,
-    );
+    out.tangent = surface_world_tangent(object.model, vs_tan, in.tangent.w);
     out.uv = in.uv;
     out.color = in.color;
     out.obj = oi;
@@ -265,10 +263,7 @@ fn vs_sg_shadow_skinned(
     out.world = world.xyz;
     out.camera_pos = frame.view_proj * world;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
-    out.tangent = vec4f(
-        normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
-        in.tangent.w,
-    );
+    out.tangent = surface_world_tangent(object.model, vs_tan, in.tangent.w * surface_transform_handedness(skin));
     out.uv = in.uv;
     out.color = in.color;
     out.obj = oi;
@@ -305,10 +300,7 @@ fn vs_sg_point_shadow(
     out.world = world_node.xyz;
     out.camera_pos = frame.view_proj * world_node;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
-    out.tangent = vec4f(
-        normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
-        in.tangent.w,
-    );
+    out.tangent = surface_world_tangent(object.model, vs_tan, in.tangent.w);
     out.uv = in.uv;
     out.color = in.color;
     out.obj = oi;
@@ -337,10 +329,7 @@ fn vs_sg_point_shadow_skinned(
     out.world = world_node.xyz;
     out.camera_pos = frame.view_proj * world_node;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
-    out.tangent = vec4f(
-        normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
-        in.tangent.w,
-    );
+    out.tangent = surface_world_tangent(object.model, vs_tan, in.tangent.w * surface_transform_handedness(skin));
     out.uv = in.uv;
     out.color = in.color;
     out.obj = oi;

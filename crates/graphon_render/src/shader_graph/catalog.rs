@@ -258,6 +258,17 @@ impl SgNodeKind {
         }
     }
 
+    pub(crate) fn uses_surface_frame(&self) -> bool {
+        matches!(
+            self,
+            Self::TangentWorld | Self::BitangentWorld | Self::TangentNormalToWorld
+        ) || (self.tex_type() == SgTexType::Normal
+            && matches!(
+                self.normal_space(),
+                SgNormalSpace::World | SgNormalSpace::View
+            ))
+    }
+
     /// Мутабельный доступ к типу выборки (инлайн-редактор на теле ноды).
     pub fn tex_type_mut(&mut self) -> Option<&mut SgTexType> {
         match self {
@@ -665,8 +676,8 @@ impl SgNodeKind {
             SgNodeKind::WorldPos => "Мировая позиция пикселя (in.world).",
             SgNodeKind::Normal => "Мировая нормаль (in.normal).",
             SgNodeKind::LocalPosition => "Позиция объекта в локальном пространстве.",
-            SgNodeKind::TangentWorld => "Мировой тангент (in.tangent).",
-            SgNodeKind::BitangentWorld => "Мировой битангент (in.bitangent).",
+            SgNodeKind::TangentWorld => "Ось U мирового TBN поверхности.",
+            SgNodeKind::BitangentWorld => "Ось V мирового TBN поверхности с учётом зеркальных UV.",
             SgNodeKind::VertexPosition => "Позиция вершины из вершинного буфера.",
             SgNodeKind::VertexNormal => "Нормаль вершины из вершинного буфера.",
             SgNodeKind::VertexTangent => "Тангент вершины из вершинного буфера.",
@@ -3843,7 +3854,7 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
             SgNodeKind::VertexColor => "in.color".into(),
             // Интерполяция вершинного тангента (SG18a); только surface.
             // varying — vec4f (w — знак битангента), нода отдаёт xyz.
-            SgNodeKind::TangentWorld => "in.tangent.xyz".into(),
+            SgNodeKind::TangentWorld => "sg_frame.t".into(),
             // Экранная геометрия (SG26b): in.pos — @builtin(position) из
             // VsOutGBuffer (пиксели таргета, y-down); нормализация —
             // обратный размер из frame.viewport (SG26b). В шаблонах без
@@ -3851,9 +3862,7 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
             SgNodeKind::ScreenPosition => "(in.pos.xy * frame.viewport.zw)".into(),
             SgNodeKind::ViewDirection => "normalize(frame.camera_pos.xyz - in.world)".into(),
             // Битангент мира с учётом знака (w·cross), зеркальные UV честны.
-            SgNodeKind::BitangentWorld => {
-                "in.tangent.w * normalize(cross(in.normal, in.tangent.xyz))".into()
-            }
+            SgNodeKind::BitangentWorld => "sg_frame.b".into(),
             SgNodeKind::Time => "frame.params.x".into(),
             SgNodeKind::VolumePosition => "in.world".into(),
             SgNodeKind::VolumeUVW => "(in.local * 0.5 + vec3f(0.5))".into(),
@@ -3928,19 +3937,17 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
             return tex_out(sample, out);
         }
         // Normal: native BC5 reconstructs +Z; RGB keeps all three channels.
-        // нормаль в выбранном пространстве (sg_nrm_to_world — TBN
-        // вершинных тангентов шаблона: in.tangent + geom_n; View —
+        // нормаль в выбранном пространстве (sg_frame — TBN поверхности; View —
         // ещё поворот frame.view); скалярные (a/r/g/b) — сырые
         // каналы сэмпла.
-        let unpacked =
-            format!("normalize(sg_material_normal(material_data_tex, {layer}, {sample}.rgb))");
+        let unpacked = format!("sg_material_normal(material_data_tex, {layer}, {sample}.rgb)");
         let normal = match self.normal_space() {
             SgNormalSpace::Tangent => unpacked,
             SgNormalSpace::World => {
-                format!("sg_nrm_to_world({unpacked}, geom_n, in.tangent)")
+                format!("surface_normal_to_world(sg_frame, {unpacked})")
             }
             SgNormalSpace::View => format!(
-                "(frame.view * vec4f(sg_nrm_to_world({unpacked}, geom_n, in.tangent), 0.0)).xyz"
+                "(frame.view * vec4f(surface_normal_to_world(sg_frame, {unpacked}), 0.0)).xyz"
             ),
             // Object: объектная нормал-карта → мировая через normal_mat
             // инстанса (objects.wgsl; object во фрагменте есть у всех
@@ -4101,7 +4108,7 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                     self.mip_mode(),
                     &ins[2..],
                 );
-                format!("normalize(sg_material_normal(material_data_tex, i32(object.params3.x + 0.5), {sample}.rgb))")
+                format!("sg_material_normal(material_data_tex, i32(object.params3.x + 0.5), {sample}.rgb)")
             }
             SgNodeKind::NormalFromHeight { .. } => {
                 // Нормаль из высоты (SG43): data-слой нормал-карты
@@ -4543,13 +4550,7 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
     fn expr_vector(&self, ins: &[String], out: usize) -> Option<String> {
         Some(match self {
             SgNodeKind::TangentNormalToWorld => {
-                // Cotangent-фрейм (тот же, что в SURFACE_EPILOGUE), одним
-                // выражением; (0,0,1) на входе возвращает развёрнутую
-                // геометрическую (geom_n — флип бэкфейса, как в эпилоге).
-                let n = &ins[0];
-                format!(
-                    "normalize(normalize(dpdx(in.world) * dpdy(in.uv).y - dpdy(in.world) * dpdx(in.uv).y) * {n}.x + normalize(dpdy(in.world) * dpdx(in.uv).x - dpdx(in.world) * dpdx(in.uv).y) * {n}.y + geom_n * {n}.z)"
-                )
+                format!("surface_normal_to_world(sg_frame, {})", ins[0])
             }
             SgNodeKind::SplitVec2 => format!("{}.{}", ins[0], ["x", "y"][out]),
             SgNodeKind::SplitVec3 => format!("{}.{}", ins[0], ["x", "y", "z"][out]),
