@@ -170,6 +170,7 @@ impl Dialog {
 
 #[derive(Default)]
 struct State {
+    suspended_pass: Option<u64>,
     dialog: Option<Dialog>,
     preview: PreviewCache,
     preferences: Preferences,
@@ -201,6 +202,12 @@ pub(crate) fn bind_scope(ctx: &Context, scope: Id) {
             state.dialog = None;
             state.preview.cancel_pending();
         }
+    }
+}
+
+pub(crate) fn suspend_for_pass(ctx: &Context) {
+    if let Some(state) = ctx.data(|d| d.get_temp::<Shared>(state_id())) {
+        state.lock().unwrap().suspended_pass = Some(ctx.cumulative_pass_nr());
     }
 }
 
@@ -277,6 +284,7 @@ pub(crate) fn field(
         dialog,
         preview,
         preferences,
+        suspended_pass,
     } = &mut *state;
     let Some(active) = dialog.as_mut().filter(|d| d.owner == owner) else {
         return (response, PickChange::None);
@@ -287,6 +295,9 @@ pub(crate) fn field(
         return (response, PickChange::None);
     }
     active.last_frame = frame;
+    if *suspended_pass == Some(ui.ctx().cumulative_pass_nr()) {
+        return (response, PickChange::None);
+    }
     preview.poll(ui.ctx());
     let window = active
         .placement

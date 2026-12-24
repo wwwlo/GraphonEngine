@@ -98,6 +98,10 @@ impl Default for SequenceEditorState {
 }
 
 impl SequenceEditorState {
+    pub(crate) fn has_pending_draft(&self) -> bool {
+        self.pending_draft.is_some()
+    }
+
     fn gesture_for(&mut self, control: u64) -> u64 {
         if self.last_control != Some(control) {
             self.gesture += 1;
@@ -208,7 +212,6 @@ pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
     let mut draft = session.sequence_draft.take();
     body(ui, world, session, &mut draft, &rel);
     session.sequence_draft = draft;
-    draft_guard_ui(ui.ctx(), session);
 }
 
 fn ensure_draft(world: &World, session: &mut EditorSession, rel: &str) {
@@ -320,17 +323,16 @@ fn apply_draft_intent(session: &mut EditorSession, intent: DraftIntent) {
     }
 }
 
-fn draft_guard_ui(ctx: &egui::Context, session: &mut EditorSession) {
+pub(crate) fn draft_guard_ui(ctx: &egui::Context, session: &mut EditorSession) {
     let Some(intent) = session.sequence_editor.pending_draft.clone() else {
         return;
     };
     let (mut discard, mut cancel) = (false, false);
-    egui::Window::new("Несохранённые изменения")
-        .id(egui::Id::new("sequence_draft_guard"))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
+    let escape = crate::editor::save_prompt::show(
+        ctx,
+        "sequence_draft_guard",
+        "Несохранённые изменения",
+        |ui| {
             ui.label(match &intent {
                 DraftIntent::Reload => {
                     "Перечитать файл и отбросить несохранённые изменения?".to_string()
@@ -341,9 +343,6 @@ fn draft_guard_ui(ctx: &egui::Context, session: &mut EditorSession) {
             });
             ui.add_space(4.0);
             ui.weak("Отмена оставляет черновик открытым; его можно сохранить кнопкой ниже.");
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                cancel = true;
-            }
             ui.horizontal(|ui| {
                 if ui.button("Не сохранять").clicked() {
                     discard = true;
@@ -352,10 +351,11 @@ fn draft_guard_ui(ctx: &egui::Context, session: &mut EditorSession) {
                     cancel = true;
                 }
             });
-        });
+        },
+    );
     if discard {
         apply_draft_intent(session, intent);
-    } else if cancel {
+    } else if cancel || escape {
         session.sequence_editor.pending_draft = None;
     }
 }

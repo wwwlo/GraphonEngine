@@ -1804,19 +1804,18 @@ pub(crate) fn guard_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
             format!("Закрыть сцену «{name}»?")
         }
     };
-    egui::Window::new(egui::RichText::new("Несохранённые изменения").strong())
-        .id(egui::Id::new("scene_guard"))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
+    if super::save_prompt::show(
+        ctx,
+        "scene_guard",
+        "Несохранённые изменения",
+        |ui| {
             ui.set_max_width(460.0);
             ui.label(format!("Сцена «{}» изменена.", world.scene_name));
             ui.label(format!(
                 "{action_label} Несохранённые правки будут потеряны."
             ));
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let save_all = session.dirty_count() > 1;
                 let save_label = if save_all {
                     "💾 Сохранить все"
@@ -1845,7 +1844,10 @@ pub(crate) fn guard_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
                     session.cancel_guard();
                 }
             });
-        });
+        },
+    ) {
+        session.cancel_guard();
+    }
 }
 
 /// Модалка стража закрытия панели шейдер-графа: граф изменён и не записан,
@@ -1864,17 +1866,16 @@ pub(crate) fn shader_guard_ui(
         return;
     }
     let name = session.shader_panel.name.clone();
-    egui::Window::new(egui::RichText::new("Несохранённые изменения").strong())
-        .id(egui::Id::new("shader_guard"))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
+    if super::save_prompt::show(
+        ctx,
+        "shader_guard",
+        "Несохранённые изменения",
+        |ui| {
             ui.set_max_width(460.0);
             ui.label(format!("Шейдер-граф «{name}» изменён."));
             ui.label("Закрыть редактор графа? Несохранённые правки будут потеряны.");
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui
                     .button("💾 Сохранить")
                     .on_hover_text("Записать граф, затем закрыть окно")
@@ -1899,7 +1900,10 @@ pub(crate) fn shader_guard_ui(
                     session.shader_close_pending = false;
                 }
             });
-        });
+        },
+    ) {
+        session.shader_close_pending = false;
+    }
 }
 
 /// Страж несохранённых `.gui`: активная и stash-вкладки сохраняются единой
@@ -1922,16 +1926,15 @@ pub(crate) fn ui_guard_ui(ctx: &egui::Context, world: &mut World, session: &mut 
             "Выйти из редактора? Есть несохранённые интерфейсы.".to_string()
         }
     };
-    egui::Window::new(egui::RichText::new("Несохранённые интерфейсы").strong())
-        .id(egui::Id::new("ui_document_guard"))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
+    if super::save_prompt::show(
+        ctx,
+        "ui_document_guard",
+        "Несохранённые интерфейсы",
+        |ui| {
             ui.set_max_width(480.0);
             ui.label(text);
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("💾 Сохранить").clicked() {
                     let saved = match &action {
                         crate::editor::UiCloseAction::Tab(rel) => session
@@ -1980,7 +1983,10 @@ pub(crate) fn ui_guard_ui(ctx: &egui::Context, world: &mut World, session: &mut 
                     session.ui_close_pending = None;
                 }
             });
-        });
+        },
+    ) {
+        session.ui_close_pending = None;
+    }
 }
 
 /// Отчёт проверки/ошибки рукописного .wgsl (SG16): отдельное окно — текст
@@ -3359,3 +3365,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "save_guard_tests.rs"]
+mod save_guard_tests;

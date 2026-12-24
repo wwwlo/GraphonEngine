@@ -327,7 +327,16 @@ impl EditorUi {
     /// egui-winit всегда съедает Tab («фокус первого элемента»), а Tab у
     /// игры — цикл debug-режимов.
     pub fn on_window_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
-        if crate::texture_picker::is_open(&self.ctx)
+        let saving = save_prompt::pending(&self.session);
+        if saving
+            && matches!(
+                event,
+                WindowEvent::CloseRequested | WindowEvent::DroppedFile(_)
+            )
+        {
+            return true;
+        }
+        if (saving || crate::texture_picker::is_open(&self.ctx))
             && matches!(
                 event,
                 WindowEvent::KeyboardInput { .. }
@@ -335,6 +344,11 @@ impl EditorUi {
                     | WindowEvent::MouseInput { .. }
                     | WindowEvent::MouseWheel { .. }
                     | WindowEvent::CursorMoved { .. }
+                    | WindowEvent::Touch(_)
+                    | WindowEvent::PinchGesture { .. }
+                    | WindowEvent::PanGesture { .. }
+                    | WindowEvent::RotationGesture { .. }
+                    | WindowEvent::DoubleTapGesture { .. }
             )
         {
             let _ = self.state.on_window_event(window, event);
@@ -507,7 +521,7 @@ impl EditorUi {
         // Tab двигал бы фокус по кнопкам, а Space/Enter нажимали бы их.
         // Флаг прошлого кадра: клик в поле ставит фокус этим же кадром,
         // клавиши начинают проходить со следующего (лаг незаметен).
-        if !self.wants_keyboard_prev {
+        if !self.wants_keyboard_prev && !save_prompt::pending(session) {
             raw.events.retain(|e| !matches!(e, egui::Event::Key { .. }));
         }
 
@@ -575,6 +589,7 @@ impl EditorUi {
         crate::content_browser::drain_os_drops(world, session);
 
         let full = self.ctx.run_ui(raw, |ctx| {
+            let restore_input = save_prompt::mask_background(ctx, session);
             let object_id = session
                 .selected
                 .and_then(|i| world.instances.get(i))
@@ -624,7 +639,8 @@ impl EditorUi {
                 // весь таргет (дырки нет). Страж закрытия `.gui` обязан
                 // остаться доступным даже после F1, иначе Quit зависнет.
                 session.ui_hole_px = None;
-                ui_guard_ui(ctx, world, session);
+                restore_input(ctx);
+                save_prompt::draw(ctx, world, session, &previews);
                 return;
             }
             // ── Сценические оверлеи вьюпорта (этапы 26/35/36/37/40/25b/П5б):
@@ -932,15 +948,6 @@ impl EditorUi {
             // Окно ошибки/сводки предупреждений последней загрузки сцены —
             // поверх всего, закрывается ОК/крестиком.
             load_report_ui(ctx, session);
-            // Модалка стража несохранённых правок (мультисценность) — тем
-            // же паттерном поверх всего: ждёт «Сохранить / Не сохранять /
-            // Отмена» по отложенному действию (open/new/quit).
-            guard_ui(ctx, world, session);
-            // Модалка стража закрытия панели шейдер-графа — тем же
-            // паттерном: крестик/тоггл при dirty держит окно до решения.
-            shader_guard_ui(ctx, world, session, &previews);
-            // Аналогичный страж активных и фоновых `.gui`-вкладок.
-            ui_guard_ui(ctx, world, session);
             // Отчёт проверки/ошибки рукописного .wgsl (SG16) — тем же
             // паттерном поверх всего.
             shader_report_ui(ctx, session);
@@ -1048,6 +1055,8 @@ impl EditorUi {
             }
             // Тосты (toast.rs): самый конец кадра — поверх всего.
             crate::toast::draw_toasts(ctx, &mut session.toasts);
+            restore_input(ctx);
+            save_prompt::draw(ctx, world, session, &previews);
         });
 
         // Трасса ввода (этап 30): список видимых Area прошлого кадра —

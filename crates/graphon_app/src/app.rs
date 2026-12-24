@@ -754,6 +754,15 @@ impl App {
             return;
         };
 
+        // A system close may arrive during a viewport drag, before egui sees a release.
+        // Leave the save prompt with a visible cursor and no held movement/shortcuts.
+        if self.editor.as_ref().is_some_and(|e| crate::editor::save_prompt::pending(&e.session)) {
+            if self.grab != Grab::None || self.click_origin.is_some() {
+                Self::release_cursor(&window, self);
+            } else {
+                self.held_chords.clear();
+            }
+        }
         let now = Instant::now();
         let frame_dt = now.duration_since(self.last_frame).as_secs_f32();
         let dt = frame_dt.min(0.1);
@@ -2431,7 +2440,11 @@ impl ApplicationHandler for App {
                     .as_ref()
                     .is_some_and(|e| e.ctx.input(|i| i.viewport().close_requested()))
                 {
-                    if !self.world.playing
+                    if self.editor.as_ref().is_some_and(|e| crate::editor::save_prompt::pending(&e.session)) {
+                        if let Some(editor) = &self.editor {
+                            editor.ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                        }
+                    } else if !self.world.playing
                         && self.editor.as_ref().is_some_and(|e| e.session.any_dirty())
                     {
                         if let Some(editor) = &mut self.editor {

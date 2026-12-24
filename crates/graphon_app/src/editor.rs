@@ -68,6 +68,7 @@ mod spline_overlay;
 pub(crate) mod undo;
 pub mod vehicle_debug_overlay;
 mod widgets;
+pub(crate) mod save_prompt;
 pub(crate) mod windows;
 
 pub use brush::{BrushMode, BrushSettings, Tool};
