@@ -21,14 +21,14 @@ settings:
     intensity: 8.0
   ambient:
     sky:
-    - 0.15292616
-    - 0.20863685
-    - 0.30498737
+    - 0.14702728
+    - 0.1980693
+    - 0.2874409
     sky_gain: 1.0
     ground:
-    - 0.36130688
-    - 0.2917707
-    - 0.19120167
+    - 0.11443538
+    - 0.17464739
+    - 0.19461781
     ground_gain: 1.0
   audio:
     master_gain: 1.0
@@ -107,13 +107,13 @@ settings:
       adaptive_rays: true
       async_compute: true
       local_resolution_divisor: 2
-    max_distance: 45.0
+    max_distance: 100.0
     near_pad: 256.0
-    cascades: 4
+    cascades: 3
     splits:
-    - 6.2
-    - 18.0
-    - 30.0
+    - 3.0
+    - 11.0
+    - 55.0
     cascade_size: 2048
     depth_bias: 0.9
     normal_bias: 2.0
@@ -105449,9 +105449,9 @@ nodes:
     - 100.01017
     - 1.3276224
     - -38.545086
-    rot_x: 0.016662808
-    rot_y: 0.00010551057
-    rot_z: 0.012663835
+    rot_x: 0.016662812
+    rot_y: 0.00010551059
+    rot_z: 0.0126638375
   mesh:
     source:
       uid: 399668000712946540
@@ -105498,11 +105498,11 @@ nodes:
     - -26.004217
     rot_x: 0.038610365
     rot_y: 0.0012011451
-    rot_z: 0.062191147
+    rot_z: 0.06219115
     scale:
     - 1.0
     - 0.9999984
-    - 0.9999984
+    - 0.99999833
   mesh:
     source:
       uid: 2989666410496772636
@@ -105723,8 +105723,8 @@ nodes:
     - 109.207214
     - 0.73517776
     - -22.25174
-    rot_x: 0.015247465
-    rot_y: 0.0006360252
+    rot_x: 0.015247464
+    rot_y: 0.00063602516
     rot_z: 0.08337719
   mesh:
     source:
