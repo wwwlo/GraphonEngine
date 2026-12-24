@@ -1,13 +1,16 @@
-version: 2
+version: 3
 kind: surface
 name: Tile blend
 params:
 - name: base_albedo
-  default: assets/textures/Tile/Concrete_Albedo_Height.png
+  default:
+    path: assets/textures/Tile/Concrete_Albedo_Height.png
 - name: base_mask
-  default: assets/textures/Tile/Concrete_MaskMap.png
+  default:
+    path: assets/textures/Tile/Concrete_MaskMap.png
 - name: base_normal
-  default: assets/textures/Tile/Concrete_Normal.png
+  default:
+    path: assets/textures/Tile/Concrete_Normal.png
 - name: height_influence
   default: 1.0
   range:
@@ -19,11 +22,14 @@ params:
   - 0.01
   - 0.45
 - name: top_albedo
-  default: assets/textures/Tile/Brick_02_Albedo_Height.png
+  default:
+    path: assets/textures/Tile/Brick_02_Albedo_Height.png
 - name: top_mask
-  default: assets/textures/Tile/Brick_02_MaskMap.png
+  default:
+    path: assets/textures/Tile/Brick_02_MaskMap.png
 - name: top_normal
-  default: assets/textures/Tile/Brick_02_Normal.png
+  default:
+    path: assets/textures/Tile/Brick_02_Normal.png
 - name: uv_scale
   default:
   - 4.0
@@ -86,38 +92,32 @@ nodes:
   pos:
   - -65.734245
   - -757.46423
-  kind: param-texture
-  name: base_albedo
+  kind: sample-texture
 - id: 11
   pos:
   - -402.88522
   - -265.50293
-  kind: param-texture
-  name: base_mask
+  kind: sample-texture
 - id: 12
   pos:
   - -68.879364
   - -579.2903
-  kind: param-texture
-  name: base_normal
+  kind: sample-texture
 - id: 13
   pos:
   - -68.24765
   - -670.71625
-  kind: param-texture
-  name: top_albedo
+  kind: sample-texture
 - id: 14
   pos:
   - -67.20533
   - -394.27942
-  kind: param-texture
-  name: top_mask
+  kind: sample-texture
 - id: 15
   pos:
   - -63.97327
   - -487.8222
-  kind: param-texture
-  name: top_normal
+  kind: sample-texture
 - id: 16
   pos:
   - -593.1084
@@ -308,6 +308,48 @@ nodes:
   - 212.16219
   kind: swizzle
   mask: xyz
+- id: 51
+  pos:
+  - -325.73425
+  - -757.46423
+  kind: texture-asset-parameter
+  name: base_albedo
+  legacy_clamp: false
+- id: 52
+  pos:
+  - -662.88525
+  - 454.49707
+  kind: texture-asset-parameter
+  name: base_mask
+  legacy_clamp: false
+- id: 53
+  pos:
+  - -328.87936
+  - -579.2903
+  kind: texture-asset-parameter
+  name: base_normal
+  legacy_clamp: false
+- id: 54
+  pos:
+  - -328.24765
+  - 409.28375
+  kind: texture-asset-parameter
+  name: top_albedo
+  legacy_clamp: false
+- id: 55
+  pos:
+  - -327.20532
+  - 685.7206
+  kind: texture-asset-parameter
+  name: top_mask
+  legacy_clamp: false
+- id: 56
+  pos:
+  - -323.97327
+  - 952.1778
+  kind: texture-asset-parameter
+  name: top_normal
+  legacy_clamp: false
 edges:
 - from_node: 1
   from_port: 0
@@ -337,26 +379,50 @@ edges:
   from_port: 0
   to_node: 10
   to_port: 0
+- from_node: 51
+  from_port: 0
+  to_node: 10
+  to_port: 2
 - from_node: 3
   from_port: 0
   to_node: 11
   to_port: 0
+- from_node: 52
+  from_port: 0
+  to_node: 11
+  to_port: 2
 - from_node: 3
   from_port: 0
   to_node: 12
   to_port: 0
+- from_node: 53
+  from_port: 0
+  to_node: 12
+  to_port: 2
 - from_node: 3
   from_port: 0
   to_node: 13
   to_port: 0
+- from_node: 54
+  from_port: 0
+  to_node: 13
+  to_port: 2
 - from_node: 3
   from_port: 0
   to_node: 14
   to_port: 0
+- from_node: 55
+  from_port: 0
+  to_node: 14
+  to_port: 2
 - from_node: 3
   from_port: 0
   to_node: 15
   to_port: 0
+- from_node: 56
+  from_port: 0
+  to_node: 15
+  to_port: 2
 - from_node: 11
   from_port: 0
   to_node: 17

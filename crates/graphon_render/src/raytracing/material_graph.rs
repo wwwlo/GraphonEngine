@@ -353,9 +353,17 @@ impl Compiler<'_> {
         }
         let page = &self.frame.params_page;
         let layer = (*page.get(row * 4)? + 0.5).max(0.0) as u32;
-        let data = *page.get(row * 4 + 1)? > 0.5;
-        if require_valid && *page.get(row * 4 + 2)? >= 0.5 {
-            return None;
+        let role = *page.get(row * 4 + 1)?;
+        let data = role > 0.5;
+        if require_valid {
+            let tag = role.fract();
+            let low = *page.get(row * 4 + 2)?;
+            let high = *page.get(row * 4 + 3)?;
+            if (tag == 0.0 && low >= 0.5)
+                || (tag != 0.0 && (tag != 0.25 || (low.to_bits() | high.to_bits()) == 0))
+            {
+                return None;
+            }
         }
         let transform = (crate::shader_graph::SG_TEX_TRANSFORM_BASE + row) * 4;
         let transform = page.get(transform..transform + 4)?;
@@ -893,8 +901,23 @@ impl Compiler<'_> {
                         .any(|e| e.to_node == id && e.to_port == p as u32)
                 });
                 let (op, layer, uv) = if let Some(pin) = wire {
-                    let (layer, data, uv) = match self.wired_texture(id, pin)?.clone() {
-                        K::BakedTextureAsset2D { layer, role }
+                    let source = self.wired_texture(id, pin)?.clone();
+                    // A legacy literal with a clamp/default sampler was not
+                    // part of this restricted interpreter's supported subset.
+                    // Preserve that eligibility after splitting the sample.
+                    if matches!(source, K::BakedTextureAsset2D { .. })
+                        && self
+                            .graph
+                            .nodes
+                            .iter()
+                            .find(|n| n.id == id)
+                            .and_then(|n| n.defaults.get("sampler"))
+                            .is_some_and(|value| !value.is_empty())
+                    {
+                        return None;
+                    }
+                    let (layer, data, uv) = match source {
+                        K::BakedTextureAsset2D { layer, role, .. }
                             if layer != crate::textures::MISSING_TEXTURE_LAYER =>
                         {
                             (
@@ -1117,6 +1140,7 @@ mod tests {
                     9,
                     [0.; 2],
                     K::BakedTextureAsset2D {
+                        generation: None,
                         layer: expected,
                         role: SgTextureObj::MaterialData,
                     },

@@ -1,0 +1,599 @@
+version: 2
+kind: free
+name: example_scanlines_post
+consts:
+- name: SCAN_DEPTH
+  value: 0.08
+- name: VIGNETTE_STRENGTH
+  value: 0.35
+- name: GRAIN_AMPLITUDE
+  value: 0.015
+nodes:
+- id: 1
+  pos:
+  - 40.0
+  - 40.0
+  kind: free-global
+  path: scene_color
+  ty: texture_2d<f32>
+- id: 2
+  pos:
+  - 40.0
+  - 160.0
+  kind: free-global
+  path: linear_sampler
+  ty: sampler
+- id: 3
+  pos:
+  - 40.0
+  - 280.0
+  kind: free-in
+  name: uv
+  ty: vec2f
+- id: 4
+  pos:
+  - 40.0
+  - 400.0
+  kind: combine-vec2
+  defaults:
+    x: '0.5'
+    y: '0.5'
+- id: 5
+  pos:
+  - 240.0
+  - 40.0
+  kind: subtract
+- id: 6
+  pos:
+  - 440.0
+  - 40.0
+  kind: multiply
+  defaults:
+    b: '0.0035'
+- id: 7
+  pos:
+  - 640.0
+  - 40.0
+  kind: subtract
+- id: 8
+  pos:
+  - 840.0
+  - 40.0
+  kind: free-call
+  name: textureSampleLevel
+  args: 4
+- id: 9
+  pos:
+  - 1040.0
+  - 40.0
+  kind: swizzle
+  mask: x
+- id: 10
+  pos:
+  - 40.0
+  - 520.0
+  kind: free-global
+  path: scene_color
+  ty: texture_2d<f32>
+- id: 11
+  pos:
+  - 40.0
+  - 640.0
+  kind: free-global
+  path: linear_sampler
+  ty: sampler
+- id: 12
+  pos:
+  - 240.0
+  - 160.0
+  kind: free-call
+  name: textureSampleLevel
+  args: 4
+- id: 13
+  pos:
+  - 440.0
+  - 160.0
+  kind: swizzle
+  mask: y
+- id: 14
+  pos:
+  - 40.0
+  - 760.0
+  kind: free-global
+  path: scene_color
+  ty: texture_2d<f32>
+- id: 15
+  pos:
+  - 40.0
+  - 880.0
+  kind: free-global
+  path: linear_sampler
+  ty: sampler
+- id: 16
+  pos:
+  - 440.0
+  - 280.0
+  kind: multiply
+  defaults:
+    b: '0.0035'
+- id: 17
+  pos:
+  - 640.0
+  - 160.0
+  kind: add
+- id: 18
+  pos:
+  - 840.0
+  - 160.0
+  kind: free-call
+  name: textureSampleLevel
+  args: 4
+- id: 19
+  pos:
+  - 1040.0
+  - 160.0
+  kind: swizzle
+  mask: z
+- id: 20
+  pos:
+  - 1240.0
+  - 40.0
+  kind: combine-vec3
+- id: 21
+  pos:
+  - 40.0
+  - 1000.0
+  kind: free-in
+  name: uv.y
+  ty: vec2f
+- id: 22
+  pos:
+  - 40.0
+  - 1120.0
+  kind: free-global
+  path: scene_color
+  ty: texture_2d<f32>
+- id: 23
+  pos:
+  - 240.0
+  - 280.0
+  kind: free-call
+  name: textureDimensions
+  args: 1
+- id: 24
+  pos:
+  - 440.0
+  - 400.0
+  kind: cast
+  ty: vec2<f32>
+- id: 25
+  pos:
+  - 640.0
+  - 280.0
+  kind: swizzle
+  mask: y
+- id: 26
+  pos:
+  - 840.0
+  - 280.0
+  kind: multiply
+- id: 27
+  pos:
+  - 1040.0
+  - 280.0
+  kind: multiply
+  defaults:
+    b: '3.14159'
+- id: 28
+  pos:
+  - 1240.0
+  - 160.0
+  kind: sin
+- id: 29
+  pos:
+  - 1440.0
+  - 40.0
+  kind: multiply
+  defaults:
+    a: '0.5'
+- id: 30
+  pos:
+  - 1640.0
+  - 40.0
+  kind: add
+  defaults:
+    a: '0.5'
+- id: 31
+  pos:
+  - 1840.0
+  - 40.0
+  kind: multiply
+  defaults:
+    a: '0.08'
+- id: 32
+  pos:
+  - 2040.0
+  - 40.0
+  kind: subtract
+  defaults:
+    a: '1.0'
+- id: 33
+  pos:
+  - 2240.0
+  - 40.0
+  kind: multiply
+- id: 34
+  pos:
+  - 440.0
+  - 520.0
+  kind: length
+- id: 35
+  pos:
+  - 640.0
+  - 400.0
+  kind: multiply
+  defaults:
+    b: '1.2'
+- id: 36
+  pos:
+  - 840.0
+  - 400.0
+  kind: multiply
+  defaults:
+    a: '0.35'
+- id: 37
+  pos:
+  - 1040.0
+  - 400.0
+  kind: multiply
+- id: 38
+  pos:
+  - 1240.0
+  - 280.0
+  kind: subtract
+  defaults:
+    a: '1.0'
+- id: 39
+  pos:
+  - 2440.0
+  - 40.0
+  kind: multiply
+- id: 40
+  pos:
+  - 640.0
+  - 520.0
+  kind: multiply
+- id: 41
+  pos:
+  - 840.0
+  - 520.0
+  kind: free-call
+  name: hash12
+  args: 1
+- id: 42
+  pos:
+  - 1040.0
+  - 520.0
+  kind: subtract
+  defaults:
+    b: '0.5'
+- id: 43
+  pos:
+  - 1240.0
+  - 400.0
+  kind: multiply
+  defaults:
+    b: '0.015'
+- id: 44
+  pos:
+  - 1440.0
+  - 160.0
+  kind: combine-vec3
+- id: 45
+  pos:
+  - 2640.0
+  - 40.0
+  kind: add
+- id: 46
+  pos:
+  - 2840.0
+  - 40.0
+  kind: swizzle
+  mask: x
+- id: 47
+  pos:
+  - 2840.0
+  - 160.0
+  kind: swizzle
+  mask: y
+- id: 48
+  pos:
+  - 2840.0
+  - 280.0
+  kind: swizzle
+  mask: z
+- id: 49
+  pos:
+  - 3040.0
+  - 40.0
+  kind: combine-vec4
+  defaults:
+    w: '1.0'
+- id: 50
+  pos:
+  - 3240.0
+  - 40.0
+  kind: free-output
+  outputs:
+  - name: color
+    ty: vec4f
+    default: ''
+edges:
+- from_node: 3
+  from_port: 0
+  to_node: 5
+  to_port: 0
+- from_node: 4
+  from_port: 0
+  to_node: 5
+  to_port: 1
+- from_node: 5
+  from_port: 0
+  to_node: 6
+  to_port: 0
+- from_node: 3
+  from_port: 0
+  to_node: 7
+  to_port: 0
+- from_node: 6
+  from_port: 0
+  to_node: 7
+  to_port: 1
+- from_node: 1
+  from_port: 0
+  to_node: 8
+  to_port: 0
+- from_node: 2
+  from_port: 0
+  to_node: 8
+  to_port: 1
+- from_node: 7
+  from_port: 0
+  to_node: 8
+  to_port: 2
+- from_node: 8
+  from_port: 0
+  to_node: 9
+  to_port: 0
+- from_node: 10
+  from_port: 0
+  to_node: 12
+  to_port: 0
+- from_node: 11
+  from_port: 0
+  to_node: 12
+  to_port: 1
+- from_node: 3
+  from_port: 0
+  to_node: 12
+  to_port: 2
+- from_node: 12
+  from_port: 0
+  to_node: 13
+  to_port: 0
+- from_node: 5
+  from_port: 0
+  to_node: 16
+  to_port: 0
+- from_node: 3
+  from_port: 0
+  to_node: 17
+  to_port: 0
+- from_node: 16
+  from_port: 0
+  to_node: 17
+  to_port: 1
+- from_node: 14
+  from_port: 0
+  to_node: 18
+  to_port: 0
+- from_node: 15
+  from_port: 0
+  to_node: 18
+  to_port: 1
+- from_node: 17
+  from_port: 0
+  to_node: 18
+  to_port: 2
+- from_node: 18
+  from_port: 0
+  to_node: 19
+  to_port: 0
+- from_node: 9
+  from_port: 0
+  to_node: 20
+  to_port: 0
+- from_node: 13
+  from_port: 0
+  to_node: 20
+  to_port: 1
+- from_node: 19
+  from_port: 0
+  to_node: 20
+  to_port: 2
+- from_node: 22
+  from_port: 0
+  to_node: 23
+  to_port: 0
+- from_node: 23
+  from_port: 0
+  to_node: 24
+  to_port: 0
+- from_node: 24
+  from_port: 0
+  to_node: 25
+  to_port: 0
+- from_node: 21
+  from_port: 0
+  to_node: 26
+  to_port: 0
+- from_node: 25
+  from_port: 0
+  to_node: 26
+  to_port: 1
+- from_node: 26
+  from_port: 0
+  to_node: 27
+  to_port: 0
+- from_node: 27
+  from_port: 0
+  to_node: 28
+  to_port: 0
+- from_node: 28
+  from_port: 0
+  to_node: 29
+  to_port: 1
+- from_node: 29
+  from_port: 0
+  to_node: 30
+  to_port: 1
+- from_node: 30
+  from_port: 0
+  to_node: 31
+  to_port: 1
+- from_node: 31
+  from_port: 0
+  to_node: 32
+  to_port: 1
+- from_node: 20
+  from_port: 0
+  to_node: 33
+  to_port: 0
+- from_node: 32
+  from_port: 0
+  to_node: 33
+  to_port: 1
+- from_node: 5
+  from_port: 0
+  to_node: 34
+  to_port: 0
+- from_node: 34
+  from_port: 0
+  to_node: 35
+  to_port: 0
+- from_node: 35
+  from_port: 0
+  to_node: 36
+  to_port: 1
+- from_node: 36
+  from_port: 0
+  to_node: 37
+  to_port: 0
+- from_node: 35
+  from_port: 0
+  to_node: 37
+  to_port: 1
+- from_node: 37
+  from_port: 0
+  to_node: 38
+  to_port: 1
+- from_node: 33
+  from_port: 0
+  to_node: 39
+  to_port: 0
+- from_node: 38
+  from_port: 0
+  to_node: 39
+  to_port: 1
+- from_node: 3
+  from_port: 0
+  to_node: 40
+  to_port: 0
+- from_node: 24
+  from_port: 0
+  to_node: 40
+  to_port: 1
+- from_node: 40
+  from_port: 0
+  to_node: 41
+  to_port: 0
+- from_node: 41
+  from_port: 0
+  to_node: 42
+  to_port: 0
+- from_node: 42
+  from_port: 0
+  to_node: 43
+  to_port: 0
+- from_node: 43
+  from_port: 0
+  to_node: 44
+  to_port: 0
+- from_node: 43
+  from_port: 0
+  to_node: 44
+  to_port: 1
+- from_node: 43
+  from_port: 0
+  to_node: 44
+  to_port: 2
+- from_node: 39
+  from_port: 0
+  to_node: 45
+  to_port: 0
+- from_node: 44
+  from_port: 0
+  to_node: 45
+  to_port: 1
+- from_node: 45
+  from_port: 0
+  to_node: 46
+  to_port: 0
+- from_node: 45
+  from_port: 0
+  to_node: 47
+  to_port: 0
+- from_node: 45
+  from_port: 0
+  to_node: 48
+  to_port: 0
+- from_node: 46
+  from_port: 0
+  to_node: 49
+  to_port: 0
+- from_node: 47
+  from_port: 0
+  to_node: 49
+  to_port: 1
+- from_node: 48
+  from_port: 0
+  to_node: 49
+  to_port: 2
+- from_node: 49
+  from_port: 0
+  to_node: 50
+  to_port: 0
+resources:
+- name: scene_color
+  class: sampled-texture
+  ty: texture_2d<f32>
+  group: 1
+  binding: 0
+  min_size: 0
+- name: g_depth
+  class: depth-texture
+  ty: texture_depth_2d
+  group: 1
+  binding: 1
+  min_size: 0
+- name: linear_sampler
+  class: sampler
+  ty: sampler
+  group: 1
+  binding: 2
+  min_size: 0
+entry: fs_post
+entry_param_ty: VsOut
+entry_result_ty: vec4f
+imports:
+- common.wgsl

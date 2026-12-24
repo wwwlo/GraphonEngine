@@ -71,8 +71,7 @@ impl GraphImageBinding {
         self.multisampled || self.is_depth()
     }
     pub fn needs_typed_asset(self) -> bool {
-        self.sample == ST::Float { filterable: false }
-            || self.needs_attachment()
+        self.needs_attachment()
             || matches!(self.dimension, VD::D1 | VD::D3)
             || matches!(self.sample, ST::Uint | ST::Sint)
     }
@@ -83,6 +82,9 @@ impl GraphImageBinding {
         samples: u32,
         features: wgpu::Features,
     ) -> Result<(), String> {
+        if !features.contains(format.required_features()) {
+            return Err(format!("missing feature for {format:?}"));
+        }
         let actual = format.sample_type(
             self.is_depth().then_some(wgpu::TextureAspect::DepthOnly),
             Some(features),
@@ -95,7 +97,11 @@ impl GraphImageBinding {
                     ST::Float { filterable: false }
                 )
             );
-        if self.dimension != dim || (samples > 1) != self.multisampled || !matches {
+        if !matches!(samples, 1 | 2 | 4 | 8 | 16)
+            || self.dimension != dim
+            || (samples > 1) != self.multisampled
+            || !matches
+        {
             return Err(format!(
                 "expected {self:?}, source is {format:?}/{dim:?} with {samples} sample(s)"
             ));
@@ -386,9 +392,6 @@ impl GraphTexture {
                 }
         {
             return Err("graph texture exceeds GPU limits".into());
-        }
-        if !device.features().contains(self.format.required_features()) {
-            return Err(format!("missing feature for {:?}", self.format));
         }
         let mut cache = self
             .resident

@@ -14,10 +14,21 @@ nodes:
   - -45.58599
   - 177.61932
   kind: triplanar-texture
-  path: procedural:soft
+  path: ''
   clamp: false
+- id: 4
+  pos:
+  - -305.586
+  - 177.61932
+  kind: texture-asset-2d
+  path: procedural:soft
+  role: material-color
 edges:
 - from_node: 3
   from_port: 0
   to_node: 1
   to_port: 0
+- from_node: 4
+  from_port: 0
+  to_node: 3
+  to_port: 5

@@ -2041,7 +2041,7 @@ impl FrameResources {
                             hist,
                             &self.shadow_atlas_view,
                             &self.point_shadow_atlas_view,
-                            &self.linear_sampler,
+                            self.free_graph_sampler(&r.resource.name),
                             &self.comparison_sampler,
                             &self.probe_meta_buffer,
                             &self.probe_sh_buffer,
@@ -2321,7 +2321,7 @@ impl FrameResources {
                                 &self.rt.shadow_hist_a,
                                 &self.shadow_atlas_view,
                                 &self.point_shadow_atlas_view,
-                                &self.linear_sampler,
+                                self.free_graph_sampler(&r.resource.name),
                                 &self.comparison_sampler,
                                 &self.probe_meta_buffer,
                                 &self.probe_sh_buffer,
@@ -2539,12 +2539,8 @@ impl FrameResources {
             .retain(|(name, _), _| needed.contains(name));
     }
 
-    /// View пользовательской текстуры по назначению ресурса; None —
-    /// назначения нет либо текстуры ещё нет в библиотеке (заглушка).
-    /// Полная карта пользовательских текстур по ИМЕНИ ресурса: для каждого
-    /// SampledTexture — view назначения или заглушка нужной размерности
-    /// (2D / массив, П.3a). Вызывается до построения бинд-группы; загрузка
-    /// по требованию, выселение — ensure_sg_user_textures.
+    /// Resolve all user bindings before creating the group. Invalid named
+    /// sources must fail here, before a placeholder can enter the cache.
     pub(crate) fn sg_user_views(
         &mut self,
         device: &Device,
@@ -2562,7 +2558,7 @@ impl FrameResources {
                 continue;
             }
             use crate::graph_texture::GraphImageBinding;
-            let name = GraphImageBinding::key(&r.resource.texture);
+            let name = GraphImageBinding::key(&r.resource.texture).trim();
             let binding = GraphImageBinding::from_resource(&r.resource)
                 .ok_or_else(|| format!("invalid texture type {}", r.resource.ty))?;
             // A free user binding is exactly one texture view, not a material
@@ -2612,17 +2608,14 @@ impl FrameResources {
                     r.resource.name
                 ));
             } else {
-                self.user_texture_view(device, queue, &r.resource, library, data_library)
+                self.user_texture_view(device, queue, &r.resource, library, data_library)?
             };
             out.insert(r.resource.name.clone(), view);
         }
         Ok(out)
     }
 
-    /// View пользовательской текстуры ресурса: назначение «имя» — 2D из
-    /// библиотеки, «имя;имя;…» — слои texture_2d_array; слоя нет в
-    /// библиотеке — белая заглушка нужной размерности (ассет может
-    /// доимпортироваться в следующих кадрах — кэш не заполняется).
+    /// Only unassigned float bindings use the white authoring default.
     pub(crate) fn user_texture_view(
         &mut self,
         device: &Device,
@@ -2630,62 +2623,42 @@ impl FrameResources {
         r: &crate::shader_graph::SgResource,
         library: &crate::textures::TextureLibrary,
         data_library: &crate::textures::TextureLibrary,
-    ) -> TextureView {
-        // Reuse the canonical layout classifier. Integer, depth, storage and
-        // multisample declarations cannot bind a normalized scalar view.
-        if let BindingType::Texture {
-            sample_type: TextureSampleType::Float { .. },
-            view_dimension,
-            multisampled: false,
-        } = crate::sg_runtime::entry_of(r, ShaderStages::empty()).ty
-        {
-            let resident = [
-                (TextureRole::Color, library),
-                (TextureRole::Data, data_library),
-            ]
+    ) -> Result<TextureView, String> {
+        use crate::graph_texture::GraphImageBinding;
+        let binding = GraphImageBinding::from_resource(r).ok_or("invalid user texture type")?;
+        let dimension = binding.dimension;
+        let name = GraphImageBinding::key(&r.texture).trim();
+        if name.is_empty() {
+            return Ok(self.user_white_view(device, queue, dimension));
+        }
+        let libraries = [
+            (TextureRole::Color, library),
+            (TextureRole::Data, data_library),
+        ];
+        if let Some((role, lib, id)) = libraries
             .into_iter()
-            .find_map(|(role, lib)| {
-                let id = lib.id_of(r.texture.trim())?;
-                let scalar = lib.asset(id as usize).scalar.as_ref()?;
+            .find_map(|(role, lib)| Some((role, lib, lib.id_of(name)?)))
+        {
+            if let Some(scalar) = lib.asset(id as usize).scalar.as_ref() {
                 let expected = if scalar.array {
                     TextureViewDimension::D2Array
                 } else {
                     TextureViewDimension::D2
                 };
-                if view_dimension != expected {
-                    return None;
-                }
-                self.physical_texture_pools.sampled_scalar_view(
+                binding.check(scalar.format, expected, 1, device.features())?;
+                if let Some(view) = self.physical_texture_pools.sampled_scalar_view(
                     role,
                     id,
                     lib.generation(id as usize),
-                    view_dimension,
+                    dimension,
                     scalar.layers,
-                )
-            });
-            if let Some(view) = resident {
-                return view;
-            }
-            if let Some(view) = crate::scalar_texture::ScalarTexture::shader_view(
-                device,
-                queue,
-                &r.texture,
-                view_dimension,
-                library,
-                data_library,
-            ) {
-                return view;
+                ) {
+                    return Ok(view);
+                }
+                return scalar.view(device, queue, dimension);
             }
         }
-        let layers: Vec<String> = r
-            .texture
-            .split(';')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
-        let dimension = crate::sg_runtime::view_dimension(&r.ty);
-        let stub = |me: &mut Self| me.user_white_view(device, queue, dimension);
+        let layers: Vec<_> = name.split(';').map(str::trim).collect();
         let valid = match dimension {
             TextureViewDimension::D2 => layers.len() == 1,
             TextureViewDimension::D2Array => !layers.is_empty(),
@@ -2694,47 +2667,18 @@ impl FrameResources {
             _ => false,
         };
         if !valid || layers.len() > device.limits().max_texture_array_layers as usize {
-            return stub(self);
+            return Err(format!("{}: invalid layer count for {dimension:?}", r.name));
         }
         let mut sources = Vec::with_capacity(layers.len());
         for name in &layers {
-            let source = [
-                (TextureRole::Color, library),
-                (TextureRole::Data, data_library),
-            ]
-            .into_iter()
-            .find_map(|(role, lib)| {
+            let source = libraries.into_iter().find_map(|(role, lib)| {
                 let id = lib.id_of(name)?;
                 Some((role, id, lib.generation(id as usize)))
             });
             let Some(source) = source else {
-                return stub(self);
+                return Err(format!("{}: missing texture {name}", r.name));
             };
             sources.push(source);
-        }
-        let key = (r.texture.clone(), dimension);
-        if let Some(view) = self
-            .physical_texture_pools
-            .sampled_layers_view(&sources, dimension)
-            .or_else(|| {
-                let (role, id, generation) = sources[0];
-                let table = &self.gpu_texture_descriptors;
-                let desc = self.checked_texture_descriptor(role, id, generation)?;
-                if desc.slot_plus_one != 0 {
-                    return None;
-                }
-                table
-                    .indexed_pool(role)
-                    .sampled_view(desc.layer, &sources, dimension)
-            })
-        {
-            self.sg_user_textures.remove(&key);
-            return view;
-        }
-        if let Some((cached, _, view, _)) = self.sg_user_textures.get(&key) {
-            if cached == &sources {
-                return view.clone();
-            }
         }
         let assets: Vec<_> = sources
             .iter()
@@ -2747,11 +2691,38 @@ impl FrameResources {
                 (role, lib.asset(id as usize))
             })
             .collect();
-        let (texture, view, bytes) =
-            physical_texture_pools::assemble_sampled_view(device, queue, dimension, &assets);
+        let pool_key = physical_texture_pools::sampled_view_key(device, dimension, &assets)?;
+        binding.check(pool_key.format, dimension, 1, device.features())?;
+        let key = (r.texture.clone(), dimension);
+        if let Some(view) = self
+            .physical_texture_pools
+            .sampled_layers_view(&sources, dimension)
+            .or_else(|| {
+                let (role, id, generation) = sources[0];
+                let table = &self.gpu_texture_descriptors;
+                let desc = self.checked_texture_descriptor(role, id, generation)?;
+                if desc.slot_plus_one != 0 || assets.iter().any(|(_, a)| a.native.is_some()) {
+                    return None;
+                }
+                table
+                    .indexed_pool(role)
+                    .sampled_view(desc.layer, &sources, dimension)
+            })
+        {
+            self.sg_user_textures.remove(&key);
+            return Ok(view);
+        }
+        if let Some((cached, _, view, _)) = self.sg_user_textures.get(&key) {
+            if cached == &sources {
+                return Ok(view.clone());
+            }
+        }
+        let (texture, view, bytes) = physical_texture_pools::assemble_sampled_view(
+            device, queue, dimension, &assets, pool_key,
+        );
         self.sg_user_textures
             .insert(key, (sources, texture, view.clone(), bytes));
-        view
+        Ok(view)
     }
 
     fn user_white_view(
@@ -2802,6 +2773,13 @@ impl FrameResources {
                 })
             })
             .clone()
+    }
+
+    /// Explicit graph sampler presets reuse the very same GPU samplers as Surface.
+    /// Non-preset sampler declarations retain their historical linear behavior.
+    pub(crate) fn free_graph_sampler(&self, name: &str) -> &Sampler {
+        crate::shader_graph::SG_PRESETS.iter().position(|p| p.name == name)
+            .and_then(|i| self.sg_preset_samplers.get(i)).unwrap_or(&self.linear_sampler)
     }
 
     pub(crate) fn free_bindable<'a>(
@@ -6534,7 +6512,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         (
             cu,
             du,
-            cb + db + native.uploaded_bytes + desc.uploaded_bytes,
+            cb + db + native.uploaded_bytes + desc.uploaded_bytes + desc.generation_bytes,
             writes,
         )
     }

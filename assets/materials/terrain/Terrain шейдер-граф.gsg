@@ -40,42 +40,6 @@ nodes:
   - 172.06041
   kind: lerp
   preview_hidden: true
-- id: 6
-  pos:
-  - -457.44028
-  - -178.75981
-  kind: constant-texture
-  path: assets/textures/Tile/Albedo_00001_.png
-  clamp: false
-- id: 7
-  pos:
-  - -458.54337
-  - 557.82855
-  kind: constant-texture
-  path: assets/textures/Tile/Gropund_01_AlbedoTransparency.png
-  clamp: false
-- id: 8
-  pos:
-  - -682.0852
-  - 353.5625
-  kind: sampler-state
-  filter: linear
-  wrap: repeat
-  aniso: none
-- id: 9
-  pos:
-  - 102.292114
-  - 611.3725
-  kind: constant-texture
-  path: assets/textures/Tile/Gropund_02_AlbedoTransparency.png
-  clamp: false
-- id: 10
-  pos:
-  - 96.72055
-  - 488.60132
-  kind: constant-texture
-  path: assets/textures/Tile/Moss_03_BaseColor.png
-  clamp: false
 - id: 11
   pos:
   - 317.79272
@@ -91,7 +55,7 @@ nodes:
   - 122.6976
   - -112.302155
   kind: triplanar-texture
-  path: assets/textures/Tile/Gropund_01_AlbedoTransparency.png
+  path: ''
   clamp: false
   sampler:
     filter: trilinear
@@ -114,7 +78,7 @@ nodes:
   - 115.74398
   - 18.722536
   kind: triplanar-texture
-  path: assets/textures/Tile/Gropund_01_Normal.png
+  path: ''
   clamp: false
 - id: 17
   pos:
@@ -129,8 +93,8 @@ nodes:
   kind: multiply
 - id: 20
   pos:
-  - 747.3833
-  - -32.126465
+  - 828.62427
+  - -33.603596
   kind: clamp
   defaults:
     min: '0.5'
@@ -141,8 +105,152 @@ nodes:
   kind: subtract
   defaults:
     a: '1.0'
+- id: 22
+  pos:
+  - -425.6045
+  - -342.38635
+  kind: triplanar-texture
+  path: ''
+  clamp: false
+  sampler:
+    filter: trilinear
+    wrap: repeat
+    aniso: a16
+- id: 23
+  pos:
+  - -581.7052
+  - 184.30006
+  kind: triplanar-texture
+  path: ''
+  clamp: false
+  sampler:
+    filter: trilinear
+    wrap: repeat
+    aniso: a16
+  collapsed: true
+- id: 24
+  pos:
+  - -432.9668
+  - 424.2625
+  kind: triplanar-texture
+  path: ''
+  clamp: false
+  sampler:
+    filter: trilinear
+    wrap: repeat
+    aniso: a16
+- id: 25
+  pos:
+  - 18.634493
+  - 516.8073
+  kind: triplanar-texture
+  path: ''
+  clamp: false
+  sampler:
+    filter: trilinear
+    wrap: repeat
+    aniso: a16
+- id: 26
+  pos:
+  - 877.0701
+  - 466.9172
+  kind: split-vec3
+- id: 27
+  pos:
+  - -813.7905
+  - -33.9356
+  kind: sample-texture
+- id: 28
+  pos:
+  - -137.3024
+  - 787.6979
+  kind: sampler-state
+  filter: trilinear
+  wrap: repeat
+  aniso: a16
+- id: 29
+  pos:
+  - -137.3024
+  - 967.6979
+  kind: texture-asset-2d
+  path: assets/textures/Tile/Gropund_01_AlbedoTransparency.png
+  role: material-color
+- id: 30
+  pos:
+  - -144.25601
+  - 1278.7225
+  kind: texture-asset-2d
+  path: assets/textures/Tile/Gropund_01_Normal.png
+  role: material-color
+- id: 31
+  pos:
+  - -685.6045
+  - -342.38635
+  kind: sampler-state
+  filter: trilinear
+  wrap: repeat
+  aniso: a16
+- id: 32
+  pos:
+  - -685.6045
+  - 377.61365
+  kind: texture-asset-2d
+  path: assets/textures/Tile/Albedo_00001_.png
+  role: material-color
+- id: 33
+  pos:
+  - -841.7052
+  - 184.30006
+  kind: sampler-state
+  filter: trilinear
+  wrap: repeat
+  aniso: a16
+- id: 34
+  pos:
+  - -841.7052
+  - 724.30005
+  kind: texture-asset-2d
+  path: assets/textures/Tile/Ground067_4K-PNG_Color.png
+  role: material-color
+- id: 35
+  pos:
+  - -692.9668
+  - 964.2625
+  kind: sampler-state
+  filter: trilinear
+  wrap: repeat
+  aniso: a16
+- id: 36
+  pos:
+  - -692.9668
+  - 1144.2625
+  kind: texture-asset-2d
+  path: assets/textures/Tile/Moss_03_BaseColor.png
+  role: material-color
+- id: 37
+  pos:
+  - -241.36551
+  - 1596.8074
+  kind: sampler-state
+  filter: trilinear
+  wrap: repeat
+  aniso: a16
+- id: 38
+  pos:
+  - -241.36551
+  - 1776.8074
+  kind: texture-asset-2d
+  path: assets/textures/Tile/Gropund_02_AlbedoTransparency.png
+  role: material-color
+- id: 39
+  pos:
+  - -1073.7905
+  - -33.9356
+  kind: texture-asset-2d
+  path: assets/textures/Tile/Ground067_4K-PNG_Color.png
+  role: material-color
 edges:
-- from_node: 13
+- from_node: 12
   from_port: 0
   to_node: 1
   to_port: 0
@@ -158,11 +266,11 @@ edges:
   from_port: 0
   to_node: 4
   to_port: 0
-- from_node: 6
+- from_node: 22
   from_port: 0
   to_node: 5
   to_port: 0
-- from_node: 7
+- from_node: 23
   from_port: 0
   to_node: 5
   to_port: 1
@@ -170,27 +278,11 @@ edges:
   from_port: 0
   to_node: 5
   to_port: 2
-- from_node: 8
-  from_port: 0
-  to_node: 6
-  to_port: 1
-- from_node: 8
-  from_port: 0
-  to_node: 7
-  to_port: 1
-- from_node: 8
-  from_port: 0
-  to_node: 9
-  to_port: 1
-- from_node: 8
-  from_port: 0
-  to_node: 10
-  to_port: 1
 - from_node: 5
   from_port: 0
   to_node: 11
   to_port: 0
-- from_node: 10
+- from_node: 24
   from_port: 0
   to_node: 11
   to_port: 1
@@ -202,7 +294,7 @@ edges:
   from_port: 0
   to_node: 12
   to_port: 0
-- from_node: 9
+- from_node: 25
   from_port: 0
   to_node: 12
   to_port: 1
@@ -210,6 +302,18 @@ edges:
   from_port: 2
   to_node: 12
   to_port: 2
+- from_node: 28
+  from_port: 0
+  to_node: 13
+  to_port: 4
+- from_node: 29
+  from_port: 0
+  to_node: 13
+  to_port: 5
+- from_node: 30
+  from_port: 0
+  to_node: 16
+  to_port: 5
 - from_node: 21
   from_port: 0
   to_node: 18
@@ -222,7 +326,47 @@ edges:
   from_port: 0
   to_node: 20
   to_port: 0
-- from_node: 13
-  from_port: 3
+- from_node: 26
+  from_port: 0
   to_node: 21
   to_port: 1
+- from_node: 31
+  from_port: 0
+  to_node: 22
+  to_port: 4
+- from_node: 32
+  from_port: 0
+  to_node: 22
+  to_port: 5
+- from_node: 33
+  from_port: 0
+  to_node: 23
+  to_port: 4
+- from_node: 34
+  from_port: 0
+  to_node: 23
+  to_port: 5
+- from_node: 35
+  from_port: 0
+  to_node: 24
+  to_port: 4
+- from_node: 36
+  from_port: 0
+  to_node: 24
+  to_port: 5
+- from_node: 37
+  from_port: 0
+  to_node: 25
+  to_port: 4
+- from_node: 38
+  from_port: 0
+  to_node: 25
+  to_port: 5
+- from_node: 12
+  from_port: 0
+  to_node: 26
+  to_port: 0
+- from_node: 39
+  from_port: 0
+  to_node: 27
+  to_port: 2

@@ -287,31 +287,6 @@ pub fn param_value_ui(
     }
 }
 
-/// Один компонент хинта сэмплинга (Фильтр/Адрес UV/Анизотропия) — комбо.
-/// true — изменено.
-fn sampler_component<T: Copy + PartialEq>(
-    ui: &mut egui::Ui,
-    id_salt: egui::Id,
-    value: &mut T,
-    all: &[T],
-    label: impl Fn(T) -> &'static str,
-) -> bool {
-    let mut picked = *value;
-    egui::ComboBox::from_id_salt(id_salt)
-        .selected_text(label(*value))
-        .show_ui(ui, |ui| {
-            for v in all {
-                ui.selectable_value(&mut picked, *v, label(*v));
-            }
-        });
-    if picked != *value {
-        *value = picked;
-        true
-    } else {
-        false
-    }
-}
-
 /// Строки трансформ UV текстурного параметра (инспектор материала):
 /// «Тайлинг X/Y» и «Оффсет X/Y» — как Tiling/Offset у Unity. Только из
 /// material_ctx-вызовов (в Blackboard не выводить — окно графа по высоте
@@ -497,7 +472,7 @@ fn fn_signature_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool
                     {
                         *changed = true;
                     }
-                    if crate::sg_details::type_combo(
+                    if crate::sg_details::function_type_combo(
                         egui::Id::new(("sg_sig_in_ty", node.id, i)),
                         ui,
                         ty,
@@ -591,7 +566,7 @@ fn fn_signature_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool
                                 {
                                     *changed = true;
                                 }
-                                if crate::sg_details::type_combo(
+                                if crate::sg_details::function_output_type_combo(
                                     egui::Id::new(("sg_sig_out_ty", node.id, i)),
                                     ui,
                                     &mut pin.ty,

@@ -406,6 +406,59 @@ fn portal_marker_heading_and_motion_preserve_up() {
 }
 
 #[test]
+fn unified_sampler_world_collection_keeps_literal_asset_roles_in_nested_graph() {
+    use graphon_render::shader_graph::SgNodeKind::{TextureArrayAsset, TextureAsset2D};
+    use graphon_render::shader_graph::{SgNode, SgSubgraph, SgTextureObj};
+    use graphon_render::textures::TextureAsset;
+    let mut world = World::from_scene(&crate::scene::SceneData::empty());
+    let region = RegionId::new(1).unwrap();
+    let runtime = SimulationRuntime::new(world.project.alife, NpcDomain::default());
+    let mut session = SimulationSession::new(LivingWorld::new(runtime), region);
+    session.asset_keep = Some(AssetKeep::capture(&world));
+
+    let color_name = "textures/alife_flat";
+    let array_name = "textures/alife_stbn";
+    let flat = Arc::make_mut(&mut world.textures).push(color_name.into(), &[255; 4], 1, 1);
+    let mut scalar =
+        graphon_render::scalar_texture::ScalarTexture::from_r16_levels(1, 1, vec![vec![2, 1]])
+            .unwrap();
+    scalar.array = true;
+    let array = Arc::make_mut(&mut world.textures_data)
+        .push_asset(TextureAsset::from_scalar(array_name.into(), scalar));
+    let unused = "textures/alife_unrelated";
+    Arc::make_mut(&mut world.textures_data).push(unused.into(), &[255; 4], 1, 1);
+    let mut graph =
+        graphon_render::ShaderGraph::from_gsg_str("version: 3\nkind: surface\n").unwrap();
+    graph.nodes.push(SgNode::new(
+        2,
+        [0.; 2],
+        TextureAsset2D {
+            path: color_name.into(),
+            role: SgTextureObj::MaterialColor,
+        },
+    ));
+    graph.subgraphs.push(SgSubgraph {
+        id: 8,
+        name: "nested".into(),
+        nodes: vec![SgNode::new(
+            3,
+            [0.; 2],
+            TextureArrayAsset {
+                path: array_name.into(),
+                role: SgTextureObj::MaterialData,
+            },
+        )],
+        edges: vec![],
+    });
+    world.shader_graphs.insert(21, graph);
+    session.gc_pending = true;
+    session.collect_unused_assets(&mut world);
+    assert_eq!(world.textures.id_of(color_name), Some(flat));
+    assert_eq!(world.textures_data.id_of(array_name), Some(array));
+    assert!(world.textures_data.id_of(unused).is_none());
+}
+
+#[test]
 fn typed_asset_collection_keeps_referenced_textures_and_retires_unrelated_slots() {
     let mut world = World::from_scene(&crate::scene::SceneData::demo());
     // Isolate typed material dependencies from optional demo raw shaders.

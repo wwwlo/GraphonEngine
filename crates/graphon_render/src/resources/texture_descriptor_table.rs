@@ -3,7 +3,7 @@
 //! material/frame layouts also work without texture binding-array features.
 //! Each table begins with a header record containing the live logical count.
 //! Record (logical_id + 1) has four u32 fields:
-//!   slot_plus_one (0 => fallback), physical_base_layer, (extra_array_slices << 8) | format_code, mip_count.
+//!   slot_plus_one (0 => fallback), physical_base_layer, packed source shape/count/format, mip_count.
 
 use super::physical_texture_pools::{IndexedPool, PhysicalTexturePools, TextureRole};
 use std::{
@@ -19,6 +19,9 @@ use wgpu::{
 };
 
 pub const DESC_BYTES: u64 = 16;
+const GENERATION_BYTES: u64 = 8;
+const ARRAY_SHAPE_BIT: u32 = 1 << 30;
+const EXTRA_SLICE_MASK: u32 = 0x3fff_ff00;
 
 /// Reserve the existing 32 sampled textures and account for both Frame and
 /// Post/Sky in a single pipeline. Shadow has the highest starting binding.
@@ -84,12 +87,17 @@ impl GpuTextureDescriptor {
         self.format & 0xff
     }
 
+    /// Bit 31 identifies compound grass (whose companion ID may use bit 30).
+    pub fn is_2d_array(self) -> bool {
+        self.format & 0xc000_0000 == ARRAY_SHAPE_BIT
+    }
+
     /// Number of valid planes starting at `layer` in the bound native pool.
     pub fn slice_count(self) -> u32 {
         if self.grass_binding().is_some() {
             1
         } else {
-            (self.format >> 8) + 1
+            ((self.format & EXTRA_SLICE_MASK) >> 8) + 1
         }
     }
 
@@ -283,6 +291,7 @@ fn record_for(
     slots: &[u32],
 ) -> GpuTextureDescriptor {
     let grass = pools.grass_pair(role, index);
+    let source_array = pools.native_scalar_array_shape(role, index);
     let unavailable = GpuTextureDescriptor {
         format: 255,
         ..Default::default()
@@ -292,10 +301,14 @@ fn record_for(
             let mut record = GpuTextureDescriptor {
                 slot_plus_one: slot as u32 + 1,
                 layer: loc.layer,
-                // Low 8 bits: format. Upper 24: number of *additional* slices.
-                // All pre-array descriptors retain their original bit pattern.
+                // Shape is authored, not inferred from pool width: layerCount=1 is still D2Array.
                 format: texture_format_code(loc.format)
-                    | ((pools.slices_per_asset(loc.pool) - 1) << 8),
+                    | ((pools.slices_per_asset(loc.pool) - 1) << 8)
+                    | if source_array == Some(true) {
+                        ARRAY_SHAPE_BIT
+                    } else {
+                        0
+                    },
                 mips: loc.mip_count,
             };
             if let Some((mode, companion)) = grass {
@@ -324,7 +337,8 @@ fn record_for(
             return record;
         }
     }
-    if grass.is_some() {
+    if grass.is_some() || source_array.is_some() {
+        // Missing native data must not masquerade as an ordinary indexed RGBA image.
         return unavailable;
     }
     GpuTextureDescriptor {
@@ -370,7 +384,9 @@ fn compact_fallback_records(records: &mut [GpuTextureDescriptor]) -> u32 {
 fn make_buffer(device: &Device, name: &'static str, capacity: usize) -> Buffer {
     device.create_buffer(&BufferDescriptor {
         label: Some(name),
-        size: capacity.max(1) as u64 * DESC_BYTES,
+        // Keep the existing 16-byte address ABI. The tail packs two u64
+        // generations per descriptor-sized word, indexed by logical ID.
+        size: capacity.max(2) as u64 * (DESC_BYTES + GENERATION_BYTES),
         usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
@@ -379,6 +395,8 @@ fn make_buffer(device: &Device, name: &'static str, capacity: usize) -> Buffer {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DescriptorSyncStats {
     pub buffer_writes: u32,
+    pub generation_writes: u32,
+    pub generation_bytes: u64,
     pub remapped: bool,
     pub resized: bool,
     pub uploaded_bytes: u64,
@@ -387,13 +405,31 @@ pub struct DescriptorSyncStats {
     pub fallback_count: usize,
 }
 
+fn write_generations(
+    queue: &Queue,
+    buffer: &Buffer,
+    capacity: usize,
+    first: usize,
+    generations: &[u64],
+    stats: &mut DescriptorSyncStats,
+) {
+    let offset = capacity as u64 * DESC_BYTES + first as u64 * GENERATION_BYTES;
+    let bytes = bytemuck::cast_slice(generations);
+    queue.write_buffer(buffer, offset, bytes);
+    stats.generation_writes += 1;
+    stats.generation_bytes += bytes.len() as u64;
+}
+
 fn update_records(
     device: &Device,
     queue: &Queue,
     buffer: &mut Buffer,
     capacity: &mut usize,
     previous: &mut Vec<GpuTextureDescriptor>,
-    next: Vec<GpuTextureDescriptor>,
+    mut next: Vec<GpuTextureDescriptor>,
+    generations: &mut Vec<u64>,
+    pools: &PhysicalTexturePools,
+    role: TextureRole,
     label: &'static str,
     stats: &mut DescriptorSyncStats,
 ) {
@@ -401,7 +437,18 @@ fn update_records(
         *capacity = next.len().next_power_of_two();
         *buffer = make_buffer(device, label, *capacity);
         previous.clear();
+        generations.clear();
         stats.bind_group_rebuilt = true;
+    }
+    next[0].layer = *capacity as u32;
+    let current: Vec<_> = (0..next.len() - 1)
+        .map(|id| pools.logical_generation(role, id))
+        .collect();
+    if current != *generations {
+        if !current.is_empty() {
+            write_generations(queue, buffer, *capacity, 0, &current, stats);
+        }
+        *generations = current;
     }
     let size = next.len().max(previous.len());
     let mut first = None;
@@ -442,6 +489,8 @@ fn views_for_slots<'a>(
 pub struct GpuTextureDescriptorTable {
     enabled: bool,
     material_enabled: bool,
+    color_generations: Vec<u64>,
+    data_generations: Vec<u64>,
     color_entries: Vec<GpuTextureDescriptor>,
     data_entries: Vec<GpuTextureDescriptor>,
     color_buffer: Buffer,
@@ -536,6 +585,8 @@ impl GpuTextureDescriptorTable {
             material_enabled,
             color_entries: Vec::new(),
             data_entries: Vec::new(),
+            color_generations: Vec::new(),
+            data_generations: Vec::new(),
             color_buffer: make_buffer(device, "GPU color descriptors", 4),
             data_buffer: make_buffer(device, "GPU data descriptors", 4),
             color_capacity: 4,
@@ -821,6 +872,9 @@ impl GpuTextureDescriptorTable {
             &mut self.color_capacity,
             &mut self.color_entries,
             color_entries,
+            &mut self.color_generations,
+            pools,
+            TextureRole::Color,
             "GPU color descriptors",
             &mut stats,
         );
@@ -831,6 +885,9 @@ impl GpuTextureDescriptorTable {
             &mut self.data_capacity,
             &mut self.data_entries,
             data_entries,
+            &mut self.data_generations,
+            pools,
+            TextureRole::Data,
             "GPU data descriptors",
             &mut stats,
         );
@@ -988,11 +1045,12 @@ impl GpuTextureDescriptorTable {
         self.color_coverage = next_color_coverage;
         self.data_coverage = next_data_coverage;
         let mut stats = DescriptorSyncStats::default();
-        for (role, ids, entries, slots, buffer) in [
+        for (role, ids, entries, generations, slots, buffer) in [
             (
                 TextureRole::Color,
                 color_ids,
                 &mut self.color_entries,
+                &mut self.color_generations,
                 &self.color_slots,
                 &self.color_buffer,
             ),
@@ -1000,6 +1058,7 @@ impl GpuTextureDescriptorTable {
                 TextureRole::Data,
                 data_ids,
                 &mut self.data_entries,
+                &mut self.data_generations,
                 &self.data_slots,
                 &self.data_buffer,
             ),
@@ -1007,6 +1066,19 @@ impl GpuTextureDescriptorTable {
             for &id in ids {
                 if id >= entries.len().saturating_sub(1) {
                     continue;
+                }
+                // ID reuse can leave every address field unchanged.
+                let generation = pools.logical_generation(role, id);
+                if generations[id] != generation {
+                    generations[id] = generation;
+                    write_generations(
+                        queue,
+                        buffer,
+                        entries[0].layer as usize,
+                        id,
+                        &generations[id..=id],
+                        &mut stats,
+                    );
                 }
                 let mut next = record_for(pools, role, id, slots);
                 let old = &mut entries[id + 1];
@@ -1044,6 +1116,94 @@ impl GpuTextureDescriptorTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unified_sampler_descriptor_keeps_one_layer_array_distinct_from_d2() {
+        for slices in [1u32, 2, 256] {
+            let d = GpuTextureDescriptor {
+                format: 0x4000_0000 | (slices - 1) << 8 | 15,
+                ..Default::default()
+            };
+            assert!(d.is_2d_array());
+            assert_eq!(d.slice_count(), slices);
+            assert_eq!(d.format_code(), 15);
+        }
+        let d = GpuTextureDescriptor {
+            format: 15,
+            ..Default::default()
+        };
+        assert!(!d.is_2d_array());
+        let mut grass = GpuTextureDescriptor {
+            format: 13,
+            ..Default::default()
+        };
+        assert!(grass.set_grass_binding(crate::textures::GrassMode::Ga24, (1 << 22) + 1));
+        assert!(
+            !grass.is_2d_array(),
+            "high companion ID is not a D2Array shape"
+        );
+        assert_eq!(grass.slice_count(), 1);
+    }
+
+    #[test]
+    #[ignore = "hardware material descriptor table and R16 native pool"]
+    fn unified_sampler_single_layer_native_shape_survives_pool_sharing_and_replacement() {
+        use crate::scalar_texture::ScalarTexture;
+        use crate::textures::{TextureAsset, TextureLibrary};
+        let adapter =
+            pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))
+                .unwrap();
+        assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: wgpu::Features::TEXTURE_FORMAT_16BIT_NORM,
+            required_limits: graphon_gfx::desktop_limits(&adapter),
+            ..Default::default()
+        }))
+        .unwrap();
+        let asset = |name: &str, array: bool| {
+            let mut s = ScalarTexture::from_r16_levels(1, 1, vec![vec![0x34, 0x12]]).unwrap();
+            s.array = array;
+            TextureAsset::from_scalar(name.into(), s)
+        };
+        let empty = TextureLibrary::with_white_layer();
+        let mut lib = TextureLibrary::with_white_layer();
+        let array = lib.push_asset(asset("frames", true));
+        let flat = lib.push_asset(asset("height", false));
+        let mut pools = PhysicalTexturePools::default();
+        let role = TextureRole::Data;
+        pools.sync(&device, &queue, &empty, &lib);
+        let loc = pools.location(role, array).unwrap();
+        let other = pools.location(role, flat).unwrap();
+        assert_eq!(
+            loc.pool, other.pool,
+            "identical physical storage must not consume extra view slots"
+        );
+        let p = [loc.pool];
+        let fetch = |pool: &PhysicalTexturePools, id, slots: &[u32]| {
+            record_for(pool, role, id as usize, slots)
+        };
+        let a = fetch(&pools, array, &p);
+        assert!(a.is_2d_array());
+        assert_eq!((a.format_code(), a.slice_count()), (15, 1));
+        assert!(!fetch(&pools, flat, &p).is_2d_array());
+        for id in [array, flat] {
+            let evicted = fetch(&pools, id, &[]);
+            assert_eq!(
+                (evicted.format, evicted.mips, evicted.slot_plus_one),
+                (255, 0, 0)
+            );
+        }
+        let old = lib.generation(array as usize);
+        lib.set_graph_asset(asset("frames", false));
+        pools.sync(&device, &queue, &empty, &lib);
+        assert_ne!(old, lib.generation(array as usize));
+        assert_eq!(
+            pools.location(role, array).unwrap(),
+            loc,
+            "shape-only reimport keeps allocation"
+        );
+        assert!(!fetch(&pools, array, &p).is_2d_array());
+    }
 
     #[test]
     fn grass_pair_descriptor_roundtrip_preserves_native_format() {
@@ -1662,6 +1822,7 @@ mod tests {
             &sampler,
         );
         assert_eq!(dirty.uploaded_bytes, 0);
+        assert_eq!(dirty.generation_bytes, GENERATION_BYTES);
         assert_eq!(dirty.buffer_writes, 0);
         assert!(!dirty.bind_group_rebuilt);
         assert_eq!(dirty.native_count, stats.native_count);

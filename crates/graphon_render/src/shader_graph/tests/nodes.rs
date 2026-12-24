@@ -2574,22 +2574,34 @@ fn triplanar_texture_input_overrides_legacy_path_and_uses_typed_roles() {
             code
         };
         let src = generate(&static_asset);
-        assert!(src.contains(&format!(
-            "let sg2_0 = {helper}(material_data_tex, material_sampler_clamp, 13, in.world, in.normal, 2.0, 4.0"
-        )));
+        let primitive = if mip == SgMipMode::Lod {
+            "sg_resource_sample_level"
+        } else {
+            "sg_resource_sample_grad"
+        };
+        let line = src
+            .lines()
+            .find(|line| line.contains("let sg2_0 ="))
+            .unwrap();
+        assert_eq!(
+            line.matches(&format!(
+                "{primitive}(sg_resource_ref_2d(13u, 1u), material_sampler_clamp,"
+            ))
+            .count(),
+            3
+        );
+        assert!(line.contains("sg_resource_projection(") && line.contains("(in.world * 2.0).zy"));
         graph.nodes.iter_mut().find(|n| n.id == 3).unwrap().kind =
             SgNodeKind::TextureAssetParameter {
                 name: "Map".into(),
                 legacy_clamp: None,
             };
         let src = generate(&graph);
-        for tex in ["material_tex", "material_data_tex"] {
-            assert!(src.contains(&format!(
-                "{helper}({tex}, material_sampler_clamp, min(i32(sg_params.data[0].x + 0.5)"
-            )));
-        }
-        assert!(src.contains("sg_params.data[0].y > 0.5"));
-        assert!(src.contains("sg_params.data[0].z < 0.5"));
+        let line = src
+            .lines()
+            .find(|line| line.contains("let sg2_0 ="))
+            .unwrap();
+        assert_eq!(line.matches(&format!("{primitive}(sg_resource_parameter(sg_params.data[0], false), material_sampler_clamp,")).count(), 3);
         graph.edges.retain(|e| e.to_node != 4);
         let disconnected = generate(&graph);
         assert!(disconnected.contains(&format!(
@@ -2627,7 +2639,7 @@ fn sample_texture_asset_2d_role_lod_legacy_and_wgsl() {
     validate_wgsl(&src).unwrap();
     assert!(
         src.contains(
-            "textureSampleLevel(material_data_tex, material_sampler, vec2f(0.25, 0.25), 13, 1.0)"
+            "sg_resource_sample_level(sg_resource_ref_2d(13u, 1u), material_sampler, vec2f(0.25, 0.25), 1.0)"
         ),
         "{src}"
     );
@@ -2670,8 +2682,7 @@ fn sample_texture_asset_parameter_override_uses_same_graph_and_checks_shape() {
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(
-        src.contains("textureSampleLevel(material_tex")
-            && src.contains("textureSampleLevel(material_data_tex")
+        src.contains("sg_resource_sample_level(sg_resource_parameter(sg_params.data[0], false), material_sampler,")
     );
     let mut lookup = |path: &str| match path {
         "textures/default.ktx2" => Some((3, false)),
@@ -2767,6 +2778,9 @@ fn migrated_texture_property_preserves_legacy_sampler_and_missing_fallback() {
     assert!(sample_lines(&legacy_src)
         .iter()
         .all(|l| l.contains("material_sampler_clamp")));
+    assert!(sample_lines(&newer_src)
+        .iter()
+        .all(|l| l.contains("sg_resource_sample_level(sg_resource_parameter(")));
     assert_eq!(
         sample_lines(&legacy_src),
         sample_lines(&newer_src),
@@ -2777,16 +2791,8 @@ fn migrated_texture_property_preserves_legacy_sampler_and_missing_fallback() {
 #[test]
 fn legacy_texture_migration_preserves_surface_repo_graphs() {
     for (yaml, expected) in [
-        (
-            include_str!("../../../../../assets/materials/Tile/tile_blend.gsg"),
-            6,
-        ),
-        (
-            include_str!(
-                "../../../../../assets/shader_graphs/examples/example_foliage_surface.gsg"
-            ),
-            1,
-        ),
+        (include_str!("fixtures/p1/tile_blend.gsg"), 6),
+        (include_str!("fixtures/p1/example_foliage_surface.gsg"), 1),
     ] {
         let old = ShaderGraph::from_gsg_str(yaml).unwrap();
         let old_src = fragment_source(MESH_WGSL, Some(&old)).unwrap();
@@ -2912,4 +2918,63 @@ edges:
     assert!(!yaml.contains("consts:"));
     let reloaded = ShaderGraph::from_gsg_str(&yaml).unwrap();
     assert_eq!(reloaded.to_gsg_string().unwrap(), yaml);
+}
+
+#[test]
+fn unified_sampler_height_uses_typed_input_in_every_mip_mode() {
+    for &mip in SgMipMode::ALL {
+        let n = SgNodeKind::NormalFromHeight { mip };
+        let ports = n.inputs();
+        assert_eq!(ports.last().unwrap().name, "texture", "{mip:?}");
+        assert_eq!(ports.last().unwrap().ty, SgType::TextureAsset2D);
+        assert_eq!(n.texture_asset_input(), Some(ports.len() - 1));
+        assert_eq!(ports[3].name, "sampler");
+    }
+}
+
+#[test]
+fn unified_sampler_array_is_typed_and_index_is_not_material_layer() {
+    let source = r#"version: 3
+kind: surface
+name: Array index
+nodes:
+  - {id: 1, kind: surface-output, pos: [0, 0]}
+  - {id: 2, kind: sample-texture-array, mip: lod, pos: [0, 0], defaults: {index: '3.0', lod: '0.5'}}
+  - {id: 3, kind: texture-array-asset, path: textures/noise.ktx2, pos: [0, 0]}
+edges:
+  - {from_node: 3, from_port: 0, to_node: 2, to_port: 0}
+  - {from_node: 2, from_port: 0, to_node: 1, to_port: 0}
+"#;
+    let mut g = ShaderGraph::from_gsg_str(source).unwrap();
+    let ports = g.nodes[1].kind.inputs();
+    assert_eq!(
+        ports.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["texture", "uv", "index", "sampler", "lod"]
+    );
+    super::super::params::bake_texture_refs(&mut g, &mut |_, _| Some((81, Some(1234))));
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    assert!(src.contains("sg_resource_array_level("));
+    assert!(src.contains("81u") && src.contains("1234u"));
+    validate_wgsl(&src).unwrap();
+}
+
+#[test]
+fn unified_sampler_blackboard_pins_full_generation_and_role_without_changing_page_size() {
+    let g = sample_texture_with_object("kind: texture-asset-parameter, name: Map", "default");
+    let run = |generation: u64| {
+        super::super::params::params_page_with_texture_identities(
+            &g,
+            &mut |_| Some((17, true)),
+            &Default::default(),
+            &mut |id, data, array| (id == 17 && data && !array).then_some(generation),
+        )
+    };
+    assert!(g.params_use());
+    let a = run(0xff00_1122_aa00_0011);
+    let b = run(0xaa00_1122_aa00_0011);
+    assert_eq!(a.0[0], 17.0);
+    assert_eq!(a.0[1], 1.25);
+    assert_eq!(a.0[2].to_bits(), 0xaa00_0011);
+    assert_eq!(a.0[3].to_bits(), 0xff00_1122);
+    assert_ne!(a.2, b.2, "ABA must invalidate draw snapshot");
 }

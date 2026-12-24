@@ -39,15 +39,51 @@ pub(crate) fn supports_fill_matched_depth(
                 Node::SurfaceOutput
                     | Node::ConstantTexture { .. }
                     | Node::BakedTexture { .. }
+                    | Node::TextureAsset2D { .. }
+                    | Node::BakedTextureAsset2D { .. }
                     | Node::SamplerState { .. }
                     | Node::ParamScalar { .. }
                     | Node::Remap
                     | Node::Power
                     | Node::Multiply
-            ) && node
-                .defaults
+            ) || directed_literal_sample(graph, node)
+        })
+        && graph.nodes.iter().all(|node| {
+            node.defaults
                 .values()
                 .all(|value| value.trim().parse::<f32>().is_ok_and(f32::is_finite))
+        })
+}
+
+// A newly split literal/sample pair is the same local-only expression as
+// the old ConstantTexture. No arbitrary function, resource or property can
+// gain the audited Fill/Forward depth shortcut through this check.
+fn directed_literal_sample(
+    graph: &crate::shader_graph::ShaderGraph,
+    node: &crate::shader_graph::SgNode,
+) -> bool {
+    use crate::shader_graph::SgNodeKind as K;
+    if !matches!(node.kind, K::SampleTexture { .. }) {
+        return false;
+    }
+    let Some(pin) = node.kind.texture_asset_input() else {
+        return false;
+    };
+    let mut wires = graph
+        .edges
+        .iter()
+        .filter(|e| e.to_node == node.id && e.to_port == pin as u32);
+    let Some(wire) = wires.next() else {
+        return false;
+    };
+    wire.from_port == 0
+        && wires.next().is_none()
+        && graph.nodes.iter().any(|source| {
+            source.id == wire.from_node
+                && matches!(
+                    source.kind,
+                    K::TextureAsset2D { .. } | K::BakedTextureAsset2D { .. }
+                )
         })
 }
 
@@ -418,6 +454,12 @@ mod fill_depth_tests {
             ShaderGraph::from_gsg_str(include_str!("../../../../assets/Grass/SpeedTree.gsg"))
                 .unwrap();
         assert!(accepts(&grass));
+        let mut migrated = grass.clone();
+        crate::shader_graph::migrate_legacy_textures(&mut migrated).unwrap();
+        assert!(
+            accepts(&migrated),
+            "split literal sample keeps the established depth-fill shortcut"
+        );
         grass.nodes[0]
             .defaults
             .insert("alpha".into(), "screen_depth(in.pos.xy)".into());

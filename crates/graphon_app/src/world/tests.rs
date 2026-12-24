@@ -6411,7 +6411,8 @@ fn sg_texture_param_override_changes_layer_in_extract() {
         .iter()
         .find(|g| g.uid == suid && g.params_page[0] == tex_a as f32)
         .expect("запись графа со слоем текстуры A");
-    assert_eq!(entry_a.params_page[1], 0.0, "цветная библиотека — не data");
+    assert_eq!(entry_a.params_page[1].floor(), 0.0, "цветная библиотека — не data");
+    assert_eq!(entry_a.params_page[1].fract(), 0.25, "typed Texture2D tag");
     // Рисуемая секция объекта несёт страницу именно этой записи.
     let key_a = snap_a.instances[0].material.sg_params_key;
     assert_ne!(key_a, 0, "ключ секции с текстурой ненулевой");
@@ -7426,4 +7427,165 @@ fn ycocg_is_an_independent_persisted_gi_mode() {
     reopened.apply_render_prefs(&serde_yaml_ng::from_str(&saved).unwrap());
     assert_eq!(reopened.gi_mode,m);
     assert!(reopened.extract(1.0,50.0,0.1,80.0).ssrtgi_ycocg_enabled);
+}
+
+#[test]
+fn unified_sampler_world_reopens_array_asset_and_revalidates_reimport() {
+    let dir = TempDir::new("unified_array");
+    let path = dir.0.join("density.ktx2");
+    let key = path.to_string_lossy().replace('\\', "/");
+    let write = |layer_count: u32, values: &[u8]| {
+        let bytes =
+            crate::blue_noise::codec::encode_scalar_ktx2(1, 1, layer_count, 2, values).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+    };
+    write(2, &[0x34, 0x12, 0xcd, 0xab]);
+
+    let graph_path = dir.0.join("array.gsg");
+    let graph_yaml = format!(r#"version: 3
+kind: surface
+name: array
+params:
+  - {{name: frames, default: {{path: '{key}'}}}}
+nodes:
+  - {{id: 1, pos: [0,0], kind: texture-array-asset, path: '{key}', role: material-data}}
+  - {{id: 2, pos: [256,0], kind: surface-output}}
+  - {{id: 3, pos: [0,64], kind: texture-array-parameter, name: frames}}
+  - {{id: 4, pos: [128,64], kind: sample-texture-array, mip: lod}}
+edges:
+  - {{from_node: 3, from_port: 0, to_node: 4, to_port: 0}}
+  - {{from_node: 4, from_port: 0, to_node: 2, to_port: 0}}
+"#);
+    std::fs::write(&graph_path, graph_yaml).unwrap();
+    let mut world = World::from_scene(&crate::scene::SceneData::empty());
+    let uid = world
+        .load_shader_graph(graph_path.to_str().unwrap())
+        .expect("open array graph");
+    let id = world
+        .textures_data
+        .id_of(&key)
+        .expect("native scalar array registered with authored role");
+    let lib = &world.textures_data;
+    let original = lib.asset(id as usize);
+    assert!(
+        !original.has_cpu_pixels(),
+        "array registration must not manufacture RGBA"
+    );
+    let image = original.scalar.as_ref().expect("native scalar payload");
+    assert_eq!(
+        (image.array, image.layers, image.levels[0].as_slice()),
+        (true, 2, [0x34, 0x12, 0xcd, 0xab].as_slice())
+    );
+
+    // Inspect the serialized baked node rather than WGSL internals. This checks both
+    // identity fields supplied by the editor's real graph-loading/snapshot flow.
+    let baked = |w: &World| {
+        let graph = w.bake_graph(&w.shader_graphs[&uid]);
+        serde_yaml_ng::to_value(&graph.nodes[0].kind).unwrap()
+    };
+    let param_entry = |w: &World| {
+        w.sg_frame_entries(std::iter::once((uid, Default::default())))
+            .pop()
+            .unwrap()
+    };
+    let param_generation = |entry: &graphon_render::SgFrameGraph| {
+        u64::from(entry.params_page[2].to_bits())
+            | (u64::from(entry.params_page[3].to_bits()) << 32)
+    };
+    let before_params = param_entry(&world);
+    let meta_data_role = crate::texture_import::is_data_map(&key);
+    let param_lib = if meta_data_role {
+        &world.textures_data
+    } else {
+        &world.textures
+    };
+    let param_id = param_lib.id_of(&key).expect("Blackboard default restored");
+    assert_eq!(before_params.params_page[0], param_id as f32);
+    assert_eq!(
+        param_generation(&before_params),
+        param_lib.generation(param_id as usize)
+    );
+    let before = baked(&world);
+    assert_eq!(before["kind"].as_str(), Some("baked-texture-array-asset"));
+    assert_eq!(before["layer"].as_u64(), Some(u64::from(id)));
+    let generation = lib.generation(id as usize);
+    assert_eq!(before["generation"].as_u64(), Some(generation));
+
+    // layerCount=1 still denotes a real array in KTX2.
+    write(1, &[0x78, 0x56]);
+    world
+        .reimport_texture(&dir.0, "density.ktx2", &path)
+        .unwrap();
+    let updated = baked(&world);
+    let updated_params = param_entry(&world);
+    assert_eq!(updated_params.params_page[0], param_id as f32);
+    assert_ne!(
+        before_params.params_key, updated_params.params_key,
+        "same logical ID but new generation must change the material page"
+    );
+    assert_eq!(updated["layer"].as_u64(), Some(u64::from(id)));
+    let new_generation = world.textures_data.generation(id as usize);
+    assert_ne!(generation, new_generation);
+    assert_eq!(updated["generation"].as_u64(), Some(new_generation));
+
+    // layerCount=0 is D2, not a compatible one-slice array.
+    write(0, &[0xad, 0xde]);
+    world
+        .reimport_texture(&dir.0, "density.ktx2", &path)
+        .unwrap();
+    let incompatible = baked(&world);
+    assert_eq!(
+        param_generation(&param_entry(&world)),
+        0,
+        "wrong shape must not capture a generation"
+    );
+    assert_eq!(
+        incompatible["layer"].as_u64(),
+        Some(u64::from(graphon_render::textures::MISSING_TEXTURE_LAYER))
+    );
+    assert!(incompatible["generation"].as_u64().unwrap_or_default() == 0);
+    assert_ne!(
+        updated_params.params_key,
+        param_entry(&world).params_key,
+        "new incompatible shape cannot keep the previous parameter page"
+    );
+    assert!(world
+        .load_named_material_texture_2d_array(&key, true)
+        .is_err());
+    assert!(world.load_named_material_texture_2d(&key, true).is_ok());
+}
+
+#[test]
+fn unified_sampler_world_picker_loads_only_selected_r8_array() {
+    let dir = TempDir::new("unified_r8_picker");
+    let path = dir.0.join("r8_frames.ktx2");
+    let unselected = dir.0.join("unselected.ktx2");
+    let key = path.to_string_lossy().replace('\\', "/");
+    let other = unselected.to_string_lossy().replace('\\', "/");
+    let bytes = crate::blue_noise::codec::encode_scalar_ktx2(1, 1, 2, 1, &[19, 227]).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    std::fs::write(&unselected, &bytes).unwrap();
+    let mut world = World::from_scene(&crate::scene::SceneData::empty());
+    let initial = world.textures.len();
+    assert!(world.load_named_material_texture_2d(&key, false).is_err());
+    assert_eq!(
+        world.textures.len(),
+        initial,
+        "rejected shape cannot create a material slot"
+    );
+    world
+        .load_named_material_texture_2d_array(&key, false)
+        .unwrap();
+    let id = world.textures.id_of(&key).unwrap();
+    assert!(world.textures.id_of(&other).is_none());
+    assert!(world.textures_data.id_of(&key).is_none());
+    let asset = world.textures.asset(id as usize);
+    assert!(!asset.has_cpu_pixels());
+    let image = asset.scalar.as_ref().unwrap();
+    assert_eq!(image.levels[0], [19, 227]);
+    assert!(world.textures.material_shape_generation(id, true).is_some());
+    assert!(world
+        .textures
+        .material_shape_generation(id, false)
+        .is_none());
 }

@@ -193,6 +193,39 @@ fn collect_typed_material_helper_calls(
                 let Some(name) = module.functions[*target].name.as_deref() else {
                     continue;
                 };
+                // Logical value handles have no image argument to specialize.
+                // Identify the call via Naga so definitions and comments stay intact.
+                let marker = match (name, arguments.len()) {
+                    ("sg_resource_valid_2d", 1) => Some(("graphon_checked_valid_2d", false)),
+                    ("sg_resource_ref_2d", 2) => Some(("graphon_checked_ref_2d", false)),
+                    ("sg_resource_sample_level", 4) => Some(("graphon_checked_sample_level", true)),
+                    ("sg_resource_array_level", 5) => Some(("graphon_checked_array_level", true)),
+                    ("sg_resource_array_grad", 6) => Some(("graphon_checked_array_grad", true)),
+                    ("sg_resource_sample_grad", 5) => Some(("graphon_checked_sample_grad", true)),
+                    _ => None,
+                };
+                if let Some((replacement, sample)) = marker {
+                    let span = function.expressions.get_span(*result).to_range()?;
+                    if !source.get(span.clone())?.starts_with(name) {
+                        return None;
+                    }
+                    let end = span.start + name.len();
+                    edits.push(NagaSourceEdit {
+                        range: span.start..end,
+                        replacement: replacement.into(),
+                    });
+                    if sample {
+                        let open = wgsl_call_open(source, end)?;
+                        let color = bindings.color.as_ref()?;
+                        let data = bindings.data.as_ref()?;
+                        edits.push(NagaSourceEdit {
+                            range: open + 1..open + 1,
+                            replacement: format!("{color}, {data}, "),
+                        });
+                    }
+                    rewritten += 1;
+                    continue;
+                }
                 let Some((replacement, arity)) = engine_helper(name) else {
                     continue;
                 };
@@ -1037,7 +1070,9 @@ fn fs() -> @location(0) vec4f {
             texture: "procedural-native-color".into(),
             imported: false,
         };
-        let single = resources.user_texture_view(&device, &queue, &user, &colors, &data);
+        let single = resources
+            .user_texture_view(&device, &queue, &user, &colors, &data)
+            .unwrap();
         assert_eq!(
             single.texture().format(),
             wgpu::TextureFormat::Rgba8UnormSrgb
@@ -1045,7 +1080,9 @@ fn fs() -> @location(0) vec4f {
         assert_eq!(resources.material_texture_memory().graph_assembly_bytes, 0);
         user.ty = "texture_cube<f32>".into();
         user.texture = vec![user.texture; 6].join(";");
-        let cube = resources.user_texture_view(&device, &queue, &user, &colors, &data);
+        let cube = resources
+            .user_texture_view(&device, &queue, &user, &colors, &data)
+            .unwrap();
         assert_eq!(cube.texture().depth_or_array_layers(), 6);
         assert_eq!(
             resources.material_texture_memory().graph_assembly_bytes,
@@ -1257,7 +1294,7 @@ fn fs() -> @location(0) vec4f {
         };
         assert_eq!(
             uploaded_bytes,
-            mip_bytes(color_asset) + mip_bytes(data_asset)
+            mip_bytes(color_asset) + mip_bytes(data_asset) + 2 * size_of::<u64>() as u64
         );
         assert_eq!(
             resources

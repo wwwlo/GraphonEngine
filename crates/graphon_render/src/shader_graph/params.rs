@@ -119,6 +119,23 @@ pub fn bake_texture_assets(
     graph: &mut ShaderGraph,
     resolve: &mut dyn FnMut(&str, SgTextureObj) -> Option<u32>,
 ) -> Vec<String> {
+    bake_texture_refs(graph, &mut |path, role| {
+        resolve(path, role).map(|id| (id, None))
+    })
+}
+
+/// Capture both halves of runtime identity when baking the frame snapshot.
+pub fn bake_texture_refs(
+    graph: &mut ShaderGraph,
+    resolve: &mut dyn FnMut(&str, SgTextureObj) -> Option<(u32, Option<u64>)>,
+) -> Vec<String> {
+    bake_texture_refs_checked(graph, &mut |path, role, _| resolve(path, role))
+}
+
+pub fn bake_texture_refs_checked(
+    graph: &mut ShaderGraph,
+    resolve: &mut dyn FnMut(&str, SgTextureObj, bool) -> Option<(u32, Option<u64>)>,
+) -> Vec<String> {
     let mut missing = Vec::new();
     for node in graph.nodes.iter_mut().chain(
         graph
@@ -126,13 +143,28 @@ pub fn bake_texture_assets(
             .iter_mut()
             .flat_map(|group| &mut group.nodes),
     ) {
-        if let SgNodeKind::TextureAsset2D { path, role } = &node.kind {
-            let layer = resolve(path, *role).unwrap_or_else(|| {
-                missing.push(path.clone());
-                crate::textures::MISSING_TEXTURE_LAYER
-            });
-            node.kind = SgNodeKind::BakedTextureAsset2D { layer, role: *role };
-        }
+        let (path, role, array) = match &node.kind {
+            SgNodeKind::TextureAsset2D { path, role } => (path, *role, false),
+            SgNodeKind::TextureArrayAsset { path, role } => (path, *role, true),
+            _ => continue,
+        };
+        let (layer, generation) = resolve(path, role, array).unwrap_or_else(|| {
+            missing.push(path.clone());
+            (crate::textures::MISSING_TEXTURE_LAYER, None)
+        });
+        node.kind = if array {
+            SgNodeKind::BakedTextureArrayAsset {
+                layer,
+                role,
+                generation,
+            }
+        } else {
+            SgNodeKind::BakedTextureAsset2D {
+                layer,
+                role,
+                generation,
+            }
+        };
     }
     missing
 }
@@ -160,8 +192,9 @@ fn fill_param_rows(
     params: &[SgParam],
     resolve: &mut dyn FnMut(&str) -> Option<(u32, bool)>,
     overrides: &BTreeMap<String, SgParamValue>,
-    texture_2d_params: &std::collections::BTreeSet<&str>,
-    is_texture_2d: &mut dyn FnMut(u32, bool) -> bool,
+    texture_params: &std::collections::BTreeSet<(&str, bool)>,
+    lookup: &mut dyn FnMut(u32, bool, bool) -> Option<u64>,
+    capture_identity: bool,
 ) -> Vec<String> {
     let mut missing = Vec::new();
     let mut row_i = 0usize;
@@ -213,12 +246,30 @@ fn fill_param_rows(
                     Some((layer, is_data)) => {
                         row[0] = layer as f32;
                         row[1] = if is_data { 1.0 } else { 0.0 };
-                        if texture_2d_params.contains(p.name.as_str())
-                            && !is_texture_2d(layer, is_data)
+                        let mut typed = false;
+                        let mut expected = 0u64;
+                        let mut shape_tag = 0.375; // invalid/unresolved
+                        for (array, channel, ty) in
+                            [(false, 2, "Texture2D"), (true, 3, "Texture2DArray")]
                         {
-                            // Signal this without changing legacy ParamTexture's ID or role.
-                            row[2] = 1.0;
-                            missing.push(format!("{} (ожидался Texture2D)", t.path));
+                            if !texture_params.contains(&(p.name.as_str(), array)) {
+                                continue;
+                            }
+                            typed = true;
+                            if let Some(generation) = lookup(layer, is_data, array) {
+                                expected = generation;
+                                shape_tag = if array { 0.125 } else { 0.25 };
+                            } else {
+                                row[channel] = 1.0;
+                                missing.push(format!("{} (ожидался {ty})", t.path));
+                            }
+                        }
+                        if typed && capture_identity {
+                            // A fractional shape tag preserves the legacy (> .5) role test and
+                            // truncation to the integral role. .zw are raw generation bits.
+                            row[1] += shape_tag;
+                            row[2] = f32::from_bits(expected as u32);
+                            row[3] = f32::from_bits((expected >> 32) as u32);
                         }
                     }
                     None => {
@@ -226,8 +277,10 @@ fn fill_param_rows(
                         // Потерянная текстура — маджента-шахматка (слой 1),
                         // не белый слой 0.
                         row[0] = crate::textures::MISSING_TEXTURE_LAYER as f32;
-                        if texture_2d_params.contains(p.name.as_str()) {
-                            row[2] = 1.0;
+                        for (array, channel) in [(false, 2), (true, 3)] {
+                            if texture_params.contains(&(p.name.as_str(), array)) {
+                                row[channel] = 1.0;
+                            }
                         }
                     }
                 }
@@ -287,6 +340,44 @@ pub fn params_page_with_texture_shapes(
     overrides: &BTreeMap<String, SgParamValue>,
     is_texture_2d: &mut dyn FnMut(u32, bool) -> bool,
 ) -> ([f32; SG_PARAMS_PAGE_FLOATS], Vec<String>, u64) {
+    params_page_with_texture_shapes_checked(graph, resolve, overrides, &mut |id, data, array| {
+        !array && is_texture_2d(id, data)
+    })
+}
+
+pub fn params_page_with_texture_shapes_checked(
+    graph: &ShaderGraph,
+    resolve: &mut dyn FnMut(&str) -> Option<(u32, bool)>,
+    overrides: &BTreeMap<String, SgParamValue>,
+    shape_ok: &mut dyn FnMut(u32, bool, bool) -> bool,
+) -> ([f32; SG_PARAMS_PAGE_FLOATS], Vec<String>, u64) {
+    params_page_inner(
+        graph,
+        resolve,
+        overrides,
+        &mut |id, data, array| shape_ok(id, data, array).then_some(0),
+        false,
+    )
+}
+
+/// Snapshot a typed Blackboard resource identity. The shader must never
+/// substitute a newly allocated asset that happens to reuse the same slot.
+pub fn params_page_with_texture_identities(
+    graph: &ShaderGraph,
+    resolve: &mut dyn FnMut(&str) -> Option<(u32, bool)>,
+    overrides: &BTreeMap<String, SgParamValue>,
+    lookup: &mut dyn FnMut(u32, bool, bool) -> Option<u64>,
+) -> ([f32; SG_PARAMS_PAGE_FLOATS], Vec<String>, u64) {
+    params_page_inner(graph, resolve, overrides, lookup, true)
+}
+
+fn params_page_inner(
+    graph: &ShaderGraph,
+    resolve: &mut dyn FnMut(&str) -> Option<(u32, bool)>,
+    overrides: &BTreeMap<String, SgParamValue>,
+    lookup: &mut dyn FnMut(u32, bool, bool) -> Option<u64>,
+    capture_identity: bool,
+) -> ([f32; SG_PARAMS_PAGE_FLOATS], Vec<String>, u64) {
     let mut g = graph.clone();
     g.canonicalize();
     let texture_params = graph
@@ -294,7 +385,13 @@ pub fn params_page_with_texture_shapes(
         .iter()
         .chain(graph.subgraphs.iter().flat_map(|group| &group.nodes))
         .filter_map(|n| match &n.kind {
-            SgNodeKind::TextureAssetParameter { name, .. } => Some(name.as_str()),
+            SgNodeKind::ParamTexture { name, .. }
+                if matches!(graph.kind, SgKind::Surface | SgKind::MaterialPass) =>
+            {
+                Some((name.as_str(), false))
+            }
+            SgNodeKind::TextureAssetParameter { name, .. } => Some((name.as_str(), false)),
+            SgNodeKind::TextureArrayParameter { name } => Some((name.as_str(), true)),
             _ => None,
         })
         .collect();
@@ -305,7 +402,8 @@ pub fn params_page_with_texture_shapes(
         resolve,
         overrides,
         &texture_params,
-        is_texture_2d,
+        lookup,
+        capture_identity,
     );
     let consts = graph.buffered_consts();
     fill_const_rows(&mut page, &consts);

@@ -2968,6 +2968,7 @@ impl FrameResources {
                     label: Some(p.name),
                     address_mode_u: au,
                     address_mode_v: av,
+                    address_mode_w: au, // Native volume sampling uses all three coordinates.
                     mag_filter: mag,
                     min_filter: min,
                     mipmap_filter: mip,

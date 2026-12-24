@@ -18,6 +18,7 @@ use crate::world::World;
 pub(crate) enum Target {
     Parameter,
     Asset2d { data: bool },
+    Asset2dArray { data: bool },
     Color,
     Normal,
     Environment,
@@ -40,6 +41,10 @@ impl Target {
         match self {
             Self::Environment => source == Equirect,
             Self::Asset2d { .. } => matches!(source, Image2d | Equirect | Grass | Scalar(_, D2)),
+            Self::Asset2dArray { .. } => matches!(
+                source,
+                Scalar(TextureFormat::R8Unorm | TextureFormat::R16Unorm, D2Array)
+            ),
             Self::Color | Self::Normal | Self::Parameter => match source {
                 Image2d | Equirect | Grass | Scalar(_, D2) => true,
                 Scalar(_, D2Array) => self == Self::Parameter,
@@ -47,13 +52,10 @@ impl Target {
             },
             Self::Free(binding) if !binding.needs_attachment() => {
                 match source {
-                    Typed(format, view) => binding
-                        .check(format, view, 1, wgpu::Features::empty())
-                        .is_ok(),
-                    // Runtime handles the scalar texture pool and legacy float
-                    // library in the fallback (not the load-only typed branch).
-                    Scalar(format, view) if !binding.needs_typed_asset() => binding
-                        .check(format, view, 1, wgpu::Features::empty())
+                    // The picker checks the image contract. Device capabilities
+                    // are checked again with the actual features before binding.
+                    Typed(format, view) | Scalar(format, view) => binding
+                        .check(format, view, 1, format.required_features())
                         .is_ok(),
                     Image2d | Equirect => binding.dimension == D2 && !binding.needs_typed_asset(),
                     _ => false,
@@ -130,7 +132,9 @@ fn source(world: &World, key: &str, target: Target) -> Option<Source> {
         .filter(|(_, data)| match target {
             Target::Color => !*data,
             Target::Normal => *data,
-            Target::Asset2d { data: wanted } => *data == wanted,
+            Target::Asset2d { data: wanted } | Target::Asset2dArray { data: wanted } => {
+                *data == wanted
+            }
             _ => true,
         })
         .find_map(|(library, _)| {
@@ -204,7 +208,10 @@ fn catalog(world: &World, target: Target) -> Vec<String> {
         }
     }
     keys.into_values()
-        .filter(|key| !matches!(target, Target::Asset2d { .. }) || is_texture_path(key))
+        .filter(|key| {
+            !matches!(target, Target::Asset2d { .. } | Target::Asset2dArray { .. })
+                || is_texture_path(key)
+        })
         .filter(|key| source(world, key, target).is_some_and(|shape| target.accepts(shape)))
         .collect()
 }
@@ -234,25 +241,78 @@ fn queue(ctx: &egui::Context, update: impl FnOnce(&mut Pending)) {
     ctx.data_mut(|data| update(data.get_temp_mut_or_default(pending_id())));
 }
 
-pub(crate) fn request_asset_2d(ctx: &egui::Context, world: &World, key: &str, data: bool) -> bool {
-    let target = Target::Asset2d { data };
-    if !source(world, key, target).is_some_and(|kind| target.accepts(kind)) {
-        queue(ctx, |pending| {
-            pending
-                .errors
-                .push(format!("{key}: ожидается совместимая одиночная Texture 2D"))
-        });
-        return false;
-    }
+fn queue_load(ctx: &egui::Context, key: String, target: Target) {
     queue(ctx, |pending| {
-        let request = Load {
-            key: key.into(),
-            target,
-        };
+        let request = Load { key, target };
         if !pending.loads.contains(&request) {
             pending.loads.push(request);
         }
-    });
+    })
+}
+
+/// A material texture drop has a concrete asset (unlike a Blackboard property that may have
+/// no default). Select the logical resource shape from the file or resident asset.
+pub(crate) fn request_material_drop(
+    ctx: &egui::Context,
+    world: &World,
+    key: &str,
+) -> Option<graphon_render::shader_graph::SgNodeKind> {
+    use graphon_render::shader_graph::{SgNodeKind, SgTextureObj};
+    let data = crate::texture_import::is_data_map(key);
+    let single = Target::Asset2d { data };
+    let array = Target::Asset2dArray { data };
+    let shape = source(world, key, single);
+    let role = if data {
+        SgTextureObj::MaterialData
+    } else {
+        SgTextureObj::MaterialColor
+    };
+    let (target, kind) = match shape {
+        Some(shape) if single.accepts(shape) => (
+            single,
+            SgNodeKind::TextureAsset2D {
+                path: key.into(),
+                role,
+            },
+        ),
+        Some(shape) if array.accepts(shape) => (
+            array,
+            SgNodeKind::TextureArrayAsset {
+                path: key.into(),
+                role,
+            },
+        ),
+        _ => {
+            queue(ctx, |pending| {
+                pending.errors.push(format!(
+                    "{key}: ожидается Texture 2D или массив R8/R16 UNORM KTX2"
+                ))
+            });
+            return None;
+        }
+    };
+    queue_load(ctx, key.into(), target);
+    Some(kind)
+}
+
+pub(crate) fn request_material_asset(
+    ctx: &egui::Context,
+    world: &World,
+    key: &str,
+    target: Target,
+) -> bool {
+    let shape = match target {
+        Target::Asset2d { .. } => "одиночная Texture 2D",
+        Target::Asset2dArray { .. } => "Texture 2D Array (R8/R16 UNORM KTX2)",
+        _ => return false,
+    };
+    if !source(world, key, target).is_some_and(|kind| target.accepts(kind)) {
+        queue(ctx, |pending| {
+            pending.errors.push(format!("{key}: ожидается {shape}"))
+        });
+        return false;
+    }
+    queue_load(ctx, key.into(), target);
     true
 }
 
@@ -285,12 +345,7 @@ pub(crate) fn pick_path(
             }
             let changed = current != key;
             *path = format!("{prefix}{key}");
-            queue(ui.ctx(), |pending| {
-                let request = Load { key, target };
-                if !pending.loads.contains(&request) {
-                    pending.loads.push(request);
-                }
-            });
+            queue_load(ui.ctx(), key, target);
             changed
         }
         PickChange::Clear if !current.is_empty() => {
@@ -324,6 +379,7 @@ pub(crate) fn flush(ctx: &egui::Context, world: &mut World) -> Vec<String> {
             }
             Target::Normal => world.load_named_material_texture(&key, true),
             Target::Asset2d { data } => world.load_named_material_texture_2d(&key, data),
+            Target::Asset2dArray { data } => world.load_named_material_texture_2d_array(&key, data),
             Target::Color => world.load_named_material_texture(&key, false),
         };
         match result {

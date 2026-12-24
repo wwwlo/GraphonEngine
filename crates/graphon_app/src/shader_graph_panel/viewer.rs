@@ -19,7 +19,10 @@ pub(crate) fn pin_color(t: SgType) -> egui::Color32 {
         SgType::BoolVec4 => crate::theme::PIN_BOOLV4,
         SgType::SamplerState => crate::theme::PIN_SAMPLER,
         SgType::Matrix4 => crate::theme::PIN_MATRIX,
-        SgType::Texture2DArray | SgType::TextureAsset2D => crate::theme::PIN_TEXTURE,
+        SgType::Texture2DArray
+        | SgType::Image(_)
+        | SgType::TextureAsset2D
+        | SgType::TextureArrayRef => crate::theme::PIN_TEXTURE,
     }
 }
 
@@ -333,6 +336,11 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::SampleObject
         | SgNodeKind::TextureAsset2D { .. }
         | SgNodeKind::BakedTextureAsset2D { .. }
+        | SgNodeKind::TextureArrayAsset { .. }
+        | SgNodeKind::BakedTextureArrayAsset { .. }
+        | SgNodeKind::TextureArrayParameter { .. }
+        | SgNodeKind::SampleTextureArray { .. }
+        | SgNodeKind::SampleImage { .. }
         | SgNodeKind::TextureAssetParameter { .. } => C::Texture,
         // Математика и векторная сборка — синяя.
         SgNodeKind::Add
@@ -514,6 +522,7 @@ pub(crate) fn is_polymorphic(kind: &SgNodeKind) -> bool {
 pub(crate) struct GraphViewer<'a> {
     pub(crate) events: &'a mut Events,
     pub(crate) kind: SgKind,
+    pub(crate) mip_stages: crate::sg_details::FreeMipStages,
     pub(crate) textures: &'a [String],
     pub(crate) params: &'a [shader_graph::SgParam],
     /// Кастомные параметры проекта (42a): снапшот пинов ноды
@@ -776,6 +785,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             | SgNodeKind::ParamColor { name }
             | SgNodeKind::ParamTexture { name, .. } => return format!("№ {name}"),
             SgNodeKind::TextureAssetParameter { name, .. } => return format!("Texture 2D: {name}"),
+            SgNodeKind::TextureArrayParameter { name } => return format!("Texture 2D Array: {name}"),
             SgNodeKind::StaticSwitch { name } => return format!("? {name}"),
             SgNodeKind::EnumSwitch { name, cases } => {
                 return format!("≡ {name} ({} вариантов)", cases.len());
@@ -1074,6 +1084,8 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             {
                 "Текстура".into()
             }
+            Some(SgNodeKind::SampleTextureArray { .. } | SgNodeKind::SampleImage { .. })
+                if name == "index" || name == "array_index" => "Array Index".into(),
             _ => name,
         };
         ui.label(egui::RichText::new(name).small());
@@ -1103,7 +1115,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     }
                     // Цветовые текстурники (SG46c): rgb, a, rgba, r, g, b
                     // (порядок пинов — как в TEX_OUTS).
+                    SgNodeKind::SampleImage { .. } => "rgba",
                     SgNodeKind::SampleTexture { .. }
+                    | SgNodeKind::SampleTextureArray { .. }
                     | SgNodeKind::ConstantTexture { .. }
                     | SgNodeKind::BakedTexture { .. }
                     | SgNodeKind::SampleTextureLayer { .. }
@@ -1224,6 +1238,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     | SgNodeKind::SampleTexture { .. }
                     | SgNodeKind::SampleTextureLayer { .. }
                     | SgNodeKind::SampleNormal { .. }
+                    | SgNodeKind::NormalFromHeight { .. }
+                    | SgNodeKind::SampleTextureArray { .. }
+                    | SgNodeKind::SampleImage { .. }
                     | SgNodeKind::ParamTexture { .. }
                     // Трипланар (SG46): мип-режим — generic-армом show_body.
                     | SgNodeKind::TriplanarTexture { .. }
@@ -1241,7 +1258,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         let Some(node) = snarl.get_node_mut(node_id) else {
             return;
         };
-        let mut sample_mip_before = None;
+        let previous_mip = node.kind.mip_mode();
+        let explicit_only = matches!(node.kind, SgNodeKind::SampleImage { .. })
+            && self.mip_stages.explicit_only(node_id);
         match &mut node.kind {
             SgNodeKind::VaryingOut { name, ty } | SgNodeKind::VaryingIn { name, ty } => {
                 // Кастомный интерполятор (SG27g): имя — ASCII-идентификатор
@@ -1373,46 +1392,11 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 // Тело ноды в snarl 0.12 — left_to_right: многорядный блок
                 // выделяем с фиксированной шириной и вертикальным лэйаутом
                 // (паттерн StickyNote).
-                let before = (*filter, *wrap, *aniso);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(150.0, 0.0),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| {
-                        ui.horizontal(|ui| {
-                            ui.weak("Фильтр");
-                            egui::ComboBox::from_id_salt(("sg_smpf_body", node_id))
-                                .selected_text(filter.label())
-                                .show_ui(ui, |ui| {
-                                    for f in SgSmpFilter::ALL {
-                                        ui.selectable_value(filter, *f, f.label());
-                                    }
-                                });
-                        });
-                        ui.horizontal(|ui| {
-                            ui.weak("Адрес");
-                            egui::ComboBox::from_id_salt(("sg_smpw_body", node_id))
-                                .selected_text(wrap.label())
-                                .show_ui(ui, |ui| {
-                                    for w in SgSmpWrap::ALL {
-                                        ui.selectable_value(wrap, *w, w.label());
-                                    }
-                                });
-                        });
-                        ui.horizontal(|ui| {
-                            ui.weak("Анизо");
-                            egui::ComboBox::from_id_salt(("sg_smpa_body", node_id))
-                                .selected_text(aniso.label())
-                                .show_ui(ui, |ui| {
-                                    for a in SgSmpAniso::ALL {
-                                        ui.selectable_value(aniso, *a, a.label());
-                                    }
-                                });
-                        });
-                    },
-                );
-                if (*filter, *wrap, *aniso) != before {
-                    self.events.changed = true;
-                }
+                self.events.changed |= ui.allocate_ui_with_layout(
+                    egui::vec2(150.0, 0.0), egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| crate::sg_details::sampler_rows_ui(ui, egui::Id::new(("sg_smp_body", node_id)),
+                        filter, wrap, aniso, true),
+                ).inner;
             }
             SgNodeKind::ConstantTexture {
                 path,
@@ -1445,13 +1429,12 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                         // Мип-режим на теле ноды (порты lod/bias/ddx/ddy
                         // появляются по выбору; LOD — единственный режим в
                         // vertex-стадии).
-                        egui::ComboBox::from_id_salt(("sg_mip_body", node_id))
-                            .selected_text(mip.label())
-                            .show_ui(ui, |ui| {
-                                for m in SgMipMode::ALL {
-                                    ui.selectable_value(mip, *m, m.label());
-                                }
-                            });
+                        crate::sg_details::mip_mode_combo(
+                            ui,
+                            egui::Id::new(("sg_mip_body", node_id)),
+                            mip,
+                            explicit_only,
+                        );
                         // Тип выборки и пространство нормали (SG46e, аналог
                         // Type/Space у Sample Texture 2D Unity). Space влияет
                         // только при Type=Normal — как в Unity, выпадашка
@@ -1498,21 +1481,10 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             if let Some(mip) = node.kind.mip_mode_mut() {
-                                let before = *mip;
                                 ui.horizontal(|ui| {
                                     ui.weak("Мип");
-                                    egui::ComboBox::from_id_salt(("sg_mip_body", node_id))
-                                        .selected_text(mip.label())
-                                        .show_ui(ui, |ui| {
-                                            for m in SgMipMode::ALL {
-                                                ui.selectable_value(mip, *m, m.label());
-                                            }
-                                        });
+                                    crate::sg_details::mip_mode_combo(ui, egui::Id::new(("sg_mip_body", node_id)), mip, explicit_only);
                                 });
-                                if *mip != before {
-                                    sample_mip_before = Some(before);
-                                    self.events.changed = true;
-                                }
                             }
                             // Тип/пространство (SG46e) — у образца и запечённой ноды.
                             if node.kind.tex_type_mut().is_some() {
@@ -1586,8 +1558,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 paint_chevron(ui, btn, true, resp.hovered());
             }
         }
-        if let Some(previous) = sample_mip_before {
-            crate::sg_details::preserve_sample_mip_wires(snarl, node_id, previous);
+        if node.kind.mip_mode() != previous_mip {
+            self.events.changed = true;
+            crate::sg_details::preserve_sample_mip_wires(snarl, node_id, previous_mip);
         }
     }
 

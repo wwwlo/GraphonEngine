@@ -1312,6 +1312,34 @@ fn runtime_settings(resolved: &Path) -> Option<(asset_ids::MetaRecord, TextureSe
     Some((record, settings, gtex))
 }
 
+/// Read-only proof that a source-less material 2D texture can reload on a new
+/// process. Never call ensure_gtex: migration preflight must not write metadata
+/// or regenerate a cache even if a source appears during the check.
+pub(crate) fn has_persistent_material_runtime_2d(key: &str, resolved: &Path) -> bool {
+    let extension = resolved
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !SOURCE_EXTS.contains(&extension.as_str()) {
+        return false;
+    }
+    let Some(uid) = asset_ids::global_uid_of(resolved)
+        .or_else(|| asset_ids::read_meta(resolved).map(|meta| meta.uid))
+    else {
+        return false;
+    };
+    let path = runtime_gtex_path(resolved, uid);
+    let asset = if scalar_runtime(&path) {
+        GraphImage::read(&path).map(|image| image.into_asset(key.into()))
+    } else {
+        tex_codec::read_gtex(&path)
+            .ok_or_else(|| "invalid .gtex".to_string())
+            .and_then(|image| asset_from_image(key, image))
+    };
+    asset.is_ok_and(|asset| asset.is_material_texture_2d())
+}
+
 pub fn load_material_asset(key: &str) -> Result<TextureAsset, String> {
     load_material_asset_at(key, &crate::gltf::resolve_asset_path(key))
 }

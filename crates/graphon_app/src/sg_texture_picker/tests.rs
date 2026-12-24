@@ -269,7 +269,7 @@ fn sg_texture_picker_filter_distinguishes_sampler_load_depth_and_msaa() {
         multisampled: false,
     });
     assert!(load_only.accepts(ty));
-    assert!(!load_only.accepts(Source::Image2d));
+    assert!(load_only.accepts(Source::Image2d));
     assert!(!Target::Normal.accepts(Source::Typed(TextureFormat::R8Uint, D2)));
     assert!(Target::Environment.accepts(Source::Equirect));
     assert!(!Target::Environment.accepts(Source::Typed(TextureFormat::Rgba8Unorm, Cube)));
@@ -541,4 +541,86 @@ fn sample_texture_asset_picker_rejects_array_and_loads_only_confirmed_r16_2d() {
     assert!(world.textures.id_of(path).is_none());
     assert!(!world.texture_registered(&fixture.key(b)));
     assert!(!world.texture_registered(&fixture.key("neighbor.png")));
+}
+
+#[test]
+fn unified_mip_editor_array_picker_assigns_only_true_ktx2_array() {
+    use graphon_render::shader_graph::{SgNode, SgNodeKind, SgTextureObj};
+    let fixture = Fixture::new("material_array");
+    for (name, layers) in [("plain.ktx2", 0), ("one.ktx2", 1), ("two.ktx2", 2)] {
+        let bytes = vec![3; 2 * 2 * 2 * layers.max(1) as usize];
+        std::fs::write(
+            fixture.path(name),
+            crate::blue_noise::codec::encode_scalar_ktx2(2, 2, layers, 2, &bytes).unwrap(),
+        )
+        .unwrap();
+    }
+    fixture.png("plain.png");
+    let mut world = World::new();
+    for data in [true, false] {
+        let target = Target::Asset2dArray { data };
+        let candidates = catalog(&world, target);
+        for (name, expected) in [
+            ("plain.png", false),
+            ("plain.ktx2", false),
+            ("one.ktx2", true),
+            ("two.ktx2", true),
+        ] {
+            assert_eq!(
+                candidates.contains(&fixture.key(name)),
+                expected,
+                "{data}: {name}"
+            );
+            assert!(!world.texture_registered(&fixture.key(name)));
+        }
+        assert!(!target.accepts(Source::Typed(
+            TextureFormat::R8Unorm,
+            TextureViewDimension::D3
+        )));
+        assert!(!target.accepts(Source::Typed(
+            TextureFormat::R32Uint,
+            TextureViewDimension::D2Array
+        )));
+    }
+    let mut panel = crate::shader_graph_panel::PanelState::default();
+    panel.ensure_blank();
+    let node = panel.snarl.insert_node(
+        egui::Pos2::ZERO,
+        SgNode::new(
+            73,
+            [0.; 2],
+            SgNodeKind::TextureArrayAsset {
+                path: String::new(),
+                role: SgTextureObj::MaterialData,
+            },
+        ),
+    );
+    panel.selected = vec![node.0];
+    let h = Harness::new();
+    let query = format!("{}/one.ktx2", fixture.name);
+    let mut changed = false;
+    choose(
+        &h,
+        "Выбрать 2D-массив",
+        &query,
+        &query,
+        true,
+        |ui| {
+            crate::sg_details::details_ui(ui, &mut world, &mut panel, &mut changed);
+        },
+    );
+    let key = fixture.key("one.ktx2");
+    assert!(changed);
+    assert!(
+        matches!(&panel.snarl[node].kind, SgNodeKind::TextureArrayAsset {path, ..} if path == &key)
+    );
+    assert!(!world.texture_registered(&key));
+    let errors = flush(&h.0, &mut world);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(world
+        .textures_data
+        .graph_asset(&key)
+        .is_some_and(|(texture, _)| texture.is_material_texture_2d_array()));
+    assert!(world.textures.id_of(&key).is_none());
+    assert!(!world.texture_registered(&fixture.key("two.ktx2")));
 }

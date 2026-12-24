@@ -139,6 +139,41 @@ pub(crate) fn emit_node_lines(
         .map(|i| input_expr(graph, node, i))
         .collect();
     let lines: Vec<String> = match &node.kind {
+        SgNodeKind::SampleImage { mip, .. } => {
+            if graph.entry_workgroup[0] != 0 && node.kind.fragment_only() {
+                return Err(format!("Sample node {id}: {mip:?} needs fragment derivatives; use LOD or explicit Gradient in compute"));
+            }
+            for (index, port) in node.kind.inputs().iter().take(2).enumerate() {
+                let mut dst = (id, index as u32);
+                let mut seen = BTreeSet::new();
+                let ty = loop {
+                    let edge = graph.edges.iter().find(|e| (e.to_node, e.to_port) == dst)
+                        .ok_or_else(|| format!("Sample node {id}: connect native {} ({})", port.name, port.ty.wgsl_name()))?;
+                    let producer = graph.nodes.iter().find(|n| n.id == edge.from_node)
+                        .ok_or_else(|| format!("Sample node {id}: missing resource node {}", edge.from_node))?;
+                    if matches!(producer.kind, SgNodeKind::Reroute) && seen.insert(producer.id) {
+                        dst = (producer.id, 0);
+                        continue;
+                    }
+                    if !matches!(producer.kind, SgNodeKind::FreeGlobal { .. } | SgNodeKind::FunctionInput { .. }) {
+                        return Err(format!("Sample node {id}: connect a Free resource or typed .gsf input to {}, not {}", port.name, producer.kind.title()));
+                    }
+                    if let SgNodeKind::FreeGlobal { path, .. } = &producer.kind {
+                        if graph.kind == SgKind::Free {
+                            let declaration = graph.resources.iter().find(|r| r.name == *path);
+                            if !declaration.is_some_and(|r| crate::shader_graph::sg_type_of_wgsl_public(&r.ty) == port.ty) {
+                                return Err(format!("Sample node {id}: {path} is not declared as {}", port.ty.wgsl_name()));
+                            }
+                        }
+                    }
+                    break producer.kind.outputs().get(edge.from_port as usize).copied();
+                };
+                if ty != Some(port.ty) {
+                    return Err(format!("Sample node {id}, {}: expected {}, got {ty:?}", port.name, port.ty.wgsl_name()));
+                }
+            }
+            vec![format!("{indent}let sg{id}_0 = {};", node.kind.expr(&inputs, 0, SgType::Vec4))]
+        }
         SgNodeKind::Compare { op } => vec![format!(
             "{indent}let sg{id}_0 = ({} {} {});",
             inputs[0],

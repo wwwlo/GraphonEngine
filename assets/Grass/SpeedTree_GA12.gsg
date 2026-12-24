@@ -38,13 +38,7 @@ nodes:
   pos:
   - -163.00848
   - -53.324207
-  kind: constant-texture
-  path: assets/Grass/GrassGA12.ggrass
-  clamp: true
-  sampler:
-    filter: trilinear
-    wrap: clamp
-    aniso: a16
+  kind: sample-texture
 - id: 6
   pos:
   - 239.84076
@@ -68,13 +62,7 @@ nodes:
   pos:
   - -49.859863
   - 418.77316
-  kind: constant-texture
-  path: assets/Grass/Grass_export_Normal.png
-  clamp: false
-  sampler:
-    filter: linear
-    wrap: repeat
-    aniso: none
+  kind: sample-texture
 - id: 11
   pos:
   - 400.69437
@@ -90,14 +78,8 @@ nodes:
   pos:
   - -142.80518
   - -305.29877
-  kind: constant-texture
-  path: assets/Grass/GrassGA12.ggrass
-  clamp: true
+  kind: sample-texture
   mip: bias
-  sampler:
-    filter: trilinear
-    wrap: clamp
-    aniso: a16
 - id: 14
   pos:
   - -335.0
@@ -116,6 +98,35 @@ nodes:
   - -83.03717
   kind: param-scalar
   name: хороховатость
+- id: 18
+  pos:
+  - -423.00848
+  - 126.6758
+  kind: texture-asset-2d
+  path: assets/Grass/GrassGA12.ggrass
+  role: material-color
+- id: 19
+  pos:
+  - -309.85986
+  - 418.77316
+  kind: sampler-state
+  filter: linear
+  wrap: repeat
+  aniso: none
+- id: 20
+  pos:
+  - -309.85986
+  - 598.7732
+  kind: texture-asset-2d
+  path: assets/Grass/Grass_export_Normal.png
+  role: material-color
+- id: 21
+  pos:
+  - -402.80518
+  - 774.70123
+  kind: texture-asset-2d
+  path: assets/Grass/GrassGA12.ggrass
+  role: material-color
 edges:
 - from_node: 5
   from_port: 0
@@ -145,6 +156,10 @@ edges:
   from_port: 0
   to_node: 5
   to_port: 1
+- from_node: 18
+  from_port: 0
+  to_node: 5
+  to_port: 2
 - from_node: 9
   from_port: 0
   to_node: 7
@@ -157,6 +172,14 @@ edges:
   from_port: 1
   to_node: 9
   to_port: 0
+- from_node: 19
+  from_port: 0
+  to_node: 10
+  to_port: 1
+- from_node: 20
+  from_port: 0
+  to_node: 10
+  to_port: 2
 - from_node: 5
   from_port: 0
   to_node: 11
@@ -173,5 +196,9 @@ edges:
   from_port: 0
   to_node: 13
   to_port: 2
+- from_node: 21
+  from_port: 0
+  to_node: 13
+  to_port: 3
 render_state:
   cull: back

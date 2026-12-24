@@ -472,20 +472,68 @@ pub(crate) fn sg_window_ui(
 }
 
 /// Migrate the working copy only. Neither this step nor its undo needs an asset write.
-pub(crate) fn migrate_texture_draft(session: &mut EditorSession) -> usize {
+pub(crate) fn migrate_texture_draft(session: &mut EditorSession, world: &World) -> usize {
     let panel = &mut session.shader_panel;
-    let Some(rel) = panel.loaded.clone().filter(|rel| rel.ends_with(".gsg")) else {
+    let Some(rel) = panel.loaded.clone().filter(|rel| !rel.is_empty()) else {
         return 0;
     };
-    if panel.conflict || !panel.fn_drill.is_empty() {
+    if !panel.can_migrate_texture_draft() {
         return 0;
     }
-    let mut model = panel.model();
+    // On open/reload the original parsed graph retains even a malformed
+    // dangling edge. Do not lose that information in the canvas projection
+    // before strict migration validates it. Edited drafts use live wires.
+    let mut model = if panel.dirty {
+        panel.model()
+    } else {
+        panel.base.clone().unwrap_or_else(|| panel.model())
+    };
     let Ok(before) = model.to_gsg_string() else {
         return 0;
     };
-    let count = model.migrate_legacy_texture_properties();
+    let old_ids: std::collections::BTreeSet<_> = model
+        .nodes
+        .iter()
+        .chain(model.subgraphs.iter().flat_map(|group| &group.nodes))
+        .map(|node| node.id)
+        .collect();
+    let report = match shader_graph::migrate_legacy_textures(&mut model) {
+        Ok(report) => report,
+        Err(err) => {
+            session.add_toast(
+                crate::toast::Kind::Error,
+                format!("Текстурные узлы не обновлены: {err}"),
+            );
+            return 0;
+        }
+    };
+    if let Err(err) = validate_new_literal_sources(world, &model, &old_ids) {
+        session.add_toast(
+            crate::toast::Kind::Warn,
+            format!("Текстурные узлы оставлены без изменений: {err}"),
+        );
+        return 0;
+    }
+    let count = report.converted;
+    let raw = matches!(panel.kind, SgKind::Free | SgKind::Function);
+    for reason in &report.skipped {
+        if raw {
+            log::info!("Совместимость Free/Function {rel}: {reason}");
+        } else {
+            log::warn!("Миграция текстур {rel}: {reason}");
+        }
+    }
+    // Raw arrays and unsupported native views remain legitimate operations.
+    let skipped_message = report.skipped.first().filter(|_| !raw).map(|reason| {
+        format!(
+            "Текстурные узлы оставлены без изменений: {}. {reason}",
+            report.skipped.len()
+        )
+    });
     if count == 0 {
+        if let Some(message) = skipped_message {
+            session.add_toast(crate::toast::Kind::Warn, message);
+        }
         return 0;
     }
     let Ok(after) = model.to_gsg_string() else {
@@ -499,7 +547,77 @@ pub(crate) fn migrate_texture_draft(session: &mut EditorSession) -> usize {
     panel.texture_migration_notice = count;
     panel.mat_preview_seq += 1;
     session.push_shader_graph_migration(rel, before, after);
+    if let Some(message) = skipped_message {
+        session.add_toast(crate::toast::Kind::Warn, message);
+    }
     count
+}
+
+/// The graph-only migration cannot prove that a newly extracted asset can be
+/// loaded in the old role. Validate all added literal producers before changing
+/// the draft, without reimporting textures or modifying sidecars.
+fn validate_new_literal_sources(
+    world: &World,
+    graph: &ShaderGraph,
+    old_ids: &std::collections::BTreeSet<u64>,
+) -> Result<(), String> {
+    let mut checked = std::collections::BTreeSet::new();
+    for node in graph
+        .nodes
+        .iter()
+        .chain(graph.subgraphs.iter().flat_map(|group| &group.nodes))
+    {
+        let SgNodeKind::TextureAsset2D { path, role } = &node.kind else {
+            continue;
+        };
+        let data = *role == shader_graph::SgTextureObj::MaterialData;
+        if old_ids.contains(&node.id) || !checked.insert((path.as_str(), data)) {
+            continue;
+        }
+        let library = if data {
+            &world.textures_data
+        } else {
+            &world.textures
+        };
+        if let Some(id) = library.id_of(path) {
+            if !library.asset(id as usize).is_material_texture_2d() {
+                return Err(format!("{path}: прежний ресурс не является Texture 2D"));
+            }
+            // Residency alone is not proof: a missing source in today's VRAM
+            // may turn into a different fallback after restarting the editor.
+        }
+        if path == "procedural:soft" && !data {
+            continue;
+        }
+        let resolved = crate::gltf::resolve_asset_path(path);
+        if !resolved.is_file() {
+            if crate::texture_import::has_persistent_material_runtime_2d(path, &resolved) {
+                continue;
+            }
+            return Err(format!(
+                "{path}: исходная текстура и пригодный runtime не найдены"
+            ));
+        }
+        // Use the importer's own decoders, but not its cooking or registration
+        // path. Unsupported and malformed literals retain their old fallback.
+        let extension = resolved
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let valid = if extension == "ggrass" {
+            crate::grass_ga::read(path, &resolved).is_ok_and(|asset| asset.is_material_texture_2d())
+        } else if crate::texture_import::SOURCE_EXTS.contains(&extension.as_str()) {
+            crate::texture_import::decode_source(&resolved).is_ok()
+        } else {
+            // Legacy nonstandard-extension import is PNG-only.
+            crate::gltf::load_png_rgba(&resolved.to_string_lossy()).is_ok()
+        };
+        if !valid {
+            return Err(format!("{path}: исходная Texture 2D не декодируется"));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn show_core(
@@ -533,8 +651,11 @@ pub(crate) fn show_core(
                 world.autoload_fn_deps(graph, &rel);
             }
         }
-        if opening && opened {
-            migrate_texture_draft(session);
+        // A clean external reload introduces another old file snapshot just
+        // like opening it. Never re-run after Undo, or on a dirty conflict.
+        let refreshed = !opening && !panel.conflict && previous_mtime != panel.loaded_mtime;
+        if (opening && opened) || refreshed {
+            migrate_texture_draft(session, world);
         }
     }
     let title = format!(
@@ -553,6 +674,8 @@ pub(crate) fn show_core(
     session.shader_panel.separate_undo_step = false;
     session.shader_panel.blackboard.draft_step = false;
 
+    let loaded_before_body = session.shader_panel.loaded.clone();
+    let drill_before_body = session.shader_panel.fn_drill.len();
     let dock_rect = sg_window_ui(ui, session, docked, &title, |ui, session| {
         body_ui(
             ui,
@@ -596,7 +719,12 @@ pub(crate) fn show_core(
                 .clone()
                 .unwrap_or_else(|| rel.clone());
             if session.shader_panel.blackboard.draft_step {
-                session.push_shader_graph_draft_step(edited_rel, before, after, "Правка Blackboard");
+                session.push_shader_graph_draft_step(
+                    edited_rel,
+                    before,
+                    after,
+                    "Правка Blackboard",
+                );
             } else if session.shader_panel.separate_undo_step {
                 session.push_shader_graph_step(edited_rel, before, after);
             } else {
@@ -604,8 +732,12 @@ pub(crate) fn show_core(
             }
         }
     }
-    if std::mem::take(&mut session.shader_panel.texture_migrate_requested) {
-        migrate_texture_draft(session);
+    let entered_function = session.shader_panel.fn_drill.len() > drill_before_body
+        && session.shader_panel.loaded != loaded_before_body
+        && session.shader_panel.kind == SgKind::Function
+        && !session.shader_panel.dirty;
+    if std::mem::take(&mut session.shader_panel.texture_migrate_requested) || entered_function {
+        migrate_texture_draft(session, world);
     }
     dock_rect
 }
@@ -1207,6 +1339,9 @@ pub(crate) fn body_ui(
                 .clicked()
             {
                 panel.reload();
+                // The user explicitly chose the external snapshot. Convert its
+                // compatible nodes in a separate undoable draft action.
+                panel.texture_migrate_requested = !panel.conflict;
             }
         }
         ui.toggle_value(&mut panel.details_open, "Детали")
@@ -1230,7 +1365,7 @@ pub(crate) fn body_ui(
         if panel.can_migrate_texture_draft() {
             if ui
                 .button("Обновить текстурные ноды")
-                .on_hover_text("Меняет только рабочую копию .gsg")
+                .on_hover_text("Обновляет совместимые узлы в рабочей копии .gsg/.gsf; остальные остаются редактируемыми")
                 .clicked()
             {
                 panel.texture_migrate_requested = true;
@@ -1544,7 +1679,9 @@ fn snarl_ui(
     panel
         .node_previews
         .update(ui.ctx(), &preview_graph, &preview_env, panel.previews_on);
+    let mip_stages = crate::sg_details::FreeMipStages::for_panel(panel);
     let mut viewer = GraphViewer {
+        mip_stages,
         events: &mut events,
         kind: panel.kind,
         textures: &tex_names,
@@ -1760,7 +1897,13 @@ fn snarl_ui(
         }
     }
     let over_canvas = |p| snarl_rect.contains(p) && ui.ctx().layer_id_at(p) == Some(ui.layer_id());
-    let press = ui.input(|input| input.pointer.any_pressed().then(|| input.pointer.latest_pos()).flatten());
+    let press = ui.input(|input| {
+        input
+            .pointer
+            .any_pressed()
+            .then(|| input.pointer.latest_pos())
+            .flatten()
+    });
     if !read_only && press.is_some_and(over_canvas) {
         panel.blackboard.clear_selection();
     }
@@ -1782,7 +1925,7 @@ fn snarl_ui(
         let pos = ui.input(|i| i.pointer.latest_pos());
         if released {
             let over = pos.is_some_and(|p| snarl_rect.contains(p));
-            if over {
+            if over && !crate::sg_palette::retired_texture_creation_kind(panel.kind, &stage_kind) {
                 let p = pos.unwrap();
                 let snarl_pos = viewer_transform.inverse() * p;
                 let next_id = panel.next_node_id();
@@ -1797,7 +1940,10 @@ fn snarl_ui(
             .input(|i| i.pointer.latest_pos())
             .filter(|p| !read_only && over_canvas(*p))
         {
-            if let Some(kinds) = properties.node_kinds(panel).filter(|kinds| !kinds.is_empty()) {
+            if let Some(kinds) = properties
+                .node_kinds(panel)
+                .filter(|kinds| !kinds.is_empty())
+            {
                 let origin = viewer_transform.inverse() * p;
                 // Keep a useful separation in canvas coordinates at every zoom.
                 let first_id = panel.next_node_id();
@@ -1811,7 +1957,7 @@ fn snarl_ui(
         }
         egui::DragAndDrop::clear_payload(ui.ctx());
     }
-    // DnD текстуры из браузера: релиз над холстом — нода ConstantTexture
+    // DnD текстуры из браузера: в material-графах создаём типизированные узлы
     // в точке дропа (браузер над этим rect груз не съел — см.
     // sg_canvas_surface). Payload вне холста не гасим: отложенный
     // финализатор в конце кадра обработает папку/Hierarchy/viewport.
@@ -1832,29 +1978,19 @@ fn snarl_ui(
                     if released {
                         let p = pos.unwrap();
                         let snarl_pos = viewer_transform.inverse() * p;
-                        let as_asset = ui.input(|i| i.modifiers.alt)
-                            && matches!(panel.kind, SgKind::Surface | SgKind::MaterialPass);
-                        let kind = if as_asset {
-                            let data = crate::texture_import::is_data_map(&drag.key);
-                            crate::sg_texture_picker::request_asset_2d(
+                        if matches!(panel.kind, SgKind::Surface | SgKind::MaterialPass) {
+                            let source_only = ui.input(|i| i.modifiers.alt);
+                            if let Some(kind) = crate::sg_texture_picker::request_material_drop(
                                 ui.ctx(),
                                 world,
                                 &drag.key,
-                                data,
-                            )
-                            .then(|| {
-                                use graphon_render::shader_graph::SgTextureObj;
-                                SgNodeKind::TextureAsset2D {
-                                    path: drag.key.clone(),
-                                    role: if data {
-                                        SgTextureObj::MaterialData
-                                    } else {
-                                        SgTextureObj::MaterialColor
-                                    },
-                                }
-                            })
+                            ) {
+                                insert_material_texture_drop(panel, snarl_pos, kind, source_only);
+                                *changed = true;
+                            }
                         } else {
-                            // Existing ordinary drop remains a direct sampling node.
+                            // Other hosts have no equivalent material resource
+                            // producer. Keep their existing direct-sampling path.
                             if world.textures.id_of(&drag.key).is_none() {
                                 match crate::texture_import::load_material_asset(&drag.key) {
                                     Ok(asset) => {
@@ -1865,20 +2001,21 @@ fn snarl_ui(
                                     Err(e) => log::warn!("текстура {}: {e}", drag.key),
                                 }
                             }
-                            Some(SgNodeKind::ConstantTexture {
-                                path: drag.key.clone(),
-                                clamp: false,
-                                mip: Default::default(),
-                                sampler: None,
-                                ty: Default::default(),
-                                space: Default::default(),
-                            })
-                        };
-                        if let Some(kind) = kind {
                             let next_id = panel.next_node_id();
                             panel.snarl.insert_node(
                                 snarl_pos,
-                                SgNode::new(next_id, [snarl_pos.x, snarl_pos.y], kind),
+                                SgNode::new(
+                                    next_id,
+                                    [snarl_pos.x, snarl_pos.y],
+                                    SgNodeKind::ConstantTexture {
+                                        path: drag.key.clone(),
+                                        clamp: false,
+                                        mip: Default::default(),
+                                        sampler: None,
+                                        ty: Default::default(),
+                                        space: Default::default(),
+                                    },
+                                ),
                             );
                             *changed = true;
                         }
@@ -1974,5 +2111,58 @@ fn snarl_ui(
             *changed = true;
         }
         None => {}
+    }
+}
+
+/// Ordinary material texture drag creates the same typed pair as the palette.
+/// Alt intentionally drops only the resource handle for manual wiring.
+fn insert_material_texture_drop(
+    panel: &mut PanelState,
+    position: egui::Pos2,
+    producer: SgNodeKind,
+    source_only: bool,
+) {
+    let sample = match producer {
+        SgNodeKind::TextureAsset2D { .. } => SgNodeKind::SampleTexture {
+            mip: Default::default(),
+            ty: Default::default(),
+            space: Default::default(),
+        },
+        SgNodeKind::TextureArrayAsset { .. } => SgNodeKind::SampleTextureArray {
+            mip: Default::default(),
+        },
+        _ => return,
+    };
+    let input = sample
+        .inputs()
+        .iter()
+        .position(|port| port.name == "texture")
+        .expect("typed sample requires a resource port");
+    let source_pos = if source_only {
+        position
+    } else {
+        position - egui::vec2(200.0, 0.0)
+    };
+    let source_id = panel.next_node_id();
+    let source = panel.snarl.insert_node(
+        source_pos,
+        SgNode::new(source_id, [source_pos.x, source_pos.y], producer),
+    );
+    if !source_only {
+        let sample_id = panel.next_node_id();
+        let consumer = panel.snarl.insert_node(
+            position,
+            SgNode::new(sample_id, [position.x, position.y], sample),
+        );
+        panel.snarl.connect(
+            egui_snarl::OutPinId {
+                node: source,
+                output: 0,
+            },
+            egui_snarl::InPinId {
+                node: consumer,
+                input,
+            },
+        );
     }
 }

@@ -8,6 +8,126 @@ use crate::{
 use wgpu::*;
 
 #[test]
+fn p0_typed_material_marker_must_not_lower_to_an_unchecked_array() {
+    let shader = r#"
+@group(0) @binding(3) var colors: texture_2d_array<f32>;
+fn sg_resource_valid_2d(h: vec4u) -> bool { return false; }
+@compute @workgroup_size(1) fn cs() { let v = sg_resource_valid_2d(vec4u(2,0,9,1)); }
+"#;
+    let (source, _, _) =
+        super::lower_material(shader, NativeMaterialPass::Frame, Some(8), true, 2).unwrap();
+    assert!(
+        source.contains("let v = graphon_checked_valid_2d("),
+        "P0: expected a checked resource call in the real lowered shader"
+    );
+}
+
+#[test]
+#[ignore = "requires hardware GPU and fixed material slots"]
+fn p0_typed_material_generation_aba_gpu() {
+    let adapter = pollster::block_on(Instance::default().request_adapter(&RequestAdapterOptions {
+        power_preference: PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        ..Default::default()
+    }))
+    .unwrap();
+    assert_ne!(adapter.get_info().device_type, DeviceType::Cpu);
+    eprintln!("hardware_gpu=true {}", adapter.get_info().name);
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .unwrap();
+    assert!(super::supports_native_material_sampling(&device));
+    let mut res = FrameResources::new(
+        &device,
+        TextureFormat::Bgra8UnormSrgb,
+        (64, 64),
+        (64, 64),
+        Default::default(),
+    );
+    let mut colors = TextureLibrary::with_white_layer();
+    let mut data = TextureLibrary::with_white_layer();
+    data.push("p0-pad".into(), &[255, 0, 0, 255], 1, 1);
+    let mask = data.push("p0-mask".into(), &[0, 255, 0, 255], 1, 1);
+    assert_eq!(mask, 3);
+    assert!(data.set_native_rgba_enabled(mask, false));
+    let id = colors.push("p0-a".into(), &[255, 0, 0, 255], 1, 1);
+    let generation = colors.generation(id as usize);
+    res.ensure_textures(&device, &queue, &colors, &data);
+    let shader = r#"
+@group(0) @binding(3) var colors: texture_2d_array<f32>;
+@group(0) @binding(6) var masks: texture_2d_array<f32>;
+@group(0) @binding(4) var sm: sampler;
+@group(1) @binding(0) var<storage,read_write> output:array<vec4f,3>;
+fn sg_resource_sample_level(h:vec4u,s:sampler,uv:vec2f,lod:f32)->vec4f { return vec4f(1,0,1,1); }
+fn relay(h:vec4u)->vec4f { return sg_resource_sample_level(h,sm,vec2f(.5),0.); }
+@compute @workgroup_size(1) fn cs() {
+   output[0]=relay(vec4u(ID,0,LO,HI));
+   output[1]=relay(vec4u(ID,0,LO,HI ^ 1u));
+   output[2]=relay(vec4u(0xffffffffu,0,LO,HI));
+}
+"#;
+    let compile = |g: u64| {
+        sample_pipeline(
+            &device,
+            shader
+                .replace("ID", &format!("{id}u"))
+                .replace("LO", &format!("{}u", g as u32))
+                .replace("HI", &format!("{}u", g >> 32)),
+        )
+    };
+    let sampler = device.create_sampler(&Default::default());
+    let read = |r: &FrameResources, p: &ComputePipeline| {
+        sample_on_pipeline(&device, &queue, r, &sampler, None, p, 3)
+    };
+    let red = [1., 0., 0., 1.];
+    let blue = [0., 0., 1., 1.];
+    let missing = [1., 0., 1., 1.];
+    let a = compile(generation);
+    let first = read(&res, &a);
+    assert_eq!(first, [red, missing, missing].concat());
+    assert_eq!(
+        colors.retire_unused(&Default::default(), &Default::default()),
+        1
+    );
+    let b = colors.push("p0-b".into(), &[0, 0, 255, 255], 1, 1);
+    assert_eq!(id, b);
+    res.upload_texture_layers_subset(&device, &queue, &colors, &data, &[b as usize], &[]);
+    let fresh = compile(colors.generation(b as usize));
+    assert_eq!(read(&res, &a), [missing; 3].concat());
+    assert_eq!(read(&res, &fresh), [blue, missing, missing].concat());
+
+    // Odd address in the Data generation table, indexed fallback, and a
+    // dynamic lookup through the same helpers injected for a real .gsf.
+    let dynamic = sample_pipeline(
+        &device,
+        format!(
+            "{}\n{}",
+            include_str!("../../../../../shaders/sg_texture_ref.wgsl"),
+            r#"
+@group(0) @binding(3) var colors: texture_2d_array<f32>;
+@group(0) @binding(6) var masks: texture_2d_array<f32>;
+@group(0) @binding(4) var sm: sampler;
+@group(1) @binding(0) var<storage, read_write> output: array<vec4f,3>;
+fn pass_ref(h: SgTexture2DRef) -> SgTexture2DRef { return h; }
+@compute @workgroup_size(1) fn cs() {
+    let h = pass_ref(sg_resource_ref_2d(3u,1u));
+    output[0] = sg_resource_sample_grad(h,sm,vec2f(.5),vec2f(0),vec2f(0));
+    output[1] = sg_resource_sample_level(vec4u(h.x,2u,h.zw),sm,vec2f(.5),0.);
+    output[2] = sg_resource_sample_level(vec4u(h.xy,0u,0u),sm,vec2f(.5),0.);
+}
+"#
+        ),
+    );
+    let green = [0., 1., 0., 1.];
+    assert_eq!(read(&res, &dynamic), [green, missing, missing].concat());
+    assert!(data.replace_layer(mask as usize, &[0, 0, 255, 255], 1, 1));
+    res.upload_texture_layers_subset(&device, &queue, &colors, &data, &[], &[mask as usize]);
+    assert_eq!(read(&res, &dynamic), [blue, missing, missing].concat());
+}
+
+#[test]
 #[ignore = "requires hardware GPU with fixed native material slots"]
 fn universal_material_helper_native_pixels_gpu() {
     let (device, queue) = {
@@ -161,6 +281,21 @@ fn sample_on_pipeline(
     pipeline: &ComputePipeline,
     count: u64,
 ) -> Vec<f32> {
+    sample_on_pipeline_with_params(
+        device, queue, res, sampler, plain_view, None, pipeline, count,
+    )
+}
+
+fn sample_on_pipeline_with_params(
+    device: &Device,
+    queue: &Queue,
+    res: &FrameResources,
+    sampler: &Sampler,
+    plain_view: Option<&TextureView>,
+    params: Option<&Buffer>,
+    pipeline: &ComputePipeline,
+    count: u64,
+) -> Vec<f32> {
     let size = count * 16;
     let output = device.create_buffer(&BufferDescriptor {
         label: None,
@@ -203,6 +338,12 @@ fn sample_on_pipeline(
         outputs.push(BindGroupEntry {
             binding: 1,
             resource: BindingResource::TextureView(view),
+        });
+    }
+    if let Some(params) = params {
+        outputs.push(BindGroupEntry {
+            binding: 2,
+            resource: params.as_entire_binding(),
         });
     }
     let aux = device.create_bind_group(&BindGroupDescriptor {
@@ -644,3 +785,9 @@ fn mapped(index:i32)->vec4f {{
         "hot BC5 to RGB changed interpretation",
     );
 }
+
+mod unified_sampling;
+
+mod migration_acceptance;
+
+mod format_acceptance;

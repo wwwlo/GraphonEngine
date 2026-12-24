@@ -15,10 +15,47 @@ pub const PALETTE_WIDTH: f32 = 190.0;
 /// фрагментные ресурсы и наоборот; vertex-only — surface и glass (SG52);
 /// free-only — только свободный граф. Glass не показывает ноды отсутствующих
 /// атрибутов (tangent/color в VsIn стекла нет) и glass-only ноды — его прерогатива.
+/// A creation filter only; never use it to deserialize, load or edit an
+/// existing node. Texture types in older external projects remain supported.
+pub(crate) fn retired_texture_creation_kind(panel_kind: SgKind, k: &SgNodeKind) -> bool {
+    matches!(panel_kind, SgKind::Surface | SgKind::MaterialPass)
+        && matches!(
+            k,
+            SgNodeKind::ConstantTexture { .. }
+                | SgNodeKind::ParamTexture { .. }
+                | SgNodeKind::SampleNormal { .. }
+        )
+}
+
 pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
+    if retired_texture_creation_kind(panel_kind, k) {
+        return false;
+    }
+    // Free resources are explicitly declared. A material sampler/texture node
+    // names a binding in the material template, not one owned by the Free graph.
+    if panel_kind == SgKind::Free
+        && matches!(
+            k,
+            SgNodeKind::SamplerState { .. } | SgNodeKind::TextureObject { .. }
+        )
+    {
+        return false;
+    }
+    if matches!(k, SgNodeKind::SampleTextureArray { .. }) {
+        return matches!(
+            panel_kind,
+            SgKind::Surface | SgKind::MaterialPass | SgKind::Function
+        );
+    }
+    if matches!(k, SgNodeKind::SampleImage { .. }) {
+        return matches!(panel_kind, SgKind::Free | SgKind::Function);
+    }
     if matches!(
         k,
-        SgNodeKind::TextureAsset2D { .. } | SgNodeKind::TextureAssetParameter { .. }
+        SgNodeKind::TextureAsset2D { .. }
+            | SgNodeKind::TextureAssetParameter { .. }
+            | SgNodeKind::TextureArrayAsset { .. }
+            | SgNodeKind::TextureArrayParameter { .. }
     ) {
         return matches!(panel_kind, SgKind::Surface | SgKind::MaterialPass);
     }
@@ -195,6 +232,18 @@ pub(crate) fn spawnable_categories(
     // свободных графах — по вызову на каждую загруженную функцию, группа =
     // подпапка библиотеки (кросс-класс SG19: тело валидируется по классу
     // потребителя; free-графы резолвят вызовы своей дорожкой).
+    if matches!(panel_kind, SgKind::Free | SgKind::Function) {
+        cats.push((
+            "Выборка текстур (ресурсы)".into(),
+            shader_graph::SgSampleView::ALL
+                .into_iter()
+                .map(|view| SgNodeKind::SampleImage {
+                    view,
+                    mip: shader_graph::SgMipMode::Lod,
+                })
+                .collect(),
+        ));
+    }
     if panel_kind == SgKind::Function {
         cats.push((
             "Функции .gsf".to_string(),
@@ -269,14 +318,18 @@ pub(crate) fn spawnable_categories(
         cats.push(("Объём".to_string(), vec![SgNodeKind::VolumeTexture]));
     }
     if let Some((_, kinds)) = cats.iter_mut().find(|(name, _)| name == "Константы") {
-        kinds.extend([
-            shader_graph::SgParamType::Int,
-            shader_graph::SgParamType::Bool,
-            shader_graph::SgParamType::Vec3,
-            shader_graph::SgParamType::Color,
-        ].into_iter().map(|ty| SgNodeKind::LiteralConstant {
-            value: shader_graph::SgParamValue::default_of(ty),
-        }));
+        kinds.extend(
+            [
+                shader_graph::SgParamType::Int,
+                shader_graph::SgParamType::Bool,
+                shader_graph::SgParamType::Vec3,
+                shader_graph::SgParamType::Color,
+            ]
+            .into_iter()
+            .map(|ty| SgNodeKind::LiteralConstant {
+                value: shader_graph::SgParamValue::default_of(ty),
+            }),
+        );
     }
     // Параметры (SG8) — по ноде на объявленное имя.
     let params_cat: Vec<SgNodeKind> = params
@@ -287,6 +340,28 @@ pub(crate) fn spawnable_categories(
         .collect();
     if !params_cat.is_empty() {
         cats.push(("Параметры".to_string(), params_cat));
+    }
+    // Existing Particle/Decal graphs can sample declared texture parameters,
+    // but do not yet have the typed material producer. Keep this compatibility
+    // path explicitly scoped and separate from the new material node model.
+    if matches!(panel_kind, SgKind::Particle | SgKind::Decal) {
+        let compatibility: Vec<_> = params
+            .iter()
+            .filter(|p| {
+                !p.is_static
+                    && p.count.is_none()
+                    && matches!(p.default, shader_graph::SgParamValue::Texture(_))
+            })
+            .map(|p| SgNodeKind::ParamTexture {
+                name: p.name.clone(),
+                clamp: false,
+                mip: Default::default(),
+            })
+            .filter(|kind| kind_allowed(panel_kind, kind))
+            .collect();
+        if !compatibility.is_empty() {
+            cats.push(("Параметры (совместимость)".into(), compatibility));
+        }
     }
     // Выходы (SG18b): surface — master stack из двух нод, остальным —
     // по классу.
@@ -487,7 +562,10 @@ fn node_row(
 
 /// Спавн в центре видимого холста (трансформ и рект прошлого кадра пишет
 /// snarl_ui); каскад разводит подряд добавленные ноды.
-fn spawn_at_center(panel: &mut PanelState, kind: SgNodeKind, changed: &mut bool) {
+pub(crate) fn spawn_at_center(panel: &mut PanelState, kind: SgNodeKind, changed: &mut bool) {
+    if retired_texture_creation_kind(panel.kind, &kind) {
+        return;
+    }
     let Some((ts, rect)) = panel.canvas_view else {
         return;
     };
@@ -501,6 +579,168 @@ fn spawn_at_center(panel: &mut PanelState, kind: SgNodeKind, changed: &mut bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_texture_palette_excludes_only_migrated_hosts_and_stale_favorites() {
+        let constant = SgNodeKind::ConstantTexture {
+            path: String::new(),
+            clamp: false,
+            mip: Default::default(),
+            sampler: None,
+            ty: Default::default(),
+            space: Default::default(),
+        };
+        let favorites = vec![constant.clone(), SgNodeKind::Multiply];
+        for host in [SgKind::Surface, SgKind::MaterialPass] {
+            let cats = spawnable_categories(host, &[], &[], &[], &[]);
+            let nodes = || cats.iter().flat_map(|(_, nodes)| nodes.iter());
+            // Every creation route uses these categories, including favorites
+            // and the menu after a wire is dropped on an empty canvas.
+            assert!(
+                !nodes().any(|k| matches!(k, SgNodeKind::ConstantTexture { .. })),
+                "{host:?}"
+            );
+            assert!(
+                !nodes().any(|k| matches!(k, SgNodeKind::ParamTexture { .. })),
+                "{host:?}"
+            );
+            assert_eq!(
+                favorite_kinds(&favorites, &cats),
+                vec![SgNodeKind::Multiply]
+            );
+            assert!(nodes().any(|k| matches!(k, SgNodeKind::TextureAsset2D { .. })));
+            assert!(nodes().any(|k| matches!(k, SgNodeKind::SampleTexture { .. })));
+            assert!(
+                nodes().any(|k| matches!(k, SgNodeKind::SampleTextureLayer { .. })),
+                "logical material ID, not array index"
+            );
+            assert!(
+                !nodes().any(|k| matches!(k, SgNodeKind::SampleNormal { .. })),
+                "implicit Normal/Tangent SampleTexture replacement"
+            );
+            assert!(nodes().any(|k| matches!(k, SgNodeKind::TextureObject { .. })));
+            assert!(nodes().any(|k| matches!(k, SgNodeKind::SampleCubemap { .. })));
+            assert!(nodes().any(|k| matches!(k, SgNodeKind::TriplanarTexture { .. })));
+            assert!(nodes().any(|k| matches!(k, SgNodeKind::NormalFromHeight { .. })));
+        }
+        // A particle host has no compatible typed producer: do not remove its
+        // only supported asset-sampling path even if the same node is retired elsewhere.
+        let cats = spawnable_categories(SgKind::Particle, &[], &[], &[], &[]);
+        assert!(favorite_kinds(&favorites, &cats).contains(&constant));
+        let cats = spawnable_categories(SgKind::Function, &[], &[], &[], &[]);
+        assert!(cats
+            .iter()
+            .flat_map(|(_, nodes)| nodes.iter())
+            .any(|k| matches!(k, SgNodeKind::SampleObject)));
+    }
+
+    #[test]
+    fn retired_texture_scope_preserves_declared_legacy_particle_and_decal_parameters() {
+        let param = serde_yaml_ng::from_str("{name: ExistingMap, default: {path: ''}}").unwrap();
+        for host in [SgKind::Particle, SgKind::Decal] {
+            let cats = spawnable_categories(host, std::slice::from_ref(&param), &[], &[], &[]);
+            let compatibility = cats
+                .iter()
+                .find(|(name, _)| name == "Параметры (совместимость)")
+                .unwrap();
+            let node = compatibility
+                .1
+                .iter()
+                .find(
+                    |k| matches!(k, SgNodeKind::ParamTexture { name, .. } if name == "ExistingMap"),
+                )
+                .unwrap()
+                .clone();
+            assert!(!cats
+                .iter()
+                .flat_map(|(_, nodes)| nodes.iter())
+                .any(|k| matches!(k, SgNodeKind::TextureAssetParameter { .. })));
+            let mut graph = if host == SgKind::Particle {
+                shader_graph::ShaderGraph::new_particle("Legacy")
+            } else {
+                shader_graph::ShaderGraph::new_decal("Legacy")
+            };
+            graph.params = vec![param.clone()];
+            let output = if host == SgKind::Particle {
+                SgNodeKind::ParticleOutput
+            } else {
+                SgNodeKind::DecalOutput
+            };
+            graph.nodes = vec![
+                SgNode::new(1, [300.0, 0.0], output),
+                SgNode::new(2, [0.0, 0.0], node),
+            ];
+            graph.edges = vec![shader_graph::SgEdge {
+                from_node: 2,
+                from_port: 0,
+                to_node: 1,
+                to_port: 0,
+            }];
+            let source = shader_graph::fragment_source(
+                shader_graph::template_for(host).unwrap().0,
+                Some(&graph),
+            )
+            .unwrap();
+            shader_graph::validate_wgsl(&source).unwrap();
+        }
+        for host in [SgKind::Surface, SgKind::MaterialPass] {
+            let cats = spawnable_categories(host, std::slice::from_ref(&param), &[], &[], &[]);
+            assert!(!cats
+                .iter()
+                .flat_map(|(_, nodes)| nodes.iter())
+                .any(|k| matches!(k, SgNodeKind::ParamTexture { .. })));
+            assert!(cats.iter().flat_map(|(_, nodes)| nodes.iter()).any(|k| matches!(k, SgNodeKind::TextureAssetParameter { name, .. } if name == "ExistingMap")));
+        }
+    }
+
+    #[test]
+    fn unified_mip_editor_palette_only_offers_valid_resource_classes() {
+        for host in [
+            SgKind::Surface,
+            SgKind::MaterialPass,
+            SgKind::Function,
+            SgKind::Free,
+            SgKind::Compute,
+            SgKind::Glass,
+            SgKind::Post,
+            SgKind::Sky,
+            SgKind::Decal,
+            SgKind::Particle,
+            SgKind::Volume,
+        ] {
+            let entries = spawnable_categories(host, &[], &[], &[], &[]);
+            let nodes = || entries.iter().flat_map(|(_, nodes)| nodes.iter());
+            assert_eq!(
+                nodes().any(|k| matches!(k, SgNodeKind::TextureArrayAsset { .. })),
+                matches!(host, SgKind::Surface | SgKind::MaterialPass),
+                "{host:?}"
+            );
+            assert_eq!(
+                nodes().any(|k| matches!(k, SgNodeKind::SampleTextureArray { .. })),
+                matches!(
+                    host,
+                    SgKind::Surface | SgKind::MaterialPass | SgKind::Function
+                ),
+                "{host:?}"
+            );
+            assert_eq!(
+                nodes().any(|k| matches!(k, SgNodeKind::SampleImage { .. })),
+                matches!(host, SgKind::Free | SgKind::Function),
+                "{host:?}"
+            );
+            if host == SgKind::Free {
+                assert!(!nodes().any(|k| matches!(
+                    k,
+                    SgNodeKind::SamplerState { .. } | SgNodeKind::TextureObject { .. }
+                )));
+            }
+            if host == SgKind::Function {
+                assert!(nodes().any(|k| matches!(k, SgNodeKind::SampleTexture { .. })));
+                assert!(nodes().any(|k| matches!(k, SgNodeKind::NormalFromHeight { .. })));
+                assert!(nodes().any(|k| matches!(k, SgNodeKind::TriplanarTexture { .. })));
+            }
+        }
+    }
 
     #[test]
     fn sample_texture_asset_palette_search_clicks_both_sources() {

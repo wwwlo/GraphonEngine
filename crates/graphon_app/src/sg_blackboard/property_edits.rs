@@ -1,11 +1,11 @@
 //! Property inspector and draft-only structural edits.
 use super::properties::texture_properties;
-use super::{param_value_ui, sampler_component, PARAM_TYPES, WARN_AMBER};
+use super::{param_value_ui, PARAM_TYPES, WARN_AMBER};
 use crate::shader_graph_panel::PanelState;
 use crate::world::World;
 use graphon_render::shader_graph::{
     SgEdge, SgKind, SgNode, SgNodeKind, SgParam, SgParamType, SgParamValue, SgSamplerHint,
-    SgSmpAniso, SgSmpFilter, SgSmpWrap, ShaderGraph, MAX_SG_PARAMS,
+    ShaderGraph, MAX_SG_PARAMS,
 };
 use std::collections::BTreeSet;
 
@@ -25,6 +25,7 @@ fn param_name(kind: &SgNodeKind) -> Option<&str> {
         | SgNodeKind::ParamArray { name }
         | SgNodeKind::ParamTexture { name, .. }
         | SgNodeKind::TextureAssetParameter { name, .. }
+        | SgNodeKind::TextureArrayParameter { name }
         | SgNodeKind::StaticSwitch { name }
         | SgNodeKind::EnumSwitch { name, .. } => Some(name),
         _ => None,
@@ -334,6 +335,7 @@ fn rename_property(
             | SgNodeKind::ParamArray { name: key }
             | SgNodeKind::ParamTexture { name: key, .. }
             | SgNodeKind::TextureAssetParameter { name: key, .. }
+            | SgNodeKind::TextureArrayParameter { name: key }
             | SgNodeKind::StaticSwitch { name: key }
             | SgNodeKind::EnumSwitch { name: key, .. }
                 if key == old =>
@@ -382,6 +384,30 @@ pub(crate) fn property_details_ui(
     let before_layout = (edited.is_static, edited.exposed, edited.count);
     let allow_texture = texture_properties(panel.kind);
     ui.push_id(id, |ui| {
+        if allow_texture
+            && !edited.is_static
+            && edited.count.is_none()
+            && before_type == SgParamType::Texture
+        {
+            if ui
+                .add_enabled(
+                    panel.canvas_view.is_some(),
+                    egui::Button::new("На граф: Texture 2D Array"),
+                )
+                .on_hover_text(
+                    "Создать узел-ссылку на массив. Перетаскивание свойства создаёт Texture 2D.",
+                )
+                .clicked()
+            {
+                crate::sg_palette::spawn_at_center(
+                    panel,
+                    SgNodeKind::TextureArrayParameter {
+                        name: edited.name.clone(),
+                    },
+                    changed,
+                );
+            }
+        }
         type_ui(ui, &mut edited, allow_texture);
         ui.separator();
         ui.strong("Значение по умолчанию");
@@ -624,37 +650,7 @@ fn sampler_ui(ui: &mut egui::Ui, id: egui::Id, p: &mut SgParam) {
         Some(name) => ui.weak(name),
         None => ui.colored_label(WARN_AMBER, "⚠ вне таблицы пресетов"),
     };
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Фильтр");
-        let filter = sampler_component(
-            ui,
-            id.with("f"),
-            &mut hint.filter,
-            SgSmpFilter::ALL,
-            SgSmpFilter::label,
-        );
-        ui.label("Адресация");
-        let wrap = sampler_component(
-            ui,
-            id.with("w"),
-            &mut hint.wrap,
-            SgSmpWrap::ALL,
-            SgSmpWrap::label,
-        );
-        if (filter || wrap) && hint.preset_name().is_none() {
-            hint.aniso = SgSmpAniso::None;
-        }
-    });
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Анизотропия");
-        sampler_component(
-            ui,
-            id.with("a"),
-            &mut hint.aniso,
-            SgSmpAniso::ALL,
-            SgSmpAniso::label,
-        );
-    });
+    crate::sg_details::sampler_rows_ui(ui, id, &mut hint.filter, &mut hint.wrap, &mut hint.aniso, false);
 }
 
 fn array_ui(ui: &mut egui::Ui, p: &mut SgParam) {

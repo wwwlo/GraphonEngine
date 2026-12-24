@@ -451,7 +451,42 @@ edges:
     );
     println!("Migrated texture-property preserves every G-buffer byte for both material overrides");
 
+    // A second real Surface graph emits the raw sampled RGB, so a stale
+    // generation can be distinguished from either valid R16 threshold result.
+    let mut raw = ShaderGraph::from_gsg_str(&std::fs::read_to_string(&named).unwrap()).unwrap();
+    raw.nodes.retain(|node| node.id != 4);
+    raw.edges
+        .retain(|edge| edge.from_node != 4 && edge.to_node != 4);
+    raw.edges.push(graphon_render::shader_graph::SgEdge {
+        from_node: 2,
+        from_port: 0,
+        to_node: 1,
+        to_port: 0,
+    });
+    let raw_file = scratch.0.join("raw.gsg");
+    let raw_path = raw_file.to_str().unwrap().replace('\\', "/");
+    std::fs::write(&raw_file, raw.to_gsg_string().unwrap()).unwrap();
+    let raw_uid = world.load_shader_graph(&raw_path).unwrap();
+    let raw_entry = |s: &graphon_render::snapshot::RenderSnapshot| {
+        s.surface_graphs
+            .iter()
+            .find(|g| g.uid == raw_uid && g.params_key == s.instances[0].material.sg_params_key)
+            .unwrap()
+            .clone()
+    };
+    let captured_raw = snapshot(&mut world, raw_uid, 0., Some(&path_b));
+    let captured_page = raw_entry(&captured_raw);
     let version = named_override.textures_data.generation(b_idx);
+    let row_index = captured_page
+        .params_page
+        .chunks_exact(4)
+        .position(|row| {
+            row[0] == b_idx as f32
+                && row[1] == 1.25
+                && row[2].to_bits() == version as u32
+                && row[3].to_bits() == (version >> 32) as u32
+        })
+        .expect("actual Data2D Blackboard row captures the old full generation");
     std::fs::write(&b_path, two_mip_r16_d2(lo, hi)).unwrap();
     world
         .reimport_texture(&scratch.0, "bright_normal.ktx2", &b_path)
@@ -459,8 +494,64 @@ edges:
     let reloaded = snapshot(&mut world, live, 0., Some(&path_b));
     assert_ne!(reloaded.textures_data.generation(b_idx), version);
     assert_eq!(frame_entry(&reloaded).identity_hash, d1.identity_hash);
-    assert_eq!(frame_entry(&reloaded).params_key, d1.params_key);
+    // The logical graph/pipeline stays the same, but its captured texture
+    // generation is part of the checked uniform page and must be republished.
+    let new_key = frame_entry(&reloaded).params_key;
+    assert_ne!(
+        new_key, d1.params_key,
+        "hot reload must invalidate the captured generation"
+    );
+    println!(
+        "R16 reimport refreshed the captured uniform identity: {} -> {new_key}",
+        d1.params_key
+    );
     assert_eq!(draw(&reloaded), pixels_dark);
+    assert_eq!(
+        reloaded.textures_data.id_of(&path_b),
+        Some(b_idx as u32),
+        "logical asset ID must remain stable"
+    );
+    let generation = reloaded.textures_data.generation(b_idx);
+    let mut raw_fresh = snapshot(&mut world, raw_uid, 0., Some(&path_b));
+    let fresh_page = raw_entry(&raw_fresh);
+    assert_eq!(fresh_page.identity_hash, captured_page.identity_hash);
+    assert_ne!(fresh_page.params_key, captured_page.params_key);
+    let row = &fresh_page.params_page[row_index * 4..row_index * 4 + 4];
+    assert_eq!((row[0], row[1]), (b_idx as f32, 1.25));
+    assert_eq!(
+        (row[2].to_bits(), row[3].to_bits()),
+        (generation as u32, (generation >> 32) as u32)
+    );
+    let fresh_pixels = draw(&raw_fresh);
+    // Reuse only the old captured uniform page with the fresh texture library.
+    // Do not re-publish an old TextureLibrary or fake the readback.
+    let entry = raw_fresh
+        .surface_graphs
+        .iter_mut()
+        .find(|g| g.uid == raw_uid && g.params_key == fresh_page.params_key)
+        .unwrap();
+    entry.params_key = captured_page.params_key;
+    entry.params_page = captured_page.params_page;
+    raw_fresh.instances[0].material.sg_params_key = captured_page.params_key;
+    let stale_pixels = draw(&raw_fresh);
+    let rejected = fresh_pixels
+        .chunks_exact(4)
+        .zip(stale_pixels.chunks_exact(4))
+        .filter(|(valid, rejected)| {
+            valid[0] > 100
+                && valid[0] < 200
+                && valid[2] < 16
+                && rejected[0] > 230
+                && rejected[2] > 230
+                && rejected[1] < 16
+        })
+        .count();
+    assert!(rejected>256, "stale R16 captured page must render diagnostic magenta, not live/reused texels: {rejected}");
+    assert_eq!(
+        draw(&snapshot(&mut world, raw_uid, 0., Some(&path_b))),
+        fresh_pixels
+    );
+    println!("R16 real GBuffer hot reimport: same logical ID {b_idx}, full generation {version}->{generation}; {rejected} stale-page pixels rejected, fresh raw output recovered");
 }
 
 fn two_mip_r16_d2(base: u16, tail: u16) -> Vec<u8> {

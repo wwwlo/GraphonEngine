@@ -1,4 +1,4 @@
-version: 2
+version: 3
 kind: free
 name: example_scanlines_post
 consts:
@@ -59,9 +59,11 @@ nodes:
   pos:
   - 840.0
   - 40.0
-  kind: free-call
-  name: textureSampleLevel
-  args: 4
+  kind: sample-image
+  view: d2
+  mip: lod
+  defaults:
+    lod: '0.0'
 - id: 9
   pos:
   - 1040.0
@@ -86,9 +88,11 @@ nodes:
   pos:
   - 240.0
   - 160.0
-  kind: free-call
-  name: textureSampleLevel
-  args: 4
+  kind: sample-image
+  view: d2
+  mip: lod
+  defaults:
+    lod: '0.0'
 - id: 13
   pos:
   - 440.0
@@ -125,9 +129,11 @@ nodes:
   pos:
   - 840.0
   - 160.0
-  kind: free-call
-  name: textureSampleLevel
-  args: 4
+  kind: sample-image
+  view: d2
+  mip: lod
+  defaults:
+    lod: '0.0'
 - id: 19
   pos:
   - 1040.0

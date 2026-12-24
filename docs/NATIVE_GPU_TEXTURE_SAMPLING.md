@@ -268,7 +268,7 @@ RTX 4070 Ti, Vulkan, `max_sampled_textures_per_shader_stage=128`, бюджет *
 Следующий этап использует **существующие**, а не новые PhysicalTexturePools и TextureLibrary:
 
 - `PhysicalTexturePools::sampled_layer_view(role, logical_id, D2|D2Array)` создаёт GPU `TextureView` одной физической array slice с исходным BC/HDR `TextureFormat` и полной mip-chain. Логический ID и физический пул сохраняются; новой `Texture` и CPU RGBA conversion нет. Texture3D/Cube/MSAA/storage не маскируются под эту 2D view.
-- `FrameResources::user_texture_view` для **одной** назначенной библиотеки textуры, которая уже resident в физическом native pool, использует прямой D2/D2Array view вместо обязательного RGBA upload; legacy fallback нужен для нерезидентных, многослойных и неподдерживаемых ресурсов. При переходе на native старую кэшированную RGBA-view не удерживаем.
+- `FrameResources::user_texture_view` переиспользует совместимый резидентный view. Для перестановки слоёв сборка сохраняет исходный формат и mip. Ошибочные назначения, неподдерживаемые форматы и смешивание sRGB с linear отклоняются до создания bind group.
 - Invalidation Free Light/Compute учитывает поколение **только назначенных графу asset IDs** (`TextureLibrary::generation`) и `PhysicalTexturePools::view_revision` вместе с asset assignment. Изменение посторонней текстуры не инвалидирует bind groups данного графа. При перемещении/удалении physical pool и hot-reimport bind groups создаются заново, но неизменные WGSL pipelines и идентичные `BindGroupLayout` **переиспользуются**. Неизменные кадры не пересоздают views/bind groups.
 - GPU-проверка `native_bc_pools_gpu_upload_and_reimport`: direct D2 slice и исходный D2Array view читают одинаковые BC1 texels. Проверка выполняется в compute на аппаратной видеокарте с readback, дополнительно сравнивает ожидаемый RGB565→sRGB→linear результат с допуском.
 - Это оптимизация **совместимых resident 2D textures**, не замена `GpuTextureDescriptorTable` и не обещание универсального runtime access для 3D/cube/depth/MSAA/storage. Требуются отдельные типизированные resource providers, capability checks, view/layout mappings и GPU-тесты для остальных форматов.
@@ -371,3 +371,23 @@ to RGBA8. `Renderer::material_texture_descriptor(role, id, generation)`
 rejects that case; inspecting only the primary's physical allocation does not
 prove the material is sampleable. A single-view Free Graph resource is not a
 compound sampler and explicitly rejects GrassGA. Use the Surface color path.
+
+## Проверка Texture2D в функциях Shader Graph
+
+В Surface и MaterialPass логическая ссылка `SgTexture2DRef` передаётся по
+значению как `vec4u(ID, role, generation_lo, generation_hi)`. Роль 0 означает
+Color, роль 1 означает Data. Статический ассет получает поколение при подготовке
+снимка. Динамический параметр Blackboard получает его из текущей таблицы
+при вызове функции. Прямые подключения без функции сохраняют прежний путь.
+
+Адресная запись остаётся 16-байтной. В заголовке `slot_plus_one` задаёт
+число логических ID, а `layer` задаёт начало массива поколений в единицах
+16-байтных записей. Буфер каждой роли резервирует дополнительно 8 байт
+на слот ёмкости. При замене содержимого по прежнему адресу обновляются
+только 8 байт поколения для изменённого ID. Метрики `generation_writes`
+и `generation_bytes` учитывают этот трафик отдельно от адресных записей.
+
+Naga заменяет вызовы `sg_resource_*` в материальном шейдере. Нулевое
+поколение, несовпадение любой его половины, неподдерживаемая роль и ID за
+границей таблицы дают мадженту. Проверка повторного использования ID на GPU
+выполняется тестом `p0_typed_material_generation_aba_gpu` с `--ignored`.

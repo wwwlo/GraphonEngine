@@ -11,12 +11,12 @@ use super::*;
 /// example_foliage_surface.gsg. Подпись кнопки — имя файла с эллипсисом.
 #[test]
 fn texture_param_window_does_not_grow() {
-    let text = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../assets/shader_graphs/examples/example_foliage_surface.gsg"
-    ))
-    .expect("пример на месте");
-    let g = shader_graph::ShaderGraph::from_gsg_str(&text).expect("читается");
+    // The guard covers the original long-path Blackboard case even after
+    // project assets have been migrated in place.
+    let text = include_str!(
+        "../../../graphon_render/src/shader_graph/tests/fixtures/p1/example_foliage_surface.gsg"
+    );
+    let g = shader_graph::ShaderGraph::from_gsg_str(text).expect("читается");
     let mut session = crate::editor::test_session();
     session
         .shader_panel
@@ -503,6 +503,7 @@ fn node_collapse_body_and_preview_independent() {
     };
     let mut previews = Default::default();
     let mut viewer = GraphViewer {
+        mip_stages: Default::default(),
         events: &mut Events::default(),
         kind: SgKind::Surface,
         textures: &[],
@@ -3060,7 +3061,13 @@ fn blackboard_column_shows_params_right_of_details() {
             _ => None,
         })
         .collect();
-    for needle in ["Blackboard", "Properties", "сила", "вкл", "Keywords / Static Parameters"] {
+    for needle in [
+        "Blackboard",
+        "Properties",
+        "сила",
+        "вкл",
+        "Keywords / Static Parameters",
+    ] {
         assert!(
             texts.iter().any(|t| t.contains(needle)),
             "нет «{needle}» в кадре: {texts:?}"
@@ -5699,20 +5706,30 @@ fn sg10c_subgraph_panel_cycle() {
 /// появлялась никогда. Живучесть груза стражует
 /// drop_payload_payload_lifetime_over_sg_canvas в тестах браузера.
 #[test]
-fn texture_drop_creates_constant_texture_node() {
-    check_texture_drop(false);
+fn retired_texture_drop_creates_typed_pair() {
+    check_texture_drop(false, false);
 }
 
 #[test]
 fn sample_texture_asset_alt_drop_creates_typed_reference() {
-    check_texture_drop(true);
+    check_texture_drop(true, false);
 }
 
-fn check_texture_drop(alt: bool) {
-    let relative = if alt {
-        "textures/blue_noise_classic.png"
+#[test]
+fn retired_texture_drop_stbn_creates_typed_array_pair() {
+    check_texture_drop(false, true);
+}
+
+#[test]
+fn unified_mip_editor_alt_drop_stbn_creates_array_not_single_texture() {
+    check_texture_drop(true, true);
+}
+
+fn check_texture_drop(alt: bool, array: bool) {
+    let relative = if array {
+        "textures/blue_noise_stbn.ktx2"
     } else {
-        "textures/drop_guard.png"
+        "textures/blue_noise_classic.png"
     };
     let key = format!("assets/{relative}");
     let modifiers = egui::Modifiers {
@@ -5835,11 +5852,44 @@ fn check_texture_drop(alt: bool) {
         .snarl
         .nodes_pos_ids()
         .any(|(_, _, n)| match &n.kind {
-            SgNodeKind::TextureAsset2D { path, .. } if alt => path == &key,
-            SgNodeKind::ConstantTexture { path, .. } if !alt => path == &key,
+            SgNodeKind::TextureArrayAsset { path, .. } if array => path == &key,
+            SgNodeKind::TextureAsset2D { path, .. } if !array => path == &key,
             _ => false,
         });
     assert!(found, "релиз текстуры над холстом с Alt={alt}");
+    let model = session.shader_panel.model();
+    assert!(!model
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::ConstantTexture { .. })));
+    let source = model.nodes.iter().find(|n| matches!(&n.kind,
+        SgNodeKind::TextureAsset2D { path, .. } | SgNodeKind::TextureArrayAsset { path, .. } if path == &key
+    )).unwrap();
+    let sample = model.nodes.iter().find(|n| {
+        matches!(
+            n.kind,
+            SgNodeKind::SampleTexture { .. } | SgNodeKind::SampleTextureArray { .. }
+        )
+    });
+    if alt {
+        assert!(sample.is_none(), "Alt-drop creates a resource handle only");
+    } else {
+        let sample = sample.expect("ordinary drop preserves the direct sampling convenience");
+        assert_eq!(
+            matches!(sample.kind, SgNodeKind::SampleTextureArray { .. }),
+            array
+        );
+        let texture = sample
+            .kind
+            .inputs()
+            .iter()
+            .position(|p| p.name == "texture")
+            .unwrap() as u32;
+        assert!(model.edges.iter().any(|wire| wire.from_node == source.id
+            && wire.from_port == 0
+            && wire.to_node == sample.id
+            && wire.to_port == texture));
+    }
     if alt {
         assert!(
             !world.texture_registered(&key),
@@ -5873,7 +5923,22 @@ fn triplanar_texture_asset_canvas_pin_visible_and_mip_combo_keeps_wire() {
     );
 }
 
+#[test]
+fn unified_mip_editor_normal_canvas_exposes_controls_without_previews() {
+    let kind = SgNodeKind::NormalFromHeight {
+        mip: Default::default(),
+    };
+    let texture = kind.texture_asset_input().expect("typed height input");
+    assert_texture_canvas_mip_combo(kind, texture);
+}
+
 fn assert_texture_canvas_mip_combo(kind: SgNodeKind, initial_port: usize) {
+    for zoom in [1.0, 2.0] {
+        assert_texture_canvas_mip_combo_at_zoom(kind.clone(), initial_port, zoom);
+    }
+}
+
+fn assert_texture_canvas_mip_combo_at_zoom(kind: SgNodeKind, initial_port: usize, zoom: f32) {
     use crate::texture_picker::tests::Harness;
     use graphon_render::shader_graph::SgMipMode;
     let mut snarl = egui_snarl::Snarl::new();
@@ -5888,6 +5953,7 @@ fn assert_texture_canvas_mip_combo(kind: SgNodeKind, initial_port: usize) {
             },
         ),
     );
+    let triplanar = matches!(kind, SgNodeKind::TriplanarTexture { .. });
     let sample = snarl.insert_node(egui::Pos2::ZERO, SgNode::new(2, [0.; 2], kind));
     let output = egui_snarl::OutPinId {
         node: asset,
@@ -5906,6 +5972,7 @@ fn assert_texture_canvas_mip_combo(kind: SgNodeKind, initial_port: usize) {
     let mut previews = Default::default();
     let mut events = Events::default();
     let mut viewer = GraphViewer {
+        mip_stages: Default::default(),
         events: &mut events,
         kind: SgKind::Surface,
         textures: &[],
@@ -5927,7 +5994,12 @@ fn assert_texture_canvas_mip_combo(kind: SgNodeKind, initial_port: usize) {
         pin_pos: HashMap::new(),
         node_rects: HashMap::new(),
     };
+    assert!(
+        viewer.has_body(&snarl[sample]),
+        "mip controls do not depend on previews"
+    );
     let h = Harness::new();
+    h.0.set_zoom_factor(zoom);
     let mut draw = |ui: &mut egui::Ui| {
         let pin_i = snarl[sample].kind.texture_asset_input().unwrap();
         let pin = snarl.in_pin(egui_snarl::InPinId {
@@ -5937,8 +6009,9 @@ fn assert_texture_canvas_mip_combo(kind: SgNodeKind, initial_port: usize) {
         let _ = viewer.show_input(&pin, ui, &mut snarl);
         viewer.show_body(sample, &[], &[], ui, &mut snarl);
     };
+    h.frame(vec![], &mut draw);
     let initial = h.frame(vec![], &mut draw);
-    let label = if initial_port == 5 {
+    let label = if triplanar {
         "Текстура"
     } else {
         "texture"
@@ -5952,12 +6025,17 @@ fn assert_texture_canvas_mip_combo(kind: SgNodeKind, initial_port: usize) {
     h.click(gradient, &mut draw);
     assert_eq!(snarl[sample].kind.mip_mode(), SgMipMode::Gradient);
     assert_eq!(
+        snarl[sample].kind.texture_asset_input(),
+        Some(initial_port + 2),
+        "legacy serialized 2D port indices are stable for Gradient"
+    );
+    assert_eq!(
         snarl.wires().collect::<Vec<_>>(),
         vec![(
             output,
             egui_snarl::InPinId {
                 node: sample,
-                input: initial_port + 2
+                input: snarl[sample].kind.texture_asset_input().unwrap()
             }
         )],
     );
@@ -6672,6 +6750,161 @@ mod palette_guard {
     }
 
     #[test]
+    fn retired_texture_palette_and_canvas_menu_visibility_guard() {
+        use egui::{pos2, Event, Modifiers, PointerButton};
+        use graphon_render::shader_graph::SgTextureObj;
+        let legacy = SgNodeKind::ConstantTexture {
+            path: String::new(),
+            clamp: false,
+            mip: Default::default(),
+            sampler: None,
+            ty: Default::default(),
+            space: Default::default(),
+        };
+        let typed = SgNodeKind::TextureAsset2D {
+            path: String::new(),
+            role: SgTextureObj::MaterialColor,
+        };
+        let visible_row = |shapes: &[egui::epaint::ClippedShape], label: &str| {
+            shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Text(t) if t.galley.job.text == label => {
+                    let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                    clipped
+                        .clip_rect
+                        .expand(0.5)
+                        .contains_rect(rect)
+                        .then_some(rect.center())
+                }
+                _ => None,
+            })
+        };
+        let button = |pos, button, pressed| Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for docked in [true, false] {
+            for zoom in [1.0, 2.0] {
+                let mut session = crate::editor::test_session();
+                session.shader_editor_open = true;
+                session.shader_editor_docked = docked;
+                session.shader_editing = Some(String::new());
+                let graph = ShaderGraph::new_surface("Retired nodes");
+                session.shader_panel.load_from(graph.clone(), "");
+                session.shader_panel.details_open = false;
+                session.shader_panel.blackboard_open = false;
+                session.shader_panel.minimap_on = false;
+                session.shader_panel.mat_preview_on = false;
+                session.shader_panel.previews_on = false;
+                session.shader_panel.palette_open = true;
+                session.browser.settings.favorite_nodes = vec![legacy.clone(), typed.clone()];
+                let ctx = egui::Context::default();
+                ctx.all_styles_mut(|style| style.animation_time = 0.0);
+                ctx.set_zoom_factor(zoom);
+                let mut world = World::new();
+                let previews = crate::content_browser::PreviewStore::default();
+                let mut frame = |session: &mut EditorSession, events| {
+                    shader_graph_test_frame(&ctx, &mut world, session, &previews, events)
+                };
+                for _ in 0..3 {
+                    frame(&mut session, vec![]);
+                }
+                let shapes = frame(&mut session, vec![]);
+                assert!(
+                    visible_row(&shapes, typed.title().as_ref()).is_some(),
+                    "typed favorite docked={docked} zoom={zoom}"
+                );
+                assert!(
+                    visible_row(&shapes, legacy.title().as_ref()).is_none(),
+                    "retired favorite docked={docked} zoom={zoom}"
+                );
+                // A substring keeps the search TextEdit shape distinct from the
+                // node button label; the hit probe must never click the TextEdit.
+                session.shader_panel.palette_search = "2D (ассет)".into();
+                for _ in 0..3 {
+                    frame(&mut session, vec![]);
+                }
+                let shapes = frame(&mut session, vec![]);
+                let row = visible_row(&shapes, typed.title().as_ref())
+                    .expect("typed search result visible");
+                let shapes = frame(&mut session, vec![Event::PointerMoved(row)]);
+                let row = visible_row(&shapes, typed.title().as_ref())
+                    .expect("typed search result stable after hover");
+                frame(
+                    &mut session,
+                    vec![
+                        Event::PointerMoved(row),
+                        button(row, PointerButton::Primary, true),
+                    ],
+                );
+                frame(
+                    &mut session,
+                    vec![button(row, PointerButton::Primary, false)],
+                );
+                assert!(
+                    session.shader_panel.snarl.nodes().any(|n| n.kind == typed),
+                    "palette/context click: docked={docked} zoom={zoom} row={row:?}"
+                );
+                // Fresh canvas: prove the right-click menu's favorite/search path
+                // does not expose a stale favorite and creates the replacement.
+                session.shader_panel.load_from(graph, "");
+                session.shader_panel.palette_open = false;
+                for _ in 0..3 {
+                    frame(&mut session, vec![]);
+                }
+                let rect = session.shader_panel.canvas_view.unwrap().1;
+                let bg = pos2(
+                    rect.min.x + 0.20 * rect.width(),
+                    rect.min.y + 0.16 * rect.height(),
+                );
+                frame(
+                    &mut session,
+                    vec![
+                        Event::PointerMoved(bg),
+                        button(bg, PointerButton::Secondary, true),
+                    ],
+                );
+                frame(
+                    &mut session,
+                    vec![button(bg, PointerButton::Secondary, false)],
+                );
+                let shapes = frame(&mut session, vec![]);
+                assert!(
+                    visible_row(&shapes, typed.title().as_ref()).is_some(),
+                    "typed context favorite"
+                );
+                assert!(
+                    visible_row(&shapes, legacy.title().as_ref()).is_none(),
+                    "retired context favorite"
+                );
+                frame(&mut session, vec![Event::Text("2D (ассет)".into())]);
+                let shapes = frame(&mut session, vec![]);
+                let row = visible_row(&shapes, typed.title().as_ref())
+                    .expect("typed context search result visible");
+                let shapes = frame(&mut session, vec![Event::PointerMoved(row)]);
+                let row = visible_row(&shapes, typed.title().as_ref())
+                    .expect("typed context result stable after hover");
+                frame(
+                    &mut session,
+                    vec![
+                        Event::PointerMoved(row),
+                        button(row, PointerButton::Primary, true),
+                    ],
+                );
+                frame(
+                    &mut session,
+                    vec![button(row, PointerButton::Primary, false)],
+                );
+                assert!(
+                    session.shader_panel.snarl.nodes().any(|n| n.kind == typed),
+                    "palette/context click: docked={docked} zoom={zoom} row={row:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn one_minus_is_findable_in_palette_and_canvas_menu() {
         use egui::{pos2, Event, Modifiers, PointerButton};
         use shader_graph::SgKind;
@@ -7133,6 +7366,359 @@ mod palette_guard {
             "свежее открытие — поиск пуст: {texts:?}"
         );
     }
+}
+
+fn old_native_sampling_function(array: bool) -> ShaderGraph {
+    let mut graph = ShaderGraph::new_function("Native sample");
+    let ty = if array {
+        "texture_2d_array<f32>"
+    } else {
+        "texture_2d<f32>"
+    };
+    graph.nodes = vec![
+        SgNode::new(
+            1,
+            [0.0, 0.0],
+            SgNodeKind::FunctionInput {
+                name: "tex".into(),
+                ty: ty.into(),
+                default: String::new(),
+            },
+        ),
+        SgNode::new(
+            2,
+            [0.0, 100.0],
+            SgNodeKind::FunctionInput {
+                name: "smp".into(),
+                ty: "sampler".into(),
+                default: String::new(),
+            },
+        ),
+        SgNode::new(
+            3,
+            [300.0, 0.0],
+            SgNodeKind::FreeCall {
+                name: "textureSampleLevel".into(),
+                args: if array { 5 } else { 4 },
+            },
+        ),
+        SgNode::new(
+            4,
+            [600.0, 0.0],
+            SgNodeKind::FunctionOutput {
+                outputs: vec![shader_graph::SgFnPin {
+                    name: "rgba".into(),
+                    ty: "vec4f".into(),
+                    default: String::new(),
+                }],
+            },
+        ),
+    ];
+    graph.nodes[2]
+        .defaults
+        .insert("a2".into(), "vec2f(0.25)".into());
+    graph.nodes[2]
+        .defaults
+        .insert("a3".into(), if array { "0".into() } else { "1.0".into() });
+    if array {
+        graph.nodes[2].defaults.insert("a4".into(), "1.0".into());
+    }
+    graph.edges = [(1, 3, 0), (2, 3, 1), (3, 4, 0)]
+        .into_iter()
+        .map(|(from_node, to_node, to_port)| shader_graph::SgEdge {
+            from_node,
+            from_port: 0,
+            to_node,
+            to_port,
+        })
+        .collect();
+    graph
+}
+
+#[test]
+fn retired_texture_native_free_and_function_open_migrate_only_direct_resources() {
+    use crate::texture_picker::tests::Harness;
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(format!("{}.meta", self.0.display()));
+        }
+    }
+    let free = include_str!(
+        "../../../graphon_render/src/shader_graph/tests/fixtures/p1/example_scanlines_post.gsg"
+    )
+    .to_string();
+    let function = old_native_sampling_function(false).to_gsg_string().unwrap();
+    for (ext, original, expected) in [("gsg", free, 3), ("gsf", function, 1)] {
+        let file = Scratch(
+            std::env::temp_dir().join(format!("ge_native_retired_{}.{ext}", std::process::id())),
+        );
+        std::fs::write(&file.0, &original).unwrap();
+        let mut world = World::new();
+        let mut session = crate::editor::test_session();
+        session.shader_editing = Some(file.0.to_string_lossy().replace('\\', "/"));
+        session.shader_editor_open = true;
+        let h = Harness::new();
+        let previews = Default::default();
+        let frame = |session: &mut EditorSession, world: &mut World| {
+            h.frame(vec![], |ui| {
+                super::ui::show_core(ui, world, session, &previews, true);
+            })
+        };
+        frame(&mut session, &mut world);
+        let model = session.shader_panel.model();
+        assert_eq!(
+            session.shader_panel.texture_migration_notice, expected,
+            "{ext}"
+        );
+        assert_eq!(
+            model
+                .nodes
+                .iter()
+                .filter(|n| matches!(n.kind, SgNodeKind::SampleImage { .. }))
+                .count(),
+            expected
+        );
+        assert_eq!(std::fs::read_to_string(&file.0).unwrap(), original);
+        session.undo(&mut world);
+        frame(&mut session, &mut world);
+        assert_eq!(
+            session
+                .shader_panel
+                .model()
+                .nodes
+                .iter()
+                .filter(|n| matches!(n.kind, SgNodeKind::SampleImage { .. }))
+                .count(),
+            0
+        );
+        assert_eq!(std::fs::read_to_string(&file.0).unwrap(), original);
+        assert!(!std::path::Path::new(&format!("{}.meta", file.0.display())).exists());
+    }
+    // Raw arrays are deliberately *not* candidates; their index semantics
+    // must not change to a checked Index merely by opening an external file.
+    let mut session = crate::editor::test_session();
+    session
+        .shader_panel
+        .load_from(old_native_sampling_function(true), "scratch_raw_array.gsf");
+    assert!(!session.shader_panel.can_migrate_texture_draft());
+    assert_eq!(
+        super::ui::migrate_texture_draft(&mut session, &World::new()),
+        0
+    );
+    assert!(!session.shader_panel.dirty && session.toasts.is_empty());
+}
+
+#[test]
+fn retired_texture_migration_from_subgraph_keeps_current_view() {
+    let mut graph = ShaderGraph::new_surface("Root legacy");
+    graph.nodes.push(SgNode::new(
+        42,
+        [20.0, 20.0],
+        SgNodeKind::SampleNormal {
+            mip: Default::default(),
+        },
+    ));
+    graph.subgraphs.push(shader_graph::SgSubgraph {
+        id: 77,
+        name: "Nested".into(),
+        nodes: vec![SgNode::new(78, [0.0, 0.0], SgNodeKind::Uv)],
+        edges: vec![],
+    });
+    let mut session = crate::editor::test_session();
+    session
+        .shader_panel
+        .load_from(graph, "scratch_root_legacy.gsg");
+    session.shader_panel.enter_subgraph(77);
+    assert!(
+        session.shader_panel.can_migrate_texture_draft(),
+        "root legacy candidates remain accessible from nested views"
+    );
+    let world = World::new();
+    assert_eq!(super::ui::migrate_texture_draft(&mut session, &world), 1);
+    assert_eq!(session.shader_panel.open_subgraph, Some(77));
+    assert!(session.shader_panel.snarl.nodes().any(|node| node.id == 78));
+    assert!(session
+        .shader_panel
+        .model()
+        .nodes
+        .iter()
+        .any(|node| node.id == 42
+            && matches!(
+                node.kind,
+                SgNodeKind::SampleTexture {
+                    ty: shader_graph::SgTexType::Normal,
+                    ..
+                }
+            )));
+    assert!(!session.shader_panel.can_migrate_texture_draft());
+}
+
+#[test]
+fn retired_texture_missing_or_broken_literal_keeps_original_draft() {
+    let missing =
+        std::env::temp_dir().join(format!("ge_missing_literal_{}.png", std::process::id()));
+    let broken = std::env::temp_dir().join(format!("ge_broken_literal_{}.png", std::process::id()));
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    assert!(!missing.exists());
+    let broken = Scratch(broken);
+    std::fs::write(&broken.0, b"not an image").unwrap();
+    for asset in [&missing, &broken.0] {
+        let mut graph = ShaderGraph::new_surface("Unverified literal");
+        graph.nodes.push(SgNode::new(
+            42,
+            [20.0, 20.0],
+            SgNodeKind::ConstantTexture {
+                path: asset.to_string_lossy().replace('\\', "/"),
+                clamp: false,
+                mip: Default::default(),
+                sampler: None,
+                ty: Default::default(),
+                space: Default::default(),
+            },
+        ));
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        let key = asset.to_string_lossy().replace('\\', "/");
+        std::sync::Arc::make_mut(&mut world.textures).push(key, &[255, 255, 255, 255], 1, 1);
+        session
+            .shader_panel
+            .load_from(graph, "scratch_missing_literal.gsg");
+        let before = session.shader_panel.model().to_gsg_string().unwrap();
+        assert_eq!(super::ui::migrate_texture_draft(&mut session, &world), 0);
+        assert_eq!(
+            session.shader_panel.model().to_gsg_string().unwrap(),
+            before
+        );
+        assert!(!session.shader_panel.dirty);
+        assert!(!session.toasts.is_empty());
+    }
+    assert_eq!(std::fs::read(&broken.0).unwrap(), b"not an image");
+    assert!(!broken.0.with_extension("png.meta").exists());
+}
+
+#[test]
+fn retired_texture_persistent_cooked_runtime_is_sufficient_without_source() {
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir =
+        Scratch(std::env::temp_dir().join(format!("ge_cooked_literal_{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("source.png");
+    image::RgbaImage::from_pixel(16, 16, image::Rgba([32, 64, 128, 255]))
+        .save(&path)
+        .unwrap();
+    let cooked = crate::texture_import::ensure_gtex(&path).unwrap();
+    let meta = crate::asset_ids::meta_path_of(&path);
+    let cooked_before = std::fs::read(&cooked).unwrap();
+    let meta_before = std::fs::read(&meta).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let key = path.to_string_lossy().replace('\\', "/");
+    let mut graph = ShaderGraph::new_surface("Runtime only");
+    graph.nodes.push(SgNode::new(
+        42,
+        [20.0, 20.0],
+        SgNodeKind::ConstantTexture {
+            path: key.clone(),
+            clamp: false,
+            mip: Default::default(),
+            sampler: None,
+            ty: Default::default(),
+            space: Default::default(),
+        },
+    ));
+    let mut session = crate::editor::test_session();
+    let world = World::new();
+    session
+        .shader_panel
+        .load_from(graph, "scratch_runtime_only.gsg");
+    assert_eq!(super::ui::migrate_texture_draft(&mut session, &world), 1);
+    assert!(session
+        .shader_panel
+        .model()
+        .nodes
+        .iter()
+        .any(|node| matches!(&node.kind, SgNodeKind::TextureAsset2D { path, .. } if path == &key)));
+    assert!(!path.exists());
+    assert_eq!(std::fs::read(&meta).unwrap(), meta_before);
+    assert_eq!(std::fs::read(&cooked).unwrap(), cooked_before);
+    assert!(!world.texture_registered(&key));
+}
+
+#[test]
+fn retired_texture_clean_external_reload_migrates_draft_only() {
+    use crate::texture_picker::tests::Harness;
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(self.0.with_extension("gsg.meta"));
+        }
+    }
+    let file =
+        Scratch(std::env::temp_dir().join(format!("ge_retired_reload_{}.gsg", std::process::id())));
+    let initial = ShaderGraph::new_surface("Initial").to_gsg_string().unwrap();
+    std::fs::write(&file.0, &initial).unwrap();
+    let mut session = crate::editor::test_session();
+    session.shader_editing = Some(file.0.to_str().unwrap().replace('\\', "/"));
+    session.shader_editor_open = true;
+    let mut world = World::new();
+    let previews = Default::default();
+    let h = Harness::new();
+    let frame = |session: &mut EditorSession, world: &mut World| {
+        h.frame(vec![], |ui| {
+            super::ui::show_core(ui, world, session, &previews, true);
+        })
+    };
+    frame(&mut session, &mut world);
+    assert!(!session.shader_panel.dirty);
+    let legacy = r#"version: 3
+kind: surface
+name: External texture
+nodes:
+  - {id: 1, kind: surface-output, pos: [300, 30]}
+  - {id: 42, kind: constant-texture, path: assets/textures/blue_noise_classic.png, pos: [70, 30]}
+edges:
+  - {from_node: 42, from_port: 0, to_node: 1, to_port: 0}
+"#;
+    std::fs::write(&file.0, legacy).unwrap();
+    // Avoid filesystem timestamp granularity races; the panel still runs the
+    // real external-file read, conflict check, and migration.
+    session.shader_panel.loaded_mtime = Some(std::time::UNIX_EPOCH);
+    frame(&mut session, &mut world);
+    assert!(session.shader_panel.dirty);
+    assert_eq!(session.shader_panel.texture_migration_notice, 1);
+    let model = session.shader_panel.model();
+    assert!(model
+        .nodes
+        .iter()
+        .any(|n| n.id == 42 && matches!(n.kind, SgNodeKind::SampleTexture { .. })));
+    assert!(model.nodes.iter().any(|n| matches!(&n.kind, SgNodeKind::TextureAsset2D { path, .. } if path == "assets/textures/blue_noise_classic.png")));
+    assert!(!model
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::ConstantTexture { .. })));
+    assert_eq!(std::fs::read_to_string(&file.0).unwrap(), legacy);
+    assert!(!file.0.with_extension("gsg.meta").exists());
+    session.undo(&mut world);
+    frame(&mut session, &mut world);
+    assert!(session
+        .shader_panel
+        .model()
+        .nodes
+        .iter()
+        .any(|n| n.id == 42 && matches!(n.kind, SgNodeKind::ConstantTexture { .. })));
+    assert_eq!(std::fs::read_to_string(&file.0).unwrap(), legacy);
 }
 
 #[test]

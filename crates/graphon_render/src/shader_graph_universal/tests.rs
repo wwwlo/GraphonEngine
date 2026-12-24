@@ -684,7 +684,9 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         })
         .collect();
     assert!(
-        calls.contains(&("textureSample".into(), 4)),
+        g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::SampleImage {
+            view: crate::shader_graph::SgSampleView::D2Array, mip: crate::shader_graph::SgMipMode::Standard,
+        }) && n.kind.inputs().len() == 4),
         "сэмпл массива ×4: {calls:?}"
     );
     assert!(
@@ -725,7 +727,6 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         })
         .collect();
     for (name, args) in [
-        ("textureSampleGrad", 6),
         ("textureSampleLevel", 6),
         ("textureDimensions", 2),
         ("textureNumLayers", 1),
@@ -734,6 +735,9 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         assert!(calls.contains(&(name.into(), args)), "{name}: {calls:?}");
     }
     let exported = free_source(&graph, &fns).expect("emit typed sampling");
+    assert!(graph.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::SampleImage {
+        view: crate::shader_graph::SgSampleView::D2Array, mip: crate::shader_graph::SgMipMode::Gradient,
+    })));
     crate::shader_graph::validate_wgsl(&exported).expect("roundtrip WGSL validates");
 }
 
@@ -867,7 +871,6 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     for (name, arity) in [
         ("textureGather", 4),
         ("textureGather", 5), // с индексом слоя
-        ("textureSampleBias", 4),
         ("textureSampleCompare", 4),
         // textureSampleCompareLevel в naga без уровня — 4 аргумента.
         ("textureSampleCompareLevel", 4),
@@ -879,6 +882,9 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         );
     }
 
+    assert!(g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::SampleImage {
+        view: crate::shader_graph::SgSampleView::D2, mip: crate::shader_graph::SgMipMode::Bias,
+    }) && n.kind.inputs().len() == 4));
     // comparison-сэмплер резолвится в пользовательский слот.
     let cmp = g
         .resources
@@ -1846,7 +1852,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     let (g, fns) = import_ok(src);
     assert!(g.nodes.iter().any(|n| matches!(
         &n.kind,
-        SgNodeKind::FreeCall { name, args } if name == "textureSampleLevel" && *args == 4
+        SgNodeKind::SampleImage { view: crate::shader_graph::SgSampleView::D2, mip: crate::shader_graph::SgMipMode::Lod }
     )));
     // Текстура/сэмплер — узлы-значения (FreeGlobal).
     assert!(g
@@ -2613,4 +2619,132 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     crate::shader_graph::validate_wgsl(&out).unwrap();
     let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
     assert_eq!(g2.kind, SgKind::Free);
+}
+/// Serialized native image nodes expose the resource type, not a material slot.
+#[test]
+fn p0_sample_image_native_view_pins() {
+    for (view, ty, index) in [
+        ("d2", "texture_2d<f32>", false),
+        ("d2-array", "texture_2d_array<f32>", true),
+        ("d3", "texture_3d<f32>", false),
+        ("cube", "texture_cube<f32>", false),
+        ("cube-array", "texture_cube_array<f32>", true),
+    ] {
+        let k: crate::shader_graph::SgNodeKind =
+            serde_yaml_ng::from_str(&format!("kind: sample-image\nview: {view}\nmip: lod\n"))
+                .expect("native view sample node");
+        let p = k.inputs();
+        assert_eq!(p[0].ty.wgsl_name(), ty);
+        assert_eq!(p[1].ty.wgsl_name(), "sampler");
+        assert_eq!(p.iter().any(|a| a.name == "index"), index);
+        assert!(p.iter().any(|a| a.name == "lod"));
+        assert_eq!(k.outputs()[0].wgsl_name(), "vec4f");
+    }
+}
+
+#[test]
+fn p0_sample_image_native_stage_and_functions() {
+    use crate::shader_graph::{SgMipMode as M, SgSampleView as V};
+    for view in V::ALL {
+        let ty = view.resource_type().wgsl_name();
+        let uv = if matches!(view, V::D2 | V::D2Array) {
+            "vec2f(0.5)"
+        } else {
+            "vec3f(0.5)"
+        };
+        let ix = if matches!(view, V::D2Array | V::CubeArray) {
+            ",1"
+        } else {
+            ""
+        };
+        for (mip, op, extra) in [
+            (M::Standard, "textureSample", String::new()),
+            (M::Lod, "textureSampleLevel", ",0.".into()),
+            (M::Bias, "textureSampleBias", ",0.125".into()),
+            (M::Gradient, "textureSampleGrad", format!(",{uv},{uv}")),
+        ] {
+            let body = format!("return {op}(tex,smp,{uv}{ix}{extra});");
+            let src = format!(
+                r##"#import "common.wgsl"
+@group(1) @binding(0) var source:{ty};
+                @group(1) @binding(1) var sampling:sampler;
+                fn fn_sample(tex:{ty},smp:sampler)->vec4f {{ {body} }}
+                @fragment fn fs_free(in: VsOut)->@location(0) vec4f {{return fn_sample(source,sampling);}}"##
+            );
+            let (g, fns) = wgsl_to_free_graph(&src, "typed-stage")
+                .unwrap_or_else(|e| panic!("{view:?}/{mip:?}: {e:?}"));
+            assert!(fns.iter().flat_map(|f| &f.nodes).any(|n| matches!(n.kind,
+                SgNodeKind::SampleImage{view:v,mip:m} if v==view && m==mip)));
+            let wgsl = free_source(&g, &fns).unwrap();
+            assert!(wgsl.contains(op));
+            assert!(!wgsl.contains("material_tex,"));
+            crate::shader_graph::validate_wgsl(&wgsl).unwrap();
+
+            let stage=format!("@group(1) @binding(0) var tex:{ty}; @group(1) @binding(1) var smp:sampler;
+                fn test()->vec4f{{ {body} }} @compute @workgroup_size(1) fn cs(){{ let c=test(); }}");
+            assert_eq!(
+                crate::shader_graph::validate_wgsl(&stage).is_ok(),
+                matches!(mip, M::Lod | M::Gradient),
+                "{view:?}/{mip:?}: WGSL stage legality"
+            );
+            let vertex=format!("@group(1) @binding(0) var tex:{ty}; @group(1) @binding(1) var smp:sampler;
+                fn test()->vec4f{{ {body} }} @vertex fn vs()->@builtin(position) vec4f{{ return test(); }}");
+            assert_eq!(
+                crate::shader_graph::validate_wgsl(&vertex).is_ok(),
+                matches!(mip, M::Lod | M::Gradient),
+                "{view:?}/{mip:?}: vertex stage legality"
+            );
+        }
+    }
+}
+
+#[test]
+fn p0_sample_image_native_rejects_mismatched_or_unbound_resource() {
+    use crate::shader_graph::SgSampleView;
+    let src = r##"#import "common.wgsl"
+@group(1) @binding(0) var volume:texture_3d<f32>; @group(1) @binding(1) var s:sampler;
+        @fragment fn fs_free(in:VsOut)->@location(0) vec4f { return textureSampleLevel(volume,s,vec3f(0.5),0.); }"##;
+    let (mut g, fns) = wgsl_to_free_graph(src, "typed-reject").unwrap();
+    let mut missing = g.clone();
+    missing.resources.retain(|r| r.name != "s");
+    assert!(free_source(&missing, &fns).unwrap_err().contains("not declared as sampler"));
+    let n = g
+        .nodes
+        .iter_mut()
+        .find(|n| matches!(n.kind, SgNodeKind::SampleImage { .. }))
+        .unwrap();
+    let id = n.id;
+    if let SgNodeKind::SampleImage { view, .. } = &mut n.kind {
+        *view = SgSampleView::Cube;
+    }
+    assert!(
+        free_source(&g, &fns)
+            .unwrap_err()
+            .contains("texture_cube<f32>")
+    );
+    g.edges.retain(|e| e.to_node != id || e.to_port != 0);
+    assert!(
+        free_source(&g, &fns)
+            .unwrap_err()
+            .contains("connect native texture")
+    );
+    let mut surface = ShaderGraph::new_surface("no implicit native bindings");
+    surface.nodes.push(SgNode::new(
+        2,
+        [0.0; 2],
+        SgNodeKind::SampleImage {
+            view: SgSampleView::D3,
+            mip: crate::shader_graph::SgMipMode::Lod,
+        },
+    ));
+    surface.edges.push(SgEdge {
+        from_node: 2,
+        from_port: 0,
+        to_node: 1,
+        to_port: 0,
+    });
+    let error =
+        crate::shader_graph::fragment_source(crate::shader_graph::MESH_WGSL, Some(&surface))
+            .unwrap_err();
+    assert!(error.to_string().contains("нативные биндинги"));
 }

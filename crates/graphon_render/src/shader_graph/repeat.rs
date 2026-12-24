@@ -319,7 +319,37 @@ struct CoreExpansion {
 /// бинарной нодой `State op Body` перед Repeat Output.
 pub fn expand_repeat_cores(graph: &ShaderGraph) -> ShaderGraph {
     let mut out = graph.clone();
-    let mut next = crate::shader_graph::max_node_id(graph) + 1;
+    let extra: u64 = graph
+        .nodes
+        .iter()
+        .chain(graph.subgraphs.iter().flat_map(|group| &group.nodes))
+        .filter_map(|node| match node.kind {
+            SgNodeKind::RepeatCore { fold, accs, .. } => Some(
+                1 + if fold == SgFold::Set {
+                    0
+                } else {
+                    accs.clamp(1, crate::shader_graph::MAX_LOOP_ACCS) as u64
+                },
+            ),
+            _ => None,
+        })
+        .sum();
+    if extra == 0 {
+        out.canonicalize();
+        return out;
+    }
+    let max = crate::shader_graph::max_node_id(graph);
+    // Expand only if every required ID (and the next cursor) fits. Keep
+    // invalid/exhausted source graphs intact so migration can reject them.
+    if max
+        .checked_add(extra)
+        .and_then(|n| n.checked_add(1))
+        .is_none()
+    {
+        log::warn!("Repeat expansion skipped: node ID space exhausted");
+        return out;
+    }
+    let mut next = max + 1;
     expand_core_lists(&mut out.nodes, &mut out.edges, &mut next);
     for rec in &mut out.subgraphs {
         expand_core_lists(&mut rec.nodes, &mut rec.edges, &mut next);

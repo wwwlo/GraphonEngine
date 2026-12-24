@@ -1519,13 +1519,13 @@ impl Renderer {
         // иначе material.sg_params_key = 0 выбирает нулевую страницу и все
         // динамические ParamColor/ParamScalar в превью становятся нулями.
         let statics = graph.resolve_statics(params);
-        let (params_page, _, params_key) = crate::shader_graph::params_page_with_texture_shapes(
+        let (params_page, _, params_key) = crate::shader_graph::params_page_with_texture_identities(
             graph,
             resolve,
             params,
-            &mut |id, data| {
+            &mut |id, data, is_array| {
                 let library = if data { textures_data } else { textures };
-                (id as usize) < library.len() && library.asset(id as usize).is_material_texture_2d()
+                library.material_shape_generation(id, is_array)
             },
         );
         material.sg_params_key = params_key;

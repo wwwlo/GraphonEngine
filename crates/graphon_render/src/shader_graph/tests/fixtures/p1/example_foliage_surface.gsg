@@ -1,0 +1,54 @@
+version: 2
+kind: surface
+name: example_foliage_surface
+params:
+- name: trans_tex
+  default: assets/test_opasity/tree_lvl_03_leaves_v2_trans.png
+nodes:
+- id: 1
+  pos:
+  - 40.0
+  - 40.0
+  kind: material-layer
+- id: 2
+  pos:
+  - 260.0
+  - 120.0
+  kind: sample-texture-layer
+- id: 3
+  pos:
+  - 40.0
+  - 320.0
+  kind: param-texture
+  name: trans_tex
+- id: 4
+  pos:
+  - 260.0
+  - 320.0
+  kind: split-vec3
+- id: 5
+  pos:
+  - 560.0
+  - 120.0
+  kind: surface-output
+edges:
+- from_node: 1
+  from_port: 0
+  to_node: 2
+  to_port: 1
+- from_node: 2
+  from_port: 0
+  to_node: 5
+  to_port: 0
+- from_node: 2
+  from_port: 1
+  to_node: 5
+  to_port: 6
+- from_node: 3
+  from_port: 0
+  to_node: 4
+  to_port: 0
+- from_node: 4
+  from_port: 0
+  to_node: 5
+  to_port: 7

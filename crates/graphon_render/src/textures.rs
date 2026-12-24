@@ -165,6 +165,28 @@ impl TextureAsset {
         self.graph_texture.is_none() && self.scalar.as_ref().is_none_or(|image| !image.array)
     }
 
+    /// Only scalar KTX2 arrays have a slice-addressable descriptor in the material pool.
+    /// A one-layer array is not interchangeable with a non-array 2D asset.
+    pub fn is_material_texture_2d_array(&self) -> bool {
+        self.graph_texture.is_none()
+            && self.scalar.as_ref().is_some_and(|image| {
+                image.array
+                    && image.layers > 0
+                    && matches!(
+                        image.format,
+                        wgpu::TextureFormat::R8Unorm | wgpu::TextureFormat::R16Unorm
+                    )
+            })
+    }
+
+    pub fn matches_material_texture_shape(&self, is_array: bool) -> bool {
+        if is_array {
+            self.is_material_texture_2d_array()
+        } else {
+            self.is_material_texture_2d()
+        }
+    }
+
     pub fn grass_mode(&self) -> Option<GrassMode> {
         match &self.grass {
             Some(GrassPart::Primary(mode, _)) => Some(*mode),
@@ -769,6 +791,18 @@ impl TextureLibrary {
     /// Поколение слоя (растёт при replace_layer; 0 — залит push'ем).
     pub fn generation(&self, index: usize) -> u64 {
         self.generations.get(index).copied().unwrap_or(0)
+    }
+
+    /// Resolve only a live material ID of the authored shape. Unlike asset(),
+    /// a hole is not a request for the white default, even if its generation is nonzero.
+    pub fn material_shape_generation(&self, id: u32, is_array: bool) -> Option<u64> {
+        let index = id as usize;
+        let asset = self.assets.get(index)?;
+        let generation = self.generation(index);
+        (!self.vacant.contains(&index)
+            && generation != 0
+            && asset.matches_material_texture_shape(is_array))
+        .then_some(generation)
     }
 
     /// Имя по слою материала (0 = белый «нет текстуры»).

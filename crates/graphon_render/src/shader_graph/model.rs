@@ -8,6 +8,52 @@ use std::fmt;
 /// едут в uniform-странице кадра и в структуру варианта не входят.
 pub const SG_VERSION: u32 = 3;
 
+// Keep the spelling used by .gsf and the pin identity in one table.
+// texture_2d_array<f32> retains its existing Texture2DArray variant.
+macro_rules! image_pin_types {
+    ($($kind:ident => $name:literal,)*) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+        pub enum SgImageType { $($kind,)* }
+
+        impl SgImageType {
+            pub(super) fn parse(ty: &str) -> Option<Self> {
+                match ty { $($name => Some(Self::$kind),)* _ => None }
+            }
+            pub fn wgsl_name(self) -> &'static str {
+                match self { $(Self::$kind => $name,)* }
+            }
+        }
+    };
+}
+
+image_pin_types! {
+    D1F32 => "texture_1d<f32>",
+    D1I32 => "texture_1d<i32>",
+    D1U32 => "texture_1d<u32>",
+    D2F32 => "texture_2d<f32>",
+    D2I32 => "texture_2d<i32>",
+    D2U32 => "texture_2d<u32>",
+    DepthD2 => "texture_depth_2d",
+    D2ArrayI32 => "texture_2d_array<i32>",
+    D2ArrayU32 => "texture_2d_array<u32>",
+    DepthD2Array => "texture_depth_2d_array",
+    D3F32 => "texture_3d<f32>",
+    D3I32 => "texture_3d<i32>",
+    D3U32 => "texture_3d<u32>",
+    CubeF32 => "texture_cube<f32>",
+    CubeI32 => "texture_cube<i32>",
+    CubeU32 => "texture_cube<u32>",
+    DepthCube => "texture_depth_cube",
+    CubeArrayF32 => "texture_cube_array<f32>",
+    CubeArrayI32 => "texture_cube_array<i32>",
+    CubeArrayU32 => "texture_cube_array<u32>",
+    DepthCubeArray => "texture_depth_cube_array",
+    MsD2F32 => "texture_multisampled_2d<f32>",
+    MsD2I32 => "texture_multisampled_2d<i32>",
+    MsD2U32 => "texture_multisampled_2d<u32>",
+    DepthMsD2 => "texture_depth_multisampled_2d",
+}
+
 /// Тип значения на порту. Скаляр на векторном входе сплатится.
 /// Bool-семейство (SG13b) — результат сравнений и вход select/any/all:
 /// булевы значения НЕ сплатятся к float и наоборот (проверка строгая).
@@ -37,8 +83,11 @@ pub enum SgType {
     /// ребра инлайнится в потребителя (механика SamplerState). Продюсер —
     /// нода TextureObject, потребитель — SampleObject / fn-пин.
     Texture2DArray,
+    Image(SgImageType),
     /// Semantic reference to one material-library 2D asset, not a WGSL resource handle.
     TextureAsset2D,
+    /// A logical material array (not a raw WGSL binding).
+    TextureArrayRef,
 }
 
 impl SgType {
@@ -55,14 +104,20 @@ impl SgType {
             SgType::SamplerState => "sampler",
             SgType::Matrix4 => "mat4x4f",
             SgType::Texture2DArray => "texture_2d_array<f32>",
+            SgType::Image(image) => image.wgsl_name(),
             SgType::TextureAsset2D => "Texture2D",
+            SgType::TextureArrayRef => "Texture2DArray",
         }
     }
 
     pub fn is_resource(self) -> bool {
         matches!(
             self,
-            Self::SamplerState | Self::Texture2DArray | Self::TextureAsset2D
+            Self::SamplerState
+                | Self::Texture2DArray
+                | Self::Image(_)
+                | Self::TextureAsset2D
+                | Self::TextureArrayRef
         )
     }
 
@@ -77,7 +132,9 @@ impl SgType {
             SgType::SamplerState
             | SgType::Matrix4
             | SgType::Texture2DArray
-            | SgType::TextureAsset2D => 0,
+            | SgType::Image(_)
+            | SgType::TextureAsset2D
+            | SgType::TextureArrayRef => 0,
         }
     }
 
@@ -1596,7 +1653,27 @@ pub enum SgNodeKind {
     #[serde(rename = "baked-texture-asset-2d")]
     BakedTextureAsset2D {
         layer: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        generation: Option<u64>,
         role: SgTextureObj,
+    },
+    TextureArrayAsset {
+        path: String,
+        #[serde(default)]
+        role: SgTextureObj,
+    },
+    BakedTextureArrayAsset {
+        layer: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        generation: Option<u64>,
+        role: SgTextureObj,
+    },
+    TextureArrayParameter {
+        name: String,
+    },
+    SampleTextureArray {
+        #[serde(default)]
+        mip: SgMipMode,
     },
     /// Reference the existing dynamic Blackboard texture without sampling it.
     TextureAssetParameter {
@@ -2475,6 +2552,11 @@ pub enum SgNodeKind {
     /// FunctionInput{texture_2d_array}), слой i32, сэмплер — пресет.
     /// Lod-сэмпл (0.0) — безопасен в любом управлении потоком.
     SampleObject,
+    /// Direct native texture and sampler bindings (Free graph / typed .gsf).
+    SampleImage {
+        view: SgSampleView,
+        mip: SgMipMode,
+    },
 
     // ── Кастомные параметры (42a) ──
     /// Параметры поверхности: built-in идентификаторы снапшота (object_id,
@@ -4162,6 +4244,7 @@ impl ShaderGraph {
                         | SgNodeKind::ParamColor { .. }
                         | SgNodeKind::ParamTexture { .. }
                         | SgNodeKind::TextureAssetParameter { .. }
+                        | SgNodeKind::TextureArrayParameter { .. }
                         | SgNodeKind::ConstantScalar { .. }
                         | SgNodeKind::ConstantColor { .. }
                         | SgNodeKind::ConstantVec2 { .. }

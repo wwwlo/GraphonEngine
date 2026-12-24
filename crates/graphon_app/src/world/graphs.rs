@@ -446,10 +446,14 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             let (path, data) = match &node.kind {
                 SgNodeKind::ConstantTexture { path, ty, .. } => (path, *ty == SgTexType::Normal),
                 SgNodeKind::TriplanarTexture { path, .. } => (path, false),
-                SgNodeKind::TextureAsset2D { path, role } => {
+                SgNodeKind::TextureAsset2D { path, role }
+                | SgNodeKind::TextureArrayAsset { path, role } => {
+                    let is_array = matches!(&node.kind, SgNodeKind::TextureArrayAsset { .. });
                     let data = *role == graphon_render::shader_graph::SgTextureObj::MaterialData;
                     if !path.trim().is_empty() {
-                        if let Err(error) = self.load_named_material_texture_2d(path, data) {
+                        if let Err(error) =
+                            self.load_material_texture_kind(path, data, Some(is_array))
+                        {
                             log::warn!("шейдер-граф «{path}»: {error}");
                         }
                     }
@@ -491,7 +495,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                     {
                         return Err(format!("{}: {key}: {e}", r.name));
                     }
-                    // Ordinary float resources keep their existing fallback.
+                    // Keep the graph editable. A missing assignment fails at view resolution.
                     log::warn!("{}: {key}: {e}", r.name);
                 }
             }
@@ -578,7 +582,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         key: &str,
         data: bool,
     ) -> Result<(), String> {
-        self.load_material_texture_kind(key, data, false)
+        self.load_material_texture_kind(key, data, None)
     }
 
     pub(crate) fn load_named_material_texture_2d(
@@ -586,14 +590,22 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         key: &str,
         data: bool,
     ) -> Result<(), String> {
-        self.load_material_texture_kind(key, data, true)
+        self.load_material_texture_kind(key, data, Some(false))
+    }
+
+    pub(crate) fn load_named_material_texture_2d_array(
+        &mut self,
+        key: &str,
+        data: bool,
+    ) -> Result<(), String> {
+        self.load_material_texture_kind(key, data, Some(true))
     }
 
     fn load_material_texture_kind(
         &mut self,
         key: &str,
         data: bool,
-        require_2d: bool,
+        array_shape: Option<bool>,
     ) -> Result<(), String> {
         let library = if data {
             &self.textures_data
@@ -601,13 +613,17 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             &self.textures
         };
         let check = |asset: &graphon_render::textures::TextureAsset| {
-            if require_2d && !asset.is_material_texture_2d() {
-                Err(format!(
-                    "{key}: ожидается одиночная Texture2D формата материала"
-                ))
-            } else {
-                Ok(())
+            if let Some(is_array) = array_shape {
+                if !asset.matches_material_texture_shape(is_array) {
+                    let required = if is_array {
+                        "Texture2DArray (R8/R16 UNORM KTX2)"
+                    } else {
+                        "Texture2D"
+                    };
+                    return Err(format!("{key}: ожидается {required} формата материала"));
+                }
             }
+            Ok(())
         };
         if let Some(id) = library.id_of(key) {
             return check(library.asset(id as usize));
@@ -616,7 +632,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             .into_iter()
             .find_map(|lib| {
                 lib.graph_asset(key)
-                    .filter(|(a, _)| a.graph_texture.is_some())
+                    .filter(|(a, _)| a.graph_texture.is_some() || a.scalar.is_some())
                     .map(|(a, _)| a.clone())
             });
         let asset = existing
@@ -1313,7 +1329,7 @@ impl World {
                         // sRGB; классификация та же, что у загрузки
                         // (is_data_map), иначе флаг и библиотека разъедутся.
                         let (page, missing, key) =
-                            graphon_render::shader_graph::params_page_with_texture_shapes(
+                            graphon_render::shader_graph::params_page_with_texture_identities(
                                 &baked,
                                 &mut |p| {
                                     let data = crate::texture_import::is_data_map(p);
@@ -1325,14 +1341,13 @@ impl World {
                                     Some((layer, data))
                                 },
                                 &dynamic,
-                                &mut |id, data| {
+                                &mut |id, data, is_array| {
                                     let lib = if data {
                                         &self.textures_data
                                     } else {
                                         &self.textures
                                     };
-                                    (id as usize) < lib.len()
-                                        && lib.asset(id as usize).is_material_texture_2d()
+                                    lib.material_shape_generation(id, is_array)
                                 },
                             );
                         cache.insert((uid, oh), (key, page, statics_key));
@@ -1402,23 +1417,24 @@ impl World {
         self.invalidate_sg_identity_cache();
     }
 
-    /// Preview and frame extraction share the same logical 2D asset checks.
+    /// Preview and frame extraction share the same logical asset dimension and generation checks.
     pub(crate) fn bake_texture_asset_nodes(
         &self,
         graph: &mut graphon_render::ShaderGraph,
     ) -> Vec<String> {
         use graphon_render::shader_graph::SgTextureObj::*;
-        graphon_render::shader_graph::bake_texture_assets(graph, &mut |path, role| {
-            let library = match role {
-                MaterialColor => &self.textures,
-                MaterialData => &self.textures_data,
-            };
-            let id = library.id_of(path)?;
-            library
-                .asset(id as usize)
-                .is_material_texture_2d()
-                .then_some(id)
-        })
+        graphon_render::shader_graph::bake_texture_refs_checked(
+            graph,
+            &mut |path, role, is_array| {
+                let library = match role {
+                    MaterialColor => &self.textures,
+                    MaterialData => &self.textures_data,
+                };
+                let id = library.id_of(path)?;
+                let generation = library.material_shape_generation(id, is_array)?;
+                Some((id, Some(generation)))
+            },
+        )
     }
 
     /// Запечённый клон графа (SG7a): ConstantTexture → BakedTexture{слой}

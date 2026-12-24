@@ -5476,8 +5476,23 @@ impl SimulationSession {
                 .values()
                 .chain(world.shader_functions.values().map(|f| &f.graph))
             {
-                for node in &graph.nodes {
+                // Snapshot baking walks both top-level nodes and stored subgraphs.
+                // Keep precisely the authored table for explicit material resources.
+                for node in graph
+                    .nodes
+                    .iter()
+                    .chain(graph.subgraphs.iter().flat_map(|group| &group.nodes))
+                {
                     match &node.kind {
+                        graphon_render::SgNodeKind::TextureAsset2D { path, role }
+                        | graphon_render::SgNodeKind::TextureArrayAsset { path, role } => {
+                            use graphon_render::shader_graph::SgTextureObj;
+                            let library_names = match role {
+                                SgTextureObj::MaterialData => &mut data_names,
+                                SgTextureObj::MaterialColor => &mut color_names,
+                            };
+                            library_names.insert(path.clone());
+                        }
                         graphon_render::SgNodeKind::ConstantTexture { path, .. }
                         | graphon_render::SgNodeKind::TriplanarTexture { path, .. } => {
                             names.insert(path.clone());

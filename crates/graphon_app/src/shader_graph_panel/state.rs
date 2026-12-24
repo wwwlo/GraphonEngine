@@ -554,23 +554,69 @@ impl PanelState {
     }
 
     pub(crate) fn can_migrate_texture_draft(&self) -> bool {
-        matches!(self.kind, SgKind::Surface | SgKind::MaterialPass)
-            && !self.conflict
-            && self
-                .loaded
-                .as_deref()
-                .is_some_and(|rel| rel.ends_with(".gsg"))
-            && (self
-                .snarl
-                .nodes()
-                .any(|n| matches!(n.kind, SgNodeKind::ParamTexture { .. }))
-                || self.base.as_ref().is_some_and(|g| {
-                    g.subgraphs.iter().any(|sub| {
-                        sub.nodes
-                            .iter()
-                            .any(|n| matches!(n.kind, SgNodeKind::ParamTexture { .. }))
-                    })
-                }))
+        let raw = matches!(self.kind, SgKind::Free | SgKind::Function);
+        let legal_path = self.loaded.as_deref().is_some_and(|rel| match self.kind {
+            SgKind::Function => rel.ends_with(".gsf"),
+            SgKind::Surface | SgKind::MaterialPass | SgKind::Free => rel.ends_with(".gsg"),
+            _ => false,
+        });
+        if self.conflict || !legal_path {
+            return false;
+        }
+        let candidate = |node: &SgNode| {
+            matches!(node.kind, SgNodeKind::FreeCall { .. }) == raw
+                && shader_graph::is_legacy_texture_candidate(&node.kind)
+        };
+        let source = |node: &SgNode| {
+            let ty = match &node.kind {
+                SgNodeKind::FreeGlobal { ty, .. } | SgNodeKind::FunctionInput { ty, .. } => ty,
+                _ => return false,
+            };
+            let ty = shader_graph::sg_type_of_wgsl_public(ty);
+            // Raw array sampling intentionally retains WGSL index clamping;
+            // checked SampleImage arrays would change that ABI.
+            [
+                shader_graph::SgSampleView::D2,
+                shader_graph::SgSampleView::D3,
+                shader_graph::SgSampleView::Cube,
+            ]
+            .into_iter()
+            .any(|view| ty == view.resource_type())
+        };
+        let scope_candidate = |nodes: &[SgNode], edges: &[shader_graph::SgEdge]| {
+            if !raw {
+                return nodes.iter().any(candidate);
+            }
+            edges.iter().any(|edge| {
+                edge.from_port == 0
+                    && edge.to_port == 0
+                    && nodes
+                        .iter()
+                        .any(|node| node.id == edge.from_node && source(node))
+                    && nodes
+                        .iter()
+                        .any(|node| node.id == edge.to_node && candidate(node))
+            })
+        };
+        let active = if raw {
+            self.snarl.wires().any(|(from, to)| {
+                from.output == 0
+                    && to.input == 0
+                    && self.snarl.get_node(from.node).is_some_and(source)
+                    && self.snarl.get_node(to.node).is_some_and(candidate)
+            })
+        } else {
+            self.snarl.nodes().any(candidate)
+        };
+        active
+            || self.base.as_ref().is_some_and(|graph| {
+                (self.open_subgraph.is_some() && scope_candidate(&graph.nodes, &graph.edges))
+                    || graph
+                        .subgraphs
+                        .iter()
+                        .filter(|sub| Some(sub.id) != self.open_subgraph)
+                        .any(|sub| scope_candidate(&sub.nodes, &sub.edges))
+            })
     }
 
     /// Следующий свободный id ноды: глобально по base (основной список +
@@ -658,7 +704,7 @@ impl PanelState {
             .cloned()
             .collect();
         let texture_properties = self.params.iter().filter(|property| nodes.iter().any(|node| {
-            matches!(&node.kind, SgNodeKind::TextureAssetParameter { name, .. } | SgNodeKind::ParamTexture { name, .. }
+            matches!(&node.kind, SgNodeKind::TextureAssetParameter { name, .. } | SgNodeKind::TextureArrayParameter { name } | SgNodeKind::ParamTexture { name, .. }
                 if name == &property.name)
         })).cloned().collect();
         Some(NodeClipboard {
@@ -743,7 +789,8 @@ impl PanelState {
                     }
                 }
                 SgNodeKind::ParamTexture { name, .. }
-                | SgNodeKind::TextureAssetParameter { name, .. } => {
+                | SgNodeKind::TextureAssetParameter { name, .. }
+                | SgNodeKind::TextureArrayParameter { name } => {
                     if let Some(new_name) = properties.get(name) {
                         name.clone_from(new_name);
                     }

@@ -18,13 +18,16 @@ mod migration;
 mod model;
 mod params;
 mod repeat;
+mod sample_image;
 mod subgraph;
 mod templates;
 
 pub use catalog::{NodeMaker, NODE_MENU};
 pub use codegen::*;
+pub use migration::{has_legacy_texture_nodes, is_legacy_texture_candidate, migrate_legacy_textures, MigrationReport, MigrationError};
 pub use model::*;
 pub use params::*;
+pub use sample_image::SgSampleView;
 pub use repeat::{expand_repeat_cores, lower_repeats, prepare_graph};
 pub use subgraph::{collapse, collapsible, dissolve, flatten, max_node_id};
 pub use templates::*;

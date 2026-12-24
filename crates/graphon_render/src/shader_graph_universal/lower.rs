@@ -523,7 +523,11 @@ impl<'a> FreeLower<'a> {
                 if let Val::Node(bid, 0) = &b {
                     if let Some(n) = self.nodes.iter().find(|n| n.id == *bid) {
                         if let SgNodeKind::FunctionCall { rets, .. } = &n.kind {
-                            if (*index as usize) < rets.len() {
+                            // A vector-returning .gsf may also have pointer-out pins.
+                            // vec.x is still the x component of the result, not return
+                            // pin zero (the whole vec) masquerading as a scalar.
+                            if rets.len() > 1 && !matches!(base_inner, TypeInner::Vector { .. })
+                                && (*index as usize) < rets.len() {
                                 return Ok(Val::Node(*bid, *index));
                             }
                         }
@@ -799,13 +803,49 @@ impl<'a> FreeLower<'a> {
                         .ok_or_else(|| self.err(span, "unsupported texture offset constant"))?;
                     vals.push(Val::Expr(literal));
                 }
-                let id = self.push_node(
-                    SgNodeKind::FreeCall {
-                        name: name.into(),
-                        args: vals.len() as u32,
+                use crate::shader_graph::{SgMipMode as M, SgSampleView as V};
+                let view = match self.ty_of(*image) {
+                    TypeInner::Image { dim, arrayed, class: ImageClass::Sampled {
+                        kind: ScalarKind::Float, multi: false,
+                    }} if offset.is_none() && gather.is_none() && depth_ref.is_none() => match (dim, arrayed) {
+                        (ImageDimension::D2, false) => Some(V::D2),
+                        (ImageDimension::D2, true) => Some(V::D2Array),
+                        (ImageDimension::D3, false) => Some(V::D3),
+                        (ImageDimension::Cube, false) => Some(V::Cube),
+                        (ImageDimension::Cube, true) => Some(V::CubeArray),
+                        _ => None,
                     },
-                    &vals,
-                );
+                    _ => None,
+                };
+                let kind = if let Some(view) = view {
+                    if matches!(view, V::D2Array | V::CubeArray) {
+                        // WGSL sampling clamps integer indices. Preserve the imported
+                        // source semantics explicitly; native authored nodes diagnose
+                        // out-of-range logical indices instead.
+                        let node = |l: &mut Self, op: &str, args: &[Val]| {
+                            Val::Node(l.push_node(SgNodeKind::FreeCall {
+                                name: op.into(), args: args.len() as u32,
+                            }, args), 0)
+                        };
+                        let index = node(self, "f32", &[vals[3].clone()]);
+                        let layers = node(self, "textureNumLayers", &[vals[0].clone()]);
+                        let count = node(self, "f32", &[layers]);
+                        let last = Val::Node(self.push_node(SgNodeKind::Subtract,
+                            &[count, Val::Expr("1.0".into())]), 0);
+                        vals[3] = node(self, "clamp", &[index, Val::Expr("0.0".into()), last]);
+                    }
+                    let mip = match level {
+                        naga::SampleLevel::Auto => M::Standard,
+                        naga::SampleLevel::Zero | naga::SampleLevel::Exact(_) => M::Lod,
+                        naga::SampleLevel::Bias(_) => M::Bias,
+                        naga::SampleLevel::Gradient { .. } => M::Gradient,
+                    };
+                    SgNodeKind::SampleImage { view, mip }
+                } else {
+                    // Offset/gather/depth paths are separate WGSL overloads, not ordinary filtering.
+                    SgNodeKind::FreeCall { name: name.into(), args: vals.len() as u32 }
+                };
+                let id = self.push_node(kind, &vals);
                 Ok(Val::Node(id, 0))
             }
             Expression::ImageLoad {

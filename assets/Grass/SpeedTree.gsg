@@ -40,13 +40,7 @@ nodes:
   pos:
   - -163.00848
   - -53.324207
-  kind: constant-texture
-  path: assets/Grass/Grass_export_Color.png
-  clamp: true
-  sampler:
-    filter: trilinear
-    wrap: clamp
-    aniso: a16
+  kind: sample-texture
 - id: 6
   pos:
   - 254.08008
@@ -70,13 +64,7 @@ nodes:
   pos:
   - -49.859863
   - 418.77316
-  kind: constant-texture
-  path: assets/Grass/Grass_export_Normal.png
-  clamp: false
-  sampler:
-    filter: linear
-    wrap: repeat
-    aniso: none
+  kind: sample-texture
 - id: 11
   pos:
   - 400.69437
@@ -92,14 +80,8 @@ nodes:
   pos:
   - -297.29968
   - -390.32657
-  kind: constant-texture
-  path: assets/Grass/Grass_export_Color.png
-  clamp: true
+  kind: sample-texture
   mip: bias
-  sampler:
-    filter: trilinear
-    wrap: clamp
-    aniso: a16
 - id: 14
   pos:
   - -546.31396
@@ -129,6 +111,35 @@ nodes:
   - -480.4481
   kind: param-scalar
   name: альфа мултип
+- id: 20
+  pos:
+  - -423.00848
+  - 126.6758
+  kind: texture-asset-2d
+  path: assets/Grass/Grass_export_Color.png
+  role: material-color
+- id: 21
+  pos:
+  - -309.85986
+  - 418.77316
+  kind: sampler-state
+  filter: linear
+  wrap: repeat
+  aniso: none
+- id: 22
+  pos:
+  - -309.85986
+  - 598.7732
+  kind: texture-asset-2d
+  path: assets/Grass/Grass_export_Normal.png
+  role: material-color
+- id: 23
+  pos:
+  - -557.2997
+  - 329.67343
+  kind: texture-asset-2d
+  path: assets/Grass/Grass_export_Color.png
+  role: material-color
 edges:
 - from_node: 5
   from_port: 0
@@ -158,6 +169,10 @@ edges:
   from_port: 0
   to_node: 5
   to_port: 1
+- from_node: 20
+  from_port: 0
+  to_node: 5
+  to_port: 2
 - from_node: 9
   from_port: 0
   to_node: 7
@@ -170,6 +185,14 @@ edges:
   from_port: 0
   to_node: 9
   to_port: 0
+- from_node: 21
+  from_port: 0
+  to_node: 10
+  to_port: 1
+- from_node: 22
+  from_port: 0
+  to_node: 10
+  to_port: 2
 - from_node: 5
   from_port: 0
   to_node: 11
@@ -186,6 +209,10 @@ edges:
   from_port: 0
   to_node: 13
   to_port: 2
+- from_node: 23
+  from_port: 0
+  to_node: 13
+  to_port: 3
 - from_node: 13
   from_port: 1
   to_node: 18

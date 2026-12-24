@@ -10,6 +10,14 @@ use graphon_render::shader_graph::{
     SgSamplerHint, SgSmpAniso, SgSmpFilter, SgSmpWrap, SgTexType, SgType,
 };
 
+#[cfg(test)]
+mod mip_tests;
+mod sampling;
+use sampling::{material_texture_asset_ui, mip_mode_row};
+pub(crate) use sampling::{
+    mip_mode_combo, preserve_sample_mip_wires, sampler_rows_ui, FreeMipStages,
+};
+
 use crate::shader_graph_panel::PanelState;
 use crate::world::World;
 
@@ -32,7 +40,8 @@ pub fn details_ui(
 ) {
     ui.heading("Детали");
     ui.separator();
-    if panel.blackboard_open && crate::sg_blackboard::property_details_ui(ui, world, panel, changed) {
+    if panel.blackboard_open && crate::sg_blackboard::property_details_ui(ui, world, panel, changed)
+    {
         return;
     }
     let selected: Vec<egui_snarl::NodeId> = panel
@@ -284,24 +293,80 @@ fn details_graph_ui(
     // Ресурсы свободного графа (SG24e): пользовательские текстуры/сэмплеры
     // запускают граф без реестра движка; текстурному слоту назначается имя
     // из библиотеки текстур (без назначения — белая заглушка пасса).
-    if panel.kind == SgKind::Free && !panel.base.as_ref().is_some_and(|b| b.resources.is_empty()) {
+    if panel.kind == SgKind::Free {
         ui.add_space(6.0);
         ui.strong("Ресурсы");
-        // base есть (условие выше считает resources её поле): на всякий
-        // случай выходит тихо — без unwrap в UI-потоке.
+        seed_free_base(panel);
         let Some(base) = panel.base.as_mut() else {
             return;
         };
+        let mut spawn = None;
+        let fixed_layout = graphon_render::shader_graph_universal::is_free_surface(base)
+            || panel
+                .snarl
+                .nodes()
+                .any(|n| matches!(n.kind, SgNodeKind::FreeVertexOutput));
+        if fixed_layout {
+            ui.weak("Free Surface: layout фиксирован. Доступны только ресурсы его прохода.");
+        }
+        ui.add_enabled_ui(!fixed_layout, |ui| {
+            egui::ComboBox::from_id_salt("sg_direct_resource_add")
+                .selected_text("+ Ресурс")
+                .show_ui(ui, |ui| {
+                    for view in shader_graph::SgSampleView::ALL {
+                        if ui.selectable_label(false, view.label()).clicked() {
+                            spawn = Some(declare_free_resource(
+                                &mut base.resources,
+                                FreeSlot::Image(view),
+                            ));
+                        }
+                    }
+                    ui.separator();
+                    for preset in shader_graph::SG_PRESETS {
+                        let label = format!(
+                            "Sampler: {} / {} / {}",
+                            preset.filter.label(),
+                            preset.wrap.label(),
+                            preset.aniso.label()
+                        );
+                        if ui.selectable_label(false, label).clicked() {
+                            spawn = Some(declare_free_resource(
+                                &mut base.resources,
+                                FreeSlot::Sampler(preset),
+                            ));
+                        }
+                    }
+                });
+        });
         for r in base.resources.iter_mut() {
+            let fixed_resource =
+                r.imported || graphon_render::sg_runtime::engine_resource(&r.name).is_some();
             ui.horizontal(|ui| {
                 ui.label(&r.name);
                 ui.weak(format!("{:?}", r.class));
-                if r.texture.is_empty() && r.class == shader_graph::SgResourceClass::SampledTexture
+                if (r.class == shader_graph::SgResourceClass::Sampler
+                    || shader_graph::SgSampleView::ALL
+                        .iter()
+                        .any(|v| v.resource_type().wgsl_name() == r.ty))
+                    && ui
+                        .small_button("→ граф")
+                        .on_hover_text("Добавить узел этого ресурса")
+                        .clicked()
+                {
+                    spawn = Some(SgNodeKind::FreeGlobal {
+                        path: r.name.clone(),
+                        ty: r.ty.clone(),
+                    });
+                }
+                if fixed_resource {
+                    ui.weak("ресурс прохода");
+                } else if r.texture.is_empty()
+                    && r.class == shader_graph::SgResourceClass::SampledTexture
                 {
                     ui.weak("заглушка");
                 }
             });
-            if r.class == shader_graph::SgResourceClass::SampledTexture {
+            if !fixed_resource && r.class == shader_graph::SgResourceClass::SampledTexture {
                 use graphon_render::graph_texture::GraphImageBinding;
                 let binding = GraphImageBinding::from_resource(r);
                 if let Some(binding) = binding.filter(|binding| !binding.needs_attachment()) {
@@ -349,6 +414,12 @@ fn details_graph_ui(
                     *changed |= edit.changed();
                 });
             }
+        }
+        if let Some(kind) = spawn {
+            let id = panel.snarl.nodes().map(|n| n.id).max().unwrap_or(0) + 1;
+            let pos = egui::pos2(40.0 + (id % 8) as f32 * 24.0, 40.0 + (id % 6) as f32 * 24.0);
+            crate::shader_graph_panel::insert_node_kind(&mut panel.snarl, id, pos, kind);
+            *changed = true;
         }
     }
     ui.add_space(6.0);
@@ -459,6 +530,59 @@ pub(crate) fn replace_class_output(panel: &mut PanelState) {
         .insert_node(pos, SgNode::new(next_id, [pos.x, pos.y], out_kind));
 }
 
+enum FreeSlot {
+    Image(shader_graph::SgSampleView),
+    Sampler(&'static shader_graph::SgPreset),
+}
+
+fn declare_free_resource(
+    resources: &mut Vec<shader_graph::SgResource>,
+    slot: FreeSlot,
+) -> SgNodeKind {
+    use shader_graph::{SgResource, SgResourceClass};
+    let binding = (0..)
+        .find(|b| !resources.iter().any(|r| r.group == 1 && r.binding == *b))
+        .unwrap();
+    let (name, ty, class) = match slot {
+        FreeSlot::Image(v) => {
+            let name = (0..)
+                .map(|i| format!("sg_image_{i}"))
+                .find(|n| !resources.iter().any(|r| r.name == *n))
+                .unwrap();
+            (
+                name,
+                v.resource_type().wgsl_name(),
+                SgResourceClass::SampledTexture,
+            )
+        }
+        FreeSlot::Sampler(p) => (p.name.to_owned(), "sampler", SgResourceClass::Sampler),
+    };
+    if !resources.iter().any(|r| r.name == name) {
+        resources.push(SgResource {
+            name: name.clone(),
+            class,
+            ty: ty.into(),
+            group: 1,
+            binding,
+            min_size: 0,
+            values: vec![],
+            texture: String::new(),
+            imported: false,
+        });
+    }
+    // Imported declarations keep their actual type (including a conflicting reserved
+    // preset name); never invent a different output pin for the existing resource.
+    let actual = &resources
+        .iter()
+        .find(|r| r.name == name)
+        .expect("declared above")
+        .ty;
+    SgNodeKind::FreeGlobal {
+        path: name,
+        ty: actual.clone(),
+    }
+}
+
 fn seed_free_base(panel: &mut PanelState) {
     let base = panel
         .base
@@ -527,8 +651,10 @@ fn type_label(t: SgType) -> &'static str {
         SgType::BoolVec4 => "bvec4",
         SgType::SamplerState => "sampler",
         SgType::Matrix4 => "mat4",
+        SgType::Image(image) => image.wgsl_name(),
         SgType::Texture2DArray => "tex2darr",
         SgType::TextureAsset2D => "Texture 2D",
+        SgType::TextureArrayRef => "Texture 2D Array",
     }
 }
 
@@ -545,23 +671,6 @@ fn details_row(
     .inner
 }
 
-/// Мип-режим текстурной ноды (Standard/LOD/Gradient/Bias — по образцу
-/// Mip Sampling Mode у Sample Texture 2D в Unity). Смена поля структурна:
-/// пересобирает вариант; порты lod/bias/ddx/ddy появляются по выбору.
-fn mip_mode_row(ui: &mut egui::Ui, node_id: u64, mip: &mut SgMipMode) -> bool {
-    let current = *mip;
-    details_row(ui, "Мип-режим", |ui| {
-        egui::ComboBox::from_id_salt(("sg_details_mip", node_id))
-            .selected_text(current.label())
-            .show_ui(ui, |ui| {
-                for m in SgMipMode::ALL {
-                    ui.selectable_value(mip, *m, m.label());
-                }
-            })
-            .response
-    })
-}
-
 /// Тип выборки текстурной ноды (SG46e, аналог Type у Sample Texture 2D
 /// Unity): Default — цвет, Normal — карта нормалей (data-массив + *2−1).
 /// Смена структурна: переключает массив/распаковку в WGSL.
@@ -576,7 +685,8 @@ fn tex_type_row(ui: &mut egui::Ui, node_id: u64, ty: &mut SgTexType) -> bool {
                 }
             })
             .response
-    })
+    });
+    *ty != current
 }
 
 /// Пространство выходной нормали (SG46e, аналог Space; влияет только при
@@ -593,47 +703,8 @@ fn normal_space_row(ui: &mut egui::Ui, node_id: u64, space: &mut SgNormalSpace) 
                 }
             })
             .response
-    })
-}
-
-pub(crate) fn preserve_sample_mip_wires(
-    snarl: &mut egui_snarl::Snarl<SgNode>,
-    idx: egui_snarl::NodeId,
-    previous: SgMipMode,
-) {
-    let Some(node) = snarl.get_node(idx) else {
-        return;
-    };
-    if node.kind.texture_asset_input().is_none() || node.kind.mip_mode() == previous {
-        return;
-    }
-    let mut previous_kind = node.kind.clone();
-    *previous_kind
-        .mip_mode_mut()
-        .expect("texture node with a mip mode") = previous;
-    let before = previous_kind.inputs();
-    let after = node.kind.inputs();
-    let wires: Vec<_> = snarl
-        .wires()
-        .filter(|(_, to)| {
-            to.node == idx
-                && before.get(to.input).map(|p| (&p.name, p.ty))
-                    != after.get(to.input).map(|p| (&p.name, p.ty))
-        })
-        .collect();
-    for (from, to) in &wires {
-        snarl.disconnect(*from, *to);
-    }
-    for (from, to) in wires {
-        if let Some(port) = before.get(to.input) {
-            if let Some(input) = after
-                .iter()
-                .position(|next| next.name == port.name && next.ty == port.ty)
-            {
-                snarl.connect(from, egui_snarl::InPinId { node: idx, input });
-            }
-        }
-    }
+    });
+    *space != current
 }
 
 /// Repeat имеет компактные порты: у Input стабилен index=0, у Output —
@@ -737,8 +808,9 @@ fn details_node_ui(
     let plain = node.kind.title();
     let renamed = title != plain;
     let node_id = node.id;
-    let inputs: Vec<SgPortVal> = node.kind.inputs();
     let output_count = node.kind.output_count();
+    let explicit_only = matches!(node.kind, SgNodeKind::SampleImage { .. })
+        && FreeMipStages::for_panel(panel).explicit_only(idx);
     // Имена параметров по типам — до мутабельного заимствования snarl
     // (узлы Param*/StaticSwitch ссылаются только на существующие имена).
     let param_names = |f: &dyn Fn(&shader_graph::SgParam) -> bool| -> Vec<String> {
@@ -766,8 +838,9 @@ fn details_node_ui(
     let vec2_params = by_ty(shader_graph::SgParamType::Vec2);
     let vec3_params = by_ty(shader_graph::SgParamType::Vec3);
     let color_params = by_ty(shader_graph::SgParamType::Color);
-    let asset_params =
-        param_names(&|p| !p.is_static && p.default.ty() == shader_graph::SgParamType::Texture);
+    let asset_params = param_names(&|p| {
+        !p.is_static && p.count.is_none() && p.default.ty() == shader_graph::SgParamType::Texture
+    });
     let texture_params = by_ty(shader_graph::SgParamType::Texture);
     let static_params = param_names(&|p| p.is_static);
 
@@ -799,12 +872,20 @@ fn details_node_ui(
         .id_salt(("sg_details_props", node_id))
         .default_open(true)
         .show(ui, |ui| {
-            if is_function_node || is_free_node {
-                return;
-            }
             let Some(node) = panel.snarl.get_node_mut(idx) else {
                 return;
             };
+            if let Some(mip) = node.kind.mip_mode_mut() {
+                let previous = *mip;
+                if mip_mode_row(ui, node_id, mip, explicit_only) {
+                    sample_mip_before = Some(previous);
+                    *changed = true;
+                }
+            }
+            if is_function_node || is_free_node {
+                return;
+            }
+            let has_mip = node.kind.mip_mode_mut().is_some();
             match &mut node.kind {
                 SgNodeKind::ConstantScalar { value } => {
                     if details_row(ui, "Значение", |ui| {
@@ -970,10 +1051,10 @@ fn details_node_ui(
                 SgNodeKind::ConstantTexture {
                     path,
                     clamp,
-                    mip,
                     sampler,
                     ty,
                     space,
+                    ..
                 } => {
                     // Пикер сохраняет тот же ключ, что и ручной ввод в теле ноды.
                     let picked = ui.horizontal(|ui| {
@@ -1005,12 +1086,6 @@ fn details_node_ui(
                     if sampler_hint_rows_ui(ui, node_id, sampler) {
                         *changed = true;
                     }
-                    // Мип-режим (Standard/LOD/Gradient/Bias): порты lod/bias/
-                    // ddx/ddy появляются по выбору; LOD — единственный режим,
-                    // доступный в vertex-стадии.
-                    if mip_mode_row(ui, node_id, mip) {
-                        *changed = true;
-                    }
                     // Тип/пространство (SG46e): Normal — запекание в
                     // DATA-библиотеку + распаковка; space — только при Normal.
                     if tex_type_row(ui, node_id, ty) {
@@ -1034,44 +1109,43 @@ fn details_node_ui(
                         ui.weak(format!("{layer} (запечён)"));
                     });
                 }
-                // Трипланар (SG46): пикер пути + кламп + хинт сэмплера. Мип —
-                // только Standard (хелпер textureSample), строка для вида.
-                SgNodeKind::TriplanarTexture {
-                    path,
-                    clamp,
-                    mip,
-                    sampler,
-                } => {
-                    let picked = ui.horizontal(|ui| {
-                        ui.label("Проект");
-                        pick_path(
-                            ui,
-                            egui::Id::new(("sg_details_tex", node_id)),
-                            world,
-                            path,
-                            TextureTarget::Color,
-                            TextureOptions::required("альбедо материала"),
-                        )
-                    }).inner;
-                    *changed |= picked;
-                    if details_row(ui, "Путь", |ui| {
-                        ui.add_sized(
-                            [150.0, 18.0],
-                            egui::TextEdit::singleline(path).hint_text("assets/textures/x.png"),
-                        )
-                    }) {
-                        *changed = true;
-                    }
+                // New material Triplanar nodes use the common Texture2D
+                // resource port. Existing literals stay editable for fallback
+                // compatibility when migration cannot establish equivalence.
+                SgNodeKind::TriplanarTexture { path, clamp, sampler, .. } => {
+                    let typed = matches!(panel.kind, SgKind::Surface | SgKind::MaterialPass) && path.is_empty();
+                    let picked = if typed {
+                        ui.weak("Подключите Texture 2D")
+                            .on_hover_text("Вход texture. Без провода используется альбедо материала.");
+                        false
+                    } else {
+                        let picked = ui.horizontal(|ui| {
+                            ui.label("Проект");
+                            pick_path(
+                                ui,
+                                egui::Id::new(("sg_details_tex", node_id)),
+                                world,
+                                path,
+                                TextureTarget::Color,
+                                TextureOptions::required("альбедо материала"),
+                            )
+                        }).inner;
+                        *changed |= picked;
+                        if details_row(ui, "Путь", |ui| {
+                            ui.add_sized(
+                                [150.0, 18.0],
+                                egui::TextEdit::singleline(path).hint_text("assets/textures/x.png"),
+                            )
+                        }) {
+                            *changed = true;
+                        }
+                        picked
+                    };
                     // Пустой путь = альбедо-слой материала, как у SampleTexture.
                     if details_row(ui, "Кламп UV", |ui| ui.checkbox(clamp, "ClampToEdge")) {
                         *changed = true;
                     }
                     if sampler_hint_rows_ui(ui, node_id, sampler) {
-                        *changed = true;
-                    }
-                    let before = *mip;
-                    if mip_mode_row(ui, node_id, mip) {
-                        sample_mip_before = Some(before);
                         *changed = true;
                     }
                     let key = path.trim();
@@ -1252,7 +1326,7 @@ fn details_node_ui(
                         );
                     }
                 }
-                SgNodeKind::ParamTexture { name, clamp, mip } => {
+                SgNodeKind::ParamTexture { name, clamp, .. } => {
                     if param_combo(ui, node_id, name, &texture_params, param_desc(name)) {
                         *changed = true;
                     }
@@ -1283,49 +1357,19 @@ fn details_node_ui(
                     if details_row(ui, "Кламп UV", |ui| ui.checkbox(clamp, "ClampToEdge")) {
                         *changed = true;
                     }
-                    if mip_mode_row(ui, node_id, mip) {
-                        *changed = true;
-                    }
                 }
                 SgNodeKind::TextureAsset2D { path, role } => {
-                    use shader_graph::SgTextureObj::{MaterialColor, MaterialData};
-                    let old_role = *role;
-                    if details_row(ui, "Роль", |ui| {
-                        egui::ComboBox::from_id_salt(("texture_asset_role",node_id))
-                            .selected_text(if old_role == MaterialData { "Data (линейная)" } else { "Color (цвет)" })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(role, MaterialColor, "Color (цвет)");
-                                ui.selectable_value(role, MaterialData, "Data (линейная)");
-                            }).response
-                    }) {
-                        if !path.is_empty() {
-                            crate::sg_texture_picker::request_asset_2d(ui.ctx(), world, path, *role==MaterialData);
-                        }
-                        *changed = true;
-                    }
-                    *changed |= pick_path(ui, egui::Id::new(("texture_asset2d_pick",node_id)), world,
-                        path, TextureTarget::Asset2d { data: *role == MaterialData },
-                        TextureOptions::optional("Выбрать Texture 2D", "Снять назначение"));
-                    if !path.is_empty() {
-                        ui.add(egui::Label::new(path.as_str()).truncate()).on_hover_text(path.as_str());
-                        let lib = if *role==MaterialData {&world.textures_data} else {&world.textures};
-                        if !lib.graph_asset(path).is_some_and(|(texture,_)| texture.is_material_texture_2d())
-                            && !crate::sg_texture_picker::loading(ui.ctx(), path) {
-                            ui.colored_label(crate::sg_blackboard::WARN_AMBER, "Texture 2D отсутствует или несовместима с ролью.");
-                        }
-                    }
-                    ui.weak("Ссылка на ассет для нод «Образец текстуры» и «Трипланар».");
+                    *changed |= material_texture_asset_ui(ui, node_id, world, path, role, false);
                 }
-                SgNodeKind::TextureAssetParameter { name, .. } => {
+                SgNodeKind::TextureArrayAsset { path, role } => {
+                    *changed |= material_texture_asset_ui(ui, node_id, world, path, role, true);
+                }
+                SgNodeKind::TextureAssetParameter { name, .. }
+                | SgNodeKind::TextureArrayParameter { name } => {
                     if param_combo(ui,node_id,name,&asset_params,param_desc(name)) { *changed = true; }
                     ui.weak("Использует тот же параметр Blackboard и оверрайды материала.");
                 }
-                SgNodeKind::SampleTexture { mip, ty, space } => {
-                    let before = *mip;
-                    if mip_mode_row(ui, node_id, mip) {
-                        sample_mip_before = Some(before);
-                        *changed = true;
-                    }
+                SgNodeKind::SampleTexture { ty, space, .. } => {
                     // Тип/пространство (SG46e): Normal — слот нормал-карты
                     // материала (params3.x) + распаковка.
                     if tex_type_row(ui, node_id, ty) {
@@ -1335,71 +1379,13 @@ fn details_node_ui(
                         *changed = true;
                     }
                 }
-                SgNodeKind::SampleTextureLayer { mip }
-                | SgNodeKind::SampleNormal { mip }
-                | SgNodeKind::NormalFromHeight { mip } => {
-                    if mip_mode_row(ui, node_id, mip) {
-                        *changed = true;
-                    }
-                }
                 SgNodeKind::SamplerState {
                     filter,
                     wrap,
                     aniso,
                 } => {
-                    // Состояние сэмплера (по образцу Unity): пресет статический
-                    // — смена любого поля пересобирает вариант. Анизо >1 —
-                    // только у Trilinear+Repeat/Clamp (лимит слотов, см.
-                    // SG_PRESETS): комбо предлагает только допустимые значения.
-                    let (f0, w0) = (*filter, *wrap);
-                    if details_row(ui, "Фильтр", |ui| {
-                        egui::ComboBox::from_id_salt(("sg_details_smp_filter", node_id))
-                            .selected_text(filter.label())
-                            .show_ui(ui, |ui| {
-                                for f in SgSmpFilter::ALL {
-                                    ui.selectable_value(filter, *f, f.label());
-                                }
-                            })
-                            .response
-                    }) {
-                        *changed = true;
-                    }
-                    if details_row(ui, "Адрес UV", |ui| {
-                        egui::ComboBox::from_id_salt(("sg_details_smp_wrap", node_id))
-                            .selected_text(wrap.label())
-                            .show_ui(ui, |ui| {
-                                for w in SgSmpWrap::ALL {
-                                    ui.selectable_value(wrap, *w, w.label());
-                                }
-                            })
-                            .response
-                    }) {
-                        *changed = true;
-                    }
-                    // Смена фильтра/адресации, недопустимая для текущей
-                    // анизотропии, сбрасывает её в «Выкл» — иначе комбинация
-                    // уйдёт из таблицы пресетов (ошибка кодогена). Гейт на
-                    // фактическую смену полей: без него невалидное состояние
-                    // из файла «вылечится» прямо при отрисовке.
-                    if (f0 != *filter || w0 != *wrap)
-                        && *aniso != SgSmpAniso::None
-                        && !aniso.allowed(*filter, *wrap)
-                    {
-                        *aniso = SgSmpAniso::None;
-                        *changed = true;
-                    }
-                    if details_row(ui, "Анизотропия", |ui| {
-                        egui::ComboBox::from_id_salt(("sg_details_smp_aniso", node_id))
-                            .selected_text(aniso.label())
-                            .show_ui(ui, |ui| {
-                                for a in SgSmpAniso::choices(*filter, *wrap) {
-                                    ui.selectable_value(aniso, *a, a.label());
-                                }
-                            })
-                            .response
-                    }) {
-                        *changed = true;
-                    }
+                    *changed |= sampler_rows_ui(ui, egui::Id::new(("sg_details_smp", node_id)),
+                        filter, wrap, aniso, false);
                     ui.weak("Статический пресет — как у Unity Sampler State.");
                 }
                 SgNodeKind::BlendColor { mode } => {
@@ -1429,6 +1415,7 @@ fn details_node_ui(
                         "Ленивое if/else: then при истинном cond, иначе else. Общие предки и условие вычисляются до ветвления; V1 — без discard/сайд-эффектов и матриц.",
                     );
                 }
+                _ if has_mip => {}
                 _ => {
                     ui.weak("нет свойств");
                 }
@@ -1547,6 +1534,7 @@ fn details_node_ui(
 
     // ── Входы: подключение или редактируемый дефолт (аналог Default
     // Value в UE) ──
+    let inputs = panel.snarl[idx].kind.inputs();
     if !inputs.is_empty() {
         egui::CollapsingHeader::new(format!("Входы ({})", inputs.len()))
             .id_salt(("sg_details_inputs", node_id))
@@ -1584,6 +1572,11 @@ fn details_node_ui(
                             } else {
                                 format!("Next_{i}")
                             }
+                        }
+                        Some(
+                            SgNodeKind::SampleTextureArray { .. } | SgNodeKind::SampleImage { .. },
+                        ) if port.name == "index" || port.name == "array_index" => {
+                            "Array Index".into()
                         }
                         _ => port.name.clone(),
                     };
@@ -1657,54 +1650,14 @@ fn sampler_hint_rows_ui(ui: &mut egui::Ui, node_id: u64, hint: &mut Option<SgSam
         changed = true;
     }
     if let Some(h) = hint {
-        let (f0, w0) = (h.filter, h.wrap);
-        if details_row(ui, "Фильтр", |ui| {
-            egui::ComboBox::from_id_salt(("sg_details_hint_f", node_id))
-                .selected_text(h.filter.label())
-                .show_ui(ui, |ui| {
-                    for f in SgSmpFilter::ALL {
-                        ui.selectable_value(&mut h.filter, *f, f.label());
-                    }
-                })
-                .response
-        }) {
-            changed = true;
-        }
-        if details_row(ui, "Адрес UV", |ui| {
-            egui::ComboBox::from_id_salt(("sg_details_hint_w", node_id))
-                .selected_text(h.wrap.label())
-                .show_ui(ui, |ui| {
-                    for w in SgSmpWrap::ALL {
-                        ui.selectable_value(&mut h.wrap, *w, w.label());
-                    }
-                })
-                .response
-        }) {
-            changed = true;
-        }
-        // Смена фильтра/адресации, недопустимая для текущей анизотропии,
-        // сбрасывает её в «Выкл» — иначе комбинация уйдёт из таблицы
-        // пресетов (ошибка кодогена). Гейт на фактическую смену полей:
-        // без него невалидный хинт из файла «вылечится» при отрисовке.
-        if (f0 != h.filter || w0 != h.wrap)
-            && h.aniso != SgSmpAniso::None
-            && !h.aniso.allowed(h.filter, h.wrap)
-        {
-            h.aniso = SgSmpAniso::None;
-            changed = true;
-        }
-        if details_row(ui, "Анизотропия", |ui| {
-            egui::ComboBox::from_id_salt(("sg_details_hint_a", node_id))
-                .selected_text(h.aniso.label())
-                .show_ui(ui, |ui| {
-                    for a in SgSmpAniso::choices(h.filter, h.wrap) {
-                        ui.selectable_value(&mut h.aniso, *a, a.label());
-                    }
-                })
-                .response
-        }) {
-            changed = true;
-        }
+        changed |= sampler_rows_ui(
+            ui,
+            egui::Id::new(("sg_details_hint", node_id)),
+            &mut h.filter,
+            &mut h.wrap,
+            &mut h.aniso,
+            false,
+        );
         match h.preset_name() {
             Some(name) => ui
                 .weak(name)
@@ -2352,6 +2305,33 @@ mod tests {
         assert!(t.contains("Ресурсы"), "секция ресурсов: {t}");
         assert!(t.contains("my_tex"), "имя ресурса: {t}");
         assert!(t.contains("заглушка"), "признак заглушки: {t}");
+        assert!(
+            t.contains("→ граф"),
+            "resource must be spawnable in the real inspector: {t}"
+        );
+    }
+
+    #[test]
+    fn p0_sample_image_resource_inspector_declares_views_and_reuses_gpu_presets() {
+        use shader_graph::SgSampleView as V;
+        let mut resources = Vec::new();
+        for (binding, v) in V::ALL.into_iter().enumerate() {
+            let k = declare_free_resource(&mut resources, FreeSlot::Image(v));
+            assert_eq!(k.outputs(), [v.resource_type()]);
+            assert_eq!(resources[binding].binding, binding as u32);
+            assert_eq!(resources[binding].group, 1);
+        }
+        let p = &shader_graph::SG_PRESETS[0];
+        for _ in 0..2 {
+            let k = declare_free_resource(&mut resources, FreeSlot::Sampler(p));
+            assert_eq!(k.outputs(), [SgType::SamplerState]);
+        }
+        assert_eq!(
+            resources.len(),
+            6,
+            "repeated sampler preset shares one binding"
+        );
+        assert!(graphon_render::sg_runtime::resolve_resources(&resources).is_ok());
     }
 
     /// SG24b: сжатие тела свободной ноды (аргументы вызова) отрезает
@@ -2909,7 +2889,7 @@ fn function_input_ui(
         }
         ui.end_row();
         ui.label("Тип");
-        if type_combo(egui::Id::new(("sg_fnty", node_id)), ui, ty) {
+        if function_type_combo(egui::Id::new(("sg_fnty", node_id)), ui, ty) {
             changed = true;
         }
         ui.end_row();
@@ -2990,7 +2970,8 @@ fn function_output_ui(ui: &mut egui::Ui, node_id: u64, outputs: &mut Vec<SgFnPin
             if ui.text_edit_singleline(&mut pin.name).changed() {
                 changed = true;
             }
-            if type_combo(egui::Id::new(("sg_fnout", node_id, i)), ui, &mut pin.ty) {
+            if function_output_type_combo(egui::Id::new(("sg_fnout", node_id, i)), ui, &mut pin.ty)
+            {
                 changed = true;
             }
             if ui.button("✕").on_hover_text("убрать пин").clicked() {
@@ -3013,29 +2994,61 @@ fn function_output_ui(ui: &mut egui::Ui, node_id: u64, outputs: &mut Vec<SgFnPin
     changed
 }
 
-/// Комбо WGSL-типов пинов функций. pub(crate): секция «Сигнатура»
-/// blackboard'а правит те же поля списком (волна .gsf-2). Ресурсные типы
-/// (волна .gsf-3 и «Texture2D-пины»): sampler — параметр-хэндл; mat4x4f —
-/// матрица; texture_2d_array<f32> — хэндл массива материала (TextureObject
-/// в вызывающем, SampleObject в теле).
-pub(crate) fn type_combo(id: egui::Id, ui: &mut egui::Ui, ty: &mut String) -> bool {
-    const TYPES: &[&str] = &[
-        "f32",
-        "vec2f",
-        "vec3f",
-        "vec4f",
-        "bool",
-        "i32",
-        "u32",
-        "mat4x4f",
-        "sampler",
-        "texture_2d_array<f32>",
-    ];
+/// Opaque WGSL texture/sampler handles are legal arguments but cannot be returned.
+/// Material descriptors are ordinary values and may travel in either direction.
+const VALUE_PIN_TYPES: &[&str] = &[
+    "f32", "vec2f", "vec3f", "vec4f", "bool", "i32", "u32", "mat4x4f",
+];
+const MATERIAL_PIN_TYPES: &[&str] = &["Texture2D", "Texture2DArray"];
+const FILTERING_GPU_PIN_TYPES: &[&str] = &[
+    "sampler",
+    "texture_2d<f32>",
+    "texture_2d_array<f32>",
+    "texture_3d<f32>",
+    "texture_cube<f32>",
+    "texture_cube_array<f32>",
+];
+
+pub(crate) fn function_type_combo(id: egui::Id, ui: &mut egui::Ui, ty: &mut String) -> bool {
+    pin_type_combo(
+        id,
+        ui,
+        ty,
+        VALUE_PIN_TYPES
+            .iter()
+            .chain(MATERIAL_PIN_TYPES)
+            .chain(FILTERING_GPU_PIN_TYPES),
+    )
+}
+
+pub(crate) fn function_output_type_combo(id: egui::Id, ui: &mut egui::Ui, ty: &mut String) -> bool {
+    pin_type_combo(id, ui, ty, VALUE_PIN_TYPES.iter().chain(MATERIAL_PIN_TYPES))
+}
+
+fn type_combo(id: egui::Id, ui: &mut egui::Ui, ty: &mut String) -> bool {
+    // Preserve the existing generic/custom port options; they don't carry descriptors.
+    pin_type_combo(
+        id,
+        ui,
+        ty,
+        VALUE_PIN_TYPES
+            .iter()
+            .chain(&["sampler", "texture_2d_array<f32>"]),
+    )
+}
+
+fn pin_type_combo<'a>(
+    id: egui::Id,
+    ui: &mut egui::Ui,
+    ty: &mut String,
+    types: impl Iterator<Item = &'a &'a str>,
+) -> bool {
     let mut changed = false;
     egui::ComboBox::from_id_salt(id)
+        .height(440.0)
         .selected_text(ty.clone())
         .show_ui(ui, |ui| {
-            for t in TYPES {
+            for t in types {
                 if ui.selectable_label(ty == t, *t).clicked() {
                     *ty = (*t).to_string();
                     changed = true;

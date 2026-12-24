@@ -3115,3 +3115,276 @@ fn sg_function_in_vertex_output_uses_shared_function_plan() {
     validate_wgsl(&src).unwrap();
     assert_eq!(src.matches("vs_pos = vs_pos + sg11_0;").count(), 2);
 }
+
+// Authored logical texture resources must be values in the .gsf ABI. They are
+// not WGSL opaque image handles or physical layer indices (including through
+// reroutes, nested calls and function returns).
+#[test]
+fn typed_p0_logical_2d_round_trips_through_function_and_samples_descriptor() {
+    let edge = |from_node, to_node, to_port| SgEdge {
+        from_node,
+        from_port: 0,
+        to_node,
+        to_port,
+    };
+    let pin = |name: &str| SgFnPin {
+        name: name.into(),
+        ty: "Texture2D".into(),
+        default: String::new(),
+    };
+    let mut function = fn_shell("pass_resource");
+    function.nodes = vec![
+        SgNode::new(
+            1,
+            [0.; 2],
+            SgNodeKind::FunctionInput {
+                name: "map".into(),
+                ty: "Texture2D".into(),
+                default: String::new(),
+            },
+        ),
+        SgNode::new(
+            2,
+            [0.; 2],
+            SgNodeKind::FunctionOutput {
+                outputs: vec![pin("value")],
+            },
+        ),
+    ];
+    function.edges = vec![edge(1, 2, 0)];
+    let mut g = ShaderGraph::new_surface("logical texture client");
+    let out_id = g.nodes[0].id;
+    let path = "shader_graphs/functions/pass_resource.gsf";
+    g.nodes.extend([
+        SgNode::new(
+            10,
+            [0.; 2],
+            SgNodeKind::TextureAsset2D {
+                path: "textures/map.png".into(),
+                role: SgTextureObj::MaterialData,
+            },
+        ),
+        SgNode::new(
+            11,
+            [0.; 2],
+            SgNodeKind::FunctionCall {
+                name: "pass_resource".into(),
+                uid: 79,
+                path: path.into(),
+                args: vec![pin("map")],
+                rets: vec![pin("value")],
+            },
+        ),
+        SgNode::new(12, [0.; 2], SgNodeKind::Reroute),
+        SgNode::new(
+            13,
+            [0.; 2],
+            SgNodeKind::SampleTexture {
+                mip: SgMipMode::Lod,
+                ty: SgTexType::Default,
+                space: SgNormalSpace::Tangent,
+            },
+        ),
+    ]);
+    g.edges.extend([
+        edge(10, 11, 0),
+        edge(11, 12, 0),
+        edge(12, 13, 3),
+        edge(13, out_id, 0),
+    ]);
+    let source = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![(path, 79, function.clone())]),
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&source).unwrap();
+    assert!(source.contains("sg_resource_sample_level("));
+    assert!(source.contains("fn sg_fn_pass_resource(map: SgTexture2DRef) -> SgTexture2DRef"));
+    assert!(source.contains("sg_resource_sample_level(sg11_0,"));
+
+    // A second function forwards the argument through a reroute, then returns
+    // the nested call result. Pin the snapshot to a generation wider than u32.
+    let mut outer = function.clone();
+    outer.name = "outer_ref".into();
+    outer
+        .nodes
+        .push(g.nodes.iter().find(|n| n.id == 11).unwrap().clone());
+    outer
+        .nodes
+        .push(SgNode::new(12, [0.; 2], SgNodeKind::Reroute));
+    outer.edges = vec![edge(1, 12, 0), edge(12, 11, 0), edge(11, 2, 0)];
+    let outer_path = "shader_graphs/functions/outer_ref.gsf";
+    let call = g.nodes.iter_mut().find(|n| n.id == 11).unwrap();
+    if let SgNodeKind::FunctionCall { uid, path, .. } = &mut call.kind {
+        *uid = 80;
+        *path = outer_path.into();
+    }
+    let functions = fn_map(vec![(path, 79, function), (outer_path, 80, outer)]);
+    let missing = bake_texture_refs(&mut g, &mut |_, _| Some((7, Some(0x1234_5678_0000_0009))));
+    assert!(missing.is_empty());
+    let compile = |graph: &ShaderGraph| {
+        fragment_source_with(
+            MESH_WGSL,
+            graph,
+            &BTreeMap::new(),
+            &functions,
+            &SgCustomParams::default(),
+        )
+    };
+    let source = compile(&g).unwrap();
+    validate_wgsl(&source).unwrap();
+    assert!(source.contains("sg_fn_outer_ref(SgTexture2DRef(7u, 1u, 9u, 305419896u))"));
+    assert!(source.contains("sg_fn_pass_resource(map)"));
+    let mut stale = g.nodes.iter().find(|n| n.id == 11).unwrap().clone();
+    stale.id = 20;
+    if let SgNodeKind::FunctionCall { args, .. } = &mut stale.kind {
+        args[0].ty = "texture_2d<f32>".into();
+    }
+    g.nodes.push(stale);
+    assert!(matches!(
+        compile(&g),
+        Err(SgError::BadFunction { node: 20, .. })
+    ));
+}
+#[test]
+fn typed_p0_texture_pin_types_must_not_alias_dimension_or_scalar() {
+    let pin = |ty: &str| {
+        SgFnPin {
+            name: "t".into(),
+            ty: ty.into(),
+            default: String::new(),
+        }
+        .sg_type()
+    };
+    assert_ne!(pin("texture_2d<f32>"), pin("texture_2d_array<f32>"));
+    assert_ne!(pin("texture_2d<u32>"), pin("texture_2d<i32>"));
+    assert_ne!(pin("texture_depth_2d"), pin("texture_multisampled_2d<f32>"));
+    assert_ne!(pin("texture_cube<f32>"), pin("texture_3d<f32>"));
+    assert_ne!(pin("Texture2D"), pin("vec4f"));
+}
+
+#[test]
+fn unified_sampler_logical_array_through_gsf_rejects_d2_argument() {
+    let path = "shader_graphs/functions/read_layer.gsf";
+    let pin = |name: &str, ty: &str| SgFnPin {
+        name: name.into(),
+        ty: ty.into(),
+        default: String::new(),
+    };
+    let mut f = fn_shell("read_layer");
+    f.nodes = vec![
+        SgNode::new(
+            1,
+            [0.; 2],
+            SgNodeKind::FunctionInput {
+                name: "tex".into(),
+                ty: "Texture2DArray".into(),
+                default: String::new(),
+            },
+        ),
+        SgNode::new(
+            2,
+            [0.; 2],
+            SgNodeKind::SampleTextureArray {
+                mip: SgMipMode::Lod,
+            },
+        ),
+        SgNode::new(
+            3,
+            [0.; 2],
+            SgNodeKind::FunctionOutput {
+                outputs: vec![pin("value", "vec4f")],
+            },
+        ),
+    ];
+    f.nodes.push(SgNode::new(
+        4,
+        [0.; 2],
+        SgNodeKind::FunctionInput {
+            name: "smp".into(),
+            ty: "sampler".into(),
+            default: String::new(),
+        },
+    ));
+    f.nodes[1].defaults.insert("uv".into(), "vec2f(0.5)".into());
+    f.nodes[1].defaults.insert("index".into(), "2.0".into());
+    let edge = |from_node, from_port, to_node, to_port| SgEdge {
+        from_node,
+        from_port,
+        to_node,
+        to_port,
+    };
+    f.edges = vec![edge(1, 0, 2, 0), edge(4, 0, 2, 3), edge(2, 2, 3, 0)];
+    let mut g = ShaderGraph::new_surface("read logical array");
+    let output = g.nodes[0].id;
+    g.nodes.extend([
+        SgNode::new(
+            10,
+            [0.; 2],
+            SgNodeKind::BakedTextureArrayAsset {
+                layer: 99,
+                generation: Some((7u64 << 32) + 9),
+                role: SgTextureObj::MaterialData,
+            },
+        ),
+        SgNode::new(
+            11,
+            [0.; 2],
+            SgNodeKind::FunctionCall {
+                name: "read_layer".into(),
+                uid: 78,
+                path: path.into(),
+                args: vec![pin("tex", "Texture2DArray"), pin("smp", "sampler")],
+                rets: vec![pin("value", "vec4f")],
+            },
+        ),
+    ]);
+    g.nodes.push(SgNode::new(
+        12,
+        [0.; 2],
+        SgNodeKind::SamplerState {
+            filter: SgSmpFilter::Point,
+            wrap: SgSmpWrap::Clamp,
+            aniso: SgSmpAniso::None,
+        },
+    ));
+    g.edges.extend([
+        edge(10, 0, 11, 0),
+        edge(12, 0, 11, 1),
+        edge(11, 0, output, 0),
+    ]);
+    let lib = fn_map(vec![(path, 78, f)]);
+    let compile = |g: &ShaderGraph| {
+        fragment_source_with(
+            MESH_WGSL,
+            g,
+            &BTreeMap::new(),
+            &lib,
+            &SgCustomParams::default(),
+        )
+    };
+    let wgsl = compile(&g).unwrap();
+    validate_wgsl(&wgsl).unwrap();
+    assert!(wgsl.contains("sg_fn_read_layer(SgTexture2DRef(99u, 1u, 9u, 7u), sg_smp_point_clamp)"));
+    let read = wgsl
+        .lines()
+        .find(|line| {
+            line.contains("sg_resource_array_level(tex,")
+                && line.contains("sg_resource_array_index(2.0)")
+        })
+        .expect("indexed .gsf sample");
+    assert!(
+        read.contains("tex, smp, vec2f(0.5)")
+            || (wgsl.contains("let sg4_0 = smp;") && read.contains("tex, sg4_0, vec2f(0.5)")),
+        "function sampler must reach the actual sample: {read}"
+    );
+    g.nodes.iter_mut().find(|n| n.id == 10).unwrap().kind = SgNodeKind::BakedTextureAsset2D {
+        layer: 99,
+        generation: Some(9),
+        role: SgTextureObj::MaterialData,
+    };
+    assert!(matches!(compile(&g), Err(SgError::TypeMismatch { .. })));
+}

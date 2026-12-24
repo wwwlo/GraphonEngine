@@ -219,10 +219,10 @@ fn material_pass_scalar_to_uint_target_uses_coerced_component() {
 #[test]
 fn sample_texture_asset_is_supported_in_material_pass_mip_modes() {
     for (mip, builtin) in [
-        (SgMipMode::Standard, "textureSample"),
-        (SgMipMode::Lod, "textureSampleLevel"),
-        (SgMipMode::Bias, "textureSampleBias"),
-        (SgMipMode::Gradient, "textureSampleGrad"),
+        (SgMipMode::Standard, "sg_resource_sample_grad"),
+        (SgMipMode::Lod, "sg_resource_sample_level"),
+        (SgMipMode::Bias, "sg_resource_sample_grad"),
+        (SgMipMode::Gradient, "sg_resource_sample_grad"),
     ] {
         let mut g = ShaderGraph::new_material_pass("2D asset", 1, false);
         let sample = SgNodeKind::SampleTexture {
@@ -237,6 +237,7 @@ fn sample_texture_asset_is_supported_in_material_pass_mip_modes() {
             0.0,
             0.0,
             SgNodeKind::BakedTextureAsset2D {
+                generation: None,
                 layer: 41,
                 role: SgTextureObj::MaterialData,
             },
@@ -252,6 +253,8 @@ fn sample_texture_asset_is_supported_in_material_pass_mip_modes() {
         )
         .unwrap();
         validate_wgsl(&src).unwrap();
-        assert!(src.contains(&format!("{builtin}(material_data_tex, material_sampler,")));
+        assert!(src.contains(&format!(
+            "{builtin}(sg_resource_ref_2d(41u, 1u), material_sampler,"
+        )));
     }
 }

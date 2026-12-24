@@ -41,11 +41,11 @@ pub struct PhysicalPoolUpdates {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PoolKey {
+pub(super) struct PoolKey {
     /// Number of consecutive physical slices in one allocator slot.
     slices: u32,
     role: TextureRole,
-    format: TextureFormat,
+    pub(super) format: TextureFormat,
     width: u32,
     height: u32,
     mip_count: u32,
@@ -452,35 +452,59 @@ impl PhysicalPool {
     }
 }
 
-/// A Free graph may request a different slice order than the material table.
-/// Preserve original blocks and mip levels when all slices share a physical key.
+/// Validate before reusing a resident view or assembling a different slice order.
+/// A material fallback/thumbnail is not an equivalent Free Graph image.
+pub(super) fn sampled_view_key(
+    device: &Device,
+    dimension: TextureViewDimension,
+    layers: &[(TextureRole, &TextureAsset)],
+) -> Result<PoolKey, String> {
+    let mut common = None;
+    for &(role, asset) in layers {
+        let key =
+            if asset.graph_texture.is_some() || asset.scalar.is_some() || asset.is_grass_plane() {
+                return Err(format!("{} requires its own typed view", asset.name));
+            } else if let Some(image) = asset.native.as_deref() {
+                if !PhysicalTexturePools::supports(device, image) {
+                    return Err(format!("{}: unsupported native format", asset.name));
+                }
+                PoolKey::from_native(role, image)
+            } else if rgba8_payload_bytes(asset).is_some() {
+                PoolKey::rgba8(role)
+            } else {
+                return Err(format!("{}: no original image data", asset.name));
+            };
+        if common.is_some_and(|first| first != key) {
+            return Err(format!(
+                "{}: incompatible layer format, role, size or mip count",
+                asset.name
+            ));
+        }
+        if matches!(
+            dimension,
+            TextureViewDimension::Cube | TextureViewDimension::CubeArray
+        ) && key.width != key.height
+        {
+            return Err(format!("{}: cube faces must be square", asset.name));
+        }
+        common = Some(key);
+    }
+    common.ok_or_else(|| "empty layer list".to_owned())
+}
+
 pub(super) fn assemble_sampled_view(
     device: &Device,
     queue: &Queue,
     dimension: TextureViewDimension,
     layers: &[(TextureRole, &TextureAsset)],
+    key: PoolKey,
 ) -> (Texture, TextureView, u64) {
-    let role = layers[0].0;
-    let key_for = |(kind, asset): &(TextureRole, &TextureAsset)| {
-        asset
-            .native
-            .as_deref()
-            .filter(|image| PhysicalTexturePools::supports(device, image))
-            .map(|image| PoolKey::from_native(*kind, image))
-    };
-    let native = key_for(&layers[0]).filter(|key| {
-        (!matches!(
-            dimension,
-            TextureViewDimension::Cube | TextureViewDimension::CubeArray
-        ) || key.width == key.height)
-            && layers.iter().all(|layer| key_for(layer) == Some(*key))
-    });
-    let mut pool = PhysicalPool::new_virtual(native.unwrap_or_else(|| PoolKey::rgba8(role)));
+    let mut pool = PhysicalPool::new_virtual(key);
     pool.capacity = layers.len() as u32;
     pool.activate(device);
     for (index, (_, asset)) in layers.iter().enumerate() {
-        if native.is_some() {
-            pool.upload(queue, index as u32, asset.native.as_deref().unwrap());
+        if let Some(image) = asset.native.as_deref() {
+            pool.upload(queue, index as u32, image);
         } else {
             pool.upload_rgba(queue, index as u32, asset);
         }
@@ -697,6 +721,9 @@ pub struct PhysicalTexturePools {
     pools: Vec<Option<PhysicalPool>>,
     color: Vec<LogicalState>,
     data: Vec<LogicalState>,
+    // Sparse by logical ID; true is an array, false is native-only scalar D2.
+    // Keep source shape even when the pool is evicted or shares identical single-layer storage.
+    native_scalar_shapes: BTreeMap<(TextureRole, usize), bool>,
     // Membership is independent of GPU residency. None means a tagged
     // primary whose logical companion was retired, replaced or malformed.
     grass_pairs: BTreeMap<(TextureRole, usize), (GrassMode, Option<(u32, u64)>)>,
@@ -713,7 +740,17 @@ pub struct PhysicalTexturePools {
 }
 
 impl PhysicalTexturePools {
-    fn note_grass_pair(&mut self, role: TextureRole, library: &TextureLibrary, index: usize) {
+    fn note_material_shape(&mut self, role: TextureRole, library: &TextureLibrary, index: usize) {
+        let asset = library.asset(index);
+        if let Some(image) = asset
+            .scalar
+            .as_ref()
+            .filter(|image| image.array || image.format == TextureFormat::R16Unorm)
+        {
+            self.native_scalar_shapes.insert((role, index), image.array);
+        } else {
+            self.native_scalar_shapes.remove(&(role, index));
+        }
         if let Some(mode) = library.asset(index).grass_mode() {
             let companion = library
                 .grass_binding(index)
@@ -728,7 +765,7 @@ impl PhysicalTexturePools {
     }
 
     /// The indexed-only tier allocates no native candidates. Remember the
-    /// small set of compound primaries anyway, so descriptor diagnostics fail
+    /// compound primaries and native-only scalar shapes anyway, so descriptor diagnostics fail
     /// closed and the indexed upload publishes only the missing-texture image.
     pub(super) fn note_indexed_grass(
         &mut self,
@@ -739,17 +776,23 @@ impl PhysicalTexturePools {
         if let Some(ids) = dirty {
             for &id in ids {
                 if id < library.len() {
-                    self.note_grass_pair(role, library, id);
+                    self.note_material_shape(role, library, id);
                 }
             }
         } else {
             self.grass_pairs.retain(|&(r, _), _| r != role);
+            self.native_scalar_shapes.retain(|&(r, _), _| r != role);
             for id in 0..library.len() {
-                if library.asset(id).grass_mode().is_some() {
-                    self.note_grass_pair(role, library, id);
+                let asset = library.asset(id);
+                if asset.grass_mode().is_some() || asset.scalar.is_some() {
+                    self.note_material_shape(role, library, id);
                 }
             }
         }
+    }
+
+    pub(super) fn native_scalar_array_shape(&self, role: TextureRole, id: usize) -> Option<bool> {
+        self.native_scalar_shapes.get(&(role, id)).copied()
     }
 
     pub(super) fn grass_pair(
@@ -808,6 +851,15 @@ impl PhysicalTexturePools {
             height: entry.key.height,
             mip_count: entry.key.mip_count,
         })
+    }
+
+    /// Identity survives pool eviction and migration to the indexed fallback.
+    pub(super) fn logical_generation(&self, role: TextureRole, id: usize) -> u64 {
+        self.state(role)
+            .get(id)
+            .copied()
+            .unwrap_or_default()
+            .generation()
     }
 
     pub(super) fn resident_generation(&self, role: TextureRole, id: u32) -> Option<u64> {
@@ -1098,6 +1150,8 @@ impl PhysicalTexturePools {
         let retired: Vec<_> = states.drain(count..).collect();
         self.grass_pairs
             .retain(|&(r, id), _| r != role || id < count);
+        self.native_scalar_shapes
+            .retain(|&(r, id), _| r != role || id < count);
         // A reimport can move the same logical ID through several formats
         // before unloading it. Reclaim growth in every pool of this role.
         self.pending_shrink = true;
@@ -1185,7 +1239,7 @@ impl PhysicalTexturePools {
         if states[index].generation() == generation && generation != 0 {
             return;
         }
-        self.note_grass_pair(role, library, index);
+        self.note_material_shape(role, library, index);
         let prior = std::mem::replace(
             &mut self.states_mut(role)[index],
             LogicalState::Fallback { generation },

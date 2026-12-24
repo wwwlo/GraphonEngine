@@ -103,9 +103,10 @@ fn param_nodes_codegen_reads_uniform_page() {
     assert!(src.contains("sg_params.data[0].x"));
     // Слой положительный + data-флаг (44b): оба массива в выборке,
     // массив выбирает select по row.y.
-    assert!(src.contains("i32(sg_params.data[1].x + 0.5)"));
-    assert!(src.contains("textureSample(material_data_tex,"));
-    assert!(src.contains("sg_params.data[1].y > 0.5"));
+    assert!(
+        src.contains("sg_resource_sample_grad(sg_resource_parameter(sg_params.data[1], false),")
+    );
+    assert!(src.contains("bitcast<vec2u>(row.zw)"));
     // Пост — свой свободный биндинг (b4) и своя выходная нода.
     let mut gp = g.clone();
     gp.kind = SgKind::Post;
@@ -837,8 +838,8 @@ fn sg28_sampler_hint_param_texture_uses_preset() {
     );
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("material_tex, sg_smp_point_clamp, (sg2_0 * sg_params.data[16].xy + sg_params.data[16].zw),"));
-    assert!(src.contains("material_data_tex, sg_smp_point_clamp, (sg2_0 * sg_params.data[16].xy + sg_params.data[16].zw),"));
+    assert!(src.contains("sg_resource_sample_grad(sg_resource_parameter(sg_params.data[0], false), sg_smp_point_clamp, (sg2_0 * sg_params.data[16].xy + sg_params.data[16].zw),"));
+    assert!(!src.contains("textureSample(material_data_tex, sg_smp_point_clamp, (sg2_0 * sg_params.data[16].xy + sg_params.data[16].zw),"));
     assert!(
         src.contains("@group(1) @binding(12) var sg_smp_point_clamp: sampler;"),
         "декларация задействованного пресета с биндингом g1b12"
@@ -871,13 +872,13 @@ fn sg28_sampler_edge_beats_hint_and_fallbacks_kept() {
     g.edges.push(e(4, 0, 3, 1));
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("material_tex, sg_smp_trilinear_mirror,"));
+    assert!(src.contains("sg_resource_sample_grad(sg_resource_parameter(sg_params.data[0], false), sg_smp_trilinear_mirror,"));
     assert!(!src.contains("sg_smp_point_clamp,"), "хинт не применился");
 
     // Без хинта: clamp-флаг ноды по-прежнему material_sampler_clamp.
     let legacy = sg28_param_graph(None, true);
     let src = fragment_source(MESH_WGSL, Some(&legacy)).unwrap();
-    assert!(src.contains("material_tex, material_sampler_clamp,"));
+    assert!(src.contains("sg_resource_sample_grad(sg_resource_parameter(sg_params.data[0], false), material_sampler_clamp,"));
 }
 
 /// Валидация хинта: у не-Texture-параметра и вне таблицы пресетов — ошибка.
