@@ -1491,7 +1491,7 @@ fn scan_dir_sorts_and_hides() {
     assert_eq!(entries[2].rel, "b_texture.png");
 }
 
-/// Поиск: рекурсивный, без папок, по подстроке без регистра.
+/// Поиск по имени файла без учёта регистра.
 #[test]
 fn search_walks_tree() {
     let t = TempDir::new("search");
@@ -2464,11 +2464,14 @@ fn mesh_tile_lazy_loads_asset_for_preview() {
 
 #[test]
 fn navigation_clears_previous_folder_selection() {
+    let t = TempDir::new("navigation_selection_fixture");
+    std::fs::create_dir_all(t.0.join("old")).unwrap();
+    std::fs::create_dir_all(t.0.join("new")).unwrap();
     let mut browser = Browser::default();
-    browser.navigate("old");
+    assert!(browser.navigate_in(&t.0, "old"));
     browser.select_single("old/a.png");
     browser.selected_extra.push("old/b.png".to_string());
-    browser.navigate("new");
+    assert!(browser.navigate_in(&t.0, "new"));
     assert!(browser.selected.is_none());
     assert!(browser.selected_extra.is_empty());
 }
@@ -2486,12 +2489,16 @@ fn deleting_folder_and_child_has_one_target() {
 
 #[test]
 fn tree_selection_ranges_use_visible_folders_and_mixed_assets() {
+    let t = TempDir::new("navigation_tree_fixture");
+    for folder in ["a", "b/hidden", "c"] {
+        std::fs::create_dir_all(t.0.join(folder)).unwrap();
+    }
     let mut browser = Browser::default();
     browser.tree_dirs = vec!["a".into(), "b".into(), "b/hidden".into(), "c".into()];
     browser.rebuild_tree_order();
-    browser.tree_click("a", false, false);
+    browser.tree_click_in(&t.0, "a", false, false);
     browser.rebuild_tree_order();
-    browser.tree_click("c", false, true);
+    browser.tree_click_in(&t.0, "c", false, true);
     assert_eq!(browser.cwd_rel(), "a");
     assert_eq!(browser.selected_source_rels(), vec!["a", "b", "c"]);
     assert!(!browser
@@ -2542,6 +2549,9 @@ fn asset_shortcuts_require_browser_ownership_and_leave_text_input_alone() {
         Chord::key(KeyCode::KeyV, true, false, false),
         Chord::key(KeyCode::F2, false, false, false),
         Chord::key(KeyCode::Delete, false, false, false),
+        Chord::key(KeyCode::ArrowLeft, false, false, true),
+        Chord::key(KeyCode::ArrowRight, false, false, true),
+        Chord::key(KeyCode::ArrowUp, false, false, true),
     ];
     for chord in chords {
         assert!(!queue_browser_shortcut(&mut session, &ctx, chord));
@@ -2557,7 +2567,10 @@ fn asset_shortcuts_require_browser_ownership_and_leave_text_input_alone() {
             BrowserShortcut::Cut,
             BrowserShortcut::Paste,
             BrowserShortcut::Rename,
-            BrowserShortcut::Delete
+            BrowserShortcut::Delete,
+            BrowserShortcut::Back,
+            BrowserShortcut::Forward,
+            BrowserShortcut::Up
         ]
     );
     session.browser.shortcuts.clear();
@@ -2681,7 +2694,7 @@ fn builtin_selection_never_targets_real_same_named_folders() {
     assert_eq!(browser.selected_source_rels(), vec!["cube"]);
     assert_eq!(delete_targets(&browser, root), vec![("cube".into(), true)]);
     browser.navigate(BUILTIN_REL);
-    browser.tree_click("cube", true, false);
+    browser.tree_click_in(root, "cube", true, false);
     assert_eq!(browser.cwd_rel(), "cube");
     assert_eq!(browser.selected_source_rels(), vec!["cube"]);
     browser.select_single("assets/cube");
@@ -2690,4 +2703,476 @@ fn builtin_selection_never_targets_real_same_named_folders() {
         vec![("assets/cube".into(), true)]
     );
     assert_eq!(std::fs::read(&sentinel).unwrap(), b"preserve");
+}
+
+#[test]
+fn search_includes_folders_and_matches_root_relative_paths() {
+    let tmp = TempDir::new("folder_search_red");
+    let root = &tmp.0;
+    std::fs::create_dir_all(root.join("Terrain/Nested")).unwrap();
+    std::fs::write(root.join("Terrain/Nested/stone.png"), b"x").unwrap();
+    std::fs::write(root.join("Terrain/Nested/source.blend"), b"x").unwrap();
+    std::fs::create_dir_all(root.join(".hidden/Terrain")).unwrap();
+
+    let hits = search_all(root, "tErRaIn");
+    let rels: Vec<_> = hits.iter().map(|e| (e.rel.as_str(), e.kind)).collect();
+    assert!(rels.contains(&("Terrain", AssetKind::Folder)));
+    assert!(rels.contains(&("Terrain/Nested", AssetKind::Folder)));
+    assert!(rels.contains(&("Terrain/Nested/stone.png", AssetKind::Texture)));
+    assert_eq!(hits.len(), 3);
+    let path_hits = search_all(root, r"Terrain\Nested");
+    assert_eq!(path_hits.len(), 2);
+
+    let mut filters = KindFilters::default();
+    filters.texture = false;
+    let visible: Vec<_> = hits.iter().filter(|e| filters.allows(e.kind)).collect();
+    assert_eq!(visible.len(), 2);
+    assert!(visible.iter().all(|e| e.kind == AssetKind::Folder));
+    let folder = visible.iter().find(|e| e.rel == "Terrain/Nested").unwrap();
+    let mut browser = Browser::default();
+    browser.set_search_str("Terrain".into());
+    browser.select_single(&folder.rel);
+    assert!(browser.navigate_in(root, &folder.rel));
+    assert_eq!(browser.cwd_rel(), "Terrain/Nested");
+    assert!(browser.search_str().is_empty());
+    assert!(browser.expanded.contains("Terrain"));
+}
+
+#[test]
+fn navigation_history_branches_skips_missing_and_handles_virtual_locations() {
+    let t = TempDir::new("navigation_history");
+    let root = &t.0;
+    for dir in ["alpha/sub", "beta", "gamma"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("file.png"), b"x").unwrap();
+    let mut b = Browser::default();
+    for dir in ["alpha", "alpha/sub", "beta"] {
+        assert!(b.navigate_in(root, dir));
+    }
+    b.select_single("beta/file.png");
+    b.set_search_str("stone".into());
+    assert!(b.navigate_history(root, false));
+    assert_eq!(b.cwd_rel(), "alpha/sub");
+    assert!(b.search_str().is_empty() && b.selected.is_none());
+    assert!(b.navigate_history(root, false));
+    assert_eq!(b.cwd_rel(), "alpha");
+    assert!(b.navigate_history(root, true));
+    assert_eq!(b.cwd_rel(), "alpha/sub");
+    assert!(b.navigate_in(root, "gamma"));
+    assert!(!b.navigate_history(root, true));
+    std::fs::remove_dir(root.join("alpha/sub")).unwrap();
+    assert!(b.navigate_history(root, false));
+    assert_eq!(b.cwd_rel(), "alpha");
+    assert!(!b.navigate_in(root, "../escape"));
+    assert!(!b.navigate_in(root, "file.png"));
+    assert!(!b.navigate_in(root, ":unknown"));
+    assert_eq!(b.cwd_rel(), "alpha");
+    assert!(b.navigate_in(root, BUILTIN_REL));
+    assert!(b.navigate_up(root));
+    assert_eq!(b.cwd_rel(), "");
+    assert!(b.navigate_history(root, false));
+    assert_eq!(b.cwd_rel(), BUILTIN_REL);
+    assert!(b.navigate_up(root));
+    b.set_search_str("stone".into());
+    assert!(b.navigate_up(root));
+    assert!(b.search_str().is_empty());
+    assert!(!b.navigate_up(root));
+}
+
+#[test]
+fn navigation_history_is_bounded_and_restores_nearest_valid_parent() {
+    let t = TempDir::new("navigation_history_bound");
+    let root = &t.0;
+    let mut b = Browser::default();
+    for i in 0..(NAV_HISTORY_CAPACITY + 6) {
+        let rel = format!("folder_{i:02}");
+        std::fs::create_dir(root.join(&rel)).unwrap();
+        assert!(b.navigate_in(root, &rel));
+    }
+    assert_eq!(b.navigation.len(), NAV_HISTORY_CAPACITY);
+    let mut back = 0;
+    while b.navigate_history(root, false) {
+        back += 1;
+    }
+    assert_eq!(back, NAV_HISTORY_CAPACITY - 1);
+    b.restore_location_in(root, "folder_10/deleted");
+    assert_eq!(b.cwd_rel(), "folder_10");
+    assert_eq!(b.navigation.len(), 1);
+    assert!(!b.navigate_history(root, false));
+    assert!(b.expanded.contains("folder_10"));
+    b.restore_location_in(root, "../escape");
+    assert_eq!(b.cwd_rel(), "");
+    assert_eq!(b.navigation.len(), 1);
+}
+
+#[test]
+fn navigation_history_retargets_folder_prefix_and_prunes_deleted_locations() {
+    let t = TempDir::new("navigation_history_rename");
+    let root = &t.0;
+    for rel in ["pack/sub", "pack-other", "other"] {
+        std::fs::create_dir_all(root.join(rel)).unwrap();
+    }
+    let mut b = Browser::default();
+    for rel in ["pack/sub", "pack-other", "pack/sub", "other"] {
+        assert!(b.navigate_in(root, rel));
+    }
+    std::fs::rename(root.join("pack"), root.join("moved")).unwrap();
+    b.remap_folder_state("pack", "moved");
+    assert!(b.navigate_history(root, false));
+    assert_eq!(b.cwd_rel(), "moved/sub");
+    assert!(b.expanded.contains("moved/sub"));
+    assert!(!b.expanded.contains("pack/sub"));
+    assert!(b.navigate_history(root, false));
+    assert_eq!(b.cwd_rel(), "pack-other");
+    assert!(b.navigate_history(root, true));
+    assert_eq!(b.cwd_rel(), "moved/sub");
+    std::fs::remove_dir(root.join("moved/sub")).unwrap();
+    std::fs::remove_dir(root.join("moved")).unwrap();
+    b.purge_deleted(&[("moved".into(), true)]);
+    assert_eq!(b.cwd_rel(), "");
+    assert!(!b.expanded.contains("moved/sub"));
+    while b.navigate_history(root, false) {
+        assert!(!b.cwd_rel().starts_with("moved"));
+    }
+    while b.navigate_history(root, true) {
+        assert!(!b.cwd_rel().starts_with("moved"));
+    }
+    assert_eq!(b.cwd_rel(), "other");
+    assert!(b.expanded.contains("pack-other"));
+}
+
+#[test]
+fn explorer_command_uses_validated_canonical_path_and_separate_arguments() {
+    let t = TempDir::new("explorer_relative_path");
+    let root = &t.0;
+    let folder = "Folder with spaces";
+    let rel = "Folder with spaces/файл.png";
+    std::fs::create_dir_all(root.join(folder)).unwrap();
+    std::fs::write(root.join(rel), b"x").unwrap();
+    for rel in [
+        BUILTIN_REL,
+        FAVORITES_REL,
+        "../escape",
+        "missing",
+        ".runtimes/file",
+    ] {
+        assert!(explorer_command(root, rel).is_err(), "{rel}");
+    }
+    let cmd = explorer_command(root, folder).unwrap();
+    let args: Vec<_> = cmd.get_args().collect();
+    assert_eq!(args.len(), 1);
+    assert_eq!(
+        std::fs::canonicalize(Path::new(args[0])).unwrap(),
+        std::fs::canonicalize(root.join(folder)).unwrap()
+    );
+    let root_cmd = explorer_command(root, "").unwrap();
+    assert_eq!(root_cmd.get_args().count(), 1);
+    let cmd = explorer_command(root, rel).unwrap();
+    let args: Vec<_> = cmd.get_args().collect();
+    #[cfg(windows)]
+    {
+        let program = Path::new(cmd.get_program());
+        let system_explorer =
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("explorer.exe");
+        assert!(program.is_absolute());
+        assert_eq!(program, system_explorer);
+        assert!(program.is_file());
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[0], "/select,");
+        assert_eq!(
+            std::fs::canonicalize(Path::new(args[1])).unwrap(),
+            std::fs::canonicalize(root.join(rel)).unwrap()
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        assert_eq!(cmd.get_program(), "xdg-open");
+        assert_eq!(args.len(), 1);
+        assert_eq!(
+            std::fs::canonicalize(Path::new(args[0])).unwrap(),
+            std::fs::canonicalize(root.join(folder)).unwrap()
+        );
+    }
+    let mut b = Browser::default();
+    assert!(b.navigate_in(root, folder));
+    assert_eq!(b.explorer_target().as_deref(), Some(folder));
+    b.select_single(rel);
+    assert_eq!(b.explorer_target().as_deref(), Some(rel));
+    b.navigate_in(root, BUILTIN_REL);
+    b.select_single("cube");
+    assert!(b.explorer_target().is_none());
+    b.set_search_str("файл".into());
+    b.select_single(rel);
+    assert_eq!(b.explorer_target().as_deref(), Some(rel));
+    b.selected_extra.push(folder.into());
+    assert!(b.explorer_target().is_none());
+}
+
+#[test]
+fn breadcrumb_ancestors_are_clickable_in_real_headless_ui() {
+    let t = TempDir::new("breadcrumb_click_fixture");
+    let root = &t.0;
+    std::fs::create_dir_all(root.join("top/branch/leaf")).unwrap();
+    let mut session = crate::editor::test_session();
+    assert!(session.browser.navigate_in(root, "top/branch/leaf"));
+    let parts = breadcrumb_parts(session.browser.cwd_rel());
+    assert_eq!(
+        parts.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>(),
+        ["", "top", "top/branch", "top/branch/leaf"]
+    );
+    assert_eq!(breadcrumb_parts(BUILTIN_REL)[1].1, BUILTIN_REL);
+    assert_eq!(breadcrumb_parts(FAVORITES_REL)[1].1, FAVORITES_REL);
+
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    let mut frame = |session: &mut crate::editor::EditorSession, events: Vec<egui::Event>| {
+        time += 0.1;
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 360.0)));
+        raw.time = Some(time);
+        raw.events = events;
+        let mut full = ctx.run_ui(raw, |ui| navigation_ui_in(ui, session, root));
+        full.textures_delta.clear();
+        full
+    };
+    let _ = frame(&mut session, Vec::new());
+    let full = frame(&mut session, Vec::new());
+    let center = full
+        .shapes
+        .iter()
+        .find_map(|s| {
+            let egui::epaint::Shape::Text(text) = &s.shape else {
+                return None;
+            };
+            let rect = Rect::from_min_size(text.pos, text.galley.size());
+            (text.galley.job.text == "branch" && s.clip_rect.contains_rect(rect))
+                .then_some(rect.center())
+        })
+        .expect("visible clickable ancestor");
+    let _ = frame(&mut session, vec![egui::Event::PointerMoved(center)]);
+    for pressed in [true, false] {
+        let _ = frame(
+            &mut session,
+            vec![egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+    assert_eq!(session.browser.cwd_rel(), "top/branch");
+    assert!(session.browser.navigate_history(root, false));
+    assert_eq!(session.browser.cwd_rel(), "top/branch/leaf");
+    let _ = frame(&mut session, Vec::new());
+    let full = frame(&mut session, Vec::new());
+    let root_center = full
+        .shapes
+        .iter()
+        .find_map(|s| {
+            let egui::epaint::Shape::Text(text) = &s.shape else {
+                return None;
+            };
+            let rect = Rect::from_min_size(text.pos, text.galley.size());
+            (text.galley.job.text == ROOT && s.clip_rect.contains_rect(rect))
+                .then_some(rect.center())
+        })
+        .expect("visible clickable root");
+    let _ = frame(&mut session, vec![egui::Event::PointerMoved(root_center)]);
+    for pressed in [true, false] {
+        let _ = frame(
+            &mut session,
+            vec![egui::Event::PointerButton {
+                pos: root_center,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+    assert_eq!(session.browser.cwd_rel(), "");
+}
+
+#[test]
+fn navigation_and_overflow_breadcrumbs_visible_dock_and_float_at_two_scales() {
+    for docked in [true, false] {
+        for zoom in [1.0, 2.0] {
+            let mut world = crate::world::World::new();
+            let mut session = crate::editor::test_session();
+            session.browser.open = true;
+            session.browser.docked = docked;
+            session.browser.dock_height = Some(370.0);
+            let long = (0..20)
+                .map(|i| format!("long_folder_segment_{i:02}"))
+                .collect::<Vec<_>>()
+                .join("/");
+            session.browser.cwd = format!("{long}/leaf");
+            session.browser.listing = Some(vec![AssetEntry::new(
+                "Fixture.ges".into(),
+                format!("{long}/leaf/Fixture.ges"),
+                AssetKind::Scene,
+                None,
+            )]);
+            session.browser.params_open = false;
+            session.capture_float_rect(
+                "Ассеты",
+                Rect::from_min_size(egui::pos2(40.0, 40.0), vec2(680.0, 420.0)),
+            );
+            let previews: PreviewStore =
+                std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+            let ctx = egui::Context::default();
+            ctx.set_zoom_factor(zoom);
+            let mut visible = Vec::new();
+            let mut widths = Vec::new();
+            for frame in 0..12 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0)));
+                raw.time = Some(frame as f64 * 0.1);
+                let mut full = ctx.run_ui(raw, |ui| {
+                    if docked {
+                        if let Some(rect) =
+                            browser_docked_ui(ui, &mut world, &mut session, &previews)
+                        {
+                            widths.push(rect.width());
+                        }
+                    } else {
+                        browser_float_ui(ui, &mut world, &mut session, &previews);
+                    }
+                });
+                full.textures_delta.clear();
+                visible = full
+                    .shapes
+                    .iter()
+                    .filter_map(|s| {
+                        let egui::epaint::Shape::Text(text) = &s.shape else {
+                            return None;
+                        };
+                        let rect = Rect::from_min_size(text.pos, text.galley.size());
+                        s.clip_rect
+                            .contains_rect(rect)
+                            .then_some(text.galley.job.text.clone())
+                    })
+                    .collect();
+            }
+            for label in [
+                "Назад",
+                "Вперёд",
+                "Вверх",
+                "В проводнике",
+                "Копировать",
+                "Удалить",
+                ROOT,
+                "…",
+                "leaf",
+                "Fixture.ges",
+            ] {
+                assert!(
+                    visible.iter().any(|text| text == label),
+                    "docked={docked} zoom={zoom}: {label} clipped; visible={visible:?}"
+                );
+            }
+            if docked {
+                // egui's first zoomed pass reports the initial 5000-point
+                // viewport, before RawInput's screen_rect takes effect.
+                // Compare steady frames (the preceding visibility check
+                // independently requires the complete actual content).
+                assert!(widths.len() >= 3);
+                let min = widths.iter().skip(2).copied().fold(f32::INFINITY, f32::min);
+                let max = widths.iter().skip(2).copied().fold(0.0, f32::max);
+                assert!(
+                    max - min < 5.0,
+                    "breadcrumb changed dock width {min}..{max}"
+                );
+            } else {
+                let rect = session.float_rect_of("Ассеты").unwrap();
+                assert!(
+                    rect[2] <= 700.0,
+                    "breadcrumb grew floating window: {rect:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn breadcrumb_overflow_menu_navigates_hidden_ancestor_and_long_leaf_fits() {
+    let t = TempDir::new("breadcrumb_overflow_menu");
+    let root = &t.0;
+    let leaf = format!("leaf_{}", "long".repeat(25));
+    let rel = format!("first/second_third_long_name/fourth_very_long/another_long_segment/{leaf}");
+    std::fs::create_dir_all(root.join(&rel)).unwrap();
+    let mut session = crate::editor::test_session();
+    assert!(session.browser.navigate_in(root, &rel));
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    let mut frame = |session: &mut crate::editor::EditorSession, events: Vec<egui::Event>| {
+        time += 0.1;
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(320.0, 400.0)));
+        raw.time = Some(time);
+        raw.events = events;
+        let mut full = ctx.run_ui(raw, |ui| navigation_ui_in(ui, session, root));
+        full.textures_delta.clear();
+        full
+    };
+    fn center(full: &egui::FullOutput, label: &str) -> Pos2 {
+        full.shapes
+            .iter()
+            .find_map(|s| {
+                let egui::epaint::Shape::Text(text) = &s.shape else {
+                    return None;
+                };
+                let rect = Rect::from_min_size(text.pos, text.galley.size());
+                (text.galley.job.text == label && s.clip_rect.contains_rect(rect))
+                    .then_some(rect.center())
+            })
+            .unwrap_or_else(|| panic!("missing visible {label}"))
+    }
+    let _ = frame(&mut session, Vec::new());
+    let full = frame(&mut session, Vec::new());
+    let visible_leaf_width = full
+        .shapes
+        .iter()
+        .find_map(|s| {
+            let egui::epaint::Shape::Text(text) = &s.shape else {
+                return None;
+            };
+            let rect = Rect::from_min_size(text.pos, text.galley.size());
+            (text.galley.job.text == leaf && s.clip_rect.contains_rect(rect))
+                .then_some(rect.width())
+        })
+        .expect("long leaf is elided, not clipped");
+    assert!(visible_leaf_width <= 180.0);
+    let point = center(&full, "…");
+    let _ = frame(&mut session, vec![egui::Event::PointerMoved(point)]);
+    for pressed in [true, false] {
+        let _ = frame(
+            &mut session,
+            vec![egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+    let _ = frame(&mut session, Vec::new());
+    let full = frame(&mut session, Vec::new());
+    let point = center(&full, "first");
+    let _ = frame(&mut session, vec![egui::Event::PointerMoved(point)]);
+    for pressed in [true, false] {
+        let _ = frame(
+            &mut session,
+            vec![egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+    assert_eq!(session.browser.cwd_rel(), "first");
+    assert!(session.browser.navigate_history(root, false));
+    assert_eq!(session.browser.cwd_rel(), rel);
 }

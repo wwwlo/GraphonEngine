@@ -8,6 +8,9 @@ pub(crate) enum BrowserShortcut {
     Paste,
     Rename,
     Delete,
+    Back,
+    Forward,
+    Up,
 }
 
 #[derive(Clone, Debug)]
@@ -114,7 +117,6 @@ impl Browser {
             || self.rename_file.is_some()
             || self.delete_pending.is_some()
             || chord.shift
-            || chord.alt
         {
             return false;
         }
@@ -124,12 +126,15 @@ impl Browser {
         if !owns_pointer && !self.keyboard_focus {
             return false;
         }
-        let shortcut = match (chord.key, chord.ctrl) {
-            (Binding::Key(KeyCode::KeyC), true) => BrowserShortcut::Copy,
-            (Binding::Key(KeyCode::KeyX), true) => BrowserShortcut::Cut,
-            (Binding::Key(KeyCode::KeyV), true) => BrowserShortcut::Paste,
-            (Binding::Key(KeyCode::F2), false) => BrowserShortcut::Rename,
-            (Binding::Key(KeyCode::Delete), false) => BrowserShortcut::Delete,
+        let shortcut = match (chord.key, chord.ctrl, chord.alt) {
+            (Binding::Key(KeyCode::KeyC), true, false) => BrowserShortcut::Copy,
+            (Binding::Key(KeyCode::KeyX), true, false) => BrowserShortcut::Cut,
+            (Binding::Key(KeyCode::KeyV), true, false) => BrowserShortcut::Paste,
+            (Binding::Key(KeyCode::F2), false, false) => BrowserShortcut::Rename,
+            (Binding::Key(KeyCode::Delete), false, false) => BrowserShortcut::Delete,
+            (Binding::Key(KeyCode::ArrowLeft), false, true) => BrowserShortcut::Back,
+            (Binding::Key(KeyCode::ArrowRight), false, true) => BrowserShortcut::Forward,
+            (Binding::Key(KeyCode::ArrowUp), false, true) => BrowserShortcut::Up,
             _ => return false,
         };
         if !self.shortcuts.contains(&shortcut) {
@@ -148,10 +153,17 @@ impl Browser {
     }
 
     pub(crate) fn tree_click(&mut self, rel: &str, ctrl: bool, shift: bool) {
+        self.tree_click_in(Path::new(ROOT), rel, ctrl, shift);
+    }
+
+    pub(super) fn tree_click_in(&mut self, root: &Path, rel: &str, ctrl: bool, shift: bool) {
+        if !navigable(root, rel) || rel.starts_with(':') {
+            return;
+        }
         if (!ctrl && !shift) || self.is_builtin_selection(rel) {
-            self.navigate(rel);
-            self.select_single(rel);
-            self.expanded.insert(rel.to_string());
+            if self.navigate_in(root, rel) {
+                self.select_single(rel);
+            }
         } else {
             // Shift ranges use only visible expanded tree rows, never the
             // unrelated tile order or collapsed descendants.
@@ -270,6 +282,9 @@ pub(crate) fn process_shortcuts(world: &mut World, session: &mut EditorSession) 
             }
             BrowserShortcut::Rename => request_rename(session),
             BrowserShortcut::Delete => request_delete(session),
+            BrowserShortcut::Back | BrowserShortcut::Forward | BrowserShortcut::Up => {
+                run_navigation_shortcut(Path::new(ROOT), session, shortcut);
+            }
         }
     }
 }
@@ -356,6 +371,10 @@ pub(crate) fn folder_context_menu(
             }
         });
         ui.separator();
+        if ui.button("Открыть в проводнике").clicked() {
+            reveal_in_explorer(session, rel);
+            ui.close();
+        }
         paste_context_entry(ui, world, session, rel);
         selection_context_entries(ui, session, rel);
     });

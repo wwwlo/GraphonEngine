@@ -114,7 +114,7 @@ pub(crate) fn valid_entry_name(name: &str) -> bool {
 
 pub(crate) use crate::asset_ids::is_redirected;
 
-fn checked_rel(root: &Path, rel: &str, allow_root: bool) -> Result<PathBuf, String> {
+pub(super) fn checked_rel(root: &Path, rel: &str, allow_root: bool) -> Result<PathBuf, String> {
     let root_meta =
         std::fs::symlink_metadata(root).map_err(|e| format!("{}: {e}", root.display()))?;
     if !root_meta.is_dir() || is_redirected(&root_meta) {

@@ -1344,7 +1344,7 @@ impl EditorSession {
             self.browser.docked = ui.browser_docked;
             self.browser.dock_height = ui.browser_dock_height;
             if self.browser.cwd_rel() != ui.browser_cwd {
-                self.browser.navigate(&ui.browser_cwd);
+                self.browser.restore_location(&ui.browser_cwd);
             }
             self.browser.set_search_str(ui.browser_search.clone());
             self.browser.set_expanded_vec(ui.browser_expanded.clone());

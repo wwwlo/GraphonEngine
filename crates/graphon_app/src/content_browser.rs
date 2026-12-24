@@ -568,10 +568,8 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
 /// classify по-прежнему отдаёт их Mesh: дроп-импорт и реимпорт по вотчеру
 /// диспатчатся по classify.
 pub fn scan_dir(root: &Path, rel: &str) -> Vec<AssetEntry> {
-    let dir = if rel.is_empty() {
-        root.to_path_buf()
-    } else {
-        root.join(rel)
+    let Ok(dir) = fs_ops::checked_rel(root, rel, true) else {
+        return Vec::new();
     };
     let Ok(read) = std::fs::read_dir(&dir) else {
         return Vec::new();
@@ -609,32 +607,58 @@ pub fn scan_dir(root: &Path, rel: &str) -> Vec<AssetEntry> {
     folders
 }
 
+/// Shared traversal for tree, favorites and search. scan_dir validates
+/// every parent and refuses symlink/junction entries; the explicit stack
+/// avoids unbounded call-stack recursion for deep folder hierarchies.
+fn walk_entries(root: &Path, rel: &str, mut visit: impl FnMut(AssetEntry)) {
+    let mut stack = vec![scan_dir(root, rel).into_iter()];
+    while let Some(entries) = stack.last_mut() {
+        let Some(entry) = entries.next() else {
+            stack.pop();
+            continue;
+        };
+        let children =
+            (entry.kind == AssetKind::Folder).then(|| scan_dir(root, &entry.rel).into_iter());
+        visit(entry);
+        if let Some(children) = children {
+            stack.push(children);
+        }
+    }
+}
+
 /// Все папки дерева (дерево рисуется по кэшу, без ре-скана каждый кадр).
 pub fn walk_dirs(root: &Path, rel: &str, out: &mut Vec<String>) {
-    for e in scan_dir(root, rel) {
-        if e.kind == AssetKind::Folder {
-            out.push(e.rel.clone());
-            walk_dirs(root, &e.rel, out);
+    walk_entries(root, rel, |entry| {
+        if entry.kind == AssetKind::Folder {
+            out.push(entry.rel);
         }
-    }
+    });
 }
 
-/// Рекурсивный обход файлов корня (поиск — плоский список по всему дереву).
+/// Файлы корня (избранное — плоский список по всему дереву).
 pub fn walk_files(root: &Path, rel: &str, out: &mut Vec<AssetEntry>) {
-    for e in scan_dir(root, rel) {
-        match e.kind {
-            AssetKind::Folder => walk_files(root, &e.rel, out),
-            _ => out.push(e),
+    walk_entries(root, rel, |entry| {
+        if entry.kind != AssetKind::Folder {
+            out.push(entry);
         }
-    }
+    });
 }
 
-/// Поиск по всему дереву: имя файла содержит подстроку (без регистра).
+/// Поиск папок и файлов по имени или пути от корня, без учёта регистра.
 pub fn search_all(root: &Path, query: &str) -> Vec<AssetEntry> {
-    let q = query.to_lowercase();
+    let q = query.trim().replace('\\', "/").to_lowercase();
     let mut out = Vec::new();
-    walk_files(root, "", &mut out);
-    out.retain(|e| e.name.to_lowercase().contains(&q));
+    walk_entries(root, "", |entry| {
+        if entry.name.to_lowercase().contains(&q) || entry.rel.to_lowercase().contains(&q) {
+            out.push(entry);
+        }
+    });
+    out.sort_by(|a, b| {
+        (a.kind != AssetKind::Folder)
+            .cmp(&(b.kind != AssetKind::Folder))
+            .then_with(|| a.rel.to_lowercase().cmp(&b.rel.to_lowercase()))
+            .then_with(|| a.rel.cmp(&b.rel))
+    });
     out
 }
 
@@ -652,7 +676,9 @@ fn last_seg(rel: &str) -> &str {
 pub(crate) mod asset_ops;
 mod folder_ui;
 mod fs_ops;
+mod navigation;
 pub(crate) use folder_ui::*;
+use navigation::*;
 #[cfg(test)]
 mod fs_tests;
 mod icons;
@@ -720,6 +746,7 @@ pub struct Browser {
     /// Показанная папка (rel от корня; "" — корень, [`BUILTIN_REL`] —
     /// процедурные меши).
     cwd: String,
+    navigation: NavigationHistory,
     /// Раскрытые узлы дерева.
     expanded: HashSet<String>,
     /// Кэш листинга текущей папки/поиска (None — пересканировать).
@@ -867,12 +894,8 @@ impl Browser {
 
     /// Смена показанной папки: сброс поиска и листинга.
     /// pub — восстановление папки из настроек редактора (этап 27).
-    pub fn navigate(&mut self, rel: &str) {
-        self.cwd = rel.to_string();
-        self.selected = None;
-        self.selected_extra.clear();
-        self.search.clear();
-        self.listing = None;
+    pub fn navigate(&mut self, rel: &str) -> bool {
+        self.navigate_in(Path::new(ROOT), rel)
     }
 
     /// Текущая папка (rel) — снапшот настроек редактора (этап 27).
@@ -1033,6 +1056,7 @@ impl Browser {
             return false;
         }
         self.prune_clipboard(deleted);
+        self.prune_navigation(deleted);
         let mut fav_changed = false;
         for (rel, is_dir) in deleted {
             if *is_dir {
@@ -1049,10 +1073,6 @@ impl Browser {
                     fav_changed |= !keep;
                     keep
                 });
-                // Провалились в удалённую папку — на уровень выше.
-                if self.cwd == *rel || self.cwd.starts_with(&prefix) {
-                    self.navigate(parent_of(rel));
-                }
             } else {
                 self.invalidate_asset(rel);
                 self.settings.favorite_assets.retain(|f| {
@@ -1088,6 +1108,7 @@ impl Browser {
             return;
         }
         let root = PathBuf::from(ROOT);
+        self.recover_location_in(&root);
         if self.search.trim().is_empty() {
             self.listing = Some(if self.cwd == BUILTIN_REL {
                 Vec::new() // процедурные меши рисуются из мира
@@ -1100,17 +1121,16 @@ impl Browser {
             } else {
                 scan_dir(&root, &self.cwd)
             });
-            if self.tree_dirs.is_empty() {
-                let mut dirs = Vec::new();
-                walk_dirs(&root, "", &mut dirs);
-                self.tree_dirs = dirs;
-            }
         } else {
             self.listing = Some(search_all(&root, self.search.trim()));
         }
-        // Фильтр типов (виртуальные папки процедурных не фильтруются).
+        if self.tree_dirs.is_empty() {
+            walk_dirs(&root, "", &mut self.tree_dirs);
+        }
+        // Search results from virtual folders are also real assets and
+        // obey type filters; folder entries are always admitted.
         if let Some(list) = &mut self.listing {
-            if self.cwd != BUILTIN_REL {
+            if self.cwd != BUILTIN_REL || !self.search.trim().is_empty() {
                 list.retain(|e| self.filters.allows(e.kind));
             }
         }
@@ -1267,8 +1287,12 @@ impl Browser {
                 .map_or_else(|| key.to_string(), |rel| format!("{prefix}{rel}{suffix}"))
         }
         let remap = |key: &str| remap_key(key, old, new);
-        self.cwd = remap(&self.cwd);
-        self.expanded = self.expanded.iter().map(|key| remap(key)).collect();
+        self.remap_navigation(old, new);
+        self.expanded = self
+            .expanded
+            .iter()
+            .map(|key| remap_location(key, old, new).unwrap_or_else(|| key.clone()))
+            .collect();
         self.lod_expanded = self.lod_expanded.iter().map(|key| remap(key)).collect();
         self.selected = self.selected.as_deref().map(|key| remap(key));
         self.selected_extra = self.selected_extra.iter().map(|key| remap(key)).collect();
@@ -1520,7 +1544,7 @@ fn browser_body_ui(
     session.browser.rebuild_order();
     session.browser.begin_browser_input(ui);
     process_shortcuts(world, session);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         // Импорт — синхронный диалог, как у загрузки сцены: кадры
         // рендер-потока приостанавливаются, после закрытия цикл идёт.
         // (Та же кнопка дублируется в футере «Иерархии».)
@@ -1593,42 +1617,29 @@ fn browser_body_ui(
             }
         }
         ui.separator();
-        let cwd = session.browser.cwd.clone();
-        let crumbs = if cwd == BUILTIN_REL {
-            format!("{ROOT} › Встроенные")
-        } else if cwd == FAVORITES_REL {
-            "★ Избранное".to_string()
-        } else if cwd.is_empty() {
-            ROOT.to_string()
-        } else {
-            format!("{ROOT} › {}", cwd.replace('/', " › "))
-        };
-        ui.label(crumbs);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // Пин прикрепления/открепления (этап 29) — правый край.
-            crate::editor::pin_button_ui(ui, &mut session.browser.docked, "Ассеты");
-            // Панель «Параметры ассета» (этап 15e).
-            ui.toggle_value(&mut session.browser.params_open, "⚙")
-                .on_hover_text("Параметры выделенного ассета");
-            // Режим отображения (виды проводника: значки/список/таблица…).
-            let view = session.browser.view;
-            egui::ComboBox::from_id_salt("browser_view_mode")
-                .selected_text(view.label())
-                .width(120.0)
-                .show_ui(ui, |ui| {
-                    for m in ViewMode::ALL {
-                        ui.selectable_value(&mut session.browser.view, m, m.label());
-                    }
-                });
-            ui.small(format!(
-                "Меши {} · Текстуры {}",
-                world.meshes.len(),
-                world.textures.len()
-            ));
-        });
+        // Keep all controls in the same wrapped row: a nested right-to-left
+        // layout clips the remaining controls in a narrow floating window.
+        crate::editor::pin_button_ui(ui, &mut session.browser.docked, "Ассеты");
+        ui.toggle_value(&mut session.browser.params_open, "⚙")
+            .on_hover_text("Параметры выделенного ассета");
+        let view = session.browser.view;
+        egui::ComboBox::from_id_salt("browser_view_mode")
+            .selected_text(view.label())
+            .width(120.0)
+            .show_ui(ui, |ui| {
+                for m in ViewMode::ALL {
+                    ui.selectable_value(&mut session.browser.view, m, m.label());
+                }
+            });
+        ui.small(format!(
+            "Меши {} · Текстуры {}",
+            world.meshes.len(),
+            world.textures.len()
+        ));
     });
     ui.separator();
 
+    navigation_ui_in(ui, session, Path::new(ROOT));
     asset_actions_ui(ui, world, session);
     ui.separator();
 
@@ -1716,6 +1727,10 @@ fn browser_body_ui(
                     let bg = ui.allocate_response(ui.available_size(), Sense::click());
                     folder_drop_target(ui, session, &bg, &cwd);
                     bg.context_menu(|ui| {
+                        if ui.button("Открыть в проводнике").clicked() {
+                            reveal_in_explorer(session, &cwd);
+                            ui.close();
+                        }
                         paste_context_entry(ui, world, session, &cwd);
                         if ui.button("Создать папку").clicked() {
                             new_folder(session, &cwd);
@@ -1989,6 +2004,10 @@ fn tree_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         }
         folder_drop_target(ui, session, &lbl, "");
         lbl.context_menu(|ui| {
+            if ui.button("Открыть в проводнике").clicked() {
+                reveal_in_explorer(session, "");
+                ui.close();
+            }
             paste_context_entry(ui, world, session, "");
             if ui.button("Новая папка").clicked() {
                 new_folder(session, "");

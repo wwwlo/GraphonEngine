@@ -518,7 +518,9 @@ fn folder_rename_updates_nested_browser_state_and_editor_paths() {
     session.shader_editing = Some("pack/sub/g.gsg".into());
     session.behavior_editing = Some("pack/sub/b.geb".into());
     session.ui_tabs = vec!["pack/sub/a.gui".into(), "pack-other/b.gui".into()];
-    session.browser.navigate("pack/sub");
+    let t = TempRoot::new("rename_browser_navigation");
+    std::fs::create_dir_all(t.0.join("pack/sub")).unwrap();
+    assert!(session.browser.navigate_in(&t.0, "pack/sub"));
     session
         .browser
         .expanded
@@ -712,6 +714,14 @@ fn windows_junction_is_not_traversed_by_folder_operations_or_scans() {
     let index = crate::refs_index::RefsIndex::build(&root);
     let registry = crate::asset_ids::AssetRegistry::scan(&root);
     let database = crate::asset_db::AssetDatabase::scan(&root);
+    let mut dirs = Vec::new();
+    walk_dirs(&root, "", &mut dirs);
+    let search_guard = search_all(&root, "witness").is_empty()
+        && scan_dir(&root, "pack/redirect").is_empty()
+        && !dirs.iter().any(|d| d.contains("redirect"));
+    let explorer_rejected = explorer_command(&root, "pack/redirect/witness.png").is_err()
+        && explorer_command(&root, "pack/redirect").is_err();
+    let navigation_rejected = !Browser::default().navigate_in(&root, "pack/redirect");
     for link in [junction, root.join("bag").join("redirect")] {
         if let Ok(meta) = std::fs::symlink_metadata(&link) {
             assert!(is_redirected(&meta), "fixture link is not a reparse point");
@@ -719,6 +729,7 @@ fn windows_junction_is_not_traversed_by_folder_operations_or_scans() {
         }
     }
     assert!(rename_rejected && delete_rejected);
+    assert!(search_guard && explorer_rejected && navigation_rejected);
     assert!(!index.uses_of.contains_key("pack/redirect/outside.gsg"));
     assert!(registry.is_empty());
     assert!(database.is_empty());

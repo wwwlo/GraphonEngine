@@ -787,9 +787,11 @@ fn folder_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession
     folder_drag_source(ui, session, &resp, &rel);
     folder_drop_target(ui, session, &resp, &rel);
     if resp.double_clicked() {
-        session.browser.navigate(&rel);
-        session.browser.select_single(&rel);
-        session.browser.expanded.insert(rel.clone());
+        if session.browser.navigate(&rel) {
+            session.browser.select_single(&rel);
+        } else {
+            session.add_toast(crate::toast::Kind::Warn, "Папка больше недоступна");
+        }
     }
     folder_context_menu(&resp, world, session, &rel);
 }
