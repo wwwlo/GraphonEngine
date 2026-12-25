@@ -187,8 +187,8 @@ pub const MAX_MATERIAL_PASS_DRAWS: usize = 128;
 pub const MAX_CAMERA_CULL_DRAWS: usize = MAX_GRAPH_DRAWS + MAX_MATERIAL_PASS_DRAWS;
 /// Страниц параметров под пост-цепочку (SG8): после слотов surface/glass.
 pub const MAX_POST_STACK_ENTRIES: usize = 16;
-/// Uniform pages for two ordered owners: the active scene and the rendered camera.
-pub const SG_POST_PARAM_PAGES: usize = MAX_POST_STACK_ENTRIES * 2;
+/// Independent budgets for scene, rendered camera, and combined local-volume graphs.
+pub const SG_POST_PARAM_PAGES: usize = MAX_POST_STACK_ENTRIES * 3;
 /// Максимум compute-графов в стеке сцены (SG15): страниц параметров под них
 /// заложено в graph_params_buffer сразу за пост-цепочкой.
 pub const MAX_SG_COMPUTE_STACK: usize = 8;

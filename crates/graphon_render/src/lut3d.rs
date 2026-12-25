@@ -26,24 +26,6 @@ impl Lut3dSettings {
 }
 
 impl Lut3dGpu {
-    pub(crate) fn new(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        rt: &crate::resources::RenderTargets,
-        format: wgpu::TextureFormat,
-        asset: &CubeLut,
-    ) -> Self {
-        Self::for_views(
-            device,
-            queue,
-            [&rt.intermediate, &rt.sharpened],
-            crate::resources::ldr_format_of(format),
-            asset,
-        )
-    }
-    pub(crate) fn prepare(&self, queue: &wgpu::Queue, snapshot: &crate::RenderSnapshot) {
-        self.set_intensity(queue, snapshot.post.lut3d.intensity);
-    }
     pub(crate) fn encode(
         &self,
         ctx: &mut crate::stage::FrameContext<'_>,

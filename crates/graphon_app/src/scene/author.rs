@@ -677,6 +677,7 @@ impl SceneData {
         self.post_volumes
             .iter()
             .map(|v| crate::world::PostVolumeNode {
+                shape:v.shape, profile:v.profile.clone(),
                 id: v.id,
                 name: v.name.clone(),
                 tags: v.tags.clone(),
@@ -2045,6 +2046,7 @@ pub(crate) fn author_post_volume(world: &World, idx: usize) -> Option<ScenePostV
     let v = world.post_volumes.get(idx)?;
     let (pos, rot, scale) = decompose_trs(v.local);
     Some(ScenePostVolume {
+        shape:v.shape, profile:v.profile.clone(),
         id: v.id,
         name: v.name.clone(),
         tags: v.tags.clone(),

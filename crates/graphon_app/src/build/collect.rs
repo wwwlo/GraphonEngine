@@ -169,11 +169,11 @@ pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPla
         // Транзитивно: что ещё нужно этому файлу (материалы → текстуры,
         // .geb → звуки, инстансы → префабы и т.д.).
         for dep in index.uses_of(&rel) {
-            if let Some(mask)=index.dirt_masks.get(&rel).filter(|m| &m.rel==dep) {
+            if let Some(&also_cooked)=index.dirt_masks.get(&rel).and_then(|m|m.get(dep)) {
                 // Raw source is required only on this edge. An unrelated scene's mask
                 // must not cause another texture source to ship with a player.
                 add_mask_source(assets_root,dep,&mut plan,&mut files);
-                if !mask.also_cooked {continue;}
+                if !also_cooked {continue;}
             }
             queue.push(dep.clone());
         }

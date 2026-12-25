@@ -1851,6 +1851,25 @@ impl IntoIterator for InstanceSnapshots {
     }
 }
 
+/// Fixed optical slots. Residual weight means identity grading or a clean lens.
+pub const MAX_LOCAL_POST_SAMPLES: usize = 4;
+/// Already-resolved per-camera contributions. None inherits the legacy scene asset;
+/// Some(empty) explicitly requests a neutral result. No decoding or file I/O in render.
+#[derive(Clone, Debug, Default)]
+pub struct LocalPostFrame {
+    pub lut: Option<Vec<(Arc<crate::lut3d::CubeLut>, f32)>>,
+    pub dirt: Option<Vec<(Arc<crate::lens_dirt::LensDirtMask>, f32)>>,
+    /// Indexed by original post_graphs ordinal, not per-stage compacted index.
+    pub graph_weights: Vec<f32>,
+}
+
+impl LocalPostFrame {
+    pub(crate) fn graph_weight(&self, page: usize) -> f32 {
+        let w = self.graph_weights.get(page).copied().unwrap_or(1.0);
+        if w.is_finite() { w.clamp(0.0, 1.0) } else { 0.0 }
+    }
+}
+
 /// Immutable-вход рендера на кадр.
 pub struct RenderSnapshot {
     pub time_s: f32,
@@ -2110,6 +2129,7 @@ pub struct RenderSnapshot {
     /// Ordered post assignments: scene-global, then rendered camera. Stable stage
     /// routing preserves this order and each occurrence owns a distinct uniform page.
     pub post_graphs: Vec<SgFrameGraph>,
+    pub local_post: LocalPostFrame,
     /// Immutable validated LUT; invalid/missing assets never reuse previous scene grading.
     pub lut3d_asset: Option<Arc<crate::lut3d::CubeLut>>,
     /// Validated selected mask. None uses the built-in mask; a broken explicit reference

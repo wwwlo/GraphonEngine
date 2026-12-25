@@ -597,3 +597,6 @@ fn check_pre_texture_reimport(g: &Gpu, run: &mut Run, s: &mut RenderSnapshot) {
 
 #[path = "camera_post_stack_acceptance.rs"]
 mod camera_post_stack_acceptance;
+
+#[path = "local_post_profile_gpu.rs"]
+mod local_post_profile_gpu;

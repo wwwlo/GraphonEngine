@@ -265,6 +265,12 @@ pub(crate) fn prepare_pre_taa_signature(
     skips: &[Option<&'static str>],
 ) -> u64 {
     use std::hash::{Hash, Hasher};
+    if snapshot.local_post.graph_weights.iter().enumerate().take(snapshot.post_graphs.len()).any(|(i, _)| {
+        let w = snapshot.local_post.graph_weight(i);
+        w > 0.0 && w < 1.0
+    }) && resources.local_graph_mix.is_none() {
+        resources.local_graph_mix = Some(crate::passes::post::LocalGraphMix::new(device, resources));
+    }
     if snapshot.post_graphs.is_empty()
         || snapshot.debug_view != crate::DebugView::Final
         || !["taa", "shader_post"].into_iter().all(|name| {
@@ -283,7 +289,9 @@ pub(crate) fn prepare_pre_taa_signature(
         .post_graphs
         .iter()
         .take(crate::resources::SG_POST_PARAM_PAGES)
-        .filter(|fg| stage_of(fg) == crate::shader_graph::PostStage::BeforeTaa)
+        .enumerate()
+        .filter(|(i,fg)| snapshot.local_post.graph_weight(*i) > 0.0 && stage_of(fg) == crate::shader_graph::PostStage::BeforeTaa)
+        .map(|(_,fg)| fg)
     {
         resources.ensure_surface_variants(
             device,
@@ -383,6 +391,7 @@ impl PostFramePlan {
                 .take(crate::resources::SG_POST_PARAM_PAGES)
                 .enumerate()
             {
+                if snapshot.local_post.graph_weight(page) == 0.0 { continue; }
                 let Some(v) = valid_variant(resources, fg) else {
                     continue;
                 };

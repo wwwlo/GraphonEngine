@@ -688,7 +688,10 @@ impl World {
                 })
                 .map(|v| (v.shader, BTreeMap::new())),
         );
-        let post_entries = self.post_frame_entries(rendered_camera);
+        let active_volumes = self.active_post_volumes(position);
+        let (post, mut local_post) = self.resolve_spatial_post_frame(&active_volumes);
+        let mut post_entries = self.post_frame_entries(rendered_camera);
+        self.append_volume_post_graphs(&active_volumes, &mut post_entries, &mut local_post);
         // Sky-граф (нода «Мир», режим «Шейдер-граф»): один uid, страница —
         // как у пост-графов (оверрайдов у неба нет — дефолты). Граф держится
         // в мире резидентно — в кадр попадает только в своём режиме.
@@ -1565,50 +1568,7 @@ impl World {
             // Вспышка поверхности — тоже инжекция App (живёт в EditorSession).
             surface_flash: None,
             exposure: self.exposure,
-            // Тоглы пост-эффектов гейтятся значениями (гейты проходов не
-            // меняются): выключенный эффект = его интенсивность 0.
-            post: {
-                let mut post = self.post;
-                // Локальный пост (UE): волюмы, содержащие камеру, лерпят
-                // свои оверрайды. Тоглы ниже — поверх бленда: выключатель
-                // эффекта сильнее любого волюма.
-                self.blend_post_volumes(&mut post, position);
-                // No override means the built-in mask. A missing explicit asset never means built-in.
-                if self.scene_dirt.selected.is_some() && self.scene_dirt.mask.is_none() {
-                    post.lens_dirt.enabled=false;
-                }
-                if !self.bloom_enabled {
-                    post.bloom_intensity = 0.0;
-                }
-                if !self.dof_enabled {
-                    post.bokeh_dof.enabled = false;
-                    post.dof_max_coc = 0.0;
-                }
-                if !self.dlaa_enabled {
-                    post.dlaa_strength = 0.0;
-                } else if self.dlaa_debug {
-                    // Знак − = debug-режим: жёлтая маска рёбер в
-                    // shaders/dlaa.wgsl (fs_dlaa_fuse); модуль неважен.
-                    post.dlaa_strength = -1.0;
-                }
-                // Иначе — пользовательская сила из слайдера (world.post)
-                // как есть; 0.0 там = гейт пассов отсечёт.
-                if !self.smaa_enabled {
-                    post.smaa_threshold = 0.0;
-                } else if self.smaa_debug {
-                    // Знак − = debug-режим: визуализация весов в
-                    // shaders/smaa.wgsl (fs_smaa_blend); порог по модулю.
-                    post.smaa_threshold = -graphon_render::snapshot::DEFAULT_SMAA_THRESHOLD;
-                }
-                if !self.flares_enabled {
-                    post.flare_intensity = 0.0;
-                    post.anamorphic_intensity = 0.0;
-                }
-                if !self.auto_exposure_enabled {
-                    post.auto_exposure = 0.0;
-                }
-                post
-            },
+            post,
             // Legacy froxel (до 16) + Shader Graph Volume (до 16,
             // far->near). Потребители фильтруют по shader == 0 / != 0.
             fog_volumes,
@@ -1637,6 +1597,7 @@ impl World {
             lut3d_asset: self.scene_lut.table.clone(),
             lens_dirt_mask: self.scene_dirt.mask.clone(),
             post_graphs: post_entries,
+            local_post,
             sky_graph: sky_entries.into_iter().next(),
             compute_graphs: compute_entries,
             fn_graphs: fn_entries,

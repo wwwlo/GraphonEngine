@@ -780,6 +780,25 @@ pub(super) fn retarget_live_camera_stacks(
     let remap = |entries: &mut [crate::scene::CameraPostEntry]| {
         remap_camera_stack(entries, old, new, &world.assets);
     };
+    let remap_volume = |resource: &mut crate::scene::LocalPostResources| {
+        for input in [&mut resource.lut_asset,&mut resource.dirt_mask].into_iter().flatten() {
+            if let Some(asset)=input.asset_mut() {
+                let mut value=Some(asset.clone());
+                remap_ref(&mut value);
+                if let Some(next)=value{*asset=next;}
+            }
+        }
+        remap(&mut resource.post_stack);
+    };
+    for v in &mut world.post_volumes {remap_volume(&mut v.profile.resources);}
+    for loaded in &mut session.scenes {for v in &mut loaded.source.post_volumes {remap_volume(&mut v.profile.resources);}}
+    for cmd in session.undo.iter_mut().chain(&mut session.redo){cmd.remap_local_post_assets(&remap_volume);}
+    for item in &mut session.copied {if let crate::editor::CopiedEntity::PostVolume(v)=item {remap_volume(&mut v.profile.resources);}}
+    if let Some(snapshot)=&mut session.play_snapshot {for v in &mut snapshot.post_volumes {remap_volume(&mut v.profile.resources);}}
+    if let Some(ret)=&mut session.play_return {
+        for v in &mut ret.snap.post_volumes {remap_volume(&mut v.profile.resources);}
+        for loaded in &mut ret.scenes {for v in &mut loaded.source.post_volumes {remap_volume(&mut v.profile.resources);}}
+    }
     for camera in &mut world.cameras {
         remap(&mut camera.post_stack);
     }
@@ -1193,6 +1212,7 @@ pub(crate) fn transfer_assets_in(
         world.refresh_camera_post_assets();
         world.reload_scene_lut_in(root);
         world.reload_scene_dirt_in(root);
+        world.sync_local_post_inputs_in(root,Some("*"));
         session.browser.invalidate();
     } else if report.errors.iter().any(|e| e.contains("ОШИБКИ ОТКАТА")) {
         world.assets.rescan(root);
@@ -1447,8 +1467,10 @@ fn is_ref_field(field: &str) -> bool {
 fn camera_ref_field<'a>(ext: &str, parent: &str, key: &'a str) -> (&'a str, bool) {
     if matches!(ext, "ges" | "gesp") {
         match (parent, key) {
-            ("advanced_post", "lut_asset" | "dirt_mask") => return ("@scene-optics-asset", true),
-            ("camera", "post_stack") => return ("@camera-stack", false),
+            ("post_volume", "profile") => return ("@local-profile", false),
+            ("@local-profile", "resources") => return ("@local-resources", false),
+            ("advanced_post" | "@local-resources", "lut_asset" | "dirt_mask") => return ("@scene-optics-asset", true),
+            ("camera" | "@local-resources", "post_stack") => return ("@camera-stack", false),
             ("@camera-stack", "graph") => return ("@camera-graph", true),
             ("@camera-stack", "params") => return ("@camera-params", false),
             ("@camera-params", _) => return ("@camera-param", true),

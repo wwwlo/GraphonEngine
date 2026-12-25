@@ -5470,6 +5470,7 @@ impl SimulationSession {
                 .values()
                 .chain(world.compute_sg_params.values())
                 .chain(world.cameras.iter().flat_map(|c| c.post_stack.iter().map(|e| &e.params)))
+                .chain(world.post_volumes.iter().flat_map(|v| v.profile.resources.post_stack.iter().map(|e| &e.params)))
             {
                 for v in params.values() {
                     visit_param(v);

@@ -87,6 +87,7 @@ pub mod passes {
     pub mod wireframe;
 }
 mod advanced_post;
+mod optical_mix;
 pub mod anamorphic_streaks;
 pub mod lens_dirt;
 pub mod lens_distortion;

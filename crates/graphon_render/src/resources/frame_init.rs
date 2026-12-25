@@ -1115,6 +1115,7 @@ impl FrameResources {
             rt_size_generation: 0,
             rt_shared_generation: 0,
             advanced_post: Default::default(),
+            local_graph_mix: None,
             bgl_sky,
             bgl_env_spec,
             bgl_composite,

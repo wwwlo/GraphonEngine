@@ -606,8 +606,11 @@ impl EditorSession {
                     node.blend_radius = v.blend_radius;
                     node.blend_weight = v.blend_weight;
                     node.overrides = v.settings.clone();
+                    node.shape=v.shape; node.profile=v.profile.clone();
                     let idx = world.post_volumes.len();
+                    world.preload_camera_post_stack(&node.profile.resources.post_stack);
                     world.post_volumes.push(node.clone());
+                    world.sync_local_post_inputs();
                     cmds.push(Command::PostVolumeAdd { idx, node });
                     last_slot = Some(EntitySlot::PostVolume(idx));
                 }
@@ -832,6 +835,7 @@ impl EditorSession {
             for vi in pool(&slots, volume_of).into_iter().rev() {
                 world.detach_children_of(world.post_volumes[vi].id);
                 let node = world.post_volumes.remove(vi);
+                world.sync_local_post_inputs();
                 cmds.push(Command::PostVolumeDelete { idx: vi, node });
             }
             for vi in pool(&slots, fogvol_of).into_iter().rev() {
@@ -957,6 +961,7 @@ impl EditorSession {
             let name = node.name.clone();
             world.detach_children_of(node.id);
             world.post_volumes.remove(vi);
+            world.sync_local_post_inputs();
             world.touch();
             self.push(Command::PostVolumeDelete { idx: vi, node });
             self.selected_post_volume = None;

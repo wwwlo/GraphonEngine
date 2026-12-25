@@ -212,7 +212,8 @@ pub(crate) enum Command {
     CameraDelete { idx: usize, node: CameraNode },
     /// Правка пост-вольюма (локальный пост): было → стало.
     PostVolume {
-        idx: usize,
+        owner: super::scenes::SceneHandle,
+        gesture: Option<u64>,
         before: PostVolumeNode,
         after: PostVolumeNode,
     },
@@ -491,6 +492,18 @@ impl Command {
         }
     }
 
+    pub(crate) fn remap_local_post_assets(&mut self, f:&impl Fn(&mut crate::scene::LocalPostResources)) {
+        let entity=|v:&mut EntityValue|{if let EntityValue::PostVolume(v)=v {f(&mut v.profile.resources);}};
+        match self {
+            Self::PostVolume {before,after,..}=>{f(&mut before.profile.resources);f(&mut after.profile.resources);}
+            Self::PostVolumeAdd {node,..} | Self::PostVolumeDelete {node,..}=>f(&mut node.profile.resources),
+            Self::PatchEdit {before,after,..}=>{entity(before);entity(after);}
+            Self::PrefabStructural {inserts,removes,..}=>{for (_,v) in inserts.iter_mut().chain(removes){entity(v);}}
+            Self::Batch{cmds}=>{for cmd in cmds{cmd.remap_local_post_assets(f);}}
+            _=>{}
+        }
+    }
+
     /// Retarget both histories after a successful asset move. Camera and scene IDs
     /// identify the owner; they are not asset UIDs and must never be remapped.
     pub(crate) fn remap_camera_post_assets(
@@ -598,6 +611,10 @@ fn replace_at<T: Clone>(
 /// следующей команды (структурные Add/Delete при развороте сдвигают
 /// индексы ровно обратно).
 pub(crate) fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String> {
+    if matches!(cmd,Command::PostVolume {..}) {
+        // Leaf-only edit; rebuilding all world transforms/RT geometry would reset unrelated histories.
+        return apply_edit(world,cmd,undo);
+    }
     if let Command::CameraPostStack { camera, before, after, .. } = cmd {
         let index = world.cameras.iter().position(|c| c.id == *camera)
             .ok_or("Камера пост-стека больше не загружена")?;
@@ -820,6 +837,8 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
                 } else {
                     insert_at(&mut world.post_volumes, idx, node, "индекс вольюма")?;
                 }
+                world.preload_camera_post_stack(&node.profile.resources.post_stack);
+                world.sync_local_post_inputs();
             }
             Command::PostVolumeDelete { idx, ref node } => {
                 if undo {
@@ -827,6 +846,8 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
                 } else {
                     remove_at(&mut world.post_volumes, idx, "индекс вольюма")?;
                 }
+                world.preload_camera_post_stack(&node.profile.resources.post_stack);
+                world.sync_local_post_inputs();
             }
             Command::FogVolumeAdd { idx, ref node } => {
                 if undo {
@@ -1090,18 +1111,14 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             ref before,
             ref after,
         } => replace_at(&mut world.cameras, idx, before, after, "камера", undo)?,
-        Command::PostVolume {
-            idx,
-            ref before,
-            ref after,
-        } => replace_at(
-            &mut world.post_volumes,
-            idx,
-            before,
-            after,
-            "пост-вольюм",
-            undo,
-        )?,
+        Command::PostVolume { ref before, ref after, .. } => {
+            let idx=world.post_volumes.iter().position(|v|v.id==before.id)
+                .ok_or("Пост-вольюм больше не загружен")?;
+            let mut next=if undo { before.clone() } else { after.clone() };
+            next.transform=world.entity_parent_world_of(next.parent,next.id).map_or(next.local,|p|p*next.local);
+            world.set_entity(EntitySlot::PostVolume(idx),EntityValue::PostVolume(next));
+            if before.tags!=after.tags {world.tag_version+=1;}
+        },
         Command::FogVolume {
             idx,
             ref before,
@@ -1519,7 +1536,7 @@ impl EditorSession {
     /// Обычная команда (структурная): история вперёд, redo сбрасывается.
     /// Контентные команды помечают сцену грязной (страж мультисценности).
     pub(crate) fn push(&mut self, cmd: Command) {
-        if let Command::CameraPostStack { owner, .. } = &cmd {
+        if let Command::CameraPostStack { owner, .. } | Command::PostVolume { owner, .. } = &cmd {
             if let Some(i) = self.scene_index(*owner) { self.scenes[i].dirty = true; }
         } else if cmd_touches_scene(&cmd) {
             self.mark_dirty();
@@ -1956,25 +1973,16 @@ impl EditorSession {
     /// Правка пост-вольюма с поглощением непрерывной цепочки (как камера).
     pub(crate) fn push_post_volume(
         &mut self,
-        idx: usize,
         before: PostVolumeNode,
         after: PostVolumeNode,
+        gesture: Option<u64>,
     ) {
+        let owner=self.scene_of_entity(before.id).unwrap_or_else(||self.active_scene());
         self.merge_push(
-            |c| matches!(c, Command::PostVolume { idx: last_idx, .. } if *last_idx == idx),
-            |c| {
-                if let Command::PostVolume {
-                    after: last_after, ..
-                } = c
-                {
-                    *last_after = after.clone();
-                }
-            },
-            || Command::PostVolume {
-                idx,
-                before: before.clone(),
-                after: after.clone(),
-            },
+            |c| matches!(c, Command::PostVolume { owner:o, gesture:g, after:last, .. }
+                if *o==owner && *g==gesture && gesture.is_some() && last==&before),
+            |c| {if let Command::PostVolume {after:last,..}=c {*last=after.clone();}},
+            || Command::PostVolume {owner, gesture, before:before.clone(), after:after.clone() },
         );
     }
 
@@ -2952,11 +2960,11 @@ impl EditorSession {
                     self.push_camera(i, b, a);
                 }
                 (
-                    EntitySlot::PostVolume(i),
+                    EntitySlot::PostVolume(_),
                     EntityValue::PostVolume(b),
                     EntityValue::PostVolume(a),
                 ) => {
-                    self.push_post_volume(i, b, a);
+                    self.push_post_volume(b, a, None);
                 }
                 (
                     EntitySlot::FogVolume(i),
@@ -3090,6 +3098,10 @@ impl EditorSession {
 
     /// Never apply a scene-local post edit to a different world stack on Undo or Redo.
     fn post_history_blocked(&self, world: &World, cmd: &Command) -> bool {
+        if let Command::PostVolume {owner,before,..}=cmd {
+            return !self.can_switch_active_scene(world) || self.scene_of_entity(before.id).is_some_and(|o|o!=*owner)
+                || !world.post_volumes.iter().any(|v|v.id==before.id);
+        }
         if let Command::CameraPostStack { owner, camera, .. } = cmd {
             return !self.can_switch_active_scene(world)
                 || self.scene_of_entity(*camera) != Some(*owner)
@@ -3122,7 +3134,7 @@ impl EditorSession {
                 if let Some(refs) = restored_post_refs(&cmd, true) {
                     self.active_scene_mut().set_post_refs(world, refs);
                 }
-                if let Command::CameraPostStack { owner, .. } = &cmd {
+                if let Command::CameraPostStack { owner, .. } | Command::PostVolume { owner, .. } = &cmd {
                     if let Some(i) = self.scene_index(*owner) { self.scenes[i].dirty = true; }
                 }
                 self.dirty_scatter_command(world,&cmd);
@@ -3181,7 +3193,7 @@ impl EditorSession {
                 if let Some(refs) = restored_post_refs(&cmd, false) {
                     self.active_scene_mut().set_post_refs(world, refs);
                 }
-                if let Command::CameraPostStack { owner, .. } = &cmd {
+                if let Command::CameraPostStack { owner, .. } | Command::PostVolume { owner, .. } = &cmd {
                     if let Some(i) = self.scene_index(*owner) { self.scenes[i].dirty = true; }
                 }
                 self.dirty_scatter_command(world,&cmd);

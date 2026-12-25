@@ -6,6 +6,10 @@
 
 use crate::stage::{CLEAR_BLACK, FrameContext, fullscreen_draw};
 
+#[path = "post/local_graph_mix.rs"]
+mod local_graph_mix;
+pub(crate) use local_graph_mix::LocalGraphMix;
+
 /// Keep the original global ordinal for the parameter page even when a sibling
 /// fails to compile or runs at a different injection point.
 fn draw_graph(
@@ -48,6 +52,14 @@ fn draw_graph(
         )],
     );
     pass.draw(0..3, 0..1);
+    let strength = ctx.snapshot.local_post.graph_weight(page);
+    if strength < 1.0 {
+        // The graph result is already in this attachment; add the original input
+        // using fixed-function color blending, not a sampled destination. This
+        // works also for raw authored shaders and never touches TAA history.
+        let pipelines = ctx.resources.local_graph_mix.as_ref().expect("prepared graph blend");
+        pipelines.blend_original(&mut pass, source, strength);
+    }
 }
 
 pub fn run_shader_post(ctx: &mut FrameContext) {

@@ -47,6 +47,10 @@ mod demo;
 pub mod gei;
 mod patch;
 mod post_effect_order;
+mod local_post_profile;
+pub use local_post_profile::{LocalEffect, LocalPostProfile, PostVolumeShape};
+mod local_post_resources;
+pub use local_post_resources::{LocalDefault, LocalPostInput, LocalPostResources};
 mod advanced_post;
 pub use advanced_post::AdvancedPost;
 pub(crate) use advanced_post::{cube_rel,cube_dependency,dirt_rel,dirt_dependency};
@@ -2738,6 +2742,7 @@ nodes:
         let mut s = SceneData::demo();
         let host_id = s.objects[0].id;
         s.post_volumes.push(crate::scene::ScenePostVolume {
+            shape:Default::default(), profile:Default::default(),
             tags: Vec::new(),
             id: 900,
             name: "тепло".into(),
@@ -2779,6 +2784,7 @@ nodes:
         // unbound тоже переживает файл.
         let mut s2 = SceneData::demo();
         s2.post_volumes.push(crate::scene::ScenePostVolume {
+            shape:Default::default(), profile:Default::default(),
             tags: Vec::new(),
             id: 901,
             name: "глобальный".into(),

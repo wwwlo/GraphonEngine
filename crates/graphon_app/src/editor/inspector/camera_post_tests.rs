@@ -336,3 +336,53 @@ fn camera_post_picker_loads_graph_and_raw_post_once_but_refuses_surface_before_r
     assert!(world.post_graph_uids.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn local_post_resource_inspector_reaches_controls_and_toggles_optic_override() {
+    for dock in [true,false] {for scale in [1.,2.] {
+        let mut p=Panel::new(dock,scale);
+        p.session.add_post_volume(&mut p.world,(0.,0.));
+        p.session.select_entity_slot(&p.world, EntitySlot::PostVolume(0));
+        p.click("Ресурсы и пост-материалы",None);
+        p.reveal("Добавить пост-материал…",None);
+        p.click("Таблица цвета LUT",None);
+        assert!(p.world.post_volumes[0].profile.resources.lut_asset.is_some());
+        p.reveal("Нейтральная",None);
+        p.click("Таблица цвета LUT",None);
+        assert!(p.world.post_volumes[0].profile.resources.lut_asset.is_none());
+        p.click("Маска Lens Dirt",None);
+        assert!(p.world.post_volumes[0].profile.resources.dirt_mask.is_some());
+    }}
+}
+
+#[test]
+fn local_post_profile_layout_and_undo_in_dock_float_at_both_scales(){
+    use crate::scene::{LocalEffect,PostVolumeShape};
+    for dock in [true,false] {for scale in [1.,2.] {
+        let mut p=Panel::new(dock,scale);
+        p.session.add_post_volume(&mut p.world,(0.,0.));
+        p.session.select_entity_slot(&p.world,EntitySlot::PostVolume(0));
+        let base=p.world.post_volumes[0].clone();
+        let geometry=p.world.scene_version;
+        p.reveal("Локальный профиль",None);
+        p.reveal("Свое состояние",None);
+        p.reveal("Ресурсы и пост-материалы",None);
+        assert_eq!(p.world.post_volumes[0],base,"inspection must not author defaults");
+        p.click("Сфера",None);
+        assert_eq!(p.world.post_volumes[0].shape,PostVolumeShape::Sphere);
+        p.click("Свое состояние",None);
+        assert!(p.world.post_volumes[0].profile.effects.contains_key(&LocalEffect::Bloom));
+        p.click("Интенсивность",None);
+        assert!(p.world.post_volumes[0].overrides.contains_key("bloom_intensity"));
+        p.session.undo(&mut p.world);
+        assert!(!p.world.post_volumes[0].overrides.contains_key("bloom_intensity"));
+        assert!(p.world.post_volumes[0].profile.effects.contains_key(&LocalEffect::Bloom),"one action per undo");
+        p.session.redo(&mut p.world);
+        assert!(p.world.post_volumes[0].overrides.contains_key("bloom_intensity"));
+        p.session.sequence_editor.preview=true;
+        let authored=p.world.post_volumes[0].clone();
+        p.click("Свое состояние",None);
+        assert_eq!(p.world.post_volumes[0],authored,"preview must not author changes");
+        assert_eq!(p.world.scene_version,geometry,"profile and local transform must not reset geometry");
+    }}
+}

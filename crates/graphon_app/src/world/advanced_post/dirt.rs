@@ -13,7 +13,7 @@ pub(crate) struct SceneDirt {
     pub(crate) error: Option<String>,
 }
 
-fn read_mask(
+pub(crate) fn read_mask(
     root: &Path,
     rel: &str,
     uid: u64,
@@ -94,6 +94,7 @@ impl World {
     }
 
     pub(crate) fn reload_selected_dirt_if_changed(&mut self, root: &Path, rel: &str) {
+        self.sync_local_post_inputs_in(root,Some(rel));
         if self.scene_dirt.selected.as_ref().is_some_and(|s| {
             s.path.eq_ignore_ascii_case(rel)
                 || self

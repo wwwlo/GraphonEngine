@@ -158,8 +158,10 @@ impl World {
         }
         for v in additive.post_volumes {
             ids.push(v.id);
+            self.preload_camera_post_stack(&v.profile.resources.post_stack);
             self.post_volumes.push(v);
         }
+        self.sync_local_post_inputs();
         // Аниматоры: индекс инстанса — в индексацию принимающего мира.
         for mut a in additive.animators {
             a.instance += base_instances;
@@ -233,6 +235,7 @@ impl World {
         self.particles.retain(|p| !ids.contains(&p.id));
         self.decals.retain(|d| !ids.contains(&d.id));
         self.post_volumes.retain(|v| !ids.contains(&v.id));
+        self.sync_local_post_inputs();
         self.fog_volume_nodes.retain(|v| !ids.contains(&v.id));
         self.reflection_probe_nodes.retain(|v| !ids.contains(&v.id));
         self.reflection_probe_baked

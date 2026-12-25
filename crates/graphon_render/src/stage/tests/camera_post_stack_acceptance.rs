@@ -9,7 +9,7 @@ const PROBE: [u8; 3] = [32, 64, 96];
 
 /// Reuse the authored graph, identity and statics exactly. Only the Blackboard
 /// override and its *real* packed page/key change, as in World extraction.
-fn override_color(mut graph: SgFrameGraph, rgb: [f32; 3]) -> SgFrameGraph {
+pub(super) fn override_color(mut graph: SgFrameGraph, rgb: [f32; 3]) -> SgFrameGraph {
     let overrides = [(
         "stage_color".into(),
         SgParamValue::Color([rgb[0], rgb[1], rgb[2], 1.]),
@@ -55,13 +55,13 @@ fn solid_rgba8(img: &Image, rgba: [u8; 4]) {
 
 #[test]
 #[ignore = "requires hardware Vulkan adapter"]
-fn camera_post_32_pages_and_neighbouring_hosts_gpu() {
+fn camera_post_48_pages_and_neighbouring_hosts_gpu() {
     let g = Gpu::new();
     let mut run = Run::new(&g, SIZE);
     let mut s = snapshot();
     let add = binary(1201, BeforeFinalAa, K::Add);
     let seed = named(1200, BeforeFinalAa, BLACK);
-    s.post_graphs = vec![add; 32]; // two full 16-entry owners, no padding between them
+    s.post_graphs = vec![add; 48]; // scene, camera and local-volume budgets
     s.post_graphs[0] = seed;
     s.sky_graph = Some(host(1202, SgKind::Sky, K::SkyOutput, MAGENTA));
     s.ssao.enabled = true;
@@ -77,7 +77,7 @@ fn camera_post_32_pages_and_neighbouring_hosts_gpu() {
     // Exactly one live page at a time: reading a neighbour twice gives twice
     // the sentinel (still < 1). Reading a missing page produces black.
     validate_device(&g, || {
-        for active in 0..32 {
+        for active in 0..48 {
             for (page, fx) in s.post_graphs.iter_mut().enumerate() {
                 let rgb = if page == active {
                     PROBE.map(|b| f32::from(b) / 255.)
@@ -87,9 +87,9 @@ fn camera_post_32_pages_and_neighbouring_hosts_gpu() {
                 *fx = override_color(fx.clone(), rgb);
             }
             run.frame(&g, &s, active % 2 == 1);
-            assert_eq!(pass_counts(&mut run), [0, 0, 32], "page {active}");
+            assert_eq!(pass_counts(&mut run), [0, 0, 48], "page {active}");
             solid_rgba8(&run.rt(&g, "intermediate"), [32, 64, 96, 255]);
-            if matches!(active, 0 | 15 | 16 | 31) {
+            if matches!(active, 0 | 15 | 16 | 31 | 32 | 47) {
                 // AO only consumes the red channel; vec3 color widened to vec4 pads A with 0.
                 solid_rgba8(&run.rt(&g, "ssao"), [0, 255, 255, 0]);
                 let sky = g.image(run.r.resources.sky_bake_tex.as_ref().unwrap());
@@ -99,7 +99,7 @@ fn camera_post_32_pages_and_neighbouring_hosts_gpu() {
                     .chunks_exact(8)
                     .all(|p| p[..6] == [0, 60, 0, 0, 0, 60]));
                 println!(
-                    "page={active} post_draws=32 display={} compute={} sky={} all_match",
+                    "page={active} post_draws=48 display={} compute={} sky={} all_match",
                     SIZE.0 * SIZE.1,
                     SIZE.0 * SIZE.1,
                     sky.size.0 * sky.size.1
@@ -108,10 +108,10 @@ fn camera_post_32_pages_and_neighbouring_hosts_gpu() {
         }
         // The entire output must go dark with all pages zero, not just match the
         // positive sentinel at every step because a previous frame was reused.
-        s.post_graphs[31] = override_color(s.post_graphs[31].clone(), BLACK);
+        s.post_graphs[47] = override_color(s.post_graphs[47].clone(), BLACK);
         run.frame(&g, &s, false);
         solid_rgba8(&run.rt(&g, "intermediate"), [0, 0, 0, 255]);
-        println!("scanned 32 unique physical ordinals, 32 draws/frame, {} positive pixels plus black control", 32 * SIZE.0 * SIZE.1);
+        println!("scanned 48 unique physical ordinals, 48 draws/frame, {} positive pixels plus black control", 48 * SIZE.0 * SIZE.1);
     });
 }
 

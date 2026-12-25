@@ -761,6 +761,7 @@ impl SceneData {
             );
             node.tags = v.tags.clone();
             node.post_volume = Some(GesPostVolume {
+                shape:v.shape, profile:{ let mut p=v.profile.clone(); p.resources.resolve_refs(assets); p },
                 unbound: v.unbound,
                 priority: trim_zero(v.priority),
                 blend_radius: trim_zero(v.blend_radius),
@@ -2163,6 +2164,7 @@ pub(crate) fn walk_nodes(
                     GesPostVolume::default()
                 });
                 out.post_volumes.push(ScenePostVolume {
+                    shape:g.shape, profile:{ let mut p=g.profile; p.resources.resolve_refs(Some(reg)); p },
                     id,
                     name,
                     tags: n.tags.clone(),

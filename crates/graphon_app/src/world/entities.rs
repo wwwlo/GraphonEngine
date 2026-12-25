@@ -277,7 +277,13 @@ impl World {
             }
             (EntitySlot::PostVolume(i), EntityValue::PostVolume(v)) => {
                 if let Some(s) = self.post_volumes.get_mut(i) {
+                    let changed = s.profile.resources != v.profile.resources || (s.profile == Default::default()) != (v.profile == Default::default());
                     *s = v;
+                    if changed {
+                        let stack = s.profile.resources.post_stack.clone();
+                        self.preload_camera_post_stack(&stack);
+                        self.sync_local_post_inputs();
+                    }
                 }
             }
             (EntitySlot::FogVolume(i), EntityValue::FogVolume(v)) => {
@@ -450,7 +456,9 @@ impl World {
             }
             (EntitySlot::PostVolume(i), EntityValue::PostVolume(v)) => {
                 let i = i.min(self.post_volumes.len());
+                self.preload_camera_post_stack(&v.profile.resources.post_stack);
                 self.post_volumes.insert(i, v);
+                self.sync_local_post_inputs();
             }
             (EntitySlot::FogVolume(i), EntityValue::FogVolume(v)) => {
                 let i = i.min(self.fog_volume_nodes.len());
@@ -523,7 +531,9 @@ impl World {
             }
             EntitySlot::PostVolume(i) => {
                 if i < self.post_volumes.len() {
-                    Some(EntityValue::PostVolume(self.post_volumes.remove(i)))
+                    let v = self.post_volumes.remove(i);
+                    self.sync_local_post_inputs();
+                    Some(EntityValue::PostVolume(v))
                 } else {
                     None
                 }

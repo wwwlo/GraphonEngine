@@ -1,27 +1,23 @@
 use super::CubeLut;
+use crate::optical_mix::{OpticalViews, SLOTS, Samples};
 use std::sync::atomic::{AtomicU32, Ordering};
 use wgpu::{util::DeviceExt, *};
 
-/// One immutable GPU cube; bind groups hold its view and sampler. Inputs are the two
-/// pre-existing display ping-pong views. Rebind on render target generation changes.
 pub(crate) struct Lut3dGpu {
-    key: u64,
+    keys: [Option<u64>; SLOTS],
+    resident: OpticalViews,
     pipeline: RenderPipeline,
+    display: [TextureView; 2],
     groups: [BindGroup; 2],
+    sampler: Sampler,
     params: Buffer,
-    amount_bits: AtomicU32,
+    amount_bits: [AtomicU32; SLOTS],
 }
 impl Lut3dGpu {
     pub(crate) fn asset_key(&self) -> u64 {
-        self.key
+        self.keys[0].unwrap_or_default()
     }
-    pub(super) fn for_views(
-        d: &Device,
-        q: &Queue,
-        display: [&TextureView; 2],
-        format: TextureFormat,
-        asset: &CubeLut,
-    ) -> Self {
+    fn upload(d: &Device, q: &Queue, asset: &CubeLut) -> TextureView {
         let n = asset.size;
         let extent = Extent3d {
             width: n,
@@ -52,25 +48,35 @@ impl Lut3dGpu {
             },
             extent,
         );
-        let view = volume.create_view(&Default::default());
+        volume.create_view(&Default::default())
+    }
+    #[cfg(test)]
+    pub(super) fn for_views(
+        d: &Device,
+        q: &Queue,
+        display: [&TextureView; 2],
+        format: TextureFormat,
+        asset: &CubeLut,
+    ) -> Self {
+        Self::for_mix(d, q, display, format, &Samples::from_pairs([(asset, 1.)]))
+    }
+
+    pub(crate) fn for_mix(
+        d: &Device,
+        q: &Queue,
+        display: [&TextureView; 2],
+        format: TextureFormat,
+        assets: &Samples<'_, CubeLut>,
+    ) -> Self {
         let sampler = d.create_sampler(&SamplerDescriptor {
             label: Some("3D LUT trilinear clamp"),
             min_filter: FilterMode::Linear,
             mag_filter: FilterMode::Linear,
             ..Default::default()
         });
-        let initial = [
-            asset.min[0],
-            asset.min[1],
-            asset.min[2],
-            1.,
-            asset.inv_span[0],
-            asset.inv_span[1],
-            asset.inv_span[2],
-            0.,
-        ];
+        let initial = Self::uniforms(assets);
         let params = d.create_buffer_init(&util::BufferInitDescriptor {
-            label: Some("3D LUT domain/intensity"),
+            label: Some("3D LUT domains and profile weights"),
             contents: bytemuck::cast_slice(&initial),
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         });
@@ -103,49 +109,138 @@ impl Lut3dGpu {
             multiview_mask: None,
             cache: None,
         });
-        let layout = pipeline.get_bind_group_layout(0);
-        let groups = display.map(|src| {
+        let mut resident = OpticalViews::default();
+        let display = display.map(Clone::clone);
+        let groups = Self::groups(
+            d,
+            &pipeline,
+            &params,
+            &sampler,
+            &display,
+            resident.bind(assets, CubeLut::key, |a| Self::upload(d, q, a)),
+        );
+        Self {
+            keys: assets.keys(CubeLut::key),
+            resident,
+            pipeline,
+            display,
+            groups,
+            sampler,
+            params,
+            amount_bits: initial[0].map(|x| AtomicU32::new(x.to_bits())),
+        }
+    }
+
+    fn uniforms(assets: &Samples<'_, CubeLut>) -> [[f32; 4]; 9] {
+        let mut u = [[0.; 4]; 9];
+        u[0] = assets.weights();
+        for (i, s) in assets.entries.iter().enumerate() {
+            if let Some((a, _)) = s {
+                u[1 + i][..3].copy_from_slice(&a.min);
+                u[5 + i][..3].copy_from_slice(&a.inv_span);
+            }
+        }
+        u
+    }
+    fn groups(
+        d: &Device,
+        p: &RenderPipeline,
+        params: &Buffer,
+        sampler: &Sampler,
+        display: &[TextureView; 2],
+        views: [&TextureView; SLOTS],
+    ) -> [BindGroup; 2] {
+        let layout = p.get_bind_group_layout(0);
+        std::array::from_fn(|i| {
             d.create_bind_group(&BindGroupDescriptor {
-                label: Some("3D grading inputs"),
+                label: Some("weighted 3D grading inputs"),
                 layout: &layout,
                 entries: &[
                     BindGroupEntry {
                         binding: 0,
-                        resource: BindingResource::TextureView(src),
+                        resource: BindingResource::TextureView(&display[i]),
                     },
                     BindGroupEntry {
                         binding: 1,
-                        resource: BindingResource::TextureView(&view),
+                        resource: BindingResource::TextureView(views[0]),
                     },
                     BindGroupEntry {
                         binding: 2,
-                        resource: BindingResource::Sampler(&sampler),
+                        resource: BindingResource::Sampler(sampler),
                     },
                     BindGroupEntry {
                         binding: 3,
                         resource: params.as_entire_binding(),
                     },
+                    BindGroupEntry {
+                        binding: 4,
+                        resource: BindingResource::TextureView(views[1]),
+                    },
+                    BindGroupEntry {
+                        binding: 5,
+                        resource: BindingResource::TextureView(views[2]),
+                    },
+                    BindGroupEntry {
+                        binding: 6,
+                        resource: BindingResource::TextureView(views[3]),
+                    },
                 ],
             })
-        });
-        Self {
-            key: asset.key(),
-            pipeline,
-            groups,
-            params,
-            amount_bits: AtomicU32::new(1f32.to_bits()),
+        })
+    }
+    pub(crate) fn update_mix(
+        &mut self,
+        d: &Device,
+        q: &Queue,
+        assets: &Samples<'_, CubeLut>,
+        intensity: f32,
+    ) {
+        let keys = assets.keys(CubeLut::key);
+        if self.keys != keys {
+            self.groups = Self::groups(
+                d,
+                &self.pipeline,
+                &self.params,
+                &self.sampler,
+                &self.display,
+                self.resident
+                    .bind(assets, CubeLut::key, |a| Self::upload(d, q, a)),
+            );
+            self.keys = keys;
+            q.write_buffer(
+                &self.params,
+                16,
+                bytemuck::cast_slice(&Self::uniforms(assets)[1..]),
+            );
+        }
+        self.set_weights(q, assets.weights().map(|w| w * intensity.clamp(0., 1.)));
+    }
+    fn set_weights(&self, q: &Queue, weights: [f32; 4]) {
+        let mut changed = false;
+        for (cached, amount) in self.amount_bits.iter().zip(weights) {
+            changed |= cached.swap(amount.to_bits(), Ordering::Relaxed) != amount.to_bits();
+        }
+        if changed {
+            q.write_buffer(&self.params, 0, bytemuck::cast_slice(&weights));
         }
     }
+    #[cfg(test)]
     pub(super) fn set_intensity(&self, q: &Queue, intensity: f32) {
-        let amount = if intensity.is_finite() {
-            intensity.clamp(0., 1.)
-        } else {
-            0.
-        };
-        if self.amount_bits.swap(amount.to_bits(), Ordering::Relaxed) != amount.to_bits() {
-            q.write_buffer(&self.params, 12, bytemuck::bytes_of(&amount));
-        }
+        self.set_weights(
+            q,
+            [
+                if intensity.is_finite() {
+                    intensity.clamp(0., 1.)
+                } else {
+                    0.
+                },
+                0.,
+                0.,
+                0.,
+            ],
+        );
     }
+
     pub(super) fn draw(
         &self,
         enc: &mut CommandEncoder,

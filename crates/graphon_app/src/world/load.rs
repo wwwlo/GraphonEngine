@@ -606,6 +606,7 @@ impl World {
             fog_noise: None,
             fog_heightmap: None,
             exposure: scene.exposure,
+            local_post_assets: Default::default(),
             scene_lut: Default::default(),
             scene_dirt: Default::default(),
             post: PostSettingsSnapshot {
@@ -1372,6 +1373,9 @@ impl World {
         }
         // Пост-цепочка сцены (SG7c): только пост-графы, кривые пути — warn.
         world.apply_post_chain(&scene.post_graphs);
+        for volume in &scene.post_volumes {
+            world.preload_camera_post_stack(&volume.profile.resources.post_stack);
+        }
         for camera in &scene.cameras {
             world.preload_camera_post_stack(&camera.post_stack);
         }
@@ -1405,6 +1409,7 @@ impl World {
         world.recompute_hierarchy();
         world.detach_legacy_scatter(authored_count);
         world.apply_advanced_post(&scene.advanced_post);
+        world.sync_local_post_inputs();
         world
     }
 }

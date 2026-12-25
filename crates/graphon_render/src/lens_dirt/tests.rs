@@ -207,3 +207,23 @@ fn dirt_fused_1440p_gpu() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires hardware Vulkan"]
+fn local_profile_weighted_optical_masks_gpu() {
+    let g=Fixture::new(17,11,TextureFormat::Rgba16Float,false);
+    g.fill(&g.low,[1.,0.5,0.25,1.]);
+    g.fill(&g.same,[0.5,0.25,0.125,1.]);
+    let masks=[0u8,85,170,255].map(|code|LensDirtMask::from_luma8(1,1,vec![code]).unwrap());
+    let mut gpu=LensDirtGpu::for_pipeline(&g.d,&g.q,&g.stock,g.dst.format(),&masks[0],1.);
+    for weights in [[0.25;4],[0.5,0.,0.,0.5],[0.,0.,0.,0.25]] {
+        let active=Samples::from_pairs(masks.iter().zip(weights));
+        gpu.update_mix(&g.d,&g.q,&active,1.);
+        let scatter=weights[1]/3.+weights[2]*2./3.+weights[3];
+        for p in render(&g,Some(&gpu)) {
+            for (c,light) in [1.5,0.75,0.375].into_iter().enumerate() {
+                assert!((p[c]-light*(1.+scatter)).abs()<0.003);
+            }
+        }
+    }
+}

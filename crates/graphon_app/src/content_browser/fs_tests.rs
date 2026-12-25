@@ -1499,3 +1499,45 @@ fn lens_post_dirt_asset_uses_source_pixels_and_preserves_identity_across_build_c
     world.reload_selected_dirt_if_changed(root,"pack/dust.png");
     assert!(world.scene_dirt.mask.is_none() && !world.extract(1.,60.,0.1,100.).post.lens_dirt.enabled);
 }
+
+#[test]
+fn local_post_two_masks_build_copy_rename_and_roundtrip_uid_references() {
+    use crate::scene::{GesRef,LocalPostInput,SceneData,ScenePostVolume};
+    let temp=TempRoot::new("local_optics_graph");
+    let root=&temp.0;
+    let pack=root.join("pack");std::fs::create_dir_all(&pack).unwrap();
+    let mut scene=SceneData::empty();
+    let mut ids=Vec::new();
+    for (i,name) in ["one","two"].into_iter().enumerate() {
+        let path=format!("pack/{name}.png");
+        image::GrayImage::from_raw(1,1,vec![120+i as u8]).unwrap().save(root.join(&path)).unwrap();
+        let uid=asset_ids::ensure_uid(&root.join(&path),MetaKind::Texture).unwrap();ids.push(uid);
+        let mut profile=crate::scene::LocalPostProfile::default();
+        profile.resources.dirt_mask=Some(LocalPostInput::Asset(GesRef{uid,path}));
+        scene.post_volumes.push(ScenePostVolume{
+            id:500+i as u64,name:name.into(),tags:vec![],parent:None,pos:[0.;3],rot_x:0.,rot_y:0.,rot_z:0.,
+            scale:[1.;3],unbound:true,priority:i as f32,blend_radius:1.,blend_weight:1.,
+            settings:Default::default(),shape:Default::default(),profile,
+        });
+    }
+    let file=pack.join("zones.ges");scene.save_ges(file.to_str().unwrap(),None).unwrap();
+    let project=crate::project::ProjectSettings{scenes:vec![GesRef{uid:0,path:"pack/zones.ges".into()}],..Default::default()};
+    let plan=crate::build::collect::collect(&project,root).unwrap();
+    assert!(plan.contains_dst("pack/one.png")&&plan.contains_dst("pack/two.png"),"ship original source images for both masks");
+    std::fs::create_dir(root.join("dest")).unwrap();
+    let report=transfer_files(root,&["pack".into()],"dest",true);assert!(report.errors.is_empty(),"{report:?}");
+    let from=|file:&Path| SceneData::load(file.to_str().unwrap(),&asset_ids::AssetRegistry::empty()).unwrap();
+    let check=|s:SceneData,dir:&str,old:bool|{
+        for (i,(v,name)) in s.post_volumes.iter().zip(["one","two"]).enumerate() {
+            let a=v.profile.resources.dirt_mask.as_ref().unwrap().asset().unwrap();
+            assert_eq!(a.path,format!("{dir}/{name}.png"));
+            assert_eq!(asset_ids::read_meta(&root.join(&a.path)).unwrap().uid,a.uid);
+            assert_eq!(a.uid==ids[i],old);
+        }
+    };
+    check(from(&file),"pack",true);
+    check(from(&root.join("dest/pack/zones.ges")),"dest/pack",false);
+    let index=crate::refs_index::RefsIndex::build(root);
+    rename_entry_in(root,&index,"dest/pack","moved",&[]).unwrap();
+    check(from(&root.join("dest/moved/zones.ges")),"dest/moved",false);
+}

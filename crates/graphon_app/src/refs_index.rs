@@ -21,18 +21,13 @@ pub const PROJECT_USER: &str = "project.gproj";
 #[derive(Default, Clone, Debug)]
 pub struct RefsIndex {
     /// Source image needed by a reachable scene, distinct from cooked material texture dependencies.
-    pub(crate) dirt_masks: HashMap<String,DirtMaskUse>,
+    pub(crate) dirt_masks: HashMap<String, HashMap<String, bool>>,
     /// Ассет → сцены/префабы, которые его используют.
     pub users_of: HashMap<String, Vec<String>>,
     /// Сцена/префаб → используемые ассеты.
     pub uses_of: HashMap<String, Vec<String>>,
 }
 
-#[derive(Clone,Debug)]
-pub(crate) struct DirtMaskUse {
-    pub rel:String,
-    pub also_cooked:bool,
-}
 
 impl RefsIndex {
     /// Сборка индекса по дереву корня. Нечитаемые файлы пропускаются с
@@ -353,7 +348,7 @@ impl RefsIndex {
                     uses.push(asset);
                 }
             }
-            if let Some(asset) = scene.advanced_post.lut_asset.as_ref() {
+            for asset in scene.advanced_post.lut_asset.iter().chain(scene.post_volumes.iter().filter_map(|v|v.profile.resources.lut_asset.as_ref()?.asset())) {
                 let reg = camera_assets.get_or_init(|| AssetRegistry::scan_read_only(root));
                 let rel = asset.path.strip_prefix("assets/").unwrap_or(&asset.path);
                 let path = if asset.uid == 0 { Some(rel) } else {
@@ -361,7 +356,7 @@ impl RefsIndex {
                 };
                 uses.extend(path.and_then(|p| crate::scene::cube_dependency(root,p)));
             }
-            for entry in scene.cameras.iter().flat_map(|c| &c.post_stack) {
+            for entry in scene.cameras.iter().flat_map(|c| &c.post_stack).chain(scene.post_volumes.iter().flat_map(|v|&v.profile.resources.post_stack)) {
                 let graph = &entry.graph;
                 let path = if graph.uid == 0 {
                     Some(graph.path.as_str())
@@ -414,14 +409,15 @@ impl RefsIndex {
                     uses.push(asset);
                 }
             }
-            if let Some(asset)=&scene.advanced_post.dirt_mask {
+            let cooked_dependencies: std::collections::HashSet<_>=uses.iter().cloned().collect();
+            for asset in scene.advanced_post.dirt_mask.iter().chain(scene.post_volumes.iter().filter_map(|v|v.profile.resources.dirt_mask.as_ref()?.asset())) {
                 let reg=camera_assets.get_or_init(|| AssetRegistry::scan_read_only(root));
                 let fallback=crate::scene::dirt_rel(&asset.path);
                 let path=if asset.uid==0 {fallback.as_deref()} else {
                     reg.path_of(asset.uid).or_else(|| fallback.as_deref().filter(|p| !root.join(p).exists()))
                 };
                 if let Some(mask)=path.and_then(|p|crate::scene::dirt_dependency(root,p)) {
-                    index.dirt_masks.insert(rel.clone(),DirtMaskUse{also_cooked:uses.contains(&mask),rel:mask.clone()});
+                    index.dirt_masks.entry(rel.clone()).or_default().insert(mask.clone(),cooked_dependencies.contains(&mask));
                     uses.push(mask);
                 }
             }

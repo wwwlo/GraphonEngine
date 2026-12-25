@@ -1,5 +1,6 @@
 //! Screen-fixed optical scatter, fused into the final bloom upsample.
 //! This is an additive modulation of incident bloom, not a film laid over the image.
+use crate::optical_mix::{OpticalViews, SLOTS, Samples};
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
@@ -121,7 +122,9 @@ pub(crate) struct LensDirtGpu {
     layout: BindGroupLayout,
     params: Buffer,
     group: BindGroup,
-    mask_key: u64,
+    mask_keys: [Option<u64>; SLOTS],
+    resident: OpticalViews,
+    weights: [f32; SLOTS],
     format: TextureFormat,
     strength_bits: u32,
 }
@@ -133,32 +136,40 @@ impl LensDirtGpu {
         stock: &RenderPipeline,
         s: LensDirtSettings,
         asset: Option<&LensDirtMask>,
+        mix: Option<&[(Arc<LensDirtMask>, f32)]>,
     ) {
         if !s.active() {
             *slot = None;
             return;
         }
-        let mask = match asset {
-            Some(a) => a,
-            None => default_mask().as_ref(),
+        let max_edge = d.limits().max_texture_dimension_2d;
+        let supported = |a: &LensDirtMask| a.width.max(a.height) <= max_edge;
+        let masks = if let Some(inputs) = mix {
+            Samples::from_pairs(
+                inputs
+                    .iter()
+                    .filter(|(a, _)| supported(a))
+                    .map(|(a, w)| (a.as_ref(), *w)),
+            )
+        } else {
+            let primary = asset.unwrap_or_else(|| default_mask().as_ref());
+            Samples::from_pairs(supported(primary).then_some((primary, 1.0)))
         };
-        // A downlevel device may advertise a smaller 2D extent than the importer.
-        // Never keep a previous image or manufacture an invalid GPU texture.
-        if mask.width.max(mask.height) > d.limits().max_texture_dimension_2d {
+        if masks.first().is_none() {
             *slot = None;
             return;
         }
         let gpu = slot.get_or_insert_with(|| {
-            Self::for_pipeline(
+            Self::for_mix(
                 d,
                 q,
                 stock,
                 crate::passes::gbuffer::light_buffer_format(),
-                mask,
+                &masks,
                 s.intensity,
             )
         });
-        gpu.update(d, q, mask, s.intensity);
+        gpu.update_mix(d, q, &masks, s.intensity);
     }
 
     fn controls(format: TextureFormat, strength: f32) -> [f32; 4] {
@@ -174,6 +185,7 @@ impl LensDirtGpu {
         }
     }
 
+    #[cfg(test)]
     fn for_pipeline(
         d: &Device,
         q: &Queue,
@@ -182,19 +194,37 @@ impl LensDirtGpu {
         mask: &LensDirtMask,
         strength: f32,
     ) -> Self {
+        Self::for_mix(
+            d,
+            q,
+            stock,
+            format,
+            &Samples::from_pairs([(mask, 1.0)]),
+            strength,
+        )
+    }
+    fn for_mix(
+        d: &Device,
+        q: &Queue,
+        stock: &RenderPipeline,
+        format: TextureFormat,
+        masks: &Samples<'_, LensDirtMask>,
+        strength: f32,
+    ) -> Self {
+        let mask_entry = |binding| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
         let layout = d.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("optical mask"),
+            label: Some("optical mask mix"),
             entries: &[
-                BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Texture {
-                        sample_type: TextureSampleType::Float { filterable: true },
-                        view_dimension: TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
+                mask_entry(0),
                 BindGroupLayoutEntry {
                     binding: 1,
                     visibility: ShaderStages::FRAGMENT,
@@ -205,6 +235,9 @@ impl LensDirtGpu {
                     },
                     count: None,
                 },
+                mask_entry(2),
+                mask_entry(3),
+                mask_entry(4),
             ],
         });
         let pl = d.create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -255,28 +288,30 @@ impl LensDirtGpu {
         let controls = Self::controls(format, strength);
         let params = d.create_buffer_init(&util::BufferInitDescriptor {
             label: Some("lens dirt intensity and HDR range"),
-            contents: bytemuck::cast_slice(&controls),
+            contents: bytemuck::cast_slice(&[controls, masks.weights()]),
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         });
-        let group = Self::upload(d, q, &layout, &params, mask);
+        let mut resident = OpticalViews::default();
+        let group = Self::group(
+            d,
+            &layout,
+            &params,
+            resident.bind(masks, LensDirtMask::key, |m| Self::upload(d, q, m)),
+        );
         Self {
             pipeline,
             layout,
             params,
             group,
-            mask_key: mask.key,
+            mask_keys: masks.keys(LensDirtMask::key),
+            resident,
+            weights: masks.weights(),
             format,
             strength_bits: controls[0].to_bits(),
         }
     }
 
-    fn upload(
-        d: &Device,
-        q: &Queue,
-        layout: &BindGroupLayout,
-        params: &Buffer,
-        mask: &LensDirtMask,
-    ) -> BindGroup {
+    fn upload(d: &Device, q: &Queue, mask: &LensDirtMask) -> TextureView {
         let texture = d.create_texture(&TextureDescriptor {
             label: Some("linear lens dirt mask"),
             size: Extent3d {
@@ -301,28 +336,59 @@ impl LensDirtGpu {
             },
             texture.size(),
         );
+        texture.create_view(&Default::default())
+    }
+    fn group(
+        d: &Device,
+        layout: &BindGroupLayout,
+        params: &Buffer,
+        views: [&TextureView; SLOTS],
+    ) -> BindGroup {
+        let mask = |binding, i| BindGroupEntry {
+            binding,
+            resource: BindingResource::TextureView(views[i]),
+        };
         d.create_bind_group(&BindGroupDescriptor {
-            label: Some("lens dirt mask"),
+            label: Some("weighted lens masks"),
             layout,
             entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(
-                        &texture.create_view(&Default::default()),
-                    ),
-                },
+                mask(0, 0),
                 BindGroupEntry {
                     binding: 1,
                     resource: params.as_entire_binding(),
                 },
+                mask(2, 1),
+                mask(3, 2),
+                mask(4, 3),
             ],
         })
     }
-
+    #[cfg(test)]
     fn update(&mut self, d: &Device, q: &Queue, mask: &LensDirtMask, strength: f32) {
-        if self.mask_key != mask.key {
-            self.group = Self::upload(d, q, &self.layout, &self.params, mask);
-            self.mask_key = mask.key;
+        self.update_mix(d, q, &Samples::from_pairs([(mask, 1.)]), strength);
+    }
+    fn update_mix(
+        &mut self,
+        d: &Device,
+        q: &Queue,
+        masks: &Samples<'_, LensDirtMask>,
+        strength: f32,
+    ) {
+        let keys = masks.keys(LensDirtMask::key);
+        if self.mask_keys != keys {
+            self.group = Self::group(
+                d,
+                &self.layout,
+                &self.params,
+                self.resident
+                    .bind(masks, LensDirtMask::key, |m| Self::upload(d, q, m)),
+            );
+            self.mask_keys = keys;
+        }
+        let weights = masks.weights();
+        if self.weights != weights {
+            q.write_buffer(&self.params, 16, bytemuck::cast_slice(&weights));
+            self.weights = weights;
         }
         let controls = Self::controls(self.format, strength);
         if self.strength_bits != controls[0].to_bits() {

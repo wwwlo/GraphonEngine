@@ -92,6 +92,7 @@ impl AdvancedPost {
                 &res.bloom_up_pipeline,
                 post.lens_dirt,
                 snapshot.lens_dirt_mask.as_deref(),
+                snapshot.local_post.dirt.as_deref(),
             );
         } else {
             state.dirt = None;
@@ -176,19 +177,14 @@ impl AdvancedPost {
         } else {
             state.local = None;
         }
-        if let Some(asset) = snapshot
-            .lut3d_asset
-            .as_deref()
-            .filter(|asset| post.lut3d.is_active() && !asset.is_display_identity())
-        {
-            if state
-                .lut
-                .as_ref()
-                .is_none_or(|gpu| gpu.asset_key() != asset.key())
-            {
-                state.lut = Some(Lut3dGpu::new(device, queue, rt, res.target_format, asset));
-            }
-            state.lut.as_ref().unwrap().prepare(queue, snapshot);
+        let luts = match &snapshot.local_post.lut {
+            Some(mix) => crate::optical_mix::Samples::from_pairs(mix.iter().filter(|(lut,_)| !lut.is_display_identity()).map(|(lut,w)|(lut.as_ref(),*w))),
+            None => crate::optical_mix::Samples::from_pairs(snapshot.lut3d_asset.iter().filter(|lut| !lut.is_display_identity()).map(|lut|(lut.as_ref(),1.0))),
+        };
+        if post.lut3d.is_active() && luts.first().is_some() {
+            let gpu = state.lut.get_or_insert_with(|| Lut3dGpu::for_mix(device, queue,
+                [&rt.intermediate,&rt.sharpened],crate::resources::ldr_format_of(res.target_format),&luts));
+            gpu.update_mix(device,queue,&luts,post.lut3d.intensity);
         } else {
             state.lut = None;
         }

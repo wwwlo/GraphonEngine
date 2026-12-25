@@ -495,6 +495,7 @@ pub struct FrameResources {
     /// Native async compute инициализирует shared-набор заново при смене.
     pub(crate) rt_shared_generation: u64,
     pub(crate) advanced_post: crate::advanced_post::AdvancedPost,
+    pub(crate) local_graph_mix: Option<crate::passes::post::LocalGraphMix>,
     pub(crate) bgl_sky: BindGroupLayout,
     /// Бейк спекулярного IBL (env_spec_bake.wgsl): источник неба + мипы
     /// кубмапы storage + BRDF LUT storage. Хранится в FrameResources, т.к.

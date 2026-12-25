@@ -11,7 +11,7 @@ use graphon_render::{
     shader_graph::{PostStage, SgKind, SgParamValue},
 };
 
-enum Edit {
+pub(super) enum Edit {
     Choose,
     Clear,
     Move(usize, usize),
@@ -45,7 +45,7 @@ pub(super) fn controls(
             }
             ui.add_enabled_ui(editable, |ui| {
                 ui.push_id(("camera_post", camera), |ui| {
-                    edit = stack_ui(ui, world, &c.post_stack);
+                    edit = stack_ui(ui, world, &c.post_stack, false);
                 });
             });
         });
@@ -53,6 +53,12 @@ pub(super) fn controls(
         return;
     };
     let mut next = c.post_stack.clone();
+    let Some(gesture) = apply_edit(ui, world, session, &mut next, edit) else {return;};
+    session.edit_camera_post(world, camera, next, gesture);
+}
+
+pub(super) fn apply_edit(ui:&egui::Ui, world: &mut World, session: &mut EditorSession, next: &mut Vec<CameraPostEntry>, edit: Edit)
+    -> Option<Option<(usize,String,u64)>> {
     let mut gesture = None;
     match edit {
         Edit::Clear => next.clear(),
@@ -71,24 +77,24 @@ pub(super) fn controls(
             }
         }
         Edit::Choose => {
-            let path = match choose_project_post("Пост-материал камеры") {
+            let path = match choose_project_post("Пост-материал") {
                 Ok(Some(path)) => path,
-                Ok(None) => return,
+                Ok(None) => return None,
                 Err(e) => {
                     session.add_toast(Kind::Warn, e);
-                    return;
+                    return None;
                 }
             };
             match load_entry(world, &path) {
                 Ok(entry) => next.push(entry),
                 Err(e) => {
                     session.add_toast(Kind::Error, e);
-                    return;
+                    return None;
                 }
             }
         }
     }
-    session.edit_camera_post(world, camera, next, gesture);
+    Some(gesture)
 }
 
 pub(super) fn load_entry(world: &mut World, path: &str) -> Result<CameraPostEntry, String> {
@@ -136,7 +142,7 @@ pub(super) fn load_entry(world: &mut World, path: &str) -> Result<CameraPostEntr
     })
 }
 
-fn stack_ui(ui: &mut egui::Ui, world: &World, stack: &[CameraPostEntry]) -> Option<Edit> {
+pub(super) fn stack_ui(ui: &mut egui::Ui, world: &World, stack: &[CameraPostEntry], volume:bool) -> Option<Edit> {
     let resolved: Vec<_> = stack
         .iter()
         .map(|e| {
@@ -225,12 +231,12 @@ fn stack_ui(ui: &mut egui::Ui, world: &World, stack: &[CameraPostEntry]) -> Opti
             stack.len() < MAX_POST_STACK_ENTRIES,
             egui::Button::new("Добавить пост-материал…"),
         )
-        .on_disabled_hover_text("Пост-стек камеры заполнен")
+        .on_disabled_hover_text(if volume {"Пост-стек зоны заполнен"} else {"Пост-стек камеры заполнен"})
         .clicked()
     {
         edit = Some(Edit::Choose);
     }
-    if !stack.is_empty() && ui.small_button("Очистить стек камеры").clicked() {
+    if !stack.is_empty() && ui.small_button(if volume {"Очистить стек зоны"} else {"Очистить стек камеры"}).clicked() {
         edit = Some(Edit::Clear);
     }
     edit

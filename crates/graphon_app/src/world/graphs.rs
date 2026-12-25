@@ -1218,6 +1218,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             .iter()
             .filter(|c| !c.post_stack.is_empty())
             .map(|c| c.post_stack.clone())
+            .chain(self.post_volumes.iter().filter(|v| !v.profile.resources.post_stack.is_empty()).map(|v| v.profile.resources.post_stack.clone()))
             .collect();
         for entries in stacks {
             for entry in entries
@@ -1372,23 +1373,26 @@ impl World {
         let local = camera
             .into_iter()
             .flat_map(|c| c.post_stack.iter().take(MAX_POST_STACK_ENTRIES))
-            .filter_map(|entry| {
-                let uid = self.resolve_camera_post_uid(&entry.graph)?;
-                let mut params = entry.params.clone();
-                if !params.is_empty() {
-                    if let Some(graph) = self.shader_graphs.get(&uid) {
-                        // A hot-reloaded declaration may have changed type. Use its new
-                        // default without destroying the authored value for a later revert.
-                        for p in &graph.params {
-                            if params.get(&p.name).is_some_and(|v| v.ty() != p.default.ty()) {
-                                params.remove(&p.name);
-                            }
-                        }
+            .filter_map(|entry| self.post_slot_material(entry));
+        self.collect_frame_graphs(global.chain(local), false)
+    }
+
+    pub(super) fn post_slot_material(&self, entry:&crate::scene::CameraPostEntry)
+        ->Option<(u64,BTreeMap<String,SgParamValue>)> {
+        let uid = self.resolve_camera_post_uid(&entry.graph)?;
+        let mut params = entry.params.clone();
+        if !params.is_empty() {
+            if let Some(graph) = self.shader_graphs.get(&uid) {
+                // A hot-reloaded declaration may have changed type. Use its new
+                // default without destroying the authored value for a later revert.
+                for p in &graph.params {
+                    if params.get(&p.name).is_some_and(|v| v.ty() != p.default.ty()) {
+                        params.remove(&p.name);
                     }
                 }
-                Some((uid, params))
-            });
-        self.collect_frame_graphs(global.chain(local), false)
+            }
+        }
+        Some((uid, params))
     }
 
     /// Запечённые графы кадра со страницами параметров (SG8/SG9): вход —
@@ -1403,7 +1407,7 @@ impl World {
         self.collect_frame_graphs(reqs, true)
     }
 
-    fn collect_frame_graphs(
+    pub(super) fn collect_frame_graphs(
         &self,
         reqs: impl Iterator<Item = (u64, BTreeMap<String, SgParamValue>)>,
         unique_materials: bool,
@@ -1721,6 +1725,7 @@ pub struct SgOverrideHits {
     pub post_runtime: bool,
     /// (camera index, authored slot) for this synchronous edit transaction.
     pub camera_post_slots: Vec<(usize, usize)>,
+    pub volume_post_slots: Vec<(usize, usize)>,
 }
 
 impl World {
@@ -1781,6 +1786,16 @@ impl World {
                     && entry.params.keys().any(|key| decal_param_matches(key, name))
                 {
                     hits.camera_post_slots.push((camera, slot));
+                    hits.count += 1;
+                }
+            }
+        }
+        for (volume, node) in self.post_volumes.iter().enumerate() {
+            for (slot, entry) in node.profile.resources.post_stack.iter().enumerate() {
+                if self.resolve_camera_post_uid(&entry.graph) == Some(uid)
+                    && entry.params.keys().any(|key| decal_param_matches(key, name))
+                {
+                    hits.volume_post_slots.push((volume, slot));
                     hits.count += 1;
                 }
             }
@@ -1849,6 +1864,19 @@ impl World {
         }
         for &(camera, slot) in &hits.camera_post_slots {
             let params = &mut self.cameras[camera].post_stack[slot].params;
+            let keys: Vec<_> = params
+                .keys()
+                .filter(|k| decal_param_matches(k, old))
+                .cloned()
+                .collect();
+            for key in keys {
+                if let Some(value) = params.remove(&key) {
+                    params.insert(format!("{new}{}", &key[old.len()..]), value);
+                }
+            }
+        }
+        for &(volume, slot) in &hits.volume_post_slots {
+            let params = &mut self.post_volumes[volume].profile.resources.post_stack[slot].params;
             let keys: Vec<_> = params
                 .keys()
                 .filter(|k| decal_param_matches(k, old))
@@ -1949,6 +1977,11 @@ impl World {
         }
         for &(camera, slot) in &hits.camera_post_slots {
             self.cameras[camera].post_stack[slot]
+                .params
+                .retain(|k, _| !decal_param_matches(k, name));
+        }
+        for &(volume, slot) in &hits.volume_post_slots {
+            self.post_volumes[volume].profile.resources.post_stack[slot]
                 .params
                 .retain(|k, _| !decal_param_matches(k, name));
         }

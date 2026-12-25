@@ -166,6 +166,7 @@ pub mod navmesh;
 mod nla;
 mod play;
 mod post_volume;
+mod local_post_assets;
 mod prefabs;
 pub mod probe_volume;
 pub(crate) mod ragdoll;
@@ -190,7 +191,7 @@ pub(crate) use machine::{
     machine_sync_space_params, machine_transition_requests, MachineEnded,
 };
 pub(crate) use play::{skin_clip_resolved, skin_source_resolved, AnimSource};
-pub(crate) use post_volume::{post_volume_fields, PostVolumeNode, POST_VOLUME_COLOR_FIELD};
+pub(crate) use post_volume::{PostField, POST_FIELDS, PostLayerIntensities, enabled_on_base, PostVolumeNode, POST_VOLUME_COLOR_FIELD};
 pub use reflection_probe::{ProbeMode, ReflectionProbeNode};
 pub use save_data::{SaveFile, GESAVE_VERSION};
 pub use ui::msdf_font_from_gtex;
@@ -1589,6 +1590,7 @@ pub struct World {
     pub exposure: f32,
     /// Параметры пост-стека (Beautify-каталог): bloom/DoF/грейд/оптика.
     pub post: PostSettingsSnapshot,
+    pub(crate) local_post_assets: local_post_assets::LocalPostAssets,
     pub(crate) scene_lut: SceneLut,
     pub(crate) scene_dirt: SceneDirt,
     /// Кастомные параметры проекта (42a): layout surface/material —

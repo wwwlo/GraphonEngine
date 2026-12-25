@@ -15,53 +15,22 @@ const HALF_EXTENT: f32 = 0.5;
 /// Имя vec3-оверрайда цвета виньетки (единственный не-скалярный параметр).
 pub const POST_VOLUME_COLOR_FIELD: &str = "vignette_color";
 
-macro_rules! post_scalar_fields {
-    ($mac:ident) => {
-        $mac! {
-            bloom_threshold, bloom_knee, bloom_intensity, bloom_spread,
-            anamorphic_intensity, anamorphic_threshold,
-            flare_intensity, flare_ghosts, flare_halo, flare_occlusion,
-            dirt_strength,
-            dof_focus_dist, dof_range, dof_max_coc, dof_radius,
-            auto_exposure, exposure_key, metering_center,
-            exposure_min, exposure_max, adapt_speed_up, adapt_speed_down,
-            saturation, contrast, temperature,
-            ca_strength, grain_intensity, grain_size, pixelate,
-            vignette_strength, vignette_roundness, vignette_softness,
-            purkinje, purkinje_threshold, daltonize,
-            bands, night_vision, thermal, frame_width, godrays_strength,
-            motion_blur.shutter_angle, motion_blur.max_pixels,
-            bokeh_dof.focus_distance_m, bokeh_dof.focal_length_mm, bokeh_dof.f_number,
-            bokeh_dof.sensor_width_mm, bokeh_dof.max_radius_px, bokeh_dof.blade_curvature,
-            bokeh_dof.blade_rotation_deg, local_exposure.strength, local_exposure.shadows,
-            local_exposure.highlights, local_exposure.detail, local_exposure.max_ev, lut3d.intensity,
-            kuwahara.strength, lens_dirt.intensity, lens_distortion.strength, lens_distortion.zoom,
-            anamorphic_streaks.intensity, anamorphic_streaks.length_px, anamorphic_streaks.threshold,
-            anamorphic_streaks.knee, anamorphic_streaks.angle_deg,
-            sharpen_deblur.strength, sharpen_deblur.radius_px, sharpen_deblur.noise_floor,
-        }
-    };
-}
+mod catalog;
+mod resolver;
+pub(crate) use catalog::{PostField, POST_FIELDS};
+pub(crate) use resolver::{enabled_on_base, PostLayerIntensities};
 
-/// Имена пост-параметров, которые волюм может переопределять: скаляры —
-/// ключи = поля [`PostSettingsSnapshot`] (они же ключи `settings` в .ges),
-/// плюс [`POST_VOLUME_COLOR_FIELD`].
-macro_rules! field_names {
-    ($($name:ident $(.$sub:ident)?,)*) => {
-        &[$(concat!(stringify!($name) $(, ".", stringify!($sub))?)),*]
-    };
-}
-pub const POST_VOLUME_SCALAR_FIELDS: &[&str] = post_scalar_fields!(field_names);
-
-/// Полный список имён для выпадающего списка инспектора (цвет первым).
+#[cfg(test)]
 pub fn post_volume_fields() -> impl Iterator<Item = &'static str> {
-    std::iter::once(POST_VOLUME_COLOR_FIELD).chain(POST_VOLUME_SCALAR_FIELDS.iter().copied())
+    POST_FIELDS.iter().map(|field| field.key)
 }
 
 /// Пост-вольюм мира (лист иерархии): бокс-зона (unbound — весь уровень) с
 ///sparse-оверрайдами пост-параметров. Приоритет/вес/фоллау — семантика UE.
 #[derive(Clone, PartialEq, Debug)]
 pub struct PostVolumeNode {
+    pub shape: crate::scene::PostVolumeShape,
+    pub profile: crate::scene::LocalPostProfile,
     /// Стабильный идентификатор сущности (из файла сцены / new_uid).
     pub id: u64,
     pub name: String,
@@ -92,6 +61,8 @@ pub struct PostVolumeNode {
 impl Default for PostVolumeNode {
     fn default() -> Self {
         Self {
+            shape: Default::default(),
+            profile: Default::default(),
             tags: Vec::new(),
             id: 0,
             name: String::new(),
@@ -112,87 +83,100 @@ impl PostVolumeNode {
     /// blend_weight; снаружи в пределах blend_radius — линейный спад
     /// (как UE BlendRadius); дальше — 0.
     pub fn weight_at(&self, point: Vec3) -> f32 {
-        if self.unbound {
-            return self.blend_weight;
+        let finite =
+            self.blend_weight.is_finite() && self.priority.is_finite() && point.is_finite();
+        if !finite {
+            return 0.;
         }
-        if self.blend_weight <= 0.0 {
-            return 0.0;
+        let weight = self.blend_weight.clamp(0., 1.);
+        if self.unbound || weight == 0. {
+            return weight;
         }
-        let local = (self.transform.inverse() * point.extend(1.0)).truncate();
-        if !local.is_finite() {
-            return 0.0; // вырожденный трансформ (нулевой масштаб) — мимо
+        if !self.transform.is_finite() || self.transform.determinant().abs() <= f32::MIN_POSITIVE {
+            return 0.;
         }
-        let overshoot = (local.abs() - Vec3::splat(HALF_EXTENT)).max(Vec3::ZERO);
-        if overshoot.max_element() <= 0.0 {
-            return self.blend_weight; // камера внутри
+        let distance = match self.shape {
+            crate::scene::PostVolumeShape::Sphere => {
+                // The enclosing sphere uses the largest transformed axis as diameter.
+                let radius = [
+                    self.transform.x_axis,
+                    self.transform.y_axis,
+                    self.transform.z_axis,
+                ]
+                .into_iter()
+                .map(|v| v.truncate().length())
+                .fold(0., f32::max)
+                    * HALF_EXTENT;
+                (point.distance(self.transform.w_axis.truncate()) - radius).max(0.)
+            }
+            crate::scene::PostVolumeShape::Box => {
+                let local = self.transform.inverse().transform_point3(point);
+                if !local.is_finite() {
+                    return 0.;
+                }
+                let nearest = local.clamp(Vec3::splat(-HALF_EXTENT), Vec3::splat(HALF_EXTENT));
+                self.transform.transform_vector3(local - nearest).length()
+            }
+        };
+        if !distance.is_finite() {
+            return 0.;
         }
-        if self.blend_radius <= 0.0 {
-            return 0.0;
+        if distance == 0. {
+            weight
+        } else if self.blend_radius.is_finite() && self.blend_radius > 0. {
+            weight * (1. - distance / self.blend_radius).clamp(0., 1.)
+        } else {
+            0.
         }
-        // Мировое расстояние до бокса: локальный перелёт через линейную
-        // часть матрицы (поворот+масштаб).
-        let distance = self.transform.transform_vector3(overshoot).length();
-        self.blend_weight * (1.0 - distance / self.blend_radius).clamp(0.0, 1.0)
     }
 
     /// Лерп переопределённых полей волюма в настройки (weight — вес точки
     /// от [`Self::weight_at`]). Неизвестные имена и типы игнорируются —
     /// сцены из будущего не роняют кадр.
     pub fn blend_into(&self, post: &mut PostSettingsSnapshot, weight: f32) {
-        if weight <= 0.0 {
+        if weight <= 0. {
             return;
         }
-        for (key, value) in &self.overrides {
-            if key == POST_VOLUME_COLOR_FIELD {
-                if let SgParamValue::Vec3(color) = value {
-                    for channel in 0..3 {
-                        post.vignette_color[channel] +=
-                            (color[channel] - post.vignette_color[channel]) * weight;
+        for (key, target) in &self.overrides {
+            if let Some(f) = POST_FIELDS.iter().find(|f| f.key == key) {
+                let v = resolver::blend_value(&(f.read)(post), target, weight);
+                (f.write)(post, &v);
+            } else if key == "dirt_strength" {
+                // Inert historical uniform, preserved for round-trip compatibility.
+                if let SgParamValue::Scalar(x) = target {
+                    if x.is_finite() {
+                        post.dirt_strength += (x - post.dirt_strength) * weight;
                     }
                 }
-                continue;
             }
-            let SgParamValue::Scalar(target) = value else {
-                continue;
-            };
-            lerp_scalar_field(post, key, *target, weight);
         }
     }
-}
-
-fn lerp_scalar_field(post: &mut PostSettingsSnapshot, key: &str, target: f32, weight: f32) {
-    macro_rules! arms {
-        ($($name:ident $(.$sub:ident)?,)*) => {
-            match key {
-                $(concat!(stringify!($name) $(, ".", stringify!($sub))?) => {
-                    post.$name $(.$sub)? += (target - post.$name $(.$sub)?) * weight;
-                })*
-                _ => {}
-            }
-        };
-    }
-    post_scalar_fields!(arms);
 }
 
 impl World {
-    /// Локальный пост (UE): волюмы с весом > 0 лерпят свои оверрайды в
-    /// настройки по возрастанию priority — высокий применяется последним
-    /// и выигрывает; равный — интерполяция в порядке следования.
-    pub fn blend_post_volumes(&self, post: &mut PostSettingsSnapshot, camera: Vec3) {
-        let mut hits: Vec<(&PostVolumeNode, f32)> = self
+    /// Preserve scene order on equal priorities, including old authored overlaps.
+    pub(crate) fn active_post_volumes(&self, camera: Vec3) -> Vec<(&PostVolumeNode, f32)> {
+        let mut hits: Vec<_> = self
             .post_volumes
             .iter()
-            .filter(|volume| self.visible_in_editor(volume.id))
-            .map(|volume| (volume, volume.weight_at(camera)))
-            .filter(|(_, weight)| *weight > 0.0)
+            .filter(|v| self.visible_in_editor(v.id))
+            .filter_map(|v| {
+                let w = v.weight_at(camera);
+                (w > 0.).then_some((v, w))
+            })
             .collect();
-        hits.sort_by(|a, b| {
-            a.0.priority
-                .partial_cmp(&b.0.priority)
+        hits.sort_by(|(a, _), (b, _)| {
+            a.priority
+                .partial_cmp(&b.priority)
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        for (volume, weight) in hits {
-            volume.blend_into(post, weight);
+        hits
+    }
+
+    #[cfg(test)]
+    pub fn blend_post_volumes(&self, post: &mut PostSettingsSnapshot, camera: Vec3) {
+        for (v, w) in self.active_post_volumes(camera) {
+            v.blend_into(post, w);
         }
     }
 }
@@ -319,3 +303,40 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod local_profile_acceptance {
+    use super::*;
+    #[test]
+    fn local_post_profile_activates_globally_disabled_bloom_on_file_load() {
+        let wire = r#"
+scene: {version: 1, name: profile}
+settings:
+  camera: {orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0]}
+  sun: {dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0}
+  ambient: {sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08}
+nodes:
+  - id: 501
+    name: zone
+    kind: post_volume
+    post_volume:
+      unbound: true
+      blend_weight: 0.25
+      settings: {bloom_intensity: 0.8}
+      profile: {effects: {bloom: true}}
+"#;
+        let scene =
+            SceneData::from_ges_str(wire, &crate::asset_ids::AssetRegistry::empty()).unwrap();
+        let mut world = World::from_scene(&scene);
+        world.bloom_enabled = false;
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        assert!(
+            (snap.post.bloom_intensity - 0.2).abs() < 1e-6,
+            "off outside; quarter of local 0.8 inside: got {}",
+            snap.post.bloom_intensity
+        );
+    }
+}
+
+#[cfg(test)]
+mod profile_tests;

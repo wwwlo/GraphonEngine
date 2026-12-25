@@ -8,6 +8,7 @@ use graphon_render::lut3d::{CubeLut, MAX_CUBE_BYTES};
 use std::{io::Read, path::Path, sync::Arc};
 mod dirt;
 pub(crate) use dirt::SceneDirt;
+pub(super) use dirt::read_mask;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SceneLut {
@@ -16,7 +17,7 @@ pub(crate) struct SceneLut {
     pub(crate) error: Option<String>,
 }
 
-fn read_cube(
+pub(super) fn read_cube(
     root: &Path,
     rel: &str,
     uid: u64,
@@ -146,6 +147,7 @@ impl World {
         self.post.bokeh_dof = state.bokeh_dof;
         self.post.local_exposure = state.local_exposure;
         self.post.lut3d = state.lut3d;
+        if dirt_changed { self.sync_local_post_inputs(); }
         if self.scene_lut.selected != state.lut_asset {
             self.scene_lut.selected.clone_from(&state.lut_asset);
             self.reload_scene_lut();
@@ -183,6 +185,7 @@ impl World {
         }
     }
     pub(crate) fn reload_selected_lut_if_changed(&mut self, root: &Path, rel: &str) {
+        self.sync_local_post_inputs_in(root, Some(rel));
         if self.scene_lut.selected.as_ref().is_some_and(|s| {
             s.path.eq_ignore_ascii_case(rel)
                 || self

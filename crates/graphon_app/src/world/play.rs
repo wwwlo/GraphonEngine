@@ -5463,6 +5463,8 @@ impl World {
         self.scene_dirt = s.scene_dirt;
         self.reload_scene_dirt_in(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
         self.reload_scene_lut();
+        self.sync_local_post_inputs();
+        self.refresh_camera_post_assets();
         self.fog = s.fog;
         self.time_s = s.time_s;
         // UI-состояние возвращается вместе с контентом: подмены в Play

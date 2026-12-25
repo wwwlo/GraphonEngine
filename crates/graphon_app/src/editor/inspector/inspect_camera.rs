@@ -405,6 +405,7 @@ pub(crate) fn inspect_post_volume(
     let Some(v) = world.post_volumes.get(vi) else {
         return;
     };
+    if world.playing || session.sequence_editor.preview {ui.disable();}
     let before = v.clone();
     let name = before.name.clone();
     let (mut pos, rot, mut scale) = decompose_trs(before.local);
@@ -414,8 +415,8 @@ pub(crate) fn inspect_post_volume(
     let mut blend_radius = before.blend_radius;
     let mut blend_weight = before.blend_weight;
     let mut overrides = before.overrides.clone();
-    let mut added_field: Option<String> = None;
-    let mut removed_field: Option<String> = None;
+    let mut profile=before.profile.clone();
+    let mut shape=before.shape;
 
     let mut dirty_name = false;
     let mut dirty_transform = false;
@@ -464,6 +465,12 @@ pub(crate) fn inspect_post_volume(
     }
 
     section_ui(ui, "postvol_zone", "Зона (UE)", |ui| {
+        ui.horizontal_wrapped(|ui|{
+            ui.label("Форма:");
+            dirty_zone |= ui.selectable_value(&mut shape,crate::scene::PostVolumeShape::Box,"Бокс").changed();
+            dirty_zone |= ui.selectable_value(&mut shape,crate::scene::PostVolumeShape::Sphere,"Сфера")
+                .on_hover_text("Диаметр равен наибольшему размеру зоны.").changed();
+        });
         dirty_zone |= ui
             .checkbox(&mut unbound, "Unbound — весь уровень")
             .changed();
@@ -490,77 +497,10 @@ pub(crate) fn inspect_post_volume(
         }
     });
 
-    section_ui(
-        ui,
-        "postvol_settings",
-        "Параметры (оверрайды)",
-        |ui| {
-            if overrides.is_empty() {
-                ui.small("нет — добавьте из выпадающего списка");
-            }
-            for key in overrides.keys().cloned().collect::<Vec<_>>() {
-                let Some(value) = overrides.get_mut(&key) else {
-                    continue;
-                };
-                ui.horizontal(|ui| {
-                    ui.label(&key);
-                    match value {
-                        graphon_render::shader_graph::SgParamValue::Scalar(x) => {
-                            dirty_overrides |=
-                                ui.add(egui::DragValue::new(x).speed(0.02)).changed();
-                        }
-                        graphon_render::shader_graph::SgParamValue::Vec3(arr) => {
-                            for c in arr.iter_mut() {
-                                dirty_overrides |= ui
-                                    .add_sized([60.0, 18.0], egui::DragValue::new(c).speed(0.02))
-                                    .changed();
-                            }
-                        }
-                        other => {
-                            ui.label(format!("{other:?}"));
-                        }
-                    }
-                    if ui
-                        .small_button("×")
-                        .on_hover_text("Убрать оверрайд")
-                        .clicked()
-                    {
-                        removed_field = Some(key.clone());
-                    }
-                });
-            }
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                ui.label("Добавить:");
-                egui::ComboBox::from_id_salt("postvol_add_field")
-                    .selected_text("поле…")
-                    .show_ui(ui, |ui| {
-                        for name in crate::world::post_volume_fields() {
-                            if overrides.contains_key(name) {
-                                continue;
-                            }
-                            if ui.selectable_label(false, name).clicked() {
-                                let default = if name == crate::world::POST_VOLUME_COLOR_FIELD {
-                                    graphon_render::shader_graph::SgParamValue::Vec3([0.0; 3])
-                                } else {
-                                    graphon_render::shader_graph::SgParamValue::Scalar(0.0)
-                                };
-                                overrides.insert(name.to_string(), default);
-                                added_field = Some(name.to_string());
-                            }
-                        }
-                    });
-            });
-        },
-    );
-
-    if added_field.is_some() || removed_field.is_some() {
-        if let Some(key) = removed_field {
-            overrides.remove(&key);
-        }
-        dirty_overrides = true;
-    }
-
+    section_ui(ui,"postvol_settings","Локальный профиль",|ui|{
+        dirty_overrides |= super::local_post_profile::controls(ui, world, before.id, &mut profile,&mut overrides);
+        dirty_overrides |= super::local_post_assets::controls(ui,world,session,&mut profile.resources);
+    });
     let mut tags = before.tags.clone();
     let tags_dirty = tags_edit_section(ui, world, &mut tags);
     if !dirty_name && !dirty_transform && !dirty_zone && !dirty_overrides && !tags_dirty {
@@ -586,6 +526,7 @@ pub(crate) fn inspect_post_volume(
             .map_or(local, |pw| pw * local);
     }
     if dirty_zone {
+        after.shape = shape;
         after.unbound = unbound;
         after.priority = priority;
         after.blend_radius = blend_radius;
@@ -593,6 +534,7 @@ pub(crate) fn inspect_post_volume(
     }
     if dirty_overrides {
         after.overrides = overrides;
+        after.profile = profile;
     }
     let slot = EntitySlot::PostVolume(vi);
     let Some(before_v) = world.get_entity(slot) else {
@@ -602,8 +544,13 @@ pub(crate) fn inspect_post_volume(
         world.tag_version += 1;
     }
     world.set_entity(slot, EntityValue::PostVolume(after.clone()));
-    world.touch();
-    session.push_entity_edit(world, slot, before_v, EntityValue::PostVolume(after));
+    // A profile is frame data, not a geometry edit. Leave the RT/TAA scene revision intact.
+    if world.link_of(before.id).is_some() {
+        session.push_entity_edit(world,slot,before_v,EntityValue::PostVolume(after));
+    } else {
+        let gesture=ui.input(|i|i.pointer.press_start_time()).map(f64::to_bits);
+        session.push_post_volume(before,after,gesture);
+    }
 }
 
 /// Инспектор туманного объёма (сфера-лист): имя, трансформ (центр =

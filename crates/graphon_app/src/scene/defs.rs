@@ -533,6 +533,8 @@ pub struct SceneCameraNode {
 /// локальная (лист иерархии, как у камер 35a).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScenePostVolume {
+    pub shape: super::PostVolumeShape,
+    pub profile: super::LocalPostProfile,
     pub id: u64,
     pub name: String,
 
@@ -1938,6 +1940,10 @@ pub(crate) fn is_default_fog_volume_density(v: &f32) -> bool {
 /// settings = поля PostSettingsSnapshot (bloom_intensity, vignette_color…).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct GesPostVolume {
+    #[serde(default, skip_serializing_if="super::PostVolumeShape::is_box")]
+    pub shape: super::PostVolumeShape,
+    #[serde(default, skip_serializing_if="super::LocalPostProfile::is_empty")]
+    pub profile: super::LocalPostProfile,
     /// Действовать на весь уровень (границы и фоллау игнорируются).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unbound: bool,

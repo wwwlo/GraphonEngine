@@ -1683,6 +1683,7 @@ impl Renderer {
                 code: None,
             }],
             post_graphs: Vec::new(),
+            local_post: Default::default(),
             lut3d_asset: None,
             lens_dirt_mask: None,
         };
