@@ -237,32 +237,35 @@ impl Default for KindFilters {
 
 impl KindFilters {
     /// Пропускает ли фильтр тип (папки не фильтруются).
-    fn allows(&self, kind: AssetKind) -> bool {
-        match kind {
-            AssetKind::Folder => true,
-            AssetKind::Mesh => self.mesh,
-            AssetKind::Texture => self.texture,
-            AssetKind::Scene => self.scene,
-            AssetKind::Prefab => self.prefab,
-            AssetKind::Sound => self.sound,
+    fn allows(mut self, kind: AssetKind) -> bool {
+        self.flag_mut(kind).is_none_or(|enabled| *enabled)
+    }
+
+    fn flag_mut(&mut self, kind: AssetKind) -> Option<&mut bool> {
+        Some(match kind {
+            AssetKind::Folder => return None,
+            AssetKind::Mesh | AssetKind::DeformableAsset => &mut self.mesh,
+            AssetKind::Texture => &mut self.texture,
+            AssetKind::Scene => &mut self.scene,
+            AssetKind::Prefab => &mut self.prefab,
+            AssetKind::Sound => &mut self.sound,
             // Клипы анимации живут со скелетами — один фильтр типа.
-            AssetKind::Skeleton | AssetKind::AnimationClip => self.skeleton,
+            AssetKind::Skeleton | AssetKind::AnimationClip => &mut self.skeleton,
             AssetKind::ShaderGraph | AssetKind::ShaderCode | AssetKind::ShaderFunction => {
-                self.shader
+                &mut self.shader
             }
-            AssetKind::Material | AssetKind::DecalMaterial => self.material,
-            AssetKind::BehaviorGraph => self.behavior,
-            AssetKind::UiDocument => self.ui,
-            AssetKind::Curve => self.curve,
-            AssetKind::InputMap => self.input_map,
-            AssetKind::NavMesh => self.navmesh,
-            AssetKind::NlaComposition => self.nla,
-            AssetKind::AnimMachine => self.anim_machine,
-            AssetKind::Sequence => self.sequence,
-            AssetKind::DeformableAsset => self.mesh,
-            AssetKind::DeformableMaterial => self.material,
-            AssetKind::SdfCollider => self.navmesh,
-        }
+            AssetKind::Material | AssetKind::DecalMaterial | AssetKind::DeformableMaterial => {
+                &mut self.material
+            }
+            AssetKind::BehaviorGraph => &mut self.behavior,
+            AssetKind::UiDocument => &mut self.ui,
+            AssetKind::Curve => &mut self.curve,
+            AssetKind::InputMap => &mut self.input_map,
+            AssetKind::NavMesh | AssetKind::SdfCollider => &mut self.navmesh,
+            AssetKind::NlaComposition => &mut self.nla,
+            AssetKind::AnimMachine => &mut self.anim_machine,
+            AssetKind::Sequence => &mut self.sequence,
+        })
     }
 
     /// Живёт только для тестов фильтров.
@@ -677,8 +680,10 @@ pub(crate) mod asset_ops;
 mod folder_ui;
 mod fs_ops;
 mod navigation;
+mod reveal;
 pub(crate) use folder_ui::*;
 use navigation::*;
+pub(crate) use reveal::{flush_reveal, reveal_button, reveal_graph_button, reveal_ref_button};
 #[cfg(test)]
 mod fs_tests;
 mod icons;
@@ -756,6 +761,8 @@ pub struct Browser {
     /// Подсветка выбранного тайла (ключ = rel файла или ключ меша) — якорь
     /// выделения.
     selected: Option<String>,
+    /// Однократная прокрутка к выделению по команде из другого окна.
+    scroll_to_selection: bool,
     /// Мультивыделение поверх якоря: Ctrl-клик тоглит ключ, Shift-клик
     /// заменяет на диапазон от якоря по `order`.
     selected_extra: Vec<String>,
@@ -1124,8 +1131,12 @@ impl Browser {
         } else {
             self.listing = Some(search_all(&root, self.search.trim()));
         }
+        self.finish_listing(&root);
+    }
+
+    fn finish_listing(&mut self, root: &Path) {
         if self.tree_dirs.is_empty() {
-            walk_dirs(&root, "", &mut self.tree_dirs);
+            walk_dirs(root, "", &mut self.tree_dirs);
         }
         // Search results from virtual folders are also real assets and
         // obey type filters; folder entries are always admitted.
@@ -1144,8 +1155,12 @@ impl Browser {
     /// .blend не показывает (scan_dir скрывает источник) — ветка осталась
     /// для ручных листингов и тестов.
     fn mesh_names(&mut self, rel: &str) -> Vec<String> {
+        self.mesh_names_in(Path::new(ROOT), rel)
+    }
+
+    fn mesh_names_in(&mut self, root: &Path, rel: &str) -> Vec<String> {
         if !self.mesh_names.contains_key(rel) {
-            let path = PathBuf::from(ROOT).join(rel);
+            let path = root.join(rel);
             let names = if is_blend(&path) {
                 crate::blend::fresh_runtime_glb(&path)
                     .map(|glb| read_visual_mesh_names(&glb))
@@ -1466,8 +1481,11 @@ pub fn browser_float_ui(
     world: &mut World,
     session: &mut EditorSession,
     previews: &PreviewStore,
+    dock_rect: Option<egui::Rect>,
 ) {
-    if !(session.browser.open && !session.browser.docked) {
+    // Пин меняет docked внутри дока. Повторный показ в том же проходе
+    // зарегистрировал бы разделители панелей на другом слое egui.
+    if dock_rect.is_some() || !session.browser.open || session.browser.docked {
         return;
     }
     session.browser.poll_thumbs();
@@ -1540,6 +1558,9 @@ fn browser_body_ui(
     session: &mut EditorSession,
     previews: &PreviewStore,
 ) {
+    if session.browser.scroll_to_selection && !session.browser.docked {
+        ui.ctx().move_to_top(ui.layer_id());
+    }
     // Порядок тайлов для Shift-диапазона — до любых кликов этого кадра.
     session.browser.rebuild_order();
     session.browser.begin_browser_input(ui);

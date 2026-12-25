@@ -766,7 +766,7 @@ pub(crate) fn show_material_core(
     let parent_rel = mat
         .shader
         .as_ref()
-        .map(|g| g.path.clone())
+        .map(|g| world.assets.path_of(g.uid).unwrap_or(&g.path).to_owned())
         .unwrap_or_default();
 
     let mut open_parent = false;
@@ -795,23 +795,22 @@ pub(crate) fn material_body_ui(
     // Шапка (Unity-инспектор материала): пикер шейдера — «(нет)» =
     // встроенный PBR; смена сохраняется сразу (цикл 43, как в инспекторе).
     let mut picked: Option<Option<String>> = None;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        crate::content_browser::reveal_graph_button(ui, Some(rel));
         ui.label("Шейдер:");
         let shaders = [
             crate::content_browser::AssetKind::ShaderGraph,
             crate::content_browser::AssetKind::ShaderCode,
         ];
-        let current = mat.shader.as_ref().map(|g| g.path.clone());
-        let label = current
-            .as_deref()
-            .map(|p| crate::sg_blackboard::clip_middle(p, 42));
-        match crate::editor::inspector::asset_pick_ui_labeled(
+        let (choice, _) = crate::editor::inspector::material_ref_pick_ui(
             ui,
             egui::Id::new(("mat_win_shader_pick", rel)),
             &shaders,
-            current.as_deref(),
-            label.as_deref(),
-        ) {
+            &world.assets,
+            mat.shader.as_ref(),
+            |s| crate::sg_blackboard::clip_middle(s, 42),
+        );
+        match choice {
             crate::editor::inspector::PickChange::Assign(p) => picked = Some(Some(p)),
             crate::editor::inspector::PickChange::Clear => picked = Some(None),
             crate::editor::inspector::PickChange::None => {}
@@ -1301,6 +1300,7 @@ pub(crate) fn body_ui(
         if ui.button("Сохранить (Ctrl+S)").clicked() {
             *save_requested = true;
         }
+        crate::content_browser::reveal_graph_button(ui, panel.loaded.as_deref());
         ui.separator();
         node_action = clipboard_buttons(ui, panel);
         ui.separator();

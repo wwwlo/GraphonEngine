@@ -31,7 +31,10 @@ pub(crate) fn deformable_section_ui(
         .default_open(!value.is_empty())
         .show(ui, |ui| {
         if let Some(asset) = value.asset.as_ref() {
-            ui.label(format!("Источник: {}", asset.path));
+            ui.horizontal_wrapped(|ui| {
+                crate::content_browser::reveal_button(ui, &asset.path);
+                ui.label(format!("Источник: {}", asset.path));
+            });
         } else {
             ui.small("Источник не назначен. Перетащите .gdf из Asset Browser на ноду.");
         }
@@ -189,7 +192,11 @@ pub(crate) fn deformable_section_ui(
             dirty |= scalar(ui, "Зазор к телу", &mut hair.body_collision_margin, 0.001);
         }
         if let Some(material) = value.material_asset.as_ref() {
-            ui.small(format!("Материал: {}", material.path));
+            ui.horizontal_wrapped(|ui| {
+                let path = world.assets.path_of(material.uid).unwrap_or(&material.path);
+                crate::content_browser::reveal_ref_button(ui, path, material.uid);
+                ui.small(format!("Материал: {path}"));
+            });
         }
         let mut override_material = value.physical_material.is_some();
         if ui.checkbox(&mut override_material, "Локальный физический материал").changed() {
@@ -243,7 +250,9 @@ pub(crate) fn deformable_section_ui(
         for (i,collider) in value.colliders.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 dirty |= ui.checkbox(&mut collider.enabled, "").changed();
-                ui.label(collider.sdf.path.as_str());
+                crate::content_browser::reveal_button(ui, &collider.sdf.path);
+                ui.label(crate::sg_blackboard::clip_middle(&collider.sdf.path, 16))
+                    .on_hover_text(&collider.sdf.path);
                 dirty |= ui.add(egui::DragValue::new(&mut collider.friction)
                     .speed(0.01).range(0.0..=4.0).prefix("μ ")).changed();
                 if ui.small_button("−").clicked(){remove_sdf=Some(i);}

@@ -2560,7 +2560,12 @@ fn function_call_ui(
         .iter()
         .position(|(_, u, _)| *u == uid && uid != 0)
         .or_else(|| fns.iter().position(|(_, _, p)| p == &path));
-    ui.label("Функция");
+    ui.horizontal(|ui| {
+        ui.label("Функция");
+        if let Some(i) = current {
+            crate::content_browser::reveal_button(ui, &fns[i].2);
+        }
+    });
     let mut selected = current.unwrap_or(usize::MAX);
     egui::ComboBox::from_id_salt(("sg_fn_pick", node_id))
         .selected_text(

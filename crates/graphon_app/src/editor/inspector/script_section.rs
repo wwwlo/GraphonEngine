@@ -24,13 +24,15 @@ pub(crate) fn behavior_rows_ui(
     }
     let mut action = None;
     for uid in uids {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let path = world
                 .assets
                 .path_of(*uid)
-                .unwrap_or("<не в реестре>")
-                .to_string();
-            ui.label(path);
+                .or_else(|| world.behavior_graph_paths.get(uid).map(String::as_str))
+                .unwrap_or("<не в реестре>");
+            ui.label(crate::sg_blackboard::clip_middle(path, 22))
+                .on_hover_text(path);
+            crate::content_browser::reveal_button(ui, path);
             if ui.small_button("Снять").clicked() {
                 action = Some(BehaviorRowAction::Remove(*uid));
             }

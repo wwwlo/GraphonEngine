@@ -46,7 +46,8 @@ pub(crate) fn asset_pick_ui(
     kinds: &[crate::content_browser::AssetKind],
     current: Option<&str>,
 ) -> PickChange {
-    asset_pick_ui_labeled(ui, id_salt, kinds, current, current)
+    let label = current.map(|path| crate::sg_blackboard::clip_middle(path, 22));
+    asset_pick_ui_labeled(ui, id_salt, kinds, current, label.as_deref())
 }
 
 /// Пикер с короткой подписью выбранного (полный rel — в hover и списке):
@@ -69,6 +70,35 @@ pub(crate) fn asset_pick_ui_labeled_filtered(
     kinds: &[crate::content_browser::AssetKind],
     current: Option<&str>,
     label: Option<&str>,
+    accept: impl Fn(&str) -> bool,
+) -> PickChange {
+    asset_pick_ui_impl(ui, id_salt, kinds, current, label, 0, accept)
+}
+
+/// Keep the serialized reference unchanged; use the current registry path for
+/// the caption and carry the UID through the click if the path is reused.
+pub(crate) fn material_ref_pick_ui(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    kinds: &[crate::content_browser::AssetKind],
+    assets: &crate::asset_ids::AssetRegistry,
+    reference: Option<&crate::scene::GesRef>,
+    caption: impl FnOnce(&str) -> String,
+) -> (PickChange, Option<String>) {
+    let uid = reference.map_or(0, |r| r.uid);
+    let path = reference.map(|r| assets.path_of(uid).unwrap_or(&r.path).to_owned());
+    let label = path.as_deref().map(caption);
+    let change = asset_pick_ui_impl(ui, id, kinds, path.as_deref(), label.as_deref(), uid, |_| true);
+    (change, path)
+}
+
+fn asset_pick_ui_impl(
+    ui: &mut egui::Ui,
+    id_salt: egui::Id,
+    kinds: &[crate::content_browser::AssetKind],
+    current: Option<&str>,
+    label: Option<&str>,
+    uid: u64,
     accept: impl Fn(&str) -> bool,
 ) -> PickChange {
     if kinds == [crate::content_browser::AssetKind::Texture] {
@@ -111,6 +141,7 @@ pub(crate) fn asset_pick_ui_labeled_filtered(
     let combo_rect = combo.response.rect;
     if let Some(rel) = current {
         combo.response.on_hover_text(rel);
+        crate::content_browser::reveal_ref_button(ui, rel, uid);
     }
     // DnD ассета из браузера прямо на ComboBox: тот же результат, что выбор
     // в списке, — Assign(rel) через call-site мутацию/undo.
@@ -524,15 +555,19 @@ fn material_passes_ui(
                             }
                         });
                 });
-                let path = p.shader.as_ref().map(|g| g.path.clone());
+                let mut path = None;
                 ui.horizontal(|ui| {
                     ui.label("Шейдер:");
-                    if let PickChange::Assign(rel) = asset_pick_ui(
+                    let (change, current) = material_ref_pick_ui(
                         ui,
                         egui::Id::new(("mat_pass_shader", i)),
                         &[AssetKind::ShaderGraph],
-                        path.as_deref(),
-                    ) {
+                        &world.assets,
+                        p.shader.as_ref(),
+                        |s| crate::sg_blackboard::clip_middle(s, 22),
+                    );
+                    path = current;
+                    if let PickChange::Assign(rel) = change {
                         p.shader = Some(crate::scene::GesRef { uid: 0, path: rel });
                         dirty = true;
                     }
@@ -695,14 +730,21 @@ pub(crate) fn material_section(
                 });
             } else {
                 let materials = [crate::content_browser::AssetKind::Material];
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Материал:");
-                    match asset_pick_ui(
+                    let current = working_asset.as_ref().map(|(rel, _)| crate::scene::GesRef {
+                        uid: sm.material_asset,
+                        path: rel.clone(),
+                    });
+                    let (change, _) = material_ref_pick_ui(
                         ui,
                         egui::Id::new(("surf_mat_pick", si)),
                         &materials,
-                        working_asset.as_ref().map(|(rel, _)| rel.as_str()),
-                    ) {
+                        &world.assets,
+                        current.as_ref(),
+                        |s| crate::sg_blackboard::clip_middle(s, 22),
+                    );
+                    match change {
                         PickChange::Assign(p) => match world.load_material_asset(&p) {
                             Ok(uid) => {
                                 session.assign_surface_material(world, idx, si, uid);
@@ -812,26 +854,23 @@ pub(crate) fn material_section(
         if working_asset.is_some() {
             // Путь шейдера — из рабочей копии (правда ассета), не из
             // resolve: только что выбранный граф виден в этом же кадре.
-            let current = working_asset
-                .as_ref()
-                .and_then(|(_, m)| m.shader.as_ref().map(|g| g.path.clone()));
+            let shader_ref = working_asset.as_ref().and_then(|(_, m)| m.shader.as_ref());
             let mut picked: Option<Option<String>> = None;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Шейдер:");
                 let shaders = [
                     crate::content_browser::AssetKind::ShaderGraph,
                     crate::content_browser::AssetKind::ShaderCode,
                 ];
-                let label = current
-                    .as_deref()
-                    .map(|p| crate::sg_blackboard::clip_middle(p, 42));
-                match asset_pick_ui_labeled(
+                let (change, current) = material_ref_pick_ui(
                     ui,
                     egui::Id::new(("mat_shader_pick", si)),
                     &shaders,
-                    current.as_deref(),
-                    label.as_deref(),
-                ) {
+                    &world.assets,
+                    shader_ref,
+                    |s| crate::sg_blackboard::clip_middle(s, 42),
+                );
+                match change {
                     PickChange::Assign(p) => picked = Some(Some(p)),
                     PickChange::Clear => picked = Some(None),
                     PickChange::None => {}
@@ -858,7 +897,7 @@ pub(crate) fn material_section(
             }
         } else {
             let mut graph_assigned = false;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Шейдер:");
                 let shaders = [
                     crate::content_browser::AssetKind::ShaderGraph,
@@ -886,7 +925,9 @@ pub(crate) fn material_section(
                         .path_of(sm.material.shader)
                         .unwrap_or("<не в реестре>")
                         .to_string();
-                    ui.label(path.clone());
+                    ui.label(crate::sg_blackboard::clip_middle(&path, 22))
+                        .on_hover_text(&path);
+                    crate::content_browser::reveal_button(ui, &path);
                     open_shader_button_ui(ui, session, &path);
                     if ui
                         .small_button("Снять граф")

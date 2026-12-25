@@ -783,13 +783,13 @@ fn reads_ui(
                     });
                     ui.horizontal(|ui| {
                         ui.label("Материал");
-                        let current = read.material.as_ref().map(|r| r.path.clone());
-                        let picked = super::object_material::asset_pick_ui_labeled(
+                        let (picked, _) = super::object_material::material_ref_pick_ui(
                             ui,
                             egui::Id::new(("read_mat", i)),
                             &[AssetKind::Material],
-                            current.as_deref(),
-                            current.as_deref().and_then(|path| path.rsplit('/').next()),
+                            &world.assets,
+                            read.material.as_ref(),
+                            |path| path.rsplit('/').next().unwrap_or(path).to_owned(),
                         );
                         match picked {
                             super::object_material::PickChange::None => {}

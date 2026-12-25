@@ -242,8 +242,23 @@ pub(crate) fn field(
     let short = crate::sg_blackboard::clip_middle(shown, 20);
     let response = ui
         .push_id(id_salt, |ui| {
-            ui.button(short)
-                .on_hover_text(current.unwrap_or("Выбрать текстуру"))
+            let draw = |ui: &mut Ui| {
+                let button = ui
+                    .button(short)
+                    .on_hover_text(current.unwrap_or("Выбрать текстуру"));
+                if let Some(key) = current {
+                    crate::content_browser::reveal_button(
+                        ui,
+                        key.strip_prefix("assets/").unwrap_or(key),
+                    );
+                }
+                button
+            };
+            if ui.layout().is_vertical() {
+                ui.horizontal(draw).inner
+            } else {
+                draw(ui)
+            }
         })
         .inner;
     let frame = ui.ctx().cumulative_frame_nr();

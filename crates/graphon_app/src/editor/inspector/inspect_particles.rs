@@ -265,6 +265,7 @@ pub(crate) fn inspect_particles(
                 }
                 if let Some(path) = graph_path.as_deref() {
                     open_shader_button_ui(ui, session, path);
+                    crate::content_browser::reveal_button(ui, path);
                 }
             });
             if current.is_none() {

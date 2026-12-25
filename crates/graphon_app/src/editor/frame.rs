@@ -761,7 +761,7 @@ impl EditorUi {
             // Рельсы-вкладки по краям (SP-стиль, rails.rs): левая — ПЕРВОЙ,
             // левые доки начинаются правее; правая — до правых доков.
             let rail_left = crate::rails::left_rail_ui(ctx, session);
-            let _browser_rect =
+            let browser_rect =
                 crate::content_browser::browser_docked_ui(ctx, world, session, &previews);
             let details_rect = crate::details::docked_ui(ctx, world, session);
             let rail_right = crate::rails::right_rail_ui(ctx, session);
@@ -788,7 +788,7 @@ impl EditorUi {
             // должны доставаться камере.
             for rect in [
                 rail_left,
-                _browser_rect,
+                browser_rect,
                 details_rect,
                 rail_right,
                 outliner_rect,
@@ -979,7 +979,7 @@ impl EditorUi {
             // копии (&mut в .open() конфликтовал бы с заимствованием session).
             crate::details::float_ui(ctx, world, session);
             crate::outliner::float_ui(ctx, world, session);
-            crate::content_browser::browser_float_ui(ctx, world, session, &previews);
+            crate::content_browser::browser_float_ui(ctx, world, session, &previews, browser_rect);
             main_float_ui(ctx, world, session);
             history_float_ui(ctx, world, session);
             anim_float_ui(ctx, world, session);
@@ -1058,6 +1058,8 @@ impl EditorUi {
             restore_input(ctx);
             save_prompt::draw(ctx, world, session, &previews);
         });
+
+        crate::content_browser::flush_reveal(&self.ctx, session, &world.assets);
 
         // Трасса ввода (этап 30): список видимых Area прошлого кадра —
         // видно перехватчиков, которых нет на картинке.

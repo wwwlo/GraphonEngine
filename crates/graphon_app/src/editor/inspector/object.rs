@@ -288,25 +288,32 @@ pub(crate) fn canvas_section_ui(
 ) {
     section_ui(ui, "node_canvas", "Игровой UI", |ui| {
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             ui.label("канвас");
             let current = canvas.as_ref().map(|c| c.doc.clone()).unwrap_or_default();
             let mut picked = current.clone();
             let combo = egui::ComboBox::from_id_salt("node_canvas_pick")
+                .width(86.0)
                 .selected_text(if current.is_empty() {
                     "нет".to_string()
                 } else {
-                    current.clone()
+                    crate::sg_blackboard::clip_middle(&current, 12)
                 })
                 .show_ui(ui, |ui| {
                     for rel in guis {
                         ui.selectable_value(&mut picked, rel.clone(), rel);
                     }
                 });
+            crate::content_browser::reveal_button(ui, &current);
+            let combo_rect = combo.response.rect;
+            if !current.is_empty() {
+                combo.response.on_hover_text(&current);
+            }
             // DnD .gui из браузера прямо на ComboBox — та же замена канваса,
             // что выбор из списка (порядок и биндинги сбрасываются, как у пикера).
             if let Some(drag) = asset_drop_target(
                 ui,
-                combo.response.rect,
+                combo_rect,
                 &[crate::content_browser::AssetKind::UiDocument],
                 |rel| guis.iter().any(|g| g.as_str() == rel),
                 "Заменить канвас",
@@ -861,7 +868,9 @@ pub(crate) fn prefab_section(
         .unwrap_or_default();
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("◈ префаб").weak());
-        ui.small(&source);
+        crate::content_browser::reveal_button(ui, &source);
+        ui.small(crate::sg_blackboard::clip_middle(&source, 24))
+            .on_hover_text(&source);
     });
     if ui.button("Вернуть ноду из префаба").clicked() {
         session.revert_entity(world, EntitySlot::Object(idx));
@@ -938,6 +947,15 @@ pub(crate) fn common_object_section(
         type_label_of(EntitySlot::Object(idx)),
         world.instances[idx].id,
     );
+    let mesh = world.meshes.name_of(world.instances[idx].instance.mesh);
+    if let Some(path) = mesh.strip_prefix("file:") {
+        ui.horizontal(|ui| {
+            ui.label("Меш");
+            crate::content_browser::reveal_button(ui, mesh);
+            ui.add(egui::Label::new(path).truncate())
+                .on_hover_text(path);
+        });
+    }
     ui.add_space(4.0);
 }
 

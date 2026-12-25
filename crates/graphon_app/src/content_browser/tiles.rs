@@ -31,18 +31,33 @@ pub(crate) fn tile_frame(
     }
 }
 
+fn scroll_to_selection(ui: &egui::Ui, browser: &mut Browser, key: &str, rect: Rect) {
+    if browser.scroll_to_selection
+        && browser.selected.as_deref() == Some(key)
+        && !ui.is_sizing_pass()
+    {
+        ui.scroll_to_rect_animation(
+            rect,
+            Some(egui::Align::Center),
+            egui::style::ScrollAnimation::none(),
+        );
+        browser.scroll_to_selection = false;
+    }
+}
+
 /// Подложка компактной строки/ячейки: фон по hover/выделению, штрих у
 /// выделенной. Возвращает (response, прямоугольник контента); выбор
 /// (session.browser.selected) делает вызывающий код.
 pub(crate) fn row_base(
     ui: &mut egui::Ui,
-    session: &EditorSession,
+    session: &mut EditorSession,
     key: &str,
     size: Vec2,
 ) -> (egui::Response, Rect) {
     let selected = session.browser.selected.as_deref() == Some(key)
         || session.browser.selected_extra.iter().any(|k| k == key);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    scroll_to_selection(ui, &mut session.browser, key, rect);
     let bg = if selected {
         ACCENT.gamma_multiply(0.22)
     } else if resp.hovered() {
@@ -85,6 +100,7 @@ pub(crate) fn tile_grid(
     // части (у мелких подпись шире иконки: без центрирования значок
     // прижимается к левому краю).
     let (cell, _) = ui.allocate_exact_size(vec2(tile_w, tile.x + LABEL_H + 2.0), Sense::hover());
+    scroll_to_selection(ui, &mut session.browser, key, cell);
     let square =
         Rect::from_center_size(Pos2::new(cell.center().x, cell.top() + tile.x * 0.5), tile);
     let r = ui.interact(

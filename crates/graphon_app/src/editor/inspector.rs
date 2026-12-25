@@ -353,6 +353,10 @@ pub(crate) fn inspect_emitter(
         // Превью и сведения буфера (37c): тот же канал toggle, что клик
         // по тайлу браузера — повторный клик гасит.
         ui.horizontal(|ui| {
+            crate::content_browser::reveal_button(
+                ui,
+                buffer.strip_prefix("assets/").unwrap_or(&buffer),
+            );
             if ui.small_button("▶ Превью").clicked() {
                 session.browser.request_sound_preview(&buffer);
             }
@@ -507,12 +511,13 @@ pub(crate) fn inspect_decal(
         bool,
     )> = None;
     section_ui(ui, "decal_material", "Материал", |ui| {
-        let current = before.material.as_ref().map(|g| g.path.clone());
-        let change = asset_pick_ui(
+        let (change, _) = material_ref_pick_ui(
             ui,
             egui::Id::new(("decal_material", before.id)),
             &[crate::content_browser::AssetKind::DecalMaterial],
-            current.as_deref(),
+            &world.assets,
+            before.material.as_ref(),
+            |s| crate::sg_blackboard::clip_middle(s, 22),
         );
         match change {
             PickChange::None => {}
@@ -533,13 +538,15 @@ pub(crate) fn inspect_decal(
                     let original = mat.clone();
                     let mut edited = false;
                     ui.label("Decal Shader Graph");
-                    match asset_pick_ui_labeled(
+                    let (change, _) = material_ref_pick_ui(
                         ui,
                         egui::Id::new(("decal_graph", before.id)),
                         &[crate::content_browser::AssetKind::ShaderGraph],
-                        mat.shader.as_ref().map(|g| g.path.as_str()),
-                        mat.shader.as_ref().and_then(|g| g.path.rsplit('/').next()),
-                    ) {
+                        &world.assets,
+                        mat.shader.as_ref(),
+                        |s| s.rsplit('/').next().unwrap_or(s).to_owned(),
+                    );
+                    match change {
                         PickChange::None => {}
                         PickChange::Clear => {
                             mat.shader = None;

@@ -1,4 +1,7 @@
 //! Тесты контент-браузера (этап R7: механический вынос без изменения логики).
+#[path = "material_reveal_tests.rs"]
+mod material_reveal_tests;
+
 use super::*;
 
 use super::*;
@@ -619,7 +622,7 @@ fn delete_popup_visible_headless() {
                 if session.browser.docked {
                     let _ = super::browser_docked_ui(ui, world, session, &previews);
                 } else {
-                    super::browser_float_ui(ui, world, session, &previews);
+                    super::browser_float_ui(ui, world, session, &previews, None);
                 }
             });
         });
@@ -1233,6 +1236,82 @@ fn asset_drag_autoscroll_moves_scroll_area() {
     );
 }
 
+/// Как в editor::frame, обе фазы выполняются за один проход. На кадре
+/// открепления повторная регистрация разделителей на слое окна роняла egui.
+#[test]
+fn browser_pin_round_trip_keeps_listing_visible() {
+    let mut world = World::new();
+    let previews = PreviewStore::default();
+    let mut session = crate::editor::test_session();
+    session.browser.open = true;
+    session.browser.docked = true;
+    session.browser.dock_height = Some(370.0);
+    session.browser.view = ViewMode::List;
+    session.browser.listing = Some(
+        (0..6)
+            .map(|i| {
+                let name = format!("Guard_{i}.ges");
+                AssetEntry::new(name.clone(), name, AssetKind::Scene, None)
+            })
+            .collect(),
+    );
+    session.browser.select_single("Guard_0.ges");
+    let ctx = egui::Context::default();
+    ctx.all_styles_mut(|s| s.animation_time = 0.0);
+    let mut frame = |session: &mut EditorSession, events| {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
+            events,
+            ..Default::default()
+        };
+        let mut full = ctx.run_ui(raw, |ui| {
+            let dock = browser_docked_ui(ui, &mut world, session, &previews);
+            browser_float_ui(ui, &mut world, session, &previews, dock);
+        });
+        full.textures_delta.clear();
+        full.shapes
+    };
+    for params_open in [true, false] {
+        session.browser.params_open = params_open;
+        for docked in [true, false] {
+            frame(&mut session, vec![]);
+            frame(&mut session, vec![]);
+            let shapes = frame(&mut session, vec![]);
+            assert!(
+                shapes.iter().any(|s| matches!(&s.shape,
+                egui::epaint::Shape::Text(t) if t.galley.job.text == "Guard_5.ges"
+                    && s.clip_rect.contains_rect(Rect::from_min_size(t.pos, t.galley.size())))),
+                "нижняя строка обрезана, docked={docked}, params_open={params_open}"
+            );
+            // Головка пина из paint_pin_icon, независимо от переноса тулбара.
+            let pos = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::epaint::Shape::Circle(c)
+                        if c.radius == 3.5 && s.clip_rect.contains(c.center) =>
+                    {
+                        Some(c.center)
+                    }
+                    _ => None,
+                })
+                .expect("видимый пин браузера");
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(
+                &mut session,
+                vec![egui::Event::PointerMoved(pos), button(true)],
+            );
+            frame(&mut session, vec![button(false)]);
+            assert_eq!(session.browser.docked, !docked);
+            assert_eq!(session.browser.selected.as_deref(), Some("Guard_0.ges"));
+        }
+    }
+}
+
 /// Guard для изменённых ScrollArea: нижний элемент листинга и нижние корневые
 /// строки дерева видимы в доке и плавающем окне, врап/клип не сломан.
 #[test]
@@ -1274,7 +1353,7 @@ fn browser_scroll_content_visible_both_variants() {
                 if docked {
                     browser_docked_ui(ui, &mut world, &mut session, &previews);
                 } else {
-                    browser_float_ui(ui, &mut world, &mut session, &previews);
+                    browser_float_ui(ui, &mut world, &mut session, &previews, None);
                 }
             });
             full.textures_delta.clear();
@@ -2629,7 +2708,7 @@ fn asset_actions_visible_dock_and_float_at_two_scales() {
                     if docked {
                         browser_docked_ui(ui, &mut world, &mut session, &previews);
                     } else {
-                        browser_float_ui(ui, &mut world, &mut session, &previews);
+                        browser_float_ui(ui, &mut world, &mut session, &previews, None);
                     }
                 });
                 full.textures_delta.clear();
@@ -2703,6 +2782,189 @@ fn builtin_selection_never_targets_real_same_named_folders() {
         vec![("assets/cube".into(), true)]
     );
     assert_eq!(std::fs::read(&sentinel).unwrap(), b"preserve");
+}
+
+#[test]
+fn reveal_asset_keeps_navigation_and_unrelated_filters() {
+    let tmp = TempDir::new("reveal");
+    let root = &tmp.0;
+    std::fs::create_dir_all(root.join("pack/sub")).unwrap();
+    for file in ["image.png", "hidden.wav", "tree.glb", "raw.blend"] {
+        std::fs::write(root.join("pack/sub").join(file), []).unwrap();
+    }
+    let mut browser = Browser::default();
+    browser.filters.texture = false;
+    browser.filters.sound = false;
+    browser.search = "old query".into();
+    browser.selected_extra.push("old".into());
+    for invalid in [
+        "../image.png",
+        "pack/sub/raw.blend",
+        "pack/sub/gone.png",
+        "pack/sub",
+    ] {
+        assert!(!browser.reveal_in(root, invalid));
+        assert!(!browser.open);
+        assert_eq!(browser.search, "old query");
+    }
+    assert!(browser.reveal_in(root, r"pack\sub\image.png"));
+    assert!(browser.open && browser.scroll_to_selection);
+    assert_eq!(browser.selected.as_deref(), Some("pack/sub/image.png"));
+    assert!(browser.search.is_empty() && browser.selected_extra.is_empty());
+    assert!(browser.filters.texture && !browser.filters.sound);
+    assert!(browser.expanded.contains("pack"));
+    assert_eq!(browser.cwd, "pack/sub");
+    assert_eq!(browser.listing.as_ref().unwrap().len(), 2);
+    browser.mesh_names.insert(
+        "pack/sub/tree.glb".into(),
+        vec!["Tree_LOD0".into(), "Tree_LOD1".into()],
+    );
+    let mesh = "file:pack/sub/tree.glb#Tree_LOD1";
+    assert!(browser.reveal_in(root, mesh));
+    browser.rebuild_order();
+    assert_eq!(browser.selected.as_deref(), Some(mesh));
+    assert!(browser.order.iter().any(|key| key == mesh));
+    assert!(browser.navigate_history(root, false));
+    assert!(browser.cwd.is_empty() && !browser.scroll_to_selection);
+}
+
+#[test]
+fn reveal_asset_click_from_inspector_and_graph_does_not_edit_value() {
+    use crate::editor::inspector::{asset_pick_ui, PickChange};
+    for docked in [true, false] {
+        for path in [
+            "material.gmat",
+            "assets/textures/image.png",
+            "graph.gsg",
+            "script.geb",
+        ] {
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let kind = classify(path).unwrap();
+            let graph = matches!(kind, AssetKind::ShaderGraph | AssetKind::BehaviorGraph);
+            let frame = |events| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    let body = |ui: &mut egui::Ui| {
+                        ui.horizontal(|ui| {
+                            if graph {
+                                reveal_graph_button(ui, Some(path));
+                            } else {
+                                let choice =
+                                    asset_pick_ui(ui, Id::new("reveal_field"), &[kind], Some(path));
+                                assert!(matches!(choice, PickChange::None));
+                            }
+                        });
+                        ui.label("Параметры поверхности");
+                    };
+                    if docked {
+                        egui::Panel::right("reveal_panel")
+                            .exact_size(270.0)
+                            .show(ui, body);
+                    } else {
+                        egui::Window::new("Инспектор")
+                            .default_width(270.0)
+                            .show(ui.ctx(), body);
+                    }
+                });
+                out.textures_delta.clear();
+                out
+            };
+            frame(vec![]);
+            frame(vec![]);
+            let out = frame(vec![]);
+            let pos = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t)
+                        if graph && t.galley.job.text == "Показать в браузере" =>
+                    {
+                        let rect = Rect::from_min_size(t.pos, t.galley.size());
+                        s.clip_rect.contains_rect(rect).then_some(rect.center())
+                    }
+                    egui::epaint::Shape::Rect(r)
+                        if !graph
+                            && r.rect.size() == vec2(14.0, 10.0)
+                            && s.clip_rect.contains_rect(r.rect) =>
+                    {
+                        Some(r.rect.center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("нет кнопки для {path}, docked={docked}"));
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+            frame(vec![button(false)]);
+            assert_eq!(
+                reveal::take_request(&ctx).as_ref().map(|r| r.path.as_str()),
+                Some(path.strip_prefix("assets/").unwrap_or(path))
+            );
+            assert!(reveal::take_request(&ctx).is_none());
+            assert!(!crate::texture_picker::is_open(&ctx));
+        }
+    }
+}
+
+#[test]
+fn reveal_asset_scrolls_to_highlight_below_fold_in_dock_and_float() {
+    let tmp = TempDir::new("reveal_scroll");
+    for i in 0..180 {
+        std::fs::write(tmp.0.join(format!("a{i:03}.geb")), []).unwrap();
+    }
+    let mut world = World::new();
+    let previews = PreviewStore::default();
+    for docked in [true, false] {
+        for view in ViewMode::ALL {
+            for screen in [vec2(1280.0, 720.0), vec2(3840.0, 2160.0)] {
+                let mut session = crate::editor::test_session();
+                session.browser.docked = docked;
+                session.browser.view = view;
+                session.browser.params_open = false;
+                session.browser.dock_height = Some(370.0);
+                let ctx = egui::Context::default();
+                ctx.all_styles_mut(|s| s.animation_time = 0.0);
+                for target in ["a154.geb", "a001.geb"] {
+                    assert!(session.browser.reveal_in(&tmp.0, target));
+                    let mut visible = false;
+                    let mut highlight = false;
+                    for frame in 0..5 {
+                        let raw = egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+                            ..Default::default()
+                        };
+                        let mut full = ctx.run_ui(raw, |ui| {
+                            let dock = browser_docked_ui(ui, &mut world, &mut session, &previews);
+                            browser_float_ui(ui, &mut world, &mut session, &previews, dock);
+                        });
+                        full.textures_delta.clear();
+                        visible = full.shapes.iter().any(|s| matches!(&s.shape,
+                            egui::epaint::Shape::Text(t) if t.galley.job.text == target
+                                && s.clip_rect.contains_rect(Rect::from_min_size(t.pos, t.galley.size()))));
+                        highlight = full.shapes.iter().any(|s| {
+                            matches!(&s.shape,
+                            egui::epaint::Shape::Rect(r) if r.stroke.color == ACCENT
+                                && r.rect.width() >= 50.0 && s.clip_rect.contains(r.rect.center()))
+                        });
+                        if frame == 0 && target == "a154.geb" {
+                            assert!(!visible, "цель должна начинаться ниже сгиба");
+                        }
+                    }
+                    assert!(visible && highlight && !session.browser.scroll_to_selection,
+                        "{view:?} docked={docked} screen={screen:?} {target} visible={visible} highlight={highlight}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -3037,7 +3299,7 @@ fn navigation_and_overflow_breadcrumbs_visible_dock_and_float_at_two_scales() {
                             widths.push(rect.width());
                         }
                     } else {
-                        browser_float_ui(ui, &mut world, &mut session, &previews);
+                        browser_float_ui(ui, &mut world, &mut session, &previews, None);
                     }
                 });
                 full.textures_delta.clear();

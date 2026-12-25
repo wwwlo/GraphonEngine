@@ -1746,6 +1746,7 @@ fn arrange_button_visible_both_containers() {
                     .collect();
             }
             for needle in [
+                "Показать в браузере",
                 "Копировать",
                 "Вставить",
                 "Дублировать",

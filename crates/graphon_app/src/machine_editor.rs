@@ -119,7 +119,10 @@ fn body(
     draft: &mut Option<crate::anim_machine::MachineAsset>,
     rel: &str,
 ) {
-    ui.label(rel.to_string());
+    ui.horizontal_wrapped(|ui| {
+        crate::content_browser::reveal_graph_button(ui, Some(rel));
+        ui.label(rel);
+    });
     ui.add_space(4.0);
     let Some(asset) = draft.as_mut() else {
         ui.colored_label(

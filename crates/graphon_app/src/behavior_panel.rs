@@ -947,7 +947,7 @@ fn body_ui(
     audio: std::sync::Arc<graphon_audio::buffer::AudioLibrary>,
     preview_req: &mut Vec<(String, f32, f32)>,
 ) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label("Имя:");
         if ui.text_edit_singleline(&mut panel.name).changed() {
             *changed = true;
@@ -956,6 +956,7 @@ fn body_ui(
         if ui.button("Сохранить (Ctrl+S)").clicked() {
             *save_requested = true;
         }
+        crate::content_browser::reveal_graph_button(ui, panel.loaded.as_deref());
         // Выделенные ноды snarl (box-select/shift-клик) — при ≥2 «Упорядочить»
         // раскладывает только их. Хоткей обрабатывается на холсте ниже.
         let selected =
@@ -2322,8 +2323,9 @@ mod tests {
                 })
                 .collect();
             assert!(
-                texts.iter().any(|t| t.contains("Упорядочить")),
-                "кнопка «Упорядочить» не видна (docked={docked})"
+                texts.iter().any(|t| t.contains("Упорядочить"))
+                    && texts.iter().any(|t| t.contains("Показать в браузере")),
+                "кнопки графа не видны (docked={docked})"
             );
         }
     }
@@ -3199,7 +3201,18 @@ impl GraphViewer<'_> {
                                 .changed();
                         }
                     };
-                    self.str_combo(ui, v, salt, spec.name, list, hint)
+                    let changed = self.str_combo(ui, v, salt, spec.name, list, hint);
+                    match name {
+                        "sound-buffer" => crate::content_browser::reveal_button(
+                            ui,
+                            v.strip_prefix("assets/").unwrap_or(v),
+                        ),
+                        "graph-path" | "mesh-path" | "machine-path" | "nla-path" => {
+                            crate::content_browser::reveal_button(ui, v)
+                        }
+                        _ => {}
+                    }
+                    changed
                 }
                 // Свободные строки без источников — ввод.
                 _ => {
