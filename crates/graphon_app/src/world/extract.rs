@@ -1577,6 +1577,7 @@ impl World {
                     post.bloom_intensity = 0.0;
                 }
                 if !self.dof_enabled {
+                    post.bokeh_dof.enabled = false;
                     post.dof_max_coc = 0.0;
                 }
                 if !self.dlaa_enabled {
@@ -1629,6 +1630,7 @@ impl World {
             volume_graphs: volume_entries,
             // Пост-цепочка (SG4): страницы тоже запечены — пост-графам
             // текстуры и параметры тоже доступны.
+            lut3d_asset: self.scene_lut.table.clone(),
             post_graphs: post_entries,
             sky_graph: sky_entries.into_iter().next(),
             compute_graphs: compute_entries,

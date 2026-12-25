@@ -47,6 +47,11 @@ mod demo;
 pub mod gei;
 mod patch;
 mod post_effect_order;
+mod advanced_post;
+pub use advanced_post::AdvancedPost;
+pub(crate) use advanced_post::{cube_rel,cube_dependency};
+#[cfg(test)]
+mod advanced_post_tests;
 
 // Публичные типы (SceneData, Ges*) — прежние пути crate::scene::*;
 // pub(crate)-глобы дают соседям внутренние хелперы (author_*, trim_zero…).
@@ -117,6 +122,7 @@ impl SceneData {
             fog_volumes: Vec::new(),
             exposure: 1.0,
             post_graphs: Vec::new(),
+            advanced_post: Default::default(),
             post_effect_order: Default::default(),
             post_params: BTreeMap::new(),
             compute_graphs: Vec::new(),

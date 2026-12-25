@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 bytemuck = { version = "1.25.2", features = ["derive"] }
+half = "2.7.1"
 graphon_sdf = { path = "../graphon_sdf" }
 graphon_runtime_config = { path = "../graphon_runtime_config" }
 bevy_mikktspace = "1.0.0"

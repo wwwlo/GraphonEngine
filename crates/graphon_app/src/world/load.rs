@@ -606,6 +606,7 @@ impl World {
             fog_noise: None,
             fog_heightmap: None,
             exposure: scene.exposure,
+            scene_lut: Default::default(),
             post: PostSettingsSnapshot {
                 order: scene.post_effect_order,
                 ..PostSettingsSnapshot::default()
@@ -1402,6 +1403,7 @@ impl World {
         world.load_particle_curve_assets();
         world.recompute_hierarchy();
         world.detach_legacy_scatter(authored_count);
+        world.apply_advanced_post(&scene.advanced_post);
         world
     }
 }

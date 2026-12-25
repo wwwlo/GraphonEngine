@@ -134,6 +134,8 @@ pub enum MetaKind {
     DeformableMaterial,
     /// Baked 3D SDF collider (.gsdf).
     SdfCollider,
+    /// A bounded 3D color-grading table; not a material texture.
+    ColorLut,
 }
 
 /// Тип ассета по расширению имени (None — не ассет, .meta не заводим).
@@ -179,6 +181,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "gdf" => Some(MetaKind::DeformableAsset),
         "gdfm" => Some(MetaKind::DeformableMaterial),
         "gsdf" => Some(MetaKind::SdfCollider),
+        "cube" => Some(MetaKind::ColorLut),
         _ => None,
     }
 }

@@ -17,7 +17,7 @@ pub(super) fn controls(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
     egui::CollapsingHeader::new("Порядок HDR-эффектов")
         .id_salt("scene_hdr_post_order")
         .show(ui, |ui| {
-            ui.weak("Сохраняется в сцене. До HDR-стека: материалы «До TAA» и TAA.");
+            ui.weak("Сохраняется в сцене. До HDR-стека: материалы «До TAA» → TAA → Motion Blur.");
             let editable = !world.playing && !session.sequence_editor.preview;
             let before = world.post.order;
             let response = ui.add_enabled_ui(editable, |ui| edit_rows(ui, &mut world.post.order));
@@ -31,7 +31,7 @@ pub(super) fn controls(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                 ui.weak("Правка доступна после остановки Play или предпросмотра.");
             }
             ui.weak("Post Graph и DoF меняют HDR-цвет. Остальные берут данные в указанной позиции; результат сводится при тонмаппинге.");
-            ui.weak("После HDR-стека: тонмаппинг → пост-материалы экранного цвета → DLAA → SMAA → CAS → UI.");
+            ui.weak("После HDR-стека: Local Exposure → тонмаппинг → 3D LUT → пост-материалы экранного цвета → DLAA → SMAA → CAS → UI.");
         });
 }
 

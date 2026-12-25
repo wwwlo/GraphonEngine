@@ -290,7 +290,7 @@ fn global_post_strict_dither_resize_camera_scene_debug_gpu() {
     });
 }
 
-fn launch_case(var: &str, value: &str, args: &[(&str, &str)]) {
+pub(super) fn launch_case(var: &str, value: &str, args: &[(&str, &str)]) {
     // All environment-variable toggles are isolated to a fresh child process:
     // production memoizes these controls; changing them inside a test is not reliable.
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());

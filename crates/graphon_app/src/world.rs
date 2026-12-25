@@ -143,6 +143,8 @@ pub mod simulation;
 pub use simulation as alife;
 mod anim;
 mod assets;
+mod advanced_post;
+pub(crate) use advanced_post::SceneLut;
 mod camera;
 mod curves;
 mod entities;
@@ -1587,6 +1589,7 @@ pub struct World {
     pub exposure: f32,
     /// Параметры пост-стека (Beautify-каталог): bloom/DoF/грейд/оптика.
     pub post: PostSettingsSnapshot,
+    pub(crate) scene_lut: SceneLut,
     /// Кастомные параметры проекта (42a): layout surface/material —
     /// проектная настройка, читается кодогеном и параметр-буфером кадра.
     pub custom_params: CustomParamsLayout,
@@ -4579,6 +4582,7 @@ pub struct WorldSnapshot {
     pub ambient_ground: Vec3,
     pub exposure: f32,
     pub post: PostSettingsSnapshot,
+    pub(crate) scene_lut: SceneLut,
     pub fog: graphon_render::snapshot::FogSettingsSnapshot,
     pub time_s: f32,
     /// UI-состояние мира: подмены контента в Play («Играть из стартовой»,

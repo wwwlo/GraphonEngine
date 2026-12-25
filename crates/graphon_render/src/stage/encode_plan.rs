@@ -743,6 +743,9 @@ pub(super) fn stage_skip(
     if debug_view.transparency_producers().is_some() && matches!(name, "dlaa_edge" | "dlaa_fuse" | "smaa_edge" | "smaa_weights" | "smaa_blend") {
         return Some("диагностика прозрачности: без сглаживания");
     }
+    if matches!(name, "motion_blur" | "local_exposure") && debug_view != DebugView::Final {
+        return Some("post-process is Final-only");
+    }
     const REASON_DEBUG: &str = "debug-режим: стадия не участвует";
     // Debug-гейтинг (этапы 34b/34c/34f): light_complexity показывает сырой
     // счёт источников из deferred_light, override-режимы (материал 27–30 и

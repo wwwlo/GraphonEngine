@@ -103,6 +103,7 @@ impl LoadedScene {
     }
 
     pub(super) fn capture_post(&mut self, world: &World) {
+        self.source.advanced_post = world.advanced_post_state();
         self.source.post_effect_order = world.post.order;
         // An unresolved asset may now exist in the merged asset tables while it
         // is not in this active runtime stack. Its saved overrides remain opaque.
@@ -134,6 +135,7 @@ impl LoadedScene {
     }
 
     pub(super) fn restore_post(&self, world: &mut World) {
+        world.apply_advanced_post(&self.source.advanced_post);
         world.post.order = self.source.post_effect_order;
         world.post_graph_uids = loaded_post_chain(world, &self.source);
         world.post_sg_params = resolved_params(world, &self.source);
@@ -141,6 +143,7 @@ impl LoadedScene {
 
     pub(in crate::editor) fn write_post_settings(&mut self, world: &World, scene: &mut SceneData) {
         self.capture_post(world);
+        scene.advanced_post.clone_from(&self.source.advanced_post);
         scene.post_effect_order = self.source.post_effect_order;
         scene.post_graphs.clone_from(&self.source.post_graphs);
         scene.post_params.clone_from(&self.source.post_params);

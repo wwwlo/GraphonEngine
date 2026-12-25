@@ -492,6 +492,7 @@ pub struct FrameResources {
     /// Поколение пересоздания shared-таргетов (resize и смена normal-режима).
     /// Native async compute инициализирует shared-набор заново при смене.
     pub(crate) rt_shared_generation: u64,
+    pub(crate) advanced_post: crate::advanced_post::AdvancedPost,
     pub(crate) bgl_sky: BindGroupLayout,
     /// Бейк спекулярного IBL (env_spec_bake.wgsl): источник неба + мипы
     /// кубмапы storage + BRDF LUT storage. Хранится в FrameResources, т.к.

@@ -603,3 +603,12 @@ fn post_chain_across_parallel_encoder_boundary_gpu() {
 
 #[path = "global_post_stack_acceptance.rs"]
 mod global_post_stack_acceptance;
+
+#[path = "advanced_post_acceptance.rs"]
+mod advanced_post_acceptance;
+
+#[path = "advanced_lut_acceptance.rs"]
+mod advanced_lut_acceptance;
+
+#[path = "motion_scene_acceptance.rs"]
+mod motion_scene_acceptance;

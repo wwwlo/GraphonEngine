@@ -269,6 +269,7 @@ fn viewport_asset_drop_preview(
         | AssetKind::NlaComposition
         | AssetKind::AnimMachine
         | AssetKind::Sequence
+        | AssetKind::ColorLut
         | AssetKind::DeformableMaterial
         | AssetKind::SdfCollider
         | AssetKind::Curve => (
@@ -969,6 +970,7 @@ pub(crate) fn drop_payload(
             let result = assign_drag_to_viewport(world, session, &drag);
             report_assignment(session, result);
         }
+        AssetKind::ColorLut => unsupported_drop(session, "Выберите LUT в Пост-обработка → Эффекты камеры и цвет → 3D Color LUT"),
         AssetKind::Sequence => unsupported_drop(
             session,
             format!(
@@ -1205,7 +1207,7 @@ pub fn import_dialog(world: &mut World, session: &mut EditorSession) {
             &[
                 "gltf", "glb", "blend", "gem", "xml", "gesk", "gskel", "gean", "png", "jpg",
                 "jpeg", "tga", "exr", "hdr", "ges", "gesp", "genav", "wav", "ogg", "mp3", "flac",
-                "gsg", "geb", "wgsl", "gdf", "gdfm", "gsdf",
+                "gsg", "geb", "wgsl", "gdf", "gdfm", "gsdf", "cube",
             ],
         )
         .set_title("Импорт ассетов")
@@ -1336,7 +1338,7 @@ pub(crate) fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) 
         AssetKind::AnimMachine => {}
         // Последовательность (.geseq): данные без загрузки — окно читает
         // черновик с диска, мир — по ссылке settings.sequence.
-        AssetKind::Sequence => {}
+        AssetKind::Sequence | AssetKind::ColorLut => {}
         AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider => {}
         AssetKind::Mesh => {
             // Нативный .gem (этап 16c): читается напрямую, один меш на файл.
@@ -2373,6 +2375,7 @@ pub(crate) fn asset_context_menu(
                 | AssetKind::NlaComposition
                 | AssetKind::AnimMachine
                 | AssetKind::Sequence
+                | AssetKind::ColorLut
         ) && ui.button("⟳ Реимпорт").on_hover_text("Перечитать ассет с диска на месте").clicked()
         {
             match world.reimport_asset(rel) {

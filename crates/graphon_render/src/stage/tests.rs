@@ -490,6 +490,7 @@ mod pt_scene_tests {
             fog_heightmap: None,
             surface_graphs: Vec::new(),
             post_graphs: Vec::new(),
+            lut3d_asset: None,
         }
     }
 

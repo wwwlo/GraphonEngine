@@ -157,6 +157,7 @@ pub struct SceneData {
     pub post_graphs: Vec<String>,
     /// Scene-owned HDR processing and metering order; excludes fixed stage boundaries.
     pub post_effect_order: PostEffectOrder,
+    pub advanced_post: AdvancedPost,
     /// Оверрайды параметров пост-графов (SG9): ключ .gsg → карта значений.
     pub post_params: BTreeMap<String, BTreeMap<String, SgParamValue>>,
     /// Стек compute-графов (SG15): ключи .gsg (класс Compute) в порядке
@@ -1023,6 +1024,8 @@ pub struct GesSettings {
     pub post_graphs: Vec<GesRef>,
     #[serde(default, with = "post_effect_order", skip_serializing_if = "post_effect_order::is_default")]
     pub post_effect_order: PostEffectOrder,
+    #[serde(default, skip_serializing_if = "advanced_post::is_default")]
+    pub advanced_post: AdvancedPost,
     /// Оверрайды параметров пост-графов (SG9): rel-путь → карта значений.
     /// Пустая не пишется.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

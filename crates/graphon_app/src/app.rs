@@ -974,6 +974,7 @@ impl App {
                                 reimport_ok = false;
                             }
                         }
+                        if gone { self.world.reload_selected_lut_if_changed(std::path::Path::new(crate::content_browser::ROOT), &rel); }
                         if gone && (rel.ends_with(".gsg") || rel.ends_with(".wgsl")) {
                             if let Some(uid) = sg_uid.or_else(|| self.world.shader_code_uid_of(&rel)) {
                                 self.world.camera_post_unavailable.insert(uid);

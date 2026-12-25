@@ -654,6 +654,10 @@ pub fn default_stages() -> Vec<Stage> {
             name: "path_trace",
             run: crate::passes::pathtrace::run,
         },
+        Stage {
+            name: "motion_blur",
+            run: crate::advanced_post::run_motion_blur,
+        },
         // Stable profiler IDs/default order; PostFramePlan permutes these HDR slots.
         Stage {
             name: "shader_post",
@@ -682,6 +686,10 @@ pub fn default_stages() -> Vec<Stage> {
         Stage {
             name: "lens_flares",
             run: crate::passes::flares::run,
+        },
+        Stage {
+            name: "local_exposure",
+            run: crate::advanced_post::run_local_exposure,
         },
         Stage {
             name: "post_composite",

@@ -1325,3 +1325,68 @@ fn camera_post_stack_real_folder_rename_does_not_restore_stale_undo_paths() {
     assert_eq!(world.cameras[0].id, camera);
     assert!(root.join("final/lut.png").is_file());
 }
+
+#[test]
+fn advanced_post_lut_copy_move_build_delete_and_runtime_reload() {
+    use crate::{scene::{GesRef,SceneData},world::World};
+    use std::sync::Arc;
+    let temp=TempRoot::new("advanced_post_lut");
+    let root=&temp.0;
+    let path=root.join("pack/look.cube");
+    assert_eq!(classify("look.cube"),Some(AssetKind::ColorLut));
+    assert_eq!(subdir_of(AssetKind::ColorLut),"color_luts");
+    touch(&path);
+    let identity="LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+    std::fs::write(&path,identity).unwrap();
+    let uid=asset_ids::ensure_uid(&path,MetaKind::ColorLut).unwrap();
+    let mut scene=SceneData::empty();
+    let asset=GesRef{uid,path:"pack/look.cube".into()};
+    scene.advanced_post.lut_asset=Some(asset.clone());
+    scene.advanced_post.lut3d.enabled=true;
+    let document=root.join("pack/camera.ges");
+    scene.save_ges(document.to_str().unwrap(),None).unwrap();
+    let reg=asset_ids::AssetRegistry::scan(root);
+    let mut world=World::from_scene_in(&SceneData::empty(),&reg);
+    world.post.lut3d=scene.advanced_post.lut3d;
+    world.scene_lut.selected=Some(asset.clone());
+    world.reload_scene_lut_in(root);
+    let table=world.scene_lut.table.clone().expect("loaded cube");
+    assert_eq!(table.size(),2);
+    // Disk changes do not affect snapshots before the corresponding watcher event.
+    std::fs::write(&path,"LUT_3D_SIZE 2\n0 0 0").unwrap();
+    world.reload_selected_lut_if_changed(root,"elsewhere.cube");
+    let snap=world.extract(1.,60.,0.1,100.);
+    assert!(Arc::ptr_eq(&table,snap.lut3d_asset.as_ref().unwrap()));
+    world.reimport_asset_in(root,"pack/look.cube").unwrap();
+    assert!(world.scene_lut.table.is_none() && world.scene_lut.error.is_some());
+    std::fs::write(&path,identity.replacen("0 0 0","1 0 0",1)).unwrap();
+    world.reimport_asset_in(root,"pack/look.cube").unwrap();
+    assert_ne!(table.key(),world.scene_lut.table.as_ref().unwrap().key());
+    let index=crate::refs_index::RefsIndex::build(root);
+    assert_eq!(deletion_users(&index,&[("pack/look.cube".into(),false)]),["pack/camera.ges"]);
+    let project=crate::project::ProjectSettings{scenes:vec![GesRef{uid:0,path:"pack/camera.ges".into()}],..Default::default()};
+    let build=crate::build::collect::collect(&project,root).unwrap();
+    assert!(build.contains_dst("pack/look.cube")&&build.contains_dst("pack/look.cube.meta"));
+    std::fs::create_dir(root.join("dest")).unwrap();
+    let report=transfer_files(root,&["pack".into()],"dest",true);
+    assert!(report.errors.is_empty(),"{report:?}");
+    let duplicate=asset_ids::read_meta(&root.join("dest/pack/look.cube")).unwrap().uid;
+    assert_ne!(duplicate,uid);
+    let verify=|prefix:&str,expected_uid:u64|{
+        let path=root.join(prefix).join("camera.ges");
+        let s=SceneData::load(path.to_str().unwrap(),&asset_ids::AssetRegistry::empty()).unwrap();
+        assert_eq!(s.advanced_post.lut_asset,Some(GesRef{uid:expected_uid,path:format!("{prefix}/look.cube")}));
+    };
+    verify("pack",uid);verify("dest/pack",duplicate);
+    let index=crate::refs_index::RefsIndex::build(root);
+    rename_entry_in(root,&index,"dest/pack","moved",&[]).unwrap();
+    verify("dest/moved",duplicate);
+    // Removing or replacing selected data must invalidate immediately, never reuse the previous LUT.
+    std::fs::remove_file(&path).unwrap();
+    world.reload_selected_lut_if_changed(root,"pack/look.cube");
+    assert!(world.scene_lut.table.is_none());
+    std::fs::copy(root.join("dest/moved/look.cube"),&path).unwrap();
+    std::fs::copy(asset_ids::meta_path_of(&root.join("dest/moved/look.cube")),asset_ids::meta_path_of(&path)).unwrap();
+    world.reload_selected_lut_if_changed(root,"pack/look.cube");
+    assert!(world.scene_lut.table.is_none(),"reused path must not hijack LUT UID");
+}

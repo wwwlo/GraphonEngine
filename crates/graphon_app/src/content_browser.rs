@@ -245,7 +245,7 @@ impl KindFilters {
         Some(match kind {
             AssetKind::Folder => return None,
             AssetKind::Mesh | AssetKind::DeformableAsset => &mut self.mesh,
-            AssetKind::Texture => &mut self.texture,
+            AssetKind::Texture | AssetKind::ColorLut => &mut self.texture,
             AssetKind::Scene => &mut self.scene,
             AssetKind::Prefab => &mut self.prefab,
             AssetKind::Sound => &mut self.sound,
@@ -392,6 +392,8 @@ pub enum AssetKind {
     DeformableAsset,
     DeformableMaterial,
     SdfCollider,
+    /// A display-color 3D lookup table, never loaded as an albedo texture.
+    ColorLut,
 }
 
 /// Запись листинга: имя, путь относительно корня (с «/»), тип, размер и
@@ -528,6 +530,7 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "gdf" => Some(AssetKind::DeformableAsset),
         "gdfm" => Some(AssetKind::DeformableMaterial),
         "gsdf" => Some(AssetKind::SdfCollider),
+        "cube" => Some(AssetKind::ColorLut),
         _ => None,
     }
 }
@@ -560,6 +563,7 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
         AssetKind::DeformableAsset => "deformables",
         AssetKind::DeformableMaterial => "deformables/materials",
         AssetKind::SdfCollider => "deformables/colliders",
+        AssetKind::ColorLut => "color_luts",
         AssetKind::Folder => "",
     }
 }

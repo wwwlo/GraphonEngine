@@ -345,6 +345,14 @@ impl RefsIndex {
                     uses.push(asset);
                 }
             }
+            if let Some(asset) = scene.advanced_post.lut_asset.as_ref() {
+                let reg = camera_assets.get_or_init(|| AssetRegistry::scan_read_only(root));
+                let rel = asset.path.strip_prefix("assets/").unwrap_or(&asset.path);
+                let path = if asset.uid == 0 { Some(rel) } else {
+                    reg.path_of(asset.uid).or_else(|| reg.uid_of(rel).is_none().then_some(rel))
+                };
+                uses.extend(path.and_then(|p| crate::scene::cube_dependency(root,p)));
+            }
             for entry in scene.cameras.iter().flat_map(|c| &c.post_stack) {
                 let graph = &entry.graph;
                 let path = if graph.uid == 0 {

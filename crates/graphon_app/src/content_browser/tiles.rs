@@ -432,6 +432,7 @@ pub(crate) fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::DeformableAsset => "Деформируемый меш",
         AssetKind::DeformableMaterial => "Физический материал",
         AssetKind::SdfCollider => "SDF-коллайдер",
+        AssetKind::ColorLut => "3D Color LUT",
         AssetKind::Folder => "Папка",
     }
 }
@@ -530,8 +531,8 @@ pub(crate) fn entry_tiles(
         AssetKind::NlaComposition => nla_tile(ui, world, session, e),
         AssetKind::AnimMachine => machine_tile(ui, world, session, e),
         AssetKind::Sequence => sequence_tile(ui, world, session, e),
-        AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider => {
-            deformable_tile(ui, world, session, e)
+        AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider | AssetKind::ColorLut => {
+            data_asset_tile(ui, world, session, e)
         }
         AssetKind::Folder => folder_tile(ui, world, session, e),
         AssetKind::Mesh => mesh_entry_tiles(ui, world, session, previews, e),
@@ -1570,7 +1571,7 @@ fn mesh_tile_actions(
 }
 
 /// Stage 21: standard reusable asset tile with drag and context-menu support.
-fn deformable_tile(
+fn data_asset_tile(
     ui: &mut egui::Ui,
     world: &mut World,
     session: &mut EditorSession,

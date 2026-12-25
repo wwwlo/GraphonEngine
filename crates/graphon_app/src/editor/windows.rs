@@ -6,6 +6,7 @@
 use super::*;
 
 mod post_order;
+mod advanced_post;
 mod post_materials;
 
 use graphon_gfx::{OutputDepth, VSync};
@@ -908,6 +909,7 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
         .show(ui, |ui| {
             post_order::controls(ui, world, session);
             post_materials::controls(ui, world, session);
+            advanced_post::controls(ui, world, session);
             ui.checkbox(&mut world.bloom_enabled, "Bloom");
             ui.checkbox(&mut world.dof_enabled, "DoF (размытие глубиной)");
             // Слайдер на своей строке: в узком доке после чекбокса ширины

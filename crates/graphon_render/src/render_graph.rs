@@ -296,6 +296,8 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "editor_outline" => ("Контур выделения", PassCategory::Editor),
         "taa" => ("TAA", PassCategory::Post),
         "path_trace" => ("Path tracer", PassCategory::Indirect),
+        "motion_blur" => ("Motion Blur (motion vectors)", PassCategory::Post),
+        "local_exposure" => ("Local Exposure", PassCategory::Post),
         "shader_post" => ("Шейдер-пост (.gsg)", PassCategory::Post),
         "dof" => ("DoF", PassCategory::Post),
         "bloom_down" => ("Bloom ↓", PassCategory::Post),
@@ -1744,6 +1746,14 @@ fn build_topology() -> Topology {
     );
 
     // --- Пост-обработка ---------------------------------------------------------
+    for input in ["taa_out", "velocity", "transparent_motion", "depth", "depth_merged"] {
+        r(&mut topo, "motion_blur", input, EdgeKind::SameFrame);
+    }
+    w(&mut topo, "motion_blur", "post_ping");
+    for input in ["taa_out", "post_ping"] {
+        r(&mut topo, "local_exposure", input, EdgeKind::SameFrame);
+    }
+    w(&mut topo, "local_exposure", "post_ping");
     r(&mut topo, "shader_post", "taa_out", EdgeKind::SameFrame);
     w(&mut topo, "shader_post", "post_ping");
     r(&mut topo, "shader_post", "post_ping", EdgeKind::SameFrame);

@@ -252,3 +252,51 @@ fn global_post_materials_group_by_authored_stage_and_move_only_same_stage_slots(
         }
     }
 }
+
+#[test]
+fn advanced_post_controls_click_in_dock_float_at_both_scales(){
+    for dock in [true,false] {for scale in [1.,2.] {
+        let mut panel=Panel::new(dock,scale);
+        // A scene may be authored for a future renderer. Inspecting its controls is not an edit.
+        panel.world.post.motion_blur.max_pixels=999.;
+        panel.click("Эффекты камеры и цвет",None);
+        panel.click("Motion Blur",None);
+        assert_eq!(panel.world.post.motion_blur.max_pixels,999.);
+        assert!(!panel.session.is_dirty());
+        panel.click("Размытие движения",None);
+        assert!(panel.world.post.motion_blur.enabled);
+        panel.click("Motion Blur",None);
+        panel.click("Bokeh DoF",None);
+        panel.click("Физическая диафрагма",None);
+        assert!(panel.world.post.bokeh_dof.enabled);
+        panel.reveal("Сенсор, мм",None);
+        panel.click("Bokeh DoF",None);
+        panel.click("Local Exposure",None);
+        panel.reveal("Предел, EV",None);
+        panel.click("Local Exposure",None);
+        panel.click("3D Color LUT",None);
+        panel.click("Применять 3D LUT",None);
+        panel.reveal("Выбрать .cube…",None);
+        assert!(panel.world.post.lut3d.enabled && panel.session.is_dirty());
+    }}
+}
+
+#[test]
+fn advanced_post_one_undo_per_drag_never_merges_keyboard_or_separate_gestures(){
+    let mut panel=Panel::new(true,1.);
+    let original=panel.world.advanced_post_state();
+    for (angle,gesture) in [(25.,Some(1)),(40.,Some(1)),(55.,Some(2)),(60.,None),(65.,None)] {
+        let mut next=panel.world.advanced_post_state();
+        next.motion_blur.shutter_angle=angle;
+        panel.session.edit_advanced_post(&mut panel.world,next,gesture);
+    }
+    assert_eq!(panel.session.undo.len(),4);
+    for angle in [60.,55.,40.,original.motion_blur.shutter_angle] {
+        panel.session.undo(&mut panel.world);
+        assert_eq!(panel.world.post.motion_blur.shutter_angle,angle);
+    }
+    for angle in [40.,55.,60.,65.] {
+        panel.session.redo(&mut panel.world);
+        assert_eq!(panel.world.post.motion_blur.shutter_angle,angle);
+    }
+}

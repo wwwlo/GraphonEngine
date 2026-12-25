@@ -321,7 +321,7 @@ pub(crate) fn paint_kind_small(p: &egui::Painter, rect: Rect, kind: AssetKind) {
         AssetKind::NlaComposition => paint_nla_big(p, rect),
         AssetKind::AnimMachine => paint_machine_big(p, rect),
         AssetKind::Sequence => paint_sequence_big(p, rect),
-        AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider => {
+        AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider | AssetKind::ColorLut => {
             paint_scene_big(p, rect)
         }
         AssetKind::InputMap => {

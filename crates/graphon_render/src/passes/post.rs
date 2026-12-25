@@ -127,7 +127,8 @@ pub fn run_composite(ctx: &mut FrameContext) {
     let parity = (ctx.frame_index % 2) as u32;
     let stamp = ctx.gpu_stamp("post composite");
     let graphs = &ctx.post_plan.before_final_aa;
-    let mut target = crate::post_chain::PostSource::composite_target(graphs.len());
+    let lut = ctx.resources.advanced_post.lut.as_ref();
+    let mut target = crate::post_chain::PostSource::composite_target(graphs.len() + usize::from(lut.is_some()));
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -139,6 +140,11 @@ pub fn run_composite(ctx: &mut FrameContext) {
         CLEAR_BLACK,
         stamp,
     );
+    if let Some(gpu) = lut {
+        let next = target.next_ldr();
+        gpu.encode(ctx, target, next.view(&ctx.resources.rt));
+        target = next;
+    }
     for (i, &graph) in graphs.iter().enumerate() {
         let next = target.next_ldr();
         draw_graph(

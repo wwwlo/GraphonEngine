@@ -1204,6 +1204,10 @@ pub use crate::post_chain::{PostEffect, PostEffectOrder};
 /// меняет картинку (приём тумана: сила 0 = passthrough).
 #[derive(Clone, Copy, Debug)]
 pub struct PostSettingsSnapshot {
+    pub motion_blur: crate::MotionBlurSettings,
+    pub bokeh_dof: crate::BokehDofSettings,
+    pub local_exposure: crate::LocalExposureSettings,
+    pub lut3d: crate::Lut3dSettings,
     pub order: PostEffectOrder,
     // Bloom (21b): порог с мягким коленом, сила, множитель радиуса.
     pub bloom_threshold: f32,
@@ -1301,6 +1305,10 @@ impl Default for PostSettingsSnapshot {
             flare_halo: 0.0,
             flare_occlusion: 1.0,
             dirt_strength: 0.0,
+            motion_blur: Default::default(),
+            bokeh_dof: Default::default(),
+            local_exposure: Default::default(),
+            lut3d: Default::default(),
             dof_focus_dist: 8.0,
             dof_range: 6.0,
             dof_max_coc: 0.0,
@@ -2092,6 +2100,8 @@ pub struct RenderSnapshot {
     /// Ordered post assignments: scene-global, then rendered camera. Stable stage
     /// routing preserves this order and each occurrence owns a distinct uniform page.
     pub post_graphs: Vec<SgFrameGraph>,
+    /// Immutable validated LUT; invalid/missing assets never reuse previous scene grading.
+    pub lut3d_asset: Option<Arc<crate::lut3d::CubeLut>>,
     /// Sky-граф (класс Sky): оценивается в equirect-бейк каждый кадр,
     /// sky-пасс сэмплирует его как HDRI (frame.sky.x = 1).
     pub sky_graph: Option<SgFrameGraph>,

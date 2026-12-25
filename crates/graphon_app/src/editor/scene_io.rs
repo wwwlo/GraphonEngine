@@ -799,6 +799,7 @@ mod tests {
         let [a, b, copy] = &paths;
         let mut scene = SceneData::empty();
         scene.post_effect_order = custom;
+        scene.advanced_post.motion_blur.enabled=true; scene.advanced_post.local_exposure.strength=0.25;
         scene.save_ges(a, None).unwrap();
         SceneData::empty().save_ges(b, None).unwrap();
         let read = |file: &str| SceneData::load(file, &crate::asset_ids::AssetRegistry::empty()).unwrap().post_effect_order;
@@ -808,6 +809,8 @@ mod tests {
         session.reset_scenes(a.to_owned(), &scene, &world);
         session.load_scene_additive(&mut world, b);
         assert_eq!(world.post.order, custom, "additive load must not apply its settings");
+        assert!(world.post.motion_blur.enabled && world.post.local_exposure.strength==0.25);
+        world.post.local_exposure.strength=0.75;
         let (ha, hb) = (session.active_scene, session.scenes[1].handle);
         world.post.order = edited;
         session.mark_dirty();
@@ -815,6 +818,8 @@ mod tests {
         assert_eq!(world.post.order, Default::default());
         assert!(session.save_scene_by_handle(&mut world, ha));
         assert_eq!(read(a), edited, "inactive save preserves previous edits");
+        assert_eq!(SceneData::load(a,&crate::asset_ids::AssetRegistry::empty()).unwrap().advanced_post.local_exposure.strength,0.75);
+        assert!(!world.post.motion_blur.enabled && world.post.local_exposure.strength==0.0);
         session.save_scene(&world);
         assert_eq!(read(b), Default::default(), "Ctrl+S must not leak A into B");
 
@@ -825,6 +830,7 @@ mod tests {
         assert_eq!(read(b), Default::default(), "Save As left original intact");
         session.set_active_scene(&mut world, ha);
         assert_eq!(world.post.order, edited);
+        assert!(world.post.motion_blur.enabled && world.post.local_exposure.strength==0.75);
         session.close_scene_now(&mut world, ha);
         assert_eq!(world.post.order, custom, "closing active scene restores survivor");
         session.new_scene_now(&mut world);

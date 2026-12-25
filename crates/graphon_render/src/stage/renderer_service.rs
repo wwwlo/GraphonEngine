@@ -173,6 +173,12 @@ pub struct Renderer {
     pub(crate) shadow_ids_written: usize,
     /// view_proj прошлого кадра (с джиттером) для репроекции TAA.
     pub(crate) prev_view_proj: Option<Mat4>,
+    /// Actual NDC shifts paired with the current/previous jittered view-projections.
+    /// Keep these even while blur is disabled; toggling TAA must not invent velocity.
+    pub(crate) current_jitter_ndc: [f32; 2],
+    pub(crate) previous_jitter_ndc: [f32; 2],
+    /// Camera-to-world orientation, separate from the existing culling/lighting heuristics.
+    pub(crate) previous_motion_basis: Option<glam::Mat3>,
     pub(crate) prev_pre_taa_signature: u64,
     /// Позиция камеры прошлого кадра: окклюзионный тест считает глубину
     /// передней точки сферы (самоокклюзия иначе неизбежна на близких
@@ -636,6 +642,9 @@ impl Renderer {
             prev_probes: Vec::new(),
             shadow_ids_written: 0,
             prev_view_proj: None,
+            current_jitter_ndc: [0.0; 2],
+            previous_jitter_ndc: [0.0; 2],
+            previous_motion_basis: None,
             prev_pre_taa_signature: 0,
             prev_camera_pos: None,
             prev_cam_near: None,
@@ -1674,6 +1683,7 @@ impl Renderer {
                 code: None,
             }],
             post_graphs: Vec::new(),
+            lut3d_asset: None,
         };
 
         let commands = renderer.render(device, queue, &snapshot, target_view, (SIZE, SIZE), false);
@@ -2226,6 +2236,18 @@ impl Renderer {
             reset_post_history,
         );
 
+        let implicit_motion_cut = snapshot.post.motion_blur.active()
+            && crate::advanced_post::camera_cut(
+                self.prev_camera_pos.zip(self.previous_motion_basis), snapshot.camera.position,
+                glam::Mat3::from_mat4(snapshot.camera.inv_view),
+            );
+        let reset_motion = implicit_motion_cut || snapshot.reset_history || reset_post_history
+            || self.prev_cam_near != Some(snapshot.camera.near) || self.prev_cam_far != Some(snapshot.camera.far);
+        crate::advanced_post::AdvancedPost::prepare(
+            &mut self.resources, device, queue, snapshot, &self.stages, &plan.skips,
+            self.current_jitter_ndc, self.previous_jitter_ndc, self.prev_view_proj, reset_motion,
+        );
+
         let shadow_denoise_active = self
             .stages
             .iter()
@@ -2447,6 +2469,8 @@ impl Renderer {
                 .map(|d| (d.id, d.model)),
         );
         self.prev_view_proj = Some(view_proj);
+        self.previous_jitter_ndc = self.current_jitter_ndc;
+        self.previous_motion_basis = Some(glam::Mat3::from_mat4(snapshot.camera.inv_view));
         self.prev_pre_taa_signature = pre_taa_signature;
         self.prev_camera_pos = Some(snapshot.camera.position);
         self.prev_cam_near = Some(snapshot.camera.near);

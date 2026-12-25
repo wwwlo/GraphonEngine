@@ -86,6 +86,15 @@ pub mod passes {
     pub mod volumetric_fog;
     pub mod wireframe;
 }
+mod advanced_post;
+pub mod bokeh_dof;
+pub mod local_exposure;
+pub mod lut3d;
+pub mod motion_blur;
+pub use bokeh_dof::BokehDofSettings;
+pub use local_exposure::LocalExposureSettings;
+pub use lut3d::Lut3dSettings;
+pub use motion_blur::MotionBlurSettings;
 pub mod material_pass;
 mod raster_morph;
 pub mod raytracing;

@@ -192,7 +192,7 @@ pub(crate) struct PostStageSlots {
 }
 
 impl PostStageSlots {
-    const CANONICAL: [&'static str; 6] = [
+    pub(crate) const CANONICAL: [&'static str; 6] = [
         "shader_post",
         "dof",
         "bloom_down",
@@ -345,6 +345,7 @@ pub(crate) struct PostFramePlan {
     pub(crate) invalidate_pre_history: bool,
     pub(crate) before_final_aa: Vec<(usize, usize)>,
     inputs: [HdrColor; 5],
+    pub(crate) local_input: HdrColor,
     pub(crate) final_color: HdrColor,
     pub(crate) order: PostEffectOrder,
 }
@@ -389,9 +390,16 @@ impl PostFramePlan {
                 }
             }
         }
-        let dof = stage_runs("dof") && snapshot.post.dof_max_coc > 0.0;
+        let advanced = &resources.advanced_post;
+        let dof = stage_runs("dof") && if snapshot.post.bokeh_dof.enabled {
+            advanced.bokeh.is_some()
+        } else {
+            snapshot.post.dof_max_coc > 0.0
+        };
         let order = slots.effective_order(stages, snapshot.post.order);
-        let (inputs, final_color) = Self::routes(order, graphs.len(), dof);
+        let start = if advanced.motion_valid { HdrColor::A } else { HdrColor::Resolved };
+        let (inputs, local_input) = Self::routes_from(start, order, graphs.len(), dof);
+        let final_color = if advanced.local.is_some() { local_input.next() } else { local_input };
         Self {
             slots,
             graphs,
@@ -399,13 +407,18 @@ impl PostFramePlan {
             invalidate_pre_history,
             before_final_aa,
             inputs,
+            local_input,
             final_color,
             order,
         }
     }
 
+    #[cfg(test)]
     fn routes(order: PostEffectOrder, graph_count: usize, dof: bool) -> ([HdrColor; 5], HdrColor) {
-        let mut current = HdrColor::Resolved;
+        Self::routes_from(HdrColor::Resolved, order, graph_count, dof)
+    }
+
+    fn routes_from(mut current: HdrColor, order: PostEffectOrder, graph_count: usize, dof: bool) -> ([HdrColor; 5], HdrColor) {
         let mut inputs = [current; 5];
         for effect in order.0 {
             inputs[effect as usize] = current;
@@ -556,6 +569,16 @@ mod tests {
                         let actual = order.0.get(i).map_or(output, |e| inputs[*e as usize]);
                         assert_eq!(actual, expected, "{order:?} {graph_count} {dof} at {i}");
                     }
+                    // Start after an optional Motion Blur writer and end with the optional
+                    // Local Exposure writer. A/B must never alias temporal history or source.
+                    let (motion_inputs, last) = PostFramePlan::routes_from(HdrColor::A, order, graph_count, dof);
+                    for i in 0..=5 {
+                        let writes = 1 + usize::from(graph_position < i) * graph_count
+                            + usize::from(dof && dof_position < i);
+                        let expected = if writes % 2 == 1 { HdrColor::A } else { HdrColor::B };
+                        assert_eq!(order.0.get(i).map_or(last, |e| motion_inputs[*e as usize]), expected);
+                    }
+                    assert_ne!(last, last.next());
                     tested += 1;
                 }
             }

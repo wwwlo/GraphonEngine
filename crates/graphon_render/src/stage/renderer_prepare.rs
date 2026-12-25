@@ -550,6 +550,7 @@ impl Renderer {
         // For perspective projections clip.w comes from column 2 (p[11]), not
         // column 3 (p[15] = 0). The old code therefore applied no jitter to
         // perspective cameras, leaving hashed foliage noise unfiltered by TAA.
+        self.current_jitter_ndc = [jx, jy];
         let proj_jittered = projection_with_ndc_jitter(cam.proj, jx, jy);
         let view_proj = proj_jittered * cam.view;
         let inv_view_proj = view_proj.inverse();

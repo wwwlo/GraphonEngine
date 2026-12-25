@@ -30,6 +30,11 @@ macro_rules! post_scalar_fields {
             vignette_strength, vignette_roundness, vignette_softness,
             purkinje, purkinje_threshold, daltonize,
             bands, night_vision, thermal, frame_width, godrays_strength,
+            motion_blur.shutter_angle, motion_blur.max_pixels,
+            bokeh_dof.focus_distance_m, bokeh_dof.focal_length_mm, bokeh_dof.f_number,
+            bokeh_dof.sensor_width_mm, bokeh_dof.max_radius_px, bokeh_dof.blade_curvature,
+            bokeh_dof.blade_rotation_deg, local_exposure.strength, local_exposure.shadows,
+            local_exposure.highlights, local_exposure.detail, local_exposure.max_ev, lut3d.intensity,
         }
     };
 }
@@ -38,8 +43,8 @@ macro_rules! post_scalar_fields {
 /// ключи = поля [`PostSettingsSnapshot`] (они же ключи `settings` в .ges),
 /// плюс [`POST_VOLUME_COLOR_FIELD`].
 macro_rules! field_names {
-    ($($name:ident,)*) => {
-        &[$(stringify!($name)),*]
+    ($($name:ident $(.$sub:ident)?,)*) => {
+        &[$(concat!(stringify!($name) $(, ".", stringify!($sub))?)),*]
     };
 }
 pub const POST_VOLUME_SCALAR_FIELDS: &[&str] = post_scalar_fields!(field_names);
@@ -153,10 +158,10 @@ impl PostVolumeNode {
 
 fn lerp_scalar_field(post: &mut PostSettingsSnapshot, key: &str, target: f32, weight: f32) {
     macro_rules! arms {
-        ($($name:ident,)*) => {
+        ($($name:ident $(.$sub:ident)?,)*) => {
             match key {
-                $(stringify!($name) => {
-                    post.$name += (target - post.$name) * weight;
+                $(concat!(stringify!($name) $(, ".", stringify!($sub))?) => {
+                    post.$name $(.$sub)? += (target - post.$name $(.$sub)?) * weight;
                 })*
                 _ => {}
             }

@@ -304,6 +304,12 @@ pub(crate) enum Command {
         /// Only updates belonging to one uninterrupted pointer drag may coalesce.
         gesture: Option<(usize, String, u64)>,
     },
+    AdvancedPost {
+        owner: super::scenes::SceneHandle,
+        before: Box<crate::scene::AdvancedPost>,
+        after: Box<crate::scene::AdvancedPost>,
+        gesture: Option<u64>,
+    },
     PostOrder {
         owner: super::scenes::SceneHandle,
         before: graphon_render::snapshot::PostEffectOrder,
@@ -477,6 +483,14 @@ fn spawned_ids(cmd: &Command) -> Vec<u64> {
 }
 
 impl Command {
+    pub(crate) fn remap_lut_assets(&mut self, remap: &impl Fn(&mut Option<crate::scene::GesRef>)) {
+        match self {
+            Self::AdvancedPost {before,after,..} => {remap(&mut before.lut_asset);remap(&mut after.lut_asset);}
+            Self::Batch {cmds} => {for cmd in cmds {cmd.remap_lut_assets(remap);}}
+            _=>{}
+        }
+    }
+
     /// Retarget both histories after a successful asset move. Camera and scene IDs
     /// identify the owner; they are not asset UIDs and must never be remapped.
     pub(crate) fn remap_camera_post_assets(
@@ -518,7 +532,7 @@ fn restored_post_refs(cmd: &Command, undo: bool) -> Option<&[String]> {
 fn any_post_owner(cmd: &Command, test: &impl Fn(super::scenes::SceneHandle) -> bool) -> bool {
     match cmd {
         Command::PostStack { owner, .. } | Command::PostParams { owner, .. }
-        | Command::PostOrder { owner, .. } => test(*owner),
+        | Command::PostOrder { owner, .. } | Command::AdvancedPost { owner, .. } => test(*owner),
         Command::Batch { cmds } => cmds.iter().any(|c| any_post_owner(c, test)),
         _ => false,
     }
@@ -596,6 +610,10 @@ pub(crate) fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Res
         }).cloned().collect();
         if !to_load.is_empty() { world.preload_camera_post_stack(&to_load); }
         world.cameras[index].post_stack.clone_from(stack);
+        return Ok(());
+    }
+    if let Command::AdvancedPost { before, after, .. } = cmd {
+        world.apply_advanced_post(if undo { before } else { after });
         return Ok(());
     }
     if let Command::PostOrder { before, after, .. } = cmd {
@@ -2748,6 +2766,26 @@ impl EditorSession {
 
     /// One camera edit never changes the inspected scene's global chain, active
     /// scene, render camera or upstream lighting history.
+    pub(crate) fn edit_advanced_post(
+        &mut self, world:&mut World, state:crate::scene::AdvancedPost, gesture:Option<u64>,
+    ) {
+        if !self.can_switch_active_scene(world) { return; }
+        let before=world.advanced_post_state();
+        if before==state { return; }
+        let owner=self.active_scene();
+        world.apply_advanced_post(&state);
+        let after=world.advanced_post_state();
+        if let Some(Command::AdvancedPost{owner:previous,after:last,gesture:old,..})=self.undo.last_mut() {
+            if gesture.is_some() && gesture==*old && owner==*previous && last.as_ref()==&before {
+                **last=after;
+                self.redo.clear();
+                self.mark_dirty();
+                return;
+            }
+        }
+        self.push(Command::AdvancedPost{owner,before:Box::new(before),after:Box::new(after),gesture});
+    }
+
     pub(crate) fn edit_camera_post(&mut self, world: &mut World, camera: u64,
         after: Vec<crate::scene::CameraPostEntry>, gesture: Option<(usize,String,u64)>) {
         if !self.can_switch_active_scene(world) { return; }
@@ -3353,6 +3391,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         CustomParams { .. } => "Кастомные параметры проекта".into(),
         CameraPostStack { .. } => "Пост-материалы камеры".into(),
         PostStack { .. } => "Пост-цепочка".into(),
+        AdvancedPost { .. } => "Параметры пост-обработки".into(),
         PostOrder { .. } => "Порядок HDR-эффектов".into(),
         ComputeStack { .. } => "Compute-стек сцены".into(),
         PostParams { .. } => "Параметры пост-графа".into(),

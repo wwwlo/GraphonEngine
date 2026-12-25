@@ -685,6 +685,7 @@ impl SceneData {
             ],
             exposure: 1.0,
             post_graphs: Vec::new(),
+            advanced_post: Default::default(),
             post_effect_order: Default::default(),
             post_params: BTreeMap::new(),
             compute_graphs: Vec::new(),

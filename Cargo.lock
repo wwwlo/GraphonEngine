@@ -1712,6 +1712,7 @@ dependencies = [
  "graphon_runtime_config",
  "graphon_sdf",
  "graphon_ui",
+ "half",
  "log",
  "lz4_flex",
  "naga",

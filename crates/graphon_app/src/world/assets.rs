@@ -270,6 +270,7 @@ impl World {
             crate::asset_ids::ASSETS_ROOT,
         ));
         self.refresh_camera_post_assets();
+        self.reload_scene_lut();
     }
 
     /// Обновление записи ассета в базе (вотчер: изменился один файл) —
@@ -295,6 +296,11 @@ impl World {
 
     /// Вариант с явным корнем (тесты используют временный каталог).
     pub fn reimport_asset_in(&mut self, root: &std::path::Path, rel: &str) -> Result<(), String> {
+        if crate::asset_ids::meta_kind_of(rel) == Some(crate::asset_ids::MetaKind::ColorLut) {
+            self.refresh_asset_record_in(root, rel);
+            self.reload_selected_lut_if_changed(root, rel);
+            return Ok(());
+        }
         let shader = rel.ends_with(".gsg") || rel.ends_with(".wgsl");
         let previous = shader
             .then(|| {

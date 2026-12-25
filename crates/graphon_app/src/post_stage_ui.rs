@@ -58,13 +58,17 @@ pub(crate) fn name_of(world: &World, uid: u64) -> String {
 }
 
 pub(crate) fn choose_project_post(title: &str) -> Result<Option<String>, String> {
+    choose_project_asset(title, "Post Graph / Post shader", &["gsg", "wgsl"])
+}
+
+pub(crate) fn choose_project_asset(title: &str, label: &str, extensions: &[&str]) -> Result<Option<String>, String> {
     let Ok(root) = Path::new(crate::asset_ids::ASSETS_ROOT).canonicalize() else {
         return Err("Папка assets проекта недоступна".into());
     };
     let Some(file) = rfd::FileDialog::new()
         .set_title(title)
         .set_directory(&root)
-        .add_filter("Post Graph / Post shader", &["gsg", "wgsl"])
+        .add_filter(label, extensions)
         .pick_file()
     else {
         return Ok(None);
