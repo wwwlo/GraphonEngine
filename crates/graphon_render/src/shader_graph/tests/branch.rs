@@ -19,6 +19,7 @@ fn graph(name: &str, nodes: Vec<SgNode>, edges: Vec<SgEdge>) -> ShaderGraph {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     }

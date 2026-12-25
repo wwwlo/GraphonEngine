@@ -114,6 +114,7 @@ fn vertex_stage_roundtrip() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };
@@ -227,6 +228,7 @@ fn sg26f_env_roundtrip() {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
+            post_stage: Default::default(),
             render_state: crate::shader_graph::SgRenderState::default(),
             probe: None,
         }
@@ -316,6 +318,7 @@ fn sg25_shift_register_roundtrip() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };
@@ -468,6 +471,7 @@ fn round_trip_spot_and_point_light_outputs() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };
@@ -569,6 +573,7 @@ fn round_trip_point_shadow_atten() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };
@@ -762,6 +767,7 @@ fn round_trip_synthetic_post_with_logic_and_vectors() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };
@@ -832,6 +838,7 @@ fn round_trip_synthetic_compute_nodes() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };
@@ -1011,6 +1018,7 @@ fn tint_fn() -> ShaderGraph {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     }
@@ -1124,6 +1132,7 @@ fn sg19_function_roundtrip() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };
@@ -1438,6 +1447,7 @@ fn sg19_export_post_compute_includes_fn_defs() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };
@@ -1608,6 +1618,7 @@ fn sg19_function_with_loop_roundtrip() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };
@@ -1668,6 +1679,7 @@ fn sg19_function_with_loop_roundtrip() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };
@@ -1802,6 +1814,7 @@ fn sg12_v2_nested_loop_roundtrip() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };

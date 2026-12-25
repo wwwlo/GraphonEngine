@@ -30,7 +30,7 @@ use graphon_render::mesh::{MeshId, MeshLibrary};
 use graphon_render::shader_graph::SgParamValue;
 use graphon_render::snapshot::{
     DirectionalSnapshot, MaterialSnapshot, OcclusionSettings, SaoSettings, ShadowSettings,
-    SsaoSettings, MAX_DECALS, MAX_PARTICLE_SYSTEMS, MAX_POINT_LIGHTS,
+    PostEffectOrder, SsaoSettings, MAX_DECALS, MAX_PARTICLE_SYSTEMS, MAX_POINT_LIGHTS,
 };
 use graphon_render::textures::TextureLibrary;
 
@@ -45,6 +45,7 @@ mod convert;
 mod defs;
 mod demo;
 mod patch;
+mod post_effect_order;
 
 // Публичные типы (SceneData, Ges*) — прежние пути crate::scene::*;
 // pub(crate)-глобы дают соседям внутренние хелперы (author_*, trim_zero…).
@@ -114,6 +115,7 @@ impl SceneData {
             fog_volumes: Vec::new(),
             exposure: 1.0,
             post_graphs: Vec::new(),
+            post_effect_order: Default::default(),
             post_params: BTreeMap::new(),
             compute_graphs: Vec::new(),
             compute_params: BTreeMap::new(),

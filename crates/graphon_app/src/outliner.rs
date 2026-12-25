@@ -723,10 +723,14 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                     name.clone()
                 };
                 let tab = ui
-                    .selectable_label(*active, egui::RichText::new(label).strong())
+                    .add_enabled(
+                        session.can_switch_active_scene(world),
+                        egui::Button::selectable(*active, egui::RichText::new(label).strong()),
+                    )
+                    .on_disabled_hover_text("Остановите Play или предпросмотр перед сменой активной сцены.")
                     .on_hover_text("Активная сцена: её мир-настройки и сюда идут новые сущности");
                 if tab.clicked() {
-                    session.set_active_scene(*handle);
+                    session.set_active_scene(world, *handle);
                 }
                 if ui
                     .add_enabled(can_close, egui::Button::new("✕").small())

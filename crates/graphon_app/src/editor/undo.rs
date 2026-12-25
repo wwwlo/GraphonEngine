@@ -10,6 +10,37 @@ use graphon_render::snapshot::{
     DitheringSettings, OcclusionSettings, SaoSettings, ShadowSettings, SsaoSettings,
 };
 
+/// A removed material no longer exists in the scene, so its parameter overrides
+/// must travel with the undo entry rather than depend on the active World's cache.
+#[derive(Clone)]
+pub(crate) struct PostStackState {
+    ids: Vec<u64>,
+    refs: Vec<String>,
+    params: std::collections::HashMap<u64, BTreeMap<String, SgParamValue>>,
+}
+
+impl PostStackState {
+    fn capture(world: &World, ids: Vec<u64>, refs: Vec<String>) -> Self {
+        let params = ids.iter().filter_map(|uid|
+            Some((*uid, world.post_sg_params.get(uid)?.clone()))
+        ).collect();
+        Self { ids, params, refs }
+    }
+
+    fn apply(&self, world: &mut World) {
+        world.post_graph_uids.clone_from(&self.ids);
+        world.post_sg_params.clone_from(&self.params);
+        world.touch();
+    }
+}
+
+#[cfg(test)]
+impl From<Vec<u64>> for PostStackState {
+    fn from(ids: Vec<u64>) -> Self {
+        Self { ids, refs: Vec::new(), params: Default::default() }
+    }
+}
+
 /// Команда undo/redo. Хранит полные снимки [`WorldObject`] — копия дешёвая
 /// (строка + матрицы + материал), зато разворачивается любая правка
 /// (трансформ, материал, имя) без знания её типа.
@@ -264,11 +295,17 @@ pub(crate) enum Command {
     },
     /// Правка пост-цепочки (SG7c): упорядоченные uid до/после (состав и
     /// порядок fullscreen-эффектов до тонмапа).
-    PostStack { before: Vec<u64>, after: Vec<u64> },
+    PostStack { owner: super::scenes::SceneHandle, before: PostStackState, after: PostStackState },
+    PostOrder {
+        owner: super::scenes::SceneHandle,
+        before: graphon_render::snapshot::PostEffectOrder,
+        after: graphon_render::snapshot::PostEffectOrder,
+    },
     /// Стек compute-графов сцены (SG15): uid в порядке применения.
     ComputeStack { before: Vec<u64>, after: Vec<u64> },
     /// Оверрайды параметров пост-графа (SG9): карта до/после.
     PostParams {
+        owner: super::scenes::SceneHandle,
         uid: u64,
         before: BTreeMap<String, SgParamValue>,
         after: BTreeMap<String, SgParamValue>,
@@ -431,6 +468,25 @@ fn spawned_ids(cmd: &Command) -> Vec<u64> {
     }
 }
 
+/// A batch is applied in reverse on undo: its earliest stack command then owns the final list.
+fn restored_post_refs(cmd: &Command, undo: bool) -> Option<&[String]> {
+    match cmd {
+        Command::PostStack { before, after, .. } => Some(if undo { &before.refs } else { &after.refs }),
+        Command::Batch { cmds } if undo => cmds.iter().find_map(|c| restored_post_refs(c, undo)),
+        Command::Batch { cmds } => cmds.iter().rev().find_map(|c| restored_post_refs(c, undo)),
+        _ => None,
+    }
+}
+
+fn any_post_owner(cmd: &Command, test: &impl Fn(super::scenes::SceneHandle) -> bool) -> bool {
+    match cmd {
+        Command::PostStack { owner, .. } | Command::PostParams { owner, .. }
+        | Command::PostOrder { owner, .. } => test(*owner),
+        Command::Batch { cmds } => cmds.iter().any(|c| any_post_owner(c, test)),
+        _ => false,
+    }
+}
+
 fn cmd_touches_scene(cmd: &Command) -> bool {
     match cmd {
         Command::ShaderGraph { .. }
@@ -491,6 +547,11 @@ fn replace_at<T: Clone>(
 /// следующей команды (структурные Add/Delete при развороте сдвигают
 /// индексы ровно обратно).
 pub(crate) fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String> {
+    if let Command::PostOrder { before, after, .. } = cmd {
+        world.post.order = if undo { *before } else { *after };
+        // HDR evaluation order is downstream of all temporal lighting.
+        return Ok(());
+    }
     if let Command::Batch { cmds } = cmd {
         if undo {
             for c in cmds.iter().rev() {
@@ -1066,14 +1127,15 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
         Command::PostStack {
             ref before,
             ref after,
+            ..
         } => {
-            world.post_graph_uids = if undo { before.clone() } else { after.clone() };
-            world.touch();
+            (if undo { before } else { after }).apply(world);
         }
         Command::PostParams {
             uid,
             ref before,
             ref after,
+            ..
         } => {
             let map = if undo { before.clone() } else { after.clone() };
             world.post_sg_params.insert(uid, map);
@@ -2585,8 +2647,10 @@ impl EditorSession {
             return;
         }
         world.set_post_sg_params(uid, after.clone());
+        let owner = self.active_scene();
+        self.mark_dirty(); // a previous edit may have been saved before the next slider tick
         self.merge_push(
-            |c| matches!(c, Command::PostParams { .. }),
+            |c| matches!(c, Command::PostParams { owner: old, uid: target, .. } if *old == owner && *target == uid),
             |c| {
                 if let Command::PostParams {
                     after: last_after, ..
@@ -2596,6 +2660,7 @@ impl EditorSession {
                 }
             },
             || Command::PostParams {
+                owner,
                 uid,
                 before: before.clone(),
                 after: after.clone(),
@@ -2631,14 +2696,19 @@ impl EditorSession {
     }
 
     pub fn push_post(&mut self, world: &mut World, after: Vec<u64>) {
-        let before = world.post_graph_uids.clone();
-        if before == after {
+        if world.post_graph_uids == after {
             return;
         }
-        world.post_graph_uids = after.clone();
-        world.touch();
+        let scene = self.active_scene_ref();
+        let refs = scene.edited_post_refs(world, &world.post_graph_uids, &after);
+        let before = PostStackState::capture(world, world.post_graph_uids.clone(), scene.source.post_graphs.clone());
+        let after = PostStackState::capture(world, after, refs);
+        after.apply(world);
+        self.active_scene_mut().set_post_refs(world, &after.refs);
+        let owner = self.active_scene();
+        self.mark_dirty();
         self.merge_push(
-            |c| matches!(c, Command::PostStack { .. }),
+            |c| matches!(c, Command::PostStack { owner: old, .. } if *old == owner),
             |c| {
                 if let Command::PostStack {
                     after: last_after, ..
@@ -2648,6 +2718,7 @@ impl EditorSession {
                 }
             },
             || Command::PostStack {
+                owner,
                 before: before.clone(),
                 after: after.clone(),
             },
@@ -2657,12 +2728,25 @@ impl EditorSession {
     /// Добавить .gsg в конец пост-цепочки (SG7c; контекст-меню тайла).
     /// Не пост-граф — отказ с сообщением.
     pub fn add_post_graph(&mut self, world: &mut World, rel: &str) {
-        match world.load_shader_graph(rel) {
+        if world.playing || self.sequence_editor.preview {
+            self.add_toast(crate::toast::Kind::Warn, "Остановите Play или предпросмотр перед правкой стека");
+            return;
+        }
+        if !rel.ends_with(".gsg") && !rel.ends_with(".wgsl") {
+            self.add_toast(crate::toast::Kind::Warn, "Выберите Post Graph (.gsg) или Post shader (.wgsl)");
+            return;
+        }
+        let limit = graphon_render::resources::SG_POST_PARAM_PAGES;
+        if world.post_graph_uids.len() >= limit {
+            self.add_toast(crate::toast::Kind::Warn, format!("Пост-цепочка заполнена: максимум {limit} графов"));
+            return;
+        }
+        match world.load_shader_any(rel) {
             Ok(uid) => {
-                let kind = world.shader_graphs.get(&uid).map(|g| g.kind);
+                let kind = world.shader_kind_of(uid);
                 if kind == Some(graphon_render::SgKind::Post) {
                     if world.post_graph_uids.contains(&uid) {
-                        log::info!("«{rel}» уже в пост-цепочке");
+                        self.add_toast(crate::toast::Kind::Warn, "Этот материал уже в глобальном стеке сцены");
                         return;
                     }
                     let mut after = world.post_graph_uids.clone();
@@ -2670,10 +2754,10 @@ impl EditorSession {
                     self.push_post(world, after);
                     log::info!("«{rel}» добавлен в пост-цепочку");
                 } else {
-                    log::info!("«{rel}» — не пост-граф ({kind:?}): нужен класс Post");
+                    self.add_toast(crate::toast::Kind::Warn, format!("«{rel}»: нужен шейдер класса Post"));
                 }
             }
-            Err(e) => log::warn!("{e}"),
+            Err(e) => self.add_toast(crate::toast::Kind::Error, e),
         }
     }
 
@@ -2869,8 +2953,17 @@ impl EditorSession {
         }
     }
 
+    /// Never apply a scene-local post edit to a different world stack on Undo or Redo.
+    fn post_history_blocked(&self, world: &World, cmd: &Command) -> bool {
+        any_post_owner(cmd, &|owner| owner != self.active_scene() || !self.can_switch_active_scene(world))
+    }
+
     /// Отмена последней команды.
     pub fn undo(&mut self, world: &mut World) {
+        if self.undo.last().is_some_and(|c| self.post_history_blocked(world, c)) {
+            self.add_toast(crate::toast::Kind::Warn, "Остановите предпросмотр или Play и выберите сцену, в которой менялась пост-обработка.");
+            return;
+        }
         if let Some(Command::Sequence { rel, .. }) = self.undo.last() {
             if world.sequence_record_take_for(rel).is_some() {
                 self.add_toast(
@@ -2886,6 +2979,10 @@ impl EditorSession {
         };
         match apply_command(world, &cmd, true) {
             Ok(()) => {
+                if let Some(refs) = restored_post_refs(&cmd, true) {
+                    self.active_scene_mut().set_post_refs(world, refs);
+                }
+                if any_post_owner(&cmd, &|_| true) { self.mark_dirty(); }
                 match &cmd {
                     Command::UiDocument { rel, before, .. } => {
                         // Мультидок дизайнера (2v хвост): активная вкладка
@@ -2918,6 +3015,10 @@ impl EditorSession {
 
     /// Повтор отменённой команды.
     pub fn redo(&mut self, world: &mut World) {
+        if self.redo.last().is_some_and(|c| self.post_history_blocked(world, c)) {
+            self.add_toast(crate::toast::Kind::Warn, "Остановите предпросмотр или Play и выберите сцену, в которой менялась пост-обработка.");
+            return;
+        }
         if let Some(Command::Sequence { rel, .. }) = self.redo.last() {
             if world.sequence_record_take_for(rel).is_some() {
                 self.add_toast(
@@ -2933,6 +3034,10 @@ impl EditorSession {
         };
         match apply_command(world, &cmd, false) {
             Ok(()) => {
+                if let Some(refs) = restored_post_refs(&cmd, false) {
+                    self.active_scene_mut().set_post_refs(world, refs);
+                }
+                if any_post_owner(&cmd, &|_| true) { self.mark_dirty(); }
                 match &cmd {
                     Command::UiDocument { rel, after, .. } => {
                         self.refresh_ui_doc_panel(rel, after);
@@ -3137,6 +3242,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         ProbeVolume { .. } => "Правка объёма проб".into(),
         CustomParams { .. } => "Кастомные параметры проекта".into(),
         PostStack { .. } => "Пост-цепочка".into(),
+        PostOrder { .. } => "Порядок HDR-эффектов".into(),
         ComputeStack { .. } => "Compute-стек сцены".into(),
         PostParams { .. } => "Параметры пост-графа".into(),
         Add { .. } => "Спавн объекта".into(),

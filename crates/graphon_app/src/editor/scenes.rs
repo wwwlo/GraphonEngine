@@ -7,6 +7,8 @@
 use super::*;
 use std::collections::HashSet;
 
+mod post;
+
 /// Хендл загруженной сцены (индекс-независимый — живёт при закрытии сцен).
 pub type SceneHandle = u32;
 
@@ -131,15 +133,27 @@ impl EditorSession {
         handle
     }
 
-    /// Смена активной сцены (вкладки/дропдаун): мир-настройки остаются
-    /// прежними до следующего сейва (решение 2 — активная только
-    /// атрибутирует настройки; сама смена ничего не применяет).
-    pub fn set_active_scene(&mut self, handle: SceneHandle) {
-        if self.scene_index(handle).is_some() {
+    /// Меняем владельца правок. Порядок HDR-эффектов принадлежит сцене;
+    /// остальные общие настройки сохраняют существующую семантику.
+    pub fn set_active_scene(&mut self, world: &mut World, handle: SceneHandle) {
+        if handle == self.active_scene || !self.can_switch_active_scene(world) {
+            return;
+        }
+        if let Some(next) = self.scene_index(handle) {
+            if let Some(current) = self.scene_index(self.active_scene) {
+                self.scenes[current].capture_post(world);
+            }
+            self.scenes[next].restore_post(world);
             self.active_scene = handle;
             let path = self.active_scene_ref().path.clone();
             self.scene_path = path;
         }
+    }
+
+    /// Stop restores the original world's snapshot. Do not assign its
+    /// transient settings to another additive scene in the meantime.
+    pub fn can_switch_active_scene(&self, world: &World) -> bool {
+        !world.playing && !self.sequence_editor.preview
     }
 
     /// Сцена, владеющая сущностью (секции дерева, атрибуция).
@@ -216,7 +230,7 @@ mod tests {
     /// МС-1: атрибуция dirty — пометка активной, any_dirty по любой.
     #[test]
     fn dirty_attributed_to_active_scene() {
-        let world = demo_world();
+        let mut world = demo_world();
         let mut session = test_session();
         session.reset_scenes("a.ges".into(), &crate::scene::SceneData::demo(), &world);
         // Вторая сцена (аддитив) — чистая.
@@ -228,7 +242,7 @@ mod tests {
         assert!(!session.scenes[1].dirty, "вторая чиста");
         // Смена активной: грязный флаг остался у первой.
         let second = session.scenes[1].handle;
-        session.set_active_scene(second);
+        session.set_active_scene(&mut world, second);
         assert!(!session.is_dirty(), "новая активная чиста");
         assert!(session.any_dirty(), "любая грязная — да");
         assert_eq!(session.scene_path, "b.ges", "scene_path — зеркало активной");
@@ -237,11 +251,11 @@ mod tests {
     /// МС-1: регистрация спавна идёт в активную сцену.
     #[test]
     fn spawned_ids_register_in_active_scene() {
-        let world = demo_world();
+        let mut world = demo_world();
         let mut session = test_session();
         session.reset_scenes("a.ges".into(), &crate::scene::SceneData::demo(), &world);
         session.push_scene("b.ges".into(), crate::scene::SceneData::demo(), vec![7]);
-        session.set_active_scene(session.scenes[1].handle);
+        session.set_active_scene(&mut world, session.scenes[1].handle);
         session.register_scene_entities(&[100, 200]);
         assert!(session.scenes[1].entity_ids.contains(&100));
         assert!(session.scenes[1].entity_ids.contains(&200));

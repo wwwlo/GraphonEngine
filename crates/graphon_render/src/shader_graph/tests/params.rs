@@ -90,6 +90,7 @@ fn param_nodes_codegen_reads_uniform_page() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -159,6 +160,7 @@ fn sg22e_const_value_is_structural() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -214,6 +216,7 @@ fn structure_key_ignores_param_values() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -298,6 +301,7 @@ fn buffered_consts_slots_codegen_and_structure_key() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -363,6 +367,7 @@ fn consts_over_limit_fall_back_to_inline() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -417,6 +422,7 @@ fn const_only_graph_decl_and_export_inlines() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -560,6 +566,7 @@ fn params_page_layout_and_overrides() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -1186,6 +1193,7 @@ fn sg42e_param_global_post_class() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -1320,6 +1328,7 @@ fn sg22_new_param_node_kinds_codegen() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -1595,6 +1604,7 @@ fn surface_parameters_emits_block_reads() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -1648,6 +1658,7 @@ fn surface_parameters_without_layout_errors() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -1681,6 +1692,7 @@ fn surface_parameters_unknown_name_errors() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -1715,6 +1727,7 @@ fn surface_parameters_surface_only() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -1751,6 +1764,7 @@ fn surface_parameters_round_trip_and_key() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -1825,6 +1839,7 @@ fn material_parameters_emits_block_reads() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -1897,6 +1912,7 @@ fn material_parameters_round_trip_and_key() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -2050,6 +2066,7 @@ fn sg22i_new_base_consts_read_via_cast_and_validate() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };

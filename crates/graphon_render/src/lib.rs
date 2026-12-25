@@ -2,7 +2,7 @@
 //!
 //! Три принципа (см. docs/RENDER_PIPELINE.md §3):
 //! 1. Рендер видит только [`snapshot::RenderSnapshot`] (extract-снапшот мира).
-//! 2. Порядок пассов — фиксированный список [`stage::default_stages`], не граф.
+//! 2. Базовое расписание (HDR-подцепочка переставляется сценой) — список [`stage::default_stages`], не граф.
 //! 3. Геометрия собирается в draw-листы со своей сортировкой ([`draw_list`]).
 
 pub mod anim;
@@ -27,6 +27,7 @@ pub mod nla;
 pub mod paint;
 pub mod pose_mod;
 pub mod preview;
+mod post_chain;
 pub mod probe;
 pub mod procedural_geometry;
 pub mod procedural_scatter;

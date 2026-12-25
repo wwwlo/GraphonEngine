@@ -1,0 +1,72 @@
+//! Scene-owned ordering. Reading HDR to make a side input is different from
+//! replacing the working image; the panel makes that distinction explicit.
+use super::{EditorSession, World};
+use graphon_render::snapshot::{PostEffect, PostEffectOrder};
+
+fn label(effect: PostEffect) -> &'static str {
+    match effect {
+        PostEffect::ShaderGraphs => "Цепочка Post Graph",
+        PostEffect::DepthOfField => "DoF",
+        PostEffect::Bloom => "Bloom: выборка HDR",
+        PostEffect::Exposure => "Экспозиция: замер HDR",
+        PostEffect::LensFlares => "Lens Flares: выборка HDR",
+    }
+}
+
+pub(super) fn controls(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    egui::CollapsingHeader::new("Порядок HDR-эффектов")
+        .id_salt("scene_hdr_post_order")
+        .show(ui, |ui| {
+            ui.weak("Сохраняется в сцене. До HDR-стека: материалы «До TAA» и TAA.");
+            let editable = !world.playing && !session.sequence_editor.preview;
+            let before = world.post.order;
+            let response = ui.add_enabled_ui(editable, |ui| edit_rows(ui, &mut world.post.order));
+            if response.inner {
+                // Post-only changes must not invalidate TAA/lighting history.
+                session.push(crate::editor::Command::PostOrder {
+                    owner: session.active_scene(), before, after: world.post.order,
+                });
+            }
+            if !editable {
+                ui.weak("Правка доступна после остановки Play или предпросмотра.");
+            }
+            ui.weak("Post Graph и DoF меняют HDR-цвет. Остальные берут данные в указанной позиции; результат сводится при тонмаппинге.");
+            ui.weak("После HDR-стека: тонмаппинг → пост-материалы экранного цвета → DLAA → SMAA → CAS → UI.");
+        });
+}
+
+fn edit_rows(ui: &mut egui::Ui, order: &mut PostEffectOrder) -> bool {
+    let effects = *order.effects();
+    let mut changed = false;
+    for (index, effect) in effects.into_iter().enumerate() {
+        ui.push_id(effect.key(), |ui| {
+            ui.horizontal(|ui| {
+                let up = ui.add_enabled(index > 0, egui::Button::new("↑").small());
+                if up.on_hover_text("Переместить раньше").clicked() {
+                    changed |= order.move_by(index, -1);
+                }
+                let down =
+                    ui.add_enabled(index + 1 < effects.len(), egui::Button::new("↓").small());
+                if down.on_hover_text("Переместить позже").clicked() {
+                    changed |= order.move_by(index, 1);
+                }
+                ui.label(label(effect));
+            });
+        });
+    }
+    let reset = ui.add_enabled(
+        *order != PostEffectOrder::default(),
+        egui::Button::new("Исходный порядок"),
+    );
+    if reset
+        .on_hover_text("Восстановить порядок старых сцен")
+        .clicked()
+    {
+        *order = PostEffectOrder::default();
+        changed = true;
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests;

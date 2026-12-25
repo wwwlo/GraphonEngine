@@ -911,6 +911,7 @@ impl SceneData {
         self.exposure = src.exposure;
         self.audio_settings = src.audio_settings.clone();
         self.post_graphs = src.post_graphs.clone();
+        self.post_effect_order = src.post_effect_order;
         self.post_params = src.post_params.clone();
         self.compute_graphs = src.compute_graphs.clone();
         self.compute_params = src.compute_params.clone();
@@ -1180,6 +1181,7 @@ impl SceneData {
                     Some((format!("assets/{rel}"), v.clone()))
                 })
                 .collect(),
+            post_effect_order: world.post.order,
             post_graphs: world
                 .post_graph_uids
                 .iter()
@@ -1311,6 +1313,7 @@ pub(crate) fn content_scene(
         fog_volumes: Vec::new(),
         exposure: 1.0,
         post_graphs: Vec::new(),
+        post_effect_order: Default::default(),
         post_params: BTreeMap::new(),
         compute_graphs: Vec::new(),
         compute_params: BTreeMap::new(),

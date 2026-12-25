@@ -13,9 +13,14 @@ impl EditorSession {
     /// временные (Stop откатит), сохранять их нельзя — операция блокируется.
     /// Успешная запись снимает флаг грязного состояния (страж мультисценности).
     pub fn save_scene(&mut self, world: &World) {
+        let path = self.scene_path.clone();
+        self.save_scene_to(world, &path);
+    }
+
+    fn save_scene_to(&mut self, world: &World, path: &str) -> bool {
         if world.playing {
             log::warn!("сохранение в Play заблокировано — выйдите из Play (Esc/F5)");
-            return;
+            return false;
         }
         // Превью последовательности держит в мире кадр таймлайна, не
         // авторскую сцену: его нельзя записывать в .ges (как запрет в Play).
@@ -31,25 +36,36 @@ impl EditorSession {
                     "Превью последовательности: остановите превью (■), чтобы сохранить сцену",
                 );
             }
-            return;
+            return false;
         }
-        let scene = SceneData::from_world(world);
+        let mut scene = if self.scenes.len() > 1 {
+            let active = self.active_scene_ref();
+            let mut s = SceneData::from_world_subset(world, &active.entity_ids);
+            s.name = active.name.clone();
+            s
+        } else {
+            SceneData::from_world(world)
+        };
+        self.active_scene_mut().write_post_settings(world, &mut scene);
         let (obj_count, light_count) = (scene.objects.len(), scene.lights.len());
-        match scene.save_ges(&self.scene_path, Some(&world.assets)) {
+        match scene.save_ges(path, Some(&world.assets)) {
             Ok(()) => {
                 self.active_scene_mut().dirty = false;
                 self.active_scene_mut().source = scene;
-                self.active_scene_mut().name = world.scene_name.clone();
+                if self.scenes.len() == 1 {
+                    self.active_scene_mut().name = world.scene_name.clone();
+                }
                 log::info!(
                     "сцена сохранена: {} ({} объектов, {} огней)",
-                    self.scene_path,
+                    path,
                     obj_count,
                     light_count
                 );
                 self.add_toast(
                     crate::toast::Kind::Success,
-                    format!("Сцена сохранена: {}", self.scene_path),
+                    format!("Сцена сохранена: {path}"),
                 );
+                true
             }
             Err(e) => {
                 log::warn!("сохранение не удалось: {e}");
@@ -57,6 +73,7 @@ impl EditorSession {
                     crate::toast::Kind::Error,
                     format!("Сохранение не удалось: {e}"),
                 );
+                false
             }
         }
     }
@@ -329,13 +346,19 @@ impl EditorSession {
         if !path.ends_with(".ges") {
             path.push_str(".ges");
         }
-        self.scene_path = path;
-        let p = self.scene_path.clone();
-        self.active_scene_mut().path = p;
-        self.save_scene(world);
-        // Файл появился — запись в недавних оправдана.
-        let saved = self.scene_path.clone();
-        self.push_recent_scene(&saved);
+        self.save_scene_as_path(world, &path);
+    }
+
+    fn save_scene_as_path(&mut self, world: &mut World, path: &str) -> bool {
+        // Retarget only after the package was written successfully.
+        if !self.save_scene_to(world, path) {
+            return false;
+        }
+        self.scene_path = path.to_owned();
+        self.active_scene_mut().path = path.to_owned();
+        world.scene_path = path.to_owned();
+        self.push_recent_scene(path);
+        true
     }
 
     /// Новая сцена (этап 24d): пустой мир, история и выделение сброшены,
@@ -387,9 +410,8 @@ impl EditorSession {
         log::info!("новая сцена");
     }
 
-    /// Сохранить сцену реестра по хендлу (МС-3): активная пишется из
-    /// живого мира целиком, неактивная — подмножество своих сущностей
-    /// с исходными мир-настройками source. false — запись не удалась
+    /// Каждая сцена пишет только свои сущности; неактивная
+    /// сохраняет исходные мир-настройки source. false — запись не удалась
     /// (флаги и диалоги — внутри).
     pub fn save_scene_by_handle(
         &mut self,
@@ -406,7 +428,11 @@ impl EditorSession {
         // Активная сцена пишется из живого мира, а при превью там кадр
         // таймлайна: запись отклоняется. Неактивные сцены пишутся
         // подмножеством своих сущностей и превью не задеты.
-        if handle == self.active_scene && self.sequence_editor.preview {
+        // An unnamed scene also needs to become active to open Save As.
+        // During preview that switch is forbidden, even if it is not the active
+        // scene. Never report success based on another scene's dirty flag.
+        let requires_active = handle == self.active_scene || self.scenes[idx].path.is_empty();
+        if requires_active && self.sequence_editor.preview {
             log::warn!(
                 "сохранение при открытом превью последовательности заблокировано — остановите превью (■)"
             );
@@ -420,7 +446,7 @@ impl EditorSession {
         if path.is_empty() {
             // Безымянная: диалог «Сохранить как» подменяет путь сцены.
             if handle != self.active_scene {
-                self.set_active_scene(handle);
+                self.set_active_scene(world, handle);
             }
             self.save_scene_as(world);
             let ok = !self.active_scene_ref().dirty && !self.active_scene_ref().path.is_empty();
@@ -428,12 +454,14 @@ impl EditorSession {
         }
         let active = handle == self.active_scene;
         let ids = self.scenes[idx].entity_ids.clone();
-        let mut scene = if active {
+        let mut scene = if self.scenes.len() == 1 {
             SceneData::from_world(world)
         } else {
             SceneData::from_world_subset(world, &ids)
         };
-        if !active {
+        if active {
+            self.scenes[idx].write_post_settings(world, &mut scene);
+        } else {
             // Мир-настройки неактивной — её исходные (решение 2):
             // аддитивная загрузка их не применяла, живые — чужие.
             scene.apply_settings_from(&self.scenes[idx].source);
@@ -561,11 +589,7 @@ impl EditorSession {
         world.remove_entities_by_ids(&ids);
         self.scenes.remove(idx);
         if self.active_scene == handle {
-            self.active_scene = self.scenes[0].handle;
-            let path = self.scenes[0].path.clone();
-            self.scene_path = path;
-            // Мир-настройки остаются прежними до сейва новой активной
-            // (решение 2) — их явное применение здесь не нужно.
+            self.set_active_scene(world, self.scenes[0].handle);
         }
         // Undo/redo целиком: команды ссылались на сущности закрытой сцены
         // (решение 4) + тост, чтобы потеря истории не была молчаливой.
@@ -710,6 +734,161 @@ mod tests {
     use crate::editor::{test_session, Command};
     use crate::scene::SceneData;
     use crate::world::World;
+
+    #[test]
+    fn post_order_isolated_across_ctrl_s_save_as_and_additive_tabs() {
+        use graphon_render::snapshot::{PostEffect, PostEffectOrder};
+        let custom = PostEffectOrder::from_effects([PostEffect::Exposure, PostEffect::DepthOfField]);
+        let edited = PostEffectOrder::from_effects([PostEffect::LensFlares, PostEffect::Bloom]);
+        let temp = std::env::temp_dir().join(format!("graphon-post-order-{}", crate::scene::new_scene_id()));
+        std::fs::create_dir_all(&temp).unwrap();
+        let paths = ["A.ges", "B.ges", "B-copy.ges"].map(|p| temp.join(p).to_str().unwrap().to_owned());
+        let [a, b, copy] = &paths;
+        let mut scene = SceneData::empty();
+        scene.post_effect_order = custom;
+        scene.save_ges(a, None).unwrap();
+        SceneData::empty().save_ges(b, None).unwrap();
+        let read = |file: &str| SceneData::load(file, &crate::asset_ids::AssetRegistry::empty()).unwrap().post_effect_order;
+
+        let mut world = World::from_scene(&scene);
+        let mut session = test_session();
+        session.reset_scenes(a.to_owned(), &scene, &world);
+        session.load_scene_additive(&mut world, b);
+        assert_eq!(world.post.order, custom, "additive load must not apply its settings");
+        let (ha, hb) = (session.active_scene, session.scenes[1].handle);
+        world.post.order = edited;
+        session.mark_dirty();
+        session.set_active_scene(&mut world, hb);
+        assert_eq!(world.post.order, Default::default());
+        assert!(session.save_scene_by_handle(&mut world, ha));
+        assert_eq!(read(a), edited, "inactive save preserves previous edits");
+        session.save_scene(&world);
+        assert_eq!(read(b), Default::default(), "Ctrl+S must not leak A into B");
+
+        world.post.order = custom;
+        session.mark_dirty();
+        assert!(session.save_scene_as_path(&mut world, copy));
+        assert_eq!(read(copy), custom);
+        assert_eq!(read(b), Default::default(), "Save As left original intact");
+        session.set_active_scene(&mut world, ha);
+        assert_eq!(world.post.order, edited);
+        session.close_scene_now(&mut world, ha);
+        assert_eq!(world.post.order, custom, "closing active scene restores survivor");
+        session.new_scene_now(&mut world);
+        assert_eq!(world.post.order, Default::default(), "new scene resets order");
+        for file in paths { std::fs::remove_file(file).unwrap(); }
+        let _ = std::fs::remove_dir(temp);
+    }
+
+    #[test]
+    fn post_order_tab_switch_preserves_graph_refs_overrides_and_undo_owner() {
+        use graphon_render::shader_graph::SgParamValue;
+        use graphon_render::snapshot::{PostEffect, PostEffectOrder};
+        let reg = crate::asset_ids::AssetRegistry::empty();
+        let root = std::env::temp_dir().join(format!("graphon-post-refs-{}", crate::scene::new_scene_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = ["A.ges","B.ges"].map(|file| root.join(file).to_str().unwrap().to_owned());
+        let [a,b] = &paths;
+        let [red, blue, absent] = ["assets/fx/red.gsg","assets/fx/blue.gsg","assets/fx/missing.gsg"];
+        let params = |gain| std::collections::BTreeMap::from([("gain".into(), SgParamValue::Scalar(gain))]);
+        let mut wa = SceneData::empty();
+        wa.post_graphs = vec![red.into(), absent.into()];
+        wa.post_params = [(red.into(),params(0.1)),(absent.into(),params(0.5))].into_iter().collect();
+        let mut wb = SceneData::empty();
+        wb.post_graphs = vec![blue.into()];
+        wb.post_params.insert(blue.into(),params(0.8));
+        let mut world = World::from_scene(&SceneData::empty());
+        let mut session = test_session();
+        // Mirrors the merged GPU/asset world after additive load: only these
+        // two UIDs resolved. No file IO is allowed to be needed by tab selection.
+        for (uid,key) in [(501,red),(502,blue)] {
+            let g = graphon_render::ShaderGraph::from_gsg_str("version: 1\nkind: post\nname: qa\nnodes:\n  - id: 1\n    pos: [0.0,0.0]\n    kind: post-output\n").unwrap();
+            world.shader_graphs.insert(uid,g);
+            world.shader_graph_paths.insert(uid,key.trim_start_matches("assets/").into());
+        }
+        world.post_graph_uids = vec![501];
+        world.post_sg_params.insert(501, params(0.1));
+        session.reset_scenes(a.clone(), &wa, &world);
+        let ha = session.active_scene();
+        let hb = session.push_scene(b.clone(), wb.clone(), vec![]);
+        session.push_post_params(&mut world, 501, params(0.3));
+        session.set_active_scene(&mut world,hb);
+        assert_eq!(world.post_graph_uids, [502]);
+        assert_eq!(world.post_sg_params[&502], params(0.8));
+        let count = session.undo.len();
+        session.undo(&mut world); // foreign command remains pending; B unmodified
+        assert_eq!(session.undo.len(),count);
+        assert!(!world.post_sg_params.contains_key(&501));
+        session.set_active_scene(&mut world,ha);
+        session.undo(&mut world);
+        assert_eq!(world.post_sg_params[&501],params(0.1));
+        session.redo(&mut world);
+        assert_eq!(world.post_sg_params[&501],params(0.3));
+        session.set_active_scene(&mut world,hb);
+        world.post.order = PostEffectOrder::from_effects([PostEffect::Bloom]);
+        session.mark_dirty();
+        assert!(session.save_all_dirty(&mut world));
+        let saved_a = SceneData::load(a,&reg).unwrap();
+        let saved_b = SceneData::load(b,&reg).unwrap();
+        assert_eq!(saved_a.post_graphs,wa.post_graphs,"preserve unresolved reference as well");
+        assert_eq!(saved_a.post_params[absent],params(0.5));
+        assert_eq!(saved_a.post_params[red],params(0.3));
+        assert_eq!(saved_b.post_graphs,wb.post_graphs);
+        assert_eq!(saved_b.post_params,wb.post_params);
+        assert_eq!(saved_b.post_effect_order,world.post.order);
+        session.push_post(&mut world, vec![502,501]);
+        session.set_active_scene(&mut world,ha);
+        session.undo(&mut world);
+        assert_eq!(world.post_graph_uids,[501]);
+        session.set_active_scene(&mut world,hb);
+        session.undo(&mut world);
+        assert_eq!(world.post_graph_uids,[502]);
+        // An intentional removal has a different contract from reordering
+        // HDR stages: it must stay removed across switching and saving.
+        session.push_post(&mut world, vec![]);
+        session.set_active_scene(&mut world, ha);
+        session.set_active_scene(&mut world, hb);
+        assert!(world.post_graph_uids.is_empty());
+        session.save_scene(&world);
+        assert!(SceneData::load(b, &reg).unwrap().post_graphs.is_empty());
+        // A missing file and its authored overrides survive; a deliberately removed
+        // live effect is not saved. Undo after switching tabs restores its exact gain.
+        session.set_active_scene(&mut world, ha);
+        session.push_post(&mut world, vec![]);
+        session.set_active_scene(&mut world, hb);
+        session.set_active_scene(&mut world, ha);
+        session.save_scene(&world);
+        let removed = SceneData::load(a, &reg).unwrap();
+        assert_eq!(removed.post_graphs, [absent]);
+        assert!(!removed.post_params.contains_key(red));
+        assert_eq!(removed.post_params[absent], params(0.5));
+        session.undo(&mut world);
+        assert_eq!(world.post_graph_uids, [501]);
+        assert_eq!(world.post_sg_params[&501], params(0.3));
+        session.set_active_scene(&mut world, hb);
+        session.redo(&mut world);
+        assert!(world.post_graph_uids.is_empty(), "wrong scene cannot replay A's edit");
+        session.set_active_scene(&mut world, ha);
+        session.redo(&mut world);
+        assert!(world.post_graph_uids.is_empty());
+        assert!(!world.post_sg_params.contains_key(&501));
+        // Additive asset residency changes after A is active, with no stack edit.
+        // Saving A must retain the formerly missing path and its exact overrides.
+        let g = world.shader_graphs[&502].clone();
+        world.shader_graphs.insert(777, g);
+        world.shader_graph_paths.insert(777, absent.trim_start_matches("assets/").into());
+        assert!(!world.post_graph_uids.contains(&777));
+        session.set_active_scene(&mut world, hb);
+        session.set_active_scene(&mut world, ha);
+        assert_eq!(world.post_graph_uids, [777]);
+        assert_eq!(world.post_sg_params[&777], params(0.5));
+        session.save_scene(&world);
+        let late = SceneData::load(a, &reg).unwrap();
+        assert_eq!(late.post_graphs, [absent]);
+        assert_eq!(late.post_params[absent], params(0.5));
+        for path in paths { std::fs::remove_file(path).unwrap(); }
+        let _ = std::fs::remove_dir(root);
+    }
 
     /// Путь к .ges в репозитории (CWD тестов — crates/graphon_app).
     fn repo_scene(name: &str) -> String {
@@ -875,8 +1054,9 @@ mod tests {
 
         // Контентная команда помечает грязным.
         session.push(Command::PostStack {
-            before: vec![],
-            after: vec![7],
+            owner: session.active_scene(),
+            before: vec![].into(),
+            after: vec![7].into(),
         });
         assert!(session.is_dirty(), "push контентной команды — грязно");
 
@@ -1128,8 +1308,9 @@ mod tests {
         let active_a = session.active_scene();
 
         session.push(crate::editor::undo::Command::PostStack {
-            before: vec![],
-            after: vec![7],
+            owner: session.active_scene(),
+            before: vec![].into(),
+            after: vec![7].into(),
         });
         assert!(!session.undo.is_empty());
 
@@ -1179,7 +1360,7 @@ mod tests {
         session.load_scene_additive(&mut world, path_b.to_str().unwrap());
         let handle_b = session.scenes[1].handle;
 
-        session.set_active_scene(handle_b);
+        session.set_active_scene(&mut world, handle_b);
         session.mark_dirty();
         session.close_scene(&mut world, handle_b);
         assert!(
@@ -1305,8 +1486,9 @@ mod tests {
         assert!(!session.is_dirty(), ".gsg — посторонний ассет");
         session.push(Command::Batch {
             cmds: vec![Command::PostStack {
-                before: vec![],
-                after: vec![3],
+                owner: session.active_scene(),
+                before: vec![].into(),
+                after: vec![3].into(),
             }],
         });
         assert!(session.is_dirty(), "batch с контентной командой — грязно");
@@ -1330,6 +1512,23 @@ mod tests {
             "путь сцены в реестре не подменён"
         );
         assert!(session.sequence_editor.preview, "превью не снято молча");
+    }
+
+    #[test]
+    fn post_order_save_all_rejects_an_unnamed_inactive_scene_in_preview() {
+        let scene = SceneData::empty();
+        let mut world = World::from_scene(&scene);
+        let mut session = test_session();
+        session.reset_scenes("clean-named-A.ges".into(), &scene, &world);
+        let active = session.active_scene();
+        let other = session.push_scene(String::new(), SceneData::empty(), vec![]);
+        let idx = session.scene_index(other).unwrap();
+        session.scenes[idx].dirty = true;
+        session.sequence_editor.preview = true;
+        assert!(!session.save_all_dirty(&mut world));
+        assert_eq!(session.active_scene(), active);
+        assert!(session.scenes[idx].dirty);
+        assert!(session.scenes[idx].path.is_empty());
     }
 
     /// C1: save_all_dirty при превью не пишет грязную активную сцену:

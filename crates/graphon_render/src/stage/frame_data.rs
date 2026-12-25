@@ -191,6 +191,7 @@ pub struct FrameContext<'a, E = CommandEncoder> {
     /// Сайд-эффекты диапазона (см. [`RangeSideEffects`]).
     pub(crate) side_effects: RangeSideEffects,
     pub snapshot: &'a RenderSnapshot,
+    pub(crate) post_plan: &'a crate::post_chain::PostFramePlan,
     /// Очередь устройства: пасс ui_overlay пишет дельты атласа и VB/IB
     /// (write_texture/write_buffer вне render-pass'а).
     pub queue: &'a wgpu::Queue,
@@ -653,19 +654,17 @@ pub fn default_stages() -> Vec<Stage> {
             name: "path_trace",
             run: crate::passes::pathtrace::run,
         },
-        // Шейдер-графы пост-обработки (SG4): цепочка fullscreen-пассов над
-        // HDR до тонмапа; последний пишет light_buffer — composite как раньше.
+        // Stable profiler IDs/default order; PostFramePlan permutes these HDR slots.
         Stage {
             name: "shader_post",
             run: crate::passes::post::run_shader_post,
         },
-        // DoF v1 (Beautify): CoC-размытие выхода TAA (readback через post_a).
+        // CoC blur writes the next HDR scratch surface, never temporal history.
         Stage {
             name: "dof",
             run: crate::passes::dof::run,
         },
-        // Bloom (Beautify): пирамида из выхода TAA/шейдер-графов, адд —
-        // в композите до тонмапа.
+        // The down/up pyramid is one movable tap; additive composition is deferred.
         Stage {
             name: "bloom_down",
             run: crate::passes::bloom::run_down,

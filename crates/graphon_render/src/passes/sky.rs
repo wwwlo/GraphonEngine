@@ -21,6 +21,10 @@ pub(crate) struct SkyDependencies {
 
 impl SkyDependencies {
     pub(crate) fn of(wgsl: &str) -> Self {
+        Self::of_entry(wgsl, "fs_sky_graph")
+    }
+
+    pub(crate) fn of_entry(wgsl: &str, entry: &str) -> Self {
         let Ok(mut module) = naga::front::wgsl::parse_str(wgsl) else {
             return Self {
                 frame: true,
@@ -31,7 +35,7 @@ impl SkyDependencies {
         };
         module
             .entry_points
-            .retain(|entry| entry.name == "fs_sky_graph");
+            .retain(|ep| ep.name == entry);
         // Drop the fullscreen vertex entry and unrelated common.wgsl helpers.
         naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
         let mut deps = Self::default();
@@ -134,8 +138,8 @@ pub fn run_bake(ctx: &mut FrameContext) {
     pass.set_bind_group(
         1,
         ctx.resources.post_group(
-            if plan.scene_history && (ctx.scene_changed || ctx.frame_index == 0) {
-                4 // immutable black instead of the previous world's TAA
+            if plan.scene_history && (ctx.scene_changed || ctx.frame_index == 0 || ctx.post_plan.invalidate_pre_history) {
+                4 // immutable black, never a previous world or incompatible Before TAA stack
             } else {
                 1 - (ctx.frame_index as usize & 1) // previous, not current output
             },

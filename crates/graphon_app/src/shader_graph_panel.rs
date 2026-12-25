@@ -41,6 +41,8 @@ const SHADER_SPEC: DockSpec = DockSpec {
 mod arrange;
 #[cfg(test)]
 mod blackboard_tests;
+#[cfg(test)]
+mod post_stage_tests;
 mod state;
 #[cfg(test)]
 mod tests;

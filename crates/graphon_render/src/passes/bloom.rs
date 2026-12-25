@@ -1,6 +1,6 @@
 //! `bloom_down`, `bloom_up` — bloom пирамидой (пост-стек Beautify).
 //!
-//! Даунсемпл BLOOM_DOWN_LEVELS уровней (½…1/32) из выхода TAA с bright-pass
+//! Даунсемпл BLOOM_DOWN_LEVELS уровней (½…1/32) из выбранного HDR с bright-pass
 //! на первом, затем прогрессивный tent-апсемпл BLOOM_UP_LEVELS уровней с
 //! ре-аддом слоёв; финальный up (½-res) читает композит и аддит до тонмапа.
 //! Интенсивность 0 — стадии пропускают (приём тумана: выключенный эффект не
@@ -14,17 +14,17 @@ pub fn run_down(ctx: &mut FrameContext) {
         ctx.note_skip("Bloom выключен (интенсивность 0)");
         return;
     }
-    let parity = (ctx.frame_index % 2) as usize;
+    let input = ctx.post_plan.input(crate::snapshot::PostEffect::Bloom).binding(ctx.frame_index);
     for i in 0..BLOOM_DOWN_LEVELS {
         // Метка пасса и его пара таймстампов — одной строкой (см.
         // FrameContext::gpu_stamp), порядок note_pass больше не важен.
         let stamp = ctx.gpu_stamp(format!("bloom down {i}"));
-        // Уровень 0 читает выход TAA по паритету (как композит), далее —
+        // Уровень 0 читает HDR на позиции Bloom в стеке, далее —
         // предыдущий мип.
         let target = &ctx.resources.rt.bloom_down[i];
         let group = ctx
             .resources
-            .bloom_down_group(if i == 0 { parity } else { i + 1 });
+            .bloom_down_group(if i == 0 { input } else { i + 3 });
         let pipeline = if i == 0 {
             &ctx.resources.bloom_down0_pipeline
         } else {

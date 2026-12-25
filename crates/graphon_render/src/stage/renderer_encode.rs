@@ -244,6 +244,7 @@ fn plan_material_geometry(
 /// кадра запрещены — пассы копят их в [`RangeSideEffects`].
 pub(crate) struct RangeEncoder<'a> {
     stages: &'a [Stage],
+    post_plan: &'a crate::post_chain::PostFramePlan,
     resources: &'a FrameResources,
     frame_index: u64,
     shadow_point_faces: usize,
@@ -297,6 +298,7 @@ impl RangeEncoder<'_> {
         let mut ctx = FrameContext {
             encoder,
             resources: self.resources,
+            post_plan: self.post_plan,
             side_effects: RangeSideEffects::default(),
             snapshot,
             queue,
@@ -335,7 +337,8 @@ impl RangeEncoder<'_> {
             ctx.report
                 .end_stage(started.elapsed().as_secs_f32() * 1000.0);
         }
-        for stage_idx in range {
+        for slot in range {
+            let stage_idx = self.post_plan.slots.stage(slot);
             let stage = &self.stages[stage_idx];
             ctx.report.begin_stage(stage_idx);
             if let Some(reason) = plan.skips.get(stage_idx).copied().flatten() {
@@ -375,6 +378,7 @@ impl RangeEncoder<'_> {
         if prepare_dither {
             ctx.report.begin_stage(last);
             let started = Instant::now();
+            crate::passes::post::run_before_taa(&mut ctx);
             self.resources
                 .rt
                 .dither_camera
@@ -473,6 +477,7 @@ impl RangeEncoder<'_> {
         let mut ctx = FrameContext::<wgpu::ComputeCommandEncoder> {
             encoder: &mut encoder,
             resources: self.resources,
+            post_plan: self.post_plan,
             side_effects: RangeSideEffects::default(),
             snapshot,
             queue,
@@ -495,7 +500,8 @@ impl RangeEncoder<'_> {
                 None
             },
         };
-        for stage_idx in range {
+        for slot in range {
+            let stage_idx = self.post_plan.slots.stage(slot);
             let stage = &self.stages[stage_idx];
             ctx.report.begin_stage(stage_idx);
             if self.dither_async {
@@ -2459,7 +2465,7 @@ impl Renderer {
             let p = resources::MAX_GRAPH_DRAWS + i;
             pages[p * page_floats..p * page_floats + page_floats].copy_from_slice(&g.params_page);
         }
-        // Sky-граф: последняя страница пост-региона (одна, оверрайдов нет).
+        // Sky has its own page, after the post and compute regions.
         if let Some(g) = &snapshot.sky_graph {
             let p = resources::SG_SKY_PARAM_PAGE;
             pages[p * page_floats..p * page_floats + page_floats].copy_from_slice(&g.params_page);
@@ -2952,9 +2958,10 @@ impl Renderer {
     /// Неизменяемый срез рендерера для кодирования диапазона стадий (этап 4):
     /// всё, что нужно пассам, кроме частей, не являющихся `Sync` (в `GpuTimer`
     /// живёт `mpsc::Receiver`). Диапазоны делят срез по ссылке.
-    pub(crate) fn range_encoder(&self, gpu_active: bool) -> RangeEncoder<'_> {
+    pub(crate) fn range_encoder<'a>(&'a self, gpu_active: bool, post_plan: &'a crate::post_chain::PostFramePlan) -> RangeEncoder<'a> {
         RangeEncoder {
             stages: &self.stages,
+            post_plan,
             resources: &self.resources,
             frame_index: self.frame_index,
             shadow_point_faces: self.shadow_point_faces,
@@ -2989,6 +2996,7 @@ impl Renderer {
         internal_size: (u32, u32),
         render_scale: f32,
         scene_changed: bool,
+        reset_post_history: bool,
         plan: &EncodePlan,
         schedule: Option<&FrameSchedule>,
         compute: Option<&wgpu::ComputeQueue>,
@@ -3042,6 +3050,12 @@ impl Renderer {
                         .is_some_and(|index| plan.skips[index].is_none())
                 });
 
+        let post_plan = crate::post_chain::PostFramePlan::new(
+            &self.stages, &plan.skips, snapshot, &self.resources, reset_post_history,
+        );
+        crate::resources::dither_camera::DitherCamera::bind(
+            &mut self.resources, device, self.frame_index, !post_plan.before_taa.is_empty()
+        );
         let mut encoded: Vec<EncodedRange> = Vec::with_capacity(plan.len());
         // Таймерный хвост отдельным буфером — только у параллельного энкода:
         // курсор пар финален лишь после join всех диапазонов.
@@ -3056,7 +3070,7 @@ impl Renderer {
             debug_assert!(compute_range.is_none());
             let ranges = &plan.ranges;
             let (results, spawn_ms, join_ms) = {
-                let renderer = self.range_encoder(gpu_active);
+                let renderer = self.range_encoder(gpu_active, &post_plan);
                 let view = &renderer;
                 std::thread::scope(|scope| {
                     // Первый диапазон кодирует сам рендер-поток — он не простаивает.
@@ -3162,7 +3176,7 @@ impl Renderer {
             for (i, range) in plan.ranges.iter().enumerate() {
                 // Native compute-сегмент: отдельный ComputeCommandEncoder.
                 if Some(i) == compute_range {
-                    let mut renderer = self.range_encoder(gpu_active);
+                    let mut renderer = self.range_encoder(gpu_active, &post_plan);
                     renderer.contact_async = contact_async;
                     renderer.dither_async = dither_async;
                     renderer.compute_timestamps =
@@ -3202,7 +3216,7 @@ impl Renderer {
                     }
                 }
                 let stage_loop_start = Instant::now();
-                let mut renderer = self.range_encoder(gpu_active);
+                let mut renderer = self.range_encoder(gpu_active, &post_plan);
                 renderer.contact_async = contact_async;
                 renderer.dither_async = dither_async;
                 let (report, effects) = renderer.encode_stage_range(
@@ -3277,8 +3291,9 @@ impl Renderer {
             self.stages.len(),
         );
         for (range, encoded) in plan.ranges.iter().zip(encoded.iter()) {
-            report.merge_range(encoded.report(), range.clone());
+            report.merge_stages(encoded.report(), range.clone().map(|slot| post_plan.slots.stage(slot)));
         }
+        report.post_effect_order = post_plan.order;
         report.profiler_stream_id = self.profiler_stream_id;
         let context = report
             .webray_context

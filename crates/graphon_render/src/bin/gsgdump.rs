@@ -91,6 +91,7 @@ fn demo() -> ShaderGraph {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: graphon_render::shader_graph::SgRenderState::default(),
         probe: None,
     }
@@ -126,6 +127,7 @@ fn demo_glass() -> ShaderGraph {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: graphon_render::shader_graph::SgRenderState::default(),
         probe: None,
     }
@@ -171,6 +173,7 @@ fn demo_post() -> ShaderGraph {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: graphon_render::shader_graph::SgRenderState::default(),
         probe: None,
     }
@@ -262,6 +265,7 @@ fn demo_loop_post() -> ShaderGraph {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: graphon_render::shader_graph::SgRenderState::default(),
         probe: None,
     }
@@ -424,6 +428,7 @@ fn demo_toon() -> ShaderGraph {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: graphon_render::shader_graph::SgRenderState::default(),
         probe: None,
     }
@@ -462,6 +467,7 @@ fn demo_compute() -> ShaderGraph {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: graphon_render::shader_graph::SgRenderState::default(),
         probe: None,
     }

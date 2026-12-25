@@ -20,6 +20,7 @@ fn triplanar_like_fn(scale: f32) -> ShaderGraph {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     g.nodes.push(SgNode::new(
@@ -422,6 +423,7 @@ fn sg19_fn_resource_pins_sampler_layer_end_to_end() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     fn_g.nodes = vec![
@@ -599,6 +601,7 @@ fn sg19_fn_mat4_chain_through_multiply() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     b.nodes = vec![
@@ -652,6 +655,7 @@ fn sg19_fn_mat4_chain_through_multiply() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     a.nodes = vec![
@@ -815,6 +819,7 @@ fn sg19_fn_sampler_into_value_port_rejected() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     fn_g.nodes = vec![
@@ -911,6 +916,7 @@ fn sg19_fn_chain_depth_limit_is_clear_error() {
             probe: None,
             structs: Vec::new(),
             subgraphs: Vec::new(),
+            post_stage: Default::default(),
             render_state: SgRenderState::default(),
         };
         g.nodes.push(SgNode::new(
@@ -1006,6 +1012,7 @@ fn sg19_structure_key_hashes_fn_body() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     fn_g.nodes.push(SgNode::new(
@@ -1090,6 +1097,7 @@ fn sg19_fn_handle_return_rejected() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     fn_g.nodes = vec![SgNode::new(
@@ -1122,6 +1130,7 @@ fn sg19_fn_handle_return_rejected() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     cons.nodes = vec![
@@ -1230,6 +1239,7 @@ fn fn_shell(name: &str) -> ShaderGraph {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     }
 }
@@ -1705,6 +1715,7 @@ fn sg19_function_call_in_compute_codegen_validates() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     f.nodes.push(SgNode::new(
@@ -1806,6 +1817,7 @@ fn sg19_fn_body_compute_node_for_compute_host() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     f.nodes.push(SgNode::new(
@@ -1901,6 +1913,7 @@ fn sg19_fn_body_screensize_follows_host_class() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     f.nodes
@@ -2017,6 +2030,7 @@ fn sg19_fn_body_fragment_node_rejected_for_compute_host() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     f.nodes.push(SgNode::new(
@@ -2110,6 +2124,7 @@ fn sg19_fn_body_compute_node_rejected_for_surface_host() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     f.nodes.push(SgNode::new(
@@ -2232,6 +2247,7 @@ fn sg19_nested_loops_via_function_surface() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     f.nodes.push(SgNode::new(
@@ -2378,6 +2394,7 @@ fn sg19_nested_loops_via_function_post() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     f.nodes.push(SgNode::new(
@@ -2509,6 +2526,7 @@ fn sg19_nested_loops_via_function_compute() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     f.nodes.push(SgNode::new(
@@ -2647,6 +2665,7 @@ fn sg19_fn_chain_with_loops() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     b.nodes.push(SgNode::new(
@@ -2708,6 +2727,7 @@ fn sg19_fn_chain_with_loops() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     a.nodes.push(SgNode::new(
@@ -2883,6 +2903,7 @@ fn sg19_fn_body_loop_prev_leak_rejected() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     f.nodes.push(SgNode::new(
@@ -3023,6 +3044,7 @@ fn sg19_multi_output_function_uses_struct() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };

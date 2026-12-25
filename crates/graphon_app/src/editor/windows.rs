@@ -5,6 +5,9 @@
 
 use super::*;
 
+mod post_order;
+mod post_materials;
+
 use graphon_gfx::{OutputDepth, VSync};
 use graphon_render::raytracing::RayTracingBackend;
 
@@ -903,6 +906,8 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
         .id_salt("post_effects")
         .default_open(true)
         .show(ui, |ui| {
+            post_order::controls(ui, world, session);
+            post_materials::controls(ui, world, session);
             ui.checkbox(&mut world.bloom_enabled, "Bloom");
             ui.checkbox(&mut world.dof_enabled, "DoF (размытие глубиной)");
             // Слайдер на своей строке: в узком доке после чекбокса ширины
@@ -1427,111 +1432,6 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
     {
         world.exposure = expo;
         world.touch();
-    }
-    // Пост-цепочка (SG7c): состав и порядок до тонмапа.
-    // Пополнение — контекст-меню тайла .gsg в браузере.
-    let names: Vec<String> = world
-        .post_graph_uids
-        .iter()
-        .map(|uid| {
-            world
-                .shader_graphs
-                .get(uid)
-                .map(|g| g.name.clone())
-                .unwrap_or_else(|| format!("uid {uid}"))
-        })
-        .collect();
-    let mut new_chain: Option<Vec<u64>> = None;
-    for i in 0..world.post_graph_uids.len() {
-        ui.horizontal(|ui| {
-            let up = ui.add_enabled(i > 0, egui::Button::new("▲")).clicked();
-            let down = ui
-                .add_enabled(i + 1 < world.post_graph_uids.len(), egui::Button::new("▼"))
-                .clicked();
-            if ui.button("✕").on_hover_text("Убрать из цепочки").clicked() {
-                let mut c = world.post_graph_uids.clone();
-                c.remove(i);
-                new_chain = Some(c);
-            }
-            ui.label(format!("{}. {}", i + 1, names[i]));
-            // Порядок правится после цикла (world занят).
-            if up || down {
-                let mut c = world.post_graph_uids.clone();
-                let j = if up { i - 1 } else { i + 1 };
-                c.swap(i, j);
-                new_chain = Some(c);
-            }
-        });
-        // Параметры пост-графа (SG9): свёрнутый список виджетов поверх
-        // дефолтов; правки — Command::PostParams (undo-слияние).
-        let uid = world.post_graph_uids[i];
-        let decl: Vec<graphon_render::shader_graph::SgParam> = world
-            .shader_graphs
-            .get(&uid)
-            .map(|g| g.params.iter().filter(|p| p.exposed).cloned().collect())
-            .unwrap_or_default();
-        if !decl.is_empty() {
-            use graphon_render::shader_graph::SgParamValue;
-            let mut current = world.post_sg_params.get(&uid).cloned().unwrap_or_default();
-            let mut after: Option<BTreeMap<String, SgParamValue>> = None;
-            egui::CollapsingHeader::new(format!("   параметры ({})", decl.len()))
-                .id_salt(("post_params", uid))
-                .default_open(false)
-                .show(ui, |ui| {
-                    for p in &decl {
-                        let overridden = current.contains_key(&p.name);
-                        let mut value = current
-                            .get(&p.name)
-                            .cloned()
-                            .unwrap_or_else(|| p.default.clone());
-                        let mut edit: Option<SgParamValue> = None;
-                        let mut reset = false;
-                        ui.horizontal(|ui| {
-                            ui.monospace(
-                                egui::RichText::new(if overridden { "•" } else { " " }).small(),
-                            );
-                            ui.label(&p.name);
-                            // SG22b: общий редактор значений (все типы + слайдер).
-                            if crate::sg_blackboard::param_value_ui(
-                                ui,
-                                egui::Id::new("post_param").with(uid).with(&p.name),
-                                &mut value,
-                                Some(world),
-                                p.range,
-                                false,
-                                p.options.as_deref(),
-                                false,
-                            ) {
-                                edit = Some(value.clone());
-                            }
-                            if overridden && ui.small_button("сброс").clicked() {
-                                reset = true;
-                            }
-                        });
-                        if let Some(v) = edit {
-                            current.insert(p.name.clone(), v);
-                            after = Some(current.clone());
-                        }
-                        if reset {
-                            current.remove(&p.name);
-                            after = Some(current.clone());
-                        }
-                    }
-                });
-            if let Some(a) = after {
-                session.push_post_params(world, uid, a);
-            }
-        }
-    }
-    if world.post_graph_uids.is_empty() {
-        ui.label("пусто — ПКМ по .gsg в браузере → «В цепочку пост-эффектов»");
-    }
-    if let Some(after) = new_chain {
-        session.push_post(world, after);
-    }
-    if ui.button("Очистить пост-цепочку").clicked() && !world.post_graph_uids.is_empty()
-    {
-        session.push_post(world, Vec::new());
     }
     if ui
         .button(format!("Непрямое: {} (G)", world.gi_mode.name_ru()))

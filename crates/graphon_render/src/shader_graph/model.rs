@@ -2935,11 +2935,34 @@ impl SgProbe {
     }
 }
 
+/// Color domain and insertion point of a scene-global Post material.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PostStage {
+    /// Linear scene color; the effect participates in temporal accumulation.
+    BeforeTaa,
+    /// Linear HDR stack, before the display transform (legacy behavior).
+    #[default]
+    HdrStack,
+    /// Display color after tonemapping and before final AA / sharpening.
+    BeforeFinalAa,
+}
+
+impl PostStage {
+    pub const ALL: [Self; 3] = [Self::BeforeTaa, Self::HdrStack, Self::BeforeFinalAa];
+
+    fn is_default(&self) -> bool {
+        *self == Self::HdrStack
+    }
+}
+
 /// Шейдер-граф как ассет .gsg.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ShaderGraph {
     pub version: u32,
     pub kind: SgKind,
+    #[serde(default, skip_serializing_if = "PostStage::is_default")]
+    pub post_stage: PostStage,
     #[serde(default)]
     pub name: String,
     /// Именованные параметры (SG8): узлы Param* читают их значения из
@@ -3181,6 +3204,7 @@ impl ShaderGraph {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
+            post_stage: Default::default(),
             render_state: SgRenderState::default(),
             probe: None,
         }
@@ -3226,6 +3250,7 @@ impl ShaderGraph {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
+            post_stage: Default::default(),
             render_state: SgRenderState::default(),
             probe: None,
         }
@@ -3294,6 +3319,7 @@ impl ShaderGraph {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
+            post_stage: Default::default(),
             render_state: SgRenderState::default(),
             probe: None,
         }
@@ -3882,6 +3908,7 @@ impl ShaderGraph {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
+            post_stage: Default::default(),
             render_state: SgRenderState::default(),
             probe: None,
         }

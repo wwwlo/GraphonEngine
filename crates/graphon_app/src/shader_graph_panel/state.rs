@@ -19,6 +19,7 @@ pub struct PanelState {
     /// Состояние растеризации (SG27f): cull/zwrite (Surface), +blend
     /// (Glass) — настройки графа, как Target Settings в Unity SG.
     pub render_state: shader_graph::SgRenderState,
+    pub post_stage: shader_graph::PostStage,
     /// Настройки пробы экрана (SG50, Glass): None — дефолты шаблона.
     pub probe: Option<shader_graph::SgProbe>,
     /// Параметры графа (SG8): таблица редактируется тулбаром панели,
@@ -270,6 +271,7 @@ impl Default for PanelState {
             loaded_mtime: None,
             dirty: false,
             conflict: false,
+            post_stage: Default::default(),
             render_state: shader_graph::SgRenderState::default(),
             probe: None,
             clipboard: None,
@@ -341,6 +343,7 @@ impl PanelState {
         self.name = g.name.clone();
         self.kind = g.kind;
         self.render_state = g.render_state;
+        self.post_stage = g.post_stage;
         self.probe = g.probe;
         self.params = g.params.clone();
         self.consts = g.consts.clone();
@@ -1055,6 +1058,7 @@ impl PanelState {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
+            post_stage: if self.kind == SgKind::Post { self.post_stage } else { Default::default() },
             render_state: self.render_state,
             probe: self.probe,
         };

@@ -51,8 +51,8 @@ pub const CLUSTER_BUFFER_SIZE: u64 =
 /// числа уровней в одном месте больше не ломает остальные.
 pub const BLOOM_DOWN_LEVELS: usize = 5;
 pub const BLOOM_UP_LEVELS: usize = 4;
-/// Бинд-групп down: по одной на пасс + 2 на вход TAA по паритету кадра.
-pub const BLOOM_DOWN_GROUPS: usize = BLOOM_DOWN_LEVELS + 1;
+/// Четыре варианта входа первого down плюс один вход на каждый следующий уровень.
+pub const BLOOM_DOWN_GROUPS: usize = BLOOM_DOWN_LEVELS + 3;
 /// Прокси сцены для GI-фолбэка: заголовок + сферы + OBB + узлы BVH (фаза 5).
 /// Буфер растёт динамически — см. `ensure_gi_proxy_capacity`.
 pub const GI_PROXY_BUFFER_SIZE: u64 = 8192;
@@ -193,7 +193,7 @@ pub const MAX_SG_COMPUTE_STACK: usize = 8;
 /// База страниц параметров теневых SG-бакетов (per-графный срез альфы в
 /// тенях): за surface/glass-слотами, пост-цепочкой и compute-стеком.
 pub const SG_SHADOW_PARAM_BASE: usize =
-    MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES + MAX_SG_COMPUTE_STACK;
+    SG_SKY_PARAM_PAGE + 1;
 /// Particle-страницы: по одной на систему, после теневого региона.
 pub const SG_PARTICLE_PARAM_BASE: usize = SG_SHADOW_PARAM_BASE + MAX_SHADOW_GRAPH_DRAWS;
 /// Страницы MaterialPass — после particle-страниц.
@@ -205,9 +205,8 @@ pub const MAX_SHADOW_GRAPH_DRAWS: usize = MAX_GRAPH_DRAWS;
 /// Всего страниц буфера параметров графов (страница = SG_PAGE_ROWS × vec4,
 /// см. shader_graph::SG_PARAMS_PAGE_FLOATS).
 pub const SG_PARAMS_PAGES: usize = SG_MATERIAL_PASS_PARAM_BASE + MAX_MATERIAL_PASS_DRAWS;
-/// Страница параметров sky-графа: последняя из пост-региона (compute-стек
-/// начинается со следующей — коллизий нет).
-pub const SG_SKY_PARAM_PAGE: usize = MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES - 1;
+/// Sky must not alias either the last Post graph or the first compute graph.
+pub const SG_SKY_PARAM_PAGE: usize = MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES + MAX_SG_COMPUTE_STACK;
 /// Разрешение equirect-бейка sky-графа.
 pub const SKY_BAKE_WIDTH: u32 = 2048;
 pub const SKY_BAKE_HEIGHT: u32 = 1024;

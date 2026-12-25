@@ -108,6 +108,7 @@ fn glass_graph_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -153,6 +154,7 @@ fn glass_graph_for(
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe,
     }

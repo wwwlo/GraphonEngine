@@ -2484,10 +2484,14 @@ pub(crate) fn asset_context_menu(
             ui.close();
         }
         // Пост-цепочка (SG7c): .gsg класса Post — в fullscreen-стек сцены.
-        if kind == AssetKind::ShaderGraph
+        if matches!(kind, AssetKind::ShaderGraph | AssetKind::ShaderCode)
             && ui
-                .button("В цепочку пост-эффектов")
-                .on_hover_text("Добавить .gsg в пост-стек сцены (до тонмапа; undo — Ctrl+Z)")
+                .add_enabled(
+                    !world.playing && !session.sequence_editor.preview && world.post_graph_uids.len() < graphon_render::resources::SG_POST_PARAM_PAGES,
+                    egui::Button::new("В цепочку пост-эффектов"),
+                )
+                .on_disabled_hover_text("Недоступно в Play, в предпросмотре или при заполненной цепочке.")
+                .on_hover_text("Добавить Post-материал в глобальный стек сцены; отмена — Ctrl+Z")
                 .clicked()
         {
             session.add_post_graph(world, rel);

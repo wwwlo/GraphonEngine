@@ -1,6 +1,7 @@
 //! Тесты stage: pt_scene_tests (ключи сцен) + tests_41c (блоки кастомных параметров) (этап R6: механический вынос без изменения логики).
 
 mod ibl_bake;
+mod post_chain_acceptance;
 mod proxy_bvh;
 mod ycocg_switch;
 mod transparency_debug;

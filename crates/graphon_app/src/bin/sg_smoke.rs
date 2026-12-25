@@ -87,6 +87,7 @@ fn register_red_surface_demo(world: &mut World) -> u64 {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: graphon_render::shader_graph::SgRenderState::default(),
         probe: None,
     };

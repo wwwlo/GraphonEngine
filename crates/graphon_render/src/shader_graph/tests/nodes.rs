@@ -51,6 +51,7 @@ fn sg13a_math_nodes_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -118,6 +119,7 @@ fn sg26a_uv_nodes_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -201,6 +203,7 @@ fn sg26c_misc_nodes_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -248,6 +251,7 @@ fn sg26b_screen_geometry_nodes_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -305,6 +309,7 @@ fn sg26d_gradient_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -388,6 +393,7 @@ fn sg13b_logic_nodes_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -435,6 +441,7 @@ fn sg13b_any_on_scalar_bool_is_error() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -496,6 +503,7 @@ fn sg13c_vector_nodes_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -540,6 +548,7 @@ fn sg13c_bad_swizzle_is_error() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -599,6 +608,7 @@ fn sg13d_frame_texture_nodes_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -656,6 +666,7 @@ fn sg13e_engine_helper_nodes_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -689,6 +700,7 @@ fn sg13e_engine_helper_nodes_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -737,6 +749,7 @@ fn sg13f_derivative_and_luminance_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -801,6 +814,7 @@ fn sg46_triplanar_codegen_validates() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let missing = bake_textures(
@@ -890,6 +904,7 @@ fn sg46b_triplanar_mip_modes_emit_helpers() {
             probe: None,
             structs: Vec::new(),
             subgraphs: Vec::new(),
+            post_stage: Default::default(),
             render_state: SgRenderState::default(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -961,6 +976,7 @@ fn sg46c_texture_channel_outputs() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -1034,6 +1050,7 @@ fn sg46e_tex_type_space_codegen() {
             probe: None,
             structs: Vec::new(),
             subgraphs: Vec::new(),
+            post_stage: Default::default(),
             render_state: SgRenderState::default(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -1074,6 +1091,7 @@ fn sg46e_tex_type_space_codegen() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -1157,6 +1175,7 @@ fn sg46e_bake_normal_uses_data_library() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let missing = bake_textures(
@@ -1236,6 +1255,7 @@ fn sample_normal_feeds_tbn_epilogue() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -1309,6 +1329,7 @@ fn math_nodes_codegen() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -1359,6 +1380,7 @@ fn tangent_normal_to_world_node() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -1434,6 +1456,7 @@ fn static_switch_dead_branch_not_emitted() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -1946,6 +1969,7 @@ fn sg27g_varyings_surface_only() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -2000,6 +2024,7 @@ fn sg43_normal_family_codegen_validates() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -2079,6 +2104,7 @@ fn sg44_color_family_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -2156,6 +2182,7 @@ fn sg45_shape_family_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -2212,6 +2239,7 @@ fn sg9x_planar_reflection_glass_scope_codegen() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
@@ -2274,6 +2302,7 @@ fn sg9x_planar_reflection_surface_scope_codegen() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -2383,6 +2412,7 @@ fn sg9x_planar_reflection_roughness_codegen() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();

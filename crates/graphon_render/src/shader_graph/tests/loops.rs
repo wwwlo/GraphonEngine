@@ -51,6 +51,7 @@ fn loop_node_folds_point_lights() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -108,6 +109,7 @@ fn loop_min_fold_and_splat() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -162,6 +164,7 @@ fn loop_body_leak_is_error() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -223,6 +226,7 @@ fn loop_index_leak_is_error() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -297,6 +301,7 @@ fn nested_loop_codegen() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -377,6 +382,7 @@ fn nested_loop_ancestor_prev_index_in_body() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -449,6 +455,7 @@ fn nested_loop_outer_out_in_inner_body() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     assert_eq!(
@@ -520,6 +527,7 @@ fn nested_loop_inner_body_node_consumed_in_outer_scope() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     assert_eq!(
@@ -604,6 +612,7 @@ fn nested_loop_siblings_shared_node() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     assert_eq!(
@@ -672,6 +681,7 @@ fn nested_loop_invariant_emitted_once() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -744,6 +754,7 @@ fn nested_loop_count_from_inner_body_is_leak() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     assert_eq!(
@@ -809,6 +820,7 @@ fn nested_loop_prev_to_count_self_edge_is_cycle() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     assert!(matches!(
@@ -879,6 +891,7 @@ fn nested_loop_in_post_graph() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let src = fragment_source(post, Some(&g)).unwrap();
@@ -962,6 +975,7 @@ fn nested_loop_in_compute_graph_breakable_prev() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let src = fragment_source(COMPUTE_WGSL, Some(&g)).unwrap();
@@ -1028,6 +1042,7 @@ fn sg25_loop_shift_registers() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -1104,6 +1119,7 @@ fn sg25_loop_breakable_cont() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -1160,6 +1176,7 @@ fn sg25_loop_prev_leak_is_error() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -1221,6 +1238,7 @@ fn loop_node_in_post_graph_codegen_validates() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let src = fragment_source(post, Some(&g)).unwrap();
@@ -1305,6 +1323,7 @@ fn loop_node_in_compute_graph_breakable_prev() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let src = fragment_source(COMPUTE_WGSL, Some(&g)).unwrap();
@@ -1373,6 +1392,7 @@ fn sg25_yaml_defaults_not_serialized() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -1413,6 +1433,7 @@ fn sg25_loop_count_source_hoisted_from_region() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     f.nodes.push(SgNode::new(

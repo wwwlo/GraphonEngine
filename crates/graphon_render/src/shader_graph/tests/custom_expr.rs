@@ -24,6 +24,7 @@ fn sg19_custom_expr_emits_and_validates() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     fn_g.nodes = vec![
@@ -174,6 +175,7 @@ fn sg19_custom_expr_unknown_placeholder_rejected() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     fn_g.nodes = vec![
@@ -259,6 +261,7 @@ fn sg19_custom_expr_multi_output_emits_and_validates() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     fn_g.nodes = vec![
@@ -559,6 +562,7 @@ fn custom_negative_fn(custom: SgNodeKind) -> ShaderGraph {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     fn_g.nodes = vec![

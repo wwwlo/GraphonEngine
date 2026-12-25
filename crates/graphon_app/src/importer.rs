@@ -85,6 +85,7 @@ fn template_settings() -> GesSettings {
         reflection_probes: Vec::new(),
         exposure: 1.0,
         post_graphs: Vec::new(),
+        post_effect_order: Default::default(),
         post_params: BTreeMap::new(),
     }
 }

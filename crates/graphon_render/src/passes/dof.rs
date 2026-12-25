@@ -1,40 +1,21 @@
-//! `dof` — Depth of Field v1 (Beautify «Blur»).
-//!
-//! Читает выход TAA (после shader_post) + главную глубину, пишет post_a и
-//! возвращает блитом в выход TAA (паттерн readback цепочки SG4 — читать и
-//! писать одну текстуру нельзя). max_coc = 0 → пропуск.
-
+//! Depth of field: sample the current HDR color and depth into independent scratch.
+use crate::snapshot::PostEffect;
 use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 
 pub fn run(ctx: &mut FrameContext) {
-    if ctx.snapshot.post.dof_max_coc <= 0.0 {
+    if !(ctx.snapshot.post.dof_max_coc > 0.0) {
         ctx.note_skip("DoF выключен (max_coc = 0)");
         return;
     }
-    let parity = (ctx.frame_index % 2) as u32;
-    {
-        let stamp = ctx.gpu_stamp("dof");
-        fullscreen_draw(
-            ctx.encoder,
-            &ctx.resources,
-            "dof",
-            &ctx.resources.dof_pipeline,
-            ctx.resources.dof_group(parity),
-            &ctx.resources.rt.post_a,
-            CLEAR_BLACK,
-            stamp,
-        );
-    }
-    // Readback: post_a → выход TAA (штатный блит bgl_blit).
-    let stamp = ctx.gpu_stamp("dof readback");
-    let taa_out = ctx.resources.taa_out_view(parity);
+    let source = ctx.post_plan.input(PostEffect::DepthOfField);
+    let stamp = ctx.gpu_stamp("dof");
     fullscreen_draw(
         ctx.encoder,
-        &ctx.resources,
-        "dof readback",
-        &ctx.resources.post_blit_pipeline,
-        ctx.resources.post_blit_group(),
-        taa_out,
+        ctx.resources,
+        "dof",
+        &ctx.resources.dof_pipeline,
+        ctx.resources.dof_group(source.binding(ctx.frame_index)),
+        source.next_target(&ctx.resources.rt),
         CLEAR_BLACK,
         stamp,
     );

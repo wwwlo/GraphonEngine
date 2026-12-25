@@ -1198,10 +1198,13 @@ pub const DEFAULT_EXPOSURE_KEY: f32 = 0.18;
 /// composite.wgsl — расхождение сломает картинку молча.
 pub const AUTO_EXPOSURE_THRESHOLD: f32 = 0.5;
 
+pub use crate::post_chain::{PostEffect, PostEffectOrder};
+
 /// shaders/composite.wgsl). Все дефолты нейтральны — выключенный эффект не
 /// меняет картинку (приём тумана: сила 0 = passthrough).
 #[derive(Clone, Copy, Debug)]
 pub struct PostSettingsSnapshot {
+    pub order: PostEffectOrder,
     // Bloom (21b): порог с мягким коленом, сила, множитель радиуса.
     pub bloom_threshold: f32,
     pub bloom_knee: f32,
@@ -1286,6 +1289,7 @@ pub const DEFAULT_DLAA_THRESHOLD: f32 = 0.2;
 impl Default for PostSettingsSnapshot {
     fn default() -> Self {
         Self {
+            order: PostEffectOrder::default(),
             bloom_threshold: DEFAULT_BLOOM_THRESHOLD,
             bloom_knee: DEFAULT_BLOOM_KNEE,
             bloom_intensity: DEFAULT_BLOOM_INTENSITY,

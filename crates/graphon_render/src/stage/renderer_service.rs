@@ -173,6 +173,7 @@ pub struct Renderer {
     pub(crate) shadow_ids_written: usize,
     /// view_proj прошлого кадра (с джиттером) для репроекции TAA.
     pub(crate) prev_view_proj: Option<Mat4>,
+    pub(crate) prev_pre_taa_signature: u64,
     /// Позиция камеры прошлого кадра: окклюзионный тест считает глубину
     /// передней точки сферы (самоокклюзия иначе неизбежна на близких
     /// дистанциях — см. cull.wgsl).
@@ -635,6 +636,7 @@ impl Renderer {
             prev_probes: Vec::new(),
             shadow_ids_written: 0,
             prev_view_proj: None,
+            prev_pre_taa_signature: 0,
             prev_camera_pos: None,
             prev_cam_near: None,
             prev_cam_far: None,
@@ -910,6 +912,7 @@ impl Renderer {
         }
         self.frame_index = self.frame_index.saturating_sub(1);
         self.prev_view_proj = None;
+        self.prev_pre_taa_signature = 0;
         self.prev_skin_blocks.clear();
         self.prev_morph_weights.clear();
         self.prev_csm = None;
@@ -2161,6 +2164,10 @@ impl Renderer {
         if self.resources.rt.shadow_denoiser.is_some() && !snapshot.shadows.denoiser.enabled {
             self.prev_csm = None;
         }
+        let pre_taa_signature = crate::post_chain::prepare_pre_taa_signature(
+            device, &mut self.resources, snapshot, &self.stages, &plan.skips,
+        );
+        let reset_post_history = pre_taa_signature != self.prev_pre_taa_signature;
         let dither_active = snapshot.shadows.dithering.strict_camera()
             && self
                 .stages
@@ -2181,7 +2188,7 @@ impl Renderer {
             dither_active,
             snapshot.shadows.dithering,
             self.frame_index,
-            self.prev_view_proj.is_none()
+            self.prev_view_proj.is_none() || reset_post_history
                 || self.prev_cam_near != Some(snapshot.camera.near)
                 || self.prev_cam_far != Some(snapshot.camera.far),
         );
@@ -2205,21 +2212,20 @@ impl Renderer {
             snapshot,
         );
         let prepare_start = Instant::now();
+        let post = plan.post_for_composite(snapshot.post, &self.stages);
         let view_proj = self.prepare_frame_uniforms(
             device,
             queue,
             &mut uploads,
             snapshot,
+            &post,
             internal_size,
             target_size,
             &csm,
             photo,
+            reset_post_history,
         );
-        crate::resources::dither_camera::DitherCamera::bind(
-            &mut self.resources,
-            device,
-            self.frame_index,
-        );
+
         let shadow_denoise_active = self
             .stages
             .iter()
@@ -2382,6 +2388,7 @@ impl Renderer {
             internal_size,
             scale,
             scene_changed,
+            reset_post_history,
             plan,
             schedule,
             compute,
@@ -2440,6 +2447,7 @@ impl Renderer {
                 .map(|d| (d.id, d.model)),
         );
         self.prev_view_proj = Some(view_proj);
+        self.prev_pre_taa_signature = pre_taa_signature;
         self.prev_camera_pos = Some(snapshot.camera.position);
         self.prev_cam_near = Some(snapshot.camera.near);
         self.prev_cam_far = Some(snapshot.camera.far);

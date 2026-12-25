@@ -19,8 +19,11 @@
 
 // These samples exist only after the camera resolve. A zero sample count
 // denotes an unavailable guide, including ordinary opaque pixels.
+// Only authored Before TAA pipelines specialize this constant. Current-frame
+// reconstructed coverage does not exist until temporal reconstruction finishes.
+override sg_pre_taa: bool = false;
 fn sg_dither_coverage(uv: vec2f) -> vec4f {
-    if frame.dither.w < 1.5 { return vec4f(1.0,1.0,0.0,0.0); }
+    if sg_pre_taa || frame.dither.w < 1.5 { return vec4f(1.0,1.0,0.0,0.0); }
     let dims = vec2i(textureDimensions(dither_coverage_tex));
     let p = clamp(vec2i(uv*vec2f(dims)),vec2i(0),dims-1);
     let s = textureLoad(dither_coverage_tex,p,0);
@@ -29,11 +32,11 @@ fn sg_dither_coverage(uv: vec2f) -> vec4f {
 // Post graphs run after reconstruction, so noise here must not alternate.
 fn sg_post_blue_noise_screen(uv: vec2f, channel: f32) -> f32 {
     let t=sg_blue_noise_screen(uv,channel);
-    return select(t,1.0-t,frame.dither.y>0.5 && frame.dither.x>0.5);
+    return select(t,1.0-t,!sg_pre_taa && frame.dither.y>0.5 && frame.dither.x>0.5);
 }
 fn sg_post_blue_noise_position(position: vec3f, scale: f32, channel: f32) -> f32 {
     let t=sg_blue_noise_position(position,scale,channel);
-    return select(t,1.0-t,frame.dither.y>0.5 && frame.dither.x>0.5);
+    return select(t,1.0-t,!sg_pre_taa && frame.dither.y>0.5 && frame.dither.x>0.5);
 }
 
 @fragment

@@ -277,8 +277,7 @@ pub struct RenderTargets {
     /// хранит гамма-значения в не-sRGB формате (ldr_format_of) — читает
     /// blit-стадия (с ручным srgb_decode в шейдере).
     pub intermediate: TextureView,
-    /// Шейдер-графы (SG4): ping-pong цепочки пост-эффектов; последний граф
-    /// пишет light_buffer, эти двое — промежуточные шаги.
+    /// Scene-local HDR working color; post effects only write these two scratch surfaces.
     pub post_a: TextureView,
     pub post_b: TextureView,
     /// DLAA (порт GShade DLAA.fx): копия композита — RGB = цвет в гамме,

@@ -27,6 +27,7 @@ fn custom_lighting_port_and_shading_model() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -72,6 +73,7 @@ fn light_nodes_read_frame_uniform() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -117,6 +119,7 @@ fn shadow_atten_node_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -206,6 +209,7 @@ fn spot_atten_and_point_light_extra_outputs() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -244,6 +248,7 @@ fn forward_source_group2_validates() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let lit = fragment_source_with_group(
@@ -307,6 +312,7 @@ fn forward_shadow_atten_group2_validates() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let lit = fragment_source_with_group(
@@ -371,6 +377,7 @@ fn point_shadow_atten_node_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -411,6 +418,7 @@ fn forward_point_shadow_group2_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -1031,6 +1039,7 @@ fn sg_shadow_alpha_pruning_codegen() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };

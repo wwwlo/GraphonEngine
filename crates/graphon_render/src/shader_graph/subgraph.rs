@@ -531,6 +531,7 @@ mod tests {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+            post_stage: Default::default(),
             render_state: crate::shader_graph::SgRenderState::default(),
             probe: None,
         }

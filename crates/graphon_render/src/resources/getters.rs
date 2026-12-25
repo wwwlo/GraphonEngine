@@ -272,10 +272,6 @@ impl FrameResources {
         &self.post_groups[idx]
     }
 
-    /// Группа readback-блита (источник post_a).
-    pub fn post_blit_group(&self) -> &BindGroup {
-        &self.post_blit_group
-    }
 
     /// Компиляция surface-вариантов (SG2): новые (uid, hash) собираются,
     /// изменившиеся — пересобираются. Ошибка кодогенерации/валидации не
@@ -1013,6 +1009,10 @@ impl FrameResources {
         }
     }
 
+    pub(crate) fn taa_input_group(&self, parity: u32, pre_active: bool) -> &BindGroup {
+        if pre_active { &self.groups.taa_pre[(parity & 1) as usize] } else { self.taa_group(parity) }
+    }
+
     /// View-выход TAA по паритету (совпадает с тем, что читает композит).
     pub fn taa_out_view(&self, parity: u32) -> &TextureView {
         if parity.is_multiple_of(2) {
@@ -1022,10 +1022,9 @@ impl FrameResources {
         }
     }
 
-    /// Композит-группа по паритету (читает выход TAA этого кадра).
-    /// Автоэкспозиция: группа по паритету (источник — выход TAA).
-    pub fn exposure_group(&self, parity: u32) -> &BindGroup {
-        &self.groups.exposure[parity as usize]
+    /// Auto-exposure input for the selected HDR tap.
+    pub fn exposure_group(&self, source: usize) -> &BindGroup {
+        &self.groups.exposure[source]
     }
 
     /// Пирамида глубины (этап 34b): сид-группа и down-группы по уровням.
@@ -1042,17 +1041,17 @@ impl FrameResources {
         self.rt.depth_pyramid_levels
     }
 
-    /// DoF: группа по паритету (источник — выход TAA + глубина).
-    pub fn dof_group(&self, parity: u32) -> &BindGroup {
-        &self.groups.dof[parity as usize]
+    /// DoF input: selected HDR color and depth.
+    pub fn dof_group(&self, source: usize) -> &BindGroup {
+        &self.groups.dof[source]
     }
 
-    /// Lens flares: группа по паритету.
-    pub fn flares_group(&self, parity: u32) -> &BindGroup {
-        &self.groups.flares[parity as usize]
+    /// Source selected by the HDR frame plan.
+    pub fn flares_group(&self, source: usize) -> &BindGroup {
+        &self.groups.flares[source]
     }
 
-    /// Bloom (Beautify): down — [0,1] выход TAA по паритету, [2..] мипы.
+    /// Bloom down: [0..4] select HDR; [4..] read previous pyramid levels.
     pub fn bloom_down_group(&self, idx: usize) -> &BindGroup {
         &self.groups.bloom_down[idx]
     }
@@ -1062,12 +1061,8 @@ impl FrameResources {
         &self.groups.bloom_up[idx]
     }
 
-    pub fn composite_group(&self, parity: u32) -> &BindGroup {
-        if parity.is_multiple_of(2) {
-            &self.groups.composite_a
-        } else {
-            &self.groups.composite_b
-        }
+    pub(crate) fn composite_group(&self, parity: u32, color: crate::post_chain::HdrColor) -> &BindGroup {
+        &self.groups.composite[(parity % 2) as usize][color.composite_slot()]
     }
 
     pub fn blit_group(&self) -> &BindGroup {

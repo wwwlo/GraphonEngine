@@ -1123,6 +1123,7 @@ impl SceneData {
                 // kind: reflection_probe (ветка to_ges выше).
                 reflection_probes: Vec::new(),
                 exposure: self.exposure,
+                post_effect_order: self.post_effect_order,
                 post_graphs: self
                     .post_graphs
                     .iter()
@@ -1306,6 +1307,7 @@ impl SceneData {
             // uid-фолбэки пост-графов — тоже в сводку загрузки (заполнение
             // после литерала: out.warnings ещё не существует).
             post_graphs: Vec::new(),
+            post_effect_order: doc.settings.post_effect_order,
             post_params: doc
                 .settings
                 .post_params
@@ -2921,6 +2923,7 @@ impl SceneData {
             fog_volumes: Vec::new(),
             exposure: 1.0,
             post_graphs: Vec::new(),
+            post_effect_order: Default::default(),
             post_params: BTreeMap::new(),
             compute_graphs: Vec::new(),
             compute_params: BTreeMap::new(),

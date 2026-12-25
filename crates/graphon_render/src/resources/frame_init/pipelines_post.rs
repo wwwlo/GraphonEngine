@@ -5,7 +5,6 @@ use super::*;
 
 pub(crate) struct PostPipelines {
     pub(crate) composite_pipeline: RenderPipeline,
-    pub(crate) post_blit_pipeline: RenderPipeline,
     pub(crate) blit_pipeline: RenderPipeline,
     pub(crate) taa_pipeline: RenderPipeline,
     pub(crate) bloom_down0_pipeline: RenderPipeline,
@@ -87,34 +86,6 @@ impl PostPipelines {
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let post_blit_targets = [Some(ColorTargetState {
-            format: gbuffer_spec::light_buffer_format(),
-            blend: None,
-            write_mask: ColorWrites::ALL,
-        })];
-
-        let post_blit_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("sg post readback blit"),
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_frame), Some(&bgl_blit)],
-            )),
-            vertex: fullscreen_vertex_state(&blit_shader),
-            fragment: Some(FragmentState {
-                module: &blit_shader,
-                // Чистый passthrough: читает/пишет HDR-линейный свет
-                // (fs_blit кодирует sRGB — только для LDR-вывода в свопчейн).
-                entry_point: Some("fs_blit_linear"),
-                targets: &post_blit_targets,
                 compilation_options: Default::default(),
             }),
             primitive: PrimitiveState::default(),
@@ -526,7 +497,6 @@ impl PostPipelines {
 
         Self {
             composite_pipeline,
-            post_blit_pipeline,
             blit_pipeline,
             taa_pipeline,
             bloom_down0_pipeline,

@@ -391,6 +391,7 @@ fn sg24f_free_vertex_material_assembles() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };
@@ -483,6 +484,7 @@ fn sg_gsf3_free_surface_fn_call_assembles() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };
@@ -519,6 +521,7 @@ fn sg_gsf3_free_surface_fn_call_assembles() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };
@@ -593,6 +596,7 @@ fn used_fn_bodies_closes_nested_calls() {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
+            post_stage: Default::default(),
             render_state: crate::shader_graph::SgRenderState::default(),
             probe: None,
         };
@@ -1431,6 +1435,7 @@ fn sg24f_free_vertex_shared_node_errors() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };
@@ -1492,6 +1497,7 @@ fn sg24f_free_vertex_whitelist_errors() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };
@@ -1549,6 +1555,7 @@ fn free_surface_contract_assembles_into_template() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };

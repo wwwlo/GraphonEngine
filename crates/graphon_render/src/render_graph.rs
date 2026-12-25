@@ -1717,6 +1717,11 @@ fn build_topology() -> Topology {
     r(&mut topo, "taa", "taa_hist", EdgeKind::PrevFrame);
     w(&mut topo, "taa", "taa_hist");
     w(&mut topo, "taa", "taa_out");
+    // Authored Before TAA subpasses may ping-pong through the existing HDR
+    // scratch. Their final A is consumed by resolve and strict raw-history
+    // capture before the later HDR chain may overwrite it.
+    w(&mut topo, "taa", "post_ping");
+    r(&mut topo, "taa", "post_ping", EdgeKind::SameFrame);
 
     // --- Path tracer --------------------------------------------------------------
     for res in [
@@ -1742,17 +1747,19 @@ fn build_topology() -> Topology {
     r(&mut topo, "shader_post", "taa_out", EdgeKind::SameFrame);
     w(&mut topo, "shader_post", "post_ping");
     r(&mut topo, "shader_post", "post_ping", EdgeKind::SameFrame);
-    w(&mut topo, "shader_post", "taa_out");
     r(&mut topo, "dof", "taa_out", EdgeKind::SameFrame);
+    r(&mut topo, "dof", "post_ping", EdgeKind::SameFrame);
     r(&mut topo, "dof", "depth_merged", EdgeKind::SameFrame);
     w(&mut topo, "dof", "post_ping");
-    w(&mut topo, "dof", "taa_out");
     r(&mut topo, "bloom_down", "taa_out", EdgeKind::SameFrame);
+    r(&mut topo, "bloom_down", "post_ping", EdgeKind::SameFrame);
     w(&mut topo, "bloom_down", "bloom_d");
     r(&mut topo, "bloom_up", "bloom_d", EdgeKind::SameFrame);
     w(&mut topo, "bloom_up", "bloom_u");
     r(&mut topo, "exposure", "taa_out", EdgeKind::SameFrame);
+    r(&mut topo, "exposure", "post_ping", EdgeKind::SameFrame);
     r(&mut topo, "lens_flares", "taa_out", EdgeKind::SameFrame);
+    r(&mut topo, "lens_flares", "post_ping", EdgeKind::SameFrame);
     r(
         &mut topo,
         "lens_flares",
@@ -1761,6 +1768,7 @@ fn build_topology() -> Topology {
     );
     w(&mut topo, "lens_flares", "flares");
     r(&mut topo, "post_composite", "taa_out", EdgeKind::SameFrame);
+    r(&mut topo, "post_composite", "post_ping", EdgeKind::SameFrame);
     // Дебаг-вью 48 (Ssr) вычитает light_raw из НАКОПЛЕННОГО SSR (b13).
     r(&mut topo, "post_composite", "ssr_acc", EdgeKind::SameFrame);
     r(&mut topo, "post_composite", "bloom_u", EdgeKind::SameFrame);
@@ -1814,6 +1822,11 @@ fn build_topology() -> Topology {
     w(&mut topo,"forward_refraction","diagnostic_refraction_delta");
     r(&mut topo,"forward_transparency_resolve","diagnostic_refraction_delta",EdgeKind::SameFrame);
     w(&mut topo, "post_composite", "intermediate");
+    // Optional display-referred subpasses reuse the later CAS target as
+    // scratch; the chain always ends in intermediate before AA or CAS.
+    w(&mut topo, "post_composite", "sharpened");
+    r(&mut topo, "post_composite", "sharpened", EdgeKind::SameFrame);
+    r(&mut topo, "post_composite", "intermediate", EdgeKind::SameFrame);
     r(&mut topo, "dlaa_edge", "intermediate", EdgeKind::SameFrame);
     w(&mut topo, "dlaa_edge", "dlaa");
     r(&mut topo, "dlaa_fuse", "dlaa", EdgeKind::SameFrame);
@@ -2102,6 +2115,8 @@ pub struct GpuQueueObservation {
 
 #[derive(Default, Clone)]
 pub struct FrameReport {
+    /// Effective scene order; stage IDs in reports and the resource inventory stay stable.
+    pub post_effect_order: crate::snapshot::PostEffectOrder,
     /// A named GPU sample (possibly from an earlier frame); never used to route rendering.
     pub transparency_status: Option<String>,
     pub profiler_stream_id: u64,
@@ -2168,6 +2183,7 @@ pub struct FrameReport {
 impl FrameReport {
     pub fn new(frame_index: u64, render_scale: f32, stage_count: usize) -> Self {
         FrameReport {
+            post_effect_order: Default::default(),
             transparency_status: None,
             profiler_stream_id: 0,
             webray_context: None,
@@ -2259,10 +2275,15 @@ impl FrameReport {
     pub fn merge_range(&mut self, other: &FrameReport, range: std::ops::Range<usize>) {
         let end = range.end.min(self.stages.len()).min(other.stages.len());
         let start = range.start.min(end);
+        self.merge_stages(other, start..end);
+    }
+
+    /// The physical HDR stage order may differ from the stable profiler IDs.
+    pub(crate) fn merge_stages(&mut self, other: &FrameReport, ids: impl Iterator<Item = usize>) {
         if let Some(context) = other.webray_context {
             self.webray_context = Some(context);
         }
-        for i in start..end {
+        for i in ids {
             self.stages[i] = other.stages[i].clone();
         }
     }
@@ -2722,7 +2743,7 @@ mod tests {
 
         let groups = include_str!("resources/groups.rs");
         let opaque_start = groups.find("let depth_pyramid_seed =").unwrap();
-        let opaque_end = groups.find("let composite_a =").unwrap();
+        let opaque_end = groups.find("let composite_groups =").unwrap();
         assert!(!groups[opaque_start..opaque_end].contains("tex(&rt.depth_merged)"));
         let ssr_fallback = groups.find("let ssr_fallback").unwrap();
         assert!(!groups[ssr_fallback..].contains("tex(&rt.depth_merged)"));

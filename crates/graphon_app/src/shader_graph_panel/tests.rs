@@ -5626,6 +5626,7 @@ fn sg10c_subgraph_panel_cycle() {
         entry_workgroup: [0; 3],
         entry_args: Vec::new(),
         structs: Vec::new(),
+        post_stage: Default::default(),
         render_state: graphon_render::shader_graph::SgRenderState::default(),
         probe: None,
     };

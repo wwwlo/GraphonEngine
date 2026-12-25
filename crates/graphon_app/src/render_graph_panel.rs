@@ -442,9 +442,13 @@ fn panel_ui(
                 "кадр {} · {:.1} мс CPU",
                 report.frame_index,
                 report.stages.iter().map(|s| s.cpu_ms).sum::<f32>()
-            ));
+            )).on_hover_ui(|ui| {
+                ui.label("На схеме показаны возможные связи ресурсов, а не порядок запуска.");
+                let sequence = report.post_effect_order.effects().iter().map(|effect| effect.key()).collect::<Vec<_>>().join(" → ");
+                ui.label(format!("Порядок HDR этого кадра: {sequence}. Отключённые эффекты пропускаются."));
+            });
         } else {
-            ui.weak("отчёт ещё не приходил");
+            ui.weak("отчёт ещё не приходил").on_hover_text("Схема ресурсов. Порядок HDR задаётся в разделе «Пост-обработка».");
         }
         ui.separator();
         // Легенда форматов (сокеты-цвета, как в нодовых композиторах).

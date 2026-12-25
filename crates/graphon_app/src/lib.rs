@@ -71,6 +71,7 @@ pub mod sequence;
 pub mod sequence_editor;
 pub mod sg_blackboard;
 pub mod sg_details;
+mod post_stage_ui;
 pub mod sg_node_preview;
 pub mod sg_palette;
 mod sg_texture_picker;

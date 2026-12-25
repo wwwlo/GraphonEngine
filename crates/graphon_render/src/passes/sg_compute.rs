@@ -62,7 +62,7 @@ pub fn run<E: ComputeEncoder>(ctx: &mut FrameContext<'_, E>) {
     }
     let Some(steps) = stack_pipelines(ctx) else {
         if !FALLBACK_WARNED.swap(true, Ordering::Relaxed) {
-            log::warn!("стек compute-графов: вариант не скомпилировался — built-in GTAO");
+            log::warn!("стек compute-графов: нет подходящего варианта или превышен лимит страниц — built-in GTAO");
         }
         crate::passes::gtao::run(ctx);
         return;
@@ -98,15 +98,30 @@ pub fn run<E: ComputeEncoder>(ctx: &mut FrameContext<'_, E>) {
 /// Пайплайны живых вариантов стека в порядке снапшота; None — хоть один
 /// бит (весь стек атомарно заменяется built-in GTAO).
 fn stack_pipelines<E>(ctx: &FrameContext<'_, E>) -> Option<Vec<wgpu::ComputePipeline>> {
-    let mut out = Vec::with_capacity(ctx.snapshot.compute_graphs.len());
-    for g in &ctx.snapshot.compute_graphs {
-        let v = ctx
-            .resources
-            .surface_variants
-            .iter()
-            .find(|v| v.uid == g.uid && v.error.is_none())?;
-        // Clone (Arc под капотом): encoder мутят при живом векторе.
-        out.push(v.compute.as_ref()?.clone());
+    checked_stack(&ctx.snapshot.compute_graphs, |g| {
+        let v = ctx.resources.surface_variants.iter().find(|v| v.uid == g.uid && v.error.is_none())?;
+        v.compute.clone()
+    })
+}
+
+/// The public render snapshot is not restricted to editor-generated stacks.
+/// Reject an oversized chain *before* resolving any part of it: page N is
+/// reserved for Sky, not a ninth compute step.
+fn checked_stack<G, P>(graphs: &[G], resolve: impl FnMut(&G) -> Option<P>) -> Option<Vec<P>> {
+    if graphs.len() > crate::resources::MAX_SG_COMPUTE_STACK {
+        return None;
     }
-    Some(out)
+    graphs.iter().map(resolve).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn oversized_stack_falls_back_without_resolving_foreign_pages() {
+        let max = crate::resources::MAX_SG_COMPUTE_STACK;
+        let graphs: Vec<_> = (0..=max).collect();
+        assert_eq!(checked_stack(&graphs[..max], |&id| Some(id)).unwrap(), graphs[..max]);
+        assert!(checked_stack::<_, usize>(&graphs, |_| panic!("foreign page")).is_none());
+    }
 }

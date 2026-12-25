@@ -815,6 +815,7 @@ pub fn wgsl_to_free_graph_impl(
         entry_args,
         structs: user_structs,
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };
@@ -1182,6 +1183,7 @@ fn lower_user_fn<'a>(
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
     };

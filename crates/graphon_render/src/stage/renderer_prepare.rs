@@ -110,10 +110,12 @@ impl Renderer {
         queue: &Queue,
         uploads: &mut FrameUploads,
         snapshot: &RenderSnapshot,
+        post: &crate::snapshot::PostSettingsSnapshot,
         internal_size: (u32, u32),
         target_size: (u32, u32),
         csm: &[crate::csm::Cascade],
         photo: bool,
+        reset_post_history: bool,
     ) -> Mat4 {
         self.last_prep_breakdown = Default::default();
         if self.scatter_gpu.is_none()
@@ -132,12 +134,14 @@ impl Renderer {
             queue,
             uploads,
             snapshot,
+            post,
             internal_size,
             target_size,
             aspect,
             num_lights,
             csm,
             photo,
+            reset_post_history,
         );
         self.last_prep_breakdown.frame_uniforms_ms =
             uniforms_start.elapsed().as_secs_f32() * 1000.0;
@@ -518,12 +522,14 @@ impl Renderer {
         queue: &Queue,
         uploads: &mut FrameUploads,
         snapshot: &RenderSnapshot,
+        post: &crate::snapshot::PostSettingsSnapshot,
         internal_size: (u32, u32),
         target_size: (u32, u32),
         aspect: f32,
         num_lights: u32,
         csm: &[crate::csm::Cascade],
         photo: bool,
+        reset_post_history: bool,
     ) -> Mat4 {
         let cam = &snapshot.camera;
         // --- Джиттер TAA (Гальтон 2/3, 8 фаз) -----------------------------
@@ -551,7 +557,7 @@ impl Renderer {
         let prev_view_proj = self.prev_view_proj.unwrap_or(view_proj);
         // Первый кадр / выключенный TAA — alpha=1 (прозрачная история);
         // иначе — вес истории из снапшота (ползунок редактора).
-        let taa_alpha = if !strict && snapshot.taa_enabled && self.prev_view_proj.is_some() {
+        let taa_alpha = if !strict && !reset_post_history && snapshot.taa_enabled && self.prev_view_proj.is_some() {
             snapshot.taa_history_alpha
         } else {
             1.0
@@ -1202,7 +1208,7 @@ impl Renderer {
             .filter(|v| v.shader == 0)
             .take(crate::snapshot::MAX_FOG_VOLUMES)
             .count();
-        let post_params = build_post_params(&snapshot.post, dt, legacy_fog_volume_count);
+        let post_params = build_post_params(post, dt, legacy_fog_volume_count);
         uploads.write_buffer(
             &self.resources.post_params_buffer,
             0,

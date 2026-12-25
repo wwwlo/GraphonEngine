@@ -4,9 +4,10 @@
 //! здесь — репроекция по prev_view_proj, клампинг истории по 3×3
 //! окрестности, ping-pong history по паритету кадра.
 
-use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
+use crate::stage::{CLEAR_BLACK, FrameContext, fullscreen_draw};
 
 pub fn run(ctx: &mut FrameContext) {
+    crate::passes::post::run_before_taa(ctx);
     let parity = (ctx.frame_index % 2) as u32;
     if ctx.resources.rt.dither_camera.is_some() {
         let resources = ctx.resources;
@@ -25,7 +26,8 @@ pub fn run(ctx: &mut FrameContext) {
             &ctx.resources,
             "taa",
             &ctx.resources.taa_pipeline,
-            ctx.resources.taa_group(parity),
+            ctx.resources
+                .taa_input_group(parity, !ctx.post_plan.before_taa.is_empty()),
             out,
             CLEAR_BLACK,
             stamp,

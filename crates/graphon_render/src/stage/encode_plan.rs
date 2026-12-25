@@ -597,6 +597,7 @@ impl EncodePlan {
         for name in stage_names {
             skips.push(stage_skip(debug_view, Some(sg_skip.as_ref()), name));
         }
+        gate_bloom_pair(stage_names, &mut skips);
         enforce_forward_transparency_dependencies(stage_names, &mut skips);
         enforce_composite_depth_dependencies(stage_names, &mut skips);
         enforce_sky_bake_dependencies(stage_names, &mut skips);
@@ -608,6 +609,21 @@ impl EncodePlan {
         }
     }
 
+    /// Keep a disabled/custom-skipped auxiliary producer from leaking its previous
+    /// output into the camera. Authoring settings remain untouched.
+    pub(crate) fn post_for_composite(
+        &self, mut post: crate::snapshot::PostSettingsSnapshot, stages: &[Stage],
+    ) -> crate::snapshot::PostSettingsSnapshot {
+        let scheduled = |name| stages.iter().zip(&self.skips).any(|(s, skip)| s.name == name && skip.is_none());
+        if !scheduled("bloom_down") || !scheduled("bloom_up") { post.bloom_intensity = 0.0; }
+        if !scheduled("exposure") { post.auto_exposure = 0.0; }
+        if !scheduled("lens_flares") {
+            post.flare_intensity = 0.0;
+            post.anamorphic_intensity = 0.0;
+        }
+        post
+    }
+
     /// Сколько диапазонов реально кодируется.
     pub fn len(&self) -> usize {
         self.ranges.len()
@@ -617,6 +633,16 @@ impl EncodePlan {
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.ranges.is_empty()
+    }
+}
+
+/// Extraction and reconstruction consume one another; never execute half a pyramid.
+fn gate_bloom_pair(names: &[&str], skips: &mut [Option<&'static str>]) {
+    let ids = ["bloom_down", "bloom_up"].map(|name| names.iter().position(|&s| s == name));
+    if ids.iter().any(|id| id.is_none_or(|i| skips[i].is_some())) {
+        for i in ids.into_iter().flatten() {
+            skips[i].get_or_insert("неполная цепочка Bloom");
+        }
     }
 }
 
@@ -802,6 +828,34 @@ pub(super) fn stage_skip(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_post_taps_are_neutral_in_composite_and_bloom_is_indivisible() {
+        let stages = default_stages();
+        let names: Vec<_> = stages.iter().map(|s| s.name).collect();
+        let spec = crate::snapshot::PostSettingsSnapshot {
+            bloom_intensity: 2.0,
+            flare_intensity: 3.0,
+            anamorphic_intensity: 4.0,
+            auto_exposure: 1.0,
+            ..Default::default()
+        };
+        let idx = |key| names.iter().position(|&name| name == key).unwrap();
+        for skip in [None, Some("bloom_down"), Some("bloom_up"), Some("exposure"), Some("lens_flares")] {
+            let mut plan = EncodePlan::new(&names, DebugView::Final, 4, true);
+            plan.skips.fill(None);
+            if let Some(key) = skip { plan.skips[idx(key)] = Some("diagnostic skip"); }
+            gate_bloom_pair(&names, &mut plan.skips);
+            let gated = plan.post_for_composite(spec, &stages);
+            let has_bloom = !matches!(skip, Some("bloom_down" | "bloom_up"));
+            assert_eq!(plan.skips[idx("bloom_down")].is_none(), has_bloom);
+            assert_eq!(plan.skips[idx("bloom_up")].is_none(), has_bloom);
+            assert_eq!(gated.bloom_intensity > 0.0, has_bloom);
+            assert_eq!(gated.flare_intensity > 0.0, skip != Some("lens_flares"));
+            assert_eq!(gated.anamorphic_intensity > 0.0, skip != Some("lens_flares"));
+            assert_eq!(gated.auto_exposure > 0.5, skip != Some("exposure"));
+        }
+    }
 
     #[test]
     fn ibl_debug_skip_preserves_source_for_active_consumers() {
@@ -1223,9 +1277,15 @@ mod tests {
     /// Обычный режим (Final) гейтами ничего не выключает.
     #[test]
     fn final_view_skips_nothing() {
-        let all = names(55);
+        let all = canonical_names();
         let plan = EncodePlan::new(&all, DebugView::Final, 1, false);
         assert!(plan.skips.iter().all(|s| s.is_none()));
+
+        // A truncated diagnostic list is not a full Final frame. If only
+        // downsample survived, do not report the bloom tap as consumable.
+        let up = all.iter().position(|&s| s == "bloom_up").unwrap();
+        let partial = EncodePlan::new(&all[..up], DebugView::Final, 1, false);
+        assert!(partial.skips[up - 1].is_some());
     }
 
     /// Сайд-эффекты диапазонов (этап 4): слияние в каноническом порядке —

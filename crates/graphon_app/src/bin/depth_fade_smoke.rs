@@ -78,6 +78,7 @@ fn fade_graph(with_fade: bool) -> ShaderGraph {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState {
             blend: SgBlend::Alpha,
             ..Default::default()

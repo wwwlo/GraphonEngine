@@ -168,8 +168,14 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
             uv = (floor(uv * n) + 0.5) / n;
         }
         var hdr_px = sample_hdr_ca(uv);
-        hdr_px += textureSampleLevel(bloom_tex, linear_sampler, uv, 0.0).rgb * post.bloom.z;
-        hdr_px += textureSampleLevel(flare_tex, linear_sampler, uv, 0.0).rgb;
+        // Taps retain allocation contents while disabled. Never mix a stale
+        // previous-frame contribution into the current camera.
+        if (post.bloom.z > 0.0) {
+            hdr_px += textureSampleLevel(bloom_tex, linear_sampler, uv, 0.0).rgb * post.bloom.z;
+        }
+        if (post.flare.x > 0.0 || post.anamorphic.x > 0.0) {
+            hdr_px += textureSampleLevel(flare_tex, linear_sampler, uv, 0.0).rgb;
+        }
 
         var look = apply_daltonize(apply_purkinje(apply_grade(tonemap_aces(hdr_px * exposure))));
         if (post.fx.y > 0.0) {
@@ -401,7 +407,9 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         color = tonemap_aces(select(raw, pol, frame.shadows.w > 0.5) * exposure);
     } else if (mode == 19) {
         // bloom (Кадр): пирамида up0 через ACES — дебаг порога/цепочки.
-        color = tonemap_aces(textureSampleLevel(bloom_tex, linear_sampler, in.uv, 0.0).rgb * exposure * 2.0);
+        if (post.bloom.z > 0.0) {
+            color = tonemap_aces(textureSampleLevel(bloom_tex, linear_sampler, in.uv, 0.0).rgb * exposure * 2.0);
+        }
     } else if (mode == 18) {
         // path_trace (Трассировка): сойдшийся кадр path-трассировщика — тот же
         // тонмаппинг с грейд/Purkinje/Daltonize/виньеткой, что и final (без

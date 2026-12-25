@@ -1686,7 +1686,7 @@ fn fs() -> @location(0) vec4f {
             if sky {
                 let _pipeline = resources.build_sky_bake_pipeline(&device, &module, label);
             } else {
-                let _pipeline = resources.build_post_pipeline(&device, &module, label);
+                let _pipeline = resources.build_post_pipeline(&device, &module, label, Default::default());
             }
         }
     }

@@ -1557,7 +1557,14 @@ impl FrameResources {
                     // Хэш layout'а кастомных параметров (42a/42b) — в ХЭШ
                     // варианта (смена layout = перекомпиляция), не в ключ
                     // регистрации: инстанс ищет вариант по чистому стат-ключу.
-                    (sk, fg.identity_hash ^ custom.layout_hash())
+                    let stage_key = if fg.graph.kind == SgKind::Post {
+                        match fg.graph.post_stage {
+                            crate::shader_graph::PostStage::HdrStack => 0,
+                            crate::shader_graph::PostStage::BeforeTaa => 0x73c0_5e59_a4d2_2bf1,
+                            crate::shader_graph::PostStage::BeforeFinalAa => 0x3385_11d7_9c03_770f,
+                        }
+                    } else { 0 };
+                    (sk, fg.identity_hash ^ custom.layout_hash() ^ stage_key)
                 }
             };
             let cache_key = (fg.uid, static_key);
@@ -3141,6 +3148,7 @@ impl FrameResources {
                 &module,
                 None,
                 graph.render_state,
+                graph.post_stage,
             );
             return match captured_validation_error(device, guard) {
                 Some(e) => Self::error_variant(uid, static_key, e),
@@ -3295,7 +3303,13 @@ impl FrameResources {
             &module,
             shadow_module.as_ref(),
             graph.render_state,
+            graph.post_stage,
         );
+        if graph.post_stage == crate::shader_graph::PostStage::BeforeTaa {
+            if let Some((_, samples_materials)) = variant.post.as_mut() {
+                *samples_materials = crate::passes::sky::SkyDependencies::of_entry(&native_src, "fs_post").textures;
+            }
+        }
         if let Some((_, deps)) = variant.sky_bake.as_mut() {
             *deps = crate::passes::sky::SkyDependencies::of(&native_src);
         }
@@ -4008,6 +4022,7 @@ impl FrameResources {
             &module,
             None,
             crate::shader_graph::SgRenderState::default(),
+            Default::default(),
         );
         match captured_validation_error(device, guard) {
             Some(e) => Self::error_variant(uid, static_key, e),
@@ -4076,6 +4091,7 @@ impl FrameResources {
         // стадии (Glass/Post/…).
         shadow_module: Option<&wgpu::ShaderModule>,
         state: crate::shader_graph::SgRenderState,
+        post_stage: crate::shader_graph::PostStage,
     ) -> SurfaceVariant {
         match kind {
             // .gsf (SG19) не компилируется как вариант — инвариант extract
@@ -4195,7 +4211,7 @@ impl FrameResources {
                 }
             }
             SgKind::Post => {
-                let post = self.build_post_pipeline(device, module, label);
+                let post = self.build_post_pipeline(device, module, label, post_stage);
                 SurfaceVariant {
                     uid,
                     static_key,
@@ -4221,7 +4237,7 @@ impl FrameResources {
                     planar: None,
                     planar_attempted: false,
                     late: None,
-                    post: Some(post),
+                    post: Some((post, false)),
                     sky_bake: None,
                     compute: None,
                 }
@@ -5638,6 +5654,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         device: &Device,
         module: &wgpu::ShaderModule,
         label: &str,
+        stage: crate::shader_graph::PostStage,
     ) -> RenderPipeline {
         let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some(label),
@@ -5645,7 +5662,9 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             immediate_size: 0,
         });
         let targets = [Some(ColorTargetState {
-            format: gbuffer_spec::light_buffer_format(),
+            format: if stage == crate::shader_graph::PostStage::BeforeFinalAa {
+                crate::resources::ldr_format_of(self.target_format)
+            } else { gbuffer_spec::light_buffer_format() },
             blend: None,
             write_mask: ColorWrites::ALL,
         })];
@@ -5662,7 +5681,12 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 module,
                 entry_point: Some("fs_post"),
                 targets: &targets,
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: if stage == crate::shader_graph::PostStage::BeforeTaa {
+                        &[("sg_pre_taa", 1.0)]
+                    } else { &[] },
+                    ..Default::default()
+                },
             }),
             primitive: PrimitiveState::default(),
             depth_stencil: None,

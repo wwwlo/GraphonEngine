@@ -373,30 +373,6 @@ impl FrameResources {
             &graph_params_buffer,
             native,
         );
-        let post_blit_group = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("sg post blit"),
-            layout: &bgl_blit,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(&rt.post_a),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::Sampler(&linear_sampler),
-                },
-                // fs_blit_linear оверлеи не сэмплит — биндинги формальные
-                // (лейаут bgl_blit общий с финальным блитом).
-                BindGroupEntry {
-                    binding: 2,
-                    resource: BindingResource::TextureView(&rt.overlay),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: BindingResource::TextureView(&rt.ui_overlay),
-                },
-            ],
-        });
         // DLAA (порт GShade DLAA.fx): edge — src intermediate, fuse — src
         // dlaa; общий bgl_dlaa (цвет + linear-сэмплер).
         let make_dlaa_group = |label: &str, src: &TextureView| {
@@ -491,7 +467,6 @@ impl FrameResources {
             rt,
             groups,
             post_groups,
-            post_blit_group,
             dlaa_edge_group,
             dlaa_fuse_group,
             smaa_edge_group,
@@ -1344,17 +1319,17 @@ impl FrameResources {
                 },
             ],
         });
-        let taa_a = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("taa group a→b"),
+        let make_taa = |current: &TextureView, history: &TextureView| device.create_bind_group(&BindGroupDescriptor {
+            label: Some("taa inputs"),
             layout: taa,
             entries: &[
                 BindGroupEntry {
                     binding: 0,
-                    resource: tex(&rt.fogged),
+                    resource: tex(current),
                 },
                 BindGroupEntry {
                     binding: 1,
-                    resource: tex(&rt.taa_a),
+                    resource: tex(history),
                 },
                 BindGroupEntry {
                     binding: 2,
@@ -1398,60 +1373,9 @@ impl FrameResources {
                 },
             ],
         });
-        let taa_b = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("taa group b→a"),
-            layout: taa,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: tex(&rt.fogged),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: tex(&rt.taa_b),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: BindingResource::Sampler(linear),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: tex(&rt.depth),
-                },
-                BindGroupEntry {
-                    binding: 4,
-                    resource: tex(&rt.velocity),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    resource: tex(&rt.taa_depth_hist),
-                },
-                BindGroupEntry {
-                    binding: 6,
-                    resource: tex(&rt.taa_id_hist),
-                },
-                BindGroupEntry {
-                    binding: 7,
-                    resource: tex(&rt.mask),
-                },
-                BindGroupEntry {
-                    binding: 8,
-                    resource: tex(&rt.gbuffer1),
-                },
-                BindGroupEntry {
-                    binding: 9,
-                    resource: fog_params_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 10,
-                    resource: tex(&rt.fog_mask),
-                },
-                BindGroupEntry {
-                    binding: 11,
-                    resource: tex(&rt.transparent_motion.view),
-                },
-            ],
-        });
+        let taa_a = make_taa(&rt.fogged, &rt.taa_a);
+        let taa_b = make_taa(&rt.fogged, &rt.taa_b);
+        let taa_pre = [make_taa(&rt.post_a, &rt.taa_a), make_taa(&rt.post_a, &rt.taa_b)];
         #[allow(clippy::too_many_arguments)]
         fn composite_entry<'a>(
             view: &'a TextureView,
@@ -1592,78 +1516,50 @@ impl FrameResources {
         }
         // Теневая история — та же, что читает light-пасс этого паритета:
         // пари 0 пишет A → свет и композит читают A; пари 1 — B.
-        let composite_a = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("composite group (taa=out b)"),
-            layout: composite,
-            entries: &composite_entry(
-                &rt.taa_b,
-                &rt.ssao,
-                &rt.sao,
-                &rt.velocity,
-                &rt.gi,
-                &rt.gi_applied,
-                &rt.mask,
-                &rt.depth_merged,
-                &rt.gbuffer0,
-                &rt.gbuffer1,
-                &rt.gbuffer2,
-                &rt.shadow_hist_a,
-                &rt.pt_display,
-                &rt.pt_display_pol_b,
-                &rt.bloom_up[BLOOM_UP_LEVELS - 1],
-                &rt.flares,
-                &rt.depth_pyramid,
-                &rt.light_buffer,
-                atlas,
-                &rt.ssr_hist_b,
-                &rt.ssr_miss,
-                planar_reflect,
-                &rt.contact_sun,
-                &rt.contact_local,
-                linear,
-                exposure_buffer,
-            ),
+        let hdr_inputs = [&rt.taa_b, &rt.taa_a, &rt.post_a, &rt.post_b];
+        let composite_groups = std::array::from_fn(|parity| {
+            std::array::from_fn(|source| {
+                let hdr = [hdr_inputs[parity], &rt.post_a, &rt.post_b][source];
+                device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("composite HDR"),
+                    layout: composite,
+                    entries: &composite_entry(
+                        hdr,
+                        &rt.ssao,
+                        &rt.sao,
+                        &rt.velocity,
+                        &rt.gi,
+                        &rt.gi_applied,
+                        &rt.mask,
+                        &rt.depth_merged,
+                        &rt.gbuffer0,
+                        &rt.gbuffer1,
+                        &rt.gbuffer2,
+                        [&rt.shadow_hist_a, &rt.shadow_hist_b][parity],
+                        &rt.pt_display,
+                        &rt.pt_display_pol_b,
+                        &rt.bloom_up[BLOOM_UP_LEVELS - 1],
+                        &rt.flares,
+                        &rt.depth_pyramid,
+                        &rt.light_buffer,
+                        atlas,
+                        [&rt.ssr_hist_b, &rt.ssr_hist_a][parity],
+                        &rt.ssr_miss,
+                        planar_reflect,
+                        &rt.contact_sun,
+                        &rt.contact_local,
+                        linear,
+                        exposure_buffer,
+                    ),
+                })
+            })
         });
-        let composite_b = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("composite group (taa=out a)"),
-            layout: composite,
-            entries: &composite_entry(
-                &rt.taa_a,
-                &rt.ssao,
-                &rt.sao,
-                &rt.velocity,
-                &rt.gi,
-                &rt.gi_applied,
-                &rt.mask,
-                &rt.depth_merged,
-                &rt.gbuffer0,
-                &rt.gbuffer1,
-                &rt.gbuffer2,
-                &rt.shadow_hist_b,
-                &rt.pt_display,
-                &rt.pt_display_pol_b,
-                &rt.bloom_up[BLOOM_UP_LEVELS - 1],
-                &rt.flares,
-                &rt.depth_pyramid,
-                &rt.light_buffer,
-                atlas,
-                &rt.ssr_hist_a,
-                &rt.ssr_miss,
-                planar_reflect,
-                &rt.contact_sun,
-                &rt.contact_local,
-                linear,
-                exposure_buffer,
-            ),
-        });
-        // Bloom (Beautify): down — [0,1] выход TAA по паритету (как читает
-        // композит), [2..] предыдущие мипы; up — (более широкий слой, слой
-        // своего размера) для up3..up0.
+        // Four HDR choices for the first downsample; later steps use the previous mip.
         let bloom_down_groups: [BindGroup; BLOOM_DOWN_GROUPS] = std::array::from_fn(|i| {
-            let src = match i {
-                0 => &rt.taa_b, // пари 0: композит читает B
-                1 => &rt.taa_a,
-                i => &rt.bloom_down[i - 2],
+            let src = if i < hdr_inputs.len() {
+                hdr_inputs[i]
+            } else {
+                &rt.bloom_down[i - hdr_inputs.len()]
             };
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some("bloom down"),
@@ -1713,17 +1609,15 @@ impl FrameResources {
                 ],
             })
         });
-        // Автоэкспозиция: [0] пари 0 (источник taa_b — как у композита),
-        // [1] пари 1 (taa_a); состояние общее.
-        let exposure_src = [&rt.taa_b, &rt.taa_a];
-        let exposure_groups: [BindGroup; 2] = std::array::from_fn(|p| {
+        // Shared exposure state, selectable HDR tap.
+        let exposure_groups: [BindGroup; 4] = std::array::from_fn(|p| {
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some("exposure"),
                 layout: exposure,
                 entries: &[
                     BindGroupEntry {
                         binding: 0,
-                        resource: tex(&exposure_src[p]),
+                        resource: tex(hdr_inputs[p]),
                     },
                     BindGroupEntry {
                         binding: 1,
@@ -1736,16 +1630,15 @@ impl FrameResources {
                 ],
             })
         });
-        // DoF: [0] пари 0 (src taa_b), [1] пари 1 (src taa_a).
-        let dof_src = [&rt.taa_b, &rt.taa_a];
-        let dof_groups: [BindGroup; 2] = std::array::from_fn(|p| {
+        // DoF and flares share the same four source alternatives.
+        let dof_groups: [BindGroup; 4] = std::array::from_fn(|p| {
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some("dof"),
                 layout: dof,
                 entries: &[
                     BindGroupEntry {
                         binding: 0,
-                        resource: tex(&dof_src[p]),
+                        resource: tex(hdr_inputs[p]),
                     },
                     BindGroupEntry {
                         binding: 1,
@@ -1758,16 +1651,14 @@ impl FrameResources {
                 ],
             })
         });
-        // Lens flares: [0] пари 0 (src taa_b), [1] пари 1 (src taa_a).
-        let flares_src = [&rt.taa_b, &rt.taa_a];
-        let flares_groups: [BindGroup; 2] = std::array::from_fn(|p| {
+        let flares_groups: [BindGroup; 4] = std::array::from_fn(|p| {
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some("flares"),
                 layout: flares,
                 entries: &[
                     BindGroupEntry {
                         binding: 0,
-                        resource: tex(&flares_src[p]),
+                        resource: tex(hdr_inputs[p]),
                     },
                     BindGroupEntry {
                         binding: 1,
@@ -2102,8 +1993,8 @@ impl FrameResources {
             fog_apply,
             taa_a,
             taa_b,
-            composite_a,
-            composite_b,
+            taa_pre,
+            composite: composite_groups,
             blit,
             easu,
             rcas,
@@ -3848,7 +3739,7 @@ impl FrameResources {
         sampler: &Sampler,
         params: &Buffer,
         native: &GpuTextureDescriptorTable,
-    ) -> [BindGroup; 5] {
+    ) -> [BindGroup; 8] {
         // 0 = taa_b (чётный кадр — выход TAA композита), 1 = taa_a
         // (нечётный), 2 = post_a, 3 = post_b (ping-pong цепочки). b4 —
         // страницы параметров (SG8), offset выбирает draw пост-цепочки;
@@ -3860,7 +3751,7 @@ impl FrameResources {
             mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2,
             format: TextureFormat::Rgba8Unorm, usage: TextureUsages::TEXTURE_BINDING, view_formats: &[],
         }).create_view(&Default::default());
-        [&rt.taa_b, &rt.taa_a, &rt.post_a, &rt.post_b, &empty_history].map(|src| {
+        [&rt.taa_b, &rt.taa_a, &rt.post_a, &rt.post_b, &empty_history, &rt.fogged, &rt.intermediate, &rt.sharpened].map(|src| {
             let mut entries = vec![
                 BindGroupEntry {
                     binding: 0,
@@ -3927,30 +3818,6 @@ impl FrameResources {
     /// change, not when a material texture library grows or is reimported.
     pub(crate) fn rebuild_post_groups(&mut self, device: &Device) {
         self.rebind_material_post_groups(device);
-        self.post_blit_group = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("sg post blit"),
-            layout: &self.bgl_blit,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(&self.rt.post_a),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::Sampler(&self.linear_sampler),
-                },
-                // bgl_blit общий с финальным блитом — оверлеи формальные
-                // (fs_blit_linear их не сэмплит).
-                BindGroupEntry {
-                    binding: 2,
-                    resource: BindingResource::TextureView(&self.rt.overlay),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: BindingResource::TextureView(&self.rt.ui_overlay),
-                },
-            ],
-        });
         // DLAA: edge — src intermediate, fuse — src dlaa.
         let make_dlaa_group = |src: &TextureView| {
             device.create_bind_group(&BindGroupDescriptor {

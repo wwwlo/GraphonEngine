@@ -51,10 +51,9 @@ pub(crate) struct RtGroups {
     pub(crate) taa_a: BindGroup,
     /// TAA с историей в B (выход в A).
     pub(crate) taa_b: BindGroup,
-    /// Композит читает выход TAA = B (пари 0).
-    pub(crate) composite_a: BindGroup,
-    /// Композит читает выход TAA = A (пари 1).
-    pub(crate) composite_b: BindGroup,
+    pub(crate) taa_pre: [BindGroup; 2],
+    /// Display conversion: temporal/shadow parity × resolved/scratch A/scratch B.
+    pub(crate) composite: [[BindGroup; 3]; 2],
     pub(crate) blit: BindGroup,
     /// FSR EASU: читает sharpened (фаза 5).
     pub(crate) easu: BindGroup,
@@ -94,16 +93,15 @@ pub(crate) struct RtGroups {
     pub(crate) particles: BindGroup,
     /// Mesh blend: копия prepass-глубины без fade-инстансов (bgl_fade).
     pub(crate) fade: BindGroup,
-    /// Bloom (Beautify): down — [0,1] выход TAA по паритету, [2..] мипы
-    /// d0..d(BLOOM_DOWN_LEVELS−2); up — (узкий слой, слой своего размера).
+    /// First four bindings select the HDR source; the remaining entries read the pyramid.
     pub(crate) bloom_down: [BindGroup; BLOOM_DOWN_GROUPS],
     pub(crate) bloom_up: [BindGroup; BLOOM_UP_LEVELS],
-    /// Автоэкспозиция: [0] пари 0 (src taa_b), [1] пари 1 (src taa_a).
-    pub(crate) exposure: [BindGroup; 2],
-    /// DoF: [0] пари 0, [1] пари 1.
-    pub(crate) dof: [BindGroup; 2],
-    /// Lens flares: [0] пари 0, [1] пари 1.
-    pub(crate) flares: [BindGroup; 2],
+    /// Four HDR source views: two temporal parities and two scratch surfaces.
+    pub(crate) exposure: [BindGroup; 4],
+    /// Same four source views, paired with merged depth.
+    pub(crate) dof: [BindGroup; 4],
+    /// Same four source views for glare and lens ghosts.
+    pub(crate) flares: [BindGroup; 4],
     /// Пирамида глубины (этап 34b): сид g_depth → уровень 0.
     pub(crate) depth_pyramid_seed: BindGroup,
     /// Даунсемпл: [i] читает уровень i-1, пишет уровень i.
@@ -331,7 +329,9 @@ pub(crate) struct SurfaceVariant {
     /// с экранными GI/SSR-нодами (graph_uses_screen_indirect).
     pub late: Option<SurfaceLatePipes>,
     /// Fullscreen-пайплайн пост-эффекта (SG4; Post-графы).
-    pub post: Option<RenderPipeline>,
+    // The dependency bit is reflected once from the reachable fragment IR:
+    // library reimports must invalidate temporal color only for a material reader.
+    pub post: Option<(RenderPipeline, bool)>,
     /// Fullscreen-пайплайн бейка неба (класс Sky): радианс → equirect.
     pub sky_bake: Option<(RenderPipeline, crate::passes::sky::SkyDependencies)>,
     /// Compute-пайплайн стека сцены (SG15; Compute-графы).
@@ -1128,11 +1128,7 @@ pub struct FrameResources {
     pub(crate) probe_capture_slot: i32,
     /// Группы пост-графов (SG4): 0 = taa_b (чётный кадр), 1 = taa_a
     /// (нечётный), 2 = post_a, 3 = post_b. Ресайз/рост массива — пересборка.
-    pub(crate) post_groups: [BindGroup; 5],
-    /// Readback одиночного пост-графа: post_a → light_buffer (формат HDR,
-    /// потому не общий blit_pipeline — тот собран под свопчейн).
-    pub post_blit_pipeline: RenderPipeline,
-    pub(crate) post_blit_group: BindGroup,
+    pub(crate) post_groups: [BindGroup; 8],
     /// DLAA: [0] edge (src intermediate → dlaa), [1] fuse (src dlaa →
     /// intermediate). Общий bgl_dlaa (цвет + linear-сэмплер); ресайз —
     /// пересборка в rebuild_post_groups.
@@ -1406,7 +1402,6 @@ pub(crate) struct FramePipelines {
     pub(crate) env_spec_pipeline: ComputePipeline,
     pub(crate) env_spec_brdf_pipeline: ComputePipeline,
     pub(crate) composite_pipeline: RenderPipeline,
-    pub(crate) post_blit_pipeline: RenderPipeline,
     pub(crate) blit_pipeline: RenderPipeline,
     pub(crate) ui_pipeline: RenderPipeline,
     pub(crate) gtao_main_pipeline: RayPipeline<ComputePipeline>,
@@ -1598,8 +1593,7 @@ pub(crate) struct FrameGroups {
     pub(crate) cull_group: BindGroup,
     pub(crate) rt: RenderTargets,
     pub(crate) groups: RtGroups,
-    pub(crate) post_groups: [BindGroup; 5],
-    pub(crate) post_blit_group: BindGroup,
+    pub(crate) post_groups: [BindGroup; 8],
     /// DLAA: edge (src intermediate → dlaa) и fuse (src dlaa → intermediate);
     /// общий bgl_dlaa. Ресайз — пересборка в rebuild_post_groups.
     pub(crate) dlaa_edge_group: BindGroup,

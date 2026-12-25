@@ -1,0 +1,254 @@
+//! Exercise the actual dock and floating window, including scrolling the
+//! control into its clip before clicking. No widget state is set by the test.
+use super::super::{main_docked_ui, main_float_ui, WIN_MAIN};
+use crate::{
+    editor::{test_session, EditorSession},
+    scene::SceneData,
+    world::World,
+};
+use egui::{Event, Pos2, Rect};
+use graphon_render::snapshot::{PostEffect, PostEffectOrder};
+
+struct Panel {
+    ctx: egui::Context,
+    session: EditorSession,
+    world: World,
+    scale: f32,
+    time: f64,
+}
+
+impl Panel {
+    fn new(docked: bool, scale: f32) -> Self {
+        let scene = SceneData::empty();
+        let world = World::from_scene(&scene);
+        let mut session = test_session();
+        session.reset_scenes("post-order-test.ges".into(), &scene, &world);
+        session.main_open = true;
+        session.main_docked = docked;
+        session
+            .float_rects
+            .insert(WIN_MAIN.into(), [8., 8., 400., 440.]);
+        Self {
+            ctx: Default::default(),
+            session,
+            world,
+            scale,
+            time: 0.,
+        }
+    }
+
+    fn frame(&mut self, events: Vec<Event>) -> Vec<(String, Rect)> {
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(1600., 960.) / self.scale);
+        self.time += 0.1;
+        let mut input = egui::RawInput {
+            time: Some(self.time),
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(self.scale);
+        let mut out = self.ctx.run_ui(input, |ui| {
+            if self.session.main_docked {
+                main_docked_ui(ui, &mut self.world, &mut self.session);
+            } else {
+                main_float_ui(ui, &mut self.world, &mut self.session);
+            }
+        });
+        // Layout/headless guard: the font atlas updates have no GPU consumer here.
+        out.textures_delta.clear();
+        out.shapes
+            .into_iter()
+            .filter_map(|s| {
+                let egui::epaint::Shape::Text(t) = s.shape else {
+                    return None;
+                };
+                let rect = Rect::from_min_size(t.pos, t.galley.size());
+                s.clip_rect
+                    .intersect(screen)
+                    .expand(1.)
+                    .contains_rect(rect)
+                    .then(|| (t.galley.job.text.clone(), rect))
+            })
+            .collect()
+    }
+
+    fn settled(&mut self) -> Vec<(String, Rect)> {
+        for _ in 0..5 {
+            self.frame(vec![]);
+        }
+        self.frame(vec![])
+    }
+
+    fn reveal(&mut self, label: &str, arrow: Option<&str>) -> Pos2 {
+        let mut labels = self.settled();
+        for direction in [-1., 1.] {
+            for _ in 0..45 {
+                if let Some((_, r)) = labels.iter().find(|(t, _)| t == label) {
+                    if let Some(arrow) = arrow {
+                        if let Some((_, a)) = labels
+                            .iter()
+                            .find(|(t, a)| t == arrow && (a.center().y - r.center().y).abs() < 5.)
+                        {
+                            return a.center();
+                        }
+                    } else {
+                        return r.center();
+                    }
+                }
+                // Inside the scroll body in both the left dock and the saved window.
+                let at = egui::pos2(135., 210.);
+                self.frame(vec![Event::PointerMoved(at)]);
+                self.frame(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., direction * 95.),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                }]);
+                labels = self.settled();
+            }
+        }
+        panic!(
+            "inaccessible {label:?} {arrow:?}, dock={} scale={}: {labels:?}",
+            self.session.main_docked, self.scale
+        );
+    }
+
+    fn click(&mut self, label: &str, arrow: Option<&str>) {
+        let mut at = self.reveal(label, arrow);
+        self.frame(vec![Event::PointerMoved(at)]);
+        at = self.reveal(label, arrow);
+        self.frame(vec![Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            self.frame(vec![Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+    }
+}
+
+#[test]
+fn post_order_controls_are_visible_and_reorder_in_dock_float_at_both_scales() {
+    for docked in [true, false] {
+        for scale in [1., 2.] {
+            let mut panel = Panel::new(docked, scale);
+            let version = panel.world.scene_version;
+            panel.click("Порядок HDR-эффектов", None);
+            panel.click("Цепочка Post Graph", Some("↑"));
+            assert!(!panel.session.is_dirty(), "disabled first Up");
+            panel.click("Цепочка Post Graph", Some("↓"));
+            assert_eq!(
+                panel.world.post.order.effects()[0],
+                PostEffect::DepthOfField
+            );
+            assert!(panel.session.is_dirty());
+            panel.click("Цепочка Post Graph", Some("↑"));
+            assert_eq!(panel.world.post.order, PostEffectOrder::default());
+            for label in [
+                "Bloom: выборка HDR",
+                "Экспозиция: замер HDR",
+                "Lens Flares: выборка HDR",
+            ] {
+                panel.reveal(label, None);
+            }
+            panel.click("Lens Flares: выборка HDR", Some("↑"));
+            assert_eq!(panel.world.post.order.effects()[3], PostEffect::LensFlares);
+            panel.click("Исходный порядок", None);
+            assert_eq!(panel.world.post.order, PostEffectOrder::default());
+            assert_eq!(
+                panel.world.scene_version, version,
+                "post-only edit should not reset upstream lighting"
+            );
+            panel.reveal("Автоэкспозиция", None); // original sibling controls stay accessible
+        }
+    }
+}
+
+#[test]
+fn global_post_materials_group_by_authored_stage_and_move_only_same_stage_slots() {
+    use graphon_render::shader_graph::{PostStage, SgKind, SgParamValue};
+    for docked in [true, false] {
+        for scale in [1., 2.] {
+            let mut panel = Panel::new(docked, scale);
+            for (id, name, stage) in [
+                (11, "First HDR", PostStage::HdrStack),
+                (12, "Early", PostStage::BeforeTaa),
+                (13, "Second HDR", PostStage::HdrStack),
+                (14, "Display", PostStage::BeforeFinalAa),
+            ] {
+                let mut g = graphon_render::ShaderGraph::code_shell(SgKind::Post);
+                g.name = name.into();
+                g.post_stage = stage;
+                panel.world.shader_graphs.insert(id, g);
+                panel
+                    .world
+                    .shader_graph_paths
+                    .insert(id, format!("qa/{id}.gsg"));
+                panel.world.post_graph_uids.push(id);
+            }
+            let legacy = crate::world::ShaderCodeAsset {
+                kind: SgKind::Post,
+                rel: "qa/raw.wgsl".into(),
+                source: String::new(),
+                identity_hash: 1,
+            };
+            panel.world.shader_codes.insert(15, legacy);
+            panel.world.post_graph_uids.push(15);
+            panel.world.post_sg_params.insert(
+                13,
+                [("gain".into(), SgParamValue::Scalar(0.7))]
+                    .into_iter()
+                    .collect(),
+            );
+            panel.session.active_scene_mut().source.post_graphs = [
+                "assets/qa/11.gsg",
+                "assets/qa/missing.gsg",
+                "assets/qa/12.gsg",
+                "assets/qa/13.gsg",
+                "assets/qa/14.gsg",
+                "assets/qa/raw.wgsl",
+            ]
+            .map(String::from)
+            .to_vec();
+            panel.click("Глобальные пост-материалы", None);
+            panel.click("Early", Some("↓"));
+            assert!(
+                !panel.session.is_dirty(),
+                "only pre-TAA material cannot be moved"
+            );
+            panel.click("First HDR", Some("↓"));
+            assert_eq!(panel.world.post_graph_uids, [13, 12, 11, 14, 15]);
+            panel.click("raw.wgsl", Some("↑"));
+            assert_eq!(panel.world.post_graph_uids, [13, 12, 15, 14, 11]);
+            assert_eq!(
+                panel.world.post_sg_params[&13]["gain"],
+                SgParamValue::Scalar(0.7)
+            );
+            panel.reveal("Недоступен: assets/qa/missing.gsg", None);
+            let mut saved = SceneData::empty();
+            panel
+                .session
+                .active_scene_mut()
+                .write_post_settings(&panel.world, &mut saved);
+            assert_eq!(
+                saved.post_graphs,
+                [
+                    "assets/qa/13.gsg",
+                    "assets/qa/missing.gsg",
+                    "assets/qa/12.gsg",
+                    "assets/qa/raw.wgsl",
+                    "assets/qa/14.gsg",
+                    "assets/qa/11.gsg"
+                ]
+            );
+            panel.session.undo(&mut panel.world);
+            assert_eq!(panel.world.post_graph_uids, [11, 12, 13, 14, 15]);
+        }
+    }
+}

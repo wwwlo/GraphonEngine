@@ -82,6 +82,7 @@ fn sg26e_sampler_clamp_selects_clamp_sampler() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -145,6 +146,7 @@ fn sg_sampler_state_preset_selects_preset_sampler() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -211,6 +213,7 @@ fn sg_sampler_state_mip_modes_emit_builtins() {
             probe: None,
             structs: Vec::new(),
             subgraphs: Vec::new(),
+            post_stage: Default::default(),
             render_state: SgRenderState::default(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -282,6 +285,7 @@ fn sg_sampler_state_unknown_combo_rejected() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
@@ -341,6 +345,7 @@ fn sg_sampler_state_wrong_port_rejected() {
         probe: None,
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
     assert!(matches!(
@@ -406,6 +411,7 @@ fn sg_sampler_state_post_forbidden() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -492,6 +498,7 @@ fn sg26f_sample_cubemap_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
     };
@@ -557,6 +564,7 @@ fn sg26f_sample_cubemap_codegen_validates() {
             n(2, 0.0, 0.0, SgNodeKind::GlassOutput),
         ],
         edges: vec![e(1, 0, 2, 0)],
+        post_stage: Default::default(),
         render_state: SgRenderState::default(),
         probe: None,
         ..g.clone()

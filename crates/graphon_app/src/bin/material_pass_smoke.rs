@@ -46,6 +46,7 @@ fn install(world: &mut World) {
                 entry_args: Vec::new(),
                 structs: Vec::new(),
                 subgraphs: Vec::new(),
+                post_stage: Default::default(),
                 render_state: Default::default(),
                 probe: None,
             }

@@ -574,7 +574,10 @@ impl World {
             fog_noise: None,
             fog_heightmap: None,
             exposure: scene.exposure,
-            post: PostSettingsSnapshot::default(),
+            post: PostSettingsSnapshot {
+                order: scene.post_effect_order,
+                ..PostSettingsSnapshot::default()
+            },
             // Локальные туманные объёмы — ноды иерархии (kind: fog_volume);
             // центр = pos ноды, радиус — поле. Кап MAX_FOG_VOLUMES = 16
             // рендер применяет при сборке кадрового снапшота (extract).
