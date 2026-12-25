@@ -300,3 +300,67 @@ fn advanced_post_one_undo_per_drag_never_merges_keyboard_or_separate_gestures(){
         assert_eq!(panel.world.post.motion_blur.shutter_angle,angle);
     }
 }
+
+#[test]
+fn lens_post_controls_visible_clickable_and_undoable_in_dock_float_at_both_scales(){
+    for dock in [true,false] {for scale in [1.,2.] {
+        let mut panel=Panel::new(dock,scale);
+        panel.click("Эффекты камеры и цвет",None);
+        panel.click("Lens Dirt",None);
+        for (play,preview) in [(true,false),(false,true)] {
+            panel.world.playing=play;
+            panel.session.sequence_editor.preview=preview;
+            panel.click("Грязь на линзе",None);
+            assert!(!panel.world.post.lens_dirt.enabled && !panel.session.is_dirty());
+        }
+        panel.world.playing=false;
+        panel.session.sequence_editor.preview=false;
+        panel.click("Грязь на линзе",None);
+        panel.reveal("Выбрать маску…",None);
+        assert!(panel.world.post.lens_dirt.enabled);
+        panel.click("Lens Dirt",None);
+        panel.click("Lens Distortion",None);
+        panel.click("Искажение объектива",None);
+        panel.reveal("Автокадрирование",None);
+        assert!(panel.world.post.lens_distortion.enabled);
+        panel.click("Lens Distortion",None);
+        panel.click("Anamorphic Streaks",None);
+        panel.click("Анаморфные лучи",None);
+        panel.reveal("Угол, °",None);
+        assert!(panel.world.post.anamorphic_streaks.enabled);
+        panel.click("Anamorphic Streaks",None);
+        panel.click("Sharpen / Deblur",None);
+        panel.click("Deblur",None);
+        panel.reveal("Порог шума",None);
+        assert_eq!(panel.world.post.sharpen_deblur.mode,graphon_render::SharpenDeblurMode::Deblur);
+        panel.session.undo(&mut panel.world);
+        assert_eq!(panel.world.post.sharpen_deblur.mode,graphon_render::SharpenDeblurMode::Legacy);
+        panel.session.redo(&mut panel.world);
+        assert_eq!(panel.world.post.sharpen_deblur.mode,graphon_render::SharpenDeblurMode::Deblur);
+    }}
+}
+
+#[test]
+fn kuwahara_controls_scroll_click_and_undo_in_dock_float_at_both_scales() {
+    for dock in [true, false] { for scale in [1., 2.] {
+        let mut panel=Panel::new(dock, scale);
+        panel.click("Эффекты камеры и цвет",None);
+        panel.click("Kuwahara",None);
+        for (play,preview) in [(true,false),(false,true)] {
+            panel.world.playing=play;
+            panel.session.sequence_editor.preview=preview;
+            panel.click("Живописный фильтр",None);
+            assert!(!panel.world.post.kuwahara.enabled && !panel.session.is_dirty());
+        }
+        panel.world.playing=false;
+        panel.session.sequence_editor.preview=false;
+        panel.click("Живописный фильтр",None);
+        panel.reveal("Радиус, пикс.",None);
+        panel.reveal("Сила фильтра",None);
+        assert!(panel.world.post.kuwahara.enabled && panel.session.is_dirty());
+        panel.session.undo(&mut panel.world);
+        assert!(!panel.world.post.kuwahara.enabled);
+        panel.session.redo(&mut panel.world);
+        assert!(panel.world.post.kuwahara.enabled);
+    }}
+}

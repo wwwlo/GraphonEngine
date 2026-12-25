@@ -1765,6 +1765,8 @@ fn build_topology() -> Topology {
     r(&mut topo, "bloom_down", "post_ping", EdgeKind::SameFrame);
     w(&mut topo, "bloom_down", "bloom_d");
     r(&mut topo, "bloom_up", "bloom_d", EdgeKind::SameFrame);
+    // A selected immutable dirt mask is consumed inside the last upsample;
+    // no second fullscreen pass or mutable cross-stage mask dependency.
     w(&mut topo, "bloom_up", "bloom_u");
     r(&mut topo, "exposure", "taa_out", EdgeKind::SameFrame);
     r(&mut topo, "exposure", "post_ping", EdgeKind::SameFrame);
@@ -1776,6 +1778,8 @@ fn build_topology() -> Topology {
         "depth_merged",
         EdgeKind::SameFrame,
     );
+    // Optional directional pyramid is private to this stage. Its final add loads
+    // the sun-only result (when present) and publishes the same flares attachment.
     w(&mut topo, "lens_flares", "flares");
     r(&mut topo, "post_composite", "taa_out", EdgeKind::SameFrame);
     r(&mut topo, "post_composite", "post_ping", EdgeKind::SameFrame);
@@ -1870,6 +1874,7 @@ fn build_topology() -> Topology {
         "sharpened",
         EdgeKind::SameFrame,
     );
+    r(&mut topo, "blit_to_swapchain", "intermediate", EdgeKind::SameFrame); // CAS bypass
     w(&mut topo, "blit_to_swapchain", "upscaled");
     r(
         &mut topo,

@@ -6,6 +6,8 @@ use crate::{
 };
 use graphon_render::lut3d::{CubeLut, MAX_CUBE_BYTES};
 use std::{io::Read, path::Path, sync::Arc};
+mod dirt;
+pub(crate) use dirt::SceneDirt;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SceneLut {
@@ -20,8 +22,27 @@ fn read_cube(
     uid: u64,
     registry: &AssetRegistry,
 ) -> Result<CubeLut, String> {
-    let validated = crate::scene::cube_rel(rel).ok_or("Нужен файл .cube внутри каталога assets")?;
-    let rel = validated.as_str();
+    let rel = crate::scene::cube_rel(rel).ok_or("Нужен файл .cube внутри каталога assets")?;
+    let bytes = read_asset(
+        root,
+        &rel,
+        uid,
+        registry,
+        asset_ids::MetaKind::ColorLut,
+        MAX_CUBE_BYTES,
+    )?;
+    CubeLut::parse(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)
+}
+
+/// The source bytes for one selected scene-owned asset. Never opens material runtime caches.
+fn read_asset(
+    root: &Path,
+    rel: &str,
+    uid: u64,
+    registry: &AssetRegistry,
+    kind: asset_ids::MetaKind,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
     let relative = Path::new(rel);
     // Packaged Player and mounted projects resolve the selected table in the same asset tree as scenes.
     let mounts = (root == Path::new(asset_ids::ASSETS_ROOT))
@@ -43,37 +64,54 @@ fn read_cube(
         .unwrap_or(root);
     // Never follow a project path outside the approved assets tree.
     let actual = file.canonicalize().map_err(|e| format!("{rel}: {e}"))?;
-    if !actual.starts_with(trusted_root.canonicalize().map_err(|e| e.to_string())?) {
-        return Err("Путь LUT указывает за пределы assets".into());
+    let trusted = trusted_root.canonicalize().map_err(|e| e.to_string())?;
+    if !actual.starts_with(&trusted) {
+        return Err("Путь указывает за пределы assets".into());
     }
     // A replacement may occupy an old path between watcher event and registry rescan.
     if uid != 0 {
-        let disk_id = asset_ids::read_meta(&actual)
-            .filter(|m| m.kind == Some(asset_ids::MetaKind::ColorLut))
-            .map(|m| m.uid);
-        // Only packaged, mounted projects may supply their identity from uids.map without sidecars.
-        let id = disk_id.or_else(|| {
-            (mounts.is_some() && !asset_ids::meta_path_of(&actual).exists())
-                .then(|| registry.uid_of(rel))
-                .flatten()
-        });
+        let meta = asset_ids::meta_path_of(&actual);
+        let id = match meta.symlink_metadata() {
+            Ok(_) => {
+                let meta = meta.canonicalize().map_err(|e| e.to_string())?;
+                if !meta.starts_with(&trusted) || !meta.is_file() {
+                    return Err("Метафайл находится вне assets или не является файлом".into());
+                }
+                #[derive(serde::Deserialize)]
+                struct Identity {
+                    uid: u64,
+                    kind: Option<asset_ids::MetaKind>,
+                }
+                // Only two scalar fields are needed; never allocate a large sidecar for a mask.
+                let bytes = read_bounded(&meta, 1024 * 1024)?;
+                let record: Identity =
+                    serde_yaml_ng::from_slice(&bytes).map_err(|e| e.to_string())?;
+                (record.kind == Some(kind)).then_some(record.uid)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => registry.packaged_uid_of(rel),
+            Err(e) => return Err(format!("{rel}.meta: {e}")),
+        };
         if id != Some(uid) {
-            return Err(format!("Не найден исходный UID LUT: {uid}"));
+            return Err(format!("Не найден исходный UID ассета: {uid}"));
         }
     }
-    let file = std::fs::File::open(&actual).map_err(|e| e.to_string())?;
+    read_bounded(&actual, max_bytes)
+}
+
+fn read_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let size = file.metadata().map_err(|e| e.to_string())?.len();
-    if size > MAX_CUBE_BYTES as u64 {
-        return Err("3D LUT больше допустимого размера".into());
+    if size > max_bytes as u64 {
+        return Err("Файл больше допустимого размера".into());
     }
     let mut bytes = Vec::with_capacity(size as usize);
-    file.take(MAX_CUBE_BYTES as u64 + 1)
+    file.take(max_bytes as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    if bytes.len() > MAX_CUBE_BYTES {
-        return Err("3D LUT больше допустимого размера".into());
+    if bytes.len() > max_bytes {
+        return Err("Файл больше допустимого размера".into());
     }
-    CubeLut::parse(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)
+    Ok(bytes)
 }
 
 impl World {
@@ -84,9 +122,26 @@ impl World {
             bokeh_dof: self.post.bokeh_dof,
             lut3d: self.post.lut3d,
             lut_asset: self.scene_lut.selected.clone(),
+            lens_dirt: self.post.lens_dirt,
+            dirt_mask: self.scene_dirt.selected.clone(),
+            lens_distortion: self.post.lens_distortion,
+            kuwahara: self.post.kuwahara,
+            anamorphic_streaks: self.post.anamorphic_streaks,
+            sharpen_deblur: self.post.sharpen_deblur,
         }
     }
     pub(crate) fn apply_advanced_post(&mut self, state: &AdvancedPost) {
+        let dirt_changed = self.scene_dirt.selected != state.dirt_mask
+            || self.post.lens_dirt.enabled != state.lens_dirt.enabled;
+        self.post.lens_dirt = state.lens_dirt;
+        self.post.lens_distortion = state.lens_distortion;
+        self.post.kuwahara = state.kuwahara;
+        self.post.anamorphic_streaks = state.anamorphic_streaks;
+        self.post.sharpen_deblur = state.sharpen_deblur;
+        if dirt_changed {
+            self.scene_dirt.selected.clone_from(&state.dirt_mask);
+            self.reload_scene_dirt_in(Path::new(asset_ids::ASSETS_ROOT));
+        }
         self.post.motion_blur = state.motion_blur;
         self.post.bokeh_dof = state.bokeh_dof;
         self.post.local_exposure = state.local_exposure;

@@ -16,9 +16,9 @@ pub const FRAME_UNIFORM_SIZE: u64 = FRAME_DITHER_UNIFORM_SIZE + 3 * 16;
 /// Uniform-массив точечного света (этап 36):
 /// 32 × { vec4 pos_radius, vec4 color, vec4 dir_kind, vec4 cone } = 64 Б.
 pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 64) as u64;
-/// Параметры пост-стека (Beautify-каталог): 16 × vec4 (PostParams в
+/// Параметры пост-стека (Beautify-каталог): 17 × vec4 (PostParams в
 /// shaders/common.wgsl, сборка — build_post_params в stage.rs).
-pub const POST_PARAMS_SIZE: u64 = 256;
+pub const POST_PARAMS_SIZE: u64 = 272;
 /// Uniform-массив туманных объёмов: 16 × { vec4 center_radius, vec4 tint_density }.
 pub const FOG_VOLUMES_UNIFORM_SIZE: u64 = (crate::snapshot::MAX_FOG_VOLUMES * 32) as u64;
 /// Параметры лент тумана и шума (FogParams в fog_scatter.wgsl /

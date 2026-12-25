@@ -5,6 +5,7 @@
 // (раньше это делал аппаратный sRGB-view).
 
 #import "common.wgsl"
+#import "display_restore.wgsl"
 
 @group(1) @binding(0) var src: texture_2d<f32>;
 @group(1) @binding(1) var src_sampler: sampler;
@@ -16,6 +17,10 @@ fn cas_load(uv: vec2f) -> vec3f {
 
 @fragment
 fn fs_cas(in: VsOut) -> @location(0) vec4f {
+    // The authored filter runs on display pixels in fs_blit / fs_rcas, never twice.
+    if restore_explicit() {
+        return textureLoad(src, vec2i(in.pos.xy), 0);
+    }
     let strength = clamp(frame.post.x, 0.0, 1.0);
     let c = cas_load(in.uv);
 

@@ -1208,6 +1208,11 @@ pub struct PostSettingsSnapshot {
     pub bokeh_dof: crate::BokehDofSettings,
     pub local_exposure: crate::LocalExposureSettings,
     pub lut3d: crate::Lut3dSettings,
+    pub lens_dirt: crate::LensDirtSettings,
+    pub anamorphic_streaks: crate::AnamorphicStreaksSettings,
+    pub lens_distortion: crate::LensDistortionSettings,
+    pub kuwahara: crate::KuwaharaSettings,
+    pub sharpen_deblur: crate::SharpenDeblurSettings,
     pub order: PostEffectOrder,
     // Bloom (21b): порог с мягким коленом, сила, множитель радиуса.
     pub bloom_threshold: f32,
@@ -1309,6 +1314,11 @@ impl Default for PostSettingsSnapshot {
             bokeh_dof: Default::default(),
             local_exposure: Default::default(),
             lut3d: Default::default(),
+            lens_dirt: Default::default(),
+            anamorphic_streaks: Default::default(),
+            lens_distortion: Default::default(),
+            kuwahara: Default::default(),
+            sharpen_deblur: Default::default(),
             dof_focus_dist: 8.0,
             dof_range: 6.0,
             dof_max_coc: 0.0,
@@ -2102,6 +2112,9 @@ pub struct RenderSnapshot {
     pub post_graphs: Vec<SgFrameGraph>,
     /// Immutable validated LUT; invalid/missing assets never reuse previous scene grading.
     pub lut3d_asset: Option<Arc<crate::lut3d::CubeLut>>,
+    /// Validated selected mask. None uses the built-in mask; a broken explicit reference
+    /// must disable the effective effect at extraction, not replace it with a different mask.
+    pub lens_dirt_mask: Option<Arc<crate::lens_dirt::LensDirtMask>>,
     /// Sky-граф (класс Sky): оценивается в equirect-бейк каждый кадр,
     /// sky-пасс сэмплирует его как HDRI (frame.sky.x = 1).
     pub sky_graph: Option<SgFrameGraph>,

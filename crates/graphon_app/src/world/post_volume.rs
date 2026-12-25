@@ -35,6 +35,10 @@ macro_rules! post_scalar_fields {
             bokeh_dof.sensor_width_mm, bokeh_dof.max_radius_px, bokeh_dof.blade_curvature,
             bokeh_dof.blade_rotation_deg, local_exposure.strength, local_exposure.shadows,
             local_exposure.highlights, local_exposure.detail, local_exposure.max_ev, lut3d.intensity,
+            kuwahara.strength, lens_dirt.intensity, lens_distortion.strength, lens_distortion.zoom,
+            anamorphic_streaks.intensity, anamorphic_streaks.length_px, anamorphic_streaks.threshold,
+            anamorphic_streaks.knee, anamorphic_streaks.angle_deg,
+            sharpen_deblur.strength, sharpen_deblur.radius_px, sharpen_deblur.noise_floor,
         }
     };
 }

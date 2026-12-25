@@ -1178,6 +1178,8 @@ fn parse_uids_rows(yaml: &str) -> Result<Vec<(String, u64)>, String> {
 /// Реестр uid ↔ путь (относительно корня ассетов, с «/»).
 #[derive(Default, Clone, Debug)]
 pub struct AssetRegistry {
+    /// UIDs originating in a Player/mod uids.map; scans never authorize sidecar-free assets.
+    mapped_uids: std::collections::HashSet<u64>,
     by_uid: HashMap<u64, String>,
     by_path: HashMap<String, u64>,
 }
@@ -1199,6 +1201,7 @@ impl AssetRegistry {
 
     /// Свежий скан с записью недостающих .meta (после импорта/переименований).
     pub fn rescan(&mut self, root: &Path) {
+        self.mapped_uids.clear();
         self.by_uid.clear();
         self.by_path.clear();
         if !root.is_dir() {
@@ -1275,7 +1278,9 @@ impl AssetRegistry {
         let rows = parse_uids_rows(yaml)?;
         let mut report = UidMergeReport::default();
         for (rel, uid) in rows {
-            self.merge_row(rel, uid, origin, &mut report);
+            if self.merge_row(rel, uid, origin, &mut report) {
+                self.mapped_uids.insert(uid);
+            }
         }
         Ok(report)
     }
@@ -1290,14 +1295,16 @@ impl AssetRegistry {
         rows.sort_by_key(|(uid, _)| *uid);
         let mut report = UidMergeReport::default();
         for (uid, rel) in rows {
-            self.merge_row(rel, uid, origin, &mut report);
+            if self.merge_row(rel, uid, origin, &mut report) && other.mapped_uids.contains(&uid) {
+                self.mapped_uids.insert(uid);
+            }
         }
         report
     }
 
-    fn merge_row(&mut self, rel: String, uid: u64, origin: &str, report: &mut UidMergeReport) {
+    fn merge_row(&mut self, rel: String, uid: u64, origin: &str, report: &mut UidMergeReport) -> bool {
         if uid == 0 || rel.is_empty() {
-            return;
+            return false;
         }
         let mut uid_ok = true;
         match self.by_uid.get(&uid) {
@@ -1313,7 +1320,7 @@ impl AssetRegistry {
             }
         }
         if !uid_ok {
-            return;
+            return false;
         }
         match self.by_path.get(&rel) {
             Some(existing) if existing != &uid => {
@@ -1327,6 +1334,12 @@ impl AssetRegistry {
                 self.by_path.insert(rel, uid);
             }
         }
+        true
+    }
+
+    /// The absence of a local .meta is legitimate only for entries explicitly loaded from a map.
+    pub(crate) fn packaged_uid_of(&self, rel: &str) -> Option<u64> {
+        self.uid_of(rel).filter(|uid| self.mapped_uids.contains(uid))
     }
 
     /// uid ассета по пути относительно корня (None — не найден).

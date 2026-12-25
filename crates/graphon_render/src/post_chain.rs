@@ -344,6 +344,10 @@ pub(crate) struct PostFramePlan {
     pub(crate) before_taa: Vec<(usize, usize)>,
     pub(crate) invalidate_pre_history: bool,
     pub(crate) before_final_aa: Vec<(usize, usize)>,
+    /// All current-frame SMAA producers precede the CAS input read.
+    pub(crate) smaa_valid: bool,
+    /// None means no current display producer; true bypasses an absent/non-published CAS pass.
+    pub(crate) bypass_cas: Option<bool>,
     inputs: [HdrColor; 5],
     pub(crate) local_input: HdrColor,
     pub(crate) final_color: HdrColor,
@@ -390,6 +394,26 @@ impl PostFramePlan {
                 }
             }
         }
+        let ordered = |names: &[&str]| {
+            let mut last = None;
+            names.iter().all(|&name| {
+                let current = stages.iter().zip(skips)
+                    .position(|(stage, skip)| stage.name == name && skip.is_none());
+                let valid = current.is_some_and(|i| last.is_none_or(|previous| previous < i));
+                last = current;
+                valid
+            })
+        };
+        let smaa_valid = snapshot.post.smaa_threshold != 0.
+            && snapshot.debug_view.transparency_producers().is_none()
+            && resources.smaa_weights_group().is_some()
+            && ordered(&["post_composite", "smaa_edge", "smaa_weights", "smaa_blend", "cas_sharpen"]);
+        let bypass_cas = if snapshot.debug_view != crate::DebugView::Final {
+            Some(false) // diagnostic stages have their own production/clear contracts
+        } else {
+            ordered(&["post_composite", "blit_to_swapchain"])
+                .then(|| !ordered(&["post_composite", "cas_sharpen", "blit_to_swapchain"]))
+        };
         let advanced = &resources.advanced_post;
         let dof = stage_runs("dof") && if snapshot.post.bokeh_dof.enabled {
             advanced.bokeh.is_some()
@@ -406,6 +430,8 @@ impl PostFramePlan {
             before_taa,
             invalidate_pre_history,
             before_final_aa,
+            smaa_valid,
+            bypass_cas,
             inputs,
             local_input,
             final_color,

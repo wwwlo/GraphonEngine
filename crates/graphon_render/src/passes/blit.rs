@@ -9,15 +9,41 @@
 
 use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 
+/// The timer covers the existing presentation draw, not an additional fullscreen pass.
+fn display_pass_label(ctx: &FrameContext, legacy: &'static str) -> &'static str {
+    let settings = ctx.snapshot.post.sharpen_deblur;
+    if ctx.snapshot.debug_view != crate::DebugView::Final || settings.uniform()[1] <= 0. {
+        return legacy;
+    }
+    match settings.mode {
+        crate::SharpenDeblurMode::Sharpen => "display sharpen",
+        crate::SharpenDeblurMode::Deblur => "display deblur",
+        _ => legacy,
+    }
+}
+
 pub fn run(ctx: &mut FrameContext) {
+    let Some(bypass_cas) = ctx.post_plan.bypass_cas else {
+        // A custom schedule without a published current-frame composite has nothing to present.
+        let _pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("no current display color"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: ctx.target, depth_slice: None, resolve_target: None,
+                ops: wgpu::Operations { load: CLEAR_BLACK, store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        return;
+    };
     if (0.999..=1.001).contains(&ctx.render_scale) || ctx.snapshot.debug_view.transparency_producers().is_some() {
-        let stamp = ctx.gpu_stamp("blit passthrough");
+        let label = display_pass_label(ctx, "blit passthrough");
+        let stamp = ctx.gpu_stamp(label);
         fullscreen_draw(
             ctx.encoder,
             &ctx.resources,
-            "blit passthrough",
+            label,
             &ctx.resources.blit_pipeline,
-            ctx.resources.blit_group(),
+            ctx.resources.presentation_groups(bypass_cas).0,
             ctx.target,
             CLEAR_BLACK,
             stamp,
@@ -34,7 +60,7 @@ pub fn run(ctx: &mut FrameContext) {
                 &ctx.resources,
                 "ssaa downsample",
                 &ctx.resources.downsample_pipeline,
-                ctx.resources.easu_group(),
+                ctx.resources.presentation_groups(bypass_cas).1,
                 &ctx.resources.rt.upscaled,
                 CLEAR_BLACK,
                 stamp,
@@ -49,7 +75,7 @@ pub fn run(ctx: &mut FrameContext) {
                 &ctx.resources,
                 "fsr easu",
                 &ctx.resources.easu_pipeline,
-                ctx.resources.easu_group(),
+                ctx.resources.presentation_groups(bypass_cas).1,
                 &ctx.resources.rt.upscaled,
                 CLEAR_BLACK,
                 stamp,
@@ -58,11 +84,12 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     // ...затем RCAS в свопчейн.
-    let stamp = ctx.gpu_stamp("fsr rcas");
+    let label = display_pass_label(ctx, "fsr rcas");
+    let stamp = ctx.gpu_stamp(label);
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
-        "fsr rcas",
+        label,
         &ctx.resources.rcas_pipeline,
         ctx.resources.rcas_group(),
         ctx.target,

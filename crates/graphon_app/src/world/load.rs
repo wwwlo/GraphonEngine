@@ -607,6 +607,7 @@ impl World {
             fog_heightmap: None,
             exposure: scene.exposure,
             scene_lut: Default::default(),
+            scene_dirt: Default::default(),
             post: PostSettingsSnapshot {
                 order: scene.post_effect_order,
                 ..PostSettingsSnapshot::default()

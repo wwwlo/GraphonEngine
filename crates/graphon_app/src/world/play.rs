@@ -5421,6 +5421,7 @@ impl World {
             exposure: self.exposure,
             post: self.post,
             scene_lut: self.scene_lut.clone(),
+            scene_dirt: self.scene_dirt.clone(),
             fog: self.fog.clone(),
             time_s: self.time_s,
             ui_doc: self.ui_doc.clone(),
@@ -5459,6 +5460,8 @@ impl World {
         self.exposure = s.exposure;
         self.post = s.post;
         self.scene_lut = s.scene_lut;
+        self.scene_dirt = s.scene_dirt;
+        self.reload_scene_dirt_in(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
         self.reload_scene_lut();
         self.fog = s.fog;
         self.time_s = s.time_s;

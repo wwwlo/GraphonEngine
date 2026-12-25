@@ -761,19 +761,21 @@ pub(super) fn retarget_live_camera_stacks(
     old: &str,
     new: &str,
 ) {
-    let remap_lut = |item:&mut Option<crate::scene::GesRef>|{
+    let remap_ref = |item:&mut Option<crate::scene::GesRef>|{
         if let Some(asset)=item {
             let from=if asset.uid==0 {Some(asset.path.as_str())} else {world.assets.path_of(asset.uid)};
             if let Some((path,_))=from.and_then(|p|remap_ref_string(p,old,new)){asset.path=path;}
         }
     };
-    remap_lut(&mut world.scene_lut.selected);
-    for loaded in &mut session.scenes {remap_lut(&mut loaded.source.advanced_post.lut_asset);}
-    for cmd in session.undo.iter_mut().chain(&mut session.redo){cmd.remap_lut_assets(&remap_lut);}
-    if let Some(snapshot)=&mut session.play_snapshot {remap_lut(&mut snapshot.scene_lut.selected);}
+    let remap_state=|s:&mut crate::scene::AdvancedPost|{remap_ref(&mut s.lut_asset);remap_ref(&mut s.dirt_mask);};
+    remap_ref(&mut world.scene_lut.selected);
+    remap_ref(&mut world.scene_dirt.selected);
+    for loaded in &mut session.scenes {remap_state(&mut loaded.source.advanced_post);}
+    for cmd in session.undo.iter_mut().chain(&mut session.redo){cmd.remap_post_assets(&remap_ref);}
+    if let Some(snapshot)=&mut session.play_snapshot {remap_ref(&mut snapshot.scene_lut.selected);remap_ref(&mut snapshot.scene_dirt.selected);}
     if let Some(ret)=&mut session.play_return {
-        remap_lut(&mut ret.snap.scene_lut.selected);
-        for loaded in &mut ret.scenes {remap_lut(&mut loaded.source.advanced_post.lut_asset);}
+        remap_ref(&mut ret.snap.scene_lut.selected);remap_ref(&mut ret.snap.scene_dirt.selected);
+        for loaded in &mut ret.scenes {remap_state(&mut loaded.source.advanced_post);}
     }
     let remap = |entries: &mut [crate::scene::CameraPostEntry]| {
         remap_camera_stack(entries, old, new, &world.assets);
@@ -1190,6 +1192,7 @@ pub(crate) fn transfer_assets_in(
         world.asset_db = crate::asset_db::AssetDatabase::scan(root);
         world.refresh_camera_post_assets();
         world.reload_scene_lut_in(root);
+        world.reload_scene_dirt_in(root);
         session.browser.invalidate();
     } else if report.errors.iter().any(|e| e.contains("ОШИБКИ ОТКАТА")) {
         world.assets.rescan(root);
@@ -1444,7 +1447,7 @@ fn is_ref_field(field: &str) -> bool {
 fn camera_ref_field<'a>(ext: &str, parent: &str, key: &'a str) -> (&'a str, bool) {
     if matches!(ext, "ges" | "gesp") {
         match (parent, key) {
-            ("advanced_post", "lut_asset") => return ("@scene-lut", true),
+            ("advanced_post", "lut_asset" | "dirt_mask") => return ("@scene-optics-asset", true),
             ("camera", "post_stack") => return ("@camera-stack", false),
             ("@camera-stack", "graph") => return ("@camera-graph", true),
             ("@camera-stack", "params") => return ("@camera-params", false),

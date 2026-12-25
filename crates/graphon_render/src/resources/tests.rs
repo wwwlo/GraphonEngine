@@ -1318,13 +1318,19 @@ fn transparent_motion_sky_reprojection_contract() {
     assert!(crate::resources::bgl_specs::bgl_taa_entries()
         .iter()
         .any(|entry| entry.binding == 11));
-    assert_eq!(
-        groups
-            .matches("resource: tex(&rt.transparent_motion.view)")
-            .count(),
-        2,
-        "both TAA history parities must sample the current transparent coverage"
-    );
+    // All four TAA input groups now use a common constructor, including
+    // both history parities when a BeforeTaa graph publishes post_a.
+    let make_taa = groups
+        .split("let make_taa = ")
+        .nth(1)
+        .expect("shared TAA input constructor");
+    let (entries, consumers) = make_taa.split_once("let taa_a = ").expect("TAA inputs");
+    assert!(entries.contains("binding: 11,"));
+    assert!(entries.contains("resource: tex(&rt.transparent_motion.view)"));
+    assert!(consumers.starts_with("make_taa(&rt.fogged, &rt.taa_a);"));
+    assert!(consumers.contains("let taa_b = make_taa(&rt.fogged, &rt.taa_b);"));
+    assert!(consumers.contains("make_taa(&rt.post_a, &rt.taa_a)"));
+    assert!(consumers.contains("make_taa(&rt.post_a, &rt.taa_b)"));
     let run = forward
         .split("pub fn run_transparent(ctx: &mut FrameContext)")
         .nth(1)

@@ -87,6 +87,16 @@ pub mod passes {
     pub mod wireframe;
 }
 mod advanced_post;
+pub mod anamorphic_streaks;
+pub mod lens_dirt;
+pub mod lens_distortion;
+pub mod kuwahara;
+pub mod sharpen_deblur;
+pub use anamorphic_streaks::AnamorphicStreaksSettings;
+pub use lens_dirt::{LensDirtMask, LensDirtSettings};
+pub use lens_distortion::LensDistortionSettings;
+pub use kuwahara::KuwaharaSettings;
+pub use sharpen_deblur::{SharpenDeblurMode, SharpenDeblurSettings};
 pub mod bokeh_dof;
 pub mod local_exposure;
 pub mod lut3d;
@@ -210,12 +220,14 @@ mod tests {
                 "editor_outline",
                 "taa",
                 "path_trace",
+                "motion_blur",
                 "shader_post",
                 "dof",
                 "bloom_down",
                 "bloom_up",
                 "exposure",
                 "lens_flares",
+                "local_exposure",
                 "post_composite",
                 "dlaa_edge",
                 "dlaa_fuse",

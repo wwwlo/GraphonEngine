@@ -169,12 +169,31 @@ pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPla
         // Транзитивно: что ещё нужно этому файлу (материалы → текстуры,
         // .geb → звуки, инстансы → префабы и т.д.).
         for dep in index.uses_of(&rel) {
+            if let Some(mask)=index.dirt_masks.get(&rel).filter(|m| &m.rel==dep) {
+                // Raw source is required only on this edge. An unrelated scene's mask
+                // must not cause another texture source to ship with a player.
+                add_mask_source(assets_root,dep,&mut plan,&mut files);
+                if !mask.also_cooked {continue;}
+            }
             queue.push(dep.clone());
         }
     }
 
     plan.entries.sort_by(|a, b| a.dst.cmp(&b.dst));
     Ok(plan)
+}
+
+fn add_mask_source(root:&Path,rel:&str,plan:&mut BuildPlan,files:&mut BTreeSet<String>) {
+    let source=root.join(rel);
+    let meta=asset_ids::meta_path_of(&source);
+    let meta_dst=asset_ids::meta_path_of(Path::new(rel)).to_string_lossy().replace('\\',"/");
+    let trusted=root.canonicalize().ok();
+    for (path,dst) in [(source,rel.to_string()),(meta,meta_dst)] {
+        let safe=path.canonicalize().ok().zip(trusted.as_ref())
+            .is_some_and(|(file,root)|file.starts_with(root) && file.is_file());
+        if safe { add_file(plan,files,path,dst); }
+        else {plan.warnings.push(format!("{dst}: нет доступного файла маски Lens Dirt")); }
+    }
 }
 
 fn add_file(plan: &mut BuildPlan, files: &mut BTreeSet<String>, src: PathBuf, dst: String) {

@@ -230,6 +230,7 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
         "gi_sh_sampling.wgsl",
         include_str!("../../../shaders/gi_sh_sampling.wgsl"),
     ),
+    ("display_restore.wgsl", include_str!("../../../shaders/display_restore.wgsl")),
     (
         "denoise_common.wgsl",
         include_str!("../../../shaders/denoise_common.wgsl"),

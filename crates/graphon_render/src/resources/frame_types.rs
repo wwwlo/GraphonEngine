@@ -55,6 +55,8 @@ pub(crate) struct RtGroups {
     /// Display conversion: temporal/shadow parity × resolved/scratch A/scratch B.
     pub(crate) composite: [[BindGroup; 3]; 2],
     pub(crate) blit: BindGroup,
+    pub(crate) blit_fallback: BindGroup,
+    pub(crate) easu_fallback: BindGroup,
     /// FSR EASU: читает sharpened (фаза 5).
     pub(crate) easu: BindGroup,
     /// FSR RCAS: читает upscaled (фаза 5).

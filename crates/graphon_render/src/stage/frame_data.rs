@@ -1258,8 +1258,8 @@ pub(crate) fn build_frame_uniform(
     u
 }
 
-/// PostParams → плоский f32-массив (60 × f32 = 240 Б, побайтно зеркалит
-/// struct PostParams в shaders/common.wgsl; 15 × vec4).
+/// PostParams → плоский f32-массив (68 × f32 = 272 Б, побайтно зеркалит
+/// struct PostParams в shaders/common.wgsl; 17 × vec4).
 pub(crate) fn build_post_params(
     p: &crate::snapshot::PostSettingsSnapshot,
     dt: f32,
@@ -1280,7 +1280,7 @@ pub(crate) fn build_post_params(
         &mut u,
         p.anamorphic_intensity,
         p.anamorphic_threshold,
-        0.0,
+        u32::from(p.anamorphic_streaks.active()) as f32,
         0.0,
     );
     v4(
@@ -1362,6 +1362,7 @@ pub(crate) fn build_post_params(
         p.smaa_strength,
         0.0,
     );
+    u.extend_from_slice(&p.sharpen_deblur.uniform());
     debug_assert_eq!(u.len() * 4, crate::resources::POST_PARAMS_SIZE as usize);
     u
 }

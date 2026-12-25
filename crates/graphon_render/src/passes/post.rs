@@ -128,7 +128,11 @@ pub fn run_composite(ctx: &mut FrameContext) {
     let stamp = ctx.gpu_stamp("post composite");
     let graphs = &ctx.post_plan.before_final_aa;
     let lut = ctx.resources.advanced_post.lut.as_ref();
-    let mut target = crate::post_chain::PostSource::composite_target(graphs.len() + usize::from(lut.is_some()));
+    let kuwahara = ctx.resources.advanced_post.kuwahara.as_ref();
+    let distortion = ctx.resources.advanced_post.distortion.as_ref();
+    let mut target = crate::post_chain::PostSource::composite_target(
+        graphs.len() + usize::from(lut.is_some()) + usize::from(kuwahara.is_some()) + usize::from(distortion.is_some()),
+    );
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -157,6 +161,17 @@ pub fn run_composite(ctx: &mut FrameContext) {
         );
         target = next;
     }
+    if let Some(gpu) = kuwahara {
+        let next = target.next_ldr();
+        gpu.encode(ctx, target, next.view(&ctx.resources.rt));
+        target = next;
+    }
+    if let Some(gpu) = distortion {
+        let next = target.next_ldr();
+        gpu.encode(ctx, target, next.view(&ctx.resources.rt));
+        target = next;
+    }
+    debug_assert_eq!(target, crate::post_chain::PostSource::Display);
 }
 
 /// Contrast Adaptive Sharpening (AMD CAS, Flax): intermediate → sharpened.
@@ -171,8 +186,7 @@ pub fn run_cas(ctx: &mut FrameContext) {
         return;
     }
     let stamp = ctx.gpu_stamp("cas sharpen");
-    let smaa_on = ctx.snapshot.post.smaa_threshold != 0.0
-        && ctx.snapshot.debug_view.transparency_producers().is_none();
+    let smaa_on = ctx.post_plan.smaa_valid;
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,

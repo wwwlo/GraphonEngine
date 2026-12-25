@@ -271,6 +271,7 @@ impl World {
         ));
         self.refresh_camera_post_assets();
         self.reload_scene_lut();
+        self.reload_scene_dirt_in(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
     }
 
     /// Обновление записи ассета в базе (вотчер: изменился один файл) —
@@ -301,6 +302,7 @@ impl World {
             self.reload_selected_lut_if_changed(root, rel);
             return Ok(());
         }
+        self.reload_selected_dirt_if_changed(root,rel);
         let shader = rel.ends_with(".gsg") || rel.ends_with(".wgsl");
         let previous = shader
             .then(|| {

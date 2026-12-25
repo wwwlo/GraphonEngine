@@ -11,6 +11,7 @@
 // резкость RCAS — frame.post.w (стопы, FsrRcasCon).
 
 #import "common.wgsl"
+#import "display_restore.wgsl"
 
 @group(1) @binding(0) var src: texture_2d<f32>;
 @group(1) @binding(1) var src_sampler: sampler;
@@ -48,6 +49,9 @@ fn output_final(lin: vec3f, uv: vec2f) -> vec4f {
 fn fs_blit(in: VsOut) -> @location(0) vec4f {
     // sharpened хранит РУЧНОЙ sRGB-энкод (ldr-таргет не-sRGB): декод в
     // линейный перед блендом оверлея.
+    if restore_explicit() {
+        return output_final(srgb_decode(restore_display(in.uv).rgb), in.uv);
+    }
     return output_final(srgb_decode(textureSample(src, src_sampler, in.uv).rgb), in.uv);
 }
 
@@ -253,6 +257,11 @@ fn rcas_load(coords: vec2i, dims: vec2u) -> vec3f {
 
 @fragment
 fn fs_rcas(in: VsOut) -> @location(0) vec4f {
+    // EASU / SSAA has already reconstructed output pixels. Replace, do not
+    // stack with, RCAS; output_final still composites HUD and editor at full resolution.
+    if restore_explicit() {
+        return output_final(srgb_decode(restore_display(in.uv).rgb), in.uv);
+    }
     let dims = textureDimensions(src);
     let sp = vec2i(in.pos.xy);
     // Алгоритму нужна минимальная 3×3 окрестность:

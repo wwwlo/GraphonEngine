@@ -39,3 +39,5 @@ cargo test -p graphon_render --lib advanced_post_acceptance -- --ignored --nocap
 ```
 
 Отдельные проверки модулей `motion_blur::tests`, `bokeh_dof::tests`, `local_exposure::tests`, `lut3d::tests` сравнивают readback с профильными эталонами, а не только факт создания GPU-пайплайна.
+
+Продолжение: [оптика камеры и восстановление резкости](LENS_CAMERA_POST.md).

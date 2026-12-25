@@ -483,10 +483,10 @@ fn spawned_ids(cmd: &Command) -> Vec<u64> {
 }
 
 impl Command {
-    pub(crate) fn remap_lut_assets(&mut self, remap: &impl Fn(&mut Option<crate::scene::GesRef>)) {
+    pub(crate) fn remap_post_assets(&mut self, remap: &impl Fn(&mut Option<crate::scene::GesRef>)) {
         match self {
-            Self::AdvancedPost {before,after,..} => {remap(&mut before.lut_asset);remap(&mut after.lut_asset);}
-            Self::Batch {cmds} => {for cmd in cmds {cmd.remap_lut_assets(remap);}}
+            Self::AdvancedPost {before,after,..} => {for s in [before,after] {remap(&mut s.lut_asset);remap(&mut s.dirt_mask);}}
+            Self::Batch {cmds} => {for cmd in cmds {cmd.remap_post_assets(remap);}}
             _=>{}
         }
     }

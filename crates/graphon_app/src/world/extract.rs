@@ -1573,6 +1573,10 @@ impl World {
                 // свои оверрайды. Тоглы ниже — поверх бленда: выключатель
                 // эффекта сильнее любого волюма.
                 self.blend_post_volumes(&mut post, position);
+                // No override means the built-in mask. A missing explicit asset never means built-in.
+                if self.scene_dirt.selected.is_some() && self.scene_dirt.mask.is_none() {
+                    post.lens_dirt.enabled=false;
+                }
                 if !self.bloom_enabled {
                     post.bloom_intensity = 0.0;
                 }
@@ -1631,6 +1635,7 @@ impl World {
             // Пост-цепочка (SG4): страницы тоже запечены — пост-графам
             // текстуры и параметры тоже доступны.
             lut3d_asset: self.scene_lut.table.clone(),
+            lens_dirt_mask: self.scene_dirt.mask.clone(),
             post_graphs: post_entries,
             sky_graph: sky_entries.into_iter().next(),
             compute_graphs: compute_entries,

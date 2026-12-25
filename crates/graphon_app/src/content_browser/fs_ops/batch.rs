@@ -583,7 +583,7 @@ fn rewrite_yaml(
             let typed = field != "@camera-params"
                 && (map.contains_key(&uid_key) || (recognized && map.contains_key(&path_value)));
             if typed {
-                if matches!(field, "@camera-graph" | "@scene-lut") {
+                if matches!(field, "@camera-graph" | "@scene-optics-asset") {
                     // A missing camera UID must survive the operation. In particular,
                     // a copied walk must not bind it to a new occupant at the stale path.
                     if let Some(uid) = map.get(&uid_key).and_then(Value::as_u64).filter(|&uid| uid != 0) {

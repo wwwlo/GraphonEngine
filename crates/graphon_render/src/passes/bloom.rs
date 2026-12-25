@@ -14,7 +14,10 @@ pub fn run_down(ctx: &mut FrameContext) {
         ctx.note_skip("Bloom выключен (интенсивность 0)");
         return;
     }
-    let input = ctx.post_plan.input(crate::snapshot::PostEffect::Bloom).binding(ctx.frame_index);
+    let input = ctx
+        .post_plan
+        .input(crate::snapshot::PostEffect::Bloom)
+        .binding(ctx.frame_index);
     for i in 0..BLOOM_DOWN_LEVELS {
         // Метка пасса и его пара таймстампов — одной строкой (см.
         // FrameContext::gpu_stamp), порядок note_pass больше не важен.
@@ -51,6 +54,23 @@ pub fn run_up(ctx: &mut FrameContext) {
     // up[0] = tent(d4)+d3 … up[последний] = tent(u1)+d0; композит читает
     // последний (½-res).
     for j in 0..BLOOM_UP_LEVELS {
+        let res = ctx.resources;
+        if let Some(dirt) = res
+            .advanced_post
+            .dirt
+            .as_ref()
+            .filter(|_| j + 1 == BLOOM_UP_LEVELS)
+        {
+            let stamp = ctx.gpu_stamp("bloom up lens dirt");
+            dirt.draw(
+                ctx.encoder,
+                res.frame_group(),
+                res.bloom_up_group(j),
+                &res.rt.bloom_up[j],
+                stamp,
+            );
+            continue;
+        }
         let stamp = ctx.gpu_stamp(format!("bloom up {j}"));
         let target = &ctx.resources.rt.bloom_up[j];
         fullscreen_draw(

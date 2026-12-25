@@ -612,9 +612,27 @@ impl EncodePlan {
     /// Keep a disabled/custom-skipped auxiliary producer from leaking its previous
     /// output into the camera. Authoring settings remain untouched.
     pub(crate) fn post_for_composite(
-        &self, mut post: crate::snapshot::PostSettingsSnapshot, stages: &[Stage],
+        &self,
+        mut post: crate::snapshot::PostSettingsSnapshot,
+        stages: &[Stage],
+        view: DebugView,
     ) -> crate::snapshot::PostSettingsSnapshot {
-        let scheduled = |name| stages.iter().zip(&self.skips).any(|(s, skip)| s.name == name && skip.is_none());
+        let slot = |name| stages.iter().zip(&self.skips).position(|(s, skip)| s.name == name && skip.is_none());
+        let scheduled = |name| slot(name).is_some();
+        let ordered = |a,b| slot(a).zip(slot(b)).is_some_and(|(a,b)| a < b);
+        // This is the single publication decision for both the CPU bindings and the
+        // composite uniform. A stale flare texture must never become visible on a skip.
+        let final_view = view == DebugView::Final;
+        if post.anamorphic_streaks.enabled && final_view {
+            post.anamorphic_intensity = 0.; // authored override, including zero strength
+        }
+        post.anamorphic_streaks.enabled &= final_view && ordered("taa", "lens_flares")
+            && ordered("lens_flares", "post_composite");
+        post.lens_dirt.enabled &= final_view && ordered("taa", "bloom_down")
+            && ordered("bloom_down", "bloom_up") && ordered("bloom_up", "post_composite");
+        if !final_view || !ordered("post_composite", "blit_to_swapchain") {
+            post.sharpen_deblur = Default::default();
+        }
         if !scheduled("bloom_down") || !scheduled("bloom_up") { post.bloom_intensity = 0.0; }
         if !scheduled("exposure") { post.auto_exposure = 0.0; }
         if !scheduled("lens_flares") {
@@ -849,7 +867,7 @@ mod tests {
             plan.skips.fill(None);
             if let Some(key) = skip { plan.skips[idx(key)] = Some("diagnostic skip"); }
             gate_bloom_pair(&names, &mut plan.skips);
-            let gated = plan.post_for_composite(spec, &stages);
+            let gated = plan.post_for_composite(spec, &stages, DebugView::Final);
             let has_bloom = !matches!(skip, Some("bloom_down" | "bloom_up"));
             assert_eq!(plan.skips[idx("bloom_down")].is_none(), has_bloom);
             assert_eq!(plan.skips[idx("bloom_up")].is_none(), has_bloom);

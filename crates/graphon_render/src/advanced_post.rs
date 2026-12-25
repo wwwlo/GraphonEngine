@@ -2,7 +2,11 @@
 //! Source attachments are bound once per target generation; no allocation in an encode pass.
 use crate::{
     DebugView, RenderSnapshot,
+    anamorphic_streaks::AnamorphicStreaksGpu,
     bokeh_dof::BokehDofGpu,
+    lens_dirt::LensDirtGpu,
+    kuwahara::KuwaharaGpu,
+    lens_distortion::LensDistortionGpu,
     local_exposure::LocalExposureGpu,
     lut3d::Lut3dGpu,
     motion_blur::MotionBlurGpu,
@@ -18,6 +22,10 @@ pub(crate) struct AdvancedPost {
     pub(crate) bokeh: Option<BokehDofGpu>,
     pub(crate) local: Option<LocalExposureGpu>,
     pub(crate) lut: Option<Lut3dGpu>,
+    pub(crate) dirt: Option<LensDirtGpu>,
+    pub(crate) streaks: Option<AnamorphicStreaksGpu>,
+    pub(crate) distortion: Option<LensDistortionGpu>,
+    pub(crate) kuwahara: Option<KuwaharaGpu>,
     generation: u64,
     pub(crate) motion_valid: bool,
 }
@@ -29,6 +37,7 @@ impl AdvancedPost {
         device: &Device,
         queue: &Queue,
         snapshot: &RenderSnapshot,
+        post: &crate::snapshot::PostSettingsSnapshot,
         stages: &[Stage],
         skips: &[Option<&str>],
         jitter: [f32; 2],
@@ -36,11 +45,14 @@ impl AdvancedPost {
         previous_vp: Option<glam::Mat4>,
         reset: bool,
     ) {
-        let post = &snapshot.post;
         let wanted = post.motion_blur.active()
             || post.bokeh_dof.active()
             || post.local_exposure.enabled()
-            || post.lut3d.is_active();
+            || post.lut3d.is_active()
+            || post.lens_dirt.active() && post.bloom_intensity > 0.
+            || post.anamorphic_streaks.active()
+            || post.lens_distortion.active()
+            || post.kuwahara.active();
         let state = &mut res.advanced_post;
         if snapshot.debug_view != DebugView::Final || !wanted {
             *state = Self::default();
@@ -71,6 +83,45 @@ impl AdvancedPost {
         let hdr_slots = crate::post_chain::PostStageSlots::CANONICAL.map(within_hdr);
         let rt = &res.rt;
         let hdr = crate::passes::gbuffer::light_buffer_format();
+        // The schedule-gated settings are also the source of the composite uniforms.
+        if post.lens_dirt.active() && post.bloom_intensity > 0. {
+            LensDirtGpu::prepare(
+                &mut state.dirt,
+                device,
+                queue,
+                &res.bloom_up_pipeline,
+                post.lens_dirt,
+                snapshot.lens_dirt_mask.as_deref(),
+            );
+        } else {
+            state.dirt = None;
+        }
+        if post.anamorphic_streaks.active() {
+            state
+                .streaks
+                .get_or_insert_with(|| AnamorphicStreaksGpu::new(device, rt))
+                .prepare(queue, post.anamorphic_streaks);
+        } else {
+            state.streaks = None;
+        }
+        if post.kuwahara.active() {
+            if state.kuwahara.is_none() {
+                state.kuwahara = KuwaharaGpu::try_new(device, rt, res.target_format);
+            }
+            if let Some(gpu) = &mut state.kuwahara {
+                gpu.prepare(queue, post.kuwahara);
+            }
+        } else {
+            state.kuwahara = None;
+        }
+        if post.lens_distortion.active() {
+            state
+                .distortion
+                .get_or_insert_with(|| LensDistortionGpu::new(device, rt, res.target_format))
+                .prepare(queue, post.lens_distortion);
+        } else {
+            state.distortion = None;
+        }
         let motion_slot =
             within_hdr("motion_blur").filter(|i| hdr_slots.iter().flatten().all(|s| i < s));
         // Transparent moments are cleared/published by forward_transparent; the assembled

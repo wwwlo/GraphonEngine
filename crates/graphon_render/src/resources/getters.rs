@@ -1065,6 +1065,11 @@ impl FrameResources {
         &self.groups.composite[(parity % 2) as usize][color.composite_slot()]
     }
 
+    pub(crate) fn presentation_groups(&self, bypass_cas: bool) -> (&BindGroup, &BindGroup) {
+        if bypass_cas { (&self.groups.blit_fallback, &self.groups.easu_fallback) }
+        else { (self.blit_group(), self.easu_group()) }
+    }
+
     pub fn blit_group(&self) -> &BindGroup {
         &self.groups.blit
     }

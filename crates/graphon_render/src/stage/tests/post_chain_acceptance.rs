@@ -612,3 +612,6 @@ mod advanced_lut_acceptance;
 
 #[path = "motion_scene_acceptance.rs"]
 mod motion_scene_acceptance;
+
+#[path = "lens_post_acceptance.rs"]
+mod lens_post_acceptance;

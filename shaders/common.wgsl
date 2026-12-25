@@ -187,11 +187,11 @@ fn point_shadow_factor(
 
 // Параметры пост-стека (Beautify-каталог): единый буфер всех пост-пассов
 // (bloom/DoF/композит/fog scatter). Побайтно зеркалит build_post_params в
-// stage.rs (15 × vec4 = 240 Б); импортёры НЕ переобъявляют (как frame).
+// stage.rs (17 × vec4 = 272 Б); импортёры НЕ переобъявляют (как frame).
 // Не путать с frame.post — там силы CAS/SSR/GI/RCAS.
 struct PostParams {
     bloom: vec4f,        // threshold, knee, intensity, spread
-    anamorphic: vec4f,   // intensity, threshold
+    anamorphic: vec4f,   // legacy intensity/threshold, modern streaks published
     flare: vec4f,        // intensity, ghosts, halo, occlusion
     dirt: vec4f,         // strength
     dof: vec4f,          // focus_dist, range, max_coc, radius
@@ -212,6 +212,7 @@ struct PostParams {
                          // rounding (0..100, дефолт 25), z = не-каноническая
                          // сила бленда (0..2, 1.0 = канонический SMAA);
                          // пресет Ultra: поиск 32/16 шагов — константы шейдера
+    sharpen_deblur: vec4f, // mode, strength, radius in output pixels, encoded-luma noise floor
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;

@@ -53,10 +53,13 @@ fn fs_bloom_down(in: VsOut) -> @location(0) vec4f {
     return vec4f(tent3x3(in.uv, post.bloom.w), 1.0);
 }
 
+fn bloom_upsample(uv: vec2f) -> vec3f {
+    let up = tent3x3(uv, post.bloom.w);
+    let same = textureSampleLevel(add, lin, uv, 0.0).rgb;
+    return up + same;
+}
+
 @fragment
 fn fs_bloom_up(in: VsOut) -> @location(0) vec4f {
-    // Прогрессивный апсемпл: более широкий слой + свой слой этого размера.
-    let up = tent3x3(in.uv, post.bloom.w);
-    let same = textureSampleLevel(add, lin, in.uv, 0.0).rgb;
-    return vec4f(up + same, 1.0);
+    return vec4f(bloom_upsample(in.uv), 1.0);
 }

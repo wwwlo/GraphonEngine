@@ -1684,6 +1684,7 @@ impl Renderer {
             }],
             post_graphs: Vec::new(),
             lut3d_asset: None,
+            lens_dirt_mask: None,
         };
 
         let commands = renderer.render(device, queue, &snapshot, target_view, (SIZE, SIZE), false);
@@ -2222,7 +2223,7 @@ impl Renderer {
             snapshot,
         );
         let prepare_start = Instant::now();
-        let post = plan.post_for_composite(snapshot.post, &self.stages);
+        let post = plan.post_for_composite(snapshot.post, &self.stages, snapshot.debug_view);
         let view_proj = self.prepare_frame_uniforms(
             device,
             queue,
@@ -2244,7 +2245,7 @@ impl Renderer {
         let reset_motion = implicit_motion_cut || snapshot.reset_history || reset_post_history
             || self.prev_cam_near != Some(snapshot.camera.near) || self.prev_cam_far != Some(snapshot.camera.far);
         crate::advanced_post::AdvancedPost::prepare(
-            &mut self.resources, device, queue, snapshot, &self.stages, &plan.skips,
+            &mut self.resources, device, queue, snapshot, &post, &self.stages, &plan.skips,
             self.current_jitter_ndc, self.previous_jitter_ndc, self.prev_view_proj, reset_motion,
         );
 

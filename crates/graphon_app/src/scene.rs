@@ -49,7 +49,7 @@ mod patch;
 mod post_effect_order;
 mod advanced_post;
 pub use advanced_post::AdvancedPost;
-pub(crate) use advanced_post::{cube_rel,cube_dependency};
+pub(crate) use advanced_post::{cube_rel,cube_dependency,dirt_rel,dirt_dependency};
 #[cfg(test)]
 mod advanced_post_tests;
 

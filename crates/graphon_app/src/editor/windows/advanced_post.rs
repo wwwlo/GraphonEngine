@@ -1,5 +1,6 @@
 //! Editable, scene-owned post filters. No asset I/O until the user actually chooses a LUT.
 use super::{EditorSession, World};
+mod optics;
 use crate::scene::{AdvancedPost, GesRef};
 
 pub(super) fn controls(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
@@ -17,6 +18,8 @@ pub(super) fn controls(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                         | bokeh_ui(ui, &mut next.bokeh_dof, world.dof_enabled)
                         | local_ui(ui, &mut next.local_exposure)
                         | lut_ui(ui, world, session, &mut next)
+                        | kuwahara_ui(ui, &mut next.kuwahara)
+                        | optics::controls(ui, world, session, &mut next)
                 })
                 .inner;
             if !editable {
@@ -42,6 +45,15 @@ fn slider<T: egui::emath::Numeric>(
             .text(label),
     )
     .changed()
+}
+
+fn kuwahara_ui(ui: &mut egui::Ui, p: &mut graphon_render::KuwaharaSettings) -> bool {
+    ui.collapsing("Kuwahara", |ui| {
+        let mut edited = ui.checkbox(&mut p.enabled, "Живописный фильтр").changed();
+        edited |= slider(ui, &mut p.radius, 1..=graphon_render::KuwaharaSettings::MAX_RADIUS, "Радиус, пикс.");
+        edited |= slider(ui, &mut p.strength, 0.0..=1.0, "Сила фильтра");
+        edited
+    }).body_returned.unwrap_or(false)
 }
 
 fn motion_ui(ui: &mut egui::Ui, p: &mut graphon_render::MotionBlurSettings) -> bool {

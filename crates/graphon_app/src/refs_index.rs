@@ -20,10 +20,18 @@ pub const PROJECT_USER: &str = "project.gproj";
 /// rel-пути в индексах — с «/», относительно корня ассетов (как всюду).
 #[derive(Default, Clone, Debug)]
 pub struct RefsIndex {
+    /// Source image needed by a reachable scene, distinct from cooked material texture dependencies.
+    pub(crate) dirt_masks: HashMap<String,DirtMaskUse>,
     /// Ассет → сцены/префабы, которые его используют.
     pub users_of: HashMap<String, Vec<String>>,
     /// Сцена/префаб → используемые ассеты.
     pub uses_of: HashMap<String, Vec<String>>,
+}
+
+#[derive(Clone,Debug)]
+pub(crate) struct DirtMaskUse {
+    pub rel:String,
+    pub also_cooked:bool,
 }
 
 impl RefsIndex {
@@ -404,6 +412,17 @@ impl RefsIndex {
             for inst in &scene.instances {
                 if let Some(asset) = asset_rel_from_key(&inst.source.path) {
                     uses.push(asset);
+                }
+            }
+            if let Some(asset)=&scene.advanced_post.dirt_mask {
+                let reg=camera_assets.get_or_init(|| AssetRegistry::scan_read_only(root));
+                let fallback=crate::scene::dirt_rel(&asset.path);
+                let path=if asset.uid==0 {fallback.as_deref()} else {
+                    reg.path_of(asset.uid).or_else(|| fallback.as_deref().filter(|p| !root.join(p).exists()))
+                };
+                if let Some(mask)=path.and_then(|p|crate::scene::dirt_dependency(root,p)) {
+                    index.dirt_masks.insert(rel.clone(),DirtMaskUse{also_cooked:uses.contains(&mask),rel:mask.clone()});
+                    uses.push(mask);
                 }
             }
             uses.sort();

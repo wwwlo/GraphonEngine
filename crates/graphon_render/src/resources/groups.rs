@@ -1671,13 +1671,13 @@ impl FrameResources {
                 ],
             })
         });
-        let blit = device.create_bind_group(&BindGroupDescriptor {
+        let make_blit = |view: &TextureView| device.create_bind_group(&BindGroupDescriptor {
             label: Some("blit group"),
             layout: blit_layout,
             entries: &[
                 BindGroupEntry {
                     binding: 0,
-                    resource: tex(&rt.sharpened),
+                    resource: tex(view),
                 },
                 BindGroupEntry {
                     binding: 1,
@@ -1693,13 +1693,13 @@ impl FrameResources {
                 },
             ],
         });
-        let easu = device.create_bind_group(&BindGroupDescriptor {
+        let make_easu = |view: &TextureView| device.create_bind_group(&BindGroupDescriptor {
             label: Some("easu group"),
             layout: easu,
             entries: &[
                 BindGroupEntry {
                     binding: 0,
-                    resource: tex(&rt.sharpened),
+                    resource: tex(view),
                 },
                 BindGroupEntry {
                     binding: 1,
@@ -1707,6 +1707,10 @@ impl FrameResources {
                 },
             ],
         });
+        let blit = make_blit(&rt.sharpened);
+        let easu = make_easu(&rt.sharpened);
+        let blit_fallback = make_blit(&rt.intermediate);
+        let easu_fallback = make_easu(&rt.intermediate);
         let rcas = device.create_bind_group(&BindGroupDescriptor {
             label: Some("rcas group"),
             layout: rcas,
@@ -1995,6 +1999,8 @@ impl FrameResources {
             taa_b,
             taa_pre,
             composite: composite_groups,
+            blit_fallback,
+            easu_fallback,
             blit,
             easu,
             rcas,

@@ -173,7 +173,7 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         if (post.bloom.z > 0.0) {
             hdr_px += textureSampleLevel(bloom_tex, linear_sampler, uv, 0.0).rgb * post.bloom.z;
         }
-        if (post.flare.x > 0.0 || post.anamorphic.x > 0.0) {
+        if (post.flare.x > 0.0 || post.anamorphic.x > 0.0 || post.anamorphic.z > 0.5) {
             hdr_px += textureSampleLevel(flare_tex, linear_sampler, uv, 0.0).rgb;
         }
 

@@ -491,6 +491,7 @@ mod pt_scene_tests {
             surface_graphs: Vec::new(),
             post_graphs: Vec::new(),
             lut3d_asset: None,
+            lens_dirt_mask: None,
         }
     }
 
@@ -2215,7 +2216,7 @@ mod tests_41c {
         let mut post = crate::snapshot::PostSettingsSnapshot::default();
         post.dlaa_strength = 0.0; // выкл (extract при !dlaa_enabled)
         let off = super::super::build_post_params(&post, 0.016, 0);
-        assert_eq!(off.len(), 64); // 16 × vec4 = POST_PARAMS_SIZE/4
+        assert_eq!(off.len() * 4, crate::resources::POST_PARAMS_SIZE as usize);
         assert_eq!(words(&off), expected, "выкл: сила 0, константы на месте");
         post.dlaa_strength = 1.0;
         let on = super::super::build_post_params(&post, 0.016, 0);
