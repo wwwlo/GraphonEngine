@@ -124,9 +124,7 @@ fn main() {
     let target_view = target.create_view(&Default::default());
 
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
-    let ges = std::fs::read_to_string(format!("{ASSETS_ROOT}/scenes/ssr_fallback_smoke.ges"))
-        .expect("прочитать ssr_fallback_smoke.ges");
-    let scene = SceneData::from_ges_str(&ges, &reg).expect("сцена ssr_fallback_smoke.ges");
+    let scene = SceneData::load(&format!("{ASSETS_ROOT}/scenes/ssr_fallback_smoke.ges"), &reg).expect("сцена ssr_fallback_smoke.ges");
     let mut world = World::from_scene_in(&scene, &reg);
     world.set_free_camera(glam::Vec3::from(EYE), glam::Vec3::from(LOOK));
     world.ssr_enabled = true;

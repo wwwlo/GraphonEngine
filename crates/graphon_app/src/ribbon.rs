@@ -1961,11 +1961,11 @@ pub fn ribbon_popup_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
                         if ui
                             .button("Scatter / Foliage")
                             .on_hover_text(
-                                "Plane-host с готовым ScatterHost и слоем травы",
+                                "Открыть палитру расселения активной сцены",
                             )
                             .clicked()
                         {
-                            session.add_scatter_host(world, at);
+                            session.open_scene_scatter();
                             chosen = true;
                         }
                         ui.separator();

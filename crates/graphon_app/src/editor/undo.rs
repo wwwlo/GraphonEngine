@@ -1250,7 +1250,7 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             // выкидывает по одному вхождению каждого значения, undo
             // вырывания возвращает их в конец. Порядок после undo может
             // отличаться от исходного — допустимо (расстановка).
-            let obj = world.instances.get_mut(idx).ok_or("поле вне сцены")?;
+            let obj = world.scatter_carrier_mut(idx).ok_or("поле вне сцены")?;
             let adding = paint != undo;
             if created && undo {
                 obj.grass = None;
@@ -1280,7 +1280,7 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             // Хост, снятый undo жеста-создателя, при redo восстанавливается
             // с тем же дефолтным типом «трава» — жест-создатель всегда
             // целит слой 0 свежего хоста.
-            let obj = world.instances.get_mut(idx).ok_or("хост вне сцены")?;
+            let obj = world.scatter_carrier_mut(idx).ok_or("хост вне сцены")?;
             let adding = paint != undo;
             if created && undo {
                 obj.scatter = None;
@@ -1315,7 +1315,7 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             ref after,
         } => {
             // Заливка слоя (Э7): снимки целиком, как у Edit-команд.
-            let obj = world.instances.get_mut(idx).ok_or("хост вне сцены")?;
+            let obj = world.scatter_carrier_mut(idx).ok_or("хост вне сцены")?;
             let host = obj.scatter.get_or_insert_with(Default::default);
             if host.layers.len() <= layer {
                 host.layers.resize_with(layer + 1, Default::default);
@@ -1329,9 +1329,7 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             ref before,
             ref after,
         } => {
-            let object = world
-                .instances
-                .get_mut(idx)
+            let object = world.scatter_carrier_mut(idx)
                 .ok_or("scatter host not found")?;
             let host = object
                 .scatter
@@ -1354,7 +1352,7 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             // Scale/Attraction: попарная замена значений. Промах поиска
             // (точку уже переставили/удалили) — пропуск пары, остальные
             // применяются (толерантность к внешним правкам слоя).
-            let obj = world.instances.get_mut(idx).ok_or("хост вне сцены")?;
+            let obj = world.scatter_carrier_mut(idx).ok_or("хост вне сцены")?;
             let host = obj.scatter.get_or_insert_with(Default::default);
             if host.layers.len() <= layer {
                 host.layers.resize_with(layer + 1, Default::default);
@@ -2953,6 +2951,21 @@ impl EditorSession {
         }
     }
 
+    // A field belongs to its scene even if the user switches the active tab
+    // before undoing a stroke. Saving had cleared that scene's dirty flag.
+    fn dirty_scatter_command(&mut self, world:&World, cmd:&Command) {
+        let key = match cmd {
+            Command::GrassStroke{idx,..}|Command::ScatterStroke{idx,..}|
+            Command::ScatterFill{idx,..}|Command::ScatterModify{idx,..}|
+            Command::ScatterProceduralTiles{idx,..}=>*idx,
+            Command::Batch{cmds}=>{ for cmd in cmds{self.dirty_scatter_command(world,cmd);} return; },
+            _=>return,
+        };
+        if let Some(id)=world.scatter_carrier(key).map(|o|o.id) {
+            if let Some(scene)=self.scenes.iter_mut().find(|s|s.entity_ids.contains(&id)) {scene.dirty=true;}
+        }
+    }
+
     /// Never apply a scene-local post edit to a different world stack on Undo or Redo.
     fn post_history_blocked(&self, world: &World, cmd: &Command) -> bool {
         any_post_owner(cmd, &|owner| owner != self.active_scene() || !self.can_switch_active_scene(world))
@@ -2982,6 +2995,7 @@ impl EditorSession {
                 if let Some(refs) = restored_post_refs(&cmd, true) {
                     self.active_scene_mut().set_post_refs(world, refs);
                 }
+                self.dirty_scatter_command(world,&cmd);
                 if any_post_owner(&cmd, &|_| true) { self.mark_dirty(); }
                 match &cmd {
                     Command::UiDocument { rel, before, .. } => {
@@ -3037,6 +3051,7 @@ impl EditorSession {
                 if let Some(refs) = restored_post_refs(&cmd, false) {
                     self.active_scene_mut().set_post_refs(world, refs);
                 }
+                self.dirty_scatter_command(world,&cmd);
                 if any_post_owner(&cmd, &|_| true) { self.mark_dirty(); }
                 match &cmd {
                     Command::UiDocument { rel, after, .. } => {

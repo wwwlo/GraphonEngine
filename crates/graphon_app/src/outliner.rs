@@ -2583,7 +2583,7 @@ mod tests {
     }
 
     /// Trigger использует штатный sensor-флаг, NavMesh source — nav_source,
-    /// Scatter/Foliage — реальный ScatterHost с типом и слоем.
+    /// Scatter/Foliage открывает инструмент без создания объекта в иерархии.
     #[test]
     fn create_authoring_presets_store_runtime_components() {
         let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
@@ -2602,16 +2602,11 @@ mod tests {
         assert!(nav.physics.is_none());
         assert!(session.navmesh_window_open);
 
-        session.add_scatter_host(&mut world, (10.0, 10.0));
-        let scatter = world
-            .instances
-            .last()
-            .unwrap()
-            .scatter
-            .as_ref()
-            .expect("ScatterHost");
-        assert_eq!(scatter.types.len(), 1);
-        assert_eq!(scatter.layers.len(), 1);
+        let object_count = world.instances.len();
+        let selection = session.selected;
+        session.open_scene_scatter();
+        assert_eq!(world.instances.len(), object_count);
+        assert_eq!(session.selected, selection);
         assert_eq!(session.tool, crate::editor::Tool::Scatter);
         assert!(session.scatter_window_open);
 

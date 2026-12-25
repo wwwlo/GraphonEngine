@@ -27,7 +27,7 @@ fn env_num(key: &str, default: u32) -> u32 {
 
 fn prepare(mode: &str) -> (World, u32, Option<u32>) {
     let reg = AssetRegistry::scan_read_only(Path::new(ASSETS_ROOT));
-    let scene = SceneData::from_ges_str(&std::fs::read_to_string(GES).unwrap(), &reg).unwrap();
+    let scene = SceneData::load(GES, &reg).unwrap();
     let mut world = World::from_scene_in(&scene, &reg);
     let gsg = std::fs::read_to_string(GSG).unwrap();
     assert_eq!(gsg.matches(&format!("path: {SOURCE}")).count(), 2);

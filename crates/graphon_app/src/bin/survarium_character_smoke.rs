@@ -106,9 +106,7 @@ fn main() {
             "нет исходника части: {MESH_DIR}/{part}.glb"
         );
     }
-    let yaml = std::fs::read_to_string(format!("{ASSETS_ROOT}/scenes/survarium_character.ges"))
-        .expect("читать сцену survarium_character.ges");
-    let scene = SceneData::from_ges_str(&yaml, &reg).expect("парсинг сцены");
+    let scene = SceneData::load(&format!("{ASSETS_ROOT}/scenes/survarium_character.ges"), &reg).expect("парсинг сцены");
     let mut world = World::from_scene_in(&scene, &reg);
     world.set_free_camera(Vec3::new(0.0, 1.25, 2.6), Vec3::new(0.0, 0.95, 0.0));
     // 3 персонажные части (ботинки/ноги/торс) — у каждой свой аниматор.

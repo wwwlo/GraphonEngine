@@ -167,7 +167,11 @@ struct Run {
 
 fn variant_scene(base: &SceneData, stride: usize) -> SceneData {
     let mut scene = base.clone();
-    for object in &mut scene.objects {
+    for object in scene
+        .objects
+        .iter_mut()
+        .chain(scene.scatter_fields.iter_mut().map(|field| &mut field.owner))
+    {
         let Some(scatter) = &mut object.scatter else {
             continue;
         };
@@ -208,14 +212,28 @@ fn procedural_variant_scene(
         .filter(|value| value.is_finite() && *value > 0.0);
     let mut generated = 0u64;
     let mut total_tiles = 0usize;
-    for object in &mut scene.objects {
+    let sources = scene
+        .objects
+        .iter_mut()
+        .map(|object| {
+            let basis = transforms
+                .get(&object.id)
+                .copied()
+                .unwrap_or(glam::Mat4::IDENTITY);
+            let seed = object.id;
+            (object, basis, seed)
+        })
+        .chain(scene.scatter_fields.iter_mut().map(|field| {
+            (
+                &mut field.owner,
+                glam::Mat4::from_cols_array(&field.basis),
+                field.seed_id,
+            )
+        }));
+    for (object, transform, seed_id) in sources {
         let Some(host) = &mut object.scatter else {
             continue;
         };
-        let transform = transforms
-            .get(&object.id)
-            .copied()
-            .unwrap_or(glam::Mat4::IDENTITY);
         for (layer_index, layer) in host.layers.iter_mut().enumerate() {
             if layer.points.is_empty() {
                 continue;
@@ -246,7 +264,7 @@ fn procedural_variant_scene(
             }
             layer.procedural_tiles.clear();
             for ((x, z), stats) in buckets {
-                let mut value = object.id ^ ((layer_index as u64 + 1) << 48);
+                let mut value = seed_id ^ ((layer_index as u64 + 1) << 48);
                 value ^= ((x as u32 as u64) << 32) | (z as u32 as u64);
                 value = value.wrapping_add(0x9E37_79B9_7F4A_7C15);
                 value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -795,8 +813,7 @@ fn main() {
         .collect();
 
     let registry = AssetRegistry::scan(Path::new(ASSETS_ROOT));
-    let text = std::fs::read_to_string("assets/scenes/test_terrain.ges").expect("scene read");
-    let base = SceneData::from_ges_str(&text, &registry).expect("scene parse");
+    let base = SceneData::load("assets/scenes/test_terrain.ges", &registry).expect("scene load");
     let gpu_variants = std::env::var("GRAPHON_SCATTER_PERF_GPU").as_deref() == Ok("1");
     let mut variants = if gpu_variants {
         vec![("full", base.clone())]

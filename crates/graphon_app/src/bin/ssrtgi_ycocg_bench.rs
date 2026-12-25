@@ -241,7 +241,7 @@ fn main() {
     let prefs = EditorSettings::load_from(Path::new(&a[1])).unwrap();
     graphon_runtime_config::install_editor(&prefs.runtime);
     let reg = AssetRegistry::scan_read_only(Path::new(ASSETS_ROOT));
-    let scene = SceneData::from_ges_str(&fs::read_to_string(&scene_path).unwrap(), &reg).unwrap();
+    let scene = SceneData::load(&scene_path, &reg).unwrap();
     let mut world = World::from_scene_in(&scene, &reg);
     world.apply_render_prefs(&prefs.render);
     world.gi_mode = mode;

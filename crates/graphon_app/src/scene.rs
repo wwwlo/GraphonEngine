@@ -44,6 +44,7 @@ mod author;
 mod convert;
 mod defs;
 mod demo;
+pub mod gei;
 mod patch;
 mod post_effect_order;
 
@@ -71,6 +72,7 @@ impl SceneData {
             },
             custom_params: Default::default(),
             objects: Vec::new(),
+            scatter_fields: Vec::new(),
             deformables: BTreeMap::new(),
             lights: Vec::new(),
             sun: SceneSun {

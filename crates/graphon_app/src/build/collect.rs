@@ -157,7 +157,8 @@ pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPla
             .replace('\\', "/");
         if meta_src.is_file() {
             add_file(&mut plan, &mut files, meta_src, meta_dst);
-        } else {
+        } else if ext != "gei" {
+            // Generated scene sidecars are addressed by checked path + revision, not UID.
             plan.warnings
                 .push(format!("{rel}: нет .meta-сайдкара — uid-ссылки развалятся"));
         }

@@ -130,9 +130,7 @@ fn main() {
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
     let scene_path =
         std::env::var("GRAPHON_SCENE").unwrap_or_else(|_| format!("{ASSETS_ROOT}/scenes/demo.ges"));
-    let ges = std::fs::read_to_string(graphon_app::gltf::resolve_asset_path(&scene_path))
-        .unwrap_or_else(|e| panic!("{scene_path}: {e}"));
-    let scene = SceneData::from_ges_str(&ges, &reg).expect("сцена .ges");
+    let scene = SceneData::load(&graphon_app::gltf::resolve_asset_path(&scene_path).to_string_lossy(), &reg).expect("сцена .ges");
     let mut world = World::from_scene_in(&scene, &reg);
     if let Ok(eye) = std::env::var("GRAPHON_EYE") {
         let look = std::env::var("GRAPHON_LOOK").unwrap_or_else(|_| "0,0,0".into());

@@ -1407,8 +1407,9 @@ impl App {
             // Мазок кисти (П5b) тоже жест вьюпорта: потеря курсора
             // обрывает его без undo-команды (краска остаётся на CPU).
             editor.session.abort_brush_stroke();
-            // Расселение (Э1) — тем же правилом.
-            editor.session.abort_grass_stroke();
+            // Уже посаженные экземпляры принадлежат сцене: завершить один
+            // изменившийся жест, в том числе при потере фокуса до MouseUp.
+            editor.session.grass_release(&mut app.world);
         }
         let _ = window.set_cursor_grab(CursorGrabMode::None);
         window.set_cursor_visible(true);

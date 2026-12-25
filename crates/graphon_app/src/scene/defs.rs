@@ -63,6 +63,8 @@ pub struct SceneData {
     /// Стартовая орбитальная камера демо-режима.
     pub camera: SceneCamera,
     pub objects: Vec<SceneObject>,
+    /// Scene-owned scatter fields; their frozen frames are not hierarchy nodes.
+    pub scatter_fields: Vec<SceneScatterField>,
     /// Additive Stage 21 components, keyed by stable .ges node ID.
     pub deformables: BTreeMap<u64, crate::deformable_assets::SceneDeformableComponents>,
     pub lights: Vec<SceneLight>,
@@ -849,6 +851,10 @@ pub struct SceneCamera {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct GesDocument {
     pub scene: GesHeader,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scatter_fields: Vec<GesSceneScatterField>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instance_files: Vec<GesInstanceFile>,
     pub settings: GesSettings,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<GesNode>,
@@ -3506,4 +3512,29 @@ pub(crate) fn trim_zero(v: f32) -> f32 {
 
 pub(crate) fn trim_zero3(v: [f32; 3]) -> [f32; 3] {
     [trim_zero(v[0]), trim_zero(v[1]), trim_zero(v[2])]
+}
+
+/// Appearance and paint coordinates are independent of any live object.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneScatterField {
+    pub owner: SceneObject,
+    pub basis: [f32; 16],
+    pub seed_id: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesSceneScatterField {
+    pub owner: GesNode,
+    pub basis: [f32; 16],
+    pub seed_id: u64,
+}
+
+/// A published immutable extent in a versioned per-mesh file.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesInstanceFile {
+    pub path: String,
+    pub mesh_key: u64,
+    pub offset: u64,
+    pub count: u32,
+    pub checksum: u64,
 }

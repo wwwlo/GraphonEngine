@@ -332,8 +332,7 @@ fn run_terrain_diag(
     artifacts: &std::path::Path,
 ) {
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
-    let text = std::fs::read_to_string("assets/scenes/test_terrain.ges").expect("test_terrain.ges");
-    let scene = SceneData::from_ges_str(&text, &reg).expect("test_terrain scene");
+    let scene = SceneData::load("assets/scenes/test_terrain.ges", &reg).expect("test_terrain scene");
     let mut world = World::from_scene_in(&scene, &reg);
     world.view_camera = None;
     world.fog_enabled = true;
@@ -453,8 +452,7 @@ fn run_saved_camera_diag(
         .or_else(|| settings.scene_cameras.get(SCENE_PATH).copied())
         .expect("закладка 1 или сохранённый ракурс test_terrain.ges");
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
-    let text = std::fs::read_to_string(SCENE_PATH).expect("test_terrain.ges");
-    let scene = SceneData::from_ges_str(&text, &reg).expect("test_terrain scene");
+    let scene = SceneData::load(SCENE_PATH, &reg).expect("test_terrain scene");
     let mut world = World::from_scene_in(&scene, &reg);
     world.apply_editor_camera_prefs(&prefs);
     if !world.free_cam {

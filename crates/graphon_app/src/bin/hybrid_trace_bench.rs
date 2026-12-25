@@ -313,7 +313,7 @@ fn main() {
         "unset external GRAPHON_SDF_CLIPMAP for this bench"
     );
     let registry = AssetRegistry::scan_read_only(Path::new(ASSETS_ROOT));
-    let g = SceneData::from_ges_str(&fs::read_to_string(path).unwrap(), &registry).unwrap();
+    let g = SceneData::load(path, &registry).unwrap();
     let mut world = World::from_scene_in(&g, &registry);
     world.apply_render_prefs(&prefs.render);
     world.set_demo_time(1.15);

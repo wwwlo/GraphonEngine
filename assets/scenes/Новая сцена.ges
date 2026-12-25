@@ -11,9 +11,9 @@ settings:
     - 0.0
   sun:
     dir:
-    - -0.8180295
-    - 0.5735765
-    - 0.042871095
+    - 0.4841055
+    - 0.4067367
+    - -0.7747305
     color:
     - 1.0
     - 1.0
@@ -55,11 +55,11 @@ nodes:
     - 1.4761314
     - 0.4918675
     - 0.04008683
-    rot_x: -1.5677658
-    rot_y: -0.00001966839
-    rot_z: -1.6327913
+    rot_x: -1.5677656
+    rot_y: 0.00008850254
+    rot_z: -2.0021203
     scale:
-    - 0.9999998
+    - 0.9999997
     - 0.96737057
     - 1.0
   mesh:
@@ -145,6 +145,104 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 6472049978192497611
+          path: materials/Tile/tile_blend.gmat
+- id: 14149850556606139418
+  name: uv test_Cube_base
+  kind: mesh
+  transform:
+    pos:
+    - 0.99521065
+    - 0.47846532
+    - -1.050062
+    rot_y: 0.17640185
+    scale:
+    - 0.5
+    - 0.5
+    - 0.5
+  mesh:
+    source:
+      uid: 11254149047552729324
+      path: meshes/uv test_Cube_base.gem
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 2364573635007130594
+        path: materials/Default.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 6472049978192497611
+          path: materials/Tile/tile_blend.gmat
+- id: 9785891425536608451
+  name: uv test_down_top
+  kind: mesh
+  transform:
+    pos:
+    - -0.2125516
+    - 0.4797696
+    - -2.1492214
+    rot_y: 0.25928408
+    scale:
+    - 0.49999997
+    - 0.5
+    - 0.49999997
+  mesh:
+    source:
+      uid: 12918829400489868473
+      path: meshes/uv test_down_top.gem
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 2364573635007130594
+        path: materials/Default.gmat
     surfaces:
     - index: 0
       name: surface_0

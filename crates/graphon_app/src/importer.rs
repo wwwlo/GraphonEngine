@@ -185,6 +185,8 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "сцена".to_string());
     let doc = GesDocument {
+        scatter_fields: vec![],
+        instance_files: vec![],
         scene: GesHeader {
             version: GES_VERSION,
             name: name.clone(),

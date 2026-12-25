@@ -3,6 +3,10 @@ kind: Texture
 hash: 16878738895113318244
 size: 451
 mtime: 1792594237
+runtime:
+  hash: 16878738895113318244
+  settings: 11920258957954028980
+  tex: 1
 tex:
   preset: albedo
   unchanged: false

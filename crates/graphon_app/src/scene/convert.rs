@@ -555,9 +555,8 @@ impl SceneData {
     pub fn load(path: &str, assets: &AssetRegistry) -> Result<Self, String> {
         let disk = crate::asset_mounts::resolve_asset(path)
             .unwrap_or_else(|| std::path::PathBuf::from(path));
-        let src =
-            fs::read_to_string(&disk).map_err(|e| format!("чтение {}: {e}", disk.display()))?;
-        Self::from_ges_str(&src, assets).map_err(|e| format!("{}: {e}", disk.display()))
+        let doc = gei::read_document(&disk)?;
+        Self::from_ges(doc, assets).map_err(|e| format!("{}: {e}", disk.display()))
     }
 
     /// То же с внешним набором занятых id (см. [`SceneData::from_ges_str_with_used`]).
@@ -568,21 +567,13 @@ impl SceneData {
     ) -> Result<Self, String> {
         let disk = crate::asset_mounts::resolve_asset(path)
             .unwrap_or_else(|| std::path::PathBuf::from(path));
-        let src =
-            fs::read_to_string(&disk).map_err(|e| format!("чтение {}: {e}", disk.display()))?;
-        Self::from_ges_str_with_used(&src, assets, used)
-            .map_err(|e| format!("{}: {e}", disk.display()))
+        let doc = gei::read_document(&disk)?;
+        Self::from_ges_with_used(doc, assets, used).map_err(|e| format!("{}: {e}", disk.display()))
     }
 
     /// Запись в файл (родительский каталог создаётся).
     pub fn save_ges(&self, path: &str, assets: Option<&AssetRegistry>) -> Result<(), String> {
-        let body = self.to_ges_string(assets)?;
-        if let Some(parent) = Path::new(path).parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|e| format!("создание {parent:?}: {e}"))?;
-            }
-        }
-        fs::write(path, body).map_err(|e| format!("запись {path}: {e}"))
+        gei::write_document(Path::new(path), self.to_ges(assets))
     }
 
     /// Дерево .ges из плоской сцены: объекты — вложенностью по parent-id,
@@ -1086,6 +1077,8 @@ impl SceneData {
             Vec::new()
         };
         GesDocument {
+            scatter_fields: gei::encode_fields(&self.scatter_fields, assets),
+            instance_files: Vec::new(),
             scene: GesHeader {
                 version: GES_VERSION,
                 name: self.name.clone(),
@@ -1179,6 +1172,9 @@ impl SceneData {
         assets: &AssetRegistry,
         used: &mut HashSet<u64>,
     ) -> Result<Self, String> {
+        if !doc.instance_files.is_empty() {
+            return Err("сцене требуются внешние .gei: используйте загрузку по пути".into());
+        }
         let version_warn = if doc.scene.version != GES_VERSION {
             let message = format!(
                 "сцена «{}»: версия {} (ожидалась {GES_VERSION}) — читаю как текущую",
@@ -1191,6 +1187,7 @@ impl SceneData {
         };
         let mut out = Self {
             name: doc.scene.name.clone(),
+            scatter_fields: Vec::new(),
             alife_authoring: doc.settings.alife_authoring.clone(),
             camera: doc.settings.camera,
             custom_params: doc.settings.custom_params,
@@ -1408,6 +1405,36 @@ impl SceneData {
         // Явный порядок детей (v2) — из вложенности файла, с ремапом
         // перегенерированных id (child_order у out уже Default).
         out.child_order = hierarchy_order_of_nodes(&doc.nodes, &remap);
+        let mut scatter_seeds = HashSet::new();
+        for field in doc.scatter_fields {
+            if field.seed_id == 0
+                || !scatter_seeds.insert(field.seed_id)
+                || field.owner.kind != GesKind::Mesh
+                || field.owner.mesh.is_none()
+                || !field.owner.children.is_empty()
+                || field.owner.deformable.is_some()
+                || !field.basis.iter().all(|n| n.is_finite())
+            {
+                return Err("неверное описание поля расселения".into());
+            }
+            // Consume a separate scene-owned ID; do not remap any real entity's references.
+            walk_nodes(
+                std::slice::from_ref(&field.owner),
+                Mat4::IDENTITY,
+                None,
+                None,
+                used,
+                &mut HashMap::new(),
+                &mut out,
+                assets,
+            );
+            let owner = out.objects.pop().ok_or("поле расселения без описания")?;
+            out.scatter_fields.push(SceneScatterField {
+                owner,
+                basis: field.basis,
+                seed_id: field.seed_id,
+            });
+        }
         out.validate()?;
         Ok(out)
     }
@@ -1501,6 +1528,86 @@ pub(crate) fn apply_hierarchy_order(nodes: &mut Vec<GesNode>, order: &HierarchyO
     }
 }
 
+pub(super) fn scatter_owner_node(
+    o: &SceneObject,
+    assets: Option<&AssetRegistry>,
+    children: Vec<GesNode>,
+    deformable: Option<&crate::deformable_assets::SceneDeformableComponents>,
+) -> GesNode {
+    GesNode {
+        id: o.id,
+        name: o.name.clone(),
+        kind: GesKind::Mesh,
+        transform: GesTransform {
+            pos: trim_zero3(o.pos),
+            rot_x: trim_zero(o.rot_x),
+            rot_y: trim_zero(o.rot_y),
+            rot_z: trim_zero(o.rot_z),
+            scale: trim_zero3(o.scale),
+        },
+        instance: None,
+        physics: o.physics,
+        nav_source: o.nav_source,
+        deformable: deformable_to_ges(deformable, assets),
+        ragdoll: o.ragdoll,
+        script_params: o.script_params.clone(),
+        behavior_graph: o
+            .behavior_graph
+            .iter()
+            .map(|t| asset_ref(t, assets))
+            .collect(),
+        canvas: o.canvas.as_ref().map(|c| crate::scene::GesCanvas {
+            doc: asset_ref(&c.doc, assets),
+            order: c.order,
+            bindings: c.bindings.clone(),
+            view_model: c.view_model.clone(),
+            item_templates: c.item_templates.clone(),
+        }),
+        spline: None,
+        enabled: o.enabled,
+        animation: o.animation.clone(),
+        animation_nla: o.animation_nla.clone(),
+        animation_machine: o.animation_machine.clone(),
+        skeleton: o.skeleton.clone(),
+        mesh: Some(GesMesh {
+            source: mesh_ref(&o.mesh, assets),
+            transparent: o.transparent,
+            cast_shadows: o.cast_shadows,
+            material: ges_material(&o.material, assets),
+            surfaces: o
+                .surfaces
+                .iter()
+                .map(|s| GesSurface {
+                    index: s.index,
+                    name: s.name.clone(),
+                    material: ges_material(&s.material, assets),
+                    transparent: false,
+                    params: s.params.clone(),
+                })
+                .collect(),
+            lod_override: o.lod_override,
+            refl_probes: o.refl_probes.clone(),
+            refl_probe_anchor: o.refl_probe_anchor,
+            grass: o.grass.clone(),
+            scatter: o.scatter.as_ref().map(|h| ges_scatter_host(h, assets)),
+            sound_surfaces: o.sound_surfaces.clone(),
+            footsteps: o.footsteps.clone(),
+            interactable: o.interactable.clone(),
+        }),
+        light: None,
+        decal: None,
+        audio: None,
+        particles: None,
+        camera: None,
+        fog_volume: None,
+        reflection_probe: None,
+        post_volume: None,
+        tags: o.tags.clone(),
+        layer: o.layer,
+        children,
+    }
+}
+
 /// Рекурсивная нода дерева (to_ges): дети — объекты И пустышки с
 /// parent = id (вложенность = иерархия).
 pub(crate) fn tree_node(
@@ -1542,78 +1649,7 @@ pub(crate) fn tree_node(
                 }
             }
             stack.remove(&o.id);
-            GesNode {
-                id: o.id,
-                name: o.name.clone(),
-                kind: GesKind::Mesh,
-                transform: GesTransform {
-                    pos: trim_zero3(o.pos),
-                    rot_x: trim_zero(o.rot_x),
-                    rot_y: trim_zero(o.rot_y),
-                    rot_z: trim_zero(o.rot_z),
-                    scale: trim_zero3(o.scale),
-                },
-                instance: None,
-                physics: o.physics,
-                nav_source: o.nav_source,
-                deformable: deformable_to_ges(scene.deformables.get(&o.id), assets),
-                ragdoll: o.ragdoll,
-                script_params: o.script_params.clone(),
-                behavior_graph: o
-                    .behavior_graph
-                    .iter()
-                    .map(|t| asset_ref(t, assets))
-                    .collect(),
-                canvas: o.canvas.as_ref().map(|c| crate::scene::GesCanvas {
-                    doc: asset_ref(&c.doc, assets),
-                    order: c.order,
-                    bindings: c.bindings.clone(),
-                    view_model: c.view_model.clone(),
-                    item_templates: c.item_templates.clone(),
-                }),
-                spline: None,
-                enabled: o.enabled,
-                animation: o.animation.clone(),
-                animation_nla: o.animation_nla.clone(),
-                animation_machine: o.animation_machine.clone(),
-                skeleton: o.skeleton.clone(),
-                mesh: Some(GesMesh {
-                    source: mesh_ref(&o.mesh, assets),
-                    transparent: o.transparent,
-                    cast_shadows: o.cast_shadows,
-                    material: ges_material(&o.material, assets),
-                    surfaces: o
-                        .surfaces
-                        .iter()
-                        .map(|s| GesSurface {
-                            index: s.index,
-                            name: s.name.clone(),
-                            material: ges_material(&s.material, assets),
-                            transparent: false,
-                            params: s.params.clone(),
-                        })
-                        .collect(),
-                    lod_override: o.lod_override,
-                    refl_probes: o.refl_probes.clone(),
-                    refl_probe_anchor: o.refl_probe_anchor,
-                    grass: o.grass.clone(),
-                    scatter: o.scatter.as_ref().map(|h| ges_scatter_host(h, assets)),
-                    sound_surfaces: o.sound_surfaces.clone(),
-                    footsteps: o.footsteps.clone(),
-                    interactable: o.interactable.clone(),
-                }),
-                light: None,
-                decal: None,
-                audio: None,
-                particles: None,
-                camera: None,
-                fog_volume: None,
-                reflection_probe: None,
-                post_volume: None,
-                tags: o.tags.clone(),
-                layer: o.layer,
-                children,
-            }
+            scatter_owner_node(o, assets, children, scene.deformables.get(&o.id))
         }
         SceneNodeRef::Group(j) => {
             let g = &scene.groups[j];
@@ -2868,6 +2904,7 @@ impl SceneData {
         let parent_to =
             matches!(parent_kind, Some(GesKind::Mesh) | Some(GesKind::Group)).then_some(parent_id);
         let mut added = Self {
+            scatter_fields: Vec::new(),
             alife_authoring: None,
             deformables: Default::default(),
             child_order: Default::default(),

@@ -112,8 +112,7 @@ fn main() {
 
     let mut world = if let Some(path) = scene_path.as_deref() {
         let registry = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
-        let text = std::fs::read_to_string(path).expect("scene read");
-        let scene = SceneData::from_ges_str(&text, &registry).expect("scene parse");
+        let scene = SceneData::load(path, &registry).expect("scene parse");
         let mut world = World::from_scene_in(&scene, &registry);
         world.apply_editor_camera_prefs(&SceneCameraPrefs {
             free_cam: true,

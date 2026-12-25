@@ -158,8 +158,7 @@ fn main() {
     });
 
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
-    let text = std::fs::read_to_string("assets/scenes/test_terrain.ges").expect("scene file");
-    let scene = SceneData::from_ges_str(&text, &reg).expect("test_terrain.ges");
+    let scene = SceneData::load("assets/scenes/test_terrain.ges", &reg).expect("test_terrain.ges");
     let mut world = World::from_scene_in(&scene, &reg);
     // Репроизводим условия репорта: только SSR как источник отражений.
     world.gi_mode = GiMode::Off;

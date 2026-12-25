@@ -42,311 +42,257 @@ params:
 nodes:
 - id: 1
   pos:
-  - -854.99133
-  - -497.3324
+  - -1009.07135
+  - -218.9241
   kind: uv
 - id: 2
   pos:
-  - -851.3614
-  - -399.98096
+  - -1009.07135
+  - -295.9241
   kind: param-vec2
   name: uv_scale
 - id: 3
   pos:
-  - -639.0071
-  - -380.34827
+  - -769.07135
+  - 58.075897
   kind: multiply
 - id: 4
   pos:
-  - -1143.366
-  - 31.41083
+  - -1009.07135
+  - -372.9241
   kind: vertex-color
 - id: 5
   pos:
-  - -777.43304
-  - -103.926414
+  - -543.07135
+  - -372.9241
   kind: swizzle
   mask: x
 - id: 6
   pos:
-  - -699.73785
-  - -284.6355
+  - -49.07135
+  - -272.9241
   kind: luminance
 - id: 7
   pos:
-  - -523.74646
-  - -42.66712
+  - -769.07135
+  - -172.9241
   kind: param-scalar
   name: weight_scale
 - id: 8
   pos:
-  - -279.452
-  - -93.92482
+  - -261.07135
+  - -372.9241
   kind: multiply
 - id: 9
   pos:
-  - 34.419228
-  - -116.07327
+  - -49.07135
+  - -372.9241
   kind: saturate
 - id: 10
   pos:
-  - -65.734245
-  - -757.46423
+  - -543.07135
+  - -4.924103
   kind: sample-texture
 - id: 11
   pos:
-  - -402.88522
-  - -265.50293
+  - -49.07135
+  - 149.0759
   kind: sample-texture
 - id: 12
   pos:
-  - -68.879364
-  - -579.2903
+  - 514.92865
+  - -259.9241
   kind: sample-texture
+  ty: normal
 - id: 13
   pos:
-  - -68.24765
-  - -670.71625
+  - -543.07135
+  - -171.9241
   kind: sample-texture
 - id: 14
   pos:
-  - -67.20533
-  - -394.27942
+  - -49.07135
+  - -17.924103
   kind: sample-texture
 - id: 15
   pos:
-  - -63.97327
-  - -487.8222
+  - 514.92865
+  - -92.9241
   kind: sample-texture
+  ty: normal
 - id: 16
   pos:
-  - -593.1084
-  - 665.32104
+  - 246.92865
+  - 223.0759
   kind: constant-scalar
   value: 1.0
 - id: 17
   pos:
-  - -186.93797
-  - -299.6126
+  - 246.92865
+  - 377.0759
   kind: swizzle
   mask: y
 - id: 18
   pos:
-  - -178.14622
-  - -198.55435
+  - 246.92865
+  - 300.0759
   kind: swizzle
   mask: z
 - id: 19
   pos:
-  - 250.36467
-  - -74.789246
+  - 246.92865
+  - 69.0759
   kind: swizzle
   mask: y
 - id: 20
   pos:
-  - 228.78899
-  - 162.62839
+  - 246.92865
+  - 146.0759
   kind: swizzle
   mask: z
 - id: 21
   pos:
-  - 7.6867847
-  - -291.08444
+  - 514.92865
+  - 359.0759
   kind: power
 - id: 22
   pos:
-  - 43.812256
-  - -36.312386
+  - 514.92865
+  - 264.0759
   kind: power
 - id: 23
   pos:
-  - 573.20825
-  - -86.38461
+  - 514.92865
+  - 74.0759
   kind: power
 - id: 24
   pos:
-  - 442.09506
-  - 162.31465
+  - 514.92865
+  - 169.0759
   kind: power
-- id: 25
-  pos:
-  - 320.45978
-  - 30.865723
-  kind: power
-- id: 26
-  pos:
-  - 392.59845
-  - 704.53345
-  kind: power
-- id: 27
-  pos:
-  - -461.02817
-  - 236.31161
-  kind: constant-scalar
-  value: 2.0
-- id: 28
-  pos:
-  - 437.9583
-  - 55.63935
-  kind: multiply
-- id: 29
-  pos:
-  - 593.8716
-  - 455.0258
-  kind: multiply
-- id: 30
-  pos:
-  - -419.50388
-  - 130.59644
-  kind: constant-color
-  value:
-  - 1.0
-  - 1.0
-  - 1.0
-- id: 31
-  pos:
-  - 587.4441
-  - 70.657906
-  kind: subtract
-- id: 32
-  pos:
-  - 482.6447
-  - 292.94928
-  kind: subtract
-- id: 33
-  pos:
-  - 603.10846
-  - 144.80466
-  kind: normalize
-- id: 34
-  pos:
-  - 674.48926
-  - 295.23663
-  kind: normalize
-  preview_hidden: true
 - id: 35
   pos:
-  - 241.06786
-  - -364.06888
+  - -261.07135
+  - -276.9241
   kind: subtract
 - id: 36
   pos:
-  - 178.10808
-  - -307.65305
+  - -261.07135
+  - -181.9241
   kind: param-scalar
   name: height_influence
 - id: 37
   pos:
-  - 367.78342
-  - -355.34528
+  - -49.07135
+  - -194.9241
   kind: multiply
 - id: 38
   pos:
-  - 438.22327
-  - -86.51871
+  - 246.92865
+  - -372.9241
   kind: add
 - id: 39
   pos:
-  - 173.05849
-  - -154.86942
+  - -261.07135
+  - -103.9241
   kind: param-scalar
   name: sharpness
 - id: 40
   pos:
-  - 212.65874
-  - -241.26443
+  - -49.07135
+  - -97.9241
   kind: constant-scalar
   value: 0.5
 - id: 41
   pos:
-  - 393.70026
-  - -222.1327
+  - 246.92865
+  - -181.9241
   kind: subtract
 - id: 42
   pos:
-  - 428.32205
-  - -153.98158
+  - 246.92865
+  - -276.9241
   kind: add
 - id: 43
   pos:
-  - 617.41626
-  - -175.64409
+  - 514.92865
+  - -372.9241
   kind: smooth-step
 - id: 44
   pos:
-  - 802.222
-  - -269.45493
+  - 796.92865
+  - -496.9241
   kind: lerp
 - id: 45
   pos:
-  - 933.5993
-  - -103.24661
+  - 1022.92865
+  - -372.9241
   kind: lerp
 - id: 46
   pos:
-  - 922.8342
-  - -7.3250446
+  - 796.92865
+  - -236.9241
   kind: lerp
 - id: 47
   pos:
-  - 790.23315
-  - 117.67972
+  - 796.92865
+  - -371.9241
   kind: lerp
 - id: 48
   pos:
-  - 994.0602
-  - 127.14734
+  - 1022.92865
+  - -472.9241
   kind: normalize
 - id: 49
   pos:
-  - 1290.9381
-  - -15.677066
+  - 1248.9287
+  - -496.9241
   kind: surface-output
 - id: 50
   pos:
-  - 992.41315
-  - 212.16219
+  - -543.07135
+  - -272.9241
   kind: swizzle
   mask: xyz
 - id: 51
   pos:
-  - -325.73425
-  - -757.46423
+  - -769.07135
+  - -18.924103
   kind: texture-asset-parameter
   name: base_albedo
   legacy_clamp: false
 - id: 52
   pos:
-  - -662.88525
-  - 454.49707
+  - -261.07135
+  - 53.075897
   kind: texture-asset-parameter
   name: base_mask
   legacy_clamp: false
 - id: 53
   pos:
-  - -328.87936
-  - -579.2903
+  - 246.92865
+  - -86.9241
   kind: texture-asset-parameter
   name: base_normal
   legacy_clamp: false
 - id: 54
   pos:
-  - -328.24765
-  - 409.28375
+  - -769.07135
+  - -95.9241
   kind: texture-asset-parameter
   name: top_albedo
   legacy_clamp: false
 - id: 55
   pos:
-  - -327.20532
-  - 685.7206
+  - -261.07135
+  - -23.924103
   kind: texture-asset-parameter
   name: top_mask
   legacy_clamp: false
 - id: 56
   pos:
-  - -323.97327
-  - 952.1778
+  - 246.92865
+  - -8.924103
   kind: texture-asset-parameter
   name: top_normal
   legacy_clamp: false
@@ -471,62 +417,6 @@ edges:
   from_port: 0
   to_node: 24
   to_port: 1
-- from_node: 12
-  from_port: 0
-  to_node: 25
-  to_port: 0
-- from_node: 16
-  from_port: 0
-  to_node: 25
-  to_port: 1
-- from_node: 15
-  from_port: 0
-  to_node: 26
-  to_port: 0
-- from_node: 16
-  from_port: 0
-  to_node: 26
-  to_port: 1
-- from_node: 25
-  from_port: 0
-  to_node: 28
-  to_port: 0
-- from_node: 27
-  from_port: 0
-  to_node: 28
-  to_port: 1
-- from_node: 26
-  from_port: 0
-  to_node: 29
-  to_port: 0
-- from_node: 27
-  from_port: 0
-  to_node: 29
-  to_port: 1
-- from_node: 28
-  from_port: 0
-  to_node: 31
-  to_port: 0
-- from_node: 30
-  from_port: 0
-  to_node: 31
-  to_port: 1
-- from_node: 29
-  from_port: 0
-  to_node: 32
-  to_port: 0
-- from_node: 30
-  from_port: 0
-  to_node: 32
-  to_port: 1
-- from_node: 31
-  from_port: 0
-  to_node: 33
-  to_port: 0
-- from_node: 32
-  from_port: 0
-  to_node: 34
-  to_port: 0
 - from_node: 13
   from_port: 1
   to_node: 35
@@ -615,11 +505,11 @@ edges:
   from_port: 0
   to_node: 46
   to_port: 2
-- from_node: 33
+- from_node: 12
   from_port: 0
   to_node: 47
   to_port: 0
-- from_node: 34
+- from_node: 15
   from_port: 0
   to_node: 47
   to_port: 1

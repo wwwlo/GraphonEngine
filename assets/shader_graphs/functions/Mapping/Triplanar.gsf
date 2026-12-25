@@ -1,0 +1,336 @@
+version: 3
+kind: function
+name: Triplanar
+nodes:
+- id: 1
+  pos:
+  - 580.0
+  - 40.0
+  kind: function-input
+  name: tex
+  ty: Texture2D
+  default: ''
+- id: 2
+  pos:
+  - 40.0
+  - 440.0
+  kind: function-input
+  name: positionWS
+  ty: vec3f
+  default: in.world
+- id: 3
+  pos:
+  - 40.0
+  - 1640.0
+  kind: function-input
+  name: normalWS
+  ty: vec3f
+  default: geom_n
+- id: 4
+  pos:
+  - 40.0
+  - 640.0
+  kind: function-input
+  name: tiling
+  ty: f32
+  default: '1.0'
+- id: 5
+  pos:
+  - 40.0
+  - 1840.0
+  kind: function-input
+  name: sharpness
+  ty: f32
+  default: '4.0'
+- id: 6
+  pos:
+  - 310.0
+  - 540.0
+  kind: multiply
+- id: 7
+  pos:
+  - 310.0
+  - 1640.0
+  kind: normalize
+- id: 8
+  pos:
+  - 580.0
+  - 1640.0
+  kind: abs
+- id: 9
+  pos:
+  - 310.0
+  - 1840.0
+  kind: max
+  defaults:
+    b: '0.01'
+- id: 10
+  pos:
+  - 580.0
+  - 1840.0
+  kind: min
+  defaults:
+    b: '32.0'
+- id: 11
+  pos:
+  - 850.0
+  - 1640.0
+  kind: power
+- id: 12
+  pos:
+  - 850.0
+  - 1840.0
+  kind: constant-color
+  value:
+  - 1.0
+  - 1.0
+  - 1.0
+- id: 13
+  pos:
+  - 1120.0
+  - 1840.0
+  kind: dot
+- id: 14
+  pos:
+  - 1390.0
+  - 1640.0
+  kind: divide
+- id: 15
+  pos:
+  - 1660.0
+  - 1640.0
+  kind: split-vec3
+- id: 16
+  pos:
+  - 580.0
+  - 240.0
+  kind: swizzle
+  mask: zy
+- id: 17
+  pos:
+  - 850.0
+  - 240.0
+  kind: sample-texture
+- id: 18
+  pos:
+  - 1930.0
+  - 240.0
+  kind: multiply
+- id: 19
+  pos:
+  - 580.0
+  - 640.0
+  kind: swizzle
+  mask: xz
+- id: 20
+  pos:
+  - 850.0
+  - 640.0
+  kind: sample-texture
+- id: 21
+  pos:
+  - 1930.0
+  - 640.0
+  kind: multiply
+- id: 22
+  pos:
+  - 580.0
+  - 1040.0
+  kind: swizzle
+  mask: xy
+- id: 23
+  pos:
+  - 850.0
+  - 1040.0
+  kind: sample-texture
+- id: 24
+  pos:
+  - 1930.0
+  - 1040.0
+  kind: multiply
+- id: 25
+  pos:
+  - 2200.0
+  - 440.0
+  kind: add
+- id: 26
+  pos:
+  - 2470.0
+  - 640.0
+  kind: add
+- id: 27
+  pos:
+  - 2740.0
+  - 440.0
+  kind: swizzle
+  mask: xyz
+- id: 28
+  pos:
+  - 2740.0
+  - 840.0
+  kind: swizzle
+  mask: w
+- id: 29
+  pos:
+  - 3010.0
+  - 640.0
+  kind: function-output
+  outputs:
+  - name: rgb
+    ty: vec3f
+    default: ''
+  - name: alpha
+    ty: f32
+    default: ''
+  - name: rgba
+    ty: vec4f
+    default: ''
+edges:
+- from_node: 2
+  from_port: 0
+  to_node: 6
+  to_port: 0
+- from_node: 4
+  from_port: 0
+  to_node: 6
+  to_port: 1
+- from_node: 3
+  from_port: 0
+  to_node: 7
+  to_port: 0
+- from_node: 7
+  from_port: 0
+  to_node: 8
+  to_port: 0
+- from_node: 5
+  from_port: 0
+  to_node: 9
+  to_port: 0
+- from_node: 9
+  from_port: 0
+  to_node: 10
+  to_port: 0
+- from_node: 8
+  from_port: 0
+  to_node: 11
+  to_port: 0
+- from_node: 10
+  from_port: 0
+  to_node: 11
+  to_port: 1
+- from_node: 11
+  from_port: 0
+  to_node: 13
+  to_port: 0
+- from_node: 12
+  from_port: 0
+  to_node: 13
+  to_port: 1
+- from_node: 11
+  from_port: 0
+  to_node: 14
+  to_port: 0
+- from_node: 13
+  from_port: 0
+  to_node: 14
+  to_port: 1
+- from_node: 14
+  from_port: 0
+  to_node: 15
+  to_port: 0
+- from_node: 6
+  from_port: 0
+  to_node: 16
+  to_port: 0
+- from_node: 16
+  from_port: 0
+  to_node: 17
+  to_port: 0
+- from_node: 1
+  from_port: 0
+  to_node: 17
+  to_port: 2
+- from_node: 17
+  from_port: 2
+  to_node: 18
+  to_port: 0
+- from_node: 15
+  from_port: 0
+  to_node: 18
+  to_port: 1
+- from_node: 6
+  from_port: 0
+  to_node: 19
+  to_port: 0
+- from_node: 19
+  from_port: 0
+  to_node: 20
+  to_port: 0
+- from_node: 1
+  from_port: 0
+  to_node: 20
+  to_port: 2
+- from_node: 20
+  from_port: 2
+  to_node: 21
+  to_port: 0
+- from_node: 15
+  from_port: 1
+  to_node: 21
+  to_port: 1
+- from_node: 6
+  from_port: 0
+  to_node: 22
+  to_port: 0
+- from_node: 22
+  from_port: 0
+  to_node: 23
+  to_port: 0
+- from_node: 1
+  from_port: 0
+  to_node: 23
+  to_port: 2
+- from_node: 23
+  from_port: 2
+  to_node: 24
+  to_port: 0
+- from_node: 15
+  from_port: 2
+  to_node: 24
+  to_port: 1
+- from_node: 18
+  from_port: 0
+  to_node: 25
+  to_port: 0
+- from_node: 21
+  from_port: 0
+  to_node: 25
+  to_port: 1
+- from_node: 25
+  from_port: 0
+  to_node: 26
+  to_port: 0
+- from_node: 24
+  from_port: 0
+  to_node: 26
+  to_port: 1
+- from_node: 26
+  from_port: 0
+  to_node: 27
+  to_port: 0
+- from_node: 26
+  from_port: 0
+  to_node: 28
+  to_port: 0
+- from_node: 27
+  from_port: 0
+  to_node: 29
+  to_port: 0
+- from_node: 28
+  from_port: 0
+  to_node: 29
+  to_port: 1
+- from_node: 26
+  from_port: 0
+  to_node: 29
+  to_port: 2

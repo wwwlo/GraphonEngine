@@ -410,7 +410,7 @@ impl EditorSession {
         log::info!("новая сцена");
     }
 
-    /// Каждая сцена пишет только свои сущности; неактивная
+    /// Каждая сцена пишет только свои сущности и поля расселения; неактивная
     /// сохраняет исходные мир-настройки source. false — запись не удалась
     /// (флаги и диалоги — внутри).
     pub fn save_scene_by_handle(
@@ -586,6 +586,8 @@ impl EditorSession {
                 .insert(self.scenes[idx].path.clone(), world.editor_camera_prefs());
         }
         let ids = self.scenes[idx].entity_ids.clone();
+        self.grass_drags.clear();
+        self.selected_scatter_field = None;
         world.remove_entities_by_ids(&ids);
         self.scenes.remove(idx);
         if self.active_scene == handle {

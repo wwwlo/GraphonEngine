@@ -206,6 +206,8 @@ impl EditorUi {
                 grass: Default::default(),
                 scatter_selected: Vec::new(),
                 scatter_search: String::new(),
+        selected_scatter_field:None,
+        scatter_staged_meshes:Default::default(),
                 grass_world_radius_m: 0.0,
                 scatter_window_open: true,
                 scatter_window_docked: false,

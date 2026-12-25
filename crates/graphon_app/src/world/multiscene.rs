@@ -116,6 +116,19 @@ impl World {
             ids.push(o.id);
             self.instances.push(o);
         }
+        let mut seeds: std::collections::HashSet<_> =
+            self.scene_scatter.iter().map(|f| f.seed_id).collect();
+        for mut field in additive.scene_scatter {
+            remap_instance(&mut field.owner, &mesh_remap, &tex_remap, &data_remap);
+            if !seeds.insert(field.seed_id) {
+                field.seed_id = field.owner.id;
+                while !seeds.insert(field.seed_id) {
+                    field.seed_id = crate::scene::new_scene_id();
+                }
+            }
+            ids.push(field.owner.id);
+            self.scene_scatter.push(field);
+        }
         for g in additive.groups {
             ids.push(g.id);
             self.groups.push(g);
@@ -212,6 +225,7 @@ impl World {
     /// следуют за выжившими; иерархия пересобирается.
     pub fn remove_entities_by_ids(&mut self, ids: &std::collections::HashSet<u64>) {
         self.instances.retain(|o| !ids.contains(&o.id));
+        self.scene_scatter.retain(|f| !ids.contains(&f.owner.id));
         self.groups.retain(|g| !ids.contains(&g.id));
         self.lights.retain(|l| !ids.contains(&l.id));
         self.cameras.retain(|c| !ids.contains(&c.id));
@@ -221,7 +235,8 @@ impl World {
         self.post_volumes.retain(|v| !ids.contains(&v.id));
         self.fog_volume_nodes.retain(|v| !ids.contains(&v.id));
         self.reflection_probe_nodes.retain(|v| !ids.contains(&v.id));
-        self.reflection_probe_baked.retain(|id, _| !ids.contains(id));
+        self.reflection_probe_baked
+            .retain(|id, _| !ids.contains(id));
         self.physics_joints
             .retain(|j| !ids.contains(&j.a) && !ids.contains(&j.b));
         self.prefab_instances

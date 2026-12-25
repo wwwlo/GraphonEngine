@@ -87,9 +87,7 @@ fn main() {
             let reg = graphon_app::asset_ids::AssetRegistry::scan(std::path::Path::new(
                 graphon_app::asset_ids::ASSETS_ROOT,
             ));
-            let scene = std::fs::read_to_string(graphon_app::gltf::resolve_asset_path(&path))
-                .map_err(|e| format!("{path}: {e}"))
-                .and_then(|t| graphon_app::scene::SceneData::from_ges_str(&t, &reg).map_err(|e| e));
+            let scene = graphon_app::scene::SceneData::load(&graphon_app::gltf::resolve_asset_path(&path).to_string_lossy(), &reg);
             match scene {
                 Ok(s) => world = World::from_scene_in(&s, &reg),
                 Err(e) => log::warn!("GRAPHON_SCENE: {e} — демо-сцена"),

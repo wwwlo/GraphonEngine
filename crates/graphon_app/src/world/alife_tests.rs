@@ -482,6 +482,44 @@ fn typed_asset_collection_keeps_referenced_textures_and_retires_unrelated_slots(
 }
 
 #[test]
+fn scene_owned_scatter_keeps_fallback_variant_and_noise_textures_live() {
+    let mut world = World::from_scene(&crate::scene::SceneData::empty());
+    let region = RegionId::new(1).unwrap();
+    let runtime = SimulationRuntime::new(world.project.alife, NpcDomain::default());
+    let mut session = SimulationSession::new(LivingWorld::new(runtime), region);
+    session.asset_keep = Some(AssetKeep::capture(&world));
+    let fallback_name = "textures/scene_scatter_fallback";
+    let variant_name = "textures/scene_scatter_variant";
+    let noise_name = "textures/scene_scatter_noise";
+    let fallback =
+        Arc::make_mut(&mut world.textures).push(fallback_name.into(), &[255; 4], 1, 1);
+    let variant =
+        Arc::make_mut(&mut world.textures_data).push(variant_name.into(), &[255; 4], 1, 1);
+    let noise =
+        Arc::make_mut(&mut world.textures).push(noise_name.into(), &[127; 4], 1, 1);
+    let unused = "textures/scene_scatter_unused";
+    Arc::make_mut(&mut world.textures).push(unused.into(), &[255; 4], 1, 1);
+    let key = world.new_scatter_field();
+    let owner = world.scatter_carrier_mut(key).unwrap();
+    owner.instance.material.texture = fallback;
+    let mut ty = default_grass_type();
+    let mut mat = graphon_render::snapshot::MaterialSnapshot::default();
+    mat.texture_normal = variant;
+    ty.variants[0].material = Some(mat);
+    ty.noise_texture = Some(noise_name.into());
+    owner.scatter = Some(ScatterHost {
+        types: vec![ty],
+        layers: vec![crate::scene::GesScatterLayer::default()],
+    });
+    session.gc_pending = true;
+    session.collect_unused_assets(&mut world);
+    assert_eq!(world.textures.id_of(fallback_name), Some(fallback));
+    assert_eq!(world.textures_data.id_of(variant_name), Some(variant));
+    assert_eq!(world.textures.id_of(noise_name), Some(noise));
+    assert!(world.textures.id_of(unused).is_none());
+}
+
+#[test]
 fn dormant_primary_snapshot_does_not_respawn_moved_or_destroyed_entities() {
     let mut scene = crate::scene::SceneData::demo();
     scene.objects.truncate(1);

@@ -718,26 +718,9 @@ impl EditorSession {
         self.navmesh_window_open = true;
     }
 
-    /// Поверхность-хост для Foliage/Scatter. Сразу создаёт настоящий
-    /// ScatterHost с дефолтным типом травы и слоем, открывает инструмент
-    /// расселения и оставляет всё в одной undo-команде.
-    pub fn add_scatter_host(&mut self, world: &mut World, at_px: (f32, f32)) {
-        self.add_object(world, at_px, "plane");
-        let Some(idx) = world.instances.len().checked_sub(1) else {
-            return;
-        };
-        let name = format!("Scatter / Foliage {}", self.spawned);
-        self.patch_spawned_object(world, idx, |obj| {
-            obj.name = name;
-            obj.scatter = Some(crate::world::ScatterHost {
-                types: vec![crate::world::default_grass_type()],
-                layers: vec![Default::default()],
-            });
-            let scale = Mat4::from_scale(vec3(8.0, 1.0, 8.0));
-            obj.local *= scale;
-            obj.instance.transform *= scale;
-            obj.instance.prev_transform = obj.instance.transform;
-        });
+    /// Вход в сценовую палитру. Инструмент не создаёт геометрию, не
+    /// меняет выделение и сам по себе не помечает сцену изменённой.
+    pub fn open_scene_scatter(&mut self) {
         self.tool = Tool::Scatter;
         self.scatter_window_open = true;
     }

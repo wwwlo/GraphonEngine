@@ -334,11 +334,16 @@ fn main() {
     );
     // Хост — по имени (в сцене также объектное дерево A/B).
     let host_idx = world
-        .instances
-        .iter()
-        .position(|o| o.name == "поле")
-        .expect("хост «поле» в мире");
-    let ty = &world.instances[host_idx].scatter.as_ref().unwrap().types[0];
+        .scatter_sources()
+        .find_map(|(key, o)| (o.name == "поле" && o.scatter.is_some()).then_some(key))
+        .expect("поле расселения сцены");
+    let ty = &world
+        .scatter_carrier(host_idx)
+        .unwrap()
+        .scatter
+        .as_ref()
+        .unwrap()
+        .types[0];
     let tree_mesh = ty.variants[0].mesh;
     log::info!(
         "tree MeshId={tree_mesh:?} key={}",
@@ -505,7 +510,13 @@ fn main() {
             ..Default::default()
         };
         {
-            let layer = &mut world.instances[host_idx].scatter.as_mut().unwrap().layers[0];
+            let layer = &mut world
+                .scatter_carrier_mut(host_idx)
+                .unwrap()
+                .scatter
+                .as_mut()
+                .unwrap()
+                .layers[0];
             layer.points.clear();
             layer.procedural_tiles.push(tile);
         }
@@ -514,7 +525,13 @@ fn main() {
         );
         for (factor, count) in [(1u32, 512), (4, 2048), (16, 8192)] {
             {
-                let tile = &mut world.instances[host_idx].scatter.as_mut().unwrap().layers[0]
+                let tile = &mut world
+                    .scatter_carrier_mut(host_idx)
+                    .unwrap()
+                    .scatter
+                    .as_mut()
+                    .unwrap()
+                    .layers[0]
                     .procedural_tiles[0];
                 tile.candidate_count = count;
                 tile.generation += 1;
@@ -584,7 +601,13 @@ fn main() {
         save_png(&gpu_dir.join("camera_motion.png"), &rgba);
         // Editing one tile while rendering must not perform global regeneration.
         {
-            let tile = &mut world.instances[host_idx].scatter.as_mut().unwrap().layers[0]
+            let tile = &mut world
+                    .scatter_carrier_mut(host_idx)
+                    .unwrap()
+                    .scatter
+                    .as_mut()
+                    .unwrap()
+                    .layers[0]
                 .procedural_tiles[0];
             tile.density = 0.35;
             tile.generation += 1;

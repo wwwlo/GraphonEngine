@@ -184,8 +184,7 @@ fn main() {
         "assets/scenes/directional_gi_cornell.ges"
     };
     let registry = AssetRegistry::scan_read_only(Path::new(ASSETS_ROOT));
-    let source = fs::read_to_string(path).unwrap();
-    let s = SceneData::from_ges_str(&source, &registry).unwrap();
+    let s = SceneData::load(path, &registry).unwrap();
     let mut world = World::from_scene_in(&s, &registry);
     let ssrtgi_fixture =
         terrain_first.then(|| ssrtgi::Fixture::configure(&mut world, path, change, raster_first));

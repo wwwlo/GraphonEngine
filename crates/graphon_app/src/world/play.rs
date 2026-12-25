@@ -5404,6 +5404,7 @@ impl World {
         WorldSnapshot {
             deformable_scene: self.deformable_scene.clone(),
             instances: self.instances.clone(),
+            scene_scatter:self.scene_scatter.clone(),
             lights: self.lights.clone(),
             groups: self.groups.clone(),
             cameras: self.cameras.clone(),
@@ -5436,6 +5437,7 @@ impl World {
         self.deformable_play = None;
         self.deformable_load_error = None;
         self.instances = s.instances;
+        self.scene_scatter=s.scene_scatter;
         // Теги могли измениться за сессию Play — кэш запросов протух.
         self.tag_version += 1;
         self.lights = s.lights;

@@ -28,6 +28,6 @@ params:
   top_normal:
     path: assets/textures/Tile/Brick_02_Normal.png
   uv_scale:
-  - 4.0
-  - 4.0
+  - 2.0
+  - 2.0
   weight_scale: 1.15

@@ -492,6 +492,8 @@ pub struct EditorSession {
     pub scatter_selected: Vec<usize>,
     /// Поисковая строка сетки слоёв окна «Расселение». Session-only.
     pub scatter_search: String,
+    pub selected_scatter_field: Option<u64>,
+    pub scatter_staged_meshes: std::collections::HashSet<(String,u64,u32)>,
     /// Мировой радиус кисти рассеивания последнего кадра прицела, м
     /// (0 — прицел не рисовался): живой readout «≈ N м» в окне.
     pub grass_world_radius_m: f32,

@@ -156,9 +156,7 @@ fn main() {
     });
 
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
-    let yaml = std::fs::read_to_string(format!("{ASSETS_ROOT}/scenes/test_sponza.ges"))
-        .expect("читать сцену");
-    let scene = SceneData::from_ges_str(&yaml, &reg).expect("сцена");
+    let scene = SceneData::load(&format!("{ASSETS_ROOT}/scenes/test_sponza.ges"), &reg).expect("сцена");
     let out = std::path::Path::new("artifacts");
     std::fs::create_dir_all(out).expect("artifacts/");
 

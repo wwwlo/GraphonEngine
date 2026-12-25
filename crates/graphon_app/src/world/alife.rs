@@ -5328,6 +5328,11 @@ impl SimulationSession {
             for sm in o.instance.surface_mats.values() {
                 material(&sm.material);
             }
+        }
+        // Scene-owned scatter remains live even if the surface painted on is
+        // deleted or streamed out. Retain the frozen fallback material too.
+        for (_, o) in world.scatter_sources() {
+            material(&o.instance.material);
             if let Some(scatter) = &o.scatter {
                 for ty in &scatter.types {
                     for v in &ty.variants {
@@ -5350,7 +5355,7 @@ impl SimulationSession {
             color.insert(decal.snapshot.albedo_layer);
             data.extend([decal.snapshot.normal_layer, decal.snapshot.mr_layer]);
         }
-        for o in &world.instances {
+        for (_, o) in world.scatter_sources() {
             if let Some(scatter) = &o.scatter {
                 for ty in &scatter.types {
                     if let Some(path) = &ty.noise_texture {
@@ -5446,7 +5451,11 @@ impl SimulationSession {
                     data_names.insert(crate::scene::asset_key(&world.assets, reference));
                 }
             }
-            for o in &world.instances {
+            for o in world
+                .instances
+                .iter()
+                .chain(world.scene_scatter.iter().map(|field| &field.owner))
+            {
                 for v in o.instance.sg_params.values() {
                     visit_param(v);
                 }

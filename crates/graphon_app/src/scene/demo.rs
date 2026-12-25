@@ -233,6 +233,7 @@ impl SceneData {
         let hopper_id = 9;
 
         let mut scene = Self {
+            scatter_fields: Vec::new(),
             alife_authoring: None,
             deformables: Default::default(),
             // ui_doc не задаём: ui/demo.gui удалён (4c5ede0), ссылка

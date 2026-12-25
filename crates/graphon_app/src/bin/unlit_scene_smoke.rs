@@ -221,9 +221,7 @@ fn main() {
     // никакой молчаливой подмены демо-сценой.
     let scene_path = std::env::var("GRAPHON_SCENE").unwrap_or_else(|_| DEFAULT_SCENE.to_string());
     let registry = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
-    let scene = std::fs::read_to_string(graphon_app::gltf::resolve_asset_path(&scene_path))
-        .map_err(|e| format!("{scene_path}: {e}"))
-        .and_then(|text| SceneData::from_ges_str(&text, &registry).map_err(|e| e.to_string()));
+    let scene = SceneData::load(&graphon_app::gltf::resolve_asset_path(&scene_path).to_string_lossy(), &registry);
     let scene = match scene {
         Ok(s) => s,
         Err(e) => {

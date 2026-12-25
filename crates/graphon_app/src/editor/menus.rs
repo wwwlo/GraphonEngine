@@ -426,7 +426,7 @@ pub(crate) fn empty_menu(
             *chosen = true;
         }
         if ui.button("Scatter / Foliage").clicked() {
-            session.add_scatter_host(world, at_px);
+            session.open_scene_scatter();
             *chosen = true;
         }
         ui.separator();

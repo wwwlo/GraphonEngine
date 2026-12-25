@@ -253,9 +253,12 @@ fn grass_field_expands_to_blade_instances() {
         (y - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-3,
         "куст ориентирован нормалью вверх: {y:?}"
     );
-    // Выключенный объект — нет кустов.
+    // Состояние поверхности не является состоянием сценового поля.
     let mut world = world;
     world.instances[0].enabled = false;
+    let independent=world.extract(1.0,50.0,0.1,80.0);
+    assert_eq!(independent.instances.iter().filter(|i|i.mesh==blade).count(),2);
+    world.scene_scatter[0].owner.enabled=false;
     let snap = world.extract(1.0, 50.0, 0.1, 80.0);
     assert!(
         snap.instances.iter().all(|i| i.mesh != blade),

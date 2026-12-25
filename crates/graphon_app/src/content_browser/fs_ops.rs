@@ -550,11 +550,39 @@ pub(crate) fn fs_rename_dir(root: &Path, old_rel: &str, new_name: &str) -> Resul
     Ok(new_rel)
 }
 
+/// Scene placements are authoring data, not a regenerable import cache.
+/// Refuse to strand any saved scene, even after the generic deletion prompt.
+fn protect_instance_data(root: &Path, rel: &str, folder: bool) -> Result<(), String> {
+    let target = rel.to_lowercase();
+    if target != "instance" && !target.starts_with("instance/") {
+        return Ok(());
+    }
+    if !folder && !target.ends_with(".gei") {
+        return Ok(());
+    }
+    let inside = format!("{target}/");
+    let index = crate::refs_index::RefsIndex::build(root);
+    let mut users = std::collections::BTreeSet::new();
+    for (used, scenes) in index.users_of {
+        let path = used.to_lowercase();
+        if path.ends_with(".gei") && (path == target || (folder && path.starts_with(&inside))) {
+            users.extend(scenes);
+        }
+    }
+    if !users.is_empty() {
+        return Err(format!(
+            "Расселение используется сценами: {}. Удалите слой в сцене и сохраните её.",
+            users.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    Ok(())
+}
 /// Безвозвратное удаление файла ассета: файл + sidecar .meta (+ .paint-
 /// сайдкар набора кистей, если есть) + runtime-файлы конверсии. Отсутствие
 /// sidecar — не ошибка.
 pub(crate) fn fs_delete_file(root: &Path, rel: &str) -> Result<(), String> {
     let path = checked_rel(root, rel, false)?;
+    protect_instance_data(root, rel, false)?;
     if !path.is_file() {
         return Err(format!("{ROOT}/{rel}: файла нет"));
     }
@@ -664,6 +692,7 @@ pub(crate) fn deletion_users(
 /// сайдкарами внутри (лежат рядом с источниками).
 pub(crate) fn fs_delete_folder(root: &Path, rel: &str) -> Result<(), String> {
     let path = checked_rel(root, rel, false)?;
+    protect_instance_data(root, rel, true)?;
     if !path.is_dir() {
         return Err(format!("{ROOT}/{rel}: папки нет"));
     }
@@ -932,14 +961,18 @@ fn retarget_scene_shader_slots(
     let Ok(text) = std::fs::read_to_string(&path) else {
         return;
     };
-    let Ok(mut scene) =
-        crate::scene::SceneData::from_ges_str(&text, &crate::asset_ids::AssetRegistry::empty())
+    let Ok((mut scene, refs)) =
+        crate::scene::gei::index_document(&text, &crate::asset_ids::AssetRegistry::empty())
     else {
         log::warn!("ретаргет {user}: сцена не разбирается — слоты шейдера не переписаны");
         return;
     };
     let mut changed = false;
-    for o in &mut scene.objects {
+    for o in scene
+        .objects
+        .iter_mut()
+        .chain(scene.scatter_fields.iter_mut().map(|f| &mut f.owner))
+    {
         if let Some(s) = &mut o.material.shader {
             changed |= retarget_shader_slot(s, old_rel, new_rel, dir_old, dir_new);
         }
@@ -952,7 +985,9 @@ fn retarget_scene_shader_slots(
     if !changed {
         return;
     }
-    let Ok(after) = scene.to_ges_string(None) else {
+    let mut doc = scene.to_ges(None);
+    doc.instance_files = refs;
+    let Ok(after) = serde_yaml_ng::to_string(&doc) else {
         return;
     };
     if after == text {
@@ -1294,6 +1329,7 @@ fn is_ref_field(field: &str) -> bool {
             | "sky_graph"
             | "ui_doc"
             | "navmesh"
+            | "instance_files"
             | "probe_volume_rel"
             | "baked_rel"
             | "heightmap"

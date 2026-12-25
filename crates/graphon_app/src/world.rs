@@ -148,6 +148,8 @@ mod curves;
 mod entities;
 mod extract;
 mod scatter_gpu;
+mod scatter_scene;
+pub(crate) use scatter_scene::{WorldScatterField,scatter_field_key};
 pub use extract::FoliageExtractProfile;
 mod fog_volume;
 mod footsteps;
@@ -1900,6 +1902,7 @@ pub struct World {
     pub editor_cam_near: f32,
     pub editor_cam_far: f32,
     pub instances: Vec<WorldObject>,
+    pub(crate) scene_scatter: Vec<WorldScatterField>,
     /// Аниматоры скин-объектов (этап 13d): параллельно инстансам, но
     /// разреженно — только для мешей со скином. Палитру кадра собирает
     /// extract() по этим контроллерам.
@@ -4547,6 +4550,7 @@ pub struct PlayBg {
 /// Снимок мутируемого контента мира для Play/Stop (этап 21c).
 #[derive(Clone)]
 pub struct WorldSnapshot {
+    pub(crate) scene_scatter: Vec<WorldScatterField>,
     pub deformable_scene:
         std::collections::BTreeMap<u64, crate::deformable_assets::SceneDeformableComponents>,
     pub instances: Vec<WorldObject>,

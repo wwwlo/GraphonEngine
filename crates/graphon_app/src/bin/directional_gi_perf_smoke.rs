@@ -71,10 +71,7 @@ fn main() {
     });
     let view = target.create_view(&Default::default());
     let registry = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
-    let scene = SceneData::from_ges_str(
-        &std::fs::read_to_string(&path).expect("scene file"),
-        &registry,
-    )
+    let scene = SceneData::load(&path, &registry)
     .expect("scene");
     let mut world = World::from_scene_in(&scene, &registry);
     if path.ends_with("directional_gi_cornell.ges") {

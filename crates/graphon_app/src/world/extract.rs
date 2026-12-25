@@ -7,6 +7,53 @@ use super::*;
 use graphon_runtime_config::Key as RuntimeKey;
 
 impl World {
+    /// Keep a migrated field at its former position in the GPU object stream.
+    /// The seed is an ordering hint only: moving, hiding or deleting the
+    /// painting surface never supplies a transform, material or visibility.
+    fn scatter_draw_order(&self) -> Vec<(usize, usize)> {
+        if self.scene_scatter.is_empty() {
+            return Vec::new();
+        }
+        let end = self.instances.len();
+        let mut positions: HashMap<_, _> = self
+            .scene_scatter
+            .iter()
+            .map(|field| (field.seed_id, end))
+            .collect();
+        for (i, object) in self.instances.iter().enumerate() {
+            if let Some(position) = positions.get_mut(&object.id) {
+                *position = i + 1;
+            }
+        }
+        let mut fields: Vec<_> = self
+            .scene_scatter
+            .iter()
+            .enumerate()
+            .map(|(i, field)| (positions[&field.seed_id], i))
+            .collect();
+        fields.sort_unstable();
+        fields
+    }
+
+    /// Merge regular draws and scene-owned scatter without cloning a host or
+    /// copying its points. Scene field keys never index the base-mesh arrays.
+    pub(super) fn ordered_render_sources<'a>(
+        &'a self,
+        order: &'a [(usize, usize)],
+    ) -> impl Iterator<Item = (usize, &'a WorldObject)> + 'a {
+        let mut next_object = 0;
+        let mut fields = order.iter().copied().peekable();
+        std::iter::from_fn(move || {
+            if let Some((_, field)) = fields.next_if(|(at, _)| *at <= next_object) {
+                return Some((scatter_field_key(field), &self.scene_scatter[field].owner));
+            }
+            let object = self.instances.get(next_object)?;
+            let index = next_object;
+            next_object += 1;
+            Some((index, object))
+        })
+    }
+
     /// Мировая ТОЧКА партикл-системы (значки редактора, этап 26):
     /// колонка переноса композита (39: полный родитель в transform).
     pub fn particles_world_pos(&self, p: &ParticlesNode) -> Vec3 {
@@ -506,11 +553,10 @@ impl World {
                 graph_reqs.push((asset.shader, asset.sg_params.clone()));
             }
         }
-        for o in self
-            .instances
-            .iter()
-            .filter(|o| self.simulation_rendering_enabled(o.id) && self.visible_in_editor(o.id))
-        {
+        let draw_order = self.scatter_draw_order();
+        for (_, o) in self.ordered_render_sources(&draw_order).filter(|(_, o)| {
+            o.enabled && self.simulation_rendering_enabled(o.id) && self.visible_in_editor(o.id)
+        }) {
             // Материал-ассет (43): шейдер/параметры ассета вместо inline,
             // оверрайды объекта поверх; uid — корень цепочки (как у .gsm).
             let object_asset = (o.instance.material_asset != 0)
@@ -759,8 +805,11 @@ impl World {
         let mut surface_values: Vec<u32> = Vec::new();
         let mut material_values: Vec<u32> = Vec::new();
         let billboard_up = view.inverse().y_axis.truncate();
-        for (i, o) in self.instances.iter().enumerate().filter(|(_, o)| {
-            self.simulation_rendering_enabled(o.id) && self.visible_in_editor(o.id) && !o.nav_source
+        for (i, o) in self.ordered_render_sources(&draw_order).filter(|(_, o)| {
+            o.enabled
+                && self.simulation_rendering_enabled(o.id)
+                && self.visible_in_editor(o.id)
+                && !o.nav_source
         }) {
             // Материал-ассет (43): задан — поверхность объекта полностью
             // определяется ассетом (PBR/текстура/шейдер/параметры); оверрайды
@@ -797,115 +846,119 @@ impl World {
                     ),
                 };
             resolve_shader(&mut object_material, &object_sg, object_transparent);
-            let surface_count = self.meshes.asset(o.instance.mesh).surface_count();
-            // Оверрайды поверхностей главенствуют при любом числе секций —
-            // у одно-секционного меша правка «Материала» инспектора
-            // материализует оверрайд, и секция обязана его прочитать.
-            let sectioned = !o.instance.surface_mats.is_empty();
-            // Код reflection-пробы объекта (этап Г): 0 Blend / 1 Off /
-            // 2+слот Simple (якорь вне активного списка — Blend).
-            let refl_probe = match o.instance.reflection_probes {
-                crate::world::ReflectionProbeUsage::Blend => 0u8,
-                crate::world::ReflectionProbeUsage::Off => 1u8,
-                crate::world::ReflectionProbeUsage::Simple => active_probes
-                    .iter()
-                    .position(|(id, _)| *id == o.instance.reflection_probe_anchor)
-                    .map_or(0u8, |slot| (slot + 2) as u8),
-            };
-            let render_model = render_models.get(&o.id).copied();
-            let model = render_model.unwrap_or(o.instance.transform);
-            let prev_model = if render_model.is_some() {
-                render_cache.previous.get(&o.id).copied().unwrap_or(model)
-            } else {
-                o.instance.prev_transform
-            };
-            if render_model.is_some() {
-                render_cache.current.insert(o.id, model);
-            }
-            let billboard = self.simulation_billboard_snapshot(o, model, position, billboard_up);
-            let (mesh, model, prev_model, lod_override, skin_base, morph_weights) =
-                if let Some((mesh, proxy_model, _)) = billboard {
-                    // Geometry topology changes at the transition. Do not feed
-                    // a source-mesh transform to the quad's velocity path.
-                    (mesh, proxy_model, proxy_model, Some(0), 0, &[][..])
+            // A scene-owned carrier supplies the frozen basis and fallback material,
+            // never a base draw (or an index into skin/motion arrays).
+            if i < self.instances.len() {
+                let surface_count = self.meshes.asset(o.instance.mesh).surface_count();
+                // Оверрайды поверхностей главенствуют при любом числе секций —
+                // у одно-секционного меша правка «Материала» инспектора
+                // материализует оверрайд, и секция обязана его прочитать.
+                let sectioned = !o.instance.surface_mats.is_empty();
+                // Код reflection-пробы объекта (этап Г): 0 Blend / 1 Off /
+                // 2+слот Simple (якорь вне активного списка — Blend).
+                let refl_probe = match o.instance.reflection_probes {
+                    crate::world::ReflectionProbeUsage::Blend => 0u8,
+                    crate::world::ReflectionProbeUsage::Off => 1u8,
+                    crate::world::ReflectionProbeUsage::Simple => active_probes
+                        .iter()
+                        .position(|(id, _)| *id == o.instance.reflection_probe_anchor)
+                        .map_or(0u8, |slot| (slot + 2) as u8),
+                };
+                let render_model = render_models.get(&o.id).copied();
+                let model = render_model.unwrap_or(o.instance.transform);
+                let prev_model = if render_model.is_some() {
+                    render_cache.previous.get(&o.id).copied().unwrap_or(model)
                 } else {
-                    (
-                        o.instance.mesh,
+                    o.instance.prev_transform
+                };
+                if render_model.is_some() {
+                    render_cache.current.insert(o.id, model);
+                }
+                let billboard =
+                    self.simulation_billboard_snapshot(o, model, position, billboard_up);
+                let (mesh, model, prev_model, lod_override, skin_base, morph_weights) =
+                    if let Some((mesh, proxy_model, _)) = billboard {
+                        // Geometry topology changes at the transition. Do not feed
+                        // a source-mesh transform to the quad's velocity path.
+                        (mesh, proxy_model, proxy_model, Some(0), 0, &[][..])
+                    } else {
+                        (
+                            o.instance.mesh,
+                            model,
+                            prev_model,
+                            self.simulation_render_quality_override(o),
+                            skin_bases[i],
+                            o.instance.morph_weights.as_slice(),
+                        )
+                    };
+                let mut push = |material,
+                                transparent,
+                                cast_shadows,
+                                section,
+                                sectioned,
+                                mat_values: &BTreeMap<String, f32>| {
+                    instance_snaps.push(InstanceSnapshot {
+                        mesh,
                         model,
                         prev_model,
-                        self.simulation_render_quality_override(o),
-                        skin_bases[i],
-                        o.instance.morph_weights.as_slice(),
-                    )
+                        material,
+                        transparent,
+                        cast_shadows,
+                        skin_base,
+                        section,
+                        sectioned,
+                        object_id: o.id,
+                        lod_override,
+                        morph_weights: morph_weights.to_vec(),
+                        refl_probe,
+                    });
+                    camera_visibility.push(u8::MAX);
+                    let overrides = o.instance.surface_params.get(&section);
+                    for (w, p) in custom_frame.layout.surface.iter().enumerate() {
+                        let value = overrides
+                            .and_then(|m| m.get(&p.name))
+                            .copied()
+                            .unwrap_or(custom_frame.surface_defaults[w]);
+                        surface_values.push(
+                            graphon_render::shader_graph::SgCustomParams::pack_custom_value(
+                                p.kind, value,
+                            ),
+                        );
+                    }
+                    for (w, p) in custom_frame.layout.material.iter().enumerate() {
+                        let value = mat_values
+                            .get(&p.name)
+                            .copied()
+                            .unwrap_or(custom_frame.material_defaults[w]);
+                        material_values.push(
+                            graphon_render::shader_graph::SgCustomParams::pack_custom_value(
+                                p.kind, value,
+                            ),
+                        );
+                    }
                 };
-            let mut push = |material,
-                            transparent,
-                            cast_shadows,
-                            section,
-                            sectioned,
-                            mat_values: &BTreeMap<String, f32>| {
-                instance_snaps.push(InstanceSnapshot {
-                    mesh,
-                    model,
-                    prev_model,
-                    material,
-                    transparent,
-                    cast_shadows,
-                    skin_base,
-                    section,
-                    sectioned,
-                    object_id: o.id,
-                    lod_override,
-                    morph_weights: morph_weights.to_vec(),
-                    refl_probe,
-                });
-                camera_visibility.push(u8::MAX);
-                let overrides = o.instance.surface_params.get(&section);
-                for (w, p) in custom_frame.layout.surface.iter().enumerate() {
-                    let value = overrides
-                        .and_then(|m| m.get(&p.name))
-                        .copied()
-                        .unwrap_or(custom_frame.surface_defaults[w]);
-                    surface_values.push(
-                        graphon_render::shader_graph::SgCustomParams::pack_custom_value(
-                            p.kind, value,
-                        ),
+                if let Some((_, _, proxy_material)) = billboard {
+                    // A camera-facing proxy is not a light-facing shadow caster.
+                    push(proxy_material, false, false, 0, false, &BTreeMap::new());
+                } else if !sectioned {
+                    push(
+                        object_material,
+                        object_transparent,
+                        o.instance.cast_shadows,
+                        0,
+                        false,
+                        &object_mat_params,
                     );
-                }
-                for (w, p) in custom_frame.layout.material.iter().enumerate() {
-                    let value = mat_values
-                        .get(&p.name)
-                        .copied()
-                        .unwrap_or(custom_frame.material_defaults[w]);
-                    material_values.push(
-                        graphon_render::shader_graph::SgCustomParams::pack_custom_value(
-                            p.kind, value,
-                        ),
-                    );
-                }
-            };
-            if let Some((_, _, proxy_material)) = billboard {
-                // A camera-facing proxy is not a light-facing shadow caster.
-                push(proxy_material, false, false, 0, false, &BTreeMap::new());
-            } else if !sectioned {
-                push(
-                    object_material,
-                    object_transparent,
-                    o.instance.cast_shadows,
-                    0,
-                    false,
-                    &object_mat_params,
-                );
-            } else {
-                for si in 0..surface_count as u32 {
-                    match o.instance.surface_mats.get(&si) {
-                        Some(sm) => {
-                            // Материал-ассет поверхности (43): задан — секция
-                            // определяется ассетом; оверрайды sm поверх.
-                            let sm_asset = (sm.material_asset != 0)
-                                .then(|| self.resolve_material_asset(sm.material_asset))
-                                .flatten();
-                            let (mut material, sm_sg, sm_mat_params, transparent) = match &sm_asset
+                } else {
+                    for si in 0..surface_count as u32 {
+                        match o.instance.surface_mats.get(&si) {
+                            Some(sm) => {
+                                // Материал-ассет поверхности (43): задан — секция
+                                // определяется ассетом; оверрайды sm поверх.
+                                let sm_asset = (sm.material_asset != 0)
+                                    .then(|| self.resolve_material_asset(sm.material_asset))
+                                    .flatten();
+                                let (mut material, sm_sg, sm_mat_params, transparent) = match &sm_asset
                             {
                                 Some(a) => {
                                     let mut sg = a.sg_params.clone();
@@ -932,31 +985,36 @@ impl World {
                                     sm.transparent,
                                 ),
                             };
-                            resolve_shader(&mut material, &sm_sg, transparent);
-                            // Все секции кастуют (пер-section тени): каждая
-                            // рисует свой диапазон со своими материалами.
-                            push(
-                                material,
-                                transparent,
-                                o.instance.cast_shadows,
-                                si,
-                                true,
-                                &sm_mat_params,
-                            );
-                        }
-                        None => {
-                            push(
-                                object_material,
-                                object_transparent,
-                                o.instance.cast_shadows,
-                                si,
-                                true,
-                                &object_mat_params,
-                            );
+                                resolve_shader(&mut material, &sm_sg, transparent);
+                                // Все секции кастуют (пер-section тени): каждая
+                                // рисует свой диапазон со своими материалами.
+                                push(
+                                    material,
+                                    transparent,
+                                    o.instance.cast_shadows,
+                                    si,
+                                    true,
+                                    &sm_mat_params,
+                                );
+                            }
+                            None => {
+                                push(
+                                    object_material,
+                                    object_transparent,
+                                    o.instance.cast_shadows,
+                                    si,
+                                    true,
+                                    &object_mat_params,
+                                );
+                            }
                         }
                     }
                 }
             }
+            if o.grass.is_none() && o.scatter.is_none() {
+                continue;
+            }
+            let seed_id = self.scatter_seed(i);
             // Расселение травы (Э1): каждая точка поля — инстанс куста
             // (blade) с материалом объекта-поля. Точки в локальном
             // пространстве — мир компонует трансформ объекта (поле ездит
@@ -978,7 +1036,7 @@ impl World {
                     object_transparent,
                 )];
                 let reuse = instance_snaps.reuse_batch(
-                    (o.id, GRASS_MODEL_LAYER),
+                    (seed_id, GRASS_MODEL_LAYER),
                     models,
                     &species,
                     o.instance.cast_shadows,
@@ -987,7 +1045,7 @@ impl World {
                 for (pi, p) in field.points.iter().enumerate() {
                     if !reuse {
                         let model = models.as_ref().map_or_else(
-                            || grass_point_model(o.instance.transform, p, o.id, pi),
+                            || grass_point_model(o.instance.transform, p, seed_id, pi),
                             |models| models.models[pi],
                         );
                         instance_snaps.push(InstanceSnapshot {
@@ -1001,7 +1059,7 @@ impl World {
                             section: 0,
                             sectioned: false,
                             object_id: crate::scene::derived_id(
-                                o.id,
+                                seed_id,
                                 models.map_or(pi as u64, |set| set.identity.serials[pi] as u64) + 1,
                             ),
                             lod_override: None,
@@ -1090,7 +1148,7 @@ impl World {
                         .filter(|_| scatter_camera_culling && !RuntimeKey::FoliageGpuCull.enabled())
                         .map(|set| scatter_camera_visibility(set, scatter_view_proj));
                     let reuse = instance_snaps.reuse_batch(
-                        (o.id, li),
+                        (seed_id, li),
                         models,
                         &variant_assets,
                         o.instance.cast_shadows,
@@ -1105,7 +1163,7 @@ impl World {
                             let vi = if raw < len { raw } else { 0 };
                             let (mesh, type_material, type_transparent) = &variant_assets[vi];
                             let model = models.as_ref().map_or_else(
-                                || scatter_point_model(o.instance.transform, p, t, o.id, li, pi),
+                                || scatter_point_model(o.instance.transform, p, t, seed_id, li, pi),
                                 |models| models.models[pi],
                             );
                             instance_snaps.push(InstanceSnapshot {
@@ -1121,7 +1179,7 @@ impl World {
                                 // Шаблон ≥ 2⁴⁴ — множества не пересекаются с
                                 // кустами Э1 (шаблон = индекс точки).
                                 object_id: crate::scene::derived_id(
-                                    o.id,
+                                    seed_id,
                                     ((li as u64 + 1) << 44)
                                         ^ (models.map_or(pi as u64, |set| {
                                             set.identity.serials[pi] as u64
@@ -1167,7 +1225,9 @@ impl World {
             snapshot_stats.revision,
             std::mem::take(&mut snapshot_stats.instance_changes),
         )
-        .with_procedural_scatter(std::sync::Arc::new(self.procedural_scatter_snapshot()));
+        .with_procedural_scatter(std::sync::Arc::new(
+            self.procedural_scatter_snapshot(&draw_order),
+        ));
         {
             let mut cache = self.scatter_model_cache.borrow_mut();
             cache.profile.snapshot_ms = snapshot_start.elapsed().as_secs_f32() * 1000.0;
@@ -1610,15 +1670,16 @@ impl World {
         let mut pending = Vec::new();
         let mut used = std::collections::HashSet::new();
         let mut cache = self.scatter_model_cache.borrow_mut();
-        for (object_index, object) in self.instances.iter().enumerate().filter(|(_, object)| {
-            self.simulation_rendering_enabled(object.id)
+        for (object_index, object) in self.scatter_sources().filter(|(_, object)| {
+            object.enabled
+                && self.simulation_rendering_enabled(object.id)
                 && self.visible_in_editor(object.id)
                 && !object.nav_source
         }) {
             if let Some(field) = &object.grass {
                 used.insert((object.id, GRASS_MODEL_LAYER));
                 let input_key = scatter_input_key(
-                    object.id,
+                    self.scatter_seed(object_index),
                     GRASS_MODEL_LAYER,
                     object.instance.transform,
                     &field.points,
@@ -1645,7 +1706,7 @@ impl World {
                     }
                     used.insert((object.id, layer_index));
                     let input_key = scatter_input_key(
-                        object.id,
+                        self.scatter_seed(object_index),
                         layer_index,
                         object.instance.transform,
                         &layer.points,
@@ -1670,7 +1731,9 @@ impl World {
         let cache_misses = pending.len();
         let mut identities = HashMap::new();
         for &(object_index, layer_index, _) in &pending {
-            let object = &self.instances[object_index];
+            let object = self
+                .scatter_carrier(object_index)
+                .expect("pending scatter source");
             let points = if layer_index == GRASS_MODEL_LAYER {
                 &object.grass.as_ref().expect("pending grass").points
             } else {
@@ -1694,9 +1757,11 @@ impl World {
         std::thread::scope(|scope| {
             let mut handles = Vec::new();
             for &(object_index, layer_index, _) in &pending {
-                let object = &self.instances[object_index];
+                let object = self
+                    .scatter_carrier(object_index)
+                    .expect("pending scatter source");
                 let transform = object.instance.transform;
-                let object_id = object.id;
+                let object_id = self.scatter_seed(object_index);
                 let identity = &identities[&(object_index, layer_index)];
                 let (total, is_grass) = if layer_index == GRASS_MODEL_LAYER {
                     (
@@ -1756,7 +1821,10 @@ impl World {
         });
 
         for (object_index, layer_index, input_key) in pending {
-            let object = &self.instances[object_index];
+            let object = self
+                .scatter_carrier(object_index)
+                .expect("pending scatter source");
+            let seed_id = self.scatter_seed(object_index);
             let identity = identities
                 .remove(&(object_index, layer_index))
                 .expect("scatter identity");
@@ -1773,7 +1841,7 @@ impl World {
                                 grass_point_model(
                                     object.instance.transform,
                                     point,
-                                    object.id,
+                                    seed_id,
                                     identity.serials[index] as usize,
                                 )
                             })
@@ -1791,7 +1859,7 @@ impl World {
                                     object.instance.transform,
                                     point,
                                     kind,
-                                    object.id,
+                                    seed_id,
                                     layer_index,
                                     identity.serials[index] as usize,
                                 )
@@ -3061,6 +3129,108 @@ mod tests {
             .iter()
             .find(|d| d.system == 0)
             .is_some_and(|d| !d.visible));
+    }
+
+    #[test]
+    fn scene_owned_scatter_preserves_snapshot_and_survives_surface_deletion() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        assert!(world.instances.len() >= 2, "need a draw after the old host");
+        let body = &mut world.instances[0];
+        let seed_id = body.id;
+        body.instance.transform = Mat4::from_scale_rotation_translation(
+            Vec3::new(1.7, 0.6, 2.3),
+            glam::Quat::from_rotation_x(0.61),
+            Vec3::new(6.0, -2.0, 3.0),
+        );
+        body.instance.cast_shadows = false;
+        let points = (0..32)
+            .map(|i| crate::scene::GesGrassPoint {
+                pos: [i as f32 * 0.2, 0.5, 0.1],
+                normal: [0.3, 0.8, 0.15],
+                scale: if i % 2 == 0 { 0.0 } else { 1.15 },
+                variant: 0,
+            })
+            .collect();
+        body.scatter = Some(ScatterHost {
+            types: vec![default_grass_type()],
+            layers: vec![crate::scene::GesScatterLayer {
+                type_index: 0,
+                points,
+                procedural_tiles: vec![crate::scene::GesScatterTile {
+                    id: 27,
+                    candidate_count: 21,
+                    ..Default::default()
+                }],
+            }],
+        });
+        let mut owner = body.clone();
+        let before = world.extract(1.0, 55.0, 0.1, 200.0);
+        let point_ids: Vec<_> = (0..32)
+            .map(|i| crate::scene::derived_id(seed_id, (1 << 44) ^ (i + 1)))
+            .collect();
+        let blades = |s: &graphon_render::snapshot::RenderSnapshot| {
+            s.instances
+                .iter()
+                .filter(|x| point_ids.contains(&x.object_id))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let expected = blades(&before);
+        assert_eq!(expected.len(), 32);
+        let old_tiles = before
+            .foliage
+            .procedural_scatter(&before.instances)
+            .unwrap();
+        assert_eq!(old_tiles.tiles.len(), 1);
+        owner.id = crate::scene::new_scene_id();
+        owner.parent = None;
+        world.instances[0].scatter = None;
+        world
+            .scene_scatter
+            .push(WorldScatterField { owner, seed_id });
+        let migrated = world.extract(1.0, 55.0, 0.1, 200.0);
+        assert_eq!(
+            &before.instances[..],
+            &migrated.instances[..],
+            "base draws, order, IDs, transforms, material and shadows"
+        );
+        let old_foliage = before.foliage.tables(&before.instances).unwrap();
+        let new_foliage = migrated.foliage.tables(&migrated.instances).unwrap();
+        assert_eq!(old_foliage.instances, new_foliage.instances);
+        assert_eq!(old_foliage.species, new_foliage.species);
+        assert_eq!(old_foliage.leaves, new_foliage.leaves);
+        assert_eq!(old_foliage.parents, new_foliage.parents);
+        assert_eq!(old_foliage.regions, new_foliage.regions);
+        let new_tiles = migrated
+            .foliage
+            .procedural_scatter(&migrated.instances)
+            .unwrap();
+        assert_eq!(old_tiles.tiles, new_tiles.tiles);
+        assert_eq!(old_tiles.variants, new_tiles.variants);
+        assert_eq!(old_tiles.templates.len(), new_tiles.templates.len());
+        for (old, new) in old_tiles.templates.iter().zip(&new_tiles.templates) {
+            assert_eq!(
+                old.map(f32::to_bits),
+                new.map(f32::to_bits),
+                "packed GPU template bits"
+            );
+        }
+        world.instances[0].instance.transform = Mat4::from_translation(Vec3::splat(900.0));
+        assert_eq!(blades(&world.extract(1.0, 55.0, 0.1, 200.0)), expected);
+        world.scene_scatter[0].owner.enabled = false;
+        let hidden = world.extract(1.0, 55.0, 0.1, 200.0);
+        assert!(blades(&hidden).is_empty());
+        assert_eq!(
+            hidden
+                .foliage
+                .procedural_scatter(&hidden.instances)
+                .unwrap()
+                .candidate_count(),
+            0
+        );
+        world.scene_scatter[0].owner.enabled = true;
+        world.instances.remove(0);
+        assert_eq!(blades(&world.extract(1.0, 55.0, 0.1, 200.0)), expected);
     }
 
     #[test]

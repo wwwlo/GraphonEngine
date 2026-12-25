@@ -12,10 +12,10 @@
 //! ландшафта), Density/1Kuu (у GE шт/м²).
 //!
 //! Слои — виртуальный список [«Трава» если есть легаси-поле] ++ слои
-//! scatter-хоста выделенного объекта; выделение —
+//! выбранного поля активной сцены; выделение слоёв —
 //! `session.scatter_selected`. Числа слоя (плотность/шаг/наклон/масштаб/
 //! z-offset) правятся на типе слоя; «Залить объект» — провайдер filled:
-//! area-weighted сэмплинг меша хоста ([`fill_layer`], детерминированный
+//! area-weighted сэмплинг выделенной геометрии ([`fill_layer`], детерминированный
 //! сид).
 
 use crate::content_browser::PreviewStore;
@@ -134,11 +134,11 @@ struct LayerEntry {
     layer: Option<usize>,
 }
 
-/// Виртуальный список слоёв выделенного объекта: [легаси-поле?] ++ слои
+/// Виртуальный список слоёв сценового поля: [легаси-поле?] ++ слои
 /// scatter-хоста — данные для сетки (без заимствований: тайлы мутируют
 /// world в резолве превью).
 fn layer_entries(world: &World, sel: usize) -> Vec<LayerEntry> {
-    let Some(o) = world.instances.get(sel) else {
+    let Some(o) = world.scatter_carrier(sel) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -180,9 +180,74 @@ fn layer_entries(world: &World, sel: usize) -> Vec<LayerEntry> {
     out
 }
 
+fn scene_field_picker(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let scene = session
+        .scene_index(session.active_scene())
+        .map(|index| session.scenes[index].name.as_str())
+        .unwrap_or(&world.scene_name);
+    ui.add(egui::Label::new(format!("Сцена: {scene}")).truncate())
+        .on_hover_text(scene);
+    let Some(key) = session.active_scatter_key(world) else {
+        return;
+    };
+    let Some(current) = world.scatter_carrier(key) else {
+        return;
+    };
+    let fields = world.scene_scatter.iter().filter(|field| {
+        session.scenes.is_empty()
+            || session.scene_of_entity(field.owner.id) == Some(session.active_scene())
+    });
+    if fields.clone().take(2).count() == 2 {
+        let mut picked = current.id;
+        egui::ComboBox::from_id_salt("scatter_scene_field")
+            .selected_text(format!("Поле: {}", current.name))
+            .width(ui.available_width())
+            .truncate()
+            .show_ui(ui, |ui| {
+                for field in fields {
+                    ui.push_id(field.owner.id, |ui| {
+                        ui.selectable_value(&mut picked, field.owner.id, field.owner.name.as_str());
+                    });
+                }
+            });
+        if picked != current.id {
+            session.selected_scatter_field = Some(picked);
+            session.scatter_selected.clear();
+        }
+    }
+    // A migrated field may be disabled even after the surface it was painted
+    // on is gone. Its render/brush visibility belongs to the field, not the surface.
+    let key = session.active_scatter_key(world).unwrap_or(key);
+    if let Some(carrier) = world.scatter_carrier_mut(key) {
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            changed |= ui
+                .checkbox(&mut carrier.enabled, "Поле включено")
+                .on_hover_text("Показывать экземпляры поля и разрешить нанесение кистью")
+                .changed();
+            changed |= ui
+                .checkbox(&mut carrier.instance.cast_shadows, "Отбрасывать тени")
+                .on_hover_text("Экземпляры этого поля отбрасывают тени")
+                .changed();
+        });
+        if changed {
+            session.mark_dirty();
+            world.touch();
+        }
+    }
+}
+
+fn scatter_host(world: &World, key: usize) -> Option<&crate::world::ScatterHost> {
+    world.scatter_carrier(key)?.scatter.as_ref()
+}
+
+fn scatter_host_mut(world: &mut World, key: usize) -> Option<&mut crate::world::ScatterHost> {
+    world.scatter_carrier_mut(key)?.scatter.as_mut()
+}
+
 /// Добавление слоя по выбранному мешу (пикер сетки): тип с материалом
 /// источника + слой; новый слой становится единственным выделенным.
-fn add_layer_from_pick(world: &mut World, session: &mut EditorSession, sel: usize, rel: &str) {
+fn add_layer_from_pick(world: &mut World, session: &mut EditorSession, rel: &str) {
     let key = format!("file:assets/{rel}");
     // Меш может ещё не быть в библиотеке (в сцене его нет) —
     // долив, как у спавна (иначе resolve_mesh даст заглушку).
@@ -195,47 +260,37 @@ fn add_layer_from_pick(world: &mut World, session: &mut EditorSession, sel: usiz
     let (material, material_asset) = source_material_of_mesh(world, mesh_id)
         .map(|(s, uid)| (Some(s), uid))
         .unwrap_or((None, 0));
-    let host = world.instances[sel]
-        .scatter
-        .get_or_insert_with(Default::default);
+    let mut ty = crate::world::default_grass_type();
+    ty.variants = vec![crate::world::ScatterVariant {
+        mesh: mesh_id,
+        material,
+        material_asset,
+    }];
+    // Крупные меши размещаются реже встроенных травинок.
+    ty.density = 10.0;
+    ty.spacing = 0.5;
+    ty.slope_max_deg = 60.0;
+    add_scene_layer(world, session, ty);
+}
+
+fn add_scene_layer(world: &mut World, session: &mut EditorSession, ty: crate::world::ScatterType) {
+    let key = session.ensure_active_scatter_key(world);
+    let Some(carrier) = world.scatter_carrier_mut(key) else {
+        return;
+    };
+    let grass_slot = usize::from(carrier.grass.is_some());
+    let host = carrier.scatter.get_or_insert_with(Default::default);
     let idx = host.types.len();
-    host.types.push(crate::world::ScatterType {
-        variants: vec![crate::world::ScatterVariant {
-            mesh: mesh_id,
-            material,
-            material_asset,
-        }],
-        variant_weights: Vec::new(),
-        // Мешам — реже дефолта травы: штуки крупнее.
-        density: 10.0,
-        spacing: 0.5,
-        slope_max_deg: 60.0,
-        slope_min_deg: 0.0,
-        scale_min: 0.75,
-        scale_max: 1.25,
-        rot_init: [0.0; 3],
-        rot_range: [0.0, 180.0, 0.0],
-        align_to_normal: true,
-        brush_center_scale: 1.0,
-        brush_edge_scale: 1.0,
-        brush_scale_exp: 1.0,
-        rand_scale_offset: 0.0,
-        noise_texture: None,
-        noise_min: 1.0,
-        noise_max: 1.0,
-        noise_tile: 25.0,
-        z_offset_min: 0.0,
-        z_offset_max: 0.0,
-    });
+    let layer_index = host.layers.len();
+    host.types.push(ty);
     host.layers.push(crate::scene::GesScatterLayer {
         procedural_tiles: Vec::new(),
         type_index: idx,
         points: Vec::new(),
     });
-    // Новый слой — единственное выделение (виртуальный индекс с гнездом
-    // травы: слои 1:1 с типами, инвариант окна).
-    let grass_slot = usize::from(world.instances[sel].grass.is_some());
-    session.scatter_selected = vec![grass_slot + idx];
+    // В сетке легаси-поле травы (если есть) занимает первый виртуальный слот.
+    session.scatter_selected = vec![grass_slot + layer_index];
+    session.mark_dirty();
     world.touch();
 }
 
@@ -329,6 +384,23 @@ pub fn panel_body(
     session: &mut EditorSession,
     previews: &PreviewStore,
 ) {
+    let width = ui.available_width();
+    egui::ScrollArea::vertical()
+        .id_salt("scatter_scene_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_max_width((width - ui.spacing().scroll.allocated_width()).max(120.0));
+            panel_contents(ui, world, session, previews);
+        });
+}
+
+fn panel_contents(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &PreviewStore,
+) {
+    scene_field_picker(ui, world, session);
     // ── Тулбар режимов кисти ──
     ui.horizontal_wrapped(|ui| {
         let grass = &mut session.grass;
@@ -351,12 +423,12 @@ pub fn panel_body(
             (
                 GrassMode::Scale,
                 "Масштаб",
-                "Умножить масштаб стоящих инстансов (только слои хоста)",
+                "Умножить масштаб стоящих инстансов (слои сцены)",
             ),
             (
                 GrassMode::Attract,
                 "Притяжение",
-                "Прилипить инстансы к поверхности хоста под ними (только слои хоста)",
+                "Прилипить инстансы к поверхности под ними (слои сцены)",
             ),
         ] {
             if ui
@@ -376,7 +448,7 @@ pub fn panel_body(
     }
     if session.grass.mode == GrassMode::Attract {
         ui.label(
-            egui::RichText::new("Прилипает инстансы к поверхности хоста под ними")
+            egui::RichText::new("Прилипает инстансы к поверхности под ними")
                 .weak()
                 .small(),
         );
@@ -443,45 +515,17 @@ pub fn panel_body(
                 ui.checkbox(&mut grass.filter_static, "Статичные сетки")
                     .on_hover_text("Красить по обычной геометрии сцены");
                 ui.checkbox(&mut grass.filter_foliage, "Растительность")
-                    .on_hover_text("Красить по объектам-хостам расселения");
+                    .on_hover_text(
+                        "Красить по геометрии, которую фильтр кисти распознал как растительность",
+                    );
                 ui.checkbox(&mut grass.filter_transparent, "Прозрачный")
                     .on_hover_text("Красить по поверхностям с прозрачным материалом");
             });
         });
     ui.add_space(2.0);
 
-    // Нет выделения — дальше идти нечего (цель мазка — выделенный объект).
-    let Some(sel) = session.selected else {
-        ui.label(
-            egui::RichText::new("Выделите объект-поле, ЛКМ — сажать/вырывать")
-                .weak()
-                .small(),
-        );
-        return;
-    };
-    if !world.instances.get(sel).map(|o| o.enabled).unwrap_or(false) {
-        ui.label(
-            egui::RichText::new("Объект выключен — расселение недоступно")
-                .weak()
-                .small(),
-        );
-        return;
-    }
-    // Scale/Attract — только слои хоста: подсказка не блокирует (секции
-    // и сетка работают), пресс сам отсечёт неподходящие цели.
-    if matches!(session.grass.mode, GrassMode::Scale | GrassMode::Attract)
-        && world.instances[sel].scatter.is_none()
-    {
-        ui.label(
-            egui::RichText::new("Масштаб/Притяжение работают со слоями хоста — добавьте слой")
-                .weak()
-                .small(),
-        );
-    }
-
-    // ── Растительность: сетка слоёв с превью и счётчиками ──
-    let grass_present = world.instances[sel].grass.is_some();
-    let entries = layer_entries(world, sel);
+    let field_key = session.active_scatter_key(world);
+    let entries = field_key.map_or_else(Vec::new, |key| layer_entries(world, key));
     let total = entries.len();
     // Кламп выделения по списку (слои могли удалиться/смениться объектом).
     session.scatter_selected.retain(|&i| i < total);
@@ -507,13 +551,22 @@ pub fn panel_body(
                 Some("＋ Растительность: выбрать меш…"),
             );
             if let crate::editor::inspector::PickChange::Assign(rel) = pick {
-                add_layer_from_pick(world, session, sel, &rel);
+                add_layer_from_pick(world, session, &rel);
+            }
+            if ui
+                .button("＋ Трава")
+                .on_hover_text("Добавить слой встроенной травы в сцену")
+                .clicked()
+            {
+                add_scene_layer(world, session, crate::world::default_grass_type());
             }
             if total == 0 {
                 ui.label(
-                    egui::RichText::new("Слоёв нет — добавьте первый")
-                        .weak()
-                        .small(),
+                    egui::RichText::new(
+                        "Слоёв нет: выберите меш или начните рисовать встроенную траву",
+                    )
+                    .weak()
+                    .small(),
                 );
             } else {
                 let filter = session.scatter_search.trim().to_lowercase();
@@ -530,6 +583,10 @@ pub fn panel_body(
     ui.add_space(2.0);
 
     // ── Per-mesh секции primary-выделения (первый индекс) ──
+    let Some(sel) = field_key else { return };
+    let grass_present = world
+        .scatter_carrier(sel)
+        .is_some_and(|o| o.grass.is_some());
     let Some(&primary) = session.scatter_selected.first() else {
         return;
     };
@@ -539,16 +596,14 @@ pub fn panel_body(
     let Some(k) = entry.layer else {
         ui.label(
             egui::RichText::new(
-                "Легаси-поле: числа общие (дефолт травы). Перенесите слой в хост — «＋ Растительность».",
+                "Легаси-поле: числа общие (дефолт травы). Для отдельных настроек добавьте новый слой в сцену.",
             )
             .weak()
             .small(),
         );
         return;
     };
-    let points_n = world.instances[sel]
-        .scatter
-        .as_ref()
+    let points_n = scatter_host(world, sel)
         .and_then(|h| h.layers.get(k))
         .map(|l| l.points.len())
         .unwrap_or(0);
@@ -565,23 +620,17 @@ pub fn panel_body(
         );
     }
 
+    let mut removed_layer = false;
     // ── Сетка: варианты меша, материал, удаление слоя ──
     egui::CollapsingHeader::new("Сетка")
         .id_salt("scatter_mesh")
         .default_open(true)
         .show(ui, |ui| {
-            let type_index = world.instances[sel]
-                .scatter
-                .as_ref()
+            let type_index = scatter_host(world, sel)
                 .and_then(|h| h.layers.get(k))
                 .map(|l| l.type_index);
             let variants_info: Vec<graphon_render::mesh::MeshId> = type_index
-                .and_then(|ti| {
-                    world.instances[sel]
-                        .scatter
-                        .as_ref()
-                        .and_then(|h| h.types.get(ti))
-                })
+                .and_then(|ti| scatter_host(world, sel).and_then(|h| h.types.get(ti)))
                 .map(|t| t.variants.iter().map(|v| v.mesh).collect())
                 .unwrap_or_default();
             let n = variants_info.len();
@@ -591,12 +640,7 @@ pub fn panel_body(
                     ui.label(format!("{}.", vi + 1));
                     ui.label(type_label(world, *mesh));
                     let mut weight = type_index
-                        .and_then(|ti| {
-                            world.instances[sel]
-                                .scatter
-                                .as_ref()
-                                .and_then(|h| h.types.get(ti))
-                        })
+                        .and_then(|ti| scatter_host(world, sel).and_then(|h| h.types.get(ti)))
                         .and_then(|t| t.variant_weights.get(vi).copied())
                         .unwrap_or(1.0);
                     if ui
@@ -609,13 +653,11 @@ pub fn panel_body(
                         .changed()
                     {
                         if let Some(t) = type_index.and_then(|ti| {
-                            world.instances[sel]
-                                .scatter
-                                .as_mut()
-                                .and_then(|h| h.types.get_mut(ti))
+                            scatter_host_mut(world, sel).and_then(|h| h.types.get_mut(ti))
                         }) {
                             t.variant_weights.resize(t.variants.len(), 1.0);
                             t.variant_weights[vi] = weight;
+                            session.mark_dirty();
                             world.touch();
                         }
                     }
@@ -629,16 +671,23 @@ pub fn panel_body(
                 });
             }
             if let (Some(vi), Some(ti)) = (remove_vi, type_index) {
-                if let Some(t) = world.instances[sel]
-                    .scatter
-                    .as_mut()
-                    .and_then(|h| h.types.get_mut(ti))
-                {
-                    if t.variants.len() > 1 {
+                if let Some(host) = scatter_host_mut(world, sel) {
+                    if let Some(t) = host.types.get_mut(ti).filter(|t| t.variants.len() > 1) {
                         t.variants.remove(vi);
                         if vi < t.variant_weights.len() {
                             t.variant_weights.remove(vi);
                         }
+                        for layer in host.layers.iter_mut().filter(|l| l.type_index == ti) {
+                            for point in &mut layer.points {
+                                let v = point.variant as usize;
+                                if v == vi {
+                                    point.variant = 0;
+                                } else if v > vi {
+                                    point.variant -= 1;
+                                }
+                            }
+                        }
+                        session.mark_dirty();
                         world.touch();
                     }
                 }
@@ -658,12 +707,9 @@ pub fn panel_body(
                 let (material, material_asset) = source_material_of_mesh(world, mesh_id)
                     .map(|(s, uid)| (Some(s), uid))
                     .unwrap_or((None, 0));
-                if let Some(t) = type_index.and_then(|ti| {
-                    world.instances[sel]
-                        .scatter
-                        .as_mut()
-                        .and_then(|h| h.types.get_mut(ti))
-                }) {
+                if let Some(t) = type_index
+                    .and_then(|ti| scatter_host_mut(world, sel).and_then(|h| h.types.get_mut(ti)))
+                {
                     t.variants.push(crate::world::ScatterVariant {
                         mesh: mesh_id,
                         material,
@@ -672,6 +718,7 @@ pub fn panel_body(
                     if !t.variant_weights.is_empty() {
                         t.variant_weights.push(1.0);
                     }
+                    session.mark_dirty();
                     world.touch();
                 }
             }
@@ -686,7 +733,7 @@ pub fn panel_body(
             // меша автоматически (снимок + общий extract-.gmat) —
             // показываем, что подтянулось (первый вариант).
             let mat_state = type_index.and_then(|ti| {
-                world.instances[sel].scatter.as_ref().and_then(|h| {
+                scatter_host(world, sel).and_then(|h| {
                     h.types.get(ti).and_then(|t| {
                         t.variants
                             .first()
@@ -701,33 +748,42 @@ pub fn panel_body(
                     .cloned()
                     .unwrap_or_else(|| "(ассет материала)".into()),
                 Some((_, true)) => "материал источника меша".to_string(),
-                _ => "материал хоста (трава / нет в источнике)".to_string(),
+                _ => "материал поля (нет материала меша)".to_string(),
             };
             ui.label(
                 egui::RichText::new(format!("Материал: {mat_label}"))
                     .weak()
                     .small(),
             );
-            // Удаление слоя и его типа (инвариант 1:1) + починка выделения.
+            // Удаляем тип только после его последнего слоя.
             if ui
                 .button("－ Удалить слой")
-                .on_hover_text("Удалить активный слой хоста")
+                .on_hover_text("Удалить активный слой сцены")
                 .clicked()
             {
-                if let Some(host) = world.instances[sel].scatter.as_mut() {
-                    let type_index = host.layers.get(k).map(|l| l.type_index);
-                    if let Some(ti) = type_index {
-                        if ti < host.types.len() {
-                            host.types.remove(ti);
+                if let Some(host) = scatter_host_mut(world, sel) {
+                    let removed = host.layers.remove(k).type_index;
+                    if removed < host.types.len()
+                        && !host.layers.iter().any(|l| l.type_index == removed)
+                    {
+                        host.types.remove(removed);
+                        for layer in &mut host.layers {
+                            if layer.type_index > removed {
+                                layer.type_index -= 1;
+                            }
                         }
                     }
-                    if k < host.layers.len() {
-                        host.layers.remove(k);
-                    }
-                    if host.layers.is_empty() {
-                        world.instances[sel].scatter = None;
+                }
+                if let Some(carrier) = world.scatter_carrier_mut(sel) {
+                    if carrier
+                        .scatter
+                        .as_ref()
+                        .is_some_and(|host| host.layers.is_empty())
+                    {
+                        carrier.scatter = None;
                     }
                 }
+                removed_layer = true;
                 let vk = usize::from(grass_present) + k;
                 session.scatter_selected.retain(|&i| i != vk);
                 for i in session.scatter_selected.iter_mut() {
@@ -741,11 +797,16 @@ pub fn panel_body(
                         .scatter_selected
                         .push(vk.saturating_sub(1).min(remaining - 1));
                 }
+                session.mark_dirty();
                 world.touch();
             }
         });
     ui.add_space(2.0);
 
+    if removed_layer {
+        return;
+    }
+    let mut type_changed = false;
     // ── Рисование: плотность/шаг/масштаб типа ──
     egui::CollapsingHeader::new("Рисование")
         .id_salt("scatter_paint")
@@ -753,17 +814,25 @@ pub fn panel_body(
         .show(ui, |ui| {
             // Слайдеры типа: короткий заем (варианты/материал выше —
             // свой заем, чтобы не держать мутабельный).
-            let Some(ty) = world.instances[sel].scatter.as_mut().and_then(|h| {
+            let Some(ty) = scatter_host_mut(world, sel).and_then(|h| {
                 let ti = h.layers.get(k).map(|l| l.type_index)?;
                 h.types.get_mut(ti)
             }) else {
                 return;
             };
-            ui.add(egui::Slider::new(&mut ty.density, 0.0..=500.0).text("Плотность, шт/м²"));
-            ui.add(egui::Slider::new(&mut ty.spacing, 0.02..=3.0).text("Шаг, м"));
+            type_changed |= ui
+                .add(egui::Slider::new(&mut ty.density, 0.0..=500.0).text("Плотность, шт/м²"))
+                .changed();
+            type_changed |= ui
+                .add(egui::Slider::new(&mut ty.spacing, 0.02..=3.0).text("Шаг, м"))
+                .changed();
             ui.horizontal(|ui| {
-                ui.add(egui::Slider::new(&mut ty.scale_min, 0.1..=5.0).text("Масштаб от"));
-                ui.add(egui::Slider::new(&mut ty.scale_max, 0.1..=5.0).text("до"));
+                type_changed |= ui
+                    .add(egui::Slider::new(&mut ty.scale_min, 0.1..=5.0).text("Масштаб от"))
+                    .changed();
+                type_changed |= ui
+                    .add(egui::Slider::new(&mut ty.scale_max, 0.1..=5.0).text("до"))
+                    .changed();
             });
 
             // ── Расширенные: фоллофф кисти (порт brushCenter/EdgeScale) ──
@@ -771,21 +840,30 @@ pub fn panel_body(
                 .id_salt("scatter_falloff")
                 .default_open(false)
                 .show(ui, |ui| {
-                    ui.add(
-                        egui::Slider::new(&mut ty.brush_center_scale, 0.1..=3.0)
-                            .text("Масштаб в центре"),
-                    );
-                    ui.add(
-                        egui::Slider::new(&mut ty.brush_edge_scale, 0.1..=3.0)
-                            .text("Масштаб на краю"),
-                    );
-                    ui.add(
-                        egui::Slider::new(&mut ty.brush_scale_exp, 0.1..=4.0).text("Экспонента"),
-                    );
-                    ui.add(
-                        egui::Slider::new(&mut ty.rand_scale_offset, 0.0..=1.0)
-                            .text("Случайный разброс ±"),
-                    );
+                    type_changed |= ui
+                        .add(
+                            egui::Slider::new(&mut ty.brush_center_scale, 0.1..=3.0)
+                                .text("Масштаб в центре"),
+                        )
+                        .changed();
+                    type_changed |= ui
+                        .add(
+                            egui::Slider::new(&mut ty.brush_edge_scale, 0.1..=3.0)
+                                .text("Масштаб на краю"),
+                        )
+                        .changed();
+                    type_changed |= ui
+                        .add(
+                            egui::Slider::new(&mut ty.brush_scale_exp, 0.1..=4.0)
+                                .text("Экспонента"),
+                        )
+                        .changed();
+                    type_changed |= ui
+                        .add(
+                            egui::Slider::new(&mut ty.rand_scale_offset, 0.0..=1.0)
+                                .text("Случайный разброс ±"),
+                        )
+                        .changed();
                 });
         });
     ui.add_space(2.0);
@@ -795,7 +873,7 @@ pub fn panel_body(
         .id_salt("scatter_place")
         .default_open(true)
         .show(ui, |ui| {
-            let Some(ty) = world.instances[sel].scatter.as_mut().and_then(|h| {
+            let Some(ty) = scatter_host_mut(world, sel).and_then(|h| {
                 let ti = h.layers.get(k).map(|l| l.type_index)?;
                 h.types.get_mut(ti)
             }) else {
@@ -805,22 +883,32 @@ pub fn panel_body(
             // per-point lerp в extract — правка двигает стоящие инстансы.
             ui.horizontal(|ui| {
                 ui.label("Z Offset, м");
-                ui.add(
-                    egui::DragValue::new(&mut ty.z_offset_min)
-                        .speed(0.05)
-                        .range(-5.0..=5.0)
-                        .prefix("Мин. "),
-                );
-                ui.add(
-                    egui::DragValue::new(&mut ty.z_offset_max)
-                        .speed(0.05)
-                        .range(-5.0..=5.0)
-                        .prefix("Макс. "),
-                );
+                type_changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut ty.z_offset_min)
+                            .speed(0.05)
+                            .range(-5.0..=5.0)
+                            .prefix("Мин. "),
+                    )
+                    .changed();
+                type_changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut ty.z_offset_max)
+                            .speed(0.05)
+                            .range(-5.0..=5.0)
+                            .prefix("Макс. "),
+                    )
+                    .changed();
             });
-            ui.checkbox(&mut ty.align_to_normal, "Ориентировать по нормали");
-            ui.add(egui::Slider::new(&mut ty.slope_max_deg, 0.0..=90.0).text("Макс. наклон, °"));
-            ui.add(egui::Slider::new(&mut ty.slope_min_deg, 0.0..=90.0).text("Мин. наклон, °"));
+            type_changed |= ui
+                .checkbox(&mut ty.align_to_normal, "Ориентировать по нормали")
+                .changed();
+            type_changed |= ui
+                .add(egui::Slider::new(&mut ty.slope_max_deg, 0.0..=90.0).text("Макс. наклон, °"))
+                .changed();
+            type_changed |= ui
+                .add(egui::Slider::new(&mut ty.slope_min_deg, 0.0..=90.0).text("Мин. наклон, °"))
+                .changed();
 
             // ── Поворот (порт initialRotation/randomRotation) ──
             egui::CollapsingHeader::new("Поворот")
@@ -830,13 +918,13 @@ pub fn panel_body(
                     ui.horizontal(|ui| {
                         ui.label("Начальный °");
                         for a in ty.rot_init.iter_mut() {
-                            ui.add(egui::DragValue::new(a).speed(1.0));
+                            type_changed |= ui.add(egui::DragValue::new(a).speed(1.0)).changed();
                         }
                     });
                     ui.horizontal(|ui| {
                         ui.label("Разброс ±°");
                         for a in ty.rot_range.iter_mut() {
-                            ui.add(egui::DragValue::new(a).speed(1.0));
+                            type_changed |= ui.add(egui::DragValue::new(a).speed(1.0)).changed();
                         }
                     });
                 });
@@ -848,7 +936,7 @@ pub fn panel_body(
         .id_salt("scatter_noise")
         .default_open(false)
         .show(ui, |ui| {
-            let Some(ty) = world.instances[sel].scatter.as_mut().and_then(|h| {
+            let Some(ty) = scatter_host_mut(world, sel).and_then(|h| {
                 let ti = h.layers.get(k).map(|l| l.type_index)?;
                 h.types.get_mut(ti)
             }) else {
@@ -859,6 +947,7 @@ pub fn panel_body(
                 let mut path = ty.noise_texture.clone().unwrap_or_default();
                 if ui.text_edit_singleline(&mut path).changed() {
                     let trimmed = path.trim().to_string();
+                    type_changed = true;
                     ty.noise_texture = if trimmed.is_empty() {
                         None
                     } else {
@@ -868,13 +957,21 @@ pub fn panel_body(
                     session.scatter_noise_cache.clear();
                 }
                 if ty.noise_texture.is_some() && ui.button("✕").clicked() {
+                    type_changed = true;
                     ty.noise_texture = None;
+                    session.scatter_noise_cache.clear();
                 }
             });
             if ty.noise_texture.is_some() {
-                ui.add(egui::Slider::new(&mut ty.noise_tile, 1.0..=100.0).text("Тайл, м"));
-                ui.add(egui::Slider::new(&mut ty.noise_min, 0.0..=3.0).text("Множитель от"));
-                ui.add(egui::Slider::new(&mut ty.noise_max, 0.0..=3.0).text("до"));
+                type_changed |= ui
+                    .add(egui::Slider::new(&mut ty.noise_tile, 1.0..=100.0).text("Тайл, м"))
+                    .changed();
+                type_changed |= ui
+                    .add(egui::Slider::new(&mut ty.noise_min, 0.0..=3.0).text("Множитель от"))
+                    .changed();
+                type_changed |= ui
+                    .add(egui::Slider::new(&mut ty.noise_max, 0.0..=3.0).text("до"))
+                    .changed();
             } else {
                 ui.label(
                     egui::RichText::new("Путь пуст — маска выключена")
@@ -885,14 +982,19 @@ pub fn panel_body(
         });
     ui.add_space(2.0);
 
-    // Procedural GPU tiles share the existing Scatter host, presets and scene
+    if type_changed {
+        session.mark_dirty();
+        world.touch();
+    }
+
+    // Procedural GPU tiles share scene-owned scatter layers, presets and scene
     // save/load. Edits operate on one compact tile descriptor, not grass
     // InstanceSnapshots. Each committed edit is undoable.
     egui::CollapsingHeader::new("GPU — процедурные тайлы")
         .id_salt("scatter_procedural_tiles")
         .default_open(true)
         .show(ui, |ui| {
-            let Some(host) = world.instances[sel].scatter.as_ref() else {
+            let Some(host) = scatter_host(world, sel) else {
                 return;
             };
             let Some(layer) = host.layers.get(k) else {
@@ -988,7 +1090,10 @@ pub fn panel_body(
                 changed = true;
             }
             if ui.button("+ Создать GPU тайл").clicked() {
-                let origin = world.instances[sel].instance.transform.w_axis.truncate();
+                let origin = session
+                    .selected
+                    .and_then(|i| world.instances.get(i))
+                    .map_or(glam::Vec3::ZERO, |o| o.instance.transform.w_axis.truncate());
                 let type_index = host.layers[k].type_index;
                 let kind = host.types.get(type_index);
                 let width = kind.map_or(8.0, |ty| ty.noise_tile.max(1.0));
@@ -998,7 +1103,7 @@ pub fn panel_body(
                         .clamp(1.0, u32::MAX as f32) as u32
                 });
                 let mut id = crate::scene::derived_id(
-                    world.instances[sel].id,
+                    world.scatter_carrier(sel).expect("active scene field").id,
                     (k as u64 + 1) << 32 | (after.len() as u64 + 1),
                 );
                 while after.iter().any(|tile| tile.id == id) {
@@ -1017,10 +1122,8 @@ pub fn panel_body(
                 changed = true;
             }
             if changed && before != after {
-                if let Some(target) = world.instances[sel]
-                    .scatter
-                    .as_mut()
-                    .and_then(|host| host.layers.get_mut(k))
+                if let Some(target) =
+                    scatter_host_mut(world, sel).and_then(|host| host.layers.get_mut(k))
                 {
                     target.procedural_tiles = after.clone();
                 }
@@ -1030,7 +1133,7 @@ pub fn panel_body(
             ui.label(
                 egui::RichText::new(
                     "Тайлы сохраняются в сцене. Undo/Redo изменяет только описания GPU.\n\
-                Рисование точек ниже остаётся доступным в совместимом режиме.",
+                Точки кисти принадлежат сцене независимо от тайлов.",
                 )
                 .small()
                 .weak(),
@@ -1049,16 +1152,25 @@ pub fn panel_body(
         ui.label("Предел:");
         ui.add(egui::DragValue::new(&mut session.grass.fill_limit).range(1..=250_000));
     });
-    ui.horizontal(|ui| {
+    let can_fill = world.scatter_carrier(sel).is_some_and(|o| o.enabled)
+        && session
+            .selected
+            .and_then(|i| world.instances.get(i))
+            .is_some_and(|o| o.enabled);
+    ui.horizontal_wrapped(|ui| {
         if ui
-            .button("Залить объект")
+            .add_enabled(can_fill, egui::Button::new("Залить объект"))
+            .on_disabled_hover_text(
+                "Выделите объект, по поверхности которого нужно распределить экземпляры",
+            )
             .on_hover_text("Расселить по поверхности меша объекта (детерминированно)")
             .clicked()
         {
             fill_layer(session, world, sel, k);
         }
         if ui
-            .button("Re-roll")
+            .add_enabled(can_fill, egui::Button::new("Re-roll"))
+            .on_disabled_hover_text("Сначала выделите поверхность для заливки")
             .on_hover_text("Пересоздать точки с новым seed; результат можно отменить Ctrl+Z")
             .clicked()
         {
@@ -1070,18 +1182,12 @@ pub fn panel_body(
             .on_hover_text("Убрать все точки слоя (undo — Ctrl+Z)")
             .clicked()
         {
-            let before = world.instances[sel]
-                .scatter
-                .as_ref()
+            let before = scatter_host(world, sel)
                 .and_then(|h| h.layers.get(k))
                 .map(|l| l.points.clone())
                 .unwrap_or_default();
             if !before.is_empty() {
-                if let Some(l) = world.instances[sel]
-                    .scatter
-                    .as_mut()
-                    .and_then(|h| h.layers.get_mut(k))
-                {
+                if let Some(l) = scatter_host_mut(world, sel).and_then(|h| h.layers.get_mut(k)) {
                     l.points.clear();
                 }
                 // Команда заливки — снимки «было → пусто».
@@ -1110,103 +1216,221 @@ mod tests {
     use super::super::test_session;
     use super::*;
 
-    const WIN: (f32, f32) = (1600.0, 900.0);
-
-    /// Прогон кадра с окном: возвращает тексты шейпов (страж egui-layout-guard).
-    fn run_texts(
-        ctx: &egui::Context,
-        docked: bool,
-        world: &mut World,
-        session: &mut EditorSession,
-        previews: &PreviewStore,
-    ) -> Vec<String> {
-        let mut raw = egui::RawInput::default();
-        raw.screen_rect = Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(WIN.0, WIN.1),
-        ));
-        let mut full = ctx.run_ui(raw, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                if docked {
-                    docked_ui(ui, world, session, previews);
-                } else {
-                    float_ui(ui, world, session, previews);
-                }
-            });
-        });
-        full.textures_delta.clear();
-        full.shapes
-            .iter()
-            .filter_map(|c| match &c.shape {
-                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
-                _ => None,
-            })
-            .collect()
+    struct PanelHarness {
+        ctx: egui::Context,
+        world: World,
+        session: EditorSession,
+        previews: PreviewStore,
+        scale: f32,
+        now: f64,
     }
 
-    /// Страж окна «Расселение»: док и плавающее — опорные подписи (снизу
-    /// сгибов: «Плотность нанесения», «Плотность, шт/м²», «Залить объект»)
-    /// присутствуют в кадре.
+    impl PanelHarness {
+        fn new(docked: bool, scale: f32) -> Self {
+            let scene = crate::scene::SceneData::demo();
+            let world = World::from_scene(&scene);
+            let mut session = test_session();
+            session.open_scene_scatter();
+            session.scatter_window_docked = docked;
+            session.reset_scenes("scenes/demo.ges".into(), &scene, &world);
+            Self {
+                ctx: egui::Context::default(),
+                world,
+                session,
+                previews: Default::default(),
+                scale,
+                now: 0.0,
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+            self.now += 0.1;
+            let screen =
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0) / self.scale);
+            let mut raw = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                time: Some(self.now),
+                ..Default::default()
+            };
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(self.scale);
+            let mut output = self.ctx.run_ui(raw, |ui| {
+                if self.session.scatter_window_docked {
+                    docked_ui(ui, &mut self.world, &mut self.session, &self.previews);
+                } else {
+                    float_ui(ui, &mut self.world, &mut self.session, &self.previews);
+                }
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|s| {
+                    let egui::epaint::Shape::Text(t) = &s.shape else {
+                        return None;
+                    };
+                    let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                    (s.clip_rect
+                        .intersect(screen)
+                        .expand(1.0)
+                        .contains_rect(rect))
+                    .then(|| (t.galley.job.text.clone(), rect))
+                })
+                .collect()
+        }
+
+        /// Test only text inside the actual screen and clip. Wheel through the real dock
+        /// or window instead of accepting shapes outside a truncated panel.
+        fn settled_labels(&mut self) -> Vec<(String, egui::Rect)> {
+            // New content changes the scrollbar and window bounds. Wheel also animates
+            // the offset on subsequent frames; a click must not chase a moving label.
+            for _ in 0..8 {
+                self.frame(vec![]);
+            }
+            self.frame(vec![])
+        }
+
+        fn reveal(&mut self, target: &str) -> egui::Pos2 {
+            let mut labels = self.settled_labels();
+            for direction in [-1.0, 1.0] {
+                for _ in 0..22 {
+                    if let Some((_, rect)) = labels.iter().find(|(t, _)| t.contains(target)) {
+                        return rect.center();
+                    }
+                    let pointer = labels
+                        .iter()
+                        .find(|(t, _)| t != WIN_SCATTER)
+                        .expect("visible scatter body")
+                        .1
+                        .center();
+                    self.frame(vec![egui::Event::PointerMoved(pointer)]);
+                    self.frame(vec![egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, direction * 112.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                    }]);
+                    labels = self.settled_labels();
+                }
+            }
+            panic!(
+                "inaccessible {target}, dock={}, scale={}: {labels:?}",
+                self.session.scatter_window_docked, self.scale
+            );
+        }
+
+        fn click(&mut self, label: &str) {
+            let mut pos = self.reveal(label);
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            // Re-read the on-screen position after hover. UI interaction is routed
+            // using the prior frame's widget rects in egui.
+            pos = self.reveal(label);
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+        }
+    }
+
     #[test]
     fn scatter_window_visible_headless_both_variants() {
         for docked in [true, false] {
-            let ctx = egui::Context::default();
-            let mut session = test_session();
-            session.tool = Tool::Scatter;
-            session.scatter_window_open = true;
-            session.scatter_window_docked = docked;
-            let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
-            // Хост со слоем «трава» + легаси-поле: полный список контента.
-            world.instances[0].scatter = Some(crate::world::ScatterHost {
-                types: vec![crate::world::default_grass_type()],
-                layers: vec![Default::default()],
-            });
-            world.instances[0].grass = Some(Default::default());
-            session.selected = Some(0);
-            // Primary-выделение — слой хоста (виртуальный индекс 1 при
-            // существующем легаси-поле): per-mesh секции видны.
-            session.scatter_selected = vec![1];
-            let previews: PreviewStore = Default::default();
-            let run = |session: &mut EditorSession, world: &mut World| {
-                run_texts(&ctx, docked, world, session, &previews)
-            };
-            // Плавающее окно: первый прогон — sizing-пасс (ловушка 3), второй —.
-            let _ = run(&mut session, &mut world);
-            let texts = run(&mut session, &mut world);
-            for needle in [
-                "Сажать",
-                "Вырывать",
-                "Масштаб",
-                "Притяжение",
-                "Нанесение",
-                "Размер кисти",
-                "Плотность нанесения",
-                "Плотность стирания",
-                "Фильтры",
-                "Статичные сетки",
-                "Растительность",
-                "Прозрачный",
-                "Сетка",
-                "Рисование",
-                "Размещение",
-                "Z Offset",
-                "Плотность, шт/м²",
-                "Шаг, м",
-                "Макс. наклон, °",
-                "Залить объект",
-                "Мин. наклон, °",
-                "Расширенные",
-                "Поворот",
-                "Маска шума",
-                "Очистить слой",
-                "Точек в слое",
-            ] {
+            for scale in [1.0, 2.0] {
+                let mut h = PanelHarness::new(docked, scale);
+                let object_count = h.world.instances.len();
+                for _ in 0..4 {
+                    h.frame(vec![]);
+                }
+                h.reveal("Сцена:");
+                h.reveal("Слоёв нет");
+                assert!(h.session.selected.is_none());
+                assert!(h.world.scene_scatter.is_empty());
                 assert!(
-                    texts.iter().any(|t| t.contains(needle)),
-                    "док={docked}: контент «{needle}» пропал из кадра"
+                    !h.session.is_dirty(),
+                    "opening the tool must not edit the scene"
                 );
+                h.click("＋ Трава");
+                let key = h
+                    .session
+                    .active_scatter_key(&h.world)
+                    .expect("created scene field");
+                assert_eq!(scatter_host(&h.world, key).unwrap().layers.len(), 1);
+                h.click("Поле включено");
+                assert!(
+                    !h.world.scatter_carrier(key).unwrap().enabled,
+                    "enabled click, dock={docked}, scale={scale}"
+                );
+                h.click("Поле включено");
+                h.click("Отбрасывать тени");
+                assert!(
+                    !h.world.scatter_carrier(key).unwrap().instance.cast_shadows,
+                    "shadow click, dock={docked}, scale={scale}"
+                );
+                assert!(h.session.is_dirty());
+                assert!(h.session.selected.is_none());
+                assert_eq!(h.world.instances.len(), object_count);
+                assert!(h
+                    .world
+                    .instances
+                    .iter()
+                    .all(|o| o.grass.is_none() && o.scatter.is_none()));
+                for needle in [
+                    "Нанесение",
+                    "Статичные сетки",
+                    "Растительность",
+                    "Сетка",
+                    "Плотность, шт/м²",
+                    "Размещение",
+                    "Маска шума",
+                    "GPU — процедурные тайлы",
+                    "Залить объект",
+                    "Очистить слой",
+                    "Точек в слое",
+                ] {
+                    h.reveal(needle);
+                }
             }
         }
+    }
+
+    #[test]
+    fn palette_field_picker_is_scoped_to_active_scene() {
+        let mut h = PanelHarness::new(true, 1.0);
+        let first = h.session.ensure_active_scatter_key(&mut h.world);
+        h.world.scatter_carrier_mut(first).unwrap().name = "Участок A".into();
+        let second = h.world.new_scatter_field();
+        let field = h.world.scatter_carrier_mut(second).unwrap();
+        field.name = "Участок Б".into();
+        h.session.register_scene_entities(&[field.id]);
+        let other = h.world.new_scatter_field();
+        let excluded = h.world.scatter_carrier_mut(other).unwrap();
+        excluded.name = "Соседняя сцена".into();
+        h.session.push_scene(
+            "other.ges".into(),
+            crate::scene::SceneData::demo(),
+            vec![excluded.id],
+        );
+        for _ in 0..4 {
+            h.frame(vec![]);
+        }
+        h.click("Поле: Участок A");
+        let labels = h.frame(vec![]);
+        assert!(!labels.iter().any(|(t, _)| t == "Соседняя сцена"));
+        h.click("Участок Б");
+        assert_eq!(h.session.active_scatter_key(&h.world), Some(second));
+        assert!(h.session.selected.is_none());
+        assert!(
+            !h.session.is_dirty(),
+            "switching palettes is not a scene edit"
+        );
     }
 
     /// Подпись типа слоя — короткая (широкий ключ меша не раздувает окно,

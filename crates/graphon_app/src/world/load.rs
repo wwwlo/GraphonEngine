@@ -179,6 +179,38 @@ impl World {
     /// инстансы из сцены резолвят свои uid-ссылки при спавне, а пустой
     /// реестр молча ронял их на путь-фолбэк (и терялся после Ctrl+O).
     pub fn from_scene_in(scene: &SceneData, assets: &crate::asset_ids::AssetRegistry) -> Self {
+        // Resolve scene-owned field templates with the same mesh/material code as old
+        // nodes, but remove their temporary slots before prefab/physics/animation setup.
+        let authored_count = scene.objects.len();
+        let field_info: Vec<_> = scene
+            .scatter_fields
+            .iter()
+            .map(|f| (f.seed_id, Mat4::from_cols_array(&f.basis)))
+            .collect();
+        let prepared = (!field_info.is_empty()).then(|| {
+            let mut doc = scene.clone();
+            for f in std::mem::take(&mut doc.scatter_fields) {
+                let mut o = f.owner;
+                o.parent = None;
+                o.mesh = "cube".into();
+                o.pos = [0.; 3];
+                o.scale = [1.; 3];
+                o.rot_x = 0.;
+                o.rot_y = 0.;
+                o.rot_z = 0.;
+                o.physics = None;
+                o.ragdoll = false;
+                o.behavior_graph.clear();
+                o.canvas = None;
+                o.animation_nla = None;
+                o.animation_machine = None;
+                o.skeleton = None;
+                o.interactable = None;
+                doc.objects.push(o);
+            }
+            doc
+        });
+        let scene = prepared.as_ref().unwrap_or(scene);
         let scene_serial = NEXT_SCENE_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // Библиотека мешей (этап 7): процедурные слоты 0..3 + файловые из
         // сцены. Неудачная загрузка — куб-заглушка с warn, мир живёт.
@@ -710,6 +742,7 @@ impl World {
             scene_serial,
             scene_version: scene_serial,
             instances,
+            scene_scatter: Vec::new(),
             animators: Vec::new(),
             animator_undo_cache: HashMap::new(),
             anim_events: Vec::new(),
@@ -1225,6 +1258,18 @@ impl World {
                 rv.material_asset = uid;
             }
         }
+        if !field_info.is_empty() {
+            for (mut owner, (seed_id, basis)) in
+                world.instances.drain(authored_count..).zip(field_info)
+            {
+                owner.local = basis;
+                owner.instance.transform = basis;
+                owner.instance.prev_transform = basis;
+                world
+                    .scene_scatter
+                    .push(WorldScatterField { owner, seed_id });
+            }
+        }
         // Материалы декалей (50b): ссылки .gdm → слои пулов + флаги каналов;
         // ошибка резолва — пятно без материала (прежний вид).
         for i in 0..world.decals.len() {
@@ -1352,6 +1397,7 @@ impl World {
         // кадру: отложенный резолв в инспекторе менял картинку при выборе ноды.
         world.load_particle_curve_assets();
         world.recompute_hierarchy();
+        world.detach_legacy_scatter(authored_count);
         world
     }
 }

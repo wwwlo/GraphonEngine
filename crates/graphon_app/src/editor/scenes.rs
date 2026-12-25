@@ -98,7 +98,10 @@ impl EditorSession {
     /// Заменить реестр одной сценой (Open/New/загрузка при старте):
     /// сет id собирается из живого мира — единая точка учёта.
     pub fn reset_scenes(&mut self, path: String, source: &crate::scene::SceneData, world: &World) {
+        self.grass_drags.clear();
         self.scenes.clear();
+        self.selected_scatter_field = None;
+        self.scatter_staged_meshes.clear();
         self.next_scene_handle = 1;
         let handle = self.alloc_scene_handle();
         self.active_scene = handle;
@@ -144,6 +147,9 @@ impl EditorSession {
                 self.scenes[current].capture_post(world);
             }
             self.scenes[next].restore_post(world);
+            self.grass_drags.clear();
+            self.selected_scatter_field = None;
+            self.scatter_selected.clear();
             self.active_scene = handle;
             let path = self.active_scene_ref().path.clone();
             self.scene_path = path;
@@ -179,6 +185,7 @@ impl EditorSession {
 pub fn world_entity_ids(world: &World) -> HashSet<u64> {
     let mut ids = HashSet::with_capacity(world.total_entities());
     ids.extend(world.instances.iter().map(|o| o.id));
+    ids.extend(world.scene_scatter.iter().map(|f| f.owner.id));
     ids.extend(world.groups.iter().map(|g| g.id));
     ids.extend(world.lights.iter().map(|l| l.id));
     ids.extend(world.cameras.iter().map(|c| c.id));

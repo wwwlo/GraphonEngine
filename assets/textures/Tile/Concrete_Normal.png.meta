@@ -5,7 +5,7 @@ size: 23254614
 mtime: 1768629559
 runtime:
   hash: 2809107980989888692
-  settings: 18110531918382221054
+  settings: 8436087193812570248
   tex: 1
 tex:
   preset: normal
@@ -13,6 +13,6 @@ tex:
   mipmap: box
   resolution: auto
   srgb: null
-  invert_g: false
+  invert_g: true
   gamma_mips: true
-  quality: normal
+  quality: none

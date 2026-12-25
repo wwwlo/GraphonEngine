@@ -10,16 +10,20 @@ use graphon_render::procedural_scatter::{
 use graphon_render::snapshot::InstanceSnapshot;
 
 impl World {
-    pub(crate) fn procedural_scatter_snapshot(&self) -> ScatterScene {
+    pub(crate) fn procedural_scatter_snapshot(&self, order: &[(usize, usize)]) -> ScatterScene {
         let mut scene = ScatterScene::default();
         let mut offset = 0u32;
-        for object in &self.instances {
-            if !self.simulation_rendering_enabled(object.id) || !self.visible_in_editor(object.id) {
+        for (key, object) in self.ordered_render_sources(order) {
+            if !object.enabled
+                || !self.simulation_rendering_enabled(object.id)
+                || !self.visible_in_editor(object.id)
+            {
                 continue;
             }
             let Some(host) = &object.scatter else {
                 continue;
             };
+            let seed_id = self.scatter_seed(key);
             for (layer_index, layer) in host.layers.iter().enumerate() {
                 if layer.procedural_tiles.is_empty() {
                     continue;
@@ -72,7 +76,7 @@ impl World {
                         skin_base: 0,
                         section: 0,
                         sectioned: false,
-                        object_id: crate::scene::derived_id(object.id, layer_index as u64 + 1),
+                        object_id: crate::scene::derived_id(seed_id, layer_index as u64 + 1),
                         lod_override: None,
                         morph_weights: Vec::new(),
                         refl_probe: 0,
@@ -143,7 +147,7 @@ impl World {
                         });
                         let stable_id = crate::scene::derived_id(
                             crate::scene::derived_id(
-                                object.id,
+                                seed_id,
                                 ((layer_index as u64 + 1) << 32) ^ tile.id,
                             ),
                             variant_index as u64 + 1,

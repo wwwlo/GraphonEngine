@@ -7,6 +7,21 @@ use super::*;
 use crate::world::SurfaceMat;
 
 impl SceneData {
+    pub(crate) fn authored_scatter_fields(world: &World) -> Vec<SceneScatterField> {
+        world
+            .scene_scatter
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.owner.grass.is_some() || f.owner.scatter.is_some())
+            .filter_map(|(i, f)| {
+                Some(SceneScatterField {
+                    owner: author_object(world, crate::world::scatter_field_key(i))?,
+                    basis: f.owner.instance.transform.to_cols_array(),
+                    seed_id: f.seed_id,
+                })
+            })
+            .collect()
+    }
     /// Именованные инстансы мира: (id, имя, parent-id, инстанс). TRS-сборка
     /// тем же `trs()`, что и раньше, поэтому матрицы совпадают с прежним
     /// захардкоженным кодом бит-в-бит. Ссылки на меш резолвятся в
@@ -156,7 +171,11 @@ impl SceneData {
     /// альбедо + emissive-карта (44b).
     pub fn texture_refs(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
-        for o in &self.objects {
+        for o in self
+            .objects
+            .iter()
+            .chain(self.scatter_fields.iter().map(|f| &f.owner))
+        {
             if let Some(t) = &o.material.texture {
                 if !out.contains(&t.as_str()) {
                     out.push(t);
@@ -223,7 +242,11 @@ impl SceneData {
     /// вреден).
     pub fn data_texture_refs(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
-        for o in &self.objects {
+        for o in self
+            .objects
+            .iter()
+            .chain(self.scatter_fields.iter().map(|f| &f.owner))
+        {
             for slot in [
                 &o.material.texture_normal,
                 &o.material.texture_mr,
@@ -285,7 +308,11 @@ impl SceneData {
     /// видит «Используется в» для .gsg. Поверхности (41b) — тоже.
     pub fn shader_refs(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
-        for o in &self.objects {
+        for o in self
+            .objects
+            .iter()
+            .chain(self.scatter_fields.iter().map(|f| &f.owner))
+        {
             if let Some(s) = &o.material.shader {
                 if !out.contains(&s.as_str()) {
                     out.push(s);
@@ -296,6 +323,18 @@ impl SceneData {
                     if !out.contains(&sh.as_str()) {
                         out.push(sh);
                     }
+                }
+            }
+            for material in o
+                .scatter
+                .iter()
+                .flat_map(|h| &h.types)
+                .flat_map(|t| &t.variants)
+                .filter_map(|v| v.material.as_ref())
+                .filter_map(|m| m.shader.as_deref())
+            {
+                if !out.contains(&material) {
+                    out.push(material);
                 }
             }
         }
@@ -313,7 +352,11 @@ impl SceneData {
     /// по ним сборщик мира грузит glTF в библиотеку.
     pub fn file_mesh_refs(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
-        for o in &self.objects {
+        for o in self
+            .objects
+            .iter()
+            .chain(self.scatter_fields.iter().map(|f| &f.owner))
+        {
             if o.mesh.starts_with("file:") && !out.contains(&o.mesh.as_str()) {
                 out.push(&o.mesh);
             }
@@ -338,7 +381,11 @@ impl SceneData {
     /// «Используется в» для .gmat. Поверхности — тоже.
     pub fn material_refs(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
-        for o in &self.objects {
+        for o in self
+            .objects
+            .iter()
+            .chain(self.scatter_fields.iter().map(|f| &f.owner))
+        {
             if let Some(m) = &o.material.material {
                 if !out.contains(&m.as_str()) {
                     out.push(m);
@@ -349,6 +396,18 @@ impl SceneData {
                     if !out.contains(&m.as_str()) {
                         out.push(m);
                     }
+                }
+            }
+            for material in o
+                .scatter
+                .iter()
+                .flat_map(|h| &h.types)
+                .flat_map(|t| &t.variants)
+                .filter_map(|v| v.material.as_ref())
+                .filter_map(|m| m.material.as_deref())
+            {
+                if !out.contains(&material) {
+                    out.push(material);
                 }
             }
         }
@@ -805,6 +864,7 @@ impl SceneData {
     /// (данные не теряются; to_ges соберёт их корнями и так).
     pub fn from_world_subset(world: &World, ids: &std::collections::HashSet<u64>) -> Self {
         let mut s = Self::from_world(world);
+        s.scatter_fields.retain(|f| ids.contains(&f.owner.id));
         s.objects.retain(|o| ids.contains(&o.id));
         s.deformables.retain(|id, _| ids.contains(id));
         s.groups.retain(|g| ids.contains(&g.id));
@@ -932,6 +992,7 @@ impl SceneData {
                 target: trim_zero3([target.x, target.y, target.z]),
             },
             deformables: world.deformable_scene.clone(),
+            scatter_fields: Self::authored_scatter_fields(world),
             objects: (0..world.instances.len())
                 .filter(|&i| !world.is_prefab_linked(EntityId::Object(world.instances[i].id)))
                 .map(|i| author_object(world, i).expect("индекс из диапазона"))
@@ -1258,6 +1319,7 @@ pub(crate) fn content_scene(
         },
         custom_params: Default::default(),
         objects,
+        scatter_fields: Vec::new(),
         deformables: BTreeMap::new(),
         lights,
         decals,
@@ -1425,7 +1487,7 @@ fn scene_material_of_snapshot(
 }
 
 pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
-    let o = world.instances.get(idx)?;
+    let o = world.scatter_carrier(idx)?;
     // Родитель — объект ИЛИ пустышка (этап 20): единый резолв по id.
     let parent_world = o.parent.and_then(|p| world.world_transform_of(p));
     let local = match parent_world {

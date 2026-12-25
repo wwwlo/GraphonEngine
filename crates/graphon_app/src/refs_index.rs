@@ -234,7 +234,7 @@ impl RefsIndex {
                 log::warn!("индекс ссылок: {rel} не читается");
                 continue;
             };
-            let scene = match crate::scene::SceneData::from_ges_str(&text, &empty) {
+            let (scene, gei) = match crate::scene::gei::index_document(&text, &empty) {
                 Ok(scene) => scene,
                 Err(e) => {
                     log::warn!("индекс ссылок: {rel} не разбирается как сцена: {e}");
@@ -242,7 +242,7 @@ impl RefsIndex {
                     continue;
                 }
             };
-            let mut uses: Vec<String> = Vec::new();
+            let mut uses: Vec<String> = gei.into_iter().map(|r| r.path).collect();
             for key in scene.file_mesh_refs() {
                 if let Some(asset) = asset_rel_from_key(key) {
                     uses.push(asset);

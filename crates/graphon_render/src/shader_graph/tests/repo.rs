@@ -156,3 +156,91 @@ fn repo_example_nested_loop_post_validates() {
     );
     validate_wgsl(&src).unwrap();
 }
+
+#[test]
+fn triplanar_functions_compile_together_on_surface() {
+    use SgNodeKind::*;
+    let mut surface = ShaderGraph::new_surface("Triplanar");
+    let output = surface.nodes[0].id;
+    let mut functions = HashMap::new();
+    for (id, name, role, port) in [
+        (10, "Triplanar", SgTextureObj::MaterialColor, 0),
+        (20, "TriplanarNormal", SgTextureObj::MaterialData, 4),
+    ] {
+        let path = format!("shader_graphs/functions/Mapping/{name}.gsf");
+        let text = std::fs::read_to_string(format!(
+            "{}/../../assets/{path}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let graph = ShaderGraph::from_gsg_str(&text).unwrap();
+        let canonical = graph.to_gsg_string().unwrap();
+        assert_eq!(
+            ShaderGraph::from_gsg_str(&canonical)
+                .unwrap()
+                .to_gsg_string()
+                .unwrap(),
+            canonical
+        );
+        let mut args = Vec::new();
+        let mut rets = Vec::new();
+        let mut samples = 0;
+        for node in &graph.nodes {
+            match &node.kind {
+                SampleTexture { ty, space, .. } => {
+                    samples += 1;
+                    assert_eq!(*ty == SgTexType::Normal, role == SgTextureObj::MaterialData);
+                    assert_eq!(*space, SgNormalSpace::Tangent);
+                }
+                FunctionInput { name, ty, default } => args.push(SgFnPin {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                    default: default.clone(),
+                }),
+                FunctionOutput { outputs } => rets = outputs.clone(),
+                CustomExpr { .. } | TriplanarTexture { .. } => panic!("expected plain nodes"),
+                _ => {}
+            }
+        }
+        assert_eq!(samples, 3);
+        assert_eq!(rets[0].name, if port == 0 { "rgb" } else { "normalTS" });
+        surface.nodes.push(n(
+            id,
+            0.,
+            0.,
+            BakedTextureAsset2D {
+                layer: 2,
+                generation: Some(1),
+                role,
+            },
+        ));
+        surface.nodes.push(n(
+            id + 1,
+            0.,
+            0.,
+            FunctionCall {
+                name: graph.name.clone(),
+                uid: 0,
+                path: path.clone(),
+                args,
+                rets,
+            },
+        ));
+        surface
+            .edges
+            .extend([e(id, 0, id + 1, 0), e(id + 1, 0, output, port)]);
+        functions.insert((0, path), graph);
+    }
+    let source = fragment_source_with(
+        MESH_WGSL,
+        &surface,
+        &BTreeMap::new(),
+        &FnMap(functions),
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+
+    validate_wgsl(&source).unwrap();
+    assert!(source.contains("sg_resource_sample_grad(tex,"));
+    assert!(source.contains("sg_material_normal(material_data_tex, i32(tex.x)"));
+}

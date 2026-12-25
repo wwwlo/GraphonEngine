@@ -89,6 +89,11 @@ fn secure_internal(root: &Path, path: &Path) -> Result<(), String> {
 }
 
 fn source_member(root: &Path, old: String, new: String, group: usize) -> Result<Member, String> {
+    if old.to_ascii_lowercase().ends_with(".gei") && !crate::scene::gei::valid_instance_path(&new) {
+        return Err(format!(
+            "Ревизии .gei принадлежат сцене: {new} вне assets/instance/<сцена>"
+        ));
+    }
     let source = root.join(&old);
     let kind = asset_ids::meta_kind_of(last_seg(&old));
     let meta = asset_ids::meta_path_of(&source);
