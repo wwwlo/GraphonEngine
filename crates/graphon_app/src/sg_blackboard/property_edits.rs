@@ -126,6 +126,12 @@ fn contains_yaml_override(value: &serde_yaml_ng::Value, names: &[&str]) -> bool 
     }
 }
 
+fn is_override_document(path: &str) -> bool {
+    [".ges", ".gesp", ".gep", ".gmat", ".gdm"]
+        .iter()
+        .any(|ext| path.ends_with(ext))
+}
+
 fn no_external_overrides(world: &World, panel: &PanelState, names: &[&str]) -> Result<(), String> {
     let Some(rel) = panel.loaded.as_deref().filter(|s| !s.is_empty()) else {
         return Ok(());
@@ -170,10 +176,7 @@ fn no_external_overrides(world: &World, panel: &PanelState, names: &[&str]) -> R
                 .chain(direct.iter().flat_map(|u| index.users_of(u)))
                 .collect();
             for user in users {
-                if ![".ges", ".gep", ".gmat", ".gdm"]
-                    .iter()
-                    .any(|ext| user.ends_with(ext))
-                {
+                if !is_override_document(user) {
                     continue;
                 }
                 let needs_read = |text: &str| {
@@ -719,5 +722,21 @@ fn options_ui(ui: &mut egui::Ui, p: &mut SgParam) {
             }
         }
         p.options = (!options.is_empty()).then_some(options);
+    }
+}
+
+#[cfg(test)]
+mod camera_post_prefab_tests {
+    use super::{contains_yaml_override, is_override_document};
+
+    #[test]
+    fn closed_prefab_camera_post_overrides_are_guarded_like_scenes() {
+        let doc = serde_yaml_ng::from_str(
+            "nodes:\n  - camera:\n      post_stack:\n        - graph: { uid: 3, path: post.gsg }\n          params: { 'gain[0]': 0.3 }",
+        ).unwrap();
+        assert!(is_override_document("prefabs/Cinematic.gesp"));
+        assert!(contains_yaml_override(&doc, &["gain"]));
+        assert!(!contains_yaml_override(&doc, &["height"]));
+        assert!(!is_override_document("prefabs/Cinematic.gesp.meta"));
     }
 }

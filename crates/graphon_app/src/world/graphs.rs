@@ -500,6 +500,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                 }
             }
         }
+        self.camera_post_unavailable.remove(&uid);
         self.shader_graphs.insert(uid, graph);
         self.shader_graph_paths.insert(uid, graph_rel_key(path));
         self.sg_param_cache.borrow_mut().clear();
@@ -549,6 +550,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
         let kind =
             graphon_render::validate_shader_code(&source).map_err(|e| format!("{path}: {e}"))?;
+        self.camera_post_unavailable.remove(&uid);
         self.shader_codes.insert(
             uid,
             ShaderCodeAsset {
@@ -1131,6 +1133,19 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             .or_else(|| self.shader_codes.get(&uid).map(|c| c.kind))
     }
 
+    /// Never reuse a replacement graph at a stale path if the authored UID is known.
+    pub fn resolve_camera_post_uid(&self, graph: &crate::scene::GesRef) -> Option<u64> {
+        let uid = if graph.uid != 0 {
+            graph.uid
+        } else {
+            self.shader_uid_of(&graph.path)
+                .or_else(|| self.shader_code_uid_of(&graph.path))?
+        };
+        (!self.camera_post_unavailable.contains(&uid)
+            && self.shader_kind_of(uid) == Some(graphon_render::SgKind::Post))
+        .then_some(uid)
+    }
+
     /// uid загруженного рукописного шейдера по rel-пути (вотчер, SG16b).
     pub fn shader_code_uid_of(&self, rel: &str) -> Option<u64> {
         let key = graph_rel_key(rel);
@@ -1158,6 +1173,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
         let graph =
             graphon_render::ShaderGraph::from_gsg_str(text).map_err(|e| format!("{path}: {e}"))?;
+        self.camera_post_unavailable.remove(&uid);
         self.shader_graphs.insert(uid, graph);
         self.shader_graph_paths.insert(uid, graph_rel_key(path));
         self.sg_param_cache.borrow_mut().clear();
@@ -1195,9 +1211,97 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         Ok(uid)
     }
 
+    /// Reconcile camera-only references after a filesystem event; never called per frame.
+    pub(crate) fn refresh_camera_post_assets(&mut self) {
+        let stacks: Vec<_> = self
+            .cameras
+            .iter()
+            .filter(|c| !c.post_stack.is_empty())
+            .map(|c| c.post_stack.clone())
+            .collect();
+        for entries in stacks {
+            for entry in entries
+                .iter()
+                .take(graphon_render::resources::MAX_POST_STACK_ENTRIES)
+            {
+                let g = &entry.graph;
+                let rel = self.assets.path_of(g.uid).unwrap_or(&g.path);
+                let file = crate::gltf::resolve_asset_path(rel);
+                let actual = file
+                    .is_file()
+                    .then(|| {
+                        crate::asset_ids::global_uid_of(&file)
+                            .or_else(|| crate::asset_ids::read_meta(&file).map(|meta| meta.uid))
+                    })
+                    .flatten();
+                let cached = (g.uid != 0).then_some(g.uid).or_else(|| {
+                    self.shader_uid_of(&g.path)
+                        .or_else(|| self.shader_code_uid_of(&g.path))
+                });
+                if let Some(uid) = cached {
+                    if actual != Some(uid) {
+                        self.camera_post_unavailable.insert(uid);
+                    }
+                }
+            }
+            self.preload_camera_post_stack(&entries);
+        }
+    }
+
+    /// Preload authored slots only on load/edit/structural changes, never during extract.
+    /// A named reference must match its on-disk identity; a reused filename is not a match.
+    pub(crate) fn preload_camera_post_stack(&mut self, entries: &[crate::scene::CameraPostEntry]) {
+        for entry in entries
+            .iter()
+            .take(graphon_render::resources::MAX_POST_STACK_ENTRIES)
+        {
+            let g = &entry.graph;
+            if self.resolve_camera_post_uid(g).is_none() {
+                let key = self.assets.path_of(g.uid).unwrap_or(&g.path).to_owned();
+                let file = crate::gltf::resolve_asset_path(&key);
+                if !file.is_file() {
+                    continue;
+                }
+                if g.uid != 0 {
+                    let actual = crate::asset_ids::global_uid_of(&file)
+                        .or_else(|| crate::asset_ids::read_meta(&file).map(|meta| meta.uid));
+                    if actual != Some(g.uid) {
+                        continue;
+                    }
+                }
+                let loaded = if key.ends_with(".wgsl") {
+                    self.load_shader_code(&key)
+                } else if key.ends_with(".gsg") {
+                    self.load_shader_graph(&key)
+                } else {
+                    continue;
+                };
+                if let Err(e) = loaded {
+                    log::warn!("Пост-эффект камеры «{key}»: {e}");
+                    continue;
+                }
+                if self.resolve_camera_post_uid(g).is_none() {
+                    continue;
+                }
+            }
+            for value in entry.params.values() {
+                if let SgParamValue::Texture(t) = value {
+                    if !t.path.trim().is_empty() {
+                        let data = crate::texture_import::is_data_map(&t.path);
+                        self.ensure_texture_loaded(&t.path, data);
+                    }
+                }
+            }
+        }
+    }
+
     /// Пост-цепочка из списка ключей (SG7c): загрузка + фильтр по классу.
     /// Ключи — «assets/shader_graphs/x.gsg» (как у текстур сцены).
     pub(crate) fn apply_post_chain(&mut self, keys: &[String]) {
+        let limit = graphon_render::resources::MAX_POST_STACK_ENTRIES;
+        if keys.len() > limit {
+            log::warn!("scene has {} post slots; only the first {limit} loaded assignments run", keys.len());
+        }
         self.post_graph_uids.clear();
         self.post_sg_params.clear();
         for key in keys {
@@ -1251,6 +1355,42 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
 }
 
 impl World {
+    /// Concatenate scopes before stage routing. A slot is a pass, not a draw bucket:
+    /// running the same shader twice must still produce two draws and two pages.
+    pub(super) fn post_frame_entries(
+        &self,
+        camera: Option<&CameraNode>,
+    ) -> Vec<graphon_render::SgFrameGraph> {
+        use graphon_render::resources::MAX_POST_STACK_ENTRIES;
+        let global = self
+            .post_graph_uids
+            .iter()
+            .take(MAX_POST_STACK_ENTRIES)
+            .copied()
+            .filter(|&uid| self.shader_kind_of(uid) == Some(graphon_render::SgKind::Post))
+            .map(|uid| (uid, self.post_sg_params.get(&uid).cloned().unwrap_or_default()));
+        let local = camera
+            .into_iter()
+            .flat_map(|c| c.post_stack.iter().take(MAX_POST_STACK_ENTRIES))
+            .filter_map(|entry| {
+                let uid = self.resolve_camera_post_uid(&entry.graph)?;
+                let mut params = entry.params.clone();
+                if !params.is_empty() {
+                    if let Some(graph) = self.shader_graphs.get(&uid) {
+                        // A hot-reloaded declaration may have changed type. Use its new
+                        // default without destroying the authored value for a later revert.
+                        for p in &graph.params {
+                            if params.get(&p.name).is_some_and(|v| v.ty() != p.default.ty()) {
+                                params.remove(&p.name);
+                            }
+                        }
+                    }
+                }
+                Some((uid, params))
+            });
+        self.collect_frame_graphs(global.chain(local), false)
+    }
+
     /// Запечённые графы кадра со страницами параметров (SG8/SG9): вход —
     /// (uid, оверрайды материала); одинаковые (uid, набор оверрайдов)
     /// схлопываются в одну запись. ConstantTexture → BakedTexture (SG7a,
@@ -1259,6 +1399,14 @@ impl World {
     pub(crate) fn sg_frame_entries(
         &self,
         reqs: impl Iterator<Item = (u64, BTreeMap<String, SgParamValue>)>,
+    ) -> Vec<graphon_render::SgFrameGraph> {
+        self.collect_frame_graphs(reqs, true)
+    }
+
+    fn collect_frame_graphs(
+        &self,
+        reqs: impl Iterator<Item = (u64, BTreeMap<String, SgParamValue>)>,
+        unique_materials: bool,
     ) -> Vec<graphon_render::SgFrameGraph> {
         let mut out: Vec<graphon_render::SgFrameGraph> = Vec::new();
         // (uid, хэш оверрайдов) → индекс записи: одинаковые значения — одна
@@ -1272,7 +1420,7 @@ impl World {
                 continue;
             }
             if let Some(code) = self.shader_codes.get(&uid) {
-                if seen_codes.insert(uid) {
+                if !unique_materials || seen_codes.insert(uid) {
                     out.push(graphon_render::SgFrameGraph {
                         uid,
                         graph: graphon_render::ShaderGraph::code_shell(code.kind),
@@ -1286,7 +1434,7 @@ impl World {
                 continue;
             }
             let oh = sg_overrides_hash(&overrides);
-            if !seen.insert((uid, oh)) {
+            if unique_materials && !seen.insert((uid, oh)) {
                 continue;
             }
             let Some(g) = self.shader_graphs.get(&uid) else {
@@ -1571,6 +1719,8 @@ pub struct SgOverrideHits {
     /// Рантайм-копия пост-оверрайда (post_sg_params[uid] — её пишет
     /// сохранение сцены, см. SceneData::from_world).
     pub post_runtime: bool,
+    /// (camera index, authored slot) for this synchronous edit transaction.
+    pub camera_post_slots: Vec<(usize, usize)>,
 }
 
 impl World {
@@ -1623,6 +1773,16 @@ impl World {
             if hit {
                 hits.count += 1;
                 hits.objects.push(i);
+            }
+        }
+        for (camera, node) in self.cameras.iter().enumerate() {
+            for (slot, entry) in node.post_stack.iter().enumerate() {
+                if self.resolve_camera_post_uid(&entry.graph) == Some(uid)
+                    && entry.params.keys().any(|key| decal_param_matches(key, name))
+                {
+                    hits.camera_post_slots.push((camera, slot));
+                    hits.count += 1;
+                }
             }
         }
         if self
@@ -1684,6 +1844,19 @@ impl World {
             for sm in wo.instance.surface_mats.values_mut() {
                 if let Some(v) = sm.sg_params.remove(old) {
                     sm.sg_params.insert(new.to_string(), v);
+                }
+            }
+        }
+        for &(camera, slot) in &hits.camera_post_slots {
+            let params = &mut self.cameras[camera].post_stack[slot].params;
+            let keys: Vec<_> = params
+                .keys()
+                .filter(|k| decal_param_matches(k, old))
+                .cloned()
+                .collect();
+            for key in keys {
+                if let Some(value) = params.remove(&key) {
+                    params.insert(format!("{new}{}", &key[old.len()..]), value);
                 }
             }
         }
@@ -1774,6 +1947,11 @@ impl World {
                 sm.sg_params.remove(name);
             }
         }
+        for &(camera, slot) in &hits.camera_post_slots {
+            self.cameras[camera].post_stack[slot]
+                .params
+                .retain(|k, _| !decal_param_matches(k, name));
+        }
         if hits.post_runtime {
             if let Some(over) = self.post_sg_params.get_mut(&uid) {
                 over.remove(name);
@@ -1841,6 +2019,81 @@ mod sg16_tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn camera_post_stack_load_additive_missing_repair_and_reused_path() {
+        use crate::scene::{CameraPostEntry, GesRef, SceneData};
+        let tmp = TempInst::new("camera_post_missing_repair");
+        let graph = graphon_render::ShaderGraph::code_shell(graphon_render::SgKind::Post);
+        std::fs::write(&tmp.gsg, graph.to_gsg_string().unwrap()).unwrap();
+        let file = std::path::Path::new(&tmp.gsg);
+        let uid =
+            crate::asset_ids::ensure_uid(file, crate::asset_ids::MetaKind::ShaderGraph).unwrap();
+        let lut = tmp.root.join("late.png");
+        let texture = lut.to_string_lossy().replace('\\', "/");
+        let map = BTreeMap::from([
+            ("gain".into(), SgParamValue::Scalar(2.0)),
+            (
+                "lookup".into(),
+                SgParamValue::Texture(graphon_render::shader_graph::SgTexture {
+                    path: texture.clone(),
+                    ..Default::default()
+                }),
+            ),
+        ]);
+        let entry = CameraPostEntry {
+            graph: GesRef {
+                uid,
+                path: tmp.gsg.clone(),
+            },
+            params: map,
+        };
+        let mut scene = SceneData::empty();
+        let mut cam = crate::scene::tests::scene_with_camera().cameras.remove(0);
+        cam.post_stack = vec![entry.clone()];
+        scene.cameras.push(cam);
+        let mut world = empty_world();
+        let ids = world.adopt_scene_additive(World::from_scene(&scene));
+        assert_eq!(ids, [scene.cameras[0].id]);
+        assert_eq!(world.resolve_camera_post_uid(&entry.graph), Some(uid));
+        assert_eq!(world.cameras[0].post_stack, vec![entry.clone()]);
+        assert!(
+            world.post_graph_uids.is_empty(),
+            "camera asset did not enter the global chain"
+        );
+        assert!(world.textures.id_of(&texture).is_none());
+        std::fs::write(&lut, include_bytes!("../../../../assets/textures/grid.png")).unwrap();
+        world.reimport_asset_in(&tmp.root, &texture).unwrap();
+        assert!(
+            world.textures.id_of(&texture).is_some(),
+            "late standalone texture event"
+        );
+        // Invalid source must not replace the last known global asset; camera must stop drawing it.
+        std::fs::write(file, "bad: [").unwrap();
+        assert!(world.reimport_asset_in(&tmp.root, &tmp.gsg).is_err());
+        assert_eq!(world.resolve_camera_post_uid(&entry.graph), None);
+        let good = graph.to_gsg_string().unwrap();
+        std::fs::write(file, &good).unwrap();
+        world.reimport_asset_in(&tmp.root, &tmp.gsg).unwrap();
+        assert_eq!(world.resolve_camera_post_uid(&entry.graph), Some(uid));
+        std::fs::remove_file(file).unwrap();
+        world.refresh_camera_post_assets();
+        assert_eq!(world.resolve_camera_post_uid(&entry.graph), None);
+        std::fs::write(file, &good).unwrap();
+        world.refresh_camera_post_assets();
+        assert_eq!(world.resolve_camera_post_uid(&entry.graph), Some(uid));
+        std::fs::remove_file(crate::asset_ids::meta_path_of(file)).unwrap();
+        let other =
+            crate::asset_ids::ensure_uid(file, crate::asset_ids::MetaKind::ShaderGraph).unwrap();
+        assert_ne!(other, uid);
+        world.refresh_camera_post_assets();
+        assert_eq!(
+            world.resolve_camera_post_uid(&entry.graph),
+            None,
+            "foreign UID at old path"
+        );
+        assert_eq!(SceneData::from_world(&world).cameras[0].post_stack, [entry]);
     }
 
     /// Временный .wgsl в собственном каталоге (абсолютный путь — без игр с

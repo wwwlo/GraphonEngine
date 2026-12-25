@@ -628,6 +628,7 @@ mod canvas_section_guard {
             near: 0.1,
             far: 80.0,
             projection: crate::scene::CamProjection::Perspective,
+            post_stack: Vec::new(),
             ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
             fly: false,
             speed: 6.0,

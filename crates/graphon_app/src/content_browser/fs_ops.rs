@@ -728,6 +728,75 @@ pub(crate) fn new_folder_at(root: &Path, dir: &str) -> Result<String, String> {
     Err(format!("{ROOT}/{dir}: нет свободного имени папки"))
 }
 
+fn remap_camera_stack(
+    entries: &mut [crate::scene::CameraPostEntry],
+    old: &str,
+    new: &str,
+    registry: &crate::asset_ids::AssetRegistry,
+) {
+    for entry in entries {
+        // Preserve unresolved UID+fallback byte-for-byte; never rebind it to
+        // a different asset occupying the old path. Saving re-stamps known UIDs.
+        let graph_path = if entry.graph.uid == 0 {
+            Some(entry.graph.path.as_str())
+        } else {
+            registry.path_of(entry.graph.uid)
+        };
+        if let Some((path, _)) = graph_path.and_then(|p| remap_ref_string(p, old, new)) {
+            entry.graph.path = path;
+        }
+        for value in entry.params.values_mut() {
+            if let graphon_render::shader_graph::SgParamValue::Texture(t) = value {
+                if let Some((path, _)) = remap_ref_string(&t.path, old, new) {
+                    t.path = path;
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn retarget_live_camera_stacks(
+    world: &mut World,
+    session: &mut EditorSession,
+    old: &str,
+    new: &str,
+) {
+    let remap = |entries: &mut [crate::scene::CameraPostEntry]| {
+        remap_camera_stack(entries, old, new, &world.assets);
+    };
+    for camera in &mut world.cameras {
+        remap(&mut camera.post_stack);
+    }
+    for source in &mut session.scenes {
+        for camera in &mut source.source.cameras {
+            remap(&mut camera.post_stack);
+        }
+    }
+    for command in session.undo.iter_mut().chain(&mut session.redo) {
+        command.remap_camera_post_assets(&remap);
+    }
+    for item in &mut session.copied {
+        if let crate::editor::CopiedEntity::Camera(camera) = item {
+            remap(&mut camera.post_stack);
+        }
+    }
+    if let Some(snapshot) = &mut session.play_snapshot {
+        for camera in &mut snapshot.cameras {
+            remap(&mut camera.post_stack);
+        }
+    }
+    if let Some(ret) = &mut session.play_return {
+        for camera in &mut ret.snap.cameras {
+            remap(&mut camera.post_stack);
+        }
+        for loaded in &mut ret.scenes {
+            for camera in &mut loaded.source.cameras {
+                remap(&mut camera.post_stack);
+            }
+        }
+    }
+}
+
 /// Открытые из файла редакторы (сцена, шейдер-граф, скрипт) продолжают
 /// работать по новому пути — иначе Ctrl+S пересоздаст старый файл.
 pub(crate) fn retarget_open_editors(session: &mut EditorSession, old_rel: &str, new_rel: &str) {
@@ -1025,6 +1094,7 @@ pub(crate) fn move_asset(
                 .settings
                 .replace_asset_rel(old_rel, &new_rel);
             session.browser.settings.save();
+            retarget_live_camera_stacks(world, session, old_rel, &new_rel);
             retarget_open_editors(session, old_rel, &new_rel);
             let pairs = [(old_rel.to_string(), new_rel.clone())];
             session.browser.remap_file_selection(&pairs);
@@ -1090,6 +1160,7 @@ pub(crate) fn transfer_assets_in(
                         .remap_file_selection(&[(old.clone(), new.clone())]);
                     session.browser.invalidate_asset(old);
                 }
+                retarget_live_camera_stacks(world, session, old, new);
                 retarget_open_editors(session, old, new);
                 let old_scene = format!("assets/{old}");
                 let new_scene = format!("assets/{new}");
@@ -1103,6 +1174,7 @@ pub(crate) fn transfer_assets_in(
         session.refs_dirty = true;
         world.assets.rescan(root);
         world.asset_db = crate::asset_db::AssetDatabase::scan(root);
+        world.refresh_camera_post_assets();
         session.browser.invalidate();
     } else if report.errors.iter().any(|e| e.contains("ОШИБКИ ОТКАТА")) {
         world.assets.rescan(root);
@@ -1202,6 +1274,7 @@ pub(crate) fn rename_asset(
                 .settings
                 .replace_asset_rel(old_rel, &new_rel);
             session.browser.settings.save();
+            retarget_live_camera_stacks(world, session, old_rel, &new_rel);
             retarget_open_editors(session, old_rel, &new_rel);
             let pairs = [(old_rel.to_string(), new_rel.clone())];
             session.browser.remap_file_selection(&pairs);
@@ -1351,6 +1424,21 @@ fn is_ref_field(field: &str) -> bool {
     )
 }
 
+/// Keep texture parameter names opaque: a parameter called "normal" or "name" is
+/// still a typed SgParamValue. Only descend into this schema under a camera.
+fn camera_ref_field<'a>(ext: &str, parent: &str, key: &'a str) -> (&'a str, bool) {
+    if matches!(ext, "ges" | "gesp") {
+        match (parent, key) {
+            ("camera", "post_stack") => return ("@camera-stack", false),
+            ("@camera-stack", "graph") => return ("@camera-graph", true),
+            ("@camera-stack", "params") => return ("@camera-params", false),
+            ("@camera-params", _) => return ("@camera-param", true),
+            _ => {}
+        }
+    }
+    (key, is_ref_field(key))
+}
+
 fn rewrite_ref_yaml(
     value: &mut serde_yaml_ng::Value,
     root: &Path,
@@ -1409,7 +1497,7 @@ fn rewrite_ref_yaml(
                 if map_keys_are_assets {
                     changed |=
                         rewrite_ref_yaml(&mut key, root, document_ext, old, new, field, true)?;
-                } else if key
+                } else if field != "@camera-params" && key
                     .as_str()
                     .is_some_and(|key| remap_ref_string(key, old, new).is_some())
                 {
@@ -1418,14 +1506,15 @@ fn rewrite_ref_yaml(
                 // GesRef and SgAssetRef encode a path with a UID; legacy
                 // path-only wrappers have a schema field like shader/source.
                 let path_field = key_name == "path" && (has_uid || is_reference);
+                let (child, recognized) = camera_ref_field(document_ext, field, &key_name);
                 changed |= rewrite_ref_yaml(
                     &mut item,
                     root,
                     document_ext,
                     old,
                     new,
-                    &key_name,
-                    path_field || is_ref_field(&key_name),
+                    child,
+                    path_field || recognized,
                 )?;
                 if map.insert(key, item).is_some() {
                     return Err("Коллизия ключей после переименования".into());
@@ -1664,6 +1753,7 @@ pub(crate) fn rename_folder(
                 .browser
                 .remap_clipboard(&[(old_rel.to_string(), new_rel.clone())]);
             session.browser.settings.save();
+            retarget_live_camera_stacks(world, session, old_rel, &new_rel);
             retarget_open_editors(session, old_rel, &new_rel);
             let old = format!("assets/{old_rel}");
             let new = format!("assets/{new_rel}");

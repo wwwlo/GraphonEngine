@@ -228,7 +228,10 @@ pub(crate) fn inspect_group(
 
 // === этап R10: механический вынос из inspector.rs без изменения логики ===
 mod deformable;
+mod camera_post;
 mod inspect_camera;
+#[cfg(test)]
+mod camera_post_tests;
 mod inspect_particles;
 mod inspect_world;
 mod material_pass_advanced;

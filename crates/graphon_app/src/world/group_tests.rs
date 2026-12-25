@@ -133,6 +133,7 @@ fn targetable_requires_position_and_failed_removal_preserves_group_refs() {
         speed: 6.0,
         sensitivity: 2.2,
         projection: crate::scene::CamProjection::Perspective,
+        post_stack: Vec::new(),
         ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
         active: true,
         behavior_graph: Vec::new(),

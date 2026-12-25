@@ -659,6 +659,7 @@ impl SceneData {
                 speed: c.speed,
                 sensitivity: c.sensitivity,
                 projection: c.projection,
+                post_stack: c.post_stack.clone(),
                 ortho_size: c.ortho_size,
                 active: c.active,
                 // uid резолвится в load.rs (общий список bg_loaded со
@@ -2017,6 +2018,7 @@ pub(crate) fn author_camera(c: &crate::world::CameraNode) -> SceneCameraNode {
         speed: c.speed,
         sensitivity: c.sensitivity,
         projection: c.projection,
+        post_stack: c.post_stack.clone(),
         ortho_size: c.ortho_size,
         active: c.active,
         behavior_graph: Vec::new(), // uid → путь дописывает from_world (нужен world)

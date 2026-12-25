@@ -1,9 +1,7 @@
 //! Scene-global material stack. A row is a scene slot, never a stage-local parameter page.
 use super::{EditorSession, World};
-use crate::post_stage_ui::{hint, label};
-use graphon_render::shader_graph::{PostStage, SgKind};
-use std::collections::BTreeMap;
-use std::path::Path;
+use crate::post_stage_ui::{hint, label, name_of, stage_of, choose_project_post, parameter_edit};
+use graphon_render::shader_graph::PostStage;
 
 pub(super) fn controls(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     egui::CollapsingHeader::new("Глобальные пост-материалы")
@@ -18,32 +16,9 @@ pub(super) fn controls(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
         });
 }
 
-fn stage_of(world: &World, uid: u64) -> Option<PostStage> {
-    if let Some(code) = world.shader_codes.get(&uid) {
-        return (code.kind == SgKind::Post).then_some(PostStage::HdrStack);
-    }
-    world
-        .shader_graphs
-        .get(&uid)
-        .filter(|g| g.kind == SgKind::Post)
-        .map(|g| g.post_stage)
-}
-
-fn name_of(world: &World, uid: u64) -> String {
-    if let Some(graph) = world.shader_graphs.get(&uid) {
-        if !graph.name.is_empty() {
-            return graph.name.clone();
-        }
-    }
-    world
-        .shader_rel_of(uid)
-        .and_then(|rel| Path::new(&rel).file_name()?.to_str().map(str::to_string))
-        .unwrap_or_else(|| format!("UID {uid}"))
-}
-
 fn material_list(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     let ids = world.post_graph_uids.clone();
-    let limit = graphon_render::resources::SG_POST_PARAM_PAGES;
+    let limit = graphon_render::resources::MAX_POST_STACK_ENTRIES;
     if ids.len() > limit {
         ui.weak(format!(
             "В кадре используются только первые {limit} загруженных материалов."
@@ -131,90 +106,23 @@ fn material_list(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
 }
 
 fn choose_asset(world: &mut World, session: &mut EditorSession) {
-    let Ok(root) = Path::new(crate::asset_ids::ASSETS_ROOT).canonicalize() else {
-        session.add_toast(crate::toast::Kind::Error, "Папка assets проекта недоступна");
-        return;
-    };
-    let Some(file) = rfd::FileDialog::new()
-        .set_title("Глобальный пост-материал сцены")
-        .set_directory(&root)
-        .add_filter("Post Graph / Post shader", &["gsg", "wgsl"])
-        .pick_file()
-    else {
-        return;
-    };
-    let rel = file.canonicalize().ok().and_then(|p| {
-        p.strip_prefix(&root)
-            .ok()?
-            .to_str()
-            .map(|s| s.replace('\\', "/"))
-    });
-    if let Some(rel) = rel {
-        session.add_post_graph(world, &rel);
-    } else {
-        session.add_toast(
-            crate::toast::Kind::Warn,
-            "Выберите файл внутри assets проекта",
-        );
+    match choose_project_post("Глобальный пост-материал сцены") {
+        Ok(Some(path)) => session.add_post_graph(world, &path),
+        Ok(None) => {}
+        Err(e) => session.add_toast(crate::toast::Kind::Warn, e),
     }
 }
 
 fn parameter_controls(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, uid: u64) {
-    let decl: Vec<graphon_render::shader_graph::SgParam> = world
-        .shader_graphs
-        .get(&uid)
-        .map(|g| g.params.iter().filter(|p| p.exposed).cloned().collect())
-        .unwrap_or_default();
-    if !decl.is_empty() {
-        use graphon_render::shader_graph::SgParamValue;
-        let mut current = world.post_sg_params.get(&uid).cloned().unwrap_or_default();
-        let mut after: Option<BTreeMap<String, SgParamValue>> = None;
-        egui::CollapsingHeader::new(format!("   параметры ({})", decl.len()))
-            .id_salt(("post_params", uid))
-            .default_open(false)
-            .show(ui, |ui| {
-                for p in &decl {
-                    let overridden = current.contains_key(&p.name);
-                    let mut value = current
-                        .get(&p.name)
-                        .cloned()
-                        .unwrap_or_else(|| p.default.clone());
-                    let mut edit: Option<SgParamValue> = None;
-                    let mut reset = false;
-                    ui.horizontal(|ui| {
-                        ui.monospace(
-                            egui::RichText::new(if overridden { "•" } else { " " }).small(),
-                        );
-                        ui.label(&p.name);
-                        // SG22b: общий редактор значений (все типы + слайдер).
-                        if crate::sg_blackboard::param_value_ui(
-                            ui,
-                            egui::Id::new("post_param").with(uid).with(&p.name),
-                            &mut value,
-                            Some(world),
-                            p.range,
-                            false,
-                            p.options.as_deref(),
-                            false,
-                        ) {
-                            edit = Some(value.clone());
-                        }
-                        if overridden && ui.small_button("сброс").clicked() {
-                            reset = true;
-                        }
-                    });
-                    if let Some(v) = edit {
-                        current.insert(p.name.clone(), v);
-                        after = Some(current.clone());
-                    }
-                    if reset {
-                        current.remove(&p.name);
-                        after = Some(current.clone());
-                    }
-                }
-            });
-        if let Some(a) = after {
-            session.push_post_params(world, uid, a);
+    let empty = Default::default();
+    let current = world.post_sg_params.get(&uid).unwrap_or(&empty);
+    if let Some((name, value)) = parameter_edit(ui, world, uid, current) {
+        let mut next = current.clone();
+        if let Some(value) = value {
+            next.insert(name, value);
+        } else {
+            next.remove(&name);
         }
+        session.push_post_params(world, uid, next);
     }
 }

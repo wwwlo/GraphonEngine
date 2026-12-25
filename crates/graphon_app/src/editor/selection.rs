@@ -575,12 +575,14 @@ impl EditorSession {
                         speed: c.speed,
                         sensitivity: c.sensitivity,
                         projection: c.projection,
+                        post_stack: c.post_stack.clone(),
                         ortho_size: c.ortho_size,
                         active: false,
                         behavior_graph: Vec::new(),
                         script_params: BTreeMap::new(),
                         canvas: None,
                     };
+                    world.preload_camera_post_stack(&node.post_stack);
                     let idx = world.cameras.len();
                     world.cameras.push(node.clone());
                     cmds.push(Command::CameraAdd { idx, node });

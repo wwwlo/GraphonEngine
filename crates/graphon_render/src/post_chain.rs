@@ -431,7 +431,7 @@ mod tests {
     use super::*;
     #[test]
     fn anchored_routes_never_read_the_destination_and_need_no_copy() {
-        for count in 0..=16 {
+        for count in 0..=crate::resources::SG_POST_PARAM_PAGES {
             let mut pre = PostSource::Fogged;
             let mut ldr = PostSource::composite_target(count);
             for i in 0..count {
@@ -586,6 +586,14 @@ mod tests {
         assert_eq!(actual.effects()[..2], [DepthOfField, ShaderGraphs]);
         let (taps, _) = PostFramePlan::routes(actual, 1, true);
         assert_eq!(taps[ShaderGraphs as usize], HdrColor::A);
+    }
+
+    #[test]
+    fn global_and_camera_post_pages_end_before_first_compute_page() {
+        use crate::resources::*;
+        let first_compute = MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES;
+        let last_camera = MAX_GRAPH_DRAWS + 16 + 15;
+        assert!(last_camera < first_compute, "last camera uniform overlaps compute");
     }
 
     #[test]

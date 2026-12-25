@@ -657,6 +657,7 @@ nodes:
             near: 0.1,
             far: 80.0,
             projection: CamProjection::Perspective,
+            post_stack: Vec::new(),
             ortho_size: DEFAULT_CAM_ORTHO_SIZE,
             fly: false,
             speed: 6.0,

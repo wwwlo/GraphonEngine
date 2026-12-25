@@ -296,6 +296,14 @@ pub(crate) enum Command {
     /// Правка пост-цепочки (SG7c): упорядоченные uid до/после (состав и
     /// порядок fullscreen-эффектов до тонмапа).
     PostStack { owner: super::scenes::SceneHandle, before: PostStackState, after: PostStackState },
+    CameraPostStack {
+        owner: super::scenes::SceneHandle,
+        camera: u64,
+        before: Vec<crate::scene::CameraPostEntry>,
+        after: Vec<crate::scene::CameraPostEntry>,
+        /// Only updates belonging to one uninterrupted pointer drag may coalesce.
+        gesture: Option<(usize, String, u64)>,
+    },
     PostOrder {
         owner: super::scenes::SceneHandle,
         before: graphon_render::snapshot::PostEffectOrder,
@@ -468,6 +476,35 @@ fn spawned_ids(cmd: &Command) -> Vec<u64> {
     }
 }
 
+impl Command {
+    /// Retarget both histories after a successful asset move. Camera and scene IDs
+    /// identify the owner; they are not asset UIDs and must never be remapped.
+    pub(crate) fn remap_camera_post_assets(
+        &mut self,
+        remap: &impl Fn(&mut [crate::scene::CameraPostEntry]),
+    ) {
+        match self {
+            Self::CameraPostStack { before, after, .. } => {
+                remap(before);
+                remap(after);
+            }
+            Self::Camera { before, after, .. } => {
+                remap(&mut before.post_stack);
+                remap(&mut after.post_stack);
+            }
+            Self::CameraAdd { node, .. } | Self::CameraDelete { node, .. } => {
+                remap(&mut node.post_stack)
+            }
+            Self::Batch { cmds } => {
+                for cmd in cmds {
+                    cmd.remap_camera_post_assets(remap);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// A batch is applied in reverse on undo: its earliest stack command then owns the final list.
 fn restored_post_refs(cmd: &Command, undo: bool) -> Option<&[String]> {
     match cmd {
@@ -547,6 +584,20 @@ fn replace_at<T: Clone>(
 /// следующей команды (структурные Add/Delete при развороте сдвигают
 /// индексы ровно обратно).
 pub(crate) fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String> {
+    if let Command::CameraPostStack { camera, before, after, .. } = cmd {
+        let index = world.cameras.iter().position(|c| c.id == *camera)
+            .ok_or("Камера пост-стека больше не загружена")?;
+        let stack = if undo { before } else { after };
+        // Reordering a stack, or dragging a scalar, must not re-read shaders/textures.
+        let old = &world.cameras[index].post_stack;
+        let to_load: Vec<_> = stack.iter().filter(|entry| {
+            !old.iter().any(|e| e.graph == entry.graph && entry.params.iter().all(|(k, v)|
+                !matches!(v, SgParamValue::Texture(_)) || e.params.get(k) == Some(v)))
+        }).cloned().collect();
+        if !to_load.is_empty() { world.preload_camera_post_stack(&to_load); }
+        world.cameras[index].post_stack.clone_from(stack);
+        return Ok(());
+    }
     if let Command::PostOrder { before, after, .. } = cmd {
         world.post.order = if undo { *before } else { *after };
         // HDR evaluation order is downstream of all temporal lighting.
@@ -1450,7 +1501,9 @@ impl EditorSession {
     /// Обычная команда (структурная): история вперёд, redo сбрасывается.
     /// Контентные команды помечают сцену грязной (страж мультисценности).
     pub(crate) fn push(&mut self, cmd: Command) {
-        if cmd_touches_scene(&cmd) {
+        if let Command::CameraPostStack { owner, .. } = &cmd {
+            if let Some(i) = self.scene_index(*owner) { self.scenes[i].dirty = true; }
+        } else if cmd_touches_scene(&cmd) {
             self.mark_dirty();
         }
         // Реестр мультисцены: спавны регистрируются в активной сцене.
@@ -2693,6 +2746,37 @@ impl EditorSession {
         );
     }
 
+    /// One camera edit never changes the inspected scene's global chain, active
+    /// scene, render camera or upstream lighting history.
+    pub(crate) fn edit_camera_post(&mut self, world: &mut World, camera: u64,
+        after: Vec<crate::scene::CameraPostEntry>, gesture: Option<(usize,String,u64)>) {
+        if !self.can_switch_active_scene(world) { return; }
+        let Some(owner) = self.scene_of_entity(camera) else { return };
+        let Some(c) = world.cameras.iter().find(|c| c.id == camera) else { return };
+        if c.post_stack == after { return; }
+        // Over-limit legacy stacks remain editable/removable but cannot grow.
+        if after.len() > graphon_render::resources::MAX_POST_STACK_ENTRIES && after.len() > c.post_stack.len() {
+            self.add_toast(crate::toast::Kind::Warn, "Пост-стек камеры заполнен");
+            return;
+        }
+        let cmd = Command::CameraPostStack { owner, camera, before: c.post_stack.clone(), after, gesture };
+        if let Err(e) = apply_command(world, &cmd, false) {
+            self.add_toast(crate::toast::Kind::Error, e);
+            return;
+        }
+        if let Some(i) = self.scene_index(owner) { self.scenes[i].dirty = true; }
+        if let (Command::CameraPostStack { after, gesture: Some(key), .. },
+                Some(Command::CameraPostStack { owner: old_owner, camera: id, after: last, gesture: Some(old_key), .. }))
+            = (&cmd, self.undo.last_mut()) {
+            if *old_owner == owner && *id == camera && key == old_key {
+                last.clone_from(after);
+                self.redo.clear();
+                return;
+            }
+        }
+        self.push(cmd);
+    }
+
     pub fn push_post(&mut self, world: &mut World, after: Vec<u64>) {
         if world.post_graph_uids == after {
             return;
@@ -2734,7 +2818,7 @@ impl EditorSession {
             self.add_toast(crate::toast::Kind::Warn, "Выберите Post Graph (.gsg) или Post shader (.wgsl)");
             return;
         }
-        let limit = graphon_render::resources::SG_POST_PARAM_PAGES;
+        let limit = graphon_render::resources::MAX_POST_STACK_ENTRIES;
         if world.post_graph_uids.len() >= limit {
             self.add_toast(crate::toast::Kind::Warn, format!("Пост-цепочка заполнена: максимум {limit} графов"));
             return;
@@ -2968,6 +3052,11 @@ impl EditorSession {
 
     /// Never apply a scene-local post edit to a different world stack on Undo or Redo.
     fn post_history_blocked(&self, world: &World, cmd: &Command) -> bool {
+        if let Command::CameraPostStack { owner, camera, .. } = cmd {
+            return !self.can_switch_active_scene(world)
+                || self.scene_of_entity(*camera) != Some(*owner)
+                || !world.cameras.iter().any(|c| c.id == *camera);
+        }
         any_post_owner(cmd, &|owner| owner != self.active_scene() || !self.can_switch_active_scene(world))
     }
 
@@ -2994,6 +3083,9 @@ impl EditorSession {
             Ok(()) => {
                 if let Some(refs) = restored_post_refs(&cmd, true) {
                     self.active_scene_mut().set_post_refs(world, refs);
+                }
+                if let Command::CameraPostStack { owner, .. } = &cmd {
+                    if let Some(i) = self.scene_index(*owner) { self.scenes[i].dirty = true; }
                 }
                 self.dirty_scatter_command(world,&cmd);
                 if any_post_owner(&cmd, &|_| true) { self.mark_dirty(); }
@@ -3050,6 +3142,9 @@ impl EditorSession {
             Ok(()) => {
                 if let Some(refs) = restored_post_refs(&cmd, false) {
                     self.active_scene_mut().set_post_refs(world, refs);
+                }
+                if let Command::CameraPostStack { owner, .. } = &cmd {
+                    if let Some(i) = self.scene_index(*owner) { self.scenes[i].dirty = true; }
                 }
                 self.dirty_scatter_command(world,&cmd);
                 if any_post_owner(&cmd, &|_| true) { self.mark_dirty(); }
@@ -3256,6 +3351,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         Occlusion { .. } => "Правка окклюзии".into(),
         ProbeVolume { .. } => "Правка объёма проб".into(),
         CustomParams { .. } => "Кастомные параметры проекта".into(),
+        CameraPostStack { .. } => "Пост-материалы камеры".into(),
         PostStack { .. } => "Пост-цепочка".into(),
         PostOrder { .. } => "Порядок HDR-эффектов".into(),
         ComputeStack { .. } => "Compute-стек сцены".into(),

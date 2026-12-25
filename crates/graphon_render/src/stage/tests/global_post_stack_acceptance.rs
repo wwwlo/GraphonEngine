@@ -594,3 +594,6 @@ fn check_pre_texture_reimport(g: &Gpu, run: &mut Run, s: &mut RenderSnapshot) {
         previous = signature;
     }
 }
+
+#[path = "camera_post_stack_acceptance.rs"]
+mod camera_post_stack_acceptance;

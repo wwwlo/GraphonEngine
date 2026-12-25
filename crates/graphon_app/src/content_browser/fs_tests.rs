@@ -1135,3 +1135,193 @@ fn batch_copy_preserves_valid_external_uid_with_stale_fallback_exactly() {
         source
     );
 }
+
+
+#[test]
+fn camera_post_stack_asset_copy_move_build_and_delete_index() {
+    use crate::scene::{CameraPostEntry, GesRef, SceneData};
+    use graphon_render::shader_graph::SgParamValue;
+    let temp = TempRoot::new("camera_post_assets");
+    let root = &temp.0;
+    let graph = root.join("pack/fx.gsg");
+    let texture = root.join("pack/lut.png");
+    let external = root.join("outside.gsg");
+    touch(&graph);
+    touch(&texture);
+    touch(&external);
+    std::fs::create_dir_all(root.join("dest")).unwrap();
+    let uid = asset_ids::ensure_uid(&graph, MetaKind::ShaderGraph).unwrap();
+    let external_uid = asset_ids::ensure_uid(&external, MetaKind::ShaderGraph).unwrap();
+    let mut scene = crate::scene::tests::scene_with_camera();
+    let entry = CameraPostEntry {
+        graph: GesRef {
+            uid,
+            path: "pack/fx.gsg".into(),
+        },
+        params: std::collections::BTreeMap::from([
+            (
+                "normal".into(),
+                serde_yaml_ng::from_str::<SgParamValue>("pack/lut.png").unwrap(),
+            ),
+            (
+                "arbitrary key".into(),
+                serde_yaml_ng::from_str(
+                    "{path: assets/pack/lut.png, tiling: [3, 5], offset: [1, 2]}",
+                )
+                .unwrap(),
+            ),
+        ]),
+    };
+    scene.cameras[0].post_stack = vec![
+        entry,
+        CameraPostEntry {
+            graph: GesRef {
+                uid: external_uid,
+                path: "outside.gsg".into(),
+            },
+            params: Default::default(),
+        },
+        CameraPostEntry {
+            graph: GesRef {
+                uid: 9193,
+                path: "pack/fx.gsg".into(),
+            },
+            params: Default::default(),
+        },
+    ];
+    let original = scene.to_ges_string(None).unwrap();
+    let source = root.join("pack/camera.ges");
+    std::fs::write(&source, &original).unwrap();
+    let index = crate::refs_index::RefsIndex::build(root);
+    for rel in ["pack/fx.gsg", "pack/lut.png", "outside.gsg"] {
+        assert!(
+            index.uses_of("pack/camera.ges").iter().any(|r| r == rel),
+            "{rel}"
+        );
+        assert_eq!(
+            deletion_users(&index, &[(rel.into(), false)]),
+            ["pack/camera.ges"]
+        );
+    }
+    let project = crate::project::ProjectSettings {
+        scenes: vec![GesRef {
+            uid: 0,
+            path: "pack/camera.ges".into(),
+        }],
+        ..Default::default()
+    };
+    let plan = crate::build::collect::collect(&project, root).unwrap();
+    assert!(plan.contains_dst("pack/fx.gsg") && plan.contains_dst("outside.gsg"));
+    // The converted PNG source is never shipped; its metadata is.
+    assert!(plan.contains_dst("pack/lut.png.meta"));
+    let report = transfer_files(root, &["pack".into()], "dest", true);
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), original);
+    let cloned_uid = asset_ids::read_meta(&root.join("dest/pack/fx.gsg"))
+        .unwrap()
+        .uid;
+    assert_ne!(cloned_uid, uid);
+    let verify = |prefix: &str| {
+        let rel = format!("{prefix}/camera.ges");
+        let s = SceneData::load(
+            root.join(rel).to_str().unwrap(),
+            &asset_ids::AssetRegistry::empty(),
+        )
+        .unwrap();
+        let stack = &s.cameras[0].post_stack;
+        assert_eq!(stack.len(), 3);
+        assert_eq!(
+            stack[0].graph,
+            GesRef {
+                uid: cloned_uid,
+                path: format!("{prefix}/fx.gsg")
+            }
+        );
+        for (name, expected) in [
+            ("normal", format!("{prefix}/lut.png")),
+            ("arbitrary key", format!("assets/{prefix}/lut.png")),
+        ] {
+            let SgParamValue::Texture(t) = &stack[0].params[name] else {
+                panic!("missing texture")
+            };
+            assert_eq!(t.path, expected);
+            if name == "arbitrary key" {
+                assert_eq!(t.tiling, [3., 5.]);
+                assert_eq!(t.offset, [1., 2.]);
+            }
+        }
+        assert_eq!(stack[1].graph.uid, external_uid);
+        assert_eq!(stack[1].graph.path, "outside.gsg");
+        assert_eq!(
+            stack[2].graph,
+            GesRef {
+                uid: 9193,
+                path: "pack/fx.gsg".into()
+            }
+        );
+    };
+    verify("dest/pack");
+    let idx = crate::refs_index::RefsIndex::build(root);
+    rename_entry_in(root, &idx, "dest/pack", "moved", &[]).unwrap();
+    verify("dest/moved");
+}
+
+
+#[test]
+fn camera_post_stack_real_folder_rename_does_not_restore_stale_undo_paths() {
+    use crate::scene::{CameraPostEntry, GesRef};
+    use graphon_render::shader_graph::SgParamValue;
+    let temp = TempRoot::new("camera_post_undo_move");
+    let root = &temp.0;
+    touch(&root.join("pack/fx.gsg"));
+    touch(&root.join("pack/lut.png"));
+    let uid = asset_ids::ensure_uid(&root.join("pack/fx.gsg"), MetaKind::ShaderGraph).unwrap();
+    let entry = |prefix: &str, gain| CameraPostEntry {
+        graph: GesRef {
+            uid,
+            path: format!("{prefix}/fx.gsg"),
+        },
+        params: std::collections::BTreeMap::from([
+            ("gain".into(), SgParamValue::Scalar(gain)),
+            (
+                "lut".into(),
+                SgParamValue::Texture(graphon_render::shader_graph::SgTexture {
+                    path: format!("{prefix}/lut.png"),
+                    ..Default::default()
+                }),
+            ),
+        ]),
+    };
+    let mut scene = crate::scene::tests::scene_with_camera();
+    let camera = scene.cameras[0].id;
+    let mut world = World::from_scene(&scene);
+    let mut session = crate::editor::test_session();
+    world.assets = asset_ids::AssetRegistry::scan_read_only(root);
+    scene.cameras[0].post_stack = vec![entry("pack", 1.0)];
+    session.reset_scenes("owner.ges".into(), &scene, &world);
+    let owner = session.active_scene;
+    world.cameras[0].post_stack = vec![entry("pack", 2.0)];
+    session.push(crate::editor::Command::CameraPostStack {
+        owner,
+        camera,
+        before: vec![entry("pack", 1.0)],
+        after: world.cameras[0].post_stack.clone(),
+        gesture: None,
+    });
+    let rename = |world: &mut World, session: &mut EditorSession, from: &str, to: &str| {
+        let index = crate::refs_index::RefsIndex::build(root);
+        let new = rename_entry_in(root, &index, from, to, &[]).unwrap();
+        assert_eq!(new, to);
+        super::fs_ops::retarget_live_camera_stacks(world, session, from, &new);
+        world.assets = asset_ids::AssetRegistry::scan_read_only(root);
+    };
+    rename(&mut world, &mut session, "pack", "moved");
+    session.undo(&mut world);
+    assert_eq!(world.cameras[0].post_stack, vec![entry("moved", 1.0)]);
+    rename(&mut world, &mut session, "moved", "final");
+    session.redo(&mut world);
+    assert_eq!(world.cameras[0].post_stack, vec![entry("final", 2.0)]);
+    assert_eq!(session.active_scene, owner);
+    assert_eq!(world.cameras[0].id, camera);
+    assert!(root.join("final/lut.png").is_file());
+}

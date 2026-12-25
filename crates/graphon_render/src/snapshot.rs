@@ -2089,8 +2089,8 @@ pub struct RenderSnapshot {
     pub surface_graphs: Vec<SgFrameGraph>,
     /// Локальные объёмные материалы, компилируемые отдельным raymarch-host.
     pub volume_graphs: Vec<SgFrameGraph>,
-    /// Пост-графы кадра (SG4): цепочка по порядку, последний пишет
-    /// light_buffer (composite ниже не меняется).
+    /// Ordered post assignments: scene-global, then rendered camera. Stable stage
+    /// routing preserves this order and each occurrence owns a distinct uniform page.
     pub post_graphs: Vec<SgFrameGraph>,
     /// Sky-граф (класс Sky): оценивается в equirect-бейк каждый кадр,
     /// sky-пасс сэмплирует его как HDRI (frame.sky.x = 1).

@@ -323,14 +323,13 @@ impl World {
         // Смена источника вида (35c): редакторская ↔ смотреть через камеру ↔
         // Play — история TAA/CSM прошлого ракурса невалидна, рендер начнёт
         // кадр как первый (prev_view_proj/prev_csm = None).
-        let source = (
-            self.playing,
-            if self.playing {
-                self.play_source_camera_id()
-            } else {
-                self.view_camera
-            },
-        );
+        let rendered_camera = if self.playing {
+            self.play_source_camera()
+        } else {
+            self.view_camera
+                .and_then(|id| self.cameras.iter().find(|camera| camera.id == id))
+        };
+        let source = (self.playing, rendered_camera.map(|c| c.id));
         let reset_history = source != self.last_view_source.get();
         self.last_view_source.set(source);
 
@@ -689,12 +688,7 @@ impl World {
                 })
                 .map(|v| (v.shader, BTreeMap::new())),
         );
-        let post_entries = self.sg_frame_entries(self.post_graph_uids.iter().map(|uid| {
-            (
-                *uid,
-                self.post_sg_params.get(uid).cloned().unwrap_or_default(),
-            )
-        }));
+        let post_entries = self.post_frame_entries(rendered_camera);
         // Sky-граф (нода «Мир», режим «Шейдер-граф»): один uid, страница —
         // как у пост-графов (оверрайдов у неба нет — дефолты). Граф держится
         // в мире резидентно — в кадр попадает только в своём режиме.

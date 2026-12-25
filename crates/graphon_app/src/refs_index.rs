@@ -228,6 +228,9 @@ impl RefsIndex {
             }
             register_uses(&mut index, &rel, uses);
         }
+        // Old fallback paths can survive external moves. Load this read-only index
+        // lazily; projects without a camera stack pay no additional scan.
+        let camera_assets = std::cell::OnceCell::new();
         for rel in files {
             let path = root.join(&rel);
             let Ok(text) = std::fs::read_to_string(&path) else {
@@ -340,6 +343,24 @@ impl RefsIndex {
             for key in scene.post_graphs.iter().chain(scene.compute_graphs.iter()) {
                 if let Some(asset) = asset_rel_from_key(key) {
                     uses.push(asset);
+                }
+            }
+            for entry in scene.cameras.iter().flat_map(|c| &c.post_stack) {
+                let graph = &entry.graph;
+                let path = if graph.uid == 0 {
+                    Some(graph.path.as_str())
+                } else {
+                    let registry = camera_assets.get_or_init(|| AssetRegistry::scan_read_only(root));
+                    registry.path_of(graph.uid).or_else(|| {
+                        let rel = graph.path.strip_prefix("assets/").unwrap_or(&graph.path);
+                        registry.uid_of(rel).is_none().then_some(rel)
+                    })
+                };
+                uses.extend(path.and_then(asset_rel_from_key));
+                for value in entry.params.values() {
+                    if let graphon_render::shader_graph::SgParamValue::Texture(t) = value {
+                        uses.extend(asset_rel_from_key(&t.path));
+                    }
                 }
             }
             // UI documents and typed ViewModel schemas are runtime build

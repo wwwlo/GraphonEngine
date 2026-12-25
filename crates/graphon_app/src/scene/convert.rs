@@ -110,6 +110,30 @@ pub(crate) fn asset_ref(key: &str, reg: Option<&AssetRegistry>) -> GesRef {
     }
 }
 
+/// Stamp path-only references when possible; never replace an unresolved authored UID
+/// with an unrelated asset which happens to occupy its old path.
+fn camera_post_refs(
+    entries: &[CameraPostEntry],
+    assets: Option<&AssetRegistry>,
+) -> Vec<CameraPostEntry> {
+    let mut entries = entries.to_vec();
+    for entry in &mut entries {
+        let reference = &mut entry.graph;
+        let rel = reference
+            .path
+            .strip_prefix("assets/")
+            .unwrap_or(&reference.path);
+        if reference.uid == 0 {
+            reference.uid = assets.and_then(|r| r.uid_of(rel)).unwrap_or(0);
+        }
+        reference.path = assets
+            .and_then(|r| r.path_of(reference.uid))
+            .unwrap_or(rel)
+            .to_owned();
+    }
+    entries
+}
+
 fn deformable_to_ges(
     value: Option<&crate::deformable_assets::SceneDeformableComponents>,
     assets: Option<&AssetRegistry>,
@@ -687,6 +711,7 @@ impl SceneData {
                     speed: c.speed,
                     sensitivity: c.sensitivity,
                     projection: c.projection,
+                    post_stack: camera_post_refs(&c.post_stack, assets),
                     ortho_size: c.ortho_size,
                 }),
                 post_volume: None,
@@ -2247,6 +2272,13 @@ pub(crate) fn walk_nodes(
                     out.warnings.push(message);
                     GesCamera::default()
                 });
+                let limit = graphon_render::resources::MAX_POST_STACK_ENTRIES;
+                if g.post_stack.len() > limit {
+                    out.warnings.push(format!(
+                        "Камера «{name}»: сохранены все {} пост-эффектов, используются первые {limit}",
+                        g.post_stack.len()
+                    ));
+                }
                 out.cameras.push(SceneCameraNode {
                     id,
                     name,
@@ -2263,6 +2295,7 @@ pub(crate) fn walk_nodes(
                     speed: g.speed,
                     sensitivity: g.sensitivity,
                     projection: g.projection,
+                    post_stack: camera_post_refs(&g.post_stack, Some(reg)),
                     ortho_size: g.ortho_size,
                     active: g.active,
                     behavior_graph: n

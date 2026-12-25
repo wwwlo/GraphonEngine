@@ -2487,7 +2487,7 @@ pub(crate) fn asset_context_menu(
         if matches!(kind, AssetKind::ShaderGraph | AssetKind::ShaderCode)
             && ui
                 .add_enabled(
-                    !world.playing && !session.sequence_editor.preview && world.post_graph_uids.len() < graphon_render::resources::SG_POST_PARAM_PAGES,
+                    !world.playing && !session.sequence_editor.preview && world.post_graph_uids.len() < graphon_render::resources::MAX_POST_STACK_ENTRIES,
                     egui::Button::new("В цепочку пост-эффектов"),
                 )
                 .on_disabled_hover_text("Недоступно в Play, в предпросмотре или при заполненной цепочке.")

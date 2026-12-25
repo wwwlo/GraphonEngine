@@ -476,12 +476,21 @@ pub struct SceneGroup {
     pub spline: Option<SceneSpline>,
 }
 
+/// One authored effect instance. Its reference and named overrides survive missing assets.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CameraPostEntry {
+    pub graph: GesRef,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, SgParamValue>,
+}
+
 /// Камера сцены (этап 21a): позиция + Эйлеров поворот (YXZ) — куда смотрит
 /// Play. Параметры проекции и флаг «летящей» камеры (поведение Play —
 /// WASD+мышь). С этапа 35a поза — ЛОКАЛЬНАЯ: parent — объект/пустышка
 /// (камера — лист иерархии, как у Unity/Unigine), у корней local = мировой.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneCameraNode {
+    pub post_stack: Vec<CameraPostEntry>,
     pub id: u64,
     pub name: String,
 
@@ -2847,6 +2856,8 @@ pub enum CamProjection {
 /// в transform ноды. fov — вертикальный, градусы.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct GesCamera {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub post_stack: Vec<CameraPostEntry>,
     #[serde(default = "default_cam_fov")]
     pub fov: f32,
     #[serde(default = "default_cam_near")]
@@ -2879,6 +2890,7 @@ pub struct GesCamera {
 impl Default for GesCamera {
     fn default() -> Self {
         Self {
+            post_stack: Vec::new(),
             fov: default_cam_fov(),
             near: default_cam_near(),
             far: default_cam_far(),

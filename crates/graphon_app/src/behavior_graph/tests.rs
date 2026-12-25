@@ -9947,6 +9947,7 @@ fn camera_tick_interval_throttles_and_gets_events() {
         speed: 6.0,
         sensitivity: 2.2,
         projection: crate::scene::CamProjection::Perspective,
+        post_stack: Vec::new(),
         ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
         active: true,
         behavior_graph: Vec::new(),

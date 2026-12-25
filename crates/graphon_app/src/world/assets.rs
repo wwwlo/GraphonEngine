@@ -269,6 +269,7 @@ impl World {
         self.asset_db = crate::asset_db::AssetDatabase::scan(std::path::Path::new(
             crate::asset_ids::ASSETS_ROOT,
         ));
+        self.refresh_camera_post_assets();
     }
 
     /// Обновление записи ассета в базе (вотчер: изменился один файл) —
@@ -294,6 +295,60 @@ impl World {
 
     /// Вариант с явным корнем (тесты используют временный каталог).
     pub fn reimport_asset_in(&mut self, root: &std::path::Path, rel: &str) -> Result<(), String> {
+        let shader = rel.ends_with(".gsg") || rel.ends_with(".wgsl");
+        let previous = shader
+            .then(|| {
+                self.shader_uid_of(rel)
+                    .or_else(|| self.shader_code_uid_of(rel))
+            })
+            .flatten();
+        let result = self.reimport_asset_content(root, rel);
+        if shader {
+            if let Some(uid) = previous {
+                let file = root.join(rel);
+                let actual = crate::asset_ids::global_uid_of(&file)
+                    .or_else(|| crate::asset_ids::read_meta(&file).map(|meta| meta.uid));
+                if result.is_err() || actual != Some(uid) {
+                    self.camera_post_unavailable.insert(uid);
+                }
+            }
+        }
+        let texture =
+            crate::asset_ids::meta_kind_of(rel) == Some(crate::asset_ids::MetaKind::Texture);
+        if result.is_ok() && (shader || texture) {
+            // A missing camera graph or a texture override can first arrive via
+            // a single Changed event (without a structural rescan).
+            let key = super::graphs::graph_rel_key(rel);
+            let affected: Vec<_> = self
+                .cameras
+                .iter()
+                .flat_map(|c| {
+                    c.post_stack
+                        .iter()
+                        .take(graphon_render::resources::MAX_POST_STACK_ENTRIES)
+                })
+                .filter(|e| {
+                    if shader {
+                        super::graphs::graph_rel_key(
+                            self.assets.path_of(e.graph.uid).unwrap_or(&e.graph.path),
+                        ) == key
+                    } else {
+                        e.params.values().any(|v| {
+                            matches!(v, graphon_render::shader_graph::SgParamValue::Texture(t)
+                        if super::graphs::graph_rel_key(&t.path) == key)
+                        })
+                    }
+                })
+                .cloned()
+                .collect();
+            for entry in &affected {
+                self.preload_camera_post_stack(std::slice::from_ref(entry));
+            }
+        }
+        result
+    }
+
+    fn reimport_asset_content(&mut self, root: &std::path::Path, rel: &str) -> Result<(), String> {
         let path = root.join(rel);
         if !path.is_file() {
             return Err(format!("реимпорт {rel}: файла нет на диске"));
@@ -357,7 +412,12 @@ impl World {
                     self.load_shader_graph(&gsg_rel)
                         .map(|_| ())
                         .map_err(|e| format!("реимпорт {rel}: {e}"))?;
-                } else if self.shader_code_uid_of(rel).is_some() {
+                }
+                let wanted_by_camera = self.cameras.iter().flat_map(|c| &c.post_stack).any(|e| {
+                    let path = self.assets.path_of(e.graph.uid).unwrap_or(&e.graph.path);
+                    super::graphs::graph_rel_key(path) == super::graphs::graph_rel_key(rel)
+                });
+                if self.shader_code_uid_of(rel).is_some() || wanted_by_camera {
                     self.load_shader_code(rel)
                         .map(|_| ())
                         .map_err(|e| format!("реимпорт {rel}: {e}"))?;

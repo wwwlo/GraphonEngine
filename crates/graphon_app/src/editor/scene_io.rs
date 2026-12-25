@@ -738,6 +738,57 @@ mod tests {
     use crate::world::World;
 
     #[test]
+    fn camera_post_stack_duplicate_delete_undo_save_as_preserves_original() {
+        use crate::scene::{CameraPostEntry, GesRef};
+        use graphon_render::shader_graph::SgParamValue;
+        let temp = std::env::temp_dir().join(format!(
+            "graphon-camera-save-{}",
+            crate::scene::new_scene_id()
+        ));
+        std::fs::create_dir_all(&temp).unwrap();
+        let paths = ["source.ges", "copy.ges"].map(|p| temp.join(p).to_str().unwrap().to_owned());
+        let [source, copy] = &paths;
+        let mut scene = SceneData::empty();
+        let mut cam = crate::scene::tests::scene_with_camera().cameras.remove(0);
+        let ref0 = CameraPostEntry {
+            graph: GesRef {
+                uid: 9192,
+                path: "fx/absent.gsg".into(),
+            },
+            params: std::collections::BTreeMap::from([("gain".into(), SgParamValue::Scalar(2.5))]),
+        };
+        cam.post_stack = vec![ref0.clone()];
+        scene.cameras.push(cam);
+        scene.save_ges(source, None).unwrap();
+        let pristine = std::fs::read(source).unwrap();
+        let mut world = World::from_scene(&scene);
+        let mut session = test_session();
+        session.reset_scenes(source.to_owned(), &scene, &world);
+        session.select_entity_slot(&mut world, crate::world::EntitySlot::Camera(0));
+        session.duplicate_selected(&mut world);
+        assert_eq!(world.cameras.len(), 2);
+        let duplicate = world.cameras[1].id;
+        assert_ne!(duplicate, world.cameras[0].id);
+        assert_eq!(world.cameras[1].post_stack, vec![ref0.clone()]);
+        world.cameras[1].post_stack[0]
+            .params
+            .insert("gain".into(), SgParamValue::Scalar(4.0));
+        let edited = world.cameras[1].post_stack.clone();
+        session.delete_selected(&mut world);
+        assert_eq!(world.cameras.len(), 1);
+        session.undo(&mut world);
+        assert_eq!(world.cameras[1].id, duplicate);
+        assert_eq!(world.cameras[1].post_stack, edited);
+        assert!(session.save_scene_as_path(&mut world, copy));
+        assert_eq!(std::fs::read(source).unwrap(), pristine);
+        let restored = SceneData::load(copy, &crate::asset_ids::AssetRegistry::empty()).unwrap();
+        assert_eq!(restored.cameras.len(), 2);
+        assert_eq!(restored.cameras[0].post_stack, vec![ref0]);
+        assert_eq!(restored.cameras[1].post_stack, edited);
+        let _ = std::fs::remove_dir_all(temp);
+    }
+
+    #[test]
     fn post_order_isolated_across_ctrl_s_save_as_and_additive_tabs() {
         use graphon_render::snapshot::{PostEffect, PostEffectOrder};
         let custom = PostEffectOrder::from_effects([PostEffect::Exposure, PostEffect::DepthOfField]);

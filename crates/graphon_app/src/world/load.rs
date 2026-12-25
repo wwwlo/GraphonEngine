@@ -696,6 +696,7 @@ impl World {
             shader_functions: HashMap::new(),
             shader_function_paths: HashMap::new(),
             post_graph_uids: Vec::new(),
+            camera_post_unavailable: Default::default(),
             post_sg_params: HashMap::new(),
             compute_graph_uids: Vec::new(),
             compute_sg_params: HashMap::new(),
@@ -1369,6 +1370,9 @@ impl World {
         }
         // Пост-цепочка сцены (SG7c): только пост-графы, кривые пути — warn.
         world.apply_post_chain(&scene.post_graphs);
+        for camera in &scene.cameras {
+            world.preload_camera_post_stack(&camera.post_stack);
+        }
         // Пост-параметры (SG9): rel-ключ («assets/…») → uid цепочки.
         // SG16: ключ может быть и рукописным .wgsl — ищем в обоих картах.
         for (key, params) in &scene.post_params {

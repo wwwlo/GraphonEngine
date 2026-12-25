@@ -974,6 +974,11 @@ impl App {
                                 reimport_ok = false;
                             }
                         }
+                        if gone && (rel.ends_with(".gsg") || rel.ends_with(".wgsl")) {
+                            if let Some(uid) = sg_uid.or_else(|| self.world.shader_code_uid_of(&rel)) {
+                                self.world.camera_post_unavailable.insert(uid);
+                            }
+                        }
                         // Карта ввода .geim: мир её не кэширует (данные) —
                         // менеджер перечитает эффективную карту со следующего
                         // кадра Play/синка.

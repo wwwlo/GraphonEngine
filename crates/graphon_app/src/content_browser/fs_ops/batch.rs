@@ -580,8 +580,19 @@ fn rewrite_yaml(
         Value::Mapping(map) => {
             let uid_key = Value::String("uid".into());
             let path_value = Value::String("path".into());
-            let typed = map.contains_key(&uid_key) || (recognized && map.contains_key(&path_value));
+            let typed = field != "@camera-params"
+                && (map.contains_key(&uid_key) || (recognized && map.contains_key(&path_value)));
             if typed {
+                if field == "@camera-graph" {
+                    // A missing camera UID must survive the operation. In particular,
+                    // a copied walk must not bind it to a new occupant at the stale path.
+                    if let Some(uid) = map.get(&uid_key).and_then(Value::as_u64).filter(|&uid| uid != 0) {
+                        if refs.registry.path_of(uid).is_none() && !refs.by_uid.contains_key(&uid) {
+                            *handled_external = true;
+                            return Ok(false);
+                        }
+                    }
+                }
                 let is_asset_wrapper = recognized || map.contains_key(&path_value);
                 changed |= refs.rewrite_typed_ref(map, is_asset_wrapper, handled_external)?;
             }
@@ -592,19 +603,20 @@ fn rewrite_yaml(
                 if keys_are_assets {
                     changed |=
                         rewrite_yaml(&mut key, refs, extension, field, true, handled_external)?;
-                } else if key
+                } else if field != "@camera-params" && key
                     .as_str()
                     .is_some_and(|k| refs.member(&split_ref(k).1).is_some())
                 {
                     return Err(format!("Неизвестный ключ ссылки: {key_name}"));
                 }
                 if !(typed && matches!(key_name.as_str(), "uid" | "path")) {
+                    let (child, recognized) = camera_ref_field(extension, field, &key_name);
                     changed |= rewrite_yaml(
                         &mut item,
                         refs,
                         extension,
-                        &key_name,
-                        is_ref_field(&key_name),
+                        child,
+                        recognized,
                         handled_external,
                     )?;
                 }

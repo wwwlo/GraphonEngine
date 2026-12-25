@@ -964,6 +964,7 @@ scatter:
             speed: 8.0,
             sensitivity: 3.0,
             projection: CamProjection::Perspective,
+            post_stack: Vec::new(),
             ortho_size: DEFAULT_CAM_ORTHO_SIZE,
             active: false,
             behavior_graph: Vec::new(),
@@ -971,6 +972,34 @@ scatter:
             canvas: None,
         });
         s
+    }
+
+    #[test]
+    fn camera_post_stack_roundtrips_uid_path_params_and_missing_slots() {
+        let mut scene = scene_with_camera();
+        let old = scene.to_ges_string(None).unwrap();
+        assert!(!old.contains("post_stack:"));
+        let empty = AssetRegistry::empty();
+        assert!(SceneData::from_ges_str(&old, &empty).unwrap().cameras[0]
+            .post_stack
+            .is_empty());
+
+        let unresolved = CameraPostEntry {
+            graph: GesRef {
+                uid: 9191,
+                path: "fx/absent.gsg".into(),
+            },
+            params: BTreeMap::from([("gain".into(), SgParamValue::Scalar(2.5))]),
+        };
+        let limit = graphon_render::resources::MAX_POST_STACK_ENTRIES;
+        scene.cameras[0].post_stack = vec![unresolved.clone(); limit + 1];
+        let text = scene.to_ges_string(None).unwrap();
+        let loaded = SceneData::from_ges_str(&text, &empty).unwrap();
+        assert_eq!(loaded.cameras, scene.cameras);
+        assert!(loaded.warnings.iter().any(|w| w.contains("пост-эффектов")));
+        let node = loaded.to_cameras().pop().unwrap();
+        assert_eq!(author_camera(&node).post_stack, vec![unresolved; limit + 1]);
+        assert_eq!(loaded.to_ges_string(None).unwrap(), text);
     }
 
     /// Камера переживает round-trip GES → строка → GES без изменений
@@ -1007,6 +1036,7 @@ scatter:
             speed: DEFAULT_CAM_SPEED,
             sensitivity: DEFAULT_CAM_SENSITIVITY,
             projection: CamProjection::Perspective,
+            post_stack: Vec::new(),
             ortho_size: DEFAULT_CAM_ORTHO_SIZE,
             active: false,
             behavior_graph: Vec::new(),
@@ -1041,6 +1071,7 @@ scatter:
             speed: DEFAULT_CAM_SPEED,
             sensitivity: DEFAULT_CAM_SENSITIVITY,
             projection: CamProjection::Orthographic,
+            post_stack: Vec::new(),
             ortho_size: 12.5,
             active: false,
             behavior_graph: Vec::new(),

@@ -781,6 +781,7 @@ pub struct PhysicsJoint {
 /// В файл пишется нодой kind: camera (scene::SceneCameraNode).
 #[derive(Clone, PartialEq, Debug)]
 pub struct CameraNode {
+    pub post_stack: Vec<crate::scene::CameraPostEntry>,
     /// Стабильный идентификатор сущности (из файла сцены / new_uid).
     pub id: u64,
     pub name: String,
@@ -1829,6 +1830,9 @@ pub struct World {
     /// Пост-графы кадра (SG4): упорядоченный список uid (сцена SG7c,
     /// смоук — GRAPHON_POST_GRAPH=путь, повторяется = несколько в цепочке).
     pub post_graph_uids: Vec<u64>,
+    /// Assets removed or rejected by hot reload are not valid camera passes.
+    /// Other consumers can retain their last valid material until repaired.
+    pub(crate) camera_post_unavailable: std::collections::HashSet<u64>,
     /// Стек compute-графов сцены (SG15): uid в порядке применения; непустой
     /// стек заменяет built-in GTAO (passes/sg_compute.rs).
     pub compute_graph_uids: Vec<u64>,

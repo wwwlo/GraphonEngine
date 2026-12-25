@@ -68,6 +68,17 @@ pub(crate) fn inspect_camera(
     ci: usize,
     session: &mut EditorSession,
 ) {
+    let Some(id) = world.cameras.get(ci).map(|c| c.id) else { return };
+    inspect_camera_properties(ui, world, ci, session);
+    super::camera_post::controls(ui, world, session, id);
+}
+
+fn inspect_camera_properties(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    ci: usize,
+    session: &mut EditorSession,
+) {
     let Some(c) = world.cameras.get(ci) else {
         return;
     };

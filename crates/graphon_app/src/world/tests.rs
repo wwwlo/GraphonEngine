@@ -832,6 +832,9 @@ fn sky_graph_enters_snapshot_only_in_graph_mode() {
     assert!(snap.sky_graph.is_none(), "обратно: графа в кадре нет");
 }
 
+#[path = "camera_post_tests.rs"]
+mod camera_post_tests;
+
 /// Сцена с летящей камерой (этап 21): id 100, поза (2, 1.7, 5), yaw 0.5.
 fn scene_with_camera() -> SceneData {
     let mut s = SceneData::demo();
@@ -851,6 +854,7 @@ fn scene_with_camera() -> SceneData {
         speed: 8.0,
         sensitivity: 3.0,
         projection: crate::scene::CamProjection::Perspective,
+        post_stack: Vec::new(),
         ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
         active: false,
         behavior_graph: Vec::new(),
@@ -2460,6 +2464,7 @@ fn fps_camera_uses_parent_and_crouch_state() {
         speed: 6.0,
         sensitivity: 2.2,
         projection: crate::scene::CamProjection::Perspective,
+        post_stack: Vec::new(),
         ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
         active: true,
         behavior_graph: vec![10, 11],
@@ -2710,6 +2715,7 @@ fn fps_render_interpolation_smooths_walk_and_follow_camera() {
             speed: 0.0,
             sensitivity: 2.2,
             projection: crate::scene::CamProjection::Perspective,
+            post_stack: Vec::new(),
             ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
             active: true,
             behavior_graph: Vec::new(),
@@ -3023,6 +3029,7 @@ fn frame_and_fixed_events_are_delivered_once() {
         speed: 0.0,
         sensitivity: 2.2,
         projection: crate::scene::CamProjection::Perspective,
+        post_stack: Vec::new(),
         ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
         active: false,
         behavior_graph: Vec::new(),
@@ -3092,6 +3099,7 @@ fn behavior_follow_camera_drives_play_cam() {
         speed: 6.0,
         sensitivity: 2.2,
         projection: crate::scene::CamProjection::Perspective,
+        post_stack: Vec::new(),
         ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
         active: false,
         behavior_graph: Vec::new(),
@@ -3210,6 +3218,7 @@ fn play_manual_look_survives_camera_scripts() {
         speed: 6.0,
         sensitivity: 2.2,
         projection: crate::scene::CamProjection::Perspective,
+        post_stack: Vec::new(),
         ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
         active: false,
         behavior_graph: Vec::new(),
@@ -3424,6 +3433,7 @@ fn camera_can_be_parent_v2() {
         speed: 6.0,
         sensitivity: 2.2,
         projection: crate::scene::CamProjection::Perspective,
+        post_stack: Vec::new(),
         ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
         active: false,
         behavior_graph: Vec::new(),
@@ -3543,6 +3553,7 @@ fn active_camera_selection_and_exclusive_flag() {
         speed: 6.0,
         sensitivity: 2.2,
         projection: crate::scene::CamProjection::Perspective,
+        post_stack: Vec::new(),
         ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
         active: true,
         behavior_graph: Vec::new(),
