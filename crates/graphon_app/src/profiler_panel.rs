@@ -8,6 +8,7 @@
 //! Горячий путь — без аллокаций: сэмпл — фиксированный массив под стадии
 //! ([`MAX_STAGES`]), история — кольцевой буфер с выделенной ёмкостью.
 
+mod frame_table;
 pub(crate) mod ui_layout;
 mod webray_csv;
 use graphon_render::render_graph::FrameReport;
@@ -263,6 +264,13 @@ impl ProfilerHistory {
         (old..new).map(move |i| &self.samples[i % cap])
     }
 
+    /// Offset zero is the newest row; independent of ring wrap and resizing.
+    fn newest_at(&self, offset: usize) -> Option<&FrameSample> {
+        if offset >= self.len { return None; }
+        let n = self.samples.len();
+        self.samples.get((self.head + n - 1 - offset) % n)
+    }
+
     /// Новейший сэмпл.
     pub fn latest(&self) -> Option<&FrameSample> {
         self.iter().next_back()
@@ -334,6 +342,10 @@ pub struct PanelState {
     /// None — следовать за последним кадром. Храним frame_index, а не смещение
     /// в кольце: кольцо перезаписывается, выбор должен пережить это.
     pub selected_frame: Option<u64>,
+    selected_stream: Option<u64>,
+    /// Alternative to the charts; shares capture, export and selected source frame.
+    show_frame_table: bool,
+    reveal_frame_table_selection: bool,
     /// GPU-таймстампы доступны на устройстве (TIMESTAMP_QUERY): включает
     /// галку «GPU». Пишет сторона gfx при создании устройства (этап 3.1).
     pub gpu_supported: bool,
@@ -362,6 +374,9 @@ impl Default for PanelState {
             export_request: false,
             selected_stage: None,
             selected_frame: None,
+            selected_stream: None,
+            show_frame_table: false,
+            reveal_frame_table_selection: false,
             gpu_supported: false,
             history: ProfilerHistory::new(HISTORY_WINDOWS[1]),
             last_report: None,
@@ -425,30 +440,48 @@ impl PanelState {
     /// протух после переполнения кольца или не задан).
     pub fn viewed_sample(&self) -> Option<(&FrameSample, bool)> {
         let latest = self.history.latest()?;
-        match self.selected_frame {
-            Some(f) => match self.history.iter().rev().find(|s| s.frame_index == f) {
-                Some(s) => Some((s, true)),
-                None => Some((latest, false)),
-            },
-            None => Some((latest, false)),
+        Some(self.selected_sample().map_or((latest, false), |s| (s, true)))
+    }
+
+    fn selected_sample(&self) -> Option<&FrameSample> {
+        let frame = self.selected_frame?;
+        if let Some(stream) = self.selected_stream {
+            self.history.source_slots.get(&(stream, frame))
+                .and_then(|&slot| self.history.samples.get(slot))
+        } else {
+            // Compatibility for callers setting selected_frame directly.
+            self.history.iter().rev().find(|s| s.frame_index == frame)
         }
     }
 
-    /// Тогл выбора кадра: тот же frame_index снимает выбор, иной — переключает.
-    pub fn toggle_frame(&mut self, frame_index: u64) {
-        self.selected_frame = if self.selected_frame == Some(frame_index) {
-            None
-        } else {
-            Some(frame_index)
-        };
+    fn clear_frame_selection(&mut self) {
+        self.selected_frame = None;
+        self.selected_stream = None;
     }
 
-    /// Снятие выбора, если frame_index выпал из кольца истории.
+    fn toggle_source(&mut self, stream: u64, frame: u64) {
+        if self.selected_frame == Some(frame) && self.selected_stream.is_none_or(|s| s == stream) {
+            self.clear_frame_selection();
+        } else {
+            self.selected_frame = Some(frame);
+            self.selected_stream = Some(stream);
+        }
+    }
+
+    /// Public frame-only API chooses the newest matching stream.
+    pub fn toggle_frame(&mut self, frame_index: u64) {
+        let stream = self.history.iter().rev().find(|s| s.frame_index == frame_index)
+            .map(|s| s.profiler_stream_id);
+        if let Some(source) = stream {
+            self.toggle_source(source, frame_index);
+        } else {
+            self.clear_frame_selection();
+        }
+    }
+
     pub fn prune_stale_selection(&mut self) {
-        if let Some(f) = self.selected_frame {
-            if !self.history.iter().any(|s| s.frame_index == f) {
-                self.selected_frame = None;
-            }
+        if self.selected_frame.is_some() && self.selected_sample().is_none() {
+            self.clear_frame_selection();
         }
     }
 }
@@ -486,12 +519,26 @@ pub fn panel_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
 /// Тело над обнажённым стейтом панели: смоук (src/bin/profiler_smoke.rs)
 /// гоняет его без полной EditorSession.
 pub fn panel_body(ui: &mut egui::Ui, panel: &mut PanelState) {
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| profiler_body_ui(ui, panel));
+    // The frame table owns both scroll axes. Keep the existing, independently
+    // scrollable charts outside that widget, including on narrow floating hosts.
+    if panel.show_frame_table {
+        profiler_controls_ui(ui, panel);
+        if panel.show_frame_table {
+            frame_table::show(ui, panel);
+        }
+    } else {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                profiler_controls_ui(ui, panel);
+                if !panel.show_frame_table {
+                    profiler_charts_ui(ui, panel);
+                }
+            });
+    }
 }
 
-fn profiler_body_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
+fn profiler_controls_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
     // GPU-тайминги: доступность — от устройства (рендер-поток пишет статик
     // при создании); Unknown (смоук без Gfx) — флаги не трогаем. Сам флаг
     // записи таймстампов — на рендер-поток (атомик, читается каждый кадр).
@@ -512,6 +559,8 @@ fn profiler_body_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
     panel.prune_stale_selection();
     // ── Тулбар: захват, длина истории, ряды, GPU, бюджет ──
     ui.horizontal_wrapped(|ui| {
+        // Keep the mode switch on the existing toolbar row at the default float width.
+        ui.spacing_mut().item_spacing.x = 3.0;
         let cap = panel.capture;
         if ui
             .button(if cap {
@@ -538,13 +587,23 @@ fn profiler_body_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
                 .clicked()
             {
                 panel.window = w;
+                panel.history.set_capacity(w);
+                panel.prune_stale_selection();
             }
+        }
+        let switch = if panel.show_frame_table { "Графики" } else { "Таблица кадров" };
+        if ui.small_button(switch).on_hover_text("Переключить представление захваченной истории").clicked() {
+            panel.show_frame_table = !panel.show_frame_table;
+            panel.reveal_frame_table_selection = panel.show_frame_table;
+            ui.ctx().request_repaint();
         }
     });
     ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut panel.show_ui, "UI");
-        ui.checkbox(&mut panel.show_encode, "Encode");
-        ui.checkbox(&mut panel.show_present_wait, "Ожидание");
+        if !panel.show_frame_table {
+            ui.checkbox(&mut panel.show_ui, "UI");
+            ui.checkbox(&mut panel.show_encode, "Encode");
+            ui.checkbox(&mut panel.show_present_wait, "Ожидание");
+        }
         let gpu_supported = panel.gpu_supported;
         ui.add_enabled(
             gpu_supported,
@@ -555,6 +614,7 @@ fn profiler_body_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
         } else {
             "GPU не поддерживает TIMESTAMP_QUERY"
         });
+        if panel.show_frame_table { return; }
         ui.checkbox(&mut panel.budget_line, "Бюджет");
         if panel.budget_line {
             let mut budget = panel.budget_ms;
@@ -571,6 +631,9 @@ fn profiler_body_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
             }
         }
     });
+}
+
+fn profiler_charts_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
     // Легенда рядов.
     ui.horizontal_wrapped(|ui| {
         let legend = |ui: &mut egui::Ui, on: bool, color: egui::Color32, text: &str| {
@@ -845,7 +908,7 @@ fn structure_chart(ui: &mut egui::Ui, panel: &mut PanelState) {
             );
             y -= h;
         }
-        if selected_frame == Some(s.frame_index) {
+        if selected_frame == Some(s.frame_index) && panel.selected_stream.is_none_or(|id| id == s.profiler_stream_id) {
             painter.rect_stroke(
                 egui::Rect::from_min_max(
                     egui::pos2(x - 1.0, rect.top()),
@@ -866,10 +929,10 @@ fn structure_chart(ui: &mut egui::Ui, panel: &mut PanelState) {
         .filter(|p| rect.contains(*p))
         .and_then(|pos| {
             let from_right = ((rect.right() - pos.x) / slot) as usize;
-            samples.iter().rev().nth(from_right).map(|s| s.frame_index)
+            samples.iter().rev().nth(from_right).map(|s| (s.profiler_stream_id, s.frame_index))
         });
-    if let Some(f) = clicked_frame {
-        panel.toggle_frame(f);
+    if let Some((stream, frame)) = clicked_frame {
+        panel.toggle_source(stream, frame);
     }
     // Ховер: кадр под курсором и его разбивка.
     let (hover_ui, hover_encode, hover_wait, hover_gpu) = (
@@ -964,7 +1027,7 @@ fn frame_time_chart(ui: &mut egui::Ui, panel: &mut PanelState) {
     ));
     // Маркер выбранного кадра.
     if let Some(f) = panel.selected_frame {
-        if let Some(i) = samples.iter().position(|s| s.frame_index == f) {
+        if let Some(i) = samples.iter().position(|s| s.frame_index == f && panel.selected_stream.is_none_or(|id| id == s.profiler_stream_id)) {
             painter.circle(
                 points[i],
                 3.5,
@@ -994,10 +1057,11 @@ fn frame_time_chart(ui: &mut egui::Ui, panel: &mut PanelState) {
         .filter(|p| rect.contains(*p))
         .map(|pos| {
             let t = (pos.x - rect.left()) / rect.width().max(1.0) * (n - 1) as f32;
-            samples[t.round().clamp(0.0, (n - 1) as f32) as usize].frame_index
+            let s = samples[t.round().clamp(0.0, (n - 1) as f32) as usize];
+            (s.profiler_stream_id, s.frame_index)
         });
-    if let Some(f) = clicked_frame {
-        panel.toggle_frame(f);
+    if let Some((stream, frame)) = clicked_frame {
+        panel.toggle_source(stream, frame);
     }
 }
 
@@ -1166,7 +1230,7 @@ fn stage_bars_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
                 .on_hover_text("Снова показывать последний кадр")
                 .clicked()
         {
-            panel.selected_frame = None;
+            panel.clear_frame_selection();
         }
     });
     // Разбивка просматриваемого кадра (источники столбиков графика 1).
@@ -1281,7 +1345,7 @@ fn stage_bars_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
     let is_last = panel
         .last_report
         .as_ref()
-        .is_some_and(|r| r.frame_index == sample.frame_index);
+        .is_some_and(|r| (r.profiler_stream_id, r.frame_index) == (sample.profiler_stream_id, sample.frame_index));
     let detail = if is_last {
         panel.last_report.as_ref().and_then(|r| {
             r.stage(sel).map(|s| {
@@ -2624,6 +2688,18 @@ mod tests {
         assert_eq!(empty.lines().count(), 1);
     }
 
+    #[test]
+    fn history_table_is_reachable_from_profiler_panel() {
+        let mut session = crate::editor::test_session();
+        session.profiler_open = true;
+        session.profiler_docked = true;
+        feed_history_n(&mut session, 16);
+        let ctx = egui::Context::default();
+        run_panel(&ctx, &mut session, false);
+        let labels = run_panel(&ctx, &mut session, false);
+        assert!(labels.iter().any(|label| label == "Таблица кадров"),
+            "frame table entry missing in the actual profiler toolbar");
+    }
     /// E2E выбора кадра: клик по области графика «Структура кадра» выбирает
     /// кадр под курсором, повторный клик туда же снимает выбор (тогл).
     /// Хит-тест egui идёт по виджетам прошлого кадра — прогоняем прогрев.

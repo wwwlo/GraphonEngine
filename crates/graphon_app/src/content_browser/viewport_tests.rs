@@ -4,6 +4,8 @@ use std::time::Instant;
 #[derive(Default)]
 pub(super) struct Probe {
     pub(super) full_layout: bool,
+    pub(super) legacy_details: bool,
+    pub(super) detail_cells: usize,
     pub(super) tiles: usize,
     pub(super) tree_rows: usize,
     pub(super) last_triangle: Option<(String, Rect)>,
@@ -60,6 +62,7 @@ impl Harness {
     fn paint(&mut self, events: Vec<egui::Event>, modifiers: egui::Modifiers) -> egui::FullOutput {
         self.frames += 1;
         self.session.browser.viewport_probe.tiles = 0;
+        self.session.browser.viewport_probe.detail_cells = 0;
         self.session.browser.viewport_probe.tree_rows = 0;
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.screen)),
@@ -281,12 +284,13 @@ fn tree_virtualization_hides_collapsed_descendants_and_keeps_rename_visible() {
             assert_eq!(folder, "D0999");
             h.click(tri.center(), egui::Modifiers::NONE);
             h.idle();
-            assert!(h
-                .session
-                .browser
-                .tree_order
-                .iter()
-                .any(|d| d == "D0999/child"));
+            assert!(
+                h.session
+                    .browser
+                    .tree_order
+                    .iter()
+                    .any(|d| d == "D0999/child")
+            );
             // Inline rename keeps the real widget, not a painted mock. Escape
             // must cancel the edit without trying to rename a synthetic path.
             h.session.browser.editing = Some(folder.clone());
@@ -349,24 +353,27 @@ fn hidden_texture_does_not_create_preview_work_and_lod_order_remains_complete() 
         assert!(h.session.browser.pending_previews.is_empty());
     }
 
-    assert!(h
-        .session
-        .browser
-        .order
-        .contains(&format!("file:{rel}#Tree_LOD0")));
-    assert!(!h
-        .session
-        .browser
-        .order
-        .contains(&format!("file:{rel}#Tree_LOD1")));
+    assert!(
+        h.session
+            .browser
+            .order
+            .contains(&format!("file:{rel}#Tree_LOD0"))
+    );
+    assert!(
+        !h.session
+            .browser
+            .order
+            .contains(&format!("file:{rel}#Tree_LOD1"))
+    );
     h.session.browser.lod_expanded.insert(format!("{rel}#Tree"));
     h.session.browser.tile_slots = None;
     h.idle();
-    assert!(h
-        .session
-        .browser
-        .order
-        .contains(&format!("file:{rel}#Tree_LOD1")));
+    assert!(
+        h.session
+            .browser
+            .order
+            .contains(&format!("file:{rel}#Tree_LOD1"))
+    );
 }
 
 #[test]
@@ -397,8 +404,205 @@ fn bench_real_asset_browser_viewport() {
             samples.sort_by(f64::total_cmp);
             let q = |p: usize| samples[(p * samples.len()).div_ceil(100) - 1];
             let h = if arm == 0 { &old } else { &new };
-            println!("asset_browser n={n} layout={} frames={} tiles={} p50_ms={:.4} p95_ms={:.4} p99_ms={:.4}",
-                  ["full","viewport"][arm],samples.len(),h.session.browser.viewport_probe.tiles,q(50),q(95),q(99));
+            println!(
+                "asset_browser n={n} layout={} frames={} tiles={} p50_ms={:.4} p95_ms={:.4} p99_ms={:.4}",
+                ["full", "viewport"][arm],
+                samples.len(),
+                h.session.browser.viewport_probe.tiles,
+                q(50),
+                q(95),
+                q(99)
+            );
+        }
+    }
+}
+
+fn narrow_details(count: usize, dock: bool, zoom: f32) -> Harness {
+    let mut h = Harness::new(count, dock, zoom, ViewMode::Details);
+    h.screen = vec2(820.0, 900.0);
+    h.session.capture_float_rect(
+        "Ассеты",
+        Rect::from_min_size(egui::pos2(14.0, 24.0), vec2(760.0, 620.0)),
+    );
+    h
+}
+
+fn horizontal_wheel(h: &mut Harness, p: Pos2) -> egui::FullOutput {
+    let mut frame = h.idle();
+    for _ in 0..10 {
+        frame = h.paint(
+            vec![
+                egui::Event::PointerMoved(p),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    phase: egui::TouchPhase::Move,
+                    delta: vec2(-600.0, 0.0),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            egui::Modifiers::NONE,
+        );
+    }
+    frame
+}
+
+#[test]
+fn first_switch_to_details_does_not_repeat_editor_layout() {
+    let mut h = Harness::new(1_000, true, 1.0, ViewMode::List);
+    for _ in 0..5 { h.idle(); }
+    h.session.browser.view = ViewMode::Details;
+    let first = h.idle();
+    assert_eq!(first.platform_output.num_completed_passes, 1);
+    assert!(label(&first, "QA00000.ges").is_some());
+}
+
+#[test]
+fn details_header_and_filename_survive_independent_scroll_axes() {
+    for dock in [true, false] {
+        for zoom in [1.0, 2.0] {
+            let mut h = narrow_details(10_000, dock, zoom);
+            for _ in 0..5 {
+                h.idle();
+            }
+            let top = h.idle();
+            let header = label(&top, "Имя").expect("visible name header before scrolling");
+            assert!(label(&top, "Тип").is_some());
+            let end = h.reveal("scenes/QA09999.ges");
+            let filename = label(&end, "QA09999.ges").expect("last asset after reveal");
+            let after = label(&end, "Имя").expect("pinned header after scrolling to row 9999");
+            assert!(
+                (after.y - header.y).abs() <= 1.0,
+                "header moved in {dock}/{zoom}"
+            );
+            let shifted = horizontal_wheel(&mut h, filename);
+            assert!(
+                label(&shifted, "Тип").is_none(),
+                "scrolling half did not move: {dock}/{zoom}"
+            );
+            let pinned = label(&shifted, "QA09999.ges").expect("name remained visible");
+            assert!((pinned.x - filename.x).abs() <= 0.1);
+            let path = label(&shifted, "scenes/QA09999.ges").expect("project-relative path");
+            h.session.browser.select_single("scenes/QA00000.ges");
+            h.click(path, egui::Modifiers::SHIFT);
+            assert_eq!(
+                h.session.browser.selected_extra.len(),
+                9999,
+                "metadata click {dock}/{zoom}"
+            );
+            assert!(h.session.browser.viewport_probe.detail_cells < 200);
+            assert!(h.session.browser.viewport_probe.tiles < 50);
+        }
+    }
+}
+
+#[test]
+fn details_metadata_and_pinned_cells_share_asset_actions() {
+    for dock in [false, true] {
+        for zoom in [1.0, 2.0] {
+            let mut h = narrow_details(0, dock, zoom);
+            let rel = "shaders/guard.gsf";
+            h.session.browser.listing = Some(
+                vec![AssetEntry::new(
+                    "guard.gsf".into(),
+                    rel.into(),
+                    AssetKind::ShaderFunction,
+                    None,
+                )]
+                .into(),
+            );
+            for _ in 0..5 {
+                h.idle();
+            }
+            let p = label(&h.idle(), "guard.gsf").unwrap();
+            let shifted = horizontal_wheel(&mut h, p);
+            let path = label(&shifted, rel).expect("scrollable metadata");
+            let pointer = |pos, button, pressed| egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            h.paint(
+                vec![
+                    egui::Event::PointerMoved(path),
+                    pointer(path, egui::PointerButton::Primary, true),
+                ],
+                egui::Modifiers::NONE,
+            );
+            h.paint(
+                vec![egui::Event::PointerMoved(path + vec2(22.0, 1.0))],
+                egui::Modifiers::NONE,
+            );
+            let drag = egui::DragAndDrop::payload::<DragAsset>(&h.ctx).expect("metadata drag");
+            assert_eq!(drag.rel, rel);
+            h.paint(
+                vec![pointer(path, egui::PointerButton::Primary, false)],
+                egui::Modifiers::NONE,
+            );
+            for _ in 0..24 {
+                h.idle();
+            }
+            h.click(p, egui::Modifiers::NONE);
+            h.click(p, egui::Modifiers::NONE);
+            assert!(h.session.shader_editor_open, "double-click pinned name");
+            assert_eq!(h.session.shader_editing.as_deref(), Some(rel));
+            h.paint(
+                vec![
+                    egui::Event::PointerMoved(path),
+                    pointer(path, egui::PointerButton::Secondary, true),
+                ],
+                egui::Modifiers::NONE,
+            );
+            h.paint(
+                vec![pointer(path, egui::PointerButton::Secondary, false)],
+                egui::Modifiers::NONE,
+            );
+            assert!(
+                label(&h.idle(), "★ В избранное").is_some(),
+                "metadata context menu {dock}/{zoom}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "matched old virtual rows vs egui_table, CPU only; run alone"]
+fn bench_details_table() {
+    for n in [1_000, 10_000, 100_000] {
+        let mut old = narrow_details(n, true, 1.0);
+        old.session.browser.viewport_probe.legacy_details = true;
+        let mut new = narrow_details(n, true, 1.0);
+        for _ in 0..12 {
+            old.idle();
+            new.idle();
+        }
+        let mut times = [Vec::new(), Vec::new()];
+        for pair in 0..150 {
+            for which in [pair % 2, 1 - pair % 2] {
+                let h = if which == 0 { &mut old } else { &mut new };
+                let begin = Instant::now();
+                drop(h.idle());
+                times[which].push(begin.elapsed().as_secs_f64() * 1000.);
+            }
+        }
+        for (i, samples) in times.iter_mut().enumerate() {
+            samples.sort_by(f64::total_cmp);
+            let q = |p: usize| samples[(p * samples.len()).div_ceil(100) - 1];
+            let h = if i == 0 { &old } else { &new };
+            let rows = h.session.browser.viewport_probe.tiles;
+            let cells = if i == 0 {
+                rows * 4
+            } else {
+                h.session.browser.viewport_probe.detail_cells
+            };
+            println!(
+                "details_table n={n} layout={} frames={} rows={rows} cells={cells} p50_ms={:.4} p95_ms={:.4} p99_ms={:.4}",
+                ["prior_virtual_rows", "egui_table"][i],
+                samples.len(),
+                q(50),
+                q(95),
+                q(99)
+            );
         }
     }
 }

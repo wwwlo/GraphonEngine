@@ -686,6 +686,7 @@ fn last_seg(rel: &str) -> &str {
 // === этап R7: механический вынос без изменения логики ===
 pub(crate) mod asset_ops;
 mod folder_ui;
+mod details_table;
 mod viewport;
 #[cfg(test)]
 mod viewport_tests;
@@ -1505,6 +1506,10 @@ fn browser_drop_zone_ui(_ui: &mut egui::Ui, panel_top: f32, session: &mut Editor
 /// Автопрокрутка дерева/сетки во время asset-drag. Верхний край получает
 /// положительную delta (контент вниз = скролл вверх), нижний — отрицательную.
 pub(crate) fn asset_drag_autoscroll(ui: &mut egui::Ui) {
+    asset_drag_autoscroll_in(ui, ui.clip_rect());
+}
+
+fn asset_drag_autoscroll_in(ui: &mut egui::Ui, rect: Rect) {
     if !egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx()) {
         return;
     }
@@ -1518,7 +1523,6 @@ pub(crate) fn asset_drag_autoscroll(ui: &mut egui::Ui) {
     let (Some(pointer), true) = (pointer, primary_down) else {
         return;
     };
-    let rect = ui.clip_rect();
     if !rect.contains(pointer) || rect.height() <= 0.0 {
         return;
     }
@@ -1681,219 +1685,222 @@ fn browser_body_ui(
     egui::CentralPanel::no_frame().show(ui, |ui| {
         let search_active = !session.browser.search.trim().is_empty();
         let cwd = session.browser.cwd.clone();
-        egui::ScrollArea::vertical()
-            .id_salt("cb_grid_scroll")
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                asset_drag_autoscroll(ui);
-                ui.add_space(4.0);
-                if session.browser.view == ViewMode::Details {
-                    details_header(ui);
+        let allow_background = !search_active && cwd != BUILTIN_REL && cwd != FAVORITES_REL;
+        let details = session.browser.view == ViewMode::Details;
+        #[cfg(test)]
+        let details = details && !session.browser.viewport_probe.legacy_details;
+        let empty = if details {
+            details_table::show(ui, world, session, previews)
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt("cb_grid_scroll")
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    asset_drag_autoscroll(ui);
+                    ui.add_space(4.0);
+                    #[cfg(test)]
+                    if session.browser.view == ViewMode::Details { details_header(ui); }
+                    viewport::grid_ui(ui, world, session, previews);
+                    allow_background.then(|| ui.allocate_response(ui.available_size(), Sense::click()))
+                }).inner
+        };
+        if let Some(bg) = empty.filter(|_| allow_background) {
+            folder_drop_target(ui, session, &bg, &cwd);
+            bg.context_menu(|ui| {
+                if ui.button("Открыть в проводнике").clicked() {
+                    reveal_in_explorer(session, &cwd);
+                    ui.close();
                 }
-                viewport::grid_ui(ui, world, session, previews);
-                // Пустое место под тайлами (ПКМ не по ассету/папке) — как у строк
-                // дерева: «Создать папку» в показанной директории. Виртуальные
-                // режимы (поиск, «Встроенные», «Избранное») дисковой папки
-                // не имеют — меню не получают.
-                if !search_active && cwd != BUILTIN_REL && cwd != FAVORITES_REL {
-                    let bg = ui.allocate_response(ui.available_size(), Sense::click());
-                    folder_drop_target(ui, session, &bg, &cwd);
-                    bg.context_menu(|ui| {
-                        if ui.button("Открыть в проводнике").clicked() {
-                            reveal_in_explorer(session, &cwd);
-                            ui.close();
-                        }
-                        paste_context_entry(ui, world, session, &cwd);
-                        if ui.button("Создать папку").clicked() {
-                            new_folder(session, &cwd);
-                            ui.close();
-                        }
-                        ui.menu_button("Создать → Текстура ▸", |ui| {
-                            if ui.button("Blue Noise").clicked() {
-                                session.blue_noise_generator =
-                                    Some(crate::blue_noise::ui::WindowState::open_with_prefs(
-                                        &cwd,
-                                        session.browser.settings.ui.blue_noise.as_ref(),
-                                    ));
-                                ui.close();
+                paste_context_entry(ui, world, session, &cwd);
+                if ui.button("Создать папку").clicked() {
+                    new_folder(session, &cwd);
+                    ui.close();
+                }
+                ui.menu_button("Создать → Текстура ▸", |ui| {
+                    if ui.button("Blue Noise").clicked() {
+                        session.blue_noise_generator =
+                            Some(crate::blue_noise::ui::WindowState::open_with_prefs(
+                                &cwd,
+                                session.browser.settings.ui.blue_noise.as_ref(),
+                            ));
+                        ui.close();
+                    }
+                });
+                ui.menu_button("Деформируемая физика ▸", |ui| {
+                    for (label, kind) in [
+                        ("Ткань (.gdf)", "cloth"),
+                        ("Мягкое тело (.gdf)", "soft_body"),
+                        ("Стержни / волосы (.gdf)", "rods"),
+                        ("Физический материал (.gdfm)", "material"),
+                    ] {
+                        if ui.button(label).clicked() {
+                            if let Err(error) = new_deformable_file(session, &cwd, kind) {
+                                log::error!("создание деформируемого ассета: {error}");
+                                session.add_toast(crate::toast::Kind::Error, error);
                             }
-                        });
-                        ui.menu_button("Деформируемая физика ▸", |ui| {
-                            for (label, kind) in [
-                                ("Ткань (.gdf)", "cloth"),
-                                ("Мягкое тело (.gdf)", "soft_body"),
-                                ("Стержни / волосы (.gdf)", "rods"),
-                                ("Физический материал (.gdfm)", "material"),
-                            ] {
-                                if ui.button(label).clicked() {
-                                    if let Err(error) = new_deformable_file(session, &cwd, kind) {
-                                        log::error!("создание деформируемого ассета: {error}");
-                                        session.add_toast(crate::toast::Kind::Error, error);
-                                    }
-                                    ui.close();
-                                }
-                            }
-                        });
-                        // Создать материал (Unity Create > Material):
-                        // одиночный .gmat со встроенным PBR; шейдер-граф
-                        // выбирается пикером в инспекторе.
-                        if ui
-                            .button("Создать материал")
-                            .on_hover_text(
-                                "Материал .gmat со встроенным PBR; шейдер выбирается в инспекторе",
-                            )
-                            .clicked()
-                        {
-                            new_material_asset_default(world, session, &cwd);
                             ui.close();
                         }
-                        // Создать шейдер-граф (Unity Create > Shader Graph):
-                        // только .gsg, материал под него создаётся отдельно.
-                        if ui
-                            .button("Создать шейдер-граф")
-                            .on_hover_text("Пустой граф .gsg (новая поверхность)")
-                            .clicked()
-                        {
-                            new_shader_graph_asset(world, session, &cwd, MaterialPreset::Surface);
-                            ui.close();
-                        }
-                        if ui
-                            .button("Создать объёмный Shader Graph")
-                            .on_hover_text(
-                                "Volume .gsg: локальный туман, облака и дым с 3D raymarch",
-                            )
-                            .clicked()
-                        {
-                            new_shader_graph_asset(world, session, &cwd, MaterialPreset::Volume);
-                            ui.close();
-                        }
-                        if ui
-                            .button("Создать Decal Shader Graph")
-                            .on_hover_text("Decal .gsg: проецируемый PBR-материал")
-                            .clicked()
-                        {
-                            new_shader_graph_asset(world, session, &cwd, MaterialPreset::Decal);
-                            ui.close();
-                        }
-                        // Создать шейдер-функцию (SG19, Unity Create > Sub
-                        // Graph): .gsf без своего пайплайна — вызывается из
-                        // шаблонных графов нодой FunctionCall.
-                        if ui
-                            .button("Создать шейдер-функцию")
-                            .on_hover_text(
-                                "Функция .gsf — вызывается нодой FunctionCall в шаблонных графах",
-                            )
-                            .clicked()
-                        {
-                            new_shader_graph_asset(world, session, &cwd, MaterialPreset::Function);
-                            ui.close();
-                        }
-                        // Пресет «Unlit»: текстура × Tint в emissive, без
-                        // света и GI.
-                        if ui
-                            .button("Создать Unlit-шейдер-граф")
-                            .on_hover_text("Граф .gsg с пресетом Unlit")
-                            .clicked()
-                        {
-                            new_shader_graph_asset(world, session, &cwd, MaterialPreset::Unlit);
-                            ui.close();
-                        }
-                        // Пресет «Custom Lighting» (аналог Unity Shader Graph
-                        // Custom Lighting): ламберт с тенью, ambient и циклом
-                        // точечных огней — свет считается нодами графа.
-                        if ui
-                            .button("Создать Custom Lighting-шейдер-граф")
-                            .on_hover_text("Граф .gsg с пресетом Custom Lighting")
-                            .clicked()
-                        {
-                            new_shader_graph_asset(
-                                world,
-                                session,
-                                &cwd,
-                                MaterialPreset::CustomLighting,
-                            );
-                            ui.close();
-                        }
-                        // Пустая сцена .ges (как Ctrl+N редактора): двойной
-                        // клик по тайлу сразу открывает её.
-                        if ui
-                            .button("Добавить сцену")
-                            .on_hover_text("Новая пустая сцена .ges в этой папке")
-                            .clicked()
-                        {
-                            new_scene_file(session, &cwd);
-                            ui.close();
-                        }
-                        // Кривая/градиент .gecv — разделяемый ассет для
-                        // полей кривых частиц в «Параметрах».
-                        if ui
-                            .button("Создать кривую")
-                            .on_hover_text("Новый ассет .gecv: кривая MinMaxCurve")
-                            .clicked()
-                        {
-                            new_curve_file(
-                                session,
-                                &cwd,
-                                crate::curve::CurveAsset::default_curve(),
-                            );
-                            ui.close();
-                        }
-                        if ui
-                            .button("Создать градиент")
-                            .on_hover_text("Новый ассет .gecv: градиент цвета")
-                            .clicked()
-                        {
-                            new_curve_file(
-                                session,
-                                &cwd,
-                                crate::curve::CurveAsset::default_gradient(),
-                            );
-                            ui.close();
-                        }
-                        // Карта ввода .geim — действия/оси для Play-режима
-                        // (окно «Ввод»: ребиндинг + правка дефолтов).
-                        if ui
-                            .button("Создать карту ввода")
-                            .on_hover_text("Новый ассет .geim: набор FPS-действий")
-                            .clicked()
-                        {
-                            new_input_map_file(session, &cwd);
-                            ui.close();
-                        }
-                        // NLA-композиция .genla — монтаж анимации поверх
-                        // клипов скина (окно «НЛА»: дорожки/стрипы).
-                        if ui
-                            .button("Создать NLA-композицию")
-                            .on_hover_text("Новый ассет .genla: дорожки со стрипами под кости")
-                            .clicked()
-                        {
-                            new_nla_file(session, &cwd);
-                            ui.close();
-                        }
-                        // Анимационная машина .geam — записи на скелет с
-                        // кривыми входа/выхода (переходы гоняет скрипт).
-                        // Последовательность .geseq — таймлайн сцены.
-                        if ui
-                            .button("Создать последовательность")
-                            .on_hover_text("Новый ассет .geseq: таймлайн сцены")
-                            .clicked()
-                        {
-                            crate::content_browser::asset_ops::new_sequence_file(session, &cwd);
-                            ui.close();
-                        }
-                        if ui
-                            .button("Создать анимационную машину")
-                            .on_hover_text(
-                                "Новый ассет .geam: анимации скелета + кривые смешивания",
-                            )
-                            .clicked()
-                        {
-                            new_machine_file(session, &cwd);
-                            ui.close();
-                        }
-                    });
+                    }
+                });
+                // Создать материал (Unity Create > Material):
+                // одиночный .gmat со встроенным PBR; шейдер-граф
+                // выбирается пикером в инспекторе.
+                if ui
+                    .button("Создать материал")
+                    .on_hover_text(
+                        "Материал .gmat со встроенным PBR; шейдер выбирается в инспекторе",
+                    )
+                    .clicked()
+                {
+                    new_material_asset_default(world, session, &cwd);
+                    ui.close();
+                }
+                // Создать шейдер-граф (Unity Create > Shader Graph):
+                // только .gsg, материал под него создаётся отдельно.
+                if ui
+                    .button("Создать шейдер-граф")
+                    .on_hover_text("Пустой граф .gsg (новая поверхность)")
+                    .clicked()
+                {
+                    new_shader_graph_asset(world, session, &cwd, MaterialPreset::Surface);
+                    ui.close();
+                }
+                if ui
+                    .button("Создать объёмный Shader Graph")
+                    .on_hover_text(
+                        "Volume .gsg: локальный туман, облака и дым с 3D raymarch",
+                    )
+                    .clicked()
+                {
+                    new_shader_graph_asset(world, session, &cwd, MaterialPreset::Volume);
+                    ui.close();
+                }
+                if ui
+                    .button("Создать Decal Shader Graph")
+                    .on_hover_text("Decal .gsg: проецируемый PBR-материал")
+                    .clicked()
+                {
+                    new_shader_graph_asset(world, session, &cwd, MaterialPreset::Decal);
+                    ui.close();
+                }
+                // Создать шейдер-функцию (SG19, Unity Create > Sub
+                // Graph): .gsf без своего пайплайна — вызывается из
+                // шаблонных графов нодой FunctionCall.
+                if ui
+                    .button("Создать шейдер-функцию")
+                    .on_hover_text(
+                        "Функция .gsf — вызывается нодой FunctionCall в шаблонных графах",
+                    )
+                    .clicked()
+                {
+                    new_shader_graph_asset(world, session, &cwd, MaterialPreset::Function);
+                    ui.close();
+                }
+                // Пресет «Unlit»: текстура × Tint в emissive, без
+                // света и GI.
+                if ui
+                    .button("Создать Unlit-шейдер-граф")
+                    .on_hover_text("Граф .gsg с пресетом Unlit")
+                    .clicked()
+                {
+                    new_shader_graph_asset(world, session, &cwd, MaterialPreset::Unlit);
+                    ui.close();
+                }
+                // Пресет «Custom Lighting» (аналог Unity Shader Graph
+                // Custom Lighting): ламберт с тенью, ambient и циклом
+                // точечных огней — свет считается нодами графа.
+                if ui
+                    .button("Создать Custom Lighting-шейдер-граф")
+                    .on_hover_text("Граф .gsg с пресетом Custom Lighting")
+                    .clicked()
+                {
+                    new_shader_graph_asset(
+                        world,
+                        session,
+                        &cwd,
+                        MaterialPreset::CustomLighting,
+                    );
+                    ui.close();
+                }
+                // Пустая сцена .ges (как Ctrl+N редактора): двойной
+                // клик по тайлу сразу открывает её.
+                if ui
+                    .button("Добавить сцену")
+                    .on_hover_text("Новая пустая сцена .ges в этой папке")
+                    .clicked()
+                {
+                    new_scene_file(session, &cwd);
+                    ui.close();
+                }
+                // Кривая/градиент .gecv — разделяемый ассет для
+                // полей кривых частиц в «Параметрах».
+                if ui
+                    .button("Создать кривую")
+                    .on_hover_text("Новый ассет .gecv: кривая MinMaxCurve")
+                    .clicked()
+                {
+                    new_curve_file(
+                        session,
+                        &cwd,
+                        crate::curve::CurveAsset::default_curve(),
+                    );
+                    ui.close();
+                }
+                if ui
+                    .button("Создать градиент")
+                    .on_hover_text("Новый ассет .gecv: градиент цвета")
+                    .clicked()
+                {
+                    new_curve_file(
+                        session,
+                        &cwd,
+                        crate::curve::CurveAsset::default_gradient(),
+                    );
+                    ui.close();
+                }
+                // Карта ввода .geim — действия/оси для Play-режима
+                // (окно «Ввод»: ребиндинг + правка дефолтов).
+                if ui
+                    .button("Создать карту ввода")
+                    .on_hover_text("Новый ассет .geim: набор FPS-действий")
+                    .clicked()
+                {
+                    new_input_map_file(session, &cwd);
+                    ui.close();
+                }
+                // NLA-композиция .genla — монтаж анимации поверх
+                // клипов скина (окно «НЛА»: дорожки/стрипы).
+                if ui
+                    .button("Создать NLA-композицию")
+                    .on_hover_text("Новый ассет .genla: дорожки со стрипами под кости")
+                    .clicked()
+                {
+                    new_nla_file(session, &cwd);
+                    ui.close();
+                }
+                // Анимационная машина .geam — записи на скелет с
+                // кривыми входа/выхода (переходы гоняет скрипт).
+                // Последовательность .geseq — таймлайн сцены.
+                if ui
+                    .button("Создать последовательность")
+                    .on_hover_text("Новый ассет .geseq: таймлайн сцены")
+                    .clicked()
+                {
+                    crate::content_browser::asset_ops::new_sequence_file(session, &cwd);
+                    ui.close();
+                }
+                if ui
+                    .button("Создать анимационную машину")
+                    .on_hover_text(
+                        "Новый ассет .geam: анимации скелета + кривые смешивания",
+                    )
+                    .clicked()
+                {
+                    new_machine_file(session, &cwd);
+                    ui.close();
                 }
             });
+        }
     });
 }
 
