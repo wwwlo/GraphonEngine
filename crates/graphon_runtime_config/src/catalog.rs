@@ -44,6 +44,7 @@ const fn text(value: &'static str) -> Value {
 catalog! {
     EncodeThreads => ("GRAPHON_ENCODE_THREADS", Cpu, Hot, integer(1, 8), Value::Integer(1), "Диапазоны кодирования GPU", "Число последовательных диапазонов GPU-команд, от 1 до 8. С параллельной записью это верхняя граница числа воркеров."),
     ParallelEncode => ("GRAPHON_PARALLEL_ENCODE", Cpu, Hot, SWITCH, Value::Bool(false), "Параллельное кодирование команд", "Записывает независимые диапазоны на CPU; при одном диапазоне остаётся последовательная запись. Порядок отправки команд сохраняется."),
+    EguiRayon => ("GRAPHON_EGUI_RAYON", Cpu, Hot, SWITCH, Value::Bool(false), "Тесселяция egui через Rayon", "Параллельная подготовка сложных кривых и контуров интерфейса. Текст и обычные строки не распараллеливаются; на малых панелях накладные расходы могут увеличить время кадра."),
     ExtractThreads => ("GRAPHON_EXTRACT_THREADS", Cpu, Hot, integer(1, 4), Value::Integer(1), "Потоки подготовки сцены", "Число потоков для независимых частей extract."),
     PhysicsThreads => ("GRAPHON_PHYS_THREADS", Cpu, NextUse, integer(1, 4), Value::Integer(1), "Потоки физики", "Используется при следующем запуске Play; уже работающий физический мир не меняется."),
     BehaviorForce => ("GRAPHON_BEHAVIOR_FORCE_PARALLEL", Cpu, Restart, LEGACY_SWITCH, Value::Bool(false), "Принудительный Behavior-параллелизм", "Обходит порог стоимости пакетирования, но не проверки безопасности доступа и не ограничение числа воркеров."),

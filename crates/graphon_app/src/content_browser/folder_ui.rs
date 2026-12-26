@@ -27,38 +27,37 @@ impl Browser {
     }
 
     pub(crate) fn source_rel(&self, key: &str) -> Option<String> {
+        self.source_rel_ref(key).map(str::to_owned)
+    }
+
+    fn source_rel_ref<'a>(&self, key: &'a str) -> Option<&'a str> {
         if self.is_builtin_selection(key) {
             return None;
         }
-        // Selection keys are root-relative, not world asset paths. A real
-        // directory called "assets" must not be stripped or redirected.
         let rel = key
             .strip_prefix("file:")
             .map(|r| r.split('#').next().unwrap_or(r))
             .unwrap_or(key);
-        if rel.is_empty() || rel.starts_with(':') {
-            return None;
-        }
-        Some(rel.to_string())
+        (!rel.is_empty() && !rel.starts_with(':')).then_some(rel)
+    }
+
+    fn selected_sources(&self) -> impl Iterator<Item = &str> {
+        self.selected
+            .iter()
+            .chain(&self.selected_extra)
+            .filter_map(|k| self.source_rel_ref(k))
     }
 
     pub(crate) fn selected_source_rels(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        for rel in self
-            .selected
-            .iter()
-            .chain(&self.selected_extra)
-            .filter_map(|key| self.source_rel(key))
-        {
-            if !out.contains(&rel) {
-                out.push(rel);
-            }
-        }
-        out
+        let mut seen = HashSet::new();
+        self.selected_sources()
+            .filter(|rel| seen.insert(*rel))
+            .map(str::to_owned)
+            .collect()
     }
 
     pub(crate) fn selection_contains_rel(&self, rel: &str) -> bool {
-        self.selected_source_rels().iter().any(|r| r == rel)
+        self.selected_sources().any(|r| r == rel)
     }
 
     pub(crate) fn select_for_context(&mut self, rel: &str) {
@@ -171,23 +170,6 @@ impl Browser {
             self.click_select(rel, ctrl, shift);
             self.order = order;
         }
-    }
-
-    pub(crate) fn rebuild_tree_order(&mut self) {
-        fn walk(dirs: &[String], expanded: &HashSet<String>, parent: &str, out: &mut Vec<String>) {
-            for dir in dirs.iter().filter(|d| parent_of(d) == parent) {
-                if !out.contains(dir) {
-                    out.push(dir.clone());
-                }
-                if expanded.contains(dir) {
-                    walk(dirs, expanded, dir, out);
-                }
-            }
-        }
-        let mut order = self.settings.favorite_folders.clone();
-        order.retain(|d| self.tree_dirs.contains(d));
-        walk(&self.tree_dirs, &self.expanded, "", &mut order);
-        self.tree_order = order;
     }
 }
 
@@ -401,18 +383,22 @@ pub(crate) fn folder_drag_source(
 }
 
 pub(crate) fn asset_actions_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    let count = session.browser.selected_source_rels().len();
+    let mut sources = session.browser.selected_sources();
+    let first = sources.next();
+    let any_selected = first.is_some();
+    let single_source = first.is_some_and(|first| sources.all(|r| r == first));
+    drop(sources);
     let dest = session.browser.current_destination();
     ui.horizontal_wrapped(|ui| {
         if ui
-            .add_enabled(count > 0, egui::Button::new("Копировать"))
+            .add_enabled(any_selected, egui::Button::new("Копировать"))
             .on_hover_text("Ctrl+C")
             .clicked()
         {
             set_clipboard(session, false);
         }
         if ui
-            .add_enabled(count > 0, egui::Button::new("Вырезать"))
+            .add_enabled(any_selected, egui::Button::new("Вырезать"))
             .on_hover_text("Ctrl+X")
             .clicked()
         {
@@ -431,14 +417,14 @@ pub(crate) fn asset_actions_ui(ui: &mut egui::Ui, world: &mut World, session: &m
             }
         }
         if ui
-            .add_enabled(count == 1, egui::Button::new("Переименовать"))
+            .add_enabled(single_source, egui::Button::new("Переименовать"))
             .on_hover_text("F2")
             .clicked()
         {
             request_rename(session);
         }
         if ui
-            .add_enabled(count > 0, egui::Button::new("Удалить"))
+            .add_enabled(any_selected, egui::Button::new("Удалить"))
             .on_hover_text("Delete")
             .clicked()
         {

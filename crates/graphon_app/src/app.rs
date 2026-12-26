@@ -373,6 +373,7 @@ impl App {
         };
         if mode == Mode::Editor {
             graphon_runtime_config::install_editor(&settings.runtime);
+            crate::blend::set_editor_path(&settings.blender_path);
         }
         let mut world = World::new();
         // Восстановление последней сцены — редакторская фича; плеер стартует
@@ -742,6 +743,7 @@ impl App {
         current.window.mode = editor.session.window_prefs.mode;
         current.window.video_mode = editor.session.window_prefs.video_mode;
         current.audio_output_device = editor.session.audio_output_device.clone();
+        current.blender_path = editor.session.blender.path.trim().to_owned();
         // Запись безусловно: прогон один, за сессию напрямую мутации
         // (закладки) тоже должны попасть в файл.
         self.settings = current;
@@ -1037,6 +1039,7 @@ impl App {
                     &mut self.input,
                 );
                 pending_bookmark_jump = editor.session.pending_bookmark_jump.take();
+                editor.session.blender.process_input();
                 Some(frame)
             }
             // Плеер: UI нет — ни редактор, ни HUD.
@@ -1776,6 +1779,7 @@ impl ApplicationHandler for App {
             // сеем тоже — рантайм-переключение режима из секции «Окно».
             editor.session.window_prefs = self.settings.window.clone();
             editor.session.runtime_settings.overrides = self.settings.runtime.clone();
+            editor.session.blender.load(&self.settings.blender_path);
             editor.session.audio_output_device = self.settings.audio_output_device.clone();
             editor.session.audio_output_active =
                 self.audio.device().map(|device| device.device_name.clone());

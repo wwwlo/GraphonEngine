@@ -230,15 +230,18 @@ fn click_select_plain_ctrl_shift() {
 #[test]
 fn rebuild_order_listing_and_builtin() {
     let mut b = Browser::default();
-    b.listing = Some(vec![
-        AssetEntry::new("b".into(), "meshes/b.gltf".into(), AssetKind::Mesh, None),
-        AssetEntry::new(
-            "a".into(),
-            "textures/a.png".into(),
-            AssetKind::Texture,
-            None,
-        ),
-    ]);
+    b.listing = Some(
+        vec![
+            AssetEntry::new("b".into(), "meshes/b.gltf".into(), AssetKind::Mesh, None),
+            AssetEntry::new(
+                "a".into(),
+                "textures/a.png".into(),
+                AssetKind::Texture,
+                None,
+            ),
+        ]
+        .into(),
+    );
     b.rebuild_order();
     // meshes/b.gltf нет на диске → имена пустые → один тайл-заглушка.
     assert_eq!(b.order, vec!["file:meshes/b.gltf", "textures/a.png"]);
@@ -2678,12 +2681,15 @@ fn asset_actions_visible_dock_and_float_at_two_scales() {
             session.browser.open = true;
             session.browser.docked = docked;
             session.browser.cwd = "scenes".into();
-            session.browser.listing = Some(vec![AssetEntry::new(
-                "Fixture.ges".into(),
-                "scenes/Fixture.ges".into(),
-                AssetKind::Scene,
-                None,
-            )]);
+            session.browser.listing = Some(
+                vec![AssetEntry::new(
+                    "Fixture.ges".into(),
+                    "scenes/Fixture.ges".into(),
+                    AssetKind::Scene,
+                    None,
+                )]
+                .into(),
+            );
             session.browser.select_single("scenes/Fixture.ges");
             session.browser.asset_clipboard = Some(AssetClipboard {
                 rels: vec!["scenes/Fixture.ges".into()],
@@ -3270,12 +3276,15 @@ fn navigation_and_overflow_breadcrumbs_visible_dock_and_float_at_two_scales() {
                 .collect::<Vec<_>>()
                 .join("/");
             session.browser.cwd = format!("{long}/leaf");
-            session.browser.listing = Some(vec![AssetEntry::new(
-                "Fixture.ges".into(),
-                format!("{long}/leaf/Fixture.ges"),
-                AssetKind::Scene,
-                None,
-            )]);
+            session.browser.listing = Some(
+                vec![AssetEntry::new(
+                    "Fixture.ges".into(),
+                    format!("{long}/leaf/Fixture.ges"),
+                    AssetKind::Scene,
+                    None,
+                )]
+                .into(),
+            );
             session.browser.params_open = false;
             session.capture_float_rect(
                 "Ассеты",

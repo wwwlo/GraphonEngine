@@ -17,6 +17,10 @@ pub(crate) fn tile_frame(
     tooltip: String,
     paint: impl FnOnce(&egui::Painter, Rect),
 ) -> egui::Response {
+    #[cfg(test)]
+    {
+        session.browser.viewport_probe.tiles += 1;
+    }
     match session.browser.view {
         // Все три иконных режима — сетка квадратов с подписью ПОД иконкой
         // (как в проводнике); различие только в размере ячейки.
@@ -73,6 +77,15 @@ pub(crate) fn row_base(
     (resp, rect)
 }
 
+pub(super) fn icon_size(mode: ViewMode) -> (Vec2, f32) {
+    match mode {
+        ViewMode::LargeIcons => (vec2(124.0, 124.0), 128.0),
+        // Мелкие: иконка 52, подпись пошире (96) — имя читается.
+        ViewMode::SmallIcons => (vec2(52.0, 52.0), 96.0),
+        _ => (TILE, TILE_W),
+    }
+}
+
 /// Иконные режимы (крупные/обычные/мелкие): сетка квадратных ячеек
 /// «иконка + подпись снизу». Ячейка — ОДНО allocation на всю площадь
 /// (иконка + подпись): дочерний scope (ui.vertical) в wrapped-ряду не проходит
@@ -88,12 +101,7 @@ pub(crate) fn tile_grid(
     tooltip: String,
     paint: impl FnOnce(&egui::Painter, Rect),
 ) -> egui::Response {
-    let (tile, tile_w) = match session.browser.view {
-        ViewMode::LargeIcons => (vec2(124.0, 124.0), 128.0),
-        // Мелкие: иконка 52, подпись пошире (96) — имя читается.
-        ViewMode::SmallIcons => (vec2(52.0, 52.0), 96.0),
-        _ => (TILE, TILE_W),
-    };
+    let (tile, tile_w) = icon_size(session.browser.view);
     let selected = session.browser.selected.as_deref() == Some(key)
         || session.browser.selected_extra.iter().any(|k| k == key);
     // Ячейка во всю ширину подписи; иконка — центрированный квадрат в верхней
@@ -196,7 +204,8 @@ pub(crate) fn tile_tiles(
         ),
         kind,
     );
-    ui.painter().text(
+    // A long filename must not paint into the next virtual cell.
+    ui.painter().with_clip_rect(rect).text(
         Pos2::new(rect.left() + 48.0, rect.center().y - 7.0),
         egui::Align2::LEFT_CENTER,
         label,
@@ -246,15 +255,20 @@ pub(crate) fn tile_details(
             .max_rect(rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
+    // The entire row owns click/drag. Selectable text would intercept Shift
+    // clicks on the filename while clicks on the surrounding padding succeed.
     row.add_space(24.0);
     let name_w = (width - 24.0 - COL_KIND - COL_SIZE - COL_MTIME).max(80.0);
     row.add_sized(
         [name_w, ROW_H],
-        egui::Label::new(egui::RichText::new(label).size(12.5)).truncate(),
+        egui::Label::new(egui::RichText::new(label).size(12.5))
+            .selectable(false)
+            .truncate(),
     );
     row.add_sized(
         [COL_KIND, ROW_H],
-        egui::Label::new(egui::RichText::new(kind_name(kind)).small().color(TEXT)),
+        egui::Label::new(egui::RichText::new(kind_name(kind)).small().color(TEXT))
+            .selectable(false),
     );
     let (size, mtime) = meta;
     let size_text = if kind == AssetKind::Folder {
@@ -264,11 +278,12 @@ pub(crate) fn tile_details(
     };
     row.add_sized(
         [COL_SIZE, ROW_H],
-        egui::Label::new(egui::RichText::new(size_text).small().color(TEXT)),
+        egui::Label::new(egui::RichText::new(size_text).small().color(TEXT)).selectable(false),
     );
     row.add_sized(
         [COL_MTIME, ROW_H],
-        egui::Label::new(egui::RichText::new(mtime_text(mtime)).small().color(TEXT)),
+        egui::Label::new(egui::RichText::new(mtime_text(mtime)).small().color(TEXT))
+            .selectable(false),
     );
     if resp.clicked() {
         let ctrl = ui.input(|i| i.modifiers.ctrl);
@@ -814,7 +829,12 @@ fn folder_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession
 }
 fn texture_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetEntry) {
     let rel = e.rel.clone();
-    let thumb = texture_thumb(ui, session, &rel);
+    let thumb = session
+        .browser
+        .view
+        .draws_thumbnails()
+        .then(|| texture_thumb(ui, session, &rel))
+        .flatten();
     let tex_id = thumb.as_ref().map(|t| t.id());
     let aspect = thumb
         .as_ref()
@@ -955,13 +975,48 @@ fn shader_graph_tile(
     e: &AssetEntry,
 ) {
     let rel = e.rel.clone();
+    let preview_id = session
+        .browser
+        .view
+        .draws_thumbnails()
+        .then(|| shader_graph_thumbnail(ui, world, session, previews, &rel))
+        .flatten();
+    let resp = tile_frame(
+        ui,
+        session,
+        e.kind,
+        (e.size, e.modified),
+        &rel,
+        &e.name,
+        rel.clone(),
+        move |p, r| match preview_id {
+            Some((id, w, h)) => paint_image(p, r, id, w, h),
+            None => paint_graph_big(p, r),
+        },
+    );
+    // Двойной клик — открыть редактор графа (SG6).
+    if resp.double_clicked() {
+        session.shader_editing = Some(rel.clone());
+        session.shader_editor_open = true;
+    }
+    // Драг — груз: дроп на выделенный объект назначает материалу.
+    tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
+}
+
+fn shader_graph_thumbnail(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &PreviewStore,
+    rel: &str,
+) -> Option<(egui::TextureId, f32, f32)> {
     // Превью материал-шара (SG7d): uid из мировой карты (граф не
     // загружен — ленивая загрузка), ключ «sgpreview:{uid}». Готовый
     // кадр → GPU-текстура; нет — разовый запрос рендер-потоку с
     // запечённым клоном графа.
-    let uid = match world.shader_uid_of(&rel) {
+    let uid = match world.shader_uid_of(rel) {
         Some(u) => Some(u),
-        None => world.load_shader_graph(&rel).ok(),
+        None => world.load_shader_graph(rel).ok(),
     };
     let key = uid.map(|u| format!("sgpreview:{u}"));
     // Compute-графы (SG15) без материал-шара: их результат — кадр
@@ -978,7 +1033,7 @@ fn shader_graph_tile(
             )
         })
         .unwrap_or(true);
-    let preview_id = if !previewable {
+    if !previewable {
         None
     } else {
         match (uid, key.as_deref()) {
@@ -1032,27 +1087,7 @@ fn shader_graph_tile(
             }
             _ => None,
         }
-    };
-    let resp = tile_frame(
-        ui,
-        session,
-        e.kind,
-        (e.size, e.modified),
-        &rel,
-        &e.name,
-        rel.clone(),
-        move |p, r| match preview_id {
-            Some((id, w, h)) => paint_image(p, r, id, w, h),
-            None => paint_graph_big(p, r),
-        },
-    );
-    // Двойной клик — открыть редактор графа (SG6).
-    if resp.double_clicked() {
-        session.shader_editing = Some(rel.clone());
-        session.shader_editor_open = true;
     }
-    // Драг — груз: дроп на выделенный объект назначает материалу.
-    tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
 }
 
 /// Материал-ассет .gmat (43): превью-шар его шейдера (граф с params
@@ -1066,12 +1101,48 @@ fn material_tile(
     e: &AssetEntry,
 ) {
     let rel = e.rel.clone();
+    let preview_id = session
+        .browser
+        .view
+        .draws_thumbnails()
+        .then(|| material_thumbnail(ui, world, session, previews, &rel))
+        .flatten();
+    let resp = tile_frame(
+        ui,
+        session,
+        e.kind,
+        (e.size, e.modified),
+        &rel,
+        &e.name,
+        rel.clone(),
+        move |p, r| match preview_id {
+            Some((id, w, h)) => paint_image(p, r, id, w, h),
+            None => paint_graph_big(p, r),
+        },
+    );
+    // Двойной клик — редактор материала (SG22i): параметры/
+    // текстуры/PBR ассета + «Открыть граф».
+    if resp.double_clicked() {
+        session.shader_editing = Some(rel.clone());
+        session.shader_editor_open = true;
+    }
+    // Драг — груз: дроп на выделенный объект назначает материал.
+    tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
+}
+
+fn material_thumbnail(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &PreviewStore,
+    rel: &str,
+) -> Option<(egui::TextureId, f32, f32)> {
     // Ленивая загрузка: uid есть — из мира, нет — одна загрузка
     // (лоадер сбрасывает кэши страниц).
-    let mat = match world.material_asset_uid_of(&rel) {
+    let mat = match world.material_asset_uid_of(rel) {
         Some(u) => world.materials.get(&u).cloned(),
         None => world
-            .load_material_asset(&rel)
+            .load_material_asset(rel)
             .ok()
             .and_then(|u| world.materials.get(&u).cloned()),
     };
@@ -1108,28 +1179,7 @@ fn material_tile(
             mesh: graphon_render::mesh::MeshId::SPHERE,
             overrides,
         });
-    let preview_id = preview_tile_id(ui, world, &mut session.browser, previews, request);
-    let resp = tile_frame(
-        ui,
-        session,
-        e.kind,
-        (e.size, e.modified),
-        &rel,
-        &e.name,
-        rel.clone(),
-        move |p, r| match preview_id {
-            Some((id, w, h)) => paint_image(p, r, id, w, h),
-            None => paint_graph_big(p, r),
-        },
-    );
-    // Двойной клик — редактор материала (SG22i): параметры/
-    // текстуры/PBR ассета + «Открыть граф».
-    if resp.double_clicked() {
-        session.shader_editing = Some(rel.clone());
-        session.shader_editor_open = true;
-    }
-    // Драг — груз: дроп на выделенный объект назначает материал.
-    tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
+    preview_tile_id(ui, world, &mut session.browser, previews, request)
 }
 
 /// Материал декали .gdm (50b): превью нет; двойной клик — подсказка,
@@ -1333,7 +1383,7 @@ const LOD_ARROW: f32 = 16.0;
 /// (у «Таблицы» — конец колонки имени, чтобы не лезть на «Изменён»).
 /// Рисуется поверх тайла отдельным interact — её область перехватывает
 /// клик/драг у тайла.
-fn lod_collapse_arrow(
+pub(super) fn lod_collapse_arrow(
     ui: &egui::Ui,
     session: &mut EditorSession,
     group: &str,
@@ -1409,8 +1459,11 @@ fn lod_collapse_arrow(
             "показать уровни"
         }
     ));
-    if clicked && !session.browser.lod_expanded.insert(group.to_string()) {
-        session.browser.lod_expanded.remove(group);
+    if clicked {
+        if !session.browser.lod_expanded.insert(group.to_string()) {
+            session.browser.lod_expanded.remove(group);
+        }
+        session.browser.tile_slots = None;
     }
 }
 
@@ -1515,7 +1568,12 @@ pub(crate) fn mesh_tile(
     meta: (u64, Option<std::time::SystemTime>),
 ) -> egui::Response {
     // Готовое превью → GPU-текстура; нет — запрос рендер-потоку.
-    let preview_id = mesh_thumb_resolve(ui, world, session, previews, key);
+    let preview_id = session
+        .browser
+        .view
+        .draws_thumbnails()
+        .then(|| mesh_thumb_resolve(ui, world, session, previews, key))
+        .flatten();
     let resp = tile_frame(
         ui,
         session,

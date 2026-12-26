@@ -444,6 +444,10 @@ pub enum ViewMode {
 }
 
 impl ViewMode {
+    fn draws_thumbnails(self) -> bool {
+        matches!(self, Self::LargeIcons | Self::Icons | Self::SmallIcons)
+    }
+
     /// Ключ для YAML настроек (как `details_tab` у вкладок «Параметров»).
     pub fn key(self) -> &'static str {
         match self {
@@ -682,6 +686,10 @@ fn last_seg(rel: &str) -> &str {
 // === этап R7: механический вынос без изменения логики ===
 pub(crate) mod asset_ops;
 mod folder_ui;
+mod viewport;
+#[cfg(test)]
+mod viewport_tests;
+use viewport::{TileSlot, TreeRow};
 mod fs_ops;
 mod navigation;
 mod reveal;
@@ -758,8 +766,8 @@ pub struct Browser {
     navigation: NavigationHistory,
     /// Раскрытые узлы дерева.
     expanded: HashSet<String>,
-    /// Кэш листинга текущей папки/поиска (None — пересканировать).
-    listing: Option<Vec<AssetEntry>>,
+    /// Неизменяемый снимок папки/поиска (None — пересканировать).
+    listing: Option<Arc<[AssetEntry]>>,
     /// Поиск по всему дереву (непустой — сетка показывает его результаты).
     search: String,
     /// Подсветка выбранного тайла (ключ = rel файла или ключ меша) — якорь
@@ -770,9 +778,14 @@ pub struct Browser {
     /// Мультивыделение поверх якоря: Ctrl-клик тоглит ключ, Shift-клик
     /// заменяет на диапазон от якоря по `order`.
     selected_extra: Vec<String>,
-    /// Ключи тайлов в порядке отрисовки текущего листинга (пересчёт в начале
-    /// кадра тела панели) — основа Shift-диапазона.
+    /// Полный порядок ключей (обновляется с листингом/раскрытием LOD).
+    /// Диапазоны Shift включают тайлы вне экрана.
     order: Vec<String>,
+    #[cfg(test)]
+    viewport_probe: viewport_tests::Probe,
+    tile_slots: Option<Arc<Vec<TileSlot>>>,
+    tree_rows: Option<Arc<Vec<TreeRow>>>,
+    tree_edit_row: Option<usize>,
     tree_order: Vec<String>,
     asset_clipboard: Option<AssetClipboard>,
     keyboard_rect: Option<(LayerId, Rect)>,
@@ -940,6 +953,7 @@ impl Browser {
     /// Восстановить раскрытые узлы дерева (этап 27).
     pub fn set_expanded_vec(&mut self, v: Vec<String>) {
         self.expanded = v.into_iter().collect();
+        self.tree_rows = None;
     }
 
     /// Открыть панель сразу в папке (смоук-хук GRAPHON_PANEL=browser).
@@ -1120,35 +1134,31 @@ impl Browser {
         }
         let root = PathBuf::from(ROOT);
         self.recover_location_in(&root);
-        if self.search.trim().is_empty() {
-            self.listing = Some(if self.cwd == BUILTIN_REL {
-                Vec::new() // процедурные меши рисуются из мира
-            } else if self.cwd == FAVORITES_REL {
-                // Избранные ассеты: обход дерева + пересечение с настройками.
-                let mut all = Vec::new();
-                walk_files(&root, "", &mut all);
-                all.retain(|e| self.settings.favorite_assets.contains(&e.rel));
-                all
-            } else {
-                scan_dir(&root, &self.cwd)
-            });
+        let entries = if !self.search.trim().is_empty() {
+            search_all(&root, self.search.trim())
+        } else if self.cwd == BUILTIN_REL {
+            Vec::new()
+        } else if self.cwd == FAVORITES_REL {
+            let mut all = Vec::new();
+            walk_files(&root, "", &mut all);
+            all.retain(|e| self.settings.favorite_assets.contains(&e.rel));
+            all
         } else {
-            self.listing = Some(search_all(&root, self.search.trim()));
-        }
-        self.finish_listing(&root);
+            scan_dir(&root, &self.cwd)
+        };
+        self.finish_listing(&root, entries);
     }
 
-    fn finish_listing(&mut self, root: &Path) {
+    fn finish_listing(&mut self, root: &Path, mut entries: Vec<AssetEntry>) {
+        self.tile_slots = None;
+        self.tree_rows = None;
         if self.tree_dirs.is_empty() {
             walk_dirs(root, "", &mut self.tree_dirs);
         }
-        // Search results from virtual folders are also real assets and
-        // obey type filters; folder entries are always admitted.
-        if let Some(list) = &mut self.listing {
-            if self.cwd != BUILTIN_REL || !self.search.trim().is_empty() {
-                list.retain(|e| self.filters.allows(e.kind));
-            }
+        if self.cwd != BUILTIN_REL || !self.search.trim().is_empty() {
+            entries.retain(|e| self.filters.allows(e.kind));
         }
+        self.listing = Some(entries.into());
     }
 
     /// Имена мешей файла (лениво, с кэшем). Пустой вектор — файл не
@@ -1371,38 +1381,6 @@ impl Browser {
         );
         out
     }
-
-    /// Пересчёт `order`: ключи тайлов листинга в порядке отрисовки (папки
-    /// A-Z, затем файлы A-Z — порядок `scan_dir`; у glTF-пучков LOD-
-    /// сворачивание как в сетке; «Встроенные» — три процедурных меша).
-    /// Каждый кадр в начале тела панели — порядок всегда свежий.
-    fn rebuild_order(&mut self) {
-        self.ensure_listing();
-        let mut order = Vec::new();
-        if self.search.trim().is_empty() && self.cwd == BUILTIN_REL {
-            order.extend(["plane", "cube", "sphere"].map(String::from));
-        } else {
-            let entries = self.listing.clone().unwrap_or_default();
-            let lod_expanded = self.lod_expanded.clone();
-            for e in &entries {
-                if e.kind != AssetKind::Mesh {
-                    order.push(e.rel.clone());
-                    continue;
-                }
-                let names = self.mesh_names(&e.rel);
-                if names.is_empty() {
-                    order.push(format!("file:{}", e.rel));
-                    continue;
-                }
-                for name in &names {
-                    if mesh_line_visible(&names, &e.rel, name, &lod_expanded) {
-                        order.push(format!("file:{}#{}", e.rel, name));
-                    }
-                }
-            }
-        }
-        self.order = order;
-    }
 }
 
 /// .blend ли это (регистр расширения не важен).
@@ -1565,8 +1543,7 @@ fn browser_body_ui(
     if session.browser.scroll_to_selection && !session.browser.docked {
         ui.ctx().move_to_top(ui.layer_id());
     }
-    // Порядок тайлов для Shift-диапазона — до любых кликов этого кадра.
-    session.browser.rebuild_order();
+    session.browser.ensure_listing();
     session.browser.begin_browser_input(ui);
     process_shortcuts(world, session);
     ui.horizontal_wrapped(|ui| {
@@ -1608,6 +1585,7 @@ fn browser_body_ui(
                     kinds,
                 });
             session.browser.settings.save();
+            session.browser.tree_rows = None;
         }
         ui.separator();
         // Чипы фильтра по типам (Unigine-стиль, мультивыбор).
@@ -1694,56 +1672,23 @@ fn browser_body_ui(
                 .auto_shrink(false)
                 .show(ui, |ui| {
                     asset_drag_autoscroll(ui);
-                    tree_ui(ui, world, session);
+                    viewport::tree_ui(ui, world, session);
                 });
         });
 
     egui::CentralPanel::no_frame().show(ui, |ui| {
-        let entries = session.browser.listing.clone().unwrap_or_default();
         let search_active = !session.browser.search.trim().is_empty();
         let cwd = session.browser.cwd.clone();
-        // Скролл строго вертикальный (как сетка Godot): в both-варианте
-        // ширина контента бесконечна, перенос horizontal_wrapped молча
-        // отключается и значки уезжают в одну горизонтальную ленту.
         egui::ScrollArea::vertical()
             .id_salt("cb_grid_scroll")
             .auto_shrink(false)
             .show(ui, |ui| {
                 asset_drag_autoscroll(ui);
                 ui.add_space(4.0);
-                // Иконные режимы — сетка с переносом; список/таблица — по
-                // одной строке на ассет (таблица — с шапкой колонок).
-                match session.browser.view {
-                    ViewMode::List | ViewMode::Details => {
-                        if session.browser.view == ViewMode::Details {
-                            details_header(ui);
-                        }
-                        ui.vertical(|ui| {
-                            listing_tiles(
-                                ui,
-                                world,
-                                session,
-                                previews,
-                                &entries,
-                                search_active,
-                                &cwd,
-                            )
-                        });
-                    }
-                    _ => {
-                        ui.horizontal_wrapped(|ui| {
-                            listing_tiles(
-                                ui,
-                                world,
-                                session,
-                                previews,
-                                &entries,
-                                search_active,
-                                &cwd,
-                            )
-                        });
-                    }
+                if session.browser.view == ViewMode::Details {
+                    details_header(ui);
                 }
+                viewport::grid_ui(ui, world, session, previews);
                 // Пустое место под тайлами (ПКМ не по ассету/папке) — как у строк
                 // дерева: «Создать папку» в показанной директории. Виртуальные
                 // режимы (поиск, «Встроенные», «Избранное») дисковой папки
@@ -2012,187 +1957,203 @@ fn folder_drop_target(
 }
 
 /// Дерево папок: корень, виртуальные «Встроенные», затем поддерево каталогов.
-fn tree_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    // Подсветка цели переноса живёт кадр: строки ниже выставят её заново,
-    // если над ними висит груз.
-    session.browser.drop_folder = None;
-    let cwd = session.browser.cwd.clone();
-    session.browser.rebuild_tree_order();
-
-    // Корень ассетов.
-    ui.horizontal(|ui| {
-        paint_folder_icon(ui);
-        ui.add_space(16.0);
-        let lbl = ui.selectable_label(cwd.is_empty(), ROOT);
-        if lbl.clicked() {
-            session.browser.navigate("");
-        }
-        folder_drop_target(ui, session, &lbl, "");
-        lbl.context_menu(|ui| {
-            if ui.button("Открыть в проводнике").clicked() {
-                reveal_in_explorer(session, "");
-                ui.close();
-            }
-            paste_context_entry(ui, world, session, "");
-            if ui.button("Новая папка").clicked() {
-                new_folder(session, "");
-                ui.close();
-            }
-        });
-    });
-    // Виртуальная папка процедурных мешей.
-    ui.horizontal(|ui| {
-        paint_cube_icon(ui);
-        ui.add_space(16.0);
-        if ui
-            .selectable_label(cwd == BUILTIN_REL, "Встроенные")
-            .clicked()
-        {
-            session.browser.navigate(BUILTIN_REL);
-        }
-    });
-    // Избранное (этап 15e): ассеты виртуальной папкой, сохранённые поиски
-    // и папки — строками под заголовком.
-    ui.horizontal(|ui| {
-        let fav_rect = Rect::from_min_size(ui.cursor().min, vec2(14.0, 13.0));
-        paint_star(ui.painter(), fav_rect, true);
-        ui.add_space(16.0);
-        if ui
-            .selectable_label(cwd == FAVORITES_REL, "Избранное")
-            .clicked()
-        {
-            session.browser.navigate(FAVORITES_REL);
-        }
-    });
-    // Сохранённые поиски: клик применяет запрос и фильтр типов.
-    for saved in session.browser.settings.saved_searches.clone() {
-        ui.horizontal(|ui| {
-            ui.add_space(18.0);
-            let search_rect = Rect::from_min_size(ui.cursor().min, vec2(13.0, 13.0));
-            paint_magnifier(ui.painter(), search_rect);
-            ui.add_space(17.0);
-            if ui
-                .selectable_label(
-                    cwd == FAVORITES_REL && session.browser.search.trim() == saved.query,
-                    saved.name.clone(),
-                )
-                .on_hover_text(format!("Поиск «{}»", saved.query))
-                .clicked()
-            {
-                session.browser.selected = None;
-                session.browser.selected_extra.clear();
-                session.browser.search = saved.query;
-                session.browser.filters.set_from_names(&saved.kinds);
-                session.browser.listing = None;
-            }
-            // Удаление сохранённого поиска.
-            if ui.small_button("×").clicked() {
-                session.browser.settings.remove_search(&saved.name);
-                session.browser.settings.save();
-                session.browser.listing = None;
-            }
-        });
-    }
-    // Избранные папки: клик — навигация, драг из сетки — цель переноса.
-    for folder in session.browser.settings.favorite_folders.clone() {
-        ui.horizontal(|ui| {
-            ui.add_space(18.0);
-            paint_folder_icon(ui);
-            ui.add_space(17.0);
-            let selected = session.browser.selection_contains_rel(&folder) || cwd == folder;
-            let lbl = ui.add(
-                egui::Button::selectable(selected, last_seg(&folder))
-                    .sense(Sense::click_and_drag()),
-            );
-            if lbl.clicked() {
-                let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
-                session.browser.tree_click(&folder, ctrl, shift);
-            }
-            folder_drag_source(ui, session, &lbl, &folder);
-            folder_drop_target(ui, session, &lbl, &folder);
-            folder_context_menu(&lbl, world, session, &folder);
-            // Убрать из избранного.
-            if ui.small_button("×").clicked() {
-                session.browser.settings.toggle_folder(&folder);
-                session.browser.settings.save();
-                session.browser.listing = None;
-            }
-        });
-    }
-
-    // Поддерево каталогов из кэша (раскрытие — по треугольнику).
-    let dirs = session.browser.tree_dirs.clone();
-    tree_dir_rows(ui, world, session, &dirs, "", 0.0);
-}
-
-/// Строки поддерева каталогов с префиксом `parent`.
-fn tree_dir_rows(
+fn tree_row_ui(
     ui: &mut egui::Ui,
     world: &mut World,
     session: &mut EditorSession,
-    dirs: &[String],
-    parent: &str,
-    depth: f32,
+    cwd: &str,
+    row: &TreeRow,
 ) {
-    let cwd = session.browser.cwd.clone();
-    for d in dirs.iter().filter(|d| parent_of(d) == parent) {
-        let name = last_seg(d);
-        ui.horizontal(|ui| {
-            ui.add_space(depth * 14.0 + 2.0);
-            // Треугольник раскрытия (рисован — глифы шрифта не гарантированы).
-            let (tri, tri_resp) = ui.allocate_exact_size(vec2(13.0, 16.0), Sense::click());
-            paint_triangle(ui.painter(), tri, session.browser.expanded.contains(d));
-            if tri_resp.clicked() {
-                if !session.browser.expanded.remove(d) {
-                    session.browser.expanded.insert(d.clone());
+    #[cfg(test)]
+    {
+        session.browser.viewport_probe.tree_rows += 1;
+    }
+    match row {
+        TreeRow::Root => {
+            // Корень ассетов.
+            ui.horizontal(|ui| {
+                paint_folder_icon(ui);
+                ui.add_space(16.0);
+                let lbl = ui.selectable_label(cwd.is_empty(), ROOT);
+                if lbl.clicked() {
+                    session.browser.navigate("");
                 }
-            }
-            paint_folder_icon(ui);
-            ui.add_space(16.0);
-            // Inline-переименование (Enter/фокус-потеря — фиксация, Esc —
-            // отмена).
-            if session.browser.editing.as_deref() == Some(d.as_str()) {
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut session.browser.edit_buffer)
-                        .desired_width(110.0)
-                        .id_salt(("cb_rename", d.as_str())),
-                );
-                if session.browser.edit_focus_pending {
-                    edit.request_focus();
-                    session.browser.edit_focus_pending = false;
-                }
-                let (enter, esc) = ui.input(|i| {
-                    (
-                        i.key_pressed(egui::Key::Enter),
-                        i.key_pressed(egui::Key::Escape),
-                    )
-                });
-                if esc {
-                    session.browser.editing = None;
-                } else if enter || edit.lost_focus() {
-                    let new_name = session.browser.edit_buffer.trim().to_string();
-                    session.browser.editing = None;
-                    if new_name != name {
-                        rename_folder(world, session, d, &new_name);
+                folder_drop_target(ui, session, &lbl, "");
+                lbl.context_menu(|ui| {
+                    if ui.button("Открыть в проводнике").clicked() {
+                        reveal_in_explorer(session, "");
+                        ui.close();
                     }
+                    paste_context_entry(ui, world, session, "");
+                    if ui.button("Новая папка").clicked() {
+                        new_folder(session, "");
+                        ui.close();
+                    }
+                });
+            });
+        }
+        TreeRow::Builtin => {
+            ui.horizontal(|ui| {
+                paint_cube_icon(ui);
+                ui.add_space(16.0);
+                if ui
+                    .selectable_label(cwd == BUILTIN_REL, "Встроенные")
+                    .clicked()
+                {
+                    session.browser.navigate(BUILTIN_REL);
                 }
-            } else {
-                let selected = session.browser.selection_contains_rel(d) || cwd == *d;
-                let lbl =
-                    ui.add(egui::Button::selectable(selected, name).sense(Sense::click_and_drag()));
+            });
+        }
+        TreeRow::Favorites => {
+            ui.horizontal(|ui| {
+                let fav_rect = Rect::from_min_size(ui.cursor().min, vec2(14.0, 13.0));
+                paint_star(ui.painter(), fav_rect, true);
+                ui.add_space(16.0);
+                if ui
+                    .selectable_label(cwd == FAVORITES_REL, "Избранное")
+                    .clicked()
+                {
+                    session.browser.navigate(FAVORITES_REL);
+                }
+            });
+            // Сохранённые поиски: клик применяет запрос и фильтр типов.
+        }
+        TreeRow::Search(i) => {
+            let Some(saved) = session.browser.settings.saved_searches.get(*i).cloned() else {
+                return;
+            };
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                let search_rect = Rect::from_min_size(ui.cursor().min, vec2(13.0, 13.0));
+                paint_magnifier(ui.painter(), search_rect);
+                ui.add_space(17.0);
+                if ui
+                    .selectable_label(
+                        cwd == FAVORITES_REL && session.browser.search.trim() == saved.query,
+                        saved.name.clone(),
+                    )
+                    .on_hover_text(format!("Поиск «{}»", saved.query))
+                    .clicked()
+                {
+                    session.browser.selected = None;
+                    session.browser.selected_extra.clear();
+                    session.browser.search = saved.query;
+                    session.browser.filters.set_from_names(&saved.kinds);
+                    session.browser.listing = None;
+                }
+                // Удаление сохранённого поиска.
+                if ui.small_button("×").clicked() {
+                    session.browser.settings.remove_search(&saved.name);
+                    session.browser.settings.save();
+                    session.browser.listing = None;
+                }
+            });
+        }
+        // Избранные папки: клик — навигация, драг из сетки — цель переноса.
+        TreeRow::Favorite(i) => {
+            let Some(folder) = session.browser.settings.favorite_folders.get(*i).cloned() else {
+                return;
+            };
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                paint_folder_icon(ui);
+                ui.add_space(17.0);
+                let selected = session.browser.selection_contains_rel(&folder) || cwd == folder;
+                let lbl = ui.add(
+                    egui::Button::selectable(selected, last_seg(&folder))
+                        .sense(Sense::click_and_drag()),
+                );
                 if lbl.clicked() {
                     let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
-                    session.browser.tree_click(d, ctrl, shift);
+                    session.browser.tree_click(&folder, ctrl, shift);
                 }
-                folder_drag_source(ui, session, &lbl, d);
-                folder_drop_target(ui, session, &lbl, d);
-                folder_context_menu(&lbl, world, session, d);
-            }
-        });
-        if session.browser.expanded.contains(d) {
-            tree_dir_rows(ui, world, session, dirs, d, depth + 1.0);
+                folder_drag_source(ui, session, &lbl, &folder);
+                folder_drop_target(ui, session, &lbl, &folder);
+                folder_context_menu(&lbl, world, session, &folder);
+                // Убрать из избранного.
+                if ui.small_button("×").clicked() {
+                    session.browser.settings.toggle_folder(&folder);
+                    session.browser.settings.save();
+                    session.browser.listing = None;
+                }
+            });
+        }
+
+        TreeRow::Directory { index, depth } => {
+            let Some(d) = session.browser.tree_dirs.get(*index).cloned() else {
+                return;
+            };
+            tree_directory_ui(ui, world, session, cwd, &d, *depth);
         }
     }
+}
+
+fn tree_directory_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    cwd: &str,
+    d: &str,
+    depth: usize,
+) {
+    let name = last_seg(d);
+    ui.horizontal(|ui| {
+        ui.add_space(depth as f32 * 14.0 + 2.0);
+        // Треугольник раскрытия (рисован — глифы шрифта не гарантированы).
+        let (tri, tri_resp) = ui.allocate_exact_size(vec2(13.0, 16.0), Sense::click());
+        #[cfg(test)]
+        {
+            session.browser.viewport_probe.last_triangle = Some((d.to_owned(), tri));
+        }
+        paint_triangle(ui.painter(), tri, session.browser.expanded.contains(d));
+        if tri_resp.clicked() {
+            session.browser.tree_rows = None;
+            if !session.browser.expanded.remove(d) {
+                session.browser.expanded.insert(d.to_string());
+            }
+        }
+        paint_folder_icon(ui);
+        ui.add_space(16.0);
+        // Inline-переименование (Enter/фокус-потеря — фиксация, Esc —
+        // отмена).
+        if session.browser.editing.as_deref() == Some(d) {
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut session.browser.edit_buffer)
+                    .desired_width(110.0)
+                    .id_salt(("cb_rename", d)),
+            );
+            if session.browser.edit_focus_pending {
+                edit.request_focus();
+                session.browser.edit_focus_pending = false;
+            }
+            let (enter, esc) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::Enter),
+                    i.key_pressed(egui::Key::Escape),
+                )
+            });
+            if esc {
+                session.browser.editing = None;
+            } else if enter || edit.lost_focus() {
+                let new_name = session.browser.edit_buffer.trim().to_string();
+                session.browser.editing = None;
+                if new_name != name {
+                    rename_folder(world, session, d, &new_name);
+                }
+            }
+        } else {
+            let selected = session.browser.selection_contains_rel(d) || cwd == d;
+            let lbl =
+                ui.add(egui::Button::selectable(selected, name).sense(Sense::click_and_drag()));
+            if lbl.clicked() {
+                let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
+                session.browser.tree_click(d, ctrl, shift);
+            }
+            folder_drag_source(ui, session, &lbl, d);
+            folder_drop_target(ui, session, &lbl, d);
+            folder_context_menu(&lbl, world, session, d);
+        }
+    });
 }
 
 /// Тайлы текущей папки: папки — навигация, файлы — по типу.

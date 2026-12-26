@@ -386,3 +386,49 @@ fn local_post_profile_layout_and_undo_in_dock_float_at_both_scales(){
         assert_eq!(p.world.scene_version,geometry,"profile and local transform must not reset geometry");
     }}
 }
+
+#[test]
+fn cached_object_schema_resets_visible_override_and_follows_undo_at_both_scales() {
+    const SHADER: u64 = 555_333;
+    for dock in [true, false] {
+        for scale in [1., 2.] {
+            let mut p = Panel::new(dock, scale);
+            p.session.add_object(&mut p.world, (0., 0.), "cube");
+            let idx = p.world.instances.len() - 1;
+            p.session
+                .select_entity_slot(&p.world, EntitySlot::Object(idx));
+            let (mut graph, name) = (graphon_render::ShaderGraph::new_surface("fixture"), "gain");
+            graph
+                .params
+                .push(serde_yaml_ng::from_str("{name: gain, default: 0.25}").unwrap());
+            p.world.shader_graphs.insert(SHADER, graph);
+            p.world
+                .shader_graph_paths
+                .insert(SHADER, "fixtures/cache.gsg".into());
+            p.session
+                .assign_surface_shader(&mut p.world, idx, 0, SHADER);
+            p.world.instances[idx]
+                .instance
+                .surface_mats
+                .get_mut(&0)
+                .unwrap()
+                .sg_params
+                .insert(name.into(), SgParamValue::Scalar(0.75));
+            p.reveal(name, None);
+            p.click(name, Some("сброс"));
+            let has_override = |w: &World| {
+                w.instances[idx].instance.surface_mats[&0]
+                    .sg_params
+                    .contains_key(name)
+            };
+            assert!(!has_override(&p.world));
+            p.session.undo(&mut p.world);
+            assert!(has_override(&p.world));
+            p.reveal(name, Some("сброс"));
+            p.session.redo(&mut p.world);
+            assert!(!has_override(&p.world));
+            p.world.shader_graphs.get_mut(&SHADER).unwrap().params[0].name = "reloaded".into();
+            p.reveal("reloaded", None);
+        }
+    }
+}

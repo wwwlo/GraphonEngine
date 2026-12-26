@@ -31,6 +31,9 @@ use crate::world::{EntitySlot, EntityValue, World};
 
 // ─── Палитра (согласована с content_browser) ─────────────────────────────
 
+mod viewport;
+use viewport::HierarchyRows;
+
 const ROW_H: f32 = 20.0;
 const INDENT: f32 = 14.0;
 
@@ -70,10 +73,12 @@ pub struct Outliner {
     /// Зона дропа в наведённой строке (v2: над/под = рядом, середина —
     /// ребёнком).
     drop_mode: Option<DropMode>,
-    /// Инлайн-переименование: id редактируемой строки (F2/двойной клик).
+    /// Инлайн-переименование по F2 или из контекстного меню.
     renaming: Option<u64>,
+    rename_focus_pending: bool,
     /// Буфер строки переименования.
     rename_buf: String,
+    rows: HierarchyRows,
 }
 
 impl Outliner {
@@ -166,6 +171,7 @@ impl OutNode {
 }
 
 /// Плоский список узлов дерева (объекты, затем пустышки).
+#[derive(Clone, Copy, PartialEq)]
 struct FlatNode {
     node: OutNode,
     id: u64,
@@ -197,21 +203,27 @@ fn build_tree(
         .collect();
     // Слом циклов: все УЧАСТНИКИ цикла становятся корнями (семантика
     // recompute_hierarchy). Обход по снимку — порядок не влияет.
-    {
-        let original = parent_of.clone();
-        for i in 0..n {
-            let mut visited = vec![false; n];
-            visited[i] = true;
-            let mut cur = original[i];
-            let mut cyclic = false;
-            while let Some(p) = cur {
-                if visited[p] {
-                    cyclic = true;
-                    break;
-                }
-                visited[p] = true;
-                cur = original[p];
+    // A chain leading into a cycle was historically detached in full. Mark each
+    // path once, preserving that rule without allocating an N-element set per node.
+    let mut state = vec![0u8; n]; // unseen, current path, acyclic, reaches cycle
+    let mut path = Vec::new();
+    for start in 0..n {
+        if state[start] != 0 {
+            continue;
+        }
+        path.clear();
+        let mut next = Some(start);
+        let cyclic = loop {
+            let Some(i) = next else { break false };
+            if state[i] != 0 {
+                break state[i] == 1 || state[i] == 3;
             }
+            state[i] = 1;
+            path.push(i);
+            next = parent_of[i];
+        };
+        for &i in &path {
+            state[i] = if cyclic { 3 } else { 2 };
             if cyclic {
                 parent_of[i] = None;
             }
@@ -227,18 +239,27 @@ fn build_tree(
     }
     // Явный порядок (v2): ранг в child_order; нет записи — стабильный
     // порядок пулов в конце.
-    if !order.roots.is_empty() {
-        roots.sort_by_key(|&i| crate::scene::HierarchyOrder::rank_of(&order.roots, nodes[i].id));
+    fn sort_children(kids: &mut [usize], explicit: &[u64], nodes: &[FlatNode]) {
+        if kids.len() < 2 || explicit.is_empty() {
+            return;
+        }
+        let mut ranks = HashMap::with_capacity(explicit.len());
+        for (r, id) in explicit.iter().enumerate() {
+            ranks.entry(*id).or_insert(r);
+        }
+        kids.sort_by_key(|&i| ranks.get(&nodes[i].id).copied().unwrap_or(usize::MAX));
     }
+    sort_children(&mut roots, &order.roots, nodes);
     for (pi, kids) in children.iter_mut().enumerate() {
         if let Some(ord) = order.by_parent.get(&nodes[pi].id) {
-            kids.sort_by_key(|&i| crate::scene::HierarchyOrder::rank_of(ord, nodes[i].id));
+            sort_children(kids, ord, nodes);
         }
     }
     (roots, children)
 }
 
 /// Видимость строки при фильтре: имя содержит подстроку (без регистра).
+#[cfg(test)]
 fn matches_filter(name: &str, query: &str) -> bool {
     query.is_empty() || name.to_lowercase().contains(&query.to_lowercase())
 }
@@ -260,37 +281,29 @@ fn camera_visible_nodes(
     roots: &[usize],
     frustum: &graphon_render::passes::cull::Frustum,
 ) -> HashSet<u64> {
-    fn collect(
-        world: &World,
-        flat: &[FlatNode],
-        children: &[Vec<usize>],
-        fi: usize,
-        frustum: &graphon_render::passes::cull::Frustum,
-        out: &mut HashSet<u64>,
-    ) -> bool {
-        let mut visible = world
-            .slot_focus_bounds(flat[fi].node.slot())
-            .is_some_and(|(center, radius)| frustum.contains_sphere(center, radius));
-        for &child in &children[fi] {
-            // Не short-circuit: обойти нужно всё поддерево.
-            visible = collect(world, flat, children, child, frustum, out) || visible;
-        }
-        if visible {
-            out.insert(flat[fi].id);
-        }
-        visible
+    // Reverse the topology walk: each child has a visibility bit when its
+    // parent is evaluated. Do not recurse down arbitrary authored scene depth.
+    let mut traversal = Vec::with_capacity(flat.len());
+    let mut stack = roots.to_vec();
+    while let Some(i) = stack.pop() {
+        traversal.push(i);
+        stack.extend_from_slice(&children[i]);
     }
-
-    let mut out = HashSet::new();
-    for &root in roots {
-        collect(world, flat, children, root, frustum, &mut out);
+    let mut visible = HashSet::new();
+    for i in traversal.into_iter().rev() {
+        if children[i].iter().any(|&c| visible.contains(&flat[c].id))
+            || world
+                .slot_focus_bounds(flat[i].node.slot())
+                .is_some_and(|(center, r)| frustum.contains_sphere(center, r))
+        {
+            visible.insert(flat[i].id);
+        }
     }
-    out
+    visible
 }
 
-/// Имена всех сущностей по id за один проход: строки дерева читают имена
-/// каждый кадр, а линейный поиск по девяти Vec-ам на строку выходил
-/// O(N²) на кадр на больших сценах. У декалей имён нет — «Декаль {id}».
+/// Frozen pre-virtualization name lookup for the parity oracle.
+#[cfg(test)]
 fn build_name_map(world: &World) -> HashMap<u64, String> {
     let mut m = HashMap::new();
     for o in &world.instances {
@@ -362,10 +375,12 @@ fn moved_ids(world: &World, session: &EditorSession, grabbed: u64) -> Vec<u64> {
     ids
 }
 
+/// Frozen pre-virtualization reference for ordering/parity tests.
 /// Порядок видимых строк дерева в порядке отрисовки: DFS по корням сцен с
 /// теми же фильтрами, что в `draw_node` (слой, тег, камера, поиск,
 /// свёрнутость — свёрнутое/отфильтрованное поддерево в список не попадает).
 /// Shift-клик выделяет диапазон этого списка от якоря до кликнутого узла.
+#[cfg(test)]
 fn visible_order(
     world: &World,
     session: &EditorSession,
@@ -403,6 +418,7 @@ fn visible_order(
 /// DFS-обход одного узла для [`visible_order`]: повторяет условия
 /// раннего выхода `draw_node` (слой → тег → камера → поиск → запись id →
 /// рекурсия, только если узел раскрыт).
+#[cfg(test)]
 fn collect_visible(
     world: &World,
     session: &EditorSession,
@@ -509,10 +525,8 @@ pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
 }
 
 fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    // Автопрокрутка к свежему якорю: id ставит select_entity_slot, здесь
-    // запоминаем rect строки и скроллим в конце того же прохода.
+    // Снимок до обработки кликов. Новое выделение прокрутим на следующем кадре.
     let reveal_id = session.reveal_entity;
-    let mut reveal_rect: Option<egui::Rect> = None;
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(WIN_OUTLINER).strong());
         // Индикатор изоляции: видны только выделенные и их потомки.
@@ -608,97 +622,6 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     );
     ui.separator();
 
-    // Единый плоский список: объекты, затем пустышки (этап 20).
-    let mut flat: Vec<FlatNode> = world
-        .instances
-        .iter()
-        .map(|o| FlatNode {
-            node: OutNode::Object(0),
-            id: o.id,
-            parent: o.parent,
-        })
-        .collect();
-    for i in 0..world.instances.len() {
-        flat[i].node = OutNode::Object(i);
-    }
-    for (i, g) in world.groups.iter().enumerate() {
-        flat.push(FlatNode {
-            node: OutNode::Group(i),
-            id: g.id,
-            parent: g.parent,
-        });
-    }
-    // Камеры (35c): в общем дереве под родителями (лист иерархии).
-    for (i, c) in world.cameras.iter().enumerate() {
-        flat.push(FlatNode {
-            node: OutNode::Camera(i),
-            id: c.id,
-            parent: c.parent,
-        });
-    }
-    // Листья этапа 39: свет/эмиттеры/частицы/декали — под родителями.
-    for (i, l) in world.lights.iter().enumerate() {
-        flat.push(FlatNode {
-            node: OutNode::Light(i),
-            id: l.id,
-            parent: l.parent,
-        });
-    }
-    for (i, e) in world.emitters.iter().enumerate() {
-        flat.push(FlatNode {
-            node: OutNode::Emitter(i),
-            id: e.id,
-            parent: e.parent,
-        });
-    }
-    for (i, pn) in world.particles.iter().enumerate() {
-        flat.push(FlatNode {
-            node: OutNode::Particles(i),
-            id: pn.id,
-            parent: pn.parent,
-        });
-    }
-    for (i, d) in world.decals.iter().enumerate() {
-        flat.push(FlatNode {
-            node: OutNode::Decal(i),
-            id: d.id,
-            parent: d.parent,
-        });
-    }
-    for (i, v) in world.post_volumes.iter().enumerate() {
-        flat.push(FlatNode {
-            node: OutNode::PostVolume(i),
-            id: v.id,
-            parent: v.parent,
-        });
-    }
-    for (i, v) in world.fog_volume_nodes.iter().enumerate() {
-        flat.push(FlatNode {
-            node: OutNode::FogVolume(i),
-            id: v.id,
-            parent: v.parent,
-        });
-    }
-    for (i, v) in world.reflection_probe_nodes.iter().enumerate() {
-        flat.push(FlatNode {
-            node: OutNode::ReflectionProbe(i),
-            id: v.id,
-            parent: v.parent,
-        });
-    }
-    let (roots, children) = build_tree(&flat, &world.child_order);
-    let camera_visible = session.outliner.camera_visible_only.then(|| {
-        let (fov, near, far) = world.view_params();
-        let viewport = ui.ctx().viewport_rect();
-        let aspect = viewport.width() / viewport.height().max(1.0);
-        let (_, view, proj) = world.camera(aspect, fov, near, far);
-        let frustum = graphon_render::passes::cull::Frustum::from_view_proj(proj * view);
-        camera_visible_nodes(world, &flat, &children, &roots, &frustum)
-    });
-    let query = session.outliner.search.trim().to_lowercase();
-    let searching = !query.is_empty();
-    let names = build_name_map(world);
-
     // Вкладки сцен (мультисцена, МС-4): имя + точка грязного; клик —
     // активировать, ✕ — закрыть (последнюю не закрыть). Активная подсвечена.
     let scenes_info: Vec<(u32, String, bool, bool)> = session
@@ -727,7 +650,9 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                         session.can_switch_active_scene(world),
                         egui::Button::selectable(*active, egui::RichText::new(label).strong()),
                     )
-                    .on_disabled_hover_text("Остановите Play или предпросмотр перед сменой активной сцены.")
+                    .on_disabled_hover_text(
+                        "Остановите Play или предпросмотр перед сменой активной сцены.",
+                    )
                     .on_hover_text("Активная сцена: её мир-настройки и сюда идут новые сущности");
                 if tab.clicked() {
                     session.set_active_scene(world, *handle);
@@ -744,70 +669,12 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         ui.separator();
     }
 
-    // Порядок видимых строк для Shift-диапазона (DFS с фильтрами draw_node).
-    let scene_handles: Vec<u32> = scenes_info.iter().map(|s| s.0).collect();
-    let visible = visible_order(
-        world,
-        session,
-        &flat,
-        &children,
-        &roots,
-        &scene_handles,
-        &names,
-        &query,
-        searching,
-        camera_visible.as_ref(),
-    );
-
+    let mut rows = std::mem::take(&mut session.outliner.rows);
+    rows.refresh(world, session, ui.ctx().viewport_rect());
     egui::CentralPanel::no_frame().show(ui, |ui| {
-        egui::ScrollArea::vertical()
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                // Секции дерева по сценам (МС-4): «Мир» — под активной.
-                for (handle, _name, _dirty, active) in &scenes_info {
-                    if *active {
-                        draw_world_node(ui, session);
-                    }
-                    for &r in &roots {
-                        if session.scene_of_entity(flat[r].id) == Some(*handle) {
-                            draw_node(
-                                ui,
-                                world,
-                                session,
-                                &flat,
-                                &children,
-                                &visible,
-                                &names,
-                                &mut reveal_rect,
-                                reveal_id,
-                                r,
-                                0,
-                                &query,
-                                searching,
-                                camera_visible.as_ref(),
-                            );
-                        }
-                    }
-                }
-                // Свежий якорь встретился в кадре — прокрутка к нему
-                // (scroll_to_rect безопасен: строка уже видна — не двигает).
-                if reveal_id.is_some() {
-                    if let Some(r) = reveal_rect {
-                        ui.scroll_to_rect(r, None);
-                    }
-                    session.reveal_entity = None;
-                }
-                // Пустое место под деревом: клик — снять выделение.
-                // (Дроп сюда = открепление: строка-источник получает
-                // drag_stopped с drop_target = None и зовёт открепление
-                // пачки в корень.)
-                let resp = ui.allocate_response(vec2(ui.available_width(), 48.0), Sense::click());
-                if resp.clicked() {
-                    session.clear_entity_selection();
-                    session.extra_selected.clear();
-                }
-            });
+        viewport::show(ui, world, session, &rows, reveal_id);
     });
+    session.outliner.rows = rows;
 }
 
 /// Строка «Мир» (этап 39): выбор — якорь на глобальные настройки.
@@ -831,6 +698,7 @@ fn start_rename(world: &World, session: &mut EditorSession, id: u64) {
         return;
     };
     session.outliner.renaming = Some(id);
+    session.outliner.rename_focus_pending = true;
     session.outliner.rename_buf = world.entity_name(slot);
 }
 
@@ -872,55 +740,20 @@ fn commit_rename(world: &mut World, session: &mut EditorSession, id: u64) {
     log::info!("переименовано в «{name}»");
 }
 
-/// Рекурсивная строка узла: треугольник раскрытия, иконка типа, имя
+/// Строка узла: треугольник раскрытия, иконка типа, имя
 /// (или инлайн-переименование), глаз/замок, драг/дроп и контекстное меню.
 #[allow(clippy::too_many_arguments)]
 fn draw_node(
     ui: &mut egui::Ui,
     world: &mut World,
     session: &mut EditorSession,
-    flat: &[FlatNode],
-    children: &[Vec<usize>],
-    order: &[u64],
-    names: &HashMap<u64, String>,
-    reveal_rect: &mut Option<egui::Rect>,
-    reveal_id: Option<u64>,
-    fi: usize,
+    node: OutNode,
+    id: u64,
     depth: usize,
-    query: &str,
-    searching: bool,
-    camera_visible: Option<&HashSet<u64>>,
+    has_children: bool,
+    order: &[u64],
 ) {
-    let node = flat[fi].node;
-    // Фильтр по слою (ПР2): объект не на выбранном слое — строка и
-    // поддерево скрыты (как при несовпадении поиска).
-    if let (OutNode::Object(idx), Some(want)) = (node, session.outliner.layer_filter) {
-        if world.instances[idx].layer != want {
-            return;
-        }
-    }
-    // Фильтр по тегу: объекта без тега (и без дочернего) — та же скрытость.
-    // Фильтр по тегу режет ВСЕ виды сущностей (теги несут и огни, и
-    // камеры, и пустышки — поиск по id, как у entity_name_of).
-    if let Some(want) = session.outliner.tag_filter.as_deref() {
-        if !world
-            .tags_of(flat[fi].id)
-            .map_or(false, |tags| matches_tag_filter(tags, want))
-        {
-            return;
-        }
-    }
-    if camera_visible.is_some_and(|visible| !visible.contains(&flat[fi].id)) {
-        return;
-    }
-    // Локальные копии: дальше мир заимствуется мутабельно.
-    // kind — Some только у мешей (иконка формы); у листьев — своя иконка.
-    // Имя — из карты кадра (тот же источник, что у фильтра visible_order).
-    let id = flat[fi].id;
-    let name = names
-        .get(&id)
-        .cloned()
-        .unwrap_or_else(|| format!("id {id}"));
+    let name = world.entity_name(node.slot());
     let locked = session.locked.contains(&id);
     let (kind, selected) = match node {
         OutNode::Object(idx) => {
@@ -995,13 +828,9 @@ fn draw_node(
             )
         }
     };
-    let has_children = !children[fi].is_empty();
-    let expanded = searching || session.outliner.expanded.contains(&id);
-    if !matches_filter(&name, query) {
-        return;
-    }
-
-    let row = ui.horizontal(|ui| {
+    let expanded =
+        !session.outliner.search.trim().is_empty() || session.outliner.expanded.contains(&id);
+    ui.horizontal(|ui| {
         ui.add_space(depth as f32 * INDENT);
         // Треугольник раскрытия (клик — только при наличии детей).
         let (tri, tri_resp) = ui.allocate_exact_size(vec2(12.0, ROW_H), Sense::click());
@@ -1100,7 +929,7 @@ fn draw_node(
                 }
             },
         }
-        // Имя: инлайн-переименование (F2/двойной клик) или строка выбора.
+        // Имя: инлайн-переименование или строка выбора.
         // Мультивыделение: Ctrl — тогл одного узла, Shift — диапазон от
         // якоря по видимым строкам (order); без модификаторов — новый
         // якорь, мультиселект сбрасывается. Замкнутые строки кликов не
@@ -1108,12 +937,16 @@ fn draw_node(
         if session.outliner.renaming == Some(id) {
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut session.outliner.rename_buf)
+                    .id_salt(("rename_entity", id))
                     .desired_width((ui.available_width() - 20.0).max(80.0)),
             );
-            if resp.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                commit_rename(world, session, id);
-            } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if std::mem::take(&mut session.outliner.rename_focus_pending) {
+                resp.request_focus();
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 session.outliner.renaming = None;
+            } else if resp.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                commit_rename(world, session, id);
             }
         } else {
             let text = if locked {
@@ -1121,7 +954,8 @@ fn draw_node(
             } else {
                 egui::RichText::new(&name)
             };
-            let label = ui.selectable_label(selected, text);
+            let label =
+                ui.add(egui::Button::selectable(selected, text).sense(Sense::click_and_drag()));
             // F2 по наведённой строке — переименование (как в Unity).
             if label.hovered() && ui.input(|i| i.key_pressed(egui::Key::F2)) && !world.playing {
                 start_rename(world, session, id);
@@ -1210,33 +1044,9 @@ fn draw_node(
                     session.locked.remove(&id);
                 }
             }
-            row_drag_and_menu(ui, world, session, node, id, &label, names);
+            row_drag_and_menu(ui, world, session, node, id, &label);
         }
     });
-    if reveal_id == Some(id) {
-        *reveal_rect = Some(row.response.rect);
-    }
-
-    if expanded {
-        for &c in &children[fi] {
-            draw_node(
-                ui,
-                world,
-                session,
-                flat,
-                children,
-                order,
-                names,
-                reveal_rect,
-                reveal_id,
-                c,
-                depth + 1,
-                query,
-                searching,
-                camera_visible,
-            );
-        }
-    }
 }
 
 /// Драг строки (груз = узел), подсветка цели дропа, дроп и меню.
@@ -1250,12 +1060,11 @@ fn row_drag_and_menu(
     node: OutNode,
     id: u64,
     label: &egui::Response,
-    names: &HashMap<u64, String>,
 ) {
     // Замкнутая строка драг не начинает (мoved_ids тоже фильтрует —
     // двойная страховка на случай замка посреди жеста).
     if !session.locked.contains(&id) && label.drag_started() {
-        egui::DragAndDrop::set_payload(ui.ctx(), node);
+        egui::DragAndDrop::set_payload(ui.ctx(), viewport::TreeDrag(id));
         session.outliner.drop_target = None;
     }
 
@@ -1283,12 +1092,11 @@ fn row_drag_and_menu(
         );
     }
 
-    let dragging = egui::DragAndDrop::payload::<OutNode>(ui.ctx()).map(|arc| *arc);
-    if let Some(dragged) = dragging {
+    if egui::DragAndDrop::has_payload_of_type::<viewport::TreeDrag>(ui.ctx()) {
         // v2: цель дропа — строка ЛЮБОГО типа (родителем может быть любая
         // сущность). Верх/низ строки — перестановка рядом, середина — ребёнок.
-        if dragged != node && label.hovered() {
-            let mode = match label.hover_pos() {
+        if label.contains_pointer() {
+            let mode = match ui.input(|i| i.pointer.hover_pos()) {
                 Some(p) => drop_mode_of(label.rect, p.y),
                 None => DropMode::Into,
             };
@@ -1319,41 +1127,10 @@ fn row_drag_and_menu(
                 }
             }
         }
-        // Release обрабатывает СТРОКА-ИСТОЧНИК (egui держит жест на ней):
-        // цель — последняя наведённая строка; мимо строк — корень.
-        // Пачка: драгнутый в выделении — переносим всё выделение.
-        if dragged == node && label.drag_stopped() {
-            let target = session.outliner.drop_target.take();
-            let mode = session.outliner.drop_mode.take();
-            egui::DragAndDrop::clear_payload(ui.ctx());
-            let ids = moved_ids(world, session, id);
-            match target {
-                Some(tid) if tid != id => {
-                    drop_at(
-                        world,
-                        session,
-                        &ids,
-                        tid,
-                        mode.unwrap_or(DropMode::Into),
-                        names,
-                    );
-                }
-                _ => {
-                    // Дроп мимо строк — открепление пачки в корень;
-                    // совпадение с самим собой — просто отмена жеста.
-                    if target.is_none() {
-                        reparent_many(world, session, &ids, None, names);
-                    }
-                }
-            }
-        }
     }
 
     label.context_menu(|ui| {
-        let name = names
-            .get(&id)
-            .cloned()
-            .unwrap_or_else(|| format!("id {id}"));
+        let name = world.entity_name(node.slot());
         ui.label(egui::RichText::new(format!("«{name}»")).weak());
         ui.separator();
         // Сущность префаб-инстанса (14b): прикрепления запрещены (структуру
@@ -1470,7 +1247,7 @@ fn row_drag_and_menu(
             .clicked()
         {
             // Одной undo-записью (репарентинг раньше в историю не писался).
-            reparent_many(world, session, &[id], sel_id, names);
+            reparent_many(world, session, &[id], sel_id);
             ui.close();
         }
         if ui
@@ -1480,7 +1257,7 @@ fn row_drag_and_menu(
             )
             .clicked()
         {
-            reparent_many(world, session, &[id], None, names);
+            reparent_many(world, session, &[id], None);
             ui.close();
         }
     });
@@ -1535,19 +1312,13 @@ fn reparent_collect(
 }
 
 /// Репарентинг пачки одной undo-записью (push_multi_edit → Batch).
-fn reparent_many(
-    world: &mut World,
-    session: &mut EditorSession,
-    ids: &[u64],
-    parent: Option<u64>,
-    names: &HashMap<u64, String>,
-) {
+fn reparent_many(world: &mut World, session: &mut EditorSession, ids: &[u64], parent: Option<u64>) {
     let edits = reparent_collect(world, ids, parent);
     if edits.is_empty() {
         return;
     }
     let target_name = parent
-        .and_then(|tid| names.get(&tid).cloned())
+        .and_then(|tid| world.entity_name_of(tid))
         .unwrap_or_else(|| "корень".to_string());
     log::info!("прикреплено {} узлов к «{target_name}»", edits.len());
     session.push_multi_edit(world, &edits);
@@ -1557,20 +1328,13 @@ fn reparent_many(
 /// соседом рядом (родитель цели сохраняется; у корня — в корень). Если
 /// родитель пачки не менялся — чистый реордер одной Command::ChildOrder;
 /// при смене родителя репарент и порядок едят одной undo-записью.
-fn drop_at(
-    world: &mut World,
-    session: &mut EditorSession,
-    ids: &[u64],
-    tid: u64,
-    mode: DropMode,
-    names: &HashMap<u64, String>,
-) {
+fn drop_at(world: &mut World, session: &mut EditorSession, ids: &[u64], tid: u64, mode: DropMode) {
     let moved: Vec<u64> = ids.iter().copied().filter(|x| *x != tid).collect();
     if moved.is_empty() {
         return;
     }
     match mode {
-        DropMode::Into => reparent_many(world, session, &moved, Some(tid), names),
+        DropMode::Into => reparent_many(world, session, &moved, Some(tid)),
         DropMode::Above | DropMode::Below => {
             let parent = world.parent_of_id(tid);
             let before = world.resolved_child_order(parent);
@@ -1605,9 +1369,8 @@ fn drop_at(
                 }
             }
             world.touch();
-            let target_name = names
-                .get(&tid)
-                .cloned()
+            let target_name = world
+                .entity_name_of(tid)
                 .unwrap_or_else(|| format!("id {tid}"));
             log::info!("переставлено {} узлов у «{target_name}»", moved.len());
             session.push_multi_edit_with_order(
@@ -1635,10 +1398,6 @@ fn drop_mode_of(rect: egui::Rect, y: f32) -> DropMode {
         DropMode::Into
     }
 }
-
-/// Дроп на пустое место убран отдельным обработчиком: строка-источник
-/// получает drag_stopped в любом случае (egui держит жест на ней) и при
-/// drop_target = None открепляет пачку в корень.
 
 // ─── Иконки (рисование, как в content_browser) ───────────────────────────
 
@@ -2065,8 +1824,8 @@ mod tests {
                     .shapes
                     .iter()
                     .filter_map(|c| match &c.shape {
-                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
-                    _ => None,
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
                     })
                     .collect();
             }
@@ -2076,13 +1835,19 @@ mod tests {
                     "docked={docked}: missing {name}: {texts:?}"
                 );
             }
-            for id in [world.reflection_probe_nodes[0].id, world.fog_volume_nodes[0].id] {
+            for id in [
+                world.reflection_probe_nodes[0].id,
+                world.fog_volume_nodes[0].id,
+            ] {
                 assert_eq!(session.scene_of_entity(id), Some(session.active_scene()));
             }
         }
-        let ids = [world.reflection_probe_nodes[0].id, world.fog_volume_nodes[0].id]
-            .into_iter()
-            .collect();
+        let ids = [
+            world.reflection_probe_nodes[0].id,
+            world.fog_volume_nodes[0].id,
+        ]
+        .into_iter()
+        .collect();
         world.remove_entities_by_ids(&ids);
         assert!(world.reflection_probe_nodes.is_empty());
         assert!(world.fog_volume_nodes.is_empty());
@@ -2477,16 +2242,9 @@ mod tests {
         // Цель — пустышка.
         session.add_group(&mut world, (10.0, 10.0));
         let gid = world.groups.last().unwrap().id;
-        let names = build_name_map(&world);
         let hist = session.undo.len();
 
-        reparent_many(
-            &mut world,
-            &mut session,
-            &[ids[0], ids[1]],
-            Some(gid),
-            &names,
-        );
+        reparent_many(&mut world, &mut session, &[ids[0], ids[1]], Some(gid));
         assert_eq!(world.instances[0].parent, Some(gid));
         assert_eq!(world.instances[1].parent, Some(gid));
         assert_eq!(session.undo.len(), hist + 1, "одна Batch-запись");
@@ -2789,18 +2547,10 @@ mod tests {
             .unwrap()
             .id;
         assert_ne!(root_a, root_b);
-        let names = build_name_map(&world);
         let before = world.resolved_child_order(None);
         let hist = session.undo.len();
 
-        drop_at(
-            &mut world,
-            &mut session,
-            &[root_a],
-            root_b,
-            DropMode::Above,
-            &names,
-        );
+        drop_at(&mut world, &mut session, &[root_a], root_b, DropMode::Above);
 
         let after = world.resolved_child_order(None);
         let ia = after.iter().position(|x| *x == root_a).expect("A в списке");
@@ -2839,7 +2589,6 @@ mod tests {
         // Ребёнок группы — цель дропа.
         world.set_parent(1, Some(gid)).expect("объект под группой");
         let child_id = world.instances[1].id;
-        let names = build_name_map(&world);
         let hist = session.undo.len();
 
         drop_at(
@@ -2848,7 +2597,6 @@ mod tests {
             &[root_a],
             child_id,
             DropMode::Above,
-            &names,
         );
 
         assert_eq!(

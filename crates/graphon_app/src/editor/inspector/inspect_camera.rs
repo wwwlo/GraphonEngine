@@ -324,8 +324,7 @@ fn inspect_camera_properties(
     let tags_dirty = tags_edit_section(ui, world, &mut tags);
     // Игровой UI (канвас .gui): правки идут в общий снимок камеры.
     if before.canvas.is_some() {
-        let guis = gui_assets_of(world);
-        canvas_section_ui(ui, &guis, &mut canvas, &mut dirty_canvas);
+        canvas_section_ui(ui, world, &mut canvas, &mut dirty_canvas);
     }
     if !dirty_name
         && !dirty_transform

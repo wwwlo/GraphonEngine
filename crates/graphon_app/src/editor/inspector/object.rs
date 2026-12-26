@@ -270,7 +270,7 @@ pub(crate) fn gui_assets_of(world: &World) -> Vec<String> {
 /// как у прочих полей инспектора).
 pub(crate) fn canvas_section_ui(
     ui: &mut egui::Ui,
-    guis: &[String],
+    world: &World,
     canvas: &mut Option<crate::scene::SceneCanvas>,
     dirty: &mut bool,
 ) {
@@ -288,7 +288,7 @@ pub(crate) fn canvas_section_ui(
                     crate::sg_blackboard::clip_middle(&current, 12)
                 })
                 .show_ui(ui, |ui| {
-                    for rel in guis {
+                    for rel in gui_assets_of(world) {
                         ui.selectable_value(&mut picked, rel.clone(), rel);
                     }
                 });
@@ -303,7 +303,10 @@ pub(crate) fn canvas_section_ui(
                 ui,
                 combo_rect,
                 &[crate::content_browser::AssetKind::UiDocument],
-                |rel| guis.iter().any(|g| g.as_str() == rel),
+                |rel| {
+                    world.asset_db.by_rel.contains_key(rel)
+                        && rel.to_ascii_lowercase().ends_with(".gui")
+                },
                 "Заменить канвас",
             ) {
                 *canvas = Some(crate::scene::SceneCanvas {
@@ -540,7 +543,12 @@ pub(crate) fn inspect_object(
     });
     // Поверхности (41d): слоты меша — выбор всегда активен, «Материал»
     // ниже правит выбранную поверхность.
-    surfaces_section(ui, world, session, idx);
+    let surface_rows =
+        session
+            .details
+            .surface_rows
+            .resolve(world.scene_serial, obj_id, obj_mesh, &world.meshes);
+    surfaces_section(ui, world, session, idx, &surface_rows);
     // Звук шагов (footsteps): привязки submesh к project-поверхностям и
     // риг шагов — авторские поля объекта, общий ObjectEdits/undo.
     footsteps_section_ui(ui, world, idx, &mut edits);
@@ -585,18 +593,9 @@ pub(crate) fn inspect_object(
     );
     let surface_title = session
         .selected_surface
-        .map(|s| {
-            let name = world
-                .meshes
-                .asset(world.instances[idx].instance.mesh)
-                .surfaces
-                .get(s as usize)
-                .map(|surf| surf.name.clone())
-                .unwrap_or_else(|| format!("surface_{s}"));
-            format!("Материал — поверхность «{name}»")
-        })
-        .unwrap_or_else(|| "Материал".to_string());
-    section_ui(ui, "obj_material", &surface_title, |ui| {
+        .and_then(|i| surface_rows.get(i as usize))
+        .map_or("Материал", |r| r.material_title.as_str());
+    section_ui(ui, "obj_material", surface_title, |ui| {
         material_section(ui, world, session, idx, &mut edits);
     });
     // Свойства шейдера живут внутри секции «Материал» — сразу под строкой
@@ -610,15 +609,13 @@ pub(crate) fn inspect_object(
         },
     );
     // VehicleConfig editing is authored here, with per-entity scene override.
-    let vehicle_object = edits.before.clone();
-    vehicle_section_ui(ui, world, &vehicle_object, &mut edits);
+    vehicle_section_ui(ui, world, &world.instances[idx], &mut edits);
 
     // Игровой UI (канвас .gui): секция видна только когда канвас есть
     // («＋Canvas»-объект или DnD .gui из браузера); правки идут в общий
     // apply с rebuild_ui.
     if edits.before.canvas.is_some() {
-        let guis = gui_assets_of(world);
-        canvas_section_ui(ui, &guis, &mut edits.canvas, &mut edits.dirty_canvas);
+        canvas_section_ui(ui, world, &mut edits.canvas, &mut edits.dirty_canvas);
     }
     // Боевой слой (этап 45): теги скриптов/AI. Здоровье здесь не живёт —
     // после перевода боя на переменные графа это переменная «hp» в .geb
@@ -824,8 +821,7 @@ pub(crate) fn inspect_object_physics(
         physics_section(ui, world, &mut edits);
     });
     joints_section(ui, world, idx);
-    let vehicle_object = edits.before.clone();
-    vehicle_section_ui(ui, world, &vehicle_object, &mut edits);
+    vehicle_section_ui(ui, world, &world.instances[idx], &mut edits);
     edits.apply(world, idx, session);
 }
 
@@ -1638,22 +1634,12 @@ pub(crate) fn footsteps_section_ui(
         .iter()
         .map(|s| s.name.clone())
         .collect();
-    let asset = world.meshes.asset(world.instances[idx].instance.mesh);
-    let submeshes: Vec<(u32, String)> = (0..asset.surface_count())
-        .map(|si| {
-            let name = asset
-                .surfaces
-                .get(si as usize)
-                .map(|s| s.name.clone())
-                .unwrap_or_else(|| format!("surface_{si}"));
-            (si as u32, name)
-        })
-        .collect();
-    let bone_names: Vec<String> = world
+    let mesh = world.instances[idx].instance.mesh;
+    let asset = world.meshes.asset(mesh);
+    let bone_names = world
         .meshes
-        .skin_of(world.instances[idx].instance.mesh)
-        .map(|skin| skin.skeleton.names.clone())
-        .unwrap_or_default();
+        .skin_of(mesh)
+        .map_or(&[][..], |s| s.skeleton.names.as_slice());
 
     section_ui(ui, "obj_footsteps", "Звук шагов", |ui| {
         if catalog.is_empty() {
@@ -1680,7 +1666,7 @@ pub(crate) fn footsteps_section_ui(
             }
             ui.small("каналы R/G/B/A → поверхности проекта");
         });
-        if !submeshes.is_empty() {
+        if asset.surface_count() > 0 {
             egui::CollapsingHeader::new("Привязки поверхностей")
                 .id_salt("obj_sound_bindings")
                 .default_open(false)
@@ -1694,7 +1680,16 @@ pub(crate) fn footsteps_section_ui(
                             ui.small("по имени");
                             ui.small("по индексу");
                             ui.end_row();
-                            for (si, name) in &submeshes {
+                            for index in 0..asset.surface_count() {
+                                let si = index as u32;
+                                let fallback;
+                                let name = match asset.surfaces.get(index) {
+                                    Some(surface) => &surface.name,
+                                    None => {
+                                        fallback = format!("surface_{index}");
+                                        &fallback
+                                    }
+                                };
                                 ui.small(format!(
                                     "{si} · {}",
                                     crate::sg_blackboard::clip_middle(name, 10)
@@ -1704,7 +1699,7 @@ pub(crate) fn footsteps_section_ui(
                                     edits.sound_by_name.get(name).cloned().unwrap_or_default();
                                 if surface_catalog_combo_ui(
                                     ui,
-                                    egui::Id::new(("obj_sound_by_name", *si)),
+                                    egui::Id::new(("obj_sound_by_name", si)),
                                     &mut by_name,
                                     &catalog,
                                     76.0,
@@ -1717,18 +1712,18 @@ pub(crate) fn footsteps_section_ui(
                                     edits.dirty_sound_surfaces = true;
                                 }
                                 let mut by_index =
-                                    edits.sound_by_index.get(si).cloned().unwrap_or_default();
+                                    edits.sound_by_index.get(&si).cloned().unwrap_or_default();
                                 if surface_catalog_combo_ui(
                                     ui,
-                                    egui::Id::new(("obj_sound_by_index", *si)),
+                                    egui::Id::new(("obj_sound_by_index", si)),
                                     &mut by_index,
                                     &catalog,
                                     76.0,
                                 ) {
                                     if by_index.is_empty() {
-                                        edits.sound_by_index.remove(si);
+                                        edits.sound_by_index.remove(&si);
                                     } else {
-                                        edits.sound_by_index.insert(*si, by_index);
+                                        edits.sound_by_index.insert(si, by_index);
                                     }
                                     edits.dirty_sound_surfaces = true;
                                 }
@@ -1751,7 +1746,7 @@ pub(crate) fn footsteps_section_ui(
                     ui,
                     egui::Id::new("obj_foot_left"),
                     &mut rig.left_bone,
-                    &bone_names,
+                    bone_names,
                 );
             });
             ui.horizontal(|ui| {
@@ -1760,7 +1755,7 @@ pub(crate) fn footsteps_section_ui(
                     ui,
                     egui::Id::new("obj_foot_right"),
                     &mut rig.right_bone,
-                    &bone_names,
+                    bone_names,
                 );
             });
             ui.horizontal(|ui| {
@@ -1862,53 +1857,40 @@ fn bone_pick_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut String, names: &[St
 
 /// Секция «Поверхности» (41d): слоты меша из SURF, статус оверрайда,
 /// выбор поверхности (секции «Материал» ниже правят её), «Снять».
-pub(crate) fn surfaces_section(
+fn surfaces_section(
     ui: &mut egui::Ui,
     world: &mut World,
     session: &mut EditorSession,
     idx: usize,
+    rows: &[super::surface_rows_cache::SurfaceLabels],
 ) {
     section_ui(ui, "obj_surfaces", "Поверхности", |ui| {
-        // Данные поверхностей собираются под заёмом мира (статусы могут
-        // звать path_of), рисование и «Снять» — после (мутабельный мир).
-        let rows: Vec<(String, String, bool)> = {
-            let obj = &world.instances[idx];
-            let asset = world.meshes.asset(obj.instance.mesh);
-            (0..asset.surface_count())
-                .map(|si| {
-                    let name = asset
-                        .surfaces
-                        .get(si)
-                        .map(|surf| surf.name.clone())
-                        .unwrap_or_else(|| format!("surface_{si}"));
-                    let desc = match obj.instance.surface_mats.get(&(si as u32)) {
-                        Some(sm) if sm.material.shader != 0 => world
-                            .assets
-                            .path_of(sm.material.shader)
-                            .map(|p| format!("инстанс/граф {p}"))
-                            .unwrap_or_else(|| "граф".to_string()),
-                        Some(_) => "PBR-оверрайд".to_string(),
-                        None => "материал объекта".to_string(),
-                    };
-                    let overridden = obj.instance.surface_mats.contains_key(&(si as u32));
-                    let desc = if obj.instance.surface_params.contains_key(&(si as u32)) {
-                        format!("{desc} · параметры")
-                    } else {
-                        desc
-                    };
-                    (name, desc, overridden)
-                })
-                .collect()
-        };
-        for (si, (name, override_desc, overridden)) in rows.iter().enumerate() {
+        for (si, row) in rows.iter().enumerate() {
+            let obj = &world.instances[idx].instance;
+            let surface = obj.surface_mats.get(&(si as u32));
+            let overridden = surface.is_some();
+            let desc = match surface {
+                Some(sm) if sm.material.shader != 0 => world
+                    .assets
+                    .path_of(sm.material.shader)
+                    .map(|p| std::borrow::Cow::Owned(format!("инстанс/граф {p}")))
+                    .unwrap_or(std::borrow::Cow::Borrowed("граф")),
+                Some(_) => std::borrow::Cow::Borrowed("PBR-оверрайд"),
+                None => std::borrow::Cow::Borrowed("материал объекта"),
+            };
+            let desc = if obj.surface_params.contains_key(&(si as u32)) {
+                std::borrow::Cow::Owned(format!("{desc} · параметры"))
+            } else {
+                desc
+            };
             let selected = session.selected_surface == Some(si as u32);
             ui.horizontal(|ui| {
                 // Клик по строке — выбор поверхности (правки ниже идут ей);
                 // выбор не снимается — «Материал» правит только поверхность.
                 let label = if selected {
-                    egui::RichText::new(format!("▶ {name}")).strong()
+                    egui::RichText::new(&row.selected).strong()
                 } else {
-                    egui::RichText::new(format!("   {name}"))
+                    egui::RichText::new(&row.plain)
                 };
                 if ui.selectable_label(selected, label).clicked() {
                     session.selected_surface = Some(si as u32);
@@ -1924,8 +1906,8 @@ pub(crate) fn surfaces_section(
                         });
                     }
                 }
-                ui.small(override_desc);
-                if *overridden
+                ui.small(desc.as_ref());
+                if overridden
                     && ui
                         .small_button("Снять")
                         .on_hover_text("Вернуть материал объекта")

@@ -801,6 +801,9 @@ pub struct EditorSettings {
     /// Выход OpenAL для редактора; None — системный по умолчанию.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_output_device: Option<String>,
+    /// Полный путь к Blender для импорта .blend. Пустая строка включает автопоиск.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub blender_path: String,
     /// Панели и окна UI (этап 27).
     #[serde(default)]
     pub ui: UiPrefs,
@@ -1022,6 +1025,23 @@ fn toggle_string(list: &mut Vec<String>, value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blender_path_defaults_to_auto_and_round_trips() {
+        let mut settings: EditorSettings = serde_yaml_ng::from_str("{}").unwrap();
+        assert!(settings.blender_path.is_empty());
+        assert!(!serde_yaml_ng::to_string(&settings)
+            .unwrap()
+            .contains("blender_path:"));
+        settings.blender_path = r"D:\Мои программы\Blender 5.2\blender.exe".into();
+        let dir = TempDir::new("blender_path");
+        let file = dir.0.join("settings.yaml");
+        settings.save_to(&file).unwrap();
+        assert_eq!(
+            EditorSettings::load_from(&file).unwrap().blender_path,
+            settings.blender_path
+        );
+    }
 
     #[test]
     fn audio_output_device_settings_round_trip() {

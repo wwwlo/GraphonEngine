@@ -2,8 +2,8 @@
 //! (`blender -b`), дальше — обычный glTF-путь ([`crate::gltf`]). Новых
 //! зависимостей нет: только `std::process::Command`.
 //!
-//! Blender ищется как в Unity (портативные установки автодетектом не
-//! находятся нигде): env [`BLENDER_ENV`] → ассоциация .blend-файлов в
+//! Поиск Blender: env [`BLENDER_ENV`] → путь из настроек редактора →
+//! ассоциация .blend-файлов в
 //! реестре (её пишет инсталлятор, для портативной можно прописать руками)
 //! → PATH → стандартные пути установки → папка рабочего стола (`blender*`).
 //!
@@ -24,6 +24,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::RwLock;
 use std::time::Duration;
 
 use graphon_render::mesh::CpuMesh;
@@ -38,19 +39,59 @@ const BLENDER_TIMEOUT: Duration = Duration::from_secs(60);
 
 // ─── Поиск Blender ───────────────────────────────────────────────────────
 
+// Импорт доступен до создания UI и из фоновых задач без EditorSession.
+static EDITOR_PATH: RwLock<String> = RwLock::new(String::new());
+
+pub(crate) fn set_editor_path(path: &str) {
+    path.clone_into(&mut EDITOR_PATH.write().unwrap());
+}
+
+pub(crate) fn environment_path() -> Option<PathBuf> {
+    std::env::var_os(BLENDER_ENV).map(PathBuf::from)
+}
+
+pub(crate) fn editor_path(path: &str) -> Result<Option<PathBuf>, String> {
+    let path = path.trim().trim_matches('"');
+    if path.is_empty() {
+        return Ok(None);
+    }
+    let path = Path::new(path);
+    if !path.is_absolute()
+        || !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return Err("Укажите полный путь к blender.exe".into());
+    }
+    if !path.is_file() {
+        return Err("Файл не найден. Выберите blender.exe или очистите поле".into());
+    }
+    Ok(Some(path.to_owned()))
+}
+
 /// Путь до blender.exe: цепочка автодетекта, см. модульную шапку. Ошибка
 /// перечисляет, что именно проверялось — пользователь видит, чем помочь.
 pub fn find_blender() -> Result<PathBuf, String> {
+    let path = EDITOR_PATH.read().unwrap().clone();
+    find_blender_with(environment_path(), &path)
+}
+
+fn find_blender_with(environment: Option<PathBuf>, path: &str) -> Result<PathBuf, String> {
     let mut tried: Vec<String> = Vec::new();
 
-    if let Some(val) = std::env::var_os(BLENDER_ENV) {
-        let p = PathBuf::from(&val);
+    if let Some(p) = environment {
         if p.is_file() {
             return Ok(p);
         }
-        tried.push(format!("{BLENDER_ENV}={val:?} (файла нет)"));
+        tried.push(format!("{BLENDER_ENV}={p:?} (файла нет)"));
     } else {
         tried.push(format!("{BLENDER_ENV} не задана"));
+    }
+
+    if let Some(p) = editor_path(path)
+        .map_err(|error| format!("Настройки → Основные → Blender 3D ({path}): {error}"))?
+    {
+        return Ok(p);
     }
 
     if let Some(p) = blender_from_association() {
@@ -82,7 +123,7 @@ pub fn find_blender() -> Result<PathBuf, String> {
     }
 
     Err(format!(
-        "Blender не найден. Проверено: {}. Установите Blender, задайте {BLENDER_ENV}=<путь до blender.exe> или ассоциируйте .blend-файлы",
+        "Blender не найден. Укажите blender.exe в «Настройки → Основные → Blender 3D» или задайте {BLENDER_ENV}. Проверено: {}",
         tried.join("; ")
     ))
 }
@@ -121,8 +162,7 @@ fn desktop_dir() -> Option<PathBuf> {
 }
 
 /// Ассоциация .blend-файлов: `blendfile\shell\open\command` (HKCU затем
-/// HKLM) → путь до exe. Портативная установка ассоциацию не пишет — для неё
-/// env-переменная или ручная прописка в реестре (так же устроен Unity).
+/// HKLM) → путь до exe. Для портативных установок путь можно указать в редакторе.
 fn blender_from_association() -> Option<PathBuf> {
     for hive in [r"HKCU\SOFTWARE\Classes", r"HKLM\SOFTWARE\Classes"] {
         if let Some(cmd) = reg_query(&format!(r"{hive}\blendfile\shell\open\command"), "") {
@@ -524,6 +564,24 @@ mod tests {
             None
         );
         assert_eq!(parse_reg_value("no match here"), None);
+    }
+
+    #[test]
+    fn blender_path_precedence_and_invalid_override() {
+        let exe = std::env::current_exe().unwrap();
+        let missing = exe.with_extension("missing.exe");
+        let quoted = format!(" \"{}\" ", exe.display());
+        assert_eq!(find_blender_with(Some(exe.clone()), "bad").unwrap(), exe);
+        assert_eq!(
+            find_blender_with(Some(missing.clone()), &quoted).unwrap(),
+            exe
+        );
+        assert_eq!(find_blender_with(None, &quoted).unwrap(), exe);
+        assert!(find_blender_with(None, missing.to_str().unwrap())
+            .unwrap_err()
+            .contains("Файл не найден"));
+        assert!(editor_path("blender.exe").is_err());
+        assert!(editor_path("  ").unwrap().is_none());
     }
 
     /// Путь из команды ассоциации: в кавычках и без.

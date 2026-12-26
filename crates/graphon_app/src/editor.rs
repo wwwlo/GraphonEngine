@@ -65,6 +65,7 @@ pub(crate) mod simulation_lod_panel;
 mod simulation_lod_ui;
 pub(crate) mod spawn;
 mod spline_overlay;
+mod tessellation;
 pub(crate) mod undo;
 pub mod vehicle_debug_overlay;
 mod widgets;
@@ -268,6 +269,7 @@ pub fn test_session() -> EditorSession {
         anim_open: true,
         settings_open: false,
         runtime_settings: Default::default(),
+        blender: Default::default(),
         dithering_open: false,
         blue_noise_generator: None,
         window_prefs: Default::default(),

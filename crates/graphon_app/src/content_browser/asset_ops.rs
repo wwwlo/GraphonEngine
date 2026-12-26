@@ -1167,6 +1167,7 @@ pub(crate) fn assign_texture_to_selected(
 /// Тайлы процедурных мешей (виртуальная папка «Встроенные»).
 /// Тайлы текущего листинга: «Встроенные» (процедурные меши) либо записи
 /// папки/поиска. Раскладку (сетка/колонка) выбирает вызывающий.
+#[cfg(test)]
 pub(crate) fn listing_tiles(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -1185,6 +1186,7 @@ pub(crate) fn listing_tiles(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn builtin_tiles(
     ui: &mut egui::Ui,
     world: &mut World,

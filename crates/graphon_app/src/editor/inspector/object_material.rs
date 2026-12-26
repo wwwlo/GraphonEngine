@@ -842,14 +842,13 @@ pub(crate) fn material_section(
         // его PBR/карты/тесс рендер не читает (renderer_encode.rs:195,
         // frame_data.rs:977); живые только тип и срез альфы (cutout графа
         // идёт через sg_alpha, mesh.wgsl:258).
-        let mut asset_shader = if sm.material_asset != 0 {
-            world
-                .resolve_material_asset(sm.material_asset)
-                .map(|r| r.shader)
-                .unwrap_or(0)
-        } else {
-            0
+        let resolve_flags = |world: &World| {
+            (sm.material_asset != 0)
+                .then(|| world.resolve_material_asset(sm.material_asset))
+                .flatten()
+                .map_or((0, sm.transparent), |r| (r.shader, r.transparent))
         };
+        let (mut asset_shader, mut material_transparent) = resolve_flags(world);
         let mut asset_dirty = false;
         if working_asset.is_some() {
             // Путь шейдера — из рабочей копии (правда ассета), не из
@@ -889,10 +888,7 @@ pub(crate) fn material_section(
                     working.shader = new_shader.map(|path| crate::scene::GesRef { uid: 0, path });
                     save_material_asset(world, session, &rel, working);
                     working_asset = working_asset_of(world, sm.material_asset);
-                    asset_shader = world
-                        .resolve_material_asset(sm.material_asset)
-                        .map(|r| r.shader)
-                        .unwrap_or(0);
+                    (asset_shader, material_transparent) = resolve_flags(world);
                 }
             }
         } else {
@@ -965,15 +961,8 @@ pub(crate) fn material_section(
         };
         // Как и в extract, назначенный материал определяет тип поверхности.
         if active_shader != 0 {
-            let eff_transparent = if sm.material_asset != 0 {
-                world
-                    .resolve_material_asset(sm.material_asset)
-                    .map_or(sm.transparent, |a| a.transparent)
-            } else {
-                sm.transparent
-            };
             if let Some(kind) = world.shader_kind_of(active_shader) {
-                if !world.graph_applies(active_shader, eff_transparent) {
+                if !world.graph_applies(active_shader, material_transparent) {
                     ui.colored_label(
                         crate::sg_blackboard::WARN_ORANGE,
                         format!(
@@ -986,7 +975,10 @@ pub(crate) fn material_section(
                 }
             }
         }
-        if !object_graph_params_live(world, session, active_shader).is_empty() {
+        let graph_params = (active_shader != 0).then(|| {
+            inspector_graph_rows(world, session, world.instances[idx].id, si, active_shader)
+        });
+        if let Some(graph_params) = graph_params.filter(|rows| !rows.is_empty()) {
             ui.separator();
             sg_params_section(
                 ui,
@@ -994,7 +986,7 @@ pub(crate) fn material_section(
                 session,
                 &mut sm,
                 &mut edits.dirty_surface,
-                active_shader,
+                &graph_params,
             );
         }
         // ── ▾ Параметры поверхности (Surface Options у Unity) ──
@@ -1145,14 +1137,6 @@ pub(crate) fn material_section(
         }
         // Значения материального набора (42d) по назначенному .gmat (43):
         // фолбэк строки — material_params ассета.
-        let asset_fallback = if sm.material_asset != 0 {
-            world
-                .resolve_material_asset(sm.material_asset)
-                .map(|a| a.material_params)
-                .unwrap_or_default()
-        } else {
-            Default::default()
-        };
         // Кастомные параметры поверхности (42c): значения per-surface,
         // без оверрайда — дефолты layout'а «Мир → Кастомные параметры».
         if !world.custom_params.surface.is_empty() {
@@ -1178,6 +1162,14 @@ pub(crate) fn material_section(
         // .gmat — значения пишутся в custom_params ассета (все пользователи
         // обновляются); inline — оверрайд поверхности.
         if !world.custom_params.material.is_empty() {
+            let asset_fallback = if sm.material_asset != 0 {
+                world
+                    .resolve_material_asset(sm.material_asset)
+                    .map(|a| a.material_params)
+                    .unwrap_or_default()
+            } else {
+                Default::default()
+            };
             ui.separator();
             ui.small("Кастомные параметры материала");
             if let Some((_, working)) = working_asset.as_mut() {
@@ -1337,56 +1329,32 @@ pub(crate) fn open_shader_button_ui(ui: &mut egui::Ui, session: &mut EditorSessi
 /// видны в свойствах объекта до Ctrl+S (как свойства материала в Unity
 /// после правки графа). Инстанс-режим панели (.gsm) не считается: снarl
 /// там держит родительский граф, таблицу оверрайдов правит сам .gsm.
-pub(crate) fn object_graph_params_live(
+pub(super) fn inspector_graph_rows(
     world: &World,
-    session: &EditorSession,
+    session: &mut EditorSession,
+    object: u64,
+    surface: u32,
     shader: u64,
-) -> Vec<graphon_render::shader_graph::SgParam> {
-    let panel = &session.shader_panel;
-    {
-        if let Some(rel) = panel.loaded.as_deref() {
-            if !rel.is_empty() && world.shader_uid_of(rel) == Some(shader) {
-                // Рабочая копия панели поверх реестра (SG22h): правки
-                // существующих параметров видны до Ctrl+S, новые —
-                // дописываются в конец списка реестра.
-                let mut merged = object_graph_params(world, shader);
-                for p in &panel.params {
-                    match merged.iter_mut().find(|m| m.name == p.name) {
-                        Some(m) => *m = p.clone(),
-                        None => merged.push(p.clone()),
-                    }
-                }
-                return merged;
-            }
-        }
-    }
-    object_graph_params(world, shader)
-}
-
-pub(crate) fn object_graph_params(
-    world: &World,
-    shader: u64,
-) -> Vec<graphon_render::shader_graph::SgParam> {
-    if shader == 0 {
-        return Vec::new();
-    }
-    // «Внутренние» параметры (exposed = false) в оверрайды не пробрасываются.
-    let filter = |g: &graphon_render::shader_graph::ShaderGraph| {
-        g.params.iter().filter(|p| p.exposed).cloned().collect()
-    };
-    world
+) -> std::sync::Arc<[graphon_render::shader_graph::SgParam]> {
+    let saved = world
         .shader_graphs
         .get(&shader)
-        .map(filter)
-        .unwrap_or_default()
+        .map_or(&[][..], |g| g.params.as_slice());
+    let panel = &session.shader_panel;
+    let live = panel
+        .loaded
+        .as_deref()
+        .filter(|rel| !rel.is_empty() && world.shader_uid_of(rel) == Some(shader))
+        .map(|_| panel.params.as_slice());
+    let scope = super::shader_rows_cache::Scope {
+        scene: world.scene_serial,
+        object,
+        surface,
+        shader,
+    };
+    session.details.shader_rows.resolve(scope, saved, live)
 }
 
-/// Параметры назначенного графа (SG9): виджеты поверх дефолтов ассета.
-/// Переопределённое помечено «•», кнопка сброса убирает оверрайд.
-/// Заголовок-секция рисует вызывающий (с гейтом по object_graph_params).
-/// Шейдер передаёт вызывающий — разрешённый из назначенного .gmat или
-/// inline (44a): гейт заголовка и тело должны видеть один и тот же uid,
-/// иначе при .gmat заголовок есть, а строк нет.
 /// Строки массива-параметра (42f) в редакторах оверрайдов: элементы
 /// `[j]` — скалярные оверрайды с ключами «name[j]» (формат .gsm/.gmat
 /// не меняется); фолбэк — array_defaults параметра. • — оверрайд элемента,
@@ -1444,42 +1412,26 @@ pub(crate) fn sg_params_section(
     session: &mut EditorSession,
     sm: &mut crate::world::SurfaceMat,
     dirty_surface: &mut bool,
-    shader: u64,
+    graph_params: &[graphon_render::shader_graph::SgParam],
 ) {
     use graphon_render::shader_graph::SgParamValue;
-    let graph_params = object_graph_params_live(world, session, shader);
-    if graph_params.is_empty() {
-        return;
-    }
     // Чистый Unity (общие материалы): назначен .gmat — правки пишутся в
     // sg_params ассета (asset_rows ниже), все пользователи обновляются.
     if sm.material_asset != 0 {
         let uid = sm.material_asset;
-        sg_params_asset_rows_ui(
-            ui,
-            world,
-            session,
-            sm,
-            dirty_surface,
-            shader,
-            uid,
-            &graph_params,
-        );
+        sg_params_asset_rows_ui(ui, world, session, sm, dirty_surface, uid, graph_params);
         return;
     }
     // Оверрайды пишутся поверхности (41d): без оверрайда — сидировка,
     // apply материализует её вместе со значениями. Inline — единственный
     // адрес значений (общего ассета нет, как MPB у Unity).
     // Фолбэк строки — дефолты графа (пустая карта).
-    let fallbacks: std::collections::BTreeMap<String, graphon_render::shader_graph::SgParamValue> =
-        std::collections::BTreeMap::new();
-    for p in &graph_params {
+    for p in graph_params {
         let overridden = sm.sg_params.contains_key(&p.name);
         let mut value = sm
             .sg_params
             .get(&p.name)
             .cloned()
-            .or_else(|| fallbacks.get(&p.name).cloned())
             .unwrap_or_else(|| p.default.clone());
         if let Some(_n) = p.count {
             // Массив (42f): элементы — скалярные оверрайды name[j].
@@ -1557,7 +1509,6 @@ fn sg_params_asset_rows_ui(
     session: &mut EditorSession,
     sm: &mut crate::world::SurfaceMat,
     dirty_surface: &mut bool,
-    shader: u64,
     uid: u64,
     graph_params: &[graphon_render::shader_graph::SgParam],
 ) {
@@ -1566,10 +1517,6 @@ fn sg_params_asset_rows_ui(
         // Ассет потерян — material_section показывает «Материал потерян».
         return;
     };
-    let mut fallbacks = std::collections::BTreeMap::new();
-    for (k, v) in working.sg_params.clone() {
-        fallbacks.insert(k, v);
-    }
     let mut dirty = false;
     for p in graph_params {
         let overridden = working.sg_params.contains_key(&p.name);
@@ -1583,7 +1530,6 @@ fn sg_params_asset_rows_ui(
             .sg_params
             .get(&p.name)
             .cloned()
-            .or_else(|| fallbacks.get(&p.name).cloned())
             .unwrap_or_else(|| p.default.clone());
         if let Some(_n) = p.count {
             // Массив (42f): элементы — скалярные значения «name[j]» в ассете.
@@ -2161,33 +2107,29 @@ pub(crate) fn joints_section(ui: &mut egui::Ui, world: &mut World, idx: usize) {
         return;
     };
     let self_id = obj.id;
-    let names: std::collections::HashMap<u64, String> = world
-        .instances
-        .iter()
-        .map(|o| (o.id, o.name.clone()))
-        .collect();
-    let candidates: Vec<(u64, String)> = world
-        .instances
-        .iter()
-        .filter(|o| o.physics.is_some() && o.id != self_id)
-        .map(|o| (o.id, o.name.clone()))
-        .collect();
-    // Копии касающихся связей (PhysicsJoint — Copy): имена и правки без
-    // конфликта заёмов, запись — по индексу.
-    let touched: Vec<(usize, crate::world::PhysicsJoint)> = world
-        .physics_joints
-        .iter()
-        .enumerate()
-        .filter(|(_, j)| j.a == self_id || j.b == self_id)
-        .map(|(i, j)| (i, *j))
-        .collect();
-
     section_ui(ui, "obj_joints", "Связи", |ui| {
+        let objects = &world.instances;
+        let candidates_present = objects
+            .iter()
+            .any(|o| o.physics.is_some() && o.id != self_id);
+        let touched: Vec<_> = world
+            .physics_joints
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, j)| j.a == self_id || j.b == self_id)
+            .collect();
+        // Keep only borrowed names and only when joints are actually rendered.
+        let names: std::collections::HashMap<_, _> = if touched.is_empty() {
+            Default::default()
+        } else {
+            objects.iter().map(|o| (o.id, o.name.as_str())).collect()
+        };
         let mut dirty = false;
         let mut delete: Option<usize> = None;
         let mut add_other: Option<u64> = None;
         if touched.is_empty() {
-            ui.small(if candidates.is_empty() {
+            ui.small(if !candidates_present {
                 "нет других тел с физикой"
             } else {
                 "связей нет"
@@ -2195,11 +2137,11 @@ pub(crate) fn joints_section(ui: &mut egui::Ui, world: &mut World, idx: usize) {
         }
         for (ji, j0) in &touched {
             let other = if j0.a == self_id { j0.b } else { j0.a };
-            let self_name = names.get(&self_id).cloned().unwrap_or_default();
+            let self_name = objects[idx].name.as_str();
             let other_name = names
                 .get(&other)
-                .cloned()
-                .unwrap_or_else(|| format!("#{other}"));
+                .map(|&name| std::borrow::Cow::Borrowed(name))
+                .unwrap_or_else(|| format!("#{other}").into());
             ui.horizontal(|ui| {
                 ui.label(format!("→ «{other_name}»"));
                 let mut tag_picked = false;
@@ -2252,15 +2194,18 @@ pub(crate) fn joints_section(ui: &mut egui::Ui, world: &mut World, idx: usize) {
             ui.add_space(2.0);
         }
         // Новая связь: выбор второй стороны из тел с физикой.
-        if !candidates.is_empty() {
+        if candidates_present {
             ui.horizontal(|ui| {
                 ui.label("＋ Джойнт с…");
                 egui::ComboBox::from_id_salt("joint_add")
                     .selected_text("выбрать тело")
                     .show_ui(ui, |ui| {
-                        for (id, name) in &candidates {
-                            if ui.selectable_label(false, name).clicked() {
-                                add_other = Some(*id);
+                        for o in objects
+                            .iter()
+                            .filter(|o| o.physics.is_some() && o.id != self_id)
+                        {
+                            if ui.selectable_label(false, &o.name).clicked() {
+                                add_other = Some(o.id);
                             }
                         }
                     });

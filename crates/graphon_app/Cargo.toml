@@ -15,7 +15,7 @@ graphon_navigation = { path = "../graphon_navigation" }
 graphon_simulation = { path = "../graphon_simulation" }
 graphon_simulation_gpu = { path = "../graphon_simulation_gpu" }
 egui-snarl = "0.12.0"
-egui = "0.36.2"
+egui = { version = "0.36.2", features = ["rayon"] }
 egui-wgpu = "0.36.2"
 egui-winit = "0.36.2"
 env_logger = "0.11.11"
@@ -76,6 +76,7 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [dev-dependencies]
+rayon = "1.12"
 
 [build-dependencies]
 # Ресурсы exe (Б5): иконка/версия плеера. Срабатывает, только когда лежит

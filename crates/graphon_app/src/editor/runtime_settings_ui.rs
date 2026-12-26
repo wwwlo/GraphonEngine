@@ -175,7 +175,12 @@ fn setting_row(
     });
     if changed && state.overrides.set(key, requested).is_ok() {
         if let Some(config) = runtime {
-            config.apply_live(key, &state.overrides);
+            if config.apply_live(key, &state.overrides) && key == Key::EguiRayon {
+                super::tessellation::set_parallel(
+                    ui.ctx(),
+                    config.current(key).value == Value::Bool(true),
+                );
+            }
         }
     }
     ui.label(egui::RichText::new(spec.explanation).small());
@@ -442,6 +447,88 @@ mod tests {
                         !found.join(" ").contains("GRAPHON_PHYS_THREADS"),
                         "{screen}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rayon_checkbox_applies_without_restart_in_dock_and_float() {
+        for scale in [1.0, 2.0] {
+            for floating in [false, true] {
+                let ctx = egui::Context::default();
+                let mut state = State {
+                    search: "GRAPHON_EGUI_RAYON".into(),
+                    ..Default::default()
+                };
+                let config = RuntimeConfig::with_env(&state.overrides, |_| None);
+                super::super::tessellation::set_parallel(&ctx, false);
+                let mut time = 0.0;
+                let mut frame = |events| {
+                    time += 0.1;
+                    let mut raw = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1440.0 / scale, 900.0 / scale),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    };
+                    raw.viewports
+                        .entry(egui::ViewportId::ROOT)
+                        .or_default()
+                        .native_pixels_per_point = Some(scale);
+                    let mut output = ctx.run_ui(raw, |ui| {
+                        let draw = |ui: &mut egui::Ui| {
+                            settings(ui, &mut state, Some(&config), |key| {
+                                key.spec().default.clone()
+                            })
+                        };
+                        if floating {
+                            egui::Window::new("Rayon settings")
+                                .default_size([330., 360.])
+                                .show(ui.ctx(), draw);
+                        } else {
+                            egui::Panel::left("rayon settings dock")
+                                .default_size(330.)
+                                .show(ui, draw);
+                        }
+                    });
+                    output.textures_delta.clear(); // headless UI test
+                    output
+                };
+                for _ in 0..3 {
+                    frame(vec![]);
+                }
+                let output = frame(vec![]);
+                let at = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| {
+                        let egui::Shape::Text(t) = &s.shape else {
+                            return None;
+                        };
+                        let r = egui::Rect::from_min_size(t.pos, t.galley.size());
+                        (t.galley.job.text == "Включено" && s.clip_rect.contains(r.center()))
+                            .then_some(r.center())
+                    })
+                    .expect("visible checkbox label");
+                for desired in [true, false] {
+                    frame(vec![egui::Event::PointerMoved(at)]);
+                    for pressed in [true, false] {
+                        frame(vec![egui::Event::PointerButton {
+                            pos: at,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        }]);
+                    }
+                    assert_eq!(
+                        ctx.tessellation_options(|o| o.parallel_tessellation),
+                        desired
+                    );
+                    assert_eq!(config.current(Key::EguiRayon).value, Value::Bool(desired));
                 }
             }
         }

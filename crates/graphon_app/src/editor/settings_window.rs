@@ -3,6 +3,66 @@
 
 use super::*;
 
+#[derive(Default)]
+pub(crate) struct BlenderSettings {
+    pub(crate) path: String,
+    external: Option<std::path::PathBuf>,
+    error: Option<String>,
+    browse: bool,
+    changed: bool,
+}
+
+impl BlenderSettings {
+    pub(crate) fn load(&mut self, path: &str) {
+        path.clone_into(&mut self.path);
+        self.external = crate::blend::environment_path().filter(|p| p.is_file());
+        self.error = crate::blend::editor_path(path).err();
+    }
+
+    // Диалог и проверка файла выполняются вне отрисовки egui.
+    pub(crate) fn process_input(&mut self) {
+        if std::mem::take(&mut self.browse) {
+            if let Some(file) = rfd::FileDialog::new()
+                .set_title("Выберите blender.exe")
+                .add_filter("Исполняемый файл Blender", &["exe"])
+                .pick_file()
+            {
+                self.path = file.to_string_lossy().into_owned();
+                self.changed = true;
+            }
+        }
+        if std::mem::take(&mut self.changed) {
+            crate::blend::set_editor_path(&self.path);
+            self.error = crate::blend::editor_path(&self.path).err();
+        }
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Исполняемый файл (blender.exe)");
+            self.browse |= ui.button("Обзор…").clicked();
+        });
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut self.path)
+                .id_salt("blender_path")
+                .desired_width(f32::INFINITY)
+                .hint_text("Автопоиск"),
+        );
+        self.changed |= field.changed();
+        if !self.path.is_empty() {
+            field.on_hover_text(&self.path);
+        }
+        if let Some(path) = &self.external {
+            ui.small("Приоритет у GRAPHON_BLENDER_PATH")
+                .on_hover_text(path.display().to_string());
+        } else if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().warn_fg_color, error);
+        } else {
+            ui.small("Для импорта .blend. Пустое поле включает автопоиск.");
+        }
+    }
+}
+
 /// Окно «Настройки»: плавающее (диалог, не рабочая панель — док-пары и
 /// DockSpec ему не нужны). Флаг закрытия пишется через локальную копию
 /// (паттерн floating_window_ui: `.open(&mut session.x)` конфликтовал бы
@@ -25,8 +85,8 @@ pub(crate) fn settings_window_ui(
         // Высота с запасом под все секции: чекбоксы новых панелей
         // (Конвейер/Профайлер) иначе уезжают за валик скролла при
         // первом открытии (страж settings_window_visible_headless).
-        // 760 — запас под выбор цвета навмеша и нижнюю секцию «Панели».
-        .default_size([340.0, 760.0])
+        // Запас под путь Blender, цвет навмеша и нижнюю секцию «Панели».
+        .default_size([340.0, 840.0])
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut session.runtime_settings.advanced, false, "Основные");
@@ -142,6 +202,10 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                 );
             ui.small("рамка применится после перезапуска редактора");
         });
+    egui::CollapsingHeader::new("Blender 3D")
+        .id_salt("settings_blender_section")
+        .default_open(true)
+        .show(ui, |ui| session.blender.show(ui));
     egui::CollapsingHeader::new("Аудио")
         .id_salt("settings_audio_section")
         .default_open(false)
@@ -490,6 +554,10 @@ mod tests {
         // низ окна теперь секция «Панели».
         for needle in [
             "Нативная рамка ОС",
+            "Blender 3D",
+            "Исполняемый файл (blender.exe)",
+            "Автопоиск",
+            "Обзор…",
             "Режим окна",
             "Скорость",
             "Локальные оси гизмо",
@@ -516,6 +584,85 @@ mod tests {
                 "цвет навмеша обрезан при {width}x{height}: {:?}",
                 label.1
             );
+        }
+    }
+
+    #[test]
+    fn blender_path_edit_and_browse_request() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        session.settings_open = true;
+        let mut world = World::new();
+        run(&ctx, &mut world, &mut session, vec![]);
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        let click = click_at(&f.places, "Автопоиск");
+        run(&ctx, &mut world, &mut session, click);
+        let path = r"D:\Мои программы\Blender 5.2\blender.exe";
+        let f = run(
+            &ctx,
+            &mut world,
+            &mut session,
+            vec![egui::Event::Paste(path.into())],
+        );
+        assert_eq!(session.blender.path, path);
+        assert!(session.blender.changed);
+        let click = click_at(&f.places, "Обзор…");
+        run(&ctx, &mut world, &mut session, click);
+        assert!(session.blender.browse);
+    }
+
+    #[test]
+    fn blender_path_visible_in_dock_and_float() {
+        let mut world = World::new();
+        for size in [egui::vec2(1280.0, 720.0), egui::vec2(3840.0, 2160.0)] {
+            for floating in [false, true] {
+                let ctx = egui::Context::default();
+                let mut session = crate::editor::test_session();
+                session.settings_open = true;
+                session.blender.path = format!(r"D:\{}\blender.exe", "папка".repeat(40));
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                let mut visible = Vec::new();
+                for _ in 0..3 {
+                    let input = egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    };
+                    let mut full = ctx.run_ui(input, |ui| {
+                        if floating {
+                            settings_window_ui(ui.ctx(), &mut world, &mut session);
+                        } else {
+                            egui::Panel::right("basic_settings_dock")
+                                .exact_size(315.0)
+                                .show(ui, |ui| {
+                                    egui::ScrollArea::vertical().show(ui, |ui| {
+                                        settings_body_ui(ui, &mut world, &mut session)
+                                    });
+                                });
+                        }
+                    });
+                    full.textures_delta.clear();
+                    visible.clear();
+                    for shape in full.shapes {
+                        if let egui::epaint::Shape::Text(t) = shape.shape {
+                            let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                            if shape.clip_rect.intersect(screen).contains_rect(rect) {
+                                visible.push(t.galley.job.text.clone());
+                            }
+                        }
+                    }
+                }
+                for label in [
+                    "Исполняемый файл (blender.exe)",
+                    "Обзор…",
+                    "Цвет навмеша",
+                    "Панели",
+                ] {
+                    assert!(
+                        visible.iter().any(|text| text.contains(label)),
+                        "{size:?} floating={floating}: {label} {visible:?}"
+                    );
+                }
+            }
         }
     }
 

@@ -146,8 +146,7 @@ pub(crate) fn inspect_group(
     node_script_section_ui(ui, world, session, EntitySlot::Group(gi));
     deformable_section_ui(ui, world, session, before.id);
     if before.canvas.is_some() {
-        let guis = gui_assets_of(world);
-        canvas_section_ui(ui, &guis, &mut canvas, &mut dirty_canvas);
+        canvas_section_ui(ui, world, &mut canvas, &mut dirty_canvas);
     }
     if spline.is_none()
         && ui
@@ -240,6 +239,10 @@ mod material_pass_advanced;
 mod object;
 mod object_material;
 mod script_section;
+mod shader_rows_cache;
+mod surface_rows_cache;
+pub(crate) use shader_rows_cache::ShaderRowsCache;
+pub(crate) use surface_rows_cache::SurfaceRowsCache;
 mod spline;
 #[cfg(test)]
 mod tests;

@@ -56,6 +56,7 @@ impl EditorUi {
         custom_chrome: bool,
     ) -> Self {
         let ctx = Context::default();
+        super::tessellation::set_parallel(&ctx, RuntimeKey::EguiRayon.enabled());
         let texture_picker_prefs = crate::texture_picker::SavedPreferences::default();
         texture_picker_prefs.bind(&ctx);
         // Шрифты (R6): до первого кадра — Plex/JetBrains/Noto на атлас.
@@ -173,6 +174,7 @@ impl EditorUi {
                 anim_open: true,
                 settings_open: false,
                 runtime_settings: Default::default(),
+                blender: Default::default(),
                 dithering_open: false,
                 texture_picker_prefs,
                 blue_noise_generator: None,
@@ -1091,7 +1093,8 @@ impl EditorUi {
         self.state
             .handle_platform_output(window, full.platform_output);
         self.wants_keyboard_prev = self.ctx.egui_wants_keyboard_input();
-        let primitives = self.ctx.tessellate(full.shapes, full.pixels_per_point);
+        let primitives =
+            super::tessellation::tessellate(&self.ctx, full.shapes, full.pixels_per_point);
         // Профайлер: сэмпл кадра — отчёт рендер-потока (если уже опубликован;
         // иначе кадр пропускается — следующий придёт через ~16 мс) + dt цикла
         // + замер build() этого кадра. Окно панели закрыто — захват идёт

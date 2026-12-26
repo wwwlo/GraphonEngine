@@ -51,15 +51,24 @@ mod sg22h_live_params {
             });
 
         // Тот же граф: живой список (2 параметра).
-        let live = object_graph_params_live(&world, &session, uid);
+        let live =
+            super::super::object_material::inspector_graph_rows(&world, &mut session, 7, 0, uid);
         assert_eq!(live.len(), 2, "{live:?}");
         assert_eq!(live[1].name, "живой");
         // Реестр без панели — 1 параметр (регресс старого пути).
         let mut other = crate::editor::test_session();
         other.shader_panel.loaded = None;
-        assert_eq!(object_graph_params_live(&world, &other, uid).len(), 1);
+        assert_eq!(
+            super::super::object_material::inspector_graph_rows(&world, &mut other, 7, 0, uid)
+                .len(),
+            1
+        );
         // Чужой uid — из реестра.
-        assert_eq!(object_graph_params_live(&world, &session, 12345).len(), 0);
+        assert_eq!(
+            super::super::object_material::inspector_graph_rows(&world, &mut session, 7, 0, 12345)
+                .len(),
+            0
+        );
     }
 }
 

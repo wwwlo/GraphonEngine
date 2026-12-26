@@ -68,6 +68,8 @@ pub struct Details {
     pub docked: bool,
     /// Активная вкладка (PM3); сохраняется в UiPrefs.details_tab.
     pub tab: PanelTab,
+    pub(crate) surface_rows: crate::editor::inspector::SurfaceRowsCache,
+    pub(crate) shader_rows: crate::editor::inspector::ShaderRowsCache,
 }
 
 impl Details {
@@ -78,6 +80,8 @@ impl Details {
             open: true,
             docked: true,
             tab: PanelTab::Node,
+            shader_rows: Default::default(),
+            surface_rows: Default::default(),
         }
     }
 }

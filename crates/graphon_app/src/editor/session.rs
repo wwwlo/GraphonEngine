@@ -403,6 +403,7 @@ pub struct EditorSession {
     /// рамка окна ОС, вьюпорт, открытость панелей, каскады теней.
     pub settings_open: bool,
     pub(crate) runtime_settings: super::runtime_settings_ui::State,
+    pub(crate) blender: super::settings_window::BlenderSettings,
     pub dithering_open: bool,
     pub blue_noise_generator: Option<crate::blue_noise::ui::WindowState>,
     pub(crate) texture_picker_prefs: crate::texture_picker::SavedPreferences,

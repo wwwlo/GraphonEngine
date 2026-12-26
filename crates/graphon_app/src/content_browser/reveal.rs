@@ -158,8 +158,7 @@ impl Browser {
         if let Some(enabled) = self.filters.flag_mut(entry.kind) {
             *enabled = true;
         }
-        self.listing = Some(entries);
-        self.finish_listing(root);
+        self.finish_listing(root, entries);
         self.select_single(&key);
         self.scroll_to_selection = true;
         self.open = true;
