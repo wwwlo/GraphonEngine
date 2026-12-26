@@ -2350,6 +2350,55 @@ pub(crate) fn new_input_map_file(session: &mut EditorSession, dir: &str) {
     log::info!("создана карта ввода: {rel}");
 }
 
+fn launch_blender(session: &mut EditorSession, rel: &str, mesh: Option<&str>) {
+    let result = fs_ops::checked_rel(Path::new(ROOT), rel, false)
+        .and_then(|path| crate::blend::open_in_blender(&path, mesh));
+    match result {
+        Ok(()) => session.add_toast(
+            crate::toast::Kind::Success,
+            format!("Запуск Blender — {rel}"),
+        ),
+        Err(error) => session.add_toast(crate::toast::Kind::Error, error),
+    }
+}
+
+fn blender_menu(
+    ui: &mut egui::Ui,
+    world: &World,
+    session: &mut EditorSession,
+    rel: &str,
+    mesh: Option<&str>,
+) {
+    if ui
+        .button("Открыть в Blender")
+        .on_hover_text(format!(
+            "Открыть {rel} целиком. В Blender выберите GraphonEngine → Экспорт в исходный файл."
+        ))
+        .clicked()
+    {
+        launch_blender(session, rel, mesh);
+        ui.close();
+    }
+    // BL6 hides authoring files. Offer matching siblings by their actual
+    // names, never redirect a direct GEM edit to a guessed source.
+    if is_gem(Path::new(rel)) {
+        let stem = &rel[..rel.len() - 4];
+        let file = last_seg(stem);
+        for end in std::iter::once(file.len()).chain(file.rmatch_indices('_').map(|(i, _)| i)) {
+            let candidate = format!("{}.blend", &stem[..stem.len() - file.len() + end]);
+            if world.assets.uid_of(&candidate).is_some()
+                && ui
+                    .button(format!("Открыть {}", last_seg(&candidate)))
+                    .on_hover_text("Открыть проект Blender. Сохранение пересоберёт его меши.")
+                    .clicked()
+            {
+                launch_blender(session, &candidate, None);
+                ui.close();
+            }
+        }
+    }
+}
+
 /// Контекст-меню тайла ассета: избранное, реимпорт, «используется в».
 pub(crate) fn asset_context_menu(
     resp: &egui::Response,
@@ -2357,8 +2406,13 @@ pub(crate) fn asset_context_menu(
     session: &mut EditorSession,
     rel: &str,
     kind: AssetKind,
+    mesh: Option<&str>,
 ) {
     resp.context_menu(|ui| {
+        if kind == AssetKind::Mesh && !is_speedtree_raw(Path::new(rel)) {
+            blender_menu(ui, world, session, rel, mesh);
+            ui.separator();
+        }
         let favorite = session.browser.settings.is_asset_favorite(rel);
         if ui.button(if favorite { "Убрать из избранного" } else { "★ В избранное" }).clicked() {
             session.browser.settings.toggle_asset(rel);

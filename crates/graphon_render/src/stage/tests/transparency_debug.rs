@@ -9,7 +9,7 @@ use crate::{
 use glam::{Mat4, Vec3};
 use wgpu::*;
 
-fn gpu_read(
+pub(super) fn gpu_read(
     device: &Device,
     queue: &Queue,
     texture: &Texture,
@@ -130,7 +130,7 @@ fn eq(actual: [u8; 3], expected: [u8; 3]) {
         "{actual:?} != {expected:?}"
     );
 }
-fn graph(id: u64, text: &str) -> SgFrameGraph {
+pub(super) fn graph(id: u64, text: &str) -> SgFrameGraph {
     let graph = ShaderGraph::from_gsg_str(text).unwrap();
     let (params_page, missing, _) = params_page(&graph, &mut |_| None, &Default::default());
     assert!(missing.is_empty());

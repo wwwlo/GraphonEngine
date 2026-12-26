@@ -14,6 +14,7 @@ use graphon_render::pose_mod::{
 /// Complete per-actor rig state for one atomic undo/redo step.
 #[derive(Clone, Debug)]
 pub struct RigSnapshot {
+    pub skeleton_lod: graphon_render::anim::SkeletonLod,
     pub limits: Vec<JointAngleLimit>,
     pub ik: Vec<AuthoredIkChain>,
     pub multi_ik: Vec<MultiChainIk>,
@@ -29,6 +30,7 @@ impl RigSnapshot {
             .find(|a| a.instance == index)?
             .controller;
         Some(Self {
+            skeleton_lod: controller.skeleton_lod().clone(),
             limits: controller.rig_limits.clone(),
             ik: controller.rig_ik.clone(),
             multi_ik: controller.rig_multi_ik.clone(),
@@ -48,6 +50,7 @@ impl RigSnapshot {
             .find(|a| a.instance == index)
             .ok_or("аниматор ограничений не найден")?
             .controller;
+        controller.set_skeleton_lod(self.skeleton_lod.clone());
         controller.rig_limits = self.limits.clone();
         controller.rig_ik = self.ik.clone();
         controller.rig_multi_ik = self.multi_ik.clone();
@@ -252,6 +255,113 @@ fn pose_ui(
             animator.controller.pose_preview = None;
         }
         session.anim_editor.pose_draft = None;
+    }
+}
+
+/// Recompute the hierarchy masks only after a rig edit or mesh reload.
+#[derive(Default)]
+pub(crate) struct LodSummary {
+    skeleton: std::sync::Weak<graphon_render::anim::Skeleton>,
+    rules: graphon_render::anim::SkeletonLod,
+    counts: [usize; 2],
+}
+
+impl LodSummary {
+    fn counts(
+        &mut self,
+        skeleton: &std::sync::Arc<graphon_render::anim::Skeleton>,
+        rules: &graphon_render::anim::SkeletonLod,
+    ) -> [usize; 2] {
+        use graphon_render::anim::AnimationLod;
+        if self.skeleton.as_ptr() != std::sync::Arc::as_ptr(skeleton) || &self.rules != rules {
+            self.skeleton = std::sync::Arc::downgrade(skeleton);
+            self.rules.clone_from(rules);
+            self.counts = [AnimationLod::Half, AnimationLod::Quarter].map(|lod| {
+                skeleton
+                    .collapsed_joints(rules, lod)
+                    .into_iter()
+                    .filter(|cut| !cut)
+                    .count()
+            });
+        }
+        self.counts
+    }
+}
+
+fn skeleton_lod_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    obj: usize,
+    joint: usize,
+    skeleton: &std::sync::Arc<graphon_render::anim::Skeleton>,
+) {
+    use graphon_render::anim::BranchLod;
+    let Some(animator) = world.animators.iter().find(|a| a.instance == obj) else {
+        return;
+    };
+    let rules = animator.controller.skeleton_lod();
+    let name = &skeleton.names[joint];
+    let current = rules.get(name).copied();
+    let mut selected = current;
+    ui.horizontal_wrapped(|ui| {
+        ui.label("LOD скелета").on_hover_text(
+            "В Play выбранная кость и все её потомки следуют за родителем с указанного уровня.",
+        );
+        if skeleton.parents[joint] < 0 {
+            ui.small("Корень всегда активен");
+            return;
+        }
+        ui.selectable_value(&mut selected, None, "Без правила");
+        ui.selectable_value(&mut selected, Some(BranchLod::Lod1), "С LOD1");
+        ui.selectable_value(&mut selected, Some(BranchLod::Lod2), "С LOD2");
+    });
+    if let Some(reason) = world.animation_lod_blocker(animator) {
+        ui.small(reason);
+    } else {
+        let (near, mid) = World::animation_lod_distances();
+        let [half, quarter] = session.anim_editor.lod_summary.counts(skeleton, rules);
+        ui.small(format!(
+            "Активные кости в Play · LOD0 {} · LOD1 {half} от {near} м · LOD2 {quarter} от {mid} м",
+            skeleton.num_joints(),
+        ))
+        .on_hover_text("Дистанции от камеры действуют, если уровень анимации не задан симуляцией.");
+        let mut ancestor = skeleton.parents[joint];
+        while let Some(&parent) = skeleton.parents.get(ancestor as usize) {
+            let bone = &skeleton.names[ancestor as usize];
+            if parent >= 0 && rules.contains_key(bone) {
+                ui.add(
+                    egui::Label::new(format!("Также действует правило предка «{bone}»")).truncate(),
+                )
+                .on_hover_text(bone);
+                break;
+            }
+            if parent >= ancestor {
+                break;
+            }
+            ancestor = parent;
+        }
+    }
+    if selected == current {
+        return;
+    }
+    let id = world.instances[obj].id;
+    let Some(before) = RigSnapshot::from_world(world, id) else {
+        return;
+    };
+    let mut updated = rules.clone();
+    if let Some(level) = selected {
+        updated.insert(name.clone(), level);
+    } else {
+        updated.remove(name);
+    }
+    if let Some(animator) = world.animators.iter_mut().find(|a| a.instance == obj) {
+        animator.controller.set_skeleton_lod(updated);
+        world.touch();
+    }
+    if let Some(after) = RigSnapshot::from_world(world, id) {
+        let gesture = session.anim_editor.fresh_gesture();
+        session.push_anim_rig(id, gesture, before, after);
     }
 }
 
@@ -1074,6 +1184,7 @@ pub fn panel_ui(
         if parent >= 0 {
             ui.small(format!("Родитель: {}", skeleton.names[parent as usize]));
         }
+        skeleton_lod_ui(ui, world, session, obj, chosen, &skeleton);
         pose_ui(
             ui, world, session, obj, mesh, clip_idx, chosen, time, entity_id, &skeleton, &clip,
         );

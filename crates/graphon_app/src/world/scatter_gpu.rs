@@ -73,7 +73,11 @@ impl World {
                         material,
                         transparent,
                         cast_shadows: object.instance.cast_shadows,
-                        skin_base: 0,
+                        skin_base: if self.meshes.skin_of(variant.mesh).is_some() {
+                            graphon_render::anim::SKIN_UNBOUND
+                        } else {
+                            0
+                        },
                         section: 0,
                         sectioned: false,
                         object_id: crate::scene::derived_id(seed_id, layer_index as u64 + 1),

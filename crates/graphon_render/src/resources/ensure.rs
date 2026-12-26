@@ -3,32 +3,87 @@ use super::frame_init::{fullscreen_vertex_state, pipeline_layout, upload_fog_tex
 use super::*;
 use graphon_runtime_config::Key as RuntimeKey;
 
-impl FrameResources {
-    /// geometry group — при росте пересоздаётся только она.
-    pub fn ensure_skin_capacity(&mut self, device: &Device, matrices: u64) {
-        if matrices <= self.skin_palette_capacity {
-            return;
+// Only shrink after sustained under-use. Crossing a LOD boundary on alternating
+// frames must never recreate storage buffers or invalidate draw bindings repeatedly.
+const SKIN_SHRINK_FRAMES: u16 = 120;
+
+fn skin_capacity_step(capacity: u64, used: u64, underused: &mut u16) -> u64 {
+    let used = used.max(1);
+    let goal = if used <= 64 {
+        used.next_power_of_two()
+    } else {
+        used.div_ceil(64) * 64
+    };
+    if goal < capacity && used <= capacity / 2 {
+        *underused += 1;
+        if *underused < SKIN_SHRINK_FRAMES {
+            return capacity;
         }
-        // Округление до 64 матриц — пересоздание не на каждый новый персонаж.
-        let capacity = (matrices + 63) & !63;
-        log::info!(
-            "палитра скиннинга: {} → {} матриц (рост сцены)",
-            self.skin_palette_capacity,
-            capacity
-        );
-        self.skin_palette_capacity = capacity;
-        self.skin_palette_buffer = device.create_buffer(&BufferDescriptor {
-            label: Some("skin palette"),
-            size: capacity * 64,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.prev_skin_palette_buffer = device.create_buffer(&BufferDescriptor {
-            label: Some("previous skin palette"),
-            size: capacity * 64,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+    } else if used <= capacity {
+        *underused = 0;
+        return capacity;
+    }
+    *underused = 0;
+    goal
+}
+
+impl FrameResources {
+    /// Legacy dense entry point: both buffers need the same number of slots.
+    #[must_use]
+    pub fn ensure_skin_capacity(&mut self, device: &Device, matrices: u64) -> bool {
+        self.ensure_skin_upload_capacity(
+            device,
+            matrices.max(self.skin_palette_buffer.size() / 64),
+            matrices.max(self.prev_skin_palette_buffer.size() / 64),
+        )
+    }
+
+    /// The current buffer may also carry a morph sidecar; never duplicate
+    /// that reserved space in the previous-pose buffer.
+    pub(crate) fn ensure_skin_upload_capacity(
+        &mut self,
+        device: &Device,
+        current: u64,
+        previous: u64,
+    ) -> bool {
+        let old_cur = self.skin_palette_buffer.size() / 64;
+        let old_prev = self.prev_skin_palette_buffer.size() / 64;
+        let limit = self.skin_slot_limit;
+        let fits = current.max(previous) <= limit;
+        let (cur, prev) = if fits {
+            (
+                skin_capacity_step(old_cur, current, &mut self.skin_underused_frames[0]).min(limit),
+                skin_capacity_step(old_prev, previous, &mut self.skin_underused_frames[1])
+                    .min(limit),
+            )
+        } else {
+            // A partial pose can mix an unrelated actor's transforms or metadata.
+            // One identity slot makes both tagged and dense paths safely bypass
+            // deformation; no oversized buffer or partial morph tail is exposed.
+            self.skin_underused_frames = [0; 2];
+            if !self.skin_budget_bypassed {
+                log::warn!("Skin storage budget exceeded ({current}/{previous} slots, limit {limit}); bypassing raster skin and morph deformation");
+            }
+            (1, 1)
+        };
+        self.skin_budget_bypassed = !fits;
+        if (cur, prev) == (old_cur, old_prev) {
+            return fits;
+        }
+        let storage = |label, slots| {
+            device.create_buffer(&BufferDescriptor {
+                label: Some(label),
+                size: slots * 64u64,
+                usage: skin_storage_usage(),
+                mapped_at_creation: false,
+            })
+        };
+        if cur != old_cur {
+            self.skin_palette_buffer = storage("skin palette", cur);
+        }
+        if prev != old_prev {
+            self.prev_skin_palette_buffer = storage("previous skin palette", prev);
+        }
         self.geometry_group = Self::build_geometry_group(
             device,
             &self.bgl_geometry,
@@ -37,76 +92,10 @@ impl FrameResources {
             &self.skin_palette_buffer,
             &self.prev_skin_palette_buffer,
         );
-        self.geometry_sg_group = Self::build_geometry_sg_group(
-            device,
-            &self.bgl_geometry_sg,
-            &self.gi_proxy_buffer,
-            &self.instances_buffer,
-            &self.cull_buffer,
-            &self.skin_palette_buffer,
-            &self.prev_skin_palette_buffer,
-            &self.graph_params_buffer,
-            &self.shadow_atlas_view,
-            &self.linear_sampler,
-            &self.sg_surface_params_buffer,
-            &self.sg_material_params_buffer,
-            &self.sg_env_view,
-            &self.planar_params_buffer,
-            &self.planar_reflect_view,
-            &self.sg_preset_samplers,
-            &self.point_shadow_atlas_view,
-            &self.probe_meta_buffer,
-            &self.probe_sh_buffer,
-            &self.probe_cube_view,
-            &self.probe_params_buffer,
-        );
-        // Зеркально-безопасная копия — см. rebuild_geometry_sg_group.
-        self.planar_geometry_sg_group = Self::build_geometry_sg_group(
-            device,
-            &self.bgl_geometry_sg,
-            &self.gi_proxy_buffer,
-            &self.instances_buffer,
-            &self.cull_buffer,
-            &self.skin_palette_buffer,
-            &self.prev_skin_palette_buffer,
-            &self.graph_params_buffer,
-            &self.shadow_atlas_view,
-            &self.linear_sampler,
-            &self.sg_surface_params_buffer,
-            &self.sg_material_params_buffer,
-            &self.sg_env_view,
-            &self.planar_zero_params_buffer,
-            &self.planar_white_view,
-            &self.sg_preset_samplers,
-            &self.point_shadow_atlas_view,
-            &self.probe_meta_buffer,
-            &self.probe_sh_buffer,
-            &self.probe_cube_view,
-            &self.probe_params_buffer,
-        );
-        self.capture_geometry_sg_group = Self::build_geometry_sg_group(
-            device,
-            &self.bgl_geometry_sg,
-            &self.gi_proxy_buffer,
-            &self.instances_buffer,
-            &self.cull_buffer,
-            &self.skin_palette_buffer,
-            &self.prev_skin_palette_buffer,
-            &self.graph_params_buffer,
-            &self.shadow_atlas_view,
-            &self.linear_sampler,
-            &self.sg_surface_params_buffer,
-            &self.sg_material_params_buffer,
-            &self.sg_env_view,
-            &self.planar_zero_params_buffer,
-            &self.planar_white_view,
-            &self.sg_preset_samplers,
-            &self.point_shadow_atlas_view,
-            &self.probe_meta_buffer,
-            &self.probe_sh_buffer,
-            &self.probe_zero_cube_view,
-            &self.probe_zero_params_buffer,
-        );
+        // Includes planar, capture, and notably the shadow SG group, which
+        // otherwise keeps reading the old palette after a grow or shrink.
+        self.rebuild_geometry_sg_group(device);
+        fits
     }
 
     /// Гарантирует вместимость буфера кастомных параметров (42a): рост

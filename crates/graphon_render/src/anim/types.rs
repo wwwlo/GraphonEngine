@@ -70,23 +70,56 @@ impl Skeleton {
     /// на inverse binds в свежем хвосте лежат model-матрицы, поэтому родители
     /// остаются доступны детям в исходном топологическом порядке.
     pub fn skin_matrices_append(&self, local: &[LocalTransform], out: &mut Vec<Mat4>) {
+        self.append_masked_skin(local, &[], out);
+    }
+
+    /// GPU blocks must always own the entire logical range when dense. A
+    /// short/corrupt pose or inverse-bind table cannot borrow another actor's tail.
+    pub fn append_dense_skin_block(
+        &self,
+        local: &[LocalTransform],
+        collapsed: &[bool],
+        out: &mut Vec<Mat4>,
+    ) -> u32 {
+        let start = out.len();
+        self.append_masked_skin(local, collapsed, out);
+        out.resize(start + self.num_joints(), Mat4::IDENTITY);
+        start as u32
+    }
+
+    pub(super) fn append_masked_skin(
+        &self,
+        local: &[LocalTransform],
+        collapsed: &[bool],
+        out: &mut Vec<Mat4>,
+    ) {
         let start = out.len();
         let models = local.len().min(self.num_joints());
         out.reserve(models);
         for (i, l) in local.iter().enumerate().take(models) {
+            if collapsed.get(i) == Some(&true) {
+                out.push(Mat4::IDENTITY);
+                continue;
+            }
             let local_mat = Mat4::from_scale_rotation_translation(l.s, l.r, l.t);
             let model = match self.parents[i] {
-                p if p >= 0 => out[start + p as usize] * local_mat,
+                p if p >= 0 && (p as usize) < i => out[start + p as usize] * local_mat,
                 _ => local_mat,
             };
             out.push(model);
         }
         let skins = models.min(self.inverse_binds.len());
-        for (m, ib) in out[start..start + skins]
-            .iter_mut()
-            .zip(&self.inverse_binds)
-        {
-            *m = *m * ib;
+        for (i, ib) in self.inverse_binds.iter().take(skins).enumerate() {
+            // Copy the parent's final skin matrix, not its model transform.
+            // This preserves the bind-space offsets and original JOINTS indices.
+            out[start + i] = if collapsed.get(i) == Some(&true)
+                && self.parents[i] >= 0
+                && (self.parents[i] as usize) < i
+            {
+                out[start + self.parents[i] as usize]
+            } else {
+                out[start + i] * ib
+            };
         }
         out.truncate(start + skins);
     }

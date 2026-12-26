@@ -12,6 +12,7 @@
 // per-меш списков.
 
 #import "objects.wgsl"
+#import "skin_palette.wgsl"
 #import "morph.wgsl"
 // Хэш-порог среза альфы (hashed-режим): общий с main-view модуль —
 // чистые функции без биндингов (common.wgsl сюда нельзя: коллизия g0b0/g0b5).
@@ -188,11 +189,8 @@ fn vs_shadow_skinned(
         return ShadowVsOut(vec4f(0.0, 0.0, 2.0, 1.0), vec2f(0.0), ii, vec3f(0.0), vec4f(1.0));
     }
     let object = instances[ii];
-    let base = u32(object.info.y);
-    let skin = skin_mats[base + joints.x] * weights.x
-             + skin_mats[base + joints.y] * weights.y
-             + skin_mats[base + joints.z] * weights.z
-             + skin_mats[base + joints.w] * weights.w;
+    let slots = skin_joint_slots(object.info.y, joints, weights);
+    let skin = skin_matrix(slots, weights);
     let world = object.model * (skin * vec4f(morph_position(object,vi,pos,false), 1.0));
     return ShadowVsOut(
         cascade_vp * world,
@@ -241,11 +239,8 @@ fn vs_point_shadow_skinned(
 ) -> ShadowVsOut {
     let ii = shadow_list[raw];
     let object = instances[ii];
-    let base = u32(object.info.y);
-    let skin = skin_mats[base + joints.x] * weights.x
-             + skin_mats[base + joints.y] * weights.y
-             + skin_mats[base + joints.z] * weights.z
-             + skin_mats[base + joints.w] * weights.w;
+    let slots = skin_joint_slots(object.info.y, joints, weights);
+    let skin = skin_matrix(slots, weights);
     let world_node = object.model * (skin * vec4f(morph_position(object,vi,pos,false), 1.0));
     return ShadowVsOut(point_shadow_vertex(world_node.xyz), uv, ii, world_node.xyz, color);
 }

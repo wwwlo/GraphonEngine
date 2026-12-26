@@ -79,6 +79,16 @@ pub struct PrepBreakdown {
     pub instance_cpu_update_ms: f32,
     pub instance_gpu_memory_bytes: u64,
     pub foliage: crate::foliage::FoliageUploadStats,
+    /// Current/previous physical pose payloads (including compact descriptors).
+    pub skin_palette_current_bytes: u64,
+    pub skin_palette_previous_bytes: u64,
+    /// Two pose writes excluding morph sidecar; includes placeholders if present.
+    pub skin_palette_upload_bytes: u64,
+    pub skin_morph_upload_bytes: u64,
+    /// Actual current + previous storage buffer sizes, not driver allocation pages.
+    pub skin_palette_reserved_bytes: u64,
+    /// Raster skinning and morphs used the identity fallback due to the device limit.
+    pub skin_palette_budget_fallback: bool,
     pub custom_params_ms: f32,
     pub custom_params_upload_bytes: u64,
     pub custom_params_upload_ranges: u32,
@@ -260,7 +270,8 @@ pub struct Renderer {
     pub(crate) prev_decal_models: std::collections::HashMap<u64, Mat4>,
     /// Палитры скиннинга прошлого кадра по object_id. В отличие от
     /// prev_model здесь сохраняется именно скелетная деформация для velocity.
-    pub(crate) prev_skin_blocks: std::collections::HashMap<u64, Vec<Mat4>>,
+    pub(crate) prev_skin_blocks:
+        std::collections::HashMap<u64, super::renderer_prepare::PreviousSkinBlock>,
     pub(crate) prev_morph_weights: crate::raster_morph::MorphHistory,
     /// object_id инстансов последнего кадра — зеркало записей instances
     /// buffer; пара к readback флагов окклюзии (сборка OcclusionFlags).
@@ -1593,6 +1604,7 @@ impl Renderer {
             foliage: Default::default(),
             camera_visibility: Vec::new(),
             skin_palette: vec![],
+            skin_skeleton_overrides: Default::default(),
             particles: Default::default(),
             particles_enabled: false,
             decals: vec![],

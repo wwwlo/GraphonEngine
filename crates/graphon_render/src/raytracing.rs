@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use glam::Vec3;
 
 use crate::{
+    anim::SkinPaletteView,
     mesh::{CpuMesh, MeshId},
     snapshot::RenderSnapshot,
     tri_bvh::{TriBvh, NODE_AXIS_LEAF},
@@ -505,8 +506,38 @@ fn refit_blas(
 // Section identity is included only for material-specific displacement.
 type BlasKey = (MeshId, usize, Option<(u64, Option<u32>)>);
 
-fn blas_key(asset: &crate::mesh::MeshAsset, inst: &crate::snapshot::InstanceSnapshot) -> BlasKey {
-    let animated = (asset.skin.is_some() && inst.skin_base != 0)
+// Zero addresses the first actual palette; it is not an unskinned sentinel.
+// An empty snapshot with a default base has no authored pose.
+fn active_skin<'a>(
+    asset: &'a crate::mesh::MeshAsset,
+    inst: &crate::snapshot::InstanceSnapshot,
+    snapshot: &RenderSnapshot,
+) -> Option<&'a crate::mesh::SkinAsset> {
+    asset
+        .skin
+        .as_ref()
+        .filter(|_| inst.skin_base != crate::anim::SKIN_UNBOUND
+            && (inst.skin_base != 0 || !snapshot.skin_palette.is_empty()))
+}
+
+fn skin_view<'a>(
+    skin: &crate::mesh::SkinAsset,
+    inst: &crate::snapshot::InstanceSnapshot,
+    snapshot: &'a RenderSnapshot,
+) -> Option<SkinPaletteView<'a>> {
+    SkinPaletteView::new(
+        &snapshot.skin_palette,
+        inst.skin_base,
+        skin.skeleton.num_joints(),
+    )
+}
+
+fn blas_key(
+    asset: &crate::mesh::MeshAsset,
+    inst: &crate::snapshot::InstanceSnapshot,
+    snapshot: &RenderSnapshot,
+) -> BlasKey {
+    let animated = active_skin(asset, inst, snapshot).is_some()
         || (asset.morphs.is_some() && inst.morph_weights.iter().any(|&w| w != 0.0));
     // The source skin/morph attributes are indexed by LOD0 vertices.
     (
@@ -532,10 +563,11 @@ fn pose_generation(
         w.to_bits().hash(&mut h);
     }
     if let Some(skin) = &asset.skin {
-        let start = inst.skin_base as usize;
-        let end = start.saturating_add(skin.skeleton.num_joints());
-        if let Some(palette) = snapshot.skin_palette.get(start..end) {
-            for mat in palette {
+        // A map-only change can move vertices even if all retained matrices match.
+        if let Some(palette) = skin_view(skin, inst, snapshot) {
+            // The same bytes must not alias as a dense matrix or a remap header.
+            palette.metadata().is_empty().hash(&mut h);
+            for mat in palette.block() {
                 for value in mat.to_cols_array() {
                     value.to_bits().hash(&mut h);
                 }
@@ -561,20 +593,21 @@ fn morph_source(
 pub(crate) fn skin_bounds(
     cpu: &CpuMesh,
     skin: &crate::mesh::SkinAsset,
-    palette: &[glam::Mat4],
+    palette: SkinPaletteView<'_>,
     bounds: (Vec3, Vec3),
 ) -> Option<(Vec3, Vec3)> {
-    if skin.joints.len() != cpu.vertices.len()
-        || skin.weights.len() != cpu.vertices.len()
-        || palette.is_empty()
-    {
+    if skin.joints.len() != cpu.vertices.len() || skin.weights.len() != cpu.vertices.len() {
         return None;
     }
+    // The view was validated against this skeleton once; don't read its
+    // remap again for every vertex lane just to check the logical joint range.
+    let joint_count = skin.skeleton.num_joints();
     let mut min_sum = f32::INFINITY;
     let mut max_sum = 0.0f32;
     for (joints, weights) in skin.joints.iter().zip(&skin.weights) {
-        if joints.iter().any(|&j| j as usize >= palette.len())
-            || weights.iter().any(|&w| !w.is_finite() || w < 0.0)
+        if joints.iter().zip(weights).any(|(&j, &w)| {
+            !w.is_finite() || w < 0.0 || (w != 0.0 && j as usize >= joint_count)
+        })
         {
             return None;
         }
@@ -588,7 +621,7 @@ pub(crate) fn skin_bounds(
     let (lo, hi) = bounds;
     let mut out_lo = Vec3::splat(f32::INFINITY);
     let mut out_hi = Vec3::splat(f32::NEG_INFINITY);
-    for &matrix in palette {
+    for &matrix in palette.active_matrices() {
         let (a, b) = world_bounds(matrix, lo, hi)?;
         out_lo = out_lo.min(a);
         out_hi = out_hi.max(b);
@@ -650,13 +683,10 @@ fn gpu_skin_source(
         return None;
     }
     let bounds = morph_bounds(&cpu, asset.morphs.as_deref(), &inst.morph_weights)?;
-    let Some(skin) = asset.skin.as_ref().filter(|_| inst.skin_base != 0) else {
+    let Some(skin) = active_skin(asset, inst, snapshot) else {
         return Some((cpu, Some(bounds)));
     };
-    let start = inst.skin_base as usize;
-    let palette = snapshot
-        .skin_palette
-        .get(start..start.checked_add(skin.skeleton.num_joints())?)?;
+    let palette = skin_view(skin, inst, snapshot)?;
     let bounds = skin_bounds(&cpu, skin, palette, bounds)?;
     Some((cpu, Some(bounds)))
 }
@@ -669,29 +699,27 @@ fn posed_mesh(
     snapshot: &RenderSnapshot,
 ) -> Option<CpuMesh> {
     let mut cpu = morph_source(asset, inst);
-    if let Some(skin) = &asset.skin {
-        if inst.skin_base != 0 {
-            if skin.joints.len() != cpu.vertices.len() || skin.weights.len() != cpu.vertices.len() {
-                return None;
-            }
-            let start = inst.skin_base as usize;
-            let palette = snapshot
-                .skin_palette
-                .get(start..start.checked_add(skin.skeleton.num_joints())?)?;
-            for ((vertex, joints), weights) in
-                cpu.vertices.iter_mut().zip(&skin.joints).zip(&skin.weights)
-            {
-                let mut matrix = glam::Mat4::ZERO;
-                for (&joint, &weight) in joints.iter().zip(weights) {
-                    matrix += *palette.get(joint as usize)? * weight;
+    if let Some(skin) = active_skin(asset, inst, snapshot) {
+        if skin.joints.len() != cpu.vertices.len() || skin.weights.len() != cpu.vertices.len() {
+            return None;
+        }
+        let palette = skin_view(skin, inst, snapshot)?;
+        for ((vertex, joints), weights) in
+            cpu.vertices.iter_mut().zip(&skin.joints).zip(&skin.weights)
+        {
+            let mut matrix = glam::Mat4::ZERO;
+            for (&joint, &weight) in joints.iter().zip(weights) {
+                // JOINTS in a zero-weight lane are unspecified by some importers.
+                if weight != 0.0 {
+                    matrix += *palette.matrix(joint as usize)? * weight;
                 }
-                let p = (matrix * glam::Vec4::new(vertex[0], vertex[1], vertex[2], 1.0)).truncate();
-                let n = matrix.transform_vector3(Vec3::new(vertex[3], vertex[4], vertex[5]));
-                let t = matrix.transform_vector3(Vec3::new(vertex[8], vertex[9], vertex[10]));
-                vertex[0..3].copy_from_slice(&p.to_array());
-                vertex[3..6].copy_from_slice(&n.to_array());
-                vertex[8..11].copy_from_slice(&t.to_array());
             }
+            let p = (matrix * glam::Vec4::new(vertex[0], vertex[1], vertex[2], 1.0)).truncate();
+            let n = matrix.transform_vector3(Vec3::new(vertex[3], vertex[4], vertex[5]));
+            let t = matrix.transform_vector3(Vec3::new(vertex[8], vertex[9], vertex[10]));
+            vertex[0..3].copy_from_slice(&p.to_array());
+            vertex[3..6].copy_from_slice(&n.to_array());
+            vertex[8..11].copy_from_slice(&t.to_array());
         }
     }
     valid_cpu(&cpu).then_some(cpu)
@@ -994,11 +1022,12 @@ impl RaySceneCache {
         asset: &crate::mesh::MeshAsset,
         inst: &crate::snapshot::InstanceSnapshot,
         index: usize,
+        snapshot: &RenderSnapshot,
     ) -> BlasKey {
         if self.deformable_meshes.contains(&inst.mesh) {
             return (inst.mesh, 0, None);
         }
-        let mut key = blas_key(asset, inst);
+        let mut key = blas_key(asset, inst, snapshot);
         if let Some(active) = self.displacement.active.get(&index) {
             key.1 = if key.2.is_some() || asset.morphs.is_some() {
                 0
@@ -1087,8 +1116,12 @@ impl RaySceneCache {
             if gpu_bounds.is_some() && pose.is_some() {
                 let inst = poses[&key];
                 let mut slots = 1u64;
-                if let Some(skin) = asset.skin.as_ref().filter(|_| inst.skin_base != 0) {
-                    slots += 2 * cpu.vertices.len() as u64 + 4 * skin.skeleton.num_joints() as u64;
+                if let Some(skin) = active_skin(asset, inst, snapshot) {
+                    let Some(palette) = skin_view(skin, inst, snapshot) else {
+                        return false;
+                    };
+                    slots +=
+                        2 * cpu.vertices.len() as u64 + 4 * palette.active_matrices().len() as u64;
                 }
                 if let Some(morphs) = &asset.morphs {
                     slots += cpu.vertices.len() as u64
@@ -1398,7 +1431,7 @@ impl RaySceneCache {
                         continue;
                     }
                 }
-                let key = self.instance_blas_key(asset, inst, index);
+                let key = self.instance_blas_key(asset, inst, index, snapshot);
                 let generation = if self.deformable_meshes.contains(&inst.mesh) {
                     Self::final_stream_generation(
                         asset.generation,
@@ -1474,7 +1507,7 @@ impl RaySceneCache {
             let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else {
                 continue;
             };
-            let key = self.instance_blas_key(asset, inst, index);
+            let key = self.instance_blas_key(asset, inst, index, snapshot);
             let lod = key.1;
             let Some(blas) = self.blases.get(&key) else {
                 continue;
@@ -1796,7 +1829,7 @@ impl RaySceneCache {
                     })
                     .hash(&mut h);
             }
-            let key = self.instance_blas_key(asset, inst, index);
+            let key = self.instance_blas_key(asset, inst, index, snapshot);
             key.hash(&mut h);
             if key.2.is_some() {
                 pose_generation(asset, inst, snapshot).hash(&mut h);
@@ -1992,7 +2025,7 @@ impl RaySceneCache {
             let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else {
                 continue;
             };
-            let key = self.instance_blas_key(asset, inst, index);
+            let key = self.instance_blas_key(asset, inst, index, snapshot);
             if key.2.is_none() || key.1 != 0 {
                 continue;
             }
@@ -2006,17 +2039,14 @@ impl RaySceneCache {
             {
                 continue;
             }
-            let skin = asset
-                .skin
-                .as_ref()
-                .filter(|_| inst.skin_base != 0)
-                .map(|skin| {
-                    let start = inst.skin_base as usize;
-                    (
-                        skin,
-                        &snapshot.skin_palette[start..start + skin.skeleton.num_joints()],
-                    )
-                });
+            let skin = if let Some(skin) = active_skin(asset, inst, snapshot) {
+                let Some(palette) = skin_view(skin, inst, snapshot) else {
+                    continue;
+                };
+                Some((skin, palette))
+            } else {
+                None
+            };
             let morph = asset
                 .morphs
                 .as_deref()
@@ -2049,7 +2079,7 @@ impl RaySceneCache {
                 if !dynamic {
                     return None;
                 }
-                let key = self.instance_blas_key(asset, inst, index);
+                let key = self.instance_blas_key(asset, inst, index, snapshot);
                 let blas = self.blases.get(&key)?;
                 Some([base, blas.root, index as u32, 0])
             })
@@ -2079,7 +2109,7 @@ impl RaySceneCache {
                 dynamic
                     && self
                         .blases
-                        .contains_key(&self.instance_blas_key(asset, inst, index))
+                        .contains_key(&self.instance_blas_key(asset, inst, index, snapshot))
             })
             .collect()
     }
@@ -2117,7 +2147,7 @@ impl RaySceneCache {
                     return false;
                 };
                 self.blases
-                    .contains_key(&self.instance_blas_key(asset, inst, index))
+                    .contains_key(&self.instance_blas_key(asset, inst, index, snapshot))
             })
             .collect()
     }
@@ -2353,7 +2383,7 @@ pub(crate) fn scene_key(snapshot: &RenderSnapshot, proxy_key: u64, enabled: bool
             inst.sectioned.hash(&mut h);
             inst.lod_override.hash(&mut h);
             if let Some(asset) = snapshot.meshes.try_asset(inst.mesh) {
-                if blas_key(asset, inst).2.is_some() {
+                if blas_key(asset, inst, snapshot).2.is_some() {
                     pose_generation(asset, inst, snapshot).hash(&mut h);
                 }
             }

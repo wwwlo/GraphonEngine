@@ -374,6 +374,11 @@ pub(crate) mod tests {
     fn skeleton_rig_limits_and_ik_scene_round_trip() {
         let mut scene = scene_with_camera();
         scene.objects[0].animation = Some(crate::scene::GesAnim {
+            skeleton_lod: [
+                ("finger".into(), graphon_render::anim::BranchLod::Lod1),
+                ("wrist".into(), graphon_render::anim::BranchLod::Lod2),
+            ]
+            .into(),
             layers: Vec::new(),
             limits: vec![crate::scene::GesBoneLimit {
                 bone: "left_arm".into(),
@@ -420,11 +425,17 @@ pub(crate) mod tests {
         assert!(yaml.contains("multi_ik:"));
         assert!(yaml.contains("feet:"));
         assert!(yaml.contains("limits:"));
+        assert!(yaml.contains("skeleton_lod:"));
         let loaded = SceneData::from_ges_str(&yaml, &AssetRegistry::empty()).unwrap();
         assert_eq!(loaded.objects[0].animation, scene.objects[0].animation);
         let old = scene_with_camera().to_ges_string(None).unwrap();
         assert!(!old.contains("ik_chains:"));
         assert!(!old.contains("limits:"));
+        let legacy: GesAnim = serde_yaml_ng::from_str("layers: []").unwrap();
+        assert!(legacy.skeleton_lod.is_empty());
+        assert!(!serde_yaml_ng::to_string(&legacy)
+            .unwrap()
+            .contains("skeleton_lod"));
     }
 
     /// Расселение травы (Э1): поле с точками пишется под `grass:`,

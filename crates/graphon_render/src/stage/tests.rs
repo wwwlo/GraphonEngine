@@ -1,10 +1,12 @@
 //! Тесты stage: pt_scene_tests (ключи сцен) + tests_41c (блоки кастомных параметров) (этап R6: механический вынос без изменения логики).
 
+mod compact_skin_consumers;
 mod ibl_bake;
 mod post_chain_acceptance;
 mod proxy_bvh;
 mod ycocg_switch;
 mod transparency_debug;
+mod compact_skin_gpu;
 mod smaa;
 
 #[test]
@@ -417,6 +419,7 @@ mod pt_scene_tests {
             foliage: Default::default(),
             camera_visibility: Vec::new(),
             skin_palette: vec![],
+            skin_skeleton_overrides: Default::default(),
             particles: Default::default(),
             particles_enabled: true,
             decals: vec![],
@@ -2460,6 +2463,10 @@ mod skin_history_tests {
     use std::sync::Arc;
 
     fn skinned_snapshot() -> crate::snapshot::RenderSnapshot {
+        skinned_snapshot_with(1)
+    }
+
+    fn skinned_snapshot_with(joints: usize) -> crate::snapshot::RenderSnapshot {
         let mut meshes = MeshLibrary::procedural();
         let cpu = crate::mesh::cube();
         let skin = SkinAsset {
@@ -2467,10 +2474,10 @@ mod skin_history_tests {
             weights: vec![[1.0, 0.0, 0.0, 0.0]; cpu.vertices.len()],
             skeleton: Arc::new(Skeleton {
                 name: "test".into(),
-                parents: vec![-1],
-                names: vec!["root".into()],
-                rest_local: vec![LocalTransform::default()],
-                inverse_binds: vec![Mat4::IDENTITY],
+                parents: (0..joints).map(|i| i as i32 - 1).collect(),
+                names: (0..joints).map(|i| format!("joint{i}")).collect(),
+                rest_local: vec![LocalTransform::default(); joints],
+                inverse_binds: vec![Mat4::IDENTITY; joints],
             }),
             clips: Arc::new(Vec::new()),
             modifiers: Vec::new(),
@@ -2483,6 +2490,8 @@ mod skin_history_tests {
         snapshot.instances[0].object_id = 77;
         snapshot
     }
+
+    include!("tests/compact_skin_history.rs");
 
     #[test]
     fn current_skin_bounds_follow_pose_and_cover_morph_expansion() {
@@ -2533,7 +2542,7 @@ mod skin_history_tests {
             vec![pose_a],
             "движение сравнивается с прошлой позой"
         );
-        assert_eq!(history[&77], vec![pose_b], "текущая поза стала историей");
+        assert_eq!(history[&77].block, vec![pose_b], "текущая поза стала историей");
 
         let stopped = resolve_previous_skin_palette(&snapshot, true, &mut history);
         assert_eq!(

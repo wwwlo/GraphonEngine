@@ -2,54 +2,100 @@
 use super::*;
 use graphon_runtime_config::Key as RuntimeKey;
 
-/// Раскладывает палитры прошлого кадра в текущую skin_base-разметку и
-/// запоминает текущие блоки для следующего кадра. Новый объект, смена размера
-/// блока и сброшенная история используют текущую позу (нулевая velocity).
+/// A previous pose is meaningful only in the same skeleton, mesh generation and
+/// joint-addressing layout. The descriptor is retained alongside the compact matrices.
+pub(crate) struct PreviousSkinBlock {
+    mesh: crate::mesh::MeshId,
+    generation: u64,
+    scene_serial: u64,
+    skeleton_override: Option<std::sync::Arc<crate::anim::Skeleton>>,
+    header_slots: usize,
+    pub(super) block: Vec<Mat4>,
+}
+
 pub(super) fn resolve_previous_skin_palette(
     snapshot: &RenderSnapshot,
     history_valid: bool,
-    previous: &mut std::collections::HashMap<u64, Vec<Mat4>>,
+    previous: &mut std::collections::HashMap<u64, PreviousSkinBlock>,
 ) -> Vec<Mat4> {
+    use crate::anim::{skin_physical_base, SkinPaletteView};
+    use std::collections::hash_map::Entry;
+    use std::sync::Arc;
     if snapshot.skin_palette.is_empty() {
         previous.clear();
         return Vec::new();
     }
-    // Секции одного скина повторяют object_id и skin_base — дедупликация по
-    // базе оставляет один блок. Длина известна по скелету: соседний видимый
-    // инстанс не годится как граница, скрытые скины тоже занимают палитру.
-    let mut blocks: Vec<(usize, usize, u64)> = snapshot
-        .instances
-        .iter()
-        .filter_map(|instance| {
-            let skin = snapshot.meshes.skin_of(instance.mesh)?;
-            let base = instance.skin_base as usize;
-            let end = base + skin.skeleton.num_joints();
-            (end <= snapshot.skin_palette.len()).then_some((base, end, instance.object_id))
-        })
-        .collect();
-    blocks.sort_unstable_by_key(|(base, _, _)| *base);
-    blocks.dedup_by_key(|(base, _, _)| *base);
-    let active: std::collections::HashSet<u64> =
-        blocks.iter().map(|(_, _, object_id)| *object_id).collect();
-    previous.retain(|object_id, _| active.contains(object_id));
 
+    // Unknown, newly visible and layout-changing actors get zero *deformation*
+    // motion. Camera and object motion are still generated normally.
     let mut resolved = snapshot.skin_palette.clone();
-    let mut updates = Vec::with_capacity(blocks.len());
-    for (base, end, object_id) in blocks.iter().copied() {
-        let current = &snapshot.skin_palette[base..end];
-        if history_valid {
-            if let Some(old) = previous
-                .get(&object_id)
-                .filter(|old| old.len() == current.len())
-            {
-                resolved[base..end].copy_from_slice(old);
+    let mut seen = std::collections::HashSet::with_capacity(previous.len());
+    for inst in snapshot.instances.iter() {
+        let Some(mesh) = snapshot.meshes.try_asset(inst.mesh) else {
+            continue;
+        };
+        let Some(skin) = &mesh.skin else { continue };
+        let Some(view) = SkinPaletteView::new(
+            &snapshot.skin_palette,
+            inst.skin_base,
+            skin.skeleton.num_joints(),
+        ) else {
+            continue;
+        };
+        // SURF sections share the same actor and palette, even after draw reordering.
+        if !seen.insert(inst.object_id) {
+            continue;
+        }
+        let source = snapshot.skin_skeleton_overrides.get(&inst.object_id);
+        let current = view.block();
+        let header = view.metadata();
+        let base = skin_physical_base(inst.skin_base);
+        match previous.entry(inst.object_id) {
+            Entry::Occupied(mut entry) => {
+                let old = entry.get_mut();
+                let same_source = match (old.skeleton_override.as_ref(), source) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    _ => false,
+                };
+                if history_valid
+                    && !snapshot.reset_history
+                    && same_source
+                    && old.mesh == inst.mesh
+                    && old.generation == mesh.generation
+                    && old.scene_serial == snapshot.scene_serial
+                    && old.header_slots == header.len()
+                    && old.block.len() == current.len()
+                    && old.block[..header.len()] == *header
+                {
+                    // Previous pose goes at THIS frame's physical address. Never
+                    // reuse old base after actor removal/reordering or LOD changes.
+                    resolved[base + header.len()..base + current.len()]
+                        .copy_from_slice(&old.block[header.len()..]);
+                }
+                old.mesh = inst.mesh;
+                old.generation = mesh.generation;
+                old.scene_serial = snapshot.scene_serial;
+                if !same_source {
+                    old.skeleton_override = source.cloned();
+                }
+                old.header_slots = header.len();
+                old.block.clear();
+                old.block.extend_from_slice(current);
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(PreviousSkinBlock {
+                    mesh: inst.mesh,
+                    generation: mesh.generation,
+                    scene_serial: snapshot.scene_serial,
+                    skeleton_override: source.cloned(),
+                    header_slots: header.len(),
+                    block: current.to_vec(),
+                });
             }
         }
-        updates.push((object_id, current.to_vec()));
     }
-    for (object_id, block) in updates {
-        previous.insert(object_id, block);
-    }
+    previous.retain(|id, _| seen.contains(id));
     resolved
 }
 
@@ -66,6 +112,78 @@ fn projection_with_ndc_jitter(proj: Mat4, jx: f32, jy: f32) -> Mat4 {
 }
 
 impl Renderer {
+    /// Submit only the physical pose blocks. A possible current-only morph tail
+    /// starts immediately after their metadata and matrices.
+    pub(super) fn upload_skin_palettes(
+        &mut self,
+        device: &Device,
+        uploads: &mut FrameUploads,
+        snapshot: &RenderSnapshot,
+        morph_data: &[f32],
+    ) {
+        let pose_slots = snapshot.skin_palette.len() as u64;
+        let has_payload = pose_slots != 0 || !morph_data.is_empty();
+        let previous_slots = pose_slots.max(has_payload as u64);
+        let current_slots = previous_slots + (morph_data.len() as u64).div_ceil(16);
+        let fits =
+            self.resources
+                .ensure_skin_upload_capacity(device, current_slots, previous_slots);
+        let prep = &mut self.last_prep_breakdown;
+        prep.skin_palette_budget_fallback = !fits;
+        prep.skin_palette_current_bytes = if fits { pose_slots * 64 } else { 0 };
+        prep.skin_palette_previous_bytes = prep.skin_palette_current_bytes;
+        prep.skin_morph_upload_bytes = if fits { morph_data.len() as u64 * 4 } else { 0 };
+        prep.skin_palette_upload_bytes = 0;
+        if !fits {
+            self.prev_skin_blocks.clear();
+            self.prev_morph_weights.clear();
+            let identity = Mat4::IDENTITY.to_cols_array();
+            uploads.write_buffer(&self.resources.skin_palette_buffer, 0, f32_bytes(&identity));
+            uploads.write_buffer(
+                &self.resources.prev_skin_palette_buffer,
+                0,
+                f32_bytes(&identity),
+            );
+            prep.skin_palette_upload_bytes = 128;
+        } else if has_payload {
+            let previous = resolve_previous_skin_palette(
+                snapshot,
+                self.prev_view_proj.is_some(),
+                &mut self.prev_skin_blocks,
+            );
+            let mut flat =
+                Vec::with_capacity(snapshot.skin_palette.len().max(1) * 16 + morph_data.len());
+            let mut prev_flat = Vec::with_capacity(previous.len() * 16);
+            for m in &snapshot.skin_palette {
+                flat.extend_from_slice(&m.to_cols_array());
+            }
+            for m in &previous {
+                prev_flat.extend_from_slice(&m.to_cols_array());
+            }
+            if flat.is_empty() {
+                flat.extend_from_slice(&Mat4::IDENTITY.to_cols_array());
+            }
+            if prev_flat.is_empty() {
+                prev_flat.extend_from_slice(&Mat4::IDENTITY.to_cols_array());
+            }
+            flat.extend_from_slice(morph_data);
+            // Includes both bound poses, compact descriptors and any identity
+            // placeholder for morph-only draws. Morph sidecar bytes are separate.
+            prep.skin_palette_upload_bytes =
+                (flat.len() + prev_flat.len()) as u64 * 4 - prep.skin_morph_upload_bytes;
+            uploads.write_buffer(&self.resources.skin_palette_buffer, 0, f32_bytes(&flat));
+            uploads.write_buffer(
+                &self.resources.prev_skin_palette_buffer,
+                0,
+                f32_bytes(&prev_flat),
+            );
+        } else {
+            self.prev_skin_blocks.clear();
+        }
+        prep.skin_palette_reserved_bytes = self.resources.skin_palette_buffer.size()
+            + self.resources.prev_skin_palette_buffer.size();
+    }
+
     /// Каскады CSM кадра: при активном солнце — fit_cascades; диагностика
     /// (level ≥ 3.5) подменяет матрицы камерой, изолируя теневой пасс от
     /// CSM-математики.
@@ -2349,41 +2467,7 @@ impl Renderer {
                 .clone_from(&snapshot.custom_params.material_values);
         }
 
-        // Палитры скиннинга: текущая поза и поза прошлого кадра в той же
-        // skin_base-разметке. Вторая даёт честный velocity для SSR/TAA при
-        // скелетной анимации без движения корня или камеры.
-        if !snapshot.skin_palette.is_empty() || !raster_morphs.data.is_empty() {
-            let previous = resolve_previous_skin_palette(
-                snapshot,
-                self.prev_view_proj.is_some(),
-                &mut self.prev_skin_blocks,
-            );
-            let mut flat = Vec::with_capacity(snapshot.skin_palette.len() * 16);
-            let mut prev_flat = Vec::with_capacity(previous.len() * 16);
-            for m in &snapshot.skin_palette {
-                flat.extend_from_slice(&m.to_cols_array());
-            }
-            for m in &previous {
-                prev_flat.extend_from_slice(&m.to_cols_array());
-            }
-            if flat.is_empty() {
-                flat.extend_from_slice(&Mat4::IDENTITY.to_cols_array());
-            }
-            if prev_flat.is_empty() {
-                prev_flat.extend_from_slice(&Mat4::IDENTITY.to_cols_array());
-            }
-            flat.extend_from_slice(&raster_morphs.data);
-            self.resources
-                .ensure_skin_capacity(device, (flat.len() / 16) as u64);
-            uploads.write_buffer(&self.resources.skin_palette_buffer, 0, f32_bytes(&flat));
-            uploads.write_buffer(
-                &self.resources.prev_skin_palette_buffer,
-                0,
-                f32_bytes(&prev_flat),
-            );
-        } else {
-            self.prev_skin_blocks.clear();
-        }
+        self.upload_skin_palettes(device, uploads, snapshot, &raster_morphs.data);
 
         // Частицы (этап 17): записи кадра + uniforms систем (слой текстуры,
         // глубина fade). Симуляция уже отработала в мире (World::update).

@@ -1590,12 +1590,17 @@ pub(crate) fn skinned_world_sphere(
     tess_inflate: f32,
 ) -> Option<[f32; 4]> {
     let skin = asset.skin.as_ref()?;
-    let start = instance.skin_base as usize;
-    let joints = palette.get(start..start.checked_add(skin.skeleton.num_joints())?)?;
     let expand = Vec3::splat(morph_inflate);
     let lo = Vec3::from(asset.aabb_min) - expand;
     let hi = Vec3::from(asset.aabb_max) + expand;
-    let (lo, hi) = crate::raytracing::skin_bounds(&asset.cpu, skin, joints, (lo, hi))?;
+    // A skinned mesh used as a static prototype has no palette. The
+    // vertex shader uses identity, so enclose its bind pose (plus morphs).
+    let (lo, hi) = if instance.skin_base == crate::anim::SKIN_UNBOUND {
+        (lo, hi)
+    } else {
+        let joints = crate::anim::SkinPaletteView::new(palette, instance.skin_base, skin.skeleton.num_joints())?;
+        crate::raytracing::skin_bounds(&asset.cpu, skin, joints, (lo, hi))?
+    };
     let (lo, hi) = crate::raytracing::world_bounds(instance.model, lo, hi)?;
     let center = (lo + hi) * 0.5;
     let radius = (hi - lo).length() * 0.5 * 1.05 + tess_inflate;
@@ -1849,7 +1854,7 @@ pub(crate) fn write_instance_record(
         instance.mesh.0 as f32,
         // База палитры скиннинга (этап 13c): скин-шейдер берёт отсюда;
         // 0 у нескиновых безвреден — они идут статичным пайплайном.
-        instance.skin_base as f32,
+        crate::anim::skin_gpu_base(instance.skin_base),
         if instance.transparent { 1.0 } else { 0.0 },
         instance.material.texture as f32,
     ]);

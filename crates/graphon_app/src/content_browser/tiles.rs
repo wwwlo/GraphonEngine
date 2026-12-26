@@ -594,7 +594,7 @@ fn tile_drag_and_menu(
             },
         );
     }
-    asset_context_menu(resp, world, session, rel, kind);
+    asset_context_menu(resp, world, session, rel, kind, None);
 }
 
 /// Исходник шейдера (SG14b/SG16): двойной клик — «Импорт как граф», драг —
@@ -701,7 +701,7 @@ fn input_map_tile(
     if resp.double_clicked() {
         session.input_window_open = true;
     }
-    asset_context_menu(&resp, world, session, &rel, e.kind);
+    asset_context_menu(&resp, world, session, &rel, e.kind, None);
 }
 
 /// Навмеш (.genav): двойной клик — окно «Навмеш».
@@ -722,7 +722,7 @@ fn navmesh_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
     if resp.double_clicked() {
         session.navmesh_window_open = true;
     }
-    asset_context_menu(&resp, world, session, &rel, e.kind);
+    asset_context_menu(&resp, world, session, &rel, e.kind, None);
 }
 
 /// NLA-композиция (.genla): двойной клик — окно «НЛА».
@@ -912,7 +912,7 @@ fn scene_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession,
         let path = format!("{ROOT}/{rel}");
         session.load_scene_from(world, &path);
     }
-    asset_context_menu(&resp, world, session, &rel, e.kind);
+    asset_context_menu(&resp, world, session, &rel, e.kind, None);
 }
 
 /// Префаб: двойной клик — спавн в центр вида; драг — DnD в вьюпорт
@@ -1326,7 +1326,7 @@ fn animation_clip_tile(
     } else {
         resp
     };
-    asset_context_menu(&resp, world, session, &rel, e.kind);
+    asset_context_menu(&resp, world, session, &rel, e.kind, None);
 }
 
 /// Голова сворачиваемой LOD-группы (49b-UI): имя — `<base>_LOD0`, за
@@ -1604,7 +1604,8 @@ fn mesh_tile_actions(
     resp: &egui::Response,
 ) {
     if !asset_rel.is_empty() {
-        asset_context_menu(resp, world, session, asset_rel, AssetKind::Mesh);
+        let mesh = key.split_once('#').map(|(_, name)| name);
+        asset_context_menu(resp, world, session, asset_rel, AssetKind::Mesh, mesh);
     }
     if resp.drag_started() {
         egui::DragAndDrop::set_payload(

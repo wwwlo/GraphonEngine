@@ -726,6 +726,32 @@ fn validate_surfaces(
     Ok(())
 }
 
+fn append_lod_blocks(blocks: &mut Vec<PreparedBlock>, lods: &[GemLodSource]) -> Result<(), String> {
+    // LODS/LODV/LODI (49a): уровни 1..n. Валидация каждого уровня — до
+    // сборки payloads, ошибки записи не оставляют битых файлов.
+    if !lods.is_empty() {
+        let mut entries = Vec::with_capacity(lods.len());
+        for (k, l) in lods.iter().enumerate() {
+            validate_lod_level(k + 1, l)?;
+            entries.push(LodTableEntry {
+                vertex_count: l.cpu.vertices.len() as u32,
+                index_count: l.cpu.indices.len() as u32,
+                surfaces: l.surfaces.to_vec(),
+            });
+        }
+        let mut lodv: Vec<[f32; 16]> = Vec::new();
+        let mut lodi: Vec<u32> = Vec::new();
+        for l in lods {
+            lodv.extend_from_slice(&l.cpu.vertices);
+            lodi.extend_from_slice(&l.cpu.indices);
+        }
+        blocks.push(prepare_block(BLOCK_LODS, &lods_table_payload(&entries)));
+        blocks.push(prepare_block(BLOCK_LODV, pod_bytes(&lodv)));
+        blocks.push(prepare_block(BLOCK_LODI, pod_bytes(&lodi)));
+    }
+    Ok(())
+}
+
 /// Пишет `.gem` в байты (без LOD-уровней — обёртка [`write_mesh_bytes_full`]).
 pub fn write_mesh_bytes(
     name: &str,
@@ -866,28 +892,7 @@ pub fn write_mesh_bytes_full(
     if !surfaces.is_empty() {
         blocks.push(prepare_block(BLOCK_SURF, &surfaces_payload(&surfaces)));
     }
-    // LODS/LODV/LODI (49a): уровни 1..n. Валидация каждого уровня — до
-    // сборки payloads, ошибки записи не оставляют битых файлов.
-    if !lods.is_empty() {
-        let mut entries = Vec::with_capacity(lods.len());
-        for (k, l) in lods.iter().enumerate() {
-            validate_lod_level(k + 1, l)?;
-            entries.push(LodTableEntry {
-                vertex_count: l.cpu.vertices.len() as u32,
-                index_count: l.cpu.indices.len() as u32,
-                surfaces: l.surfaces.to_vec(),
-            });
-        }
-        let mut lodv: Vec<[f32; 16]> = Vec::new();
-        let mut lodi: Vec<u32> = Vec::new();
-        for l in lods {
-            lodv.extend_from_slice(&l.cpu.vertices);
-            lodi.extend_from_slice(&l.cpu.indices);
-        }
-        blocks.push(prepare_block(BLOCK_LODS, &lods_table_payload(&entries)));
-        blocks.push(prepare_block(BLOCK_LODV, pod_bytes(&lodv)));
-        blocks.push(prepare_block(BLOCK_LODI, pod_bytes(&lodi)));
-    }
+    append_lod_blocks(&mut blocks, lods)?;
     // COLV (П4 vertex paint): цвета вершин — блок только если хоть одна
     // вершина не белая (бесцветные файлы бит-в-бит прежние).
     let has_paint = cpu
@@ -1422,8 +1427,7 @@ fn read_block_table(r: &mut BinReader, count: u32) -> Result<Vec<BlockEntry>, St
     Ok(out)
 }
 
-/// Распаковывает payload блока с валидацией адресов и размеров.
-fn block_bytes(data: &[u8], e: &BlockEntry) -> Result<Vec<u8>, String> {
+fn stored_block<'a>(data: &'a [u8], e: &BlockEntry) -> Result<&'a [u8], String> {
     let end = e
         .offset
         .checked_add(e.compressed)
@@ -1441,7 +1445,12 @@ fn block_bytes(data: &[u8], e: &BlockEntry) -> Result<Vec<u8>, String> {
             e.uncompressed
         ));
     }
-    let raw = &data[e.offset as usize..end as usize];
+    Ok(&data[e.offset as usize..end as usize])
+}
+
+/// Распаковывает payload блока с валидацией адресов и размеров.
+fn block_bytes(data: &[u8], e: &BlockEntry) -> Result<Vec<u8>, String> {
+    let raw = stored_block(data, e)?;
     match e.algo {
         ALGO_RAW => {
             if raw.len() as u64 != e.uncompressed {
@@ -1499,16 +1508,18 @@ fn read_magic_and_version(
     Ok(version)
 }
 
-/// Читает `.gem` из байтов: и текущую раскладку (квантованные нормали,
-/// переменная ширина индексов, TRIS/MRPH), и legacy этапа 16a.
-pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
-    let mut r = BinReader::new(data);
-    let gem_version = read_magic_and_version(
-        &mut r,
-        GEM_MAGIC,
-        "gem",
-        &[FORMAT_VERSION_V1, FORMAT_VERSION],
-    )?;
+struct MeshHeader {
+    gem_version: u32,
+    flags: u32,
+    name: String,
+    vertex_count: usize,
+    index_count: usize,
+    skeleton: Option<(u64, String)>,
+}
+
+fn read_mesh_header(r: &mut BinReader) -> Result<MeshHeader, String> {
+    let gem_version =
+        read_magic_and_version(r, GEM_MAGIC, "gem", &[FORMAT_VERSION_V1, FORMAT_VERSION])?;
     let flags = r.u32()?;
     if flags & !FLAG_KNOWN != 0 {
         return Err(format!("gem: неизвестные флаги {flags:#x}"));
@@ -1517,8 +1528,6 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
         return Err("gem: флаги IDX8 и IDX16 взаимоисключающие".to_string());
     }
     let has_skin = flags & FLAG_HAS_SKIN != 0;
-    let quant_nrm = flags & FLAG_QUANT_NRM != 0;
-    let has_bvh = flags & FLAG_HAS_BVH != 0;
     let name = r.str()?;
     let vertex_count = r.u32()? as usize;
     let index_count = r.u32()? as usize;
@@ -1534,6 +1543,60 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
         None
     };
 
+    Ok(MeshHeader {
+        gem_version,
+        flags,
+        name,
+        vertex_count,
+        index_count,
+        skeleton,
+    })
+}
+
+/// Заменяет дополнительные уровни уже прочитанного GEM. Сохраняет байты
+/// остальных блоков, включая неквантованные нормали и авторские тангенты LOD0.
+pub fn replace_mesh_lods(data: &[u8], lods: &[GemLodSource]) -> Result<Vec<u8>, String> {
+    let mut r = BinReader::new(data);
+    read_mesh_header(&mut r)?;
+    let mut w = BinWriter::new();
+    w.bytes(&data[..r.pos]);
+    let count = r.u32()?;
+    let table = read_block_table(&mut r, count)?;
+    let mut blocks = Vec::new();
+    for entry in table {
+        if matches!(entry.fourcc, BLOCK_LODS | BLOCK_LODV | BLOCK_LODI) {
+            continue;
+        }
+        blocks.push(PreparedBlock {
+            fourcc: entry.fourcc,
+            algo: entry.algo,
+            uncompressed: entry.uncompressed,
+            bytes: stored_block(data, &entry)?.to_vec(),
+        });
+    }
+    append_lod_blocks(&mut blocks, lods)?;
+    if blocks.len() > MAX_BLOCKS as usize {
+        return Err("gem: превышен лимит блоков".into());
+    }
+    w.u32(blocks.len() as u32);
+    write_blocks(&mut w, &blocks);
+    Ok(w.out)
+}
+
+/// Читает `.gem` из байтов: и текущую раскладку (квантованные нормали,
+/// переменная ширина индексов, TRIS/MRPH), и legacy этапа 16a.
+pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
+    let mut r = BinReader::new(data);
+    let MeshHeader {
+        gem_version,
+        flags,
+        name,
+        vertex_count,
+        index_count,
+        skeleton,
+    } = read_mesh_header(&mut r)?;
+    let quant_nrm = flags & FLAG_QUANT_NRM != 0;
+    let has_bvh = flags & FLAG_HAS_BVH != 0;
     let block_count = r.u32()?;
     let table = read_block_table(&mut r, block_count)?;
 
@@ -3442,6 +3505,34 @@ mod tests {
             write_mesh_bytes("m", &cpu, &empty, None, None).is_err(),
             "пустая поверхность"
         );
+    }
+
+    #[test]
+    fn replace_mesh_lods_keeps_base_data_and_validates_geometry() {
+        let cpu = test_mesh();
+        let base = write_mesh_bytes("base", &cpu, &[], None, None).unwrap();
+        let mut lod = plane();
+        let with_lod = replace_mesh_lods(
+            &base,
+            &[GemLodSource {
+                cpu: &lod,
+                surfaces: &[],
+            }],
+        )
+        .unwrap();
+        let decoded = read_mesh_bytes(&with_lod).unwrap();
+        assert_eq!(decoded.lods[0].vertices, lod.vertices);
+        assert_eq!(replace_mesh_lods(&with_lod, &[]).unwrap(), base);
+        lod.indices[0] = u32::MAX;
+        assert!(replace_mesh_lods(
+            &base,
+            &[GemLodSource {
+                cpu: &lod,
+                surfaces: &[]
+            }]
+        )
+        .is_err());
+        assert!(replace_mesh_lods(&base[..base.len() - 1], &[]).is_err());
     }
 
     /// 49a: LOD-уровни 1..n проходят .gem бит-в-бит (LODV — полная

@@ -2649,6 +2649,11 @@ pub(crate) fn default_foot_pelvis() -> f32 {
 pub struct GesAnim {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<GesAnimLayer>,
+    #[serde(
+        default,
+        skip_serializing_if = "graphon_render::anim::SkeletonLod::is_empty"
+    )]
+    pub skeleton_lod: graphon_render::anim::SkeletonLod,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limits: Vec<GesBoneLimit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

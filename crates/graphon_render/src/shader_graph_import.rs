@@ -64,6 +64,7 @@ impl fmt::Display for SgImportError {
 impl std::error::Error for SgImportError {}
 
 mod handwritten;
+mod legacy_skin;
 mod lex;
 mod matchers;
 mod parse;
@@ -93,7 +94,7 @@ pub fn wgsl_to_graph(src: &str) -> Result<ShaderGraph, SgImportError> {
 /// Пины FunctionCall при импорте: uid=0, path = «fn:имя» — прикладной слой
 /// (крэйт app) резолвит по библиотеке или создаёт .gsf.
 pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), SgImportError> {
-    let full = src.replace("\r\n", "\n");
+    let full = legacy_skin::upgrade(src.replace("\r\n", "\n"));
     // Старый экспорт встраивал фильтр CSM целиком. Обновляем только точный
     // шаблон движка, чтобы строгая проверка сохранила пользовательский код.
     const LEGACY_SHADOW: &str = include_str!("shader_graph_import/legacy_shadow_atten.wgsl");

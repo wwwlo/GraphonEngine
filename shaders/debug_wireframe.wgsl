@@ -6,6 +6,7 @@
 
 #import "common.wgsl"
 #import "objects.wgsl"
+#import "skin_palette.wgsl"
 #import "morph.wgsl"
 
 @group(1) @binding(0) var<storage, read> instances: array<Object>;
@@ -26,13 +27,6 @@ struct VsInSkin {
     @location(5) weights: vec4f,
 };
 
-fn skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
-    return skin_mats[base + joints.x] * weights.x
-         + skin_mats[base + joints.y] * weights.y
-         + skin_mats[base + joints.z] * weights.z
-         + skin_mats[base + joints.w] * weights.w;
-}
-
 struct WireVertex {
     @builtin(position) pos: vec4f,
     @location(0) @interpolate(flat) obj: u32,
@@ -52,8 +46,8 @@ fn vs_wireframe(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_inde
 fn vs_wireframe_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi: u32) -> WireVertex {
     let oi = cull[ii];
     let object = instances[oi];
-    let base = u32(object.info.y);
-    let skin = skin_matrix(base, in.joints, in.weights);
+    let slots = skin_joint_slots(object.info.y, in.joints, in.weights);
+    let skin = skin_matrix(slots, in.weights);
     let skinned = skin * vec4f(morph_position(object,vi,in.pos,false), 1.0);
     var out: WireVertex;
     out.pos = frame.view_proj * (object.model * skinned);

@@ -192,9 +192,9 @@ pub struct InstanceSnapshot {
     /// Отбрасывает тени (этап 38a): false — объект исключён из теневых
     /// пассов («исключение из shadow map» — легитимная оптимизация NFS 2015).
     pub cast_shadows: bool,
-    /// База блока палитры скиннинга в skin_palette (этап 13c), 0 = не скин
-    /// (нескин-меши никогда не читают палитру — пайплайн статичный).
-    /// Скин-инстансы всегда имеют блок (бинд-поза минимум).
+    /// Tagged address in skin_palette. Dense base zero is valid for the first
+    /// actor; an unskinned mesh never reads this field. Use SkinPaletteView
+    /// rather than slicing by the source skeleton's joint count.
     pub skin_base: u32,
     /// Поверхность меша (41c): 0 у не-секционных; секционный снапшот — один
     /// на поверхность, рисуется диапазоном индексов (SURF-блок .gem).
@@ -1900,9 +1900,12 @@ pub struct RenderSnapshot {
     /// frustum/far, 1 — внутри, 255 — решение оставить рендеру. Пустой список
     /// означает 255 для всех. Тени/GI и дополнительные камеры её не читают.
     pub camera_visibility: Vec<u8>,
-    /// Палитра скиннинга кадра (этап 13c): плоский массив joint-матриц,
-    /// блоки адресуются Object.info.y (= InstanceSnapshot.skin_base).
+    /// Physical slots for all actors: active matrices and, for compact blocks,
+    /// padded joint-remap metadata. Object.info.y is encoded by skin_gpu_base.
     pub skin_palette: Vec<Mat4>,
+    /// Only external skeleton overrides actually selected for rendering.
+    /// The retained Arc identity invalidates actor-local velocity on rebind/reload.
+    pub skin_skeleton_overrides: std::collections::HashMap<u64, Arc<crate::anim::Skeleton>>,
     /// Частицы кадра (этап 17): записи билбордов + дро-батчи систем.
     /// Мир симулирует на CPU, рендер только рисует буфер (GPU-путь позже
     /// заменит писателя буфера, контракт не меняется).

@@ -36,6 +36,7 @@ pub struct AnimEditorState {
     pub sel_key: Option<usize>,
     /// Selected skeleton joint shared with interactive viewport overlay.
     pub selected_bone: Option<usize>,
+    pub(crate) lod_summary: crate::skeleton_editor::LodSummary,
     /// Length of the new multi-joint IK chain terminating at the selected bone.
     pub multi_chain_length: usize,
     /// Axis of the bone-curve editor (X=0, Y=1, Z=2).
@@ -81,6 +82,7 @@ impl Default for AnimEditorState {
             sel_channel: None,
             sel_key: None,
             selected_bone: None,
+            lod_summary: Default::default(),
             multi_chain_length: 4,
             curve_axis: 0,
             curve_drag_active: false,
@@ -2706,6 +2708,85 @@ mod tests {
                 docked.iter().any(|t| t.contains(needle)),
                 "док-панель: «{needle}» пропало из кадра"
             );
+        }
+    }
+
+    #[test]
+    fn skeleton_lod_visible_and_undoable_in_dock_and_window() {
+        for docked in [true, false] {
+            for size in [egui::vec2(1280.0, 720.0), egui::vec2(3840.0, 2160.0)] {
+                let (mut world, _) = mannequin();
+                let mut session = crate::editor::test_session();
+                session.anim_open = true;
+                session.anim_docked = docked;
+                session.anim_editor.selected_bone = Some(1);
+                let ctx = egui::Context::default();
+                ctx.all_styles_mut(|style| style.animation_time = 0.0);
+                let mut draw = |events| {
+                    let raw = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        events,
+                        ..Default::default()
+                    };
+                    let mut frame = ctx.run_ui(raw, |root| {
+                        egui::CentralPanel::default().show(root, |ui| {
+                            crate::editor::windows::anim_docked_ui(ui, &mut world, &mut session);
+                            crate::editor::windows::anim_float_ui(ui, &mut world, &mut session);
+                        });
+                    });
+                    frame.textures_delta.clear();
+                    frame
+                };
+                let mut click = |needle: &str| {
+                    draw(vec![]);
+                    draw(vec![]);
+                    let frame = draw(vec![]);
+                    let pos = frame
+                        .shapes
+                        .iter()
+                        .find_map(|c| match &c.shape {
+                            egui::epaint::Shape::Text(t) if t.galley.job.text.contains(needle) => {
+                                let center = t.pos + t.galley.size() * 0.5;
+                                c.clip_rect.contains(center).then_some(center)
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| {
+                            panic!("«{needle}» вне кадра, docked={docked}, size={size:?}")
+                        });
+                    draw(vec![egui::Event::PointerMoved(pos)]);
+                    for pressed in [true, false] {
+                        draw(vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ]);
+                    }
+                };
+                click("Skeleton Editor · кости и поза");
+                click("С LOD2");
+                draw(vec![]);
+                let frame = draw(vec![]);
+                let summary_visible = frame.shapes.iter().any(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => {
+                        t.galley.job.text.contains("LOD2 1 от")
+                            && c.clip_rect.contains(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => false,
+                });
+                assert!(summary_visible, "docked={docked}, size={size:?}");
+                session.undo(&mut world);
+                assert!(world.animators[0].controller.skeleton_lod().is_empty());
+                session.redo(&mut world);
+                assert_eq!(
+                    world.animators[0].controller.skeleton_lod()["кончик"],
+                    graphon_render::anim::BranchLod::Lod2
+                );
+            }
         }
     }
 

@@ -31,6 +31,55 @@ use graphon_render::mesh::CpuMesh;
 
 use crate::asset_ids::{self, MetaKind, RUNTIMES_DIR};
 
+pub mod bridge;
+
+/// One private Blender process per asset. Use the bundled add-on even when
+/// the editor is launched from a project without a scripts directory.
+pub(crate) fn open_in_blender(path: &Path, mesh: Option<&str>) -> Result<(), String> {
+    use std::io::Write;
+    let blender = find_blender()?;
+    if !path.is_file() {
+        return Err(format!("Файл не найден: {}", path.display()));
+    }
+    let source = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let editor = std::env::current_exe().map_err(|e| e.to_string())?;
+    let script = std::env::temp_dir().join(format!(
+        "graphon_blender_{}_{}.py",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let mut file = std::fs::File::create_new(&script).map_err(|e| e.to_string())?;
+    let start = (|| {
+        file.write_all(include_bytes!("../../../scripts/graphon_blender.py"))?;
+        drop(file);
+        let mut cmd = Command::new(blender);
+        cmd.arg("--disable-autoexec");
+        if crate::content_browser::is_blend(&source) {
+            cmd.arg(&source);
+        }
+        cmd.arg("--python")
+            .arg(&script)
+            .arg("--")
+            .arg("--graphon-open")
+            .arg(source)
+            .arg(editor)
+            .arg(mesh.unwrap_or_default())
+            .spawn()
+    })();
+    let mut child = start.map_err(|e| {
+        let _ = std::fs::remove_file(&script);
+        format!("Не удалось запустить Blender: {e}")
+    })?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+        let _ = std::fs::remove_file(script);
+    });
+    Ok(())
+}
+
 /// Переменная окружения с путём до blender.exe (приоритетнее автодетекта).
 pub const BLENDER_ENV: &str = "GRAPHON_BLENDER_PATH";
 

@@ -771,8 +771,11 @@ pub struct FrameResources {
     pub skin_palette_buffer: Buffer,
     /// Та же раскладка для прошлого кадра: скелетная составляющая velocity.
     pub prev_skin_palette_buffer: Buffer,
-    /// Вместимость палитры (матриц); растёт по требованию.
-    pub(crate) skin_palette_capacity: u64,
+    /// Consecutive under-use per current/previous buffer (shrink hysteresis).
+    pub(crate) skin_underused_frames: [u16; 2],
+    /// Logical binding limit, in 64-byte slots (independent of VRAM capacity).
+    pub(crate) skin_slot_limit: u64,
+    pub(crate) skin_budget_bypassed: bool,
     /// Кастомные параметры поверхностей (42a): блок на инстанс-снапшот,
     /// размер блока зависит от layout'а проекта. Растёт/меняется через
     /// [`FrameResources::ensure_surface_params_capacity`] (пересоздание

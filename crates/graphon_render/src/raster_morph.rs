@@ -16,7 +16,9 @@ pub(crate) fn prepare(
     history: &mut MorphHistory,
     max_matrices: u64,
 ) -> RasterMorphFrame {
-    let bone_count = snapshot.skin_palette.len().max(1);
+    // This is the physical matrix-slot count (including compact remap headers),
+    // not the sum of logical joint counts. Morph blocks follow this exact prefix.
+    let skin_slots = snapshot.skin_palette.len().max(1);
     let mut frame = RasterMorphFrame {
         data: Vec::new(),
         blocks: vec![(0, 0.0); count],
@@ -77,7 +79,7 @@ pub(crate) fn prepare(
         }
         let words = 1 + vertices + rows.iter().map(Vec::len).sum::<usize>();
         let matrices = words.div_ceil(4);
-        let base = bone_count + frame.data.len() / 16;
+        let base = skin_slots + frame.data.len() / 16;
         if base as u64 + matrices as u64 > max_matrices
             || base >= 1 << 27
             || words > u32::MAX as usize

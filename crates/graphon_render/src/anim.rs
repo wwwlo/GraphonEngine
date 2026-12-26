@@ -78,6 +78,7 @@ pub use retarget::*;
 mod controller;
 mod layered;
 mod root_motion;
+mod skin_palette;
 mod sample;
 mod types;
 
@@ -85,6 +86,7 @@ pub use controller::*;
 pub use layered::*;
 pub use root_motion::*;
 pub use sample::*;
+pub use skin_palette::*;
 pub use types::*;
 
 pub(crate) use root_motion::*;

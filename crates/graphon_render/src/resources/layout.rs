@@ -56,9 +56,18 @@ pub const BLOOM_DOWN_GROUPS: usize = BLOOM_DOWN_LEVELS + 3;
 /// Прокси сцены для GI-фолбэка: заголовок + сферы + OBB + узлы BVH (фаза 5).
 /// Буфер растёт динамически — см. `ensure_gi_proxy_capacity`.
 pub const GI_PROXY_BUFFER_SIZE: u64 = 8192;
-/// Начальная ёмкость палитры скиннинга в матрицах (этап 13c): 4 персонажа
-/// по 64 джойнта; растёт через `ensure_skin_capacity`.
-pub const SKIN_PALETTE_INITIAL: u64 = 256;
+/// One legal storage slot until the first skinned draw. Size follows actual packed bytes.
+pub const SKIN_PALETTE_INITIAL: u64 = 1;
+/// The conformance readback uses the real renderer buffers; shipping allocations
+/// do not need COPY_SRC.
+pub(crate) fn skin_storage_usage() -> BufferUsages {
+    let usage = BufferUsages::STORAGE | BufferUsages::COPY_DST;
+    if cfg!(test) {
+        usage | BufferUsages::COPY_SRC
+    } else {
+        usage
+    }
+}
 /// Начальная ёмкость буфера частиц в записях (этап 17); растёт через
 /// `ensure_particle_capacity`.
 pub const PARTICLE_INITIAL_CAPACITY: u64 = 4096;

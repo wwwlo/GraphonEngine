@@ -1401,7 +1401,7 @@ fn skinned_velocity_uses_previous_joint_palette() {
         let binding = format!("@group({group}) @binding(25)");
         assert!(src.contains(&binding), "{name}: нет prev-палитры на b25");
         assert!(
-            src.contains("prev_skin_matrix(base, in.joints, in.weights)"),
+            src.contains("prev_skin_matrix(slots, in.weights)"),
             "{name}: предыдущая поза не проходит через prev-палитру"
         );
         assert!(

@@ -9,6 +9,8 @@ struct SgParams {
 
 #import "common.wgsl"
 #import "objects.wgsl"
+#import "skin_palette.wgsl"
+#import "skin_palette_history.wgsl"
 #import "morph.wgsl"
 
 @group(1) @binding(0) var<storage, read> instances: array<Object>;
@@ -75,20 +77,6 @@ struct VsInSkin {
 };
 
 // Палитра скиннинга: Σ wᵢ · M[jointᵢ] (CPU нормировал веса при загрузке).
-fn skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
-    return skin_mats[base + joints.x] * weights.x
-         + skin_mats[base + joints.y] * weights.y
-         + skin_mats[base + joints.z] * weights.z
-         + skin_mats[base + joints.w] * weights.w;
-}
-
-fn prev_skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
-    return prev_skin_mats[base + joints.x] * weights.x
-         + prev_skin_mats[base + joints.y] * weights.y
-         + prev_skin_mats[base + joints.z] * weights.z
-         + prev_skin_mats[base + joints.w] * weights.w;
-}
-
 // Кастомные интерполяторы шейдер-графа (SG27g): поля дописывает кодоген
 // (location'ы с 8, до 8 слотов), записи — в обе vs-функции.
 struct VsOutGBuffer {
@@ -157,12 +145,12 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(vert
     let oi = cull[ii];
     let object = instances[oi];
     // Палитра кадра: база инстанса в info.y (этап 13c).
-    let base = u32(object.info.y);
-    let skin = skin_matrix(base, in.joints, in.weights);
+    let slots = skin_joint_slots(object.info.y, in.joints, in.weights);
+    let skin = skin_matrix(slots, in.weights);
     var vs_pos = (skin * vec4f(morph_position(object,vi,in.pos,false), 1.0)).xyz;
     var vs_nrm = (skin * vec4f(morph_normal(object,vi,in.normal), 0.0)).xyz;
     var vs_tan = (skin * vec4f(morph_tangent(object,vi,in.tangent.xyz), 0.0)).xyz;
-    let prev_pos = (prev_skin_matrix(base, in.joints, in.weights) * vec4f(morph_position(object,vi,in.pos,true), 1.0)).xyz;
+    let prev_pos = (prev_skin_matrix(slots, in.weights) * vec4f(morph_position(object,vi,in.pos,true), 1.0)).xyz;
     let undeformed_pos = vs_pos;
     var vs_prev_pos = prev_pos;
     var vs_prev_nrm = vs_nrm;

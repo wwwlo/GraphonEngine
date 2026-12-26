@@ -473,7 +473,11 @@ impl VertexDisplacement {
             let graph = &snapshot.surface_graphs[graph_index];
             // Glass currently has no skinned/morphed raster vertex entry.
             if graph.graph.kind == SgKind::Glass
-                && (inst.skin_base != 0 || inst.morph_weights.iter().any(|&w| w != 0.0))
+                && (snapshot
+                    .meshes
+                    .try_asset(inst.mesh)
+                    .is_some_and(|asset| super::active_skin(asset, inst, snapshot).is_some())
+                    || inst.morph_weights.iter().any(|&w| w != 0.0))
             {
                 self.unsupported_instances += 1;
                 continue;
@@ -582,7 +586,7 @@ impl RaySceneCache {
             let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else {
                 continue;
             };
-            let key = self.instance_blas_key(asset, inst, i);
+            let key = self.instance_blas_key(asset, inst, i, snapshot);
             let Some(blas) = self.blases.get(&key) else {
                 continue;
             };
@@ -655,7 +659,7 @@ impl RaySceneCache {
             let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else {
                 continue;
             };
-            let key = self.instance_blas_key(asset, inst, i);
+            let key = self.instance_blas_key(asset, inst, i, snapshot);
             let bytes = u64::from(vertices) * 64;
             if next_bytes + bytes > max_bytes {
                 continue;
@@ -730,7 +734,7 @@ impl RaySceneCache {
             let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else {
                 continue;
             };
-            let key = self.instance_blas_key(asset, inst, i);
+            let key = self.instance_blas_key(asset, inst, i, snapshot);
             let Some(b) = self.blases.get(&key) else {
                 continue;
             };
@@ -774,7 +778,7 @@ impl RaySceneCache {
             let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else {
                 continue;
             };
-            let key = self.instance_blas_key(asset, inst, i);
+            let key = self.instance_blas_key(asset, inst, i, snapshot);
             let Some(mesh) = asset.lod_cpu(key.1) else {
                 continue;
             };

@@ -7,6 +7,7 @@
 
 #import "common.wgsl"
 #import "objects.wgsl"
+#import "skin_palette.wgsl"
 #import "morph.wgsl"
 
 @group(1) @binding(0) var<storage, read> instances: array<Object>;
@@ -32,13 +33,6 @@ struct VsInSkin {
     @location(5) weights: vec4f,
 };
 
-fn skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
-    return skin_mats[base + joints.x] * weights.x
-         + skin_mats[base + joints.y] * weights.y
-         + skin_mats[base + joints.z] * weights.z
-         + skin_mats[base + joints.w] * weights.w;
-}
-
 struct OverrideVertex {
     @builtin(position) pos: vec4f,
     @location(0) world: vec3f,
@@ -49,6 +43,7 @@ struct OverrideVertex {
     // у скиннеда — локаль bind-позы, до скиннинга.
     @location(4) local: vec3f,
     @location(5) tangent: vec4f,
+    @location(6) @interpolate(flat) skinned: u32,
 };
 
 @vertex
@@ -62,6 +57,7 @@ fn vs_override(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index
     out.normal = normalize((object.normal_mat * vec4f(morph_normal(object,vi,in.normal), 0.0)).xyz);
     out.tangent = surface_world_tangent(object.model, morph_tangent(object, vi, in.tangent.xyz), in.tangent.w);
     out.obj = oi;
+    out.skinned = 0u;
     out.uv = in.uv;
     out.local = in.pos;
     return out;
@@ -71,8 +67,8 @@ fn vs_override(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index
 fn vs_override_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi: u32) -> OverrideVertex {
     let oi = cull[ii];
     let object = instances[oi];
-    let base = u32(object.info.y);
-    let skin = skin_matrix(base, in.joints, in.weights);
+    let slots = skin_joint_slots(object.info.y, in.joints, in.weights);
+    let skin = skin_matrix(slots, in.weights);
     let skinned = skin * vec4f(morph_position(object,vi,in.pos,false), 1.0);
     let world = object.model * skinned;
     var out: OverrideVertex;
@@ -82,6 +78,7 @@ fn vs_override_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(
     let skinned_tangent = (skin * vec4f(morph_tangent(object, vi, in.tangent.xyz), 0.0)).xyz;
     out.tangent = surface_world_tangent(object.model, skinned_tangent, in.tangent.w * surface_transform_handedness(skin));
     out.obj = oi;
+    out.skinned = 1u;
     out.uv = in.uv;
     out.local = in.pos;
     return out;
@@ -169,7 +166,7 @@ fn fs_override(in: OverrideVertex, @builtin(front_facing) ff: bool) -> OverrideO
         let object = instances[in.obj];
         if object.info.z > 0.5 {
             color = vec3f(1.0, 0.2, 1.0);
-        } else if object.info.y > 0.5 {
+        } else if in.skinned != 0u {
             color = vec3f(0.2, 1.0, 0.3);
         } else if object.params2.z > 0.5 {
             color = vec3f(0.25, 0.45, 1.0);

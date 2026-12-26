@@ -2252,6 +2252,98 @@ fn animation_lod_skips_far_pose_but_full_rate_invalidates_cache() {
 }
 
 #[test]
+fn skeleton_lod_collapses_subtrees_and_refreshes_on_switch() {
+    let mut skel = two_joint_skeleton();
+    skel.names.extend(["Leaf".into(), "Other".into()]);
+    skel.parents.extend([1, 0]);
+    skel.rest_local.resize(4, LocalTransform::default());
+    skel.rest_local[1].t = Vec3::Y;
+    skel.rest_local[2].t = Vec3::X;
+    skel.inverse_binds = skel
+        .model_pose(&skel.rest_local)
+        .iter()
+        .map(Mat4::inverse)
+        .collect();
+    let mut clip = tip_wave_clip();
+    for joint in [0, 2, 3] {
+        clip.channels.push(Channel {
+            joint,
+            ..clip.channels[0].clone()
+        });
+    }
+    let clips = [clip];
+    let mut animator = LayeredAnimator::new(skel.rest_local.clone());
+    animator.play_on(0, 0, 0.0);
+    animator.layer_mut(0).unwrap().controller.set_time(0, 1.0);
+    let rules = [
+        ("Root".into(), BranchLod::Lod1),
+        ("Tip".into(), BranchLod::Lod2),
+        ("Leaf".into(), BranchLod::Lod1),
+        ("Missing".into(), BranchLod::Lod1),
+    ]
+    .into();
+    animator.set_skeleton_lod(rules);
+    let evaluate = |lod| {
+        let pose = animator.visual_pose_lod(&clips, &[], &skel, lod, 0);
+        let mut palette = vec![Mat4::ZERO];
+        pose.append_skin_matrices(&skel, &mut palette);
+        assert_eq!(palette.remove(0), Mat4::ZERO);
+        assert_eq!(palette.len(), skel.num_joints());
+        (pose.local, palette)
+    };
+    let (all, full) = evaluate(AnimationLod::Full);
+    let (mid, half) = evaluate(AnimationLod::Half);
+    assert_eq!(mid[2], skel.rest_local[2]);
+    assert_ne!(all[2], mid[2]);
+    assert_eq!(half[1], full[1]);
+    assert_eq!(half[2], half[1]);
+    let (far, quarter) = evaluate(AnimationLod::Quarter);
+    assert_eq!(far[1], skel.rest_local[1]);
+    assert_ne!(all[1], far[1]);
+    assert_eq!(quarter[0], full[0]);
+    assert_eq!(quarter[1], full[0]);
+    assert_eq!(quarter[2], full[0]);
+    assert_eq!(quarter[3], full[3]);
+    assert_eq!(evaluate(AnimationLod::Half).1, half);
+    assert_eq!(evaluate(AnimationLod::Full).1, full);
+    let mut copy = animator.clone();
+    copy.local_pose_lod(&clips, &[], &skel, AnimationLod::Quarter, 0);
+    copy.set_skeleton_lod(Default::default());
+    assert_eq!(
+        copy.local_pose_lod(&clips, &[], &skel, AnimationLod::Quarter, 0),
+        all
+    );
+    assert_eq!(evaluate(AnimationLod::Quarter).1, quarter);
+}
+
+#[test]
+fn skeleton_lod_blend_space_keeps_active_joints_and_morphs() {
+    let skel = two_joint_skeleton();
+    let mut clips = space_clips();
+    for clip in &mut clips {
+        clip.channels.extend(tip_wave_clip().channels);
+        clip.channels.push(Channel {
+            joint: 1,
+            target: ChannelTarget::MorphWeights,
+            interp: Interpolation::Linear,
+            times: vec![0.0, 1.0],
+            values: ChannelValues::Weights(vec![vec![0.0], vec![1.0]]),
+        });
+    }
+    let spaces = [space_1d()];
+    let mut animator = LayeredAnimator::new(skel.rest_local.clone());
+    animator.play_space(0, 0, 0.0);
+    animator.update(&clips, &spaces, 0.5, &SyncGroups::default());
+    let full = animator.local_pose(&clips, &spaces, &skel);
+    animator.set_skeleton_lod([("Tip".into(), BranchLod::Lod1)].into());
+    let reduced = animator.local_pose_lod(&clips, &spaces, &skel, AnimationLod::Half, 0);
+    assert_ne!(full[1], reduced[1]);
+    assert_eq!(reduced[1], skel.rest_local[1]);
+    assert_eq!(reduced[0], full[0]);
+    assert_eq!(animator.morph_frame(), vec![0.5]);
+}
+
+#[test]
 fn animation_key_reduction_preserves_sampled_pose_and_step_edges() {
     let mut clip = tip_wave_clip();
     clip.channels[0].times = (0..=10).map(|i| i as f32 * 0.1).collect();

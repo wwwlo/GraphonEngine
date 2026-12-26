@@ -849,7 +849,16 @@ impl AnimationController {
         spaces: &[BlendSpace],
         num_joints: usize,
     ) -> Vec<LocalTransform> {
-        let n = num_joints;
+        self.evaluate_masked(clips, spaces, num_joints, &[])
+    }
+
+    pub(super) fn evaluate_masked(
+        &self,
+        clips: &[Clip],
+        spaces: &[BlendSpace],
+        n: usize,
+        collapsed: &[bool],
+    ) -> Vec<LocalTransform> {
         let mut local = self.rest.clone();
         local.resize(n, LocalTransform::default());
 
@@ -892,6 +901,9 @@ impl AnimationController {
         let mut accumulate = |pose: &[LocalTransform], weight: f32| {
             let w = weight / total;
             for j in 0..n {
+                if collapsed.get(j) == Some(&true) {
+                    continue;
+                }
                 blend_t[j] += pose[j].t * w;
                 blend_s[j] += pose[j].s * w;
                 let mut q = pose[j].r;
@@ -910,7 +922,7 @@ impl AnimationController {
             }
             scratch.copy_from_slice(&local);
             if let Some(clip) = clips.get(active.clip) {
-                clip.sample(active.time, &mut scratch);
+                clip.sample_masked(active.time, &mut scratch, collapsed);
             }
             accumulate(&scratch, active.weight);
         }
@@ -918,11 +930,14 @@ impl AnimationController {
             if active.weight <= 1e-4 {
                 continue;
             }
-            if let Some(pose) = self.space_pose(active, clips, spaces, n) {
+            if let Some(pose) = self.space_pose(active, clips, spaces, n, collapsed) {
                 accumulate(&pose, active.weight);
             }
         }
         for j in 0..n {
+            if collapsed.get(j) == Some(&true) {
+                continue;
+            }
             local[j] = LocalTransform {
                 t: blend_t[j],
                 r: Quat::from_vec4(blend_r[j]).normalize(),
@@ -1002,6 +1017,7 @@ impl AnimationController {
         clips: &[Clip],
         spaces: &[BlendSpace],
         n: usize,
+        collapsed: &[bool],
     ) -> Option<Vec<LocalTransform>> {
         let bs = spaces.get(s.space)?;
         if s.sample_weights.is_empty() {
@@ -1028,9 +1044,12 @@ impl AnimationController {
             for (j, slot) in scratch.iter_mut().enumerate() {
                 *slot = self.rest.get(j).copied().unwrap_or_default();
             }
-            clip.sample(s.phase * clip.duration, &mut scratch);
+            clip.sample_masked(s.phase * clip.duration, &mut scratch, collapsed);
             let w = *w;
             for j in 0..n {
+                if collapsed.get(j) == Some(&true) {
+                    continue;
+                }
                 blend_t[j] += scratch[j].t * w;
                 blend_s[j] += scratch[j].s * w;
                 let mut q = scratch[j].r;
@@ -1047,6 +1066,9 @@ impl AnimationController {
             return None;
         }
         for j in 0..n {
+            if collapsed.get(j) == Some(&true) {
+                continue;
+            }
             pose[j] = LocalTransform {
                 t: blend_t[j],
                 r: Quat::from_vec4(blend_r[j]).normalize(),

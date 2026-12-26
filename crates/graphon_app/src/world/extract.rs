@@ -336,18 +336,26 @@ impl World {
         // Палитра скиннинга кадра (этап 13d): блок joint-матриц на каждый
         // скин-инстанс, base — в skin_base инстанса. Аниматор отсутствует
         // (GRAPHON_ANIM=0) — бинд-поза из rest-позы скелета.
-        let palette_capacity = self
-            .instances
-            .iter()
-            .filter(|o| self.simulation_rendering_enabled(o.id))
-            .filter_map(|o| self.meshes.skin_of(o.instance.mesh))
-            .map(|skin| {
-                skin.skeleton
-                    .num_joints()
-                    .min(skin.skeleton.inverse_binds.len())
+        let draw_order = self.scatter_draw_order();
+        // Painted/GPU-generated props have no per-point animator. Legacy raw
+        // skin shaders still require a dense matrix for each possible JOINT.
+        // Reserve ONE bind-space identity prefix per frame, never per prop.
+        let bind_joints = self
+            .ordered_render_sources(&draw_order)
+            .filter_map(|(_, o)| o.scatter.as_ref())
+            .flat_map(|host| {
+                host.layers
+                    .iter()
+                    .filter(|layer| !layer.points.is_empty() || !layer.procedural_tiles.is_empty())
+                    .filter_map(|layer| host.types.get(layer.type_index))
             })
-            .sum();
-        let mut skin_palette: Vec<Mat4> = Vec::with_capacity(palette_capacity);
+            .flat_map(|ty| &ty.variants)
+            .filter_map(|v| self.meshes.skin_of(v.mesh))
+            .map(|s| s.skeleton.num_joints())
+            .max()
+            .unwrap_or(0);
+        let mut skin_palette = vec![Mat4::IDENTITY; bind_joints];
+        let mut skin_skeleton_overrides = std::collections::HashMap::new();
         let mut skin_bases = vec![0u32; self.instances.len()];
         let mut animator_by_instance = vec![usize::MAX; self.instances.len()];
         for (ai, animator) in self.animators.iter().enumerate() {
@@ -360,7 +368,7 @@ impl World {
         // Parallelize only independent, read-only pose evaluation. NLA, ragdoll,
         // scene queries and skin-palette assembly stay on the main thread.
         // Existing GRAPHON_EXTRACT_THREADS is an opt-in; small crowds stay serial.
-        let mut parallel_poses: Vec<Option<Vec<graphon_render::anim::LocalTransform>>> = Vec::new();
+        let mut parallel_poses: Vec<Option<graphon_render::anim::VisualPose>> = Vec::new();
         if extract_threads > 1 && self.animators.len() >= 24 {
             let jobs: Vec<_> = self
                 .animators
@@ -375,19 +383,11 @@ impl World {
                         return None;
                     }
                     let skin = self.meshes.skin_of(object.instance.mesh)?;
-                    let skel = super::anim::pick_skeleton(
-                        a.skeleton_asset
-                            .and_then(|u| self.skeleton_assets.get(&u))
-                            .map(|s| &**s),
+                    let skel = super::anim::pick_shared_skeleton(
+                        a.skeleton_asset.and_then(|u| self.skeleton_assets.get(&u)),
                         &skin.skeleton,
                     );
-                    let lod = if self.ragdolls.contains_key(&a.instance)
-                        || self.requires_deformable_pose(object.id)
-                    {
-                        graphon_render::anim::AnimationLod::Full
-                    } else {
-                        animation_lod_for(self, self.playing, position, object, a)
-                    };
+                    let lod = animation_lod_for(self, position, object, a);
                     Some((
                         &a.controller,
                         skin.clips.as_slice(),
@@ -410,10 +410,9 @@ impl World {
                         for (job, output) in job_chunk.iter().zip(out_chunk.iter_mut()) {
                             if let Some((controller, clips, spaces, skeleton, lod, entity_id)) = job
                             {
-                                *output = Some(
-                                    controller
-                                        .local_pose_lod(clips, spaces, skeleton, *lod, *entity_id),
-                                );
+                                *output = Some(controller.visual_pose_lod_shared(
+                                    clips, spaces, skeleton, *lod, *entity_id,
+                                ));
                             }
                         }
                     });
@@ -421,6 +420,7 @@ impl World {
             });
         }
         let mut rest_pose = Vec::new();
+        let mut dense_materials = std::collections::HashMap::new();
         for (i, o) in self.instances.iter().enumerate() {
             if !self.simulation_rendering_enabled(o.id) {
                 continue;
@@ -434,11 +434,7 @@ impl World {
             if let Some(frozen) = self.simulation_frozen_animation(o.id).filter(|state| {
                 state.mesh == self.meshes.name_of(o.instance.mesh)
                     && state.joints == skin.skeleton.names
-                    && state.palette.len()
-                        == skin
-                            .skeleton
-                            .num_joints()
-                            .min(skin.skeleton.inverse_binds.len())
+                    && state.palette.len() == skin.skeleton.num_joints()
             }) {
                 skin_palette.extend(frozen.palette.iter().map(Mat4::from_cols_array));
                 continue;
@@ -449,29 +445,21 @@ impl World {
                     // Скелет оценки: привязанный .gskel/.gesk при совпадении
                     // раскладки, иначе скелон скина (pick_skeleton). Поза,
                     // NLA-контекст и палитра обязаны жить в одном скелете.
-                    let skel = super::anim::pick_skeleton(
-                        a.skeleton_asset
-                            .and_then(|u| self.skeleton_assets.get(&u))
-                            .map(|s| &**s),
+                    let skel = super::anim::pick_shared_skeleton(
+                        a.skeleton_asset.and_then(|u| self.skeleton_assets.get(&u)),
                         &skin.skeleton,
                     );
                     // Поза слоёв (как у evaluate, но с остановкой на locals):
                     // NLA-композиция правит кости до сборки палитры.
-                    let mut merged = parallel_poses
+                    let mut pose = parallel_poses
                         .get_mut(ai)
                         .and_then(Option::take)
                         .unwrap_or_else(|| {
-                            a.controller.local_pose_lod(
+                            a.controller.visual_pose_lod_shared(
                                 &skin.clips,
                                 &skin.blend_spaces,
                                 skel,
-                                if self.ragdolls.contains_key(&i)
-                                    || self.requires_deformable_pose(o.id)
-                                {
-                                    graphon_render::anim::AnimationLod::Full
-                                } else {
-                                    animation_lod_for(self, self.playing, position, o, a)
-                                },
+                                animation_lod_for(self, position, o, a),
                                 o.id,
                             )
                         });
@@ -493,7 +481,7 @@ impl World {
                                 ik_overrides: Some(&pb.ik_overrides),
                             };
                             let frame = pb.time * asset.fps as f32;
-                            graphon_render::nla::apply_to_pose(asset, &mut merged, frame, &ctx);
+                            graphon_render::nla::apply_to_pose(asset, &mut pose.local, frame, &ctx);
                         }
                     }
                     // Ragdoll (В2-15): активная кукла подменяет
@@ -509,20 +497,31 @@ impl World {
                             &rd.weights
                         };
                         crate::world::ragdoll::blend_pose_weighted(
-                            &mut merged,
+                            &mut pose.local,
                             rp,
                             rd.blend,
                             weights,
                         );
                     }
-                    skel.skin_matrices_append(&merged, &mut skin_palette);
+                    if !std::sync::Arc::ptr_eq(skel, &skin.skeleton) {
+                        skin_skeleton_overrides.insert(o.id, skel.clone());
+                    }
+                    if pose.has_compact_palette()
+                        && self.skin_requires_dense_abi(o, &mut dense_materials)
+                    {
+                        // Hand-authored vertex programs may still use JOINTS directly.
+                        // Preserve the LOD pose, but expand this actor's block for that ABI.
+                        pose.append_dense_gpu_skin_matrices(skel, &mut skin_palette);
+                    } else {
+                        skin_bases[i] = pose.append_gpu_skin_matrices(skel, &mut skin_palette);
+                    }
                 }
                 _ => {
                     rest_pose.clear();
                     rest_pose.extend_from_slice(&skin.skeleton.rest_local);
                     rest_pose.resize(skin.skeleton.num_joints(), Default::default());
                     skin.skeleton
-                        .skin_matrices_append(&rest_pose, &mut skin_palette);
+                        .append_dense_skin_block(&rest_pose, &[], &mut skin_palette);
                 }
             }
         }
@@ -552,7 +551,6 @@ impl World {
                 graph_reqs.push((asset.shader, asset.sg_params.clone()));
             }
         }
-        let draw_order = self.scatter_draw_order();
         for (_, o) in self.ordered_render_sources(&draw_order).filter(|(_, o)| {
             o.enabled && self.simulation_rendering_enabled(o.id) && self.visible_in_editor(o.id)
         }) {
@@ -1139,6 +1137,16 @@ impl World {
                             (v.mesh, m, transp)
                         })
                         .collect();
+                    let variant_skin_bases = variant_assets
+                        .iter()
+                        .map(|(mesh, _, _)| {
+                            if self.meshes.skin_of(*mesh).is_some() {
+                                graphon_render::anim::SKIN_UNBOUND
+                            } else {
+                                0
+                            }
+                        })
+                        .collect::<Vec<_>>();
                     let models = scatter_models.get(&(i, li));
                     let visibility = models
                         .as_ref()
@@ -1170,7 +1178,7 @@ impl World {
                                 material: type_material.clone(),
                                 transparent: *type_transparent,
                                 cast_shadows: o.instance.cast_shadows,
-                                skin_base: 0,
+                                skin_base: variant_skin_bases[vi],
                                 section: 0,
                                 sectioned: false,
                                 // Шаблон ≥ 2⁴⁴ — множества не пересекаются с
@@ -1351,6 +1359,7 @@ impl World {
             foliage,
             camera_visibility,
             skin_palette,
+            skin_skeleton_overrides,
             particles_enabled: self.particles_enabled,
             // Игровой UI (Этап 1, docs/ui.md): испечённый кадр — рантайм
             // под RefCell, extract &self. Пустых документов нет: None —
@@ -2874,34 +2883,90 @@ fn scatter_camera_visibility_with_stats(
     (visibility, stats)
 }
 
-/// Select pose sampling frequency without changing time/event/physics ticks.
+impl World {
+    /// Generated graph vertices use the engine's compact accessor. A raw WGSL
+    /// program is a separately authored ABI: do not infer compatibility from
+    /// strings or patch project shaders. Cover all draws sharing this actor.
+    fn skin_requires_dense_abi(
+        &self,
+        object: &WorldObject,
+        cache: &mut std::collections::HashMap<u64, bool>,
+    ) -> bool {
+        let mut requires = |material_uid, inline_shader| {
+            if material_uid == 0 {
+                return self.shader_codes.contains_key(&inline_shader);
+            }
+            *cache.entry(material_uid).or_insert_with(|| {
+                self.materials.get(&material_uid).is_some_and(|mat| {
+                    mat.shader
+                        .iter()
+                        .chain(mat.passes.iter().filter_map(|pass| pass.shader.as_ref()))
+                        .any(|r| {
+                            self.shader_uid_of_ref(r)
+                                .is_some_and(|uid| self.shader_codes.contains_key(&uid))
+                        })
+                })
+            }) || (!self.materials.contains_key(&material_uid)
+                && self.shader_codes.contains_key(&inline_shader))
+        };
+        let i = &object.instance;
+        requires(i.material_asset, i.material.shader)
+            || i.surface_mats
+                .values()
+                .any(|m| requires(m.material_asset, m.material.shader))
+    }
+
+    pub(crate) fn animation_lod_blocker(&self, animator: &Animator) -> Option<&'static str> {
+        let controller = &animator.controller;
+        if !animation_lod_config().2 {
+            return Some("LOD анимации выключен в настройках");
+        }
+        if self.ragdolls.contains_key(&animator.instance)
+            || self.requires_deformable_pose(self.instances[animator.instance].id)
+        {
+            return Some("Для физики нужна полная поза");
+        }
+        // start_play clears Edit drafts. Keep projected LOD counts visible in Edit.
+        if animator.nla.is_some() || (self.playing && controller.pose_preview.is_some()) {
+            return Some("Для NLA или предпросмотра нужна полная поза");
+        }
+        if !controller.modifiers.is_empty()
+            || !controller.rig_ik.is_empty()
+            || !controller.rig_multi_ik.is_empty()
+            || !controller.foot_placement.is_empty()
+            || !controller.rig_limits.is_empty()
+        {
+            return Some("Для IK, ограничений или модификаторов нужна полная поза");
+        }
+        if controller
+            .layers()
+            .iter()
+            .any(|layer| layer.fade_mode == graphon_render::anim::FadeMode::Inertialize)
+        {
+            return Some("Для инерциализации нужна полная поза");
+        }
+        None
+    }
+
+    pub(crate) fn animation_lod_distances() -> (f32, f32) {
+        let (near_sq, mid_sq, _) = animation_lod_config();
+        (near_sq.sqrt(), mid_sq.sqrt())
+    }
+}
+
+/// Select pose sampling frequency and skeleton detail without changing playback.
 /// Authoring, NLA and procedural rig constraints require full-rate poses.
 fn animation_lod_for(
     world: &World,
-    playing: bool,
     camera: Vec3,
     object: &WorldObject,
     animator: &Animator,
 ) -> graphon_render::anim::AnimationLod {
     use graphon_render::anim::AnimationLod;
-    let (near_sq, mid_sq, enabled) = animation_lod_config();
-    let controller = &animator.controller;
-    if !enabled
-        || !playing
-        || animator.nla.is_some()
-        || controller.pose_preview.is_some()
-        || !controller.modifiers.is_empty()
-        || !controller.rig_ik.is_empty()
-        || !controller.rig_multi_ik.is_empty()
-        || !controller.foot_placement.is_empty()
-        || !controller.rig_limits.is_empty()
-        || controller
-            .layers()
-            .iter()
-            .any(|layer| layer.fade_mode == graphon_render::anim::FadeMode::Inertialize)
-    {
+    if !world.playing || world.animation_lod_blocker(animator).is_some() {
         return AnimationLod::Full;
     }
+    let (near_sq, mid_sq, _) = animation_lod_config();
     if let Some(lod) =
         world.simulation_channel_for_entity(object.id, graphon_alife::SimulationChannel::Animation)
     {

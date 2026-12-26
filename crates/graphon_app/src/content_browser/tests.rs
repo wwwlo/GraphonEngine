@@ -3447,3 +3447,83 @@ fn breadcrumb_overflow_menu_navigates_hidden_ancestor_and_long_leaf_fits() {
     assert!(session.browser.navigate_history(root, false));
     assert_eq!(session.browser.cwd_rel(), rel);
 }
+
+#[test]
+fn blender_menu_visible_dock_and_float() {
+    let mut world = World::new();
+    world.assets.insert_test(42, "Модель.blend");
+    let previews = PreviewStore::default();
+    for docked in [true, false] {
+        for screen in [vec2(1280.0, 720.0), vec2(3840.0, 2160.0)] {
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let mut session = crate::editor::test_session();
+            session.browser.open = true;
+            session.browser.docked = docked;
+            session.browser.view = ViewMode::List;
+            session.browser.params_open = false;
+            let name = "Модель_Тело.gem";
+            session.browser.listing = Some(
+                vec![AssetEntry::new(
+                    name.into(),
+                    name.into(),
+                    AssetKind::Mesh,
+                    None,
+                )]
+                .into(),
+            );
+            let mut frame = |events| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    let dock = browser_docked_ui(ui, &mut world, &mut session, &previews);
+                    browser_float_ui(ui, &mut world, &mut session, &previews, dock);
+                });
+                out.textures_delta.clear();
+                out.shapes
+                    .iter()
+                    .filter_map(|s| {
+                        let egui::epaint::Shape::Text(t) = &s.shape else {
+                            return None;
+                        };
+                        let rect = Rect::from_min_size(t.pos, t.galley.size());
+                        s.clip_rect
+                            .contains_rect(rect)
+                            .then(|| (t.galley.job.text.clone(), rect.center()))
+                    })
+                    .collect::<HashMap<_, _>>()
+            };
+            for _ in 0..3 {
+                frame(vec![]);
+            }
+            let labels = frame(vec![]);
+            let pos = *labels.get(name).unwrap_or_else(|| panic!("{labels:?}"));
+            for pressed in [true, false] {
+                frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]);
+            }
+            frame(vec![]);
+            let labels = frame(vec![]);
+            for label in [
+                "Открыть в Blender",
+                "Открыть Модель.blend",
+                "Показать в проводнике",
+            ] {
+                assert!(
+                    labels.contains_key(label),
+                    "{docked} {screen:?} {label}: {labels:?}"
+                );
+            }
+        }
+    }
+}

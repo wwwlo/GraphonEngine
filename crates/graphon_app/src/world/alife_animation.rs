@@ -13,6 +13,11 @@ pub struct SuspendedAnimation {
     pub speed: f32,
     pub looping: bool,
     pub root_motion: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "graphon_render::anim::SkeletonLod::is_empty"
+    )]
+    pub skeleton_lod: graphon_render::anim::SkeletonLod,
     pub joints: Vec<String>,
     pub palette: Vec<[f32; 16]>,
 }
@@ -66,6 +71,7 @@ impl SuspendedAnimation {
     }
     fn authoring(&self) -> crate::scene::GesAnim {
         crate::scene::GesAnim {
+            skeleton_lod: self.skeleton_lod.clone(),
             layers: vec![crate::scene::GesAnimLayer {
                 clip: self.clip.clone(),
                 speed: self.speed,
@@ -141,6 +147,7 @@ fn capture(world: &World, index: usize) -> Result<SuspendedAnimation, String> {
         speed: clip.speed,
         looping: clip.looping,
         root_motion: a.controller.root_motion,
+        skeleton_lod: a.controller.skeleton_lod().clone(),
         joints: skin.skeleton.names.clone(),
         palette: palette.into_iter().map(|m| m.to_cols_array()).collect(),
     };
@@ -156,6 +163,7 @@ fn recreate(world: &mut World, index: usize, state: &SuspendedAnimation) -> Resu
     let skin = world.meshes.skin_of(mesh).ok_or("missing skin")?;
     let mut controller = LayeredAnimator::new(skin.skeleton.rest_local.clone());
     controller.root_motion = state.root_motion;
+    controller.set_skeleton_lod(state.skeleton_lod.clone());
     let layer = controller.layer_mut(0).expect("base animation layer");
     layer
         .controller
@@ -173,6 +181,23 @@ fn recreate(world: &mut World, index: usize, state: &SuspendedAnimation) -> Resu
     });
     world.footsteps.reset_entity(state.node_uid);
     Ok(())
+}
+
+#[test]
+fn skeleton_lod_survives_suspension_save_and_resume() {
+    use graphon_render::anim::{BranchLod, SkeletonLod};
+    let (mut world, index) = crate::world::anim::tests::mannequin_world();
+    let rules: SkeletonLod = [("кончик".into(), BranchLod::Lod1)].into();
+    let controller = &mut world.animators[0].controller;
+    controller.play_on(0, 0, 0.0);
+    controller.set_skeleton_lod(rules.clone());
+    let state = capture(&world, index).unwrap();
+    let yaml = serde_yaml_ng::to_string(&state).unwrap();
+    let state: SuspendedAnimation = serde_yaml_ng::from_str(&yaml).unwrap();
+    assert_eq!(state.authoring().skeleton_lod, rules);
+    world.animators.clear();
+    recreate(&mut world, index, &state).unwrap();
+    assert_eq!(world.animators[0].controller.skeleton_lod(), &rules);
 }
 
 impl SimulationSession {

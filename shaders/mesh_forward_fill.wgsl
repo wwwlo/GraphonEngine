@@ -3,6 +3,8 @@
 // depth copy used by mesh blend, matching the main-camera color passes.
 #import "common.wgsl"
 #import "objects.wgsl"
+#import "skin_palette.wgsl"
+#import "skin_palette_history.wgsl"
 #import "morph.wgsl"
 #import "shading.wgsl"
 
@@ -36,20 +38,6 @@ struct VsInSkin {
     @location(5) weights: vec4f,
     @location(6) color: vec4f,
 };
-
-fn skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
-    return skin_mats[base + joints.x] * weights.x
-         + skin_mats[base + joints.y] * weights.y
-         + skin_mats[base + joints.z] * weights.z
-         + skin_mats[base + joints.w] * weights.w;
-}
-
-fn prev_skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
-    return prev_skin_mats[base + joints.x] * weights.x
-         + prev_skin_mats[base + joints.y] * weights.y
-         + prev_skin_mats[base + joints.z] * weights.z
-         + prev_skin_mats[base + joints.w] * weights.w;
-}
 
 // varying'и — как у mesh_forward.wgsl (общий vertex_layout).
 struct VsOutForward {
@@ -112,12 +100,12 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi
 fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi: u32) -> VsOutForward {
     let oi = cull[ii];
     let object = instances[oi];
-    let base = u32(object.info.y);
-    let skin = skin_matrix(base, in.joints, in.weights);
+    let slots = skin_joint_slots(object.info.y, in.joints, in.weights);
+    let skin = skin_matrix(slots, in.weights);
     var vs_pos = (skin * vec4f(morph_position(object,vi,in.pos,false), 1.0)).xyz;
     var vs_nrm = (skin * vec4f(morph_normal(object,vi,in.normal), 0.0)).xyz;
     var vs_tan = (skin * vec4f(morph_tangent(object,vi,in.tangent.xyz), 0.0)).xyz;
-    let prev_pos = (prev_skin_matrix(base, in.joints, in.weights) * vec4f(morph_position(object,vi,in.pos,true), 1.0)).xyz;
+    let prev_pos = (prev_skin_matrix(slots, in.weights) * vec4f(morph_position(object,vi,in.pos,true), 1.0)).xyz;
     var vs_prev_pos = prev_pos;
     var vs_prev_nrm = vs_nrm;
     var vs_prev_tan = vs_tan;

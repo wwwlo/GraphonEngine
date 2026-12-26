@@ -70,10 +70,14 @@ impl Clip {
     /// перезаписывают свои свойства, неанимированные джойнты остаются в rest.
     /// Время клампится на [0, duration].
     pub fn sample(&self, time: f32, out: &mut [LocalTransform]) {
+        self.sample_masked(time, out, &[]);
+    }
+
+    pub(super) fn sample_masked(&self, time: f32, out: &mut [LocalTransform], collapsed: &[bool]) {
         let t = time.clamp(0.0, self.duration);
         for ch in &self.channels {
             let joint = ch.joint as usize;
-            if joint >= out.len() || ch.times.is_empty() {
+            if joint >= out.len() || ch.times.is_empty() || collapsed.get(joint) == Some(&true) {
                 continue;
             }
             match (&ch.values, ch.target) {

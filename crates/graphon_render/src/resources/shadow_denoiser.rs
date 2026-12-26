@@ -300,7 +300,12 @@ pub(super) fn reactive_casters(snapshot: &RenderSnapshot) -> bool {
     snapshot.instances.iter().any(|instance| {
         instance.cast_shadows
             && (instance.model != instance.prev_model
-                || instance.skin_base != 0
+                // Base zero may be the first dense rig. Conversely, an explicitly
+                // unbound scatter prototype is static even on a mesh with JOINTS.
+                || (instance.skin_base != crate::anim::SKIN_UNBOUND
+                    && (instance.skin_base != 0
+                        || (!snapshot.skin_palette.is_empty()
+                            && snapshot.meshes.try_asset(instance.mesh).is_some_and(|mesh| mesh.skin.is_some()))))
                 || !instance.morph_weights.is_empty())
     }) || !snapshot.surface_graphs.is_empty()
         || (snapshot.particles_enabled

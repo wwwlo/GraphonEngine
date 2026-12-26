@@ -4,6 +4,22 @@
 //! ([`graphon_app::app`]), здесь — только логгер и вход с полным UI.
 
 fn main() {
+    let args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|arg| arg == "--blender-mesh") {
+        let [_, _, action, source, dir] = args.as_slice() else {
+            std::process::exit(2);
+        };
+        if let Err(error) = graphon_app::blend::bridge::run(
+            &action.to_string_lossy(),
+            source.as_ref(),
+            dir.as_ref(),
+        ) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     // Все обычные log-записи идут только в буфер окна «Консоль»; прямой
     // stdout/stderr перенаправляется туда же и не создаёт вторую копию.
     graphon_app::console::install_editor().expect("установка логгера консоли");

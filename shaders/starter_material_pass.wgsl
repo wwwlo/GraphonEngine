@@ -5,6 +5,7 @@
 
 #import "common.wgsl"
 #import "objects.wgsl"
+#import "skin_palette.wgsl"
 
 @group(1) @binding(0) var<storage, read> instances: array<Object>;
 @group(1) @binding(1) var<storage, read> cull: array<u32>;
@@ -29,13 +30,6 @@ struct VsInSkin {
     @location(5) weights: vec4f,
     @location(6) color: vec4f,
 };
-
-fn skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
-    return skin_mats[base + joints.x] * weights.x
-         + skin_mats[base + joints.y] * weights.y
-         + skin_mats[base + joints.z] * weights.z
-         + skin_mats[base + joints.w] * weights.w;
-}
 
 struct VsOutPass {
     @builtin(position) pos: vec4f,
@@ -69,7 +63,7 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOutPass {
 fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutPass {
     let oi = cull[ii];
     let object = instances[oi];
-    let skin = skin_matrix(u32(object.info.y), in.joints, in.weights);
+    let skin = skin_matrix(skin_joint_slots(object.info.y, in.joints, in.weights), in.weights);
     let pos = (skin * vec4f(in.pos, 1.0)).xyz;
     let nrm = (skin * vec4f(in.normal, 0.0)).xyz;
     let world = object.model * vec4f(pos, 1.0);

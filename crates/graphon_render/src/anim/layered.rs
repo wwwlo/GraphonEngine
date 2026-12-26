@@ -1,5 +1,6 @@
 //! Слои: LayerMode, AnimLayer, MAX_ANIM_LAYERS, LayeredAnimator (этап R5: механический вынос из anim.rs без изменения логики).
 use super::*;
+use std::sync::Arc;
 
 /// Кап слоёв на аниматор (0 = база, полнотелая локомоция; 1+ = верх
 /// тела/оверлеи). Больше четырёх редактор не даёт создать.
@@ -114,6 +115,7 @@ pub struct LayeredAnimator {
     /// Кэш поз слоёв между evaluate (51e): по инерциализационным слоям —
     /// предыдущая поза (снимок «откуда» переключения). Растёт лениво.
     pub(crate) pose_cache: std::sync::Mutex<Vec<PoseCache>>,
+    skeleton_lod: SkeletonLod,
     /// Per-instance pose cache; only pose sampling is throttled, not playback.
     lod_cache: std::sync::Mutex<AnimationLodCache>,
 }
@@ -137,11 +139,86 @@ impl AnimationLod {
     }
 }
 
+/// First visual level at which this branch follows its parent rigidly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum BranchLod {
+    Lod1,
+    Lod2,
+}
+
+pub type SkeletonLod = std::collections::BTreeMap<String, BranchLod>;
+
+impl Skeleton {
+    /// Parents precede children. A cut applies to the whole subtree, including
+    /// children with a later explicit cutoff. Roots always remain active.
+    pub fn collapsed_joints(&self, rules: &SkeletonLod, lod: AnimationLod) -> Vec<bool> {
+        let mut collapsed = vec![false; self.num_joints()];
+        for (i, &parent) in self.parents.iter().enumerate() {
+            if parent < 0 || parent as usize >= i {
+                continue;
+            }
+            let rule = self.names.get(i).and_then(|name| rules.get(name));
+            collapsed[i] = collapsed[parent as usize]
+                || matches!(
+                    (lod, rule),
+                    (AnimationLod::Half, Some(BranchLod::Lod1)) | (AnimationLod::Quarter, Some(_))
+                );
+        }
+        collapsed
+    }
+}
+
+/// Keep the mask paired with its pose across the worker/main-thread boundary.
+#[derive(Clone, Debug, Default)]
+pub struct VisualPose {
+    pub local: Vec<LocalTransform>,
+    collapsed: Option<Arc<[bool]>>,
+    compact: Option<Arc<super::skin_palette::CompactSkinLayout>>,
+}
+
+impl VisualPose {
+    pub fn has_compact_palette(&self) -> bool {
+        self.compact.is_some()
+    }
+
+    /// Append the physical GPU block; never materialize an expanded matrix
+    /// array on the compact path. JOINTS remain original mesh joint IDs.
+    pub fn append_gpu_skin_matrices(&self, skeleton: &Skeleton, out: &mut Vec<Mat4>) -> u32 {
+        if let Some(base) = self
+            .compact
+            .as_ref()
+            .and_then(|layout| layout.append(skeleton, &self.local, out))
+        {
+            return base;
+        }
+        self.append_dense_gpu_skin_matrices(skeleton, out)
+    }
+
+    pub fn append_dense_gpu_skin_matrices(&self, skeleton: &Skeleton, out: &mut Vec<Mat4>) -> u32 {
+        skeleton.append_dense_skin_block(
+            &self.local,
+            self.collapsed.as_deref().unwrap_or_default(),
+            out,
+        )
+    }
+
+    pub fn append_skin_matrices(&self, skeleton: &Skeleton, out: &mut Vec<Mat4>) {
+        skeleton.append_masked_skin(
+            &self.local,
+            self.collapsed.as_deref().unwrap_or_default(),
+            out,
+        );
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct AnimationLodCache {
     frame: u64,
-    pose: Vec<LocalTransform>,
+    lod: AnimationLod,
+    pose: VisualPose,
     skeleton_ptr: usize,
+    // Keep an Arc allocation identity alive across hot reload (no pointer ABA).
+    source: std::sync::Weak<Skeleton>,
 }
 
 // Duplicate/undo must get independent caches; sharing them would couple poses
@@ -160,6 +237,7 @@ impl Clone for LayeredAnimator {
             foot_placement: self.foot_placement.clone(),
             foot_targets: self.foot_targets.clone(),
             rig_limits: self.rig_limits.clone(),
+            skeleton_lod: self.skeleton_lod.clone(),
             pose_preview: self.pose_preview,
             mod_states: std::sync::Mutex::new(self.mod_states.lock().unwrap().clone()),
             last_dt: self.last_dt,
@@ -199,6 +277,7 @@ impl LayeredAnimator {
             foot_placement: Vec::new(),
             foot_targets: Vec::new(),
             rig_limits: Vec::new(),
+            skeleton_lod: SkeletonLod::default(),
             pose_preview: None,
             mod_states: std::sync::Mutex::new(Vec::new()),
             last_dt: 0.0,
@@ -1032,7 +1111,17 @@ impl LayeredAnimator {
         spaces: &[BlendSpace],
         skeleton: &Skeleton,
     ) -> Vec<LocalTransform> {
-        let mut merged = self.merged_local_pose(clips, spaces, skeleton);
+        self.masked_local_pose(clips, spaces, skeleton, &[])
+    }
+
+    fn masked_local_pose(
+        &self,
+        clips: &[Clip],
+        spaces: &[BlendSpace],
+        skeleton: &Skeleton,
+        collapsed: &[bool],
+    ) -> Vec<LocalTransform> {
+        let mut merged = self.merged_local_pose(clips, spaces, skeleton, collapsed);
         if let Some((joint, transform)) = self.pose_preview {
             if let Some(slot) = merged.get_mut(joint as usize) {
                 *slot = transform;
@@ -1042,9 +1131,15 @@ impl LayeredAnimator {
         merged
     }
 
-    /// Update the visual pose only every N extractions at distance. Character
-    /// timing, sync/events and root motion continue through `update()`.
-    /// The stable entity id staggers work across characters.
+    pub fn skeleton_lod(&self) -> &SkeletonLod {
+        &self.skeleton_lod
+    }
+
+    pub fn set_skeleton_lod(&mut self, rules: SkeletonLod) {
+        self.skeleton_lod = rules;
+        *self.lod_cache.get_mut().unwrap() = AnimationLodCache::default();
+    }
+
     pub fn local_pose_lod(
         &self,
         clips: &[Clip],
@@ -1053,37 +1148,96 @@ impl LayeredAnimator {
         lod: AnimationLod,
         entity_id: u64,
     ) -> Vec<LocalTransform> {
+        self.visual_pose_lod(clips, spaces, skeleton, lod, entity_id)
+            .local
+    }
+
+    /// Timing, events and root motion continue through update(). Refresh on
+    /// every level change, even on a frame that would normally be skipped.
+    pub fn visual_pose_lod(
+        &self,
+        clips: &[Clip],
+        spaces: &[BlendSpace],
+        skeleton: &Skeleton,
+        lod: AnimationLod,
+        entity_id: u64,
+    ) -> VisualPose {
+        self.visual_pose_for_source(clips, spaces, skeleton, None, lod, entity_id)
+    }
+
+    /// The renderer uses immutable shared skeleton assets. A Weak pins the
+    /// allocation identity without retaining the retired skeleton itself.
+    pub fn visual_pose_lod_shared(
+        &self,
+        clips: &[Clip],
+        spaces: &[BlendSpace],
+        skeleton: &Arc<Skeleton>,
+        lod: AnimationLod,
+        entity_id: u64,
+    ) -> VisualPose {
+        self.visual_pose_for_source(clips, spaces, skeleton, Some(skeleton), lod, entity_id)
+    }
+
+    fn visual_pose_for_source(
+        &self,
+        clips: &[Clip],
+        spaces: &[BlendSpace],
+        skeleton: &Skeleton,
+        source: Option<&Arc<Skeleton>>,
+        lod: AnimationLod,
+        entity_id: u64,
+    ) -> VisualPose {
         let interval = lod.interval();
         if interval == 1 {
             // A near character must never reuse an old distant pose later.
-            self.lod_cache.lock().unwrap().pose.clear();
-            return self.local_pose(clips, spaces, skeleton);
+            self.lod_cache.lock().unwrap().pose.local.clear();
+            return VisualPose {
+                local: self.local_pose(clips, spaces, skeleton),
+                collapsed: None,
+                compact: None,
+            };
         }
-        {
-            let mut cache = self.lod_cache.lock().unwrap();
-            cache.frame = cache.frame.wrapping_add(1);
-            if cache.pose.len() == skeleton.num_joints()
-                && cache.skeleton_ptr == skeleton as *const Skeleton as usize
-                && (cache.frame.wrapping_add(entity_id) % interval) != 0
-            {
-                return cache.pose.clone();
-            }
-        }
-        let pose = self.local_pose(clips, spaces, skeleton);
         let mut cache = self.lod_cache.lock().unwrap();
-        cache.pose.clone_from(&pose);
-        cache.skeleton_ptr = skeleton as *const Skeleton as usize;
-        pose
+        cache.frame = cache.frame.wrapping_add(1);
+        let ptr = skeleton as *const Skeleton as usize;
+        if cache.lod != lod
+            || cache.skeleton_ptr != ptr
+            || cache.pose.local.len() != skeleton.num_joints()
+        {
+            cache.lod = lod;
+            cache.skeleton_ptr = ptr;
+            cache.source = source.map(Arc::downgrade).unwrap_or_default();
+            cache.pose.collapsed = (!self.skeleton_lod.is_empty())
+                .then(|| Arc::from(skeleton.collapsed_joints(&self.skeleton_lod, lod)));
+            cache.pose.compact = cache.pose.collapsed.as_deref().and_then(|mask| {
+                super::skin_palette::CompactSkinLayout::new(skeleton, mask).map(Arc::new)
+            });
+        } else if cache.frame.wrapping_add(entity_id) % interval != 0 {
+            return cache.pose.clone();
+        }
+        let local = self.masked_local_pose(
+            clips,
+            spaces,
+            skeleton,
+            cache.pose.collapsed.as_deref().unwrap_or_default(),
+        );
+        cache.pose.local.clone_from(&local);
+        VisualPose {
+            local,
+            collapsed: cache.pose.collapsed.clone(),
+            compact: cache.pose.compact.clone(),
+        }
     }
 
     /// Слияние слоёв (очередь слоя → покрытие → вес/режим), морф-кадр
     /// (51d) и прибивка корня при root motion (32c/33b). Общая часть
     /// `evaluate` и `local_pose`.
-    pub(crate) fn merged_local_pose(
+    fn merged_local_pose(
         &self,
         clips: &[Clip],
         spaces: &[BlendSpace],
         skeleton: &Skeleton,
+        collapsed: &[bool],
     ) -> Vec<LocalTransform> {
         let n = skeleton.num_joints();
         let mut merged = self.rest.clone();
@@ -1096,7 +1250,9 @@ impl LayeredAnimator {
             if layer.weight <= 1e-4 {
                 continue;
             }
-            let pose = layer.controller.evaluate_local(clips, spaces, n);
+            let pose = layer
+                .controller
+                .evaluate_masked(clips, spaces, n, collapsed);
             let mut pose = pose;
             let mut coverage = layer_coverage(
                 layer.controller.active_clips(),
@@ -1141,7 +1297,7 @@ impl LayeredAnimator {
                 }
             }
             for j in 0..n {
-                if !merge_cov[j] {
+                if !merge_cov[j] || collapsed.get(j) == Some(&true) {
                     continue;
                 }
                 match layer.mode {

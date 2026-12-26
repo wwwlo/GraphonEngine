@@ -1306,7 +1306,12 @@ impl FrameResources {
             probe_sh_capacity: PROBE_SH_INITIAL,
             skin_palette_buffer,
             prev_skin_palette_buffer,
-            skin_palette_capacity: SKIN_PALETTE_INITIAL,
+            skin_underused_frames: [0; 2],
+            skin_slot_limit: {
+                let limits = device.limits();
+                limits.max_buffer_size.min(u64::from(limits.max_storage_buffer_binding_size)) / 64
+            },
+            skin_budget_bypassed: false,
             sg_surface_params_buffer,
             sg_surface_params_blocks: 1,
             sg_surface_params_block_bytes: 16,
@@ -2632,18 +2637,17 @@ impl FrameResources {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        // Палитра скиннинга (этап 13c): начально 256 матриц (4 персонажа
-        // по 64 джойнта); растёт через ensure_skin_capacity.
+        // Storage bindings must exist even in scenes without skinned meshes.
         let skin_palette_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("skin palette"),
             size: SKIN_PALETTE_INITIAL * 64,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            usage: skin_storage_usage(),
             mapped_at_creation: false,
         });
         let prev_skin_palette_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("previous skin palette"),
             size: SKIN_PALETTE_INITIAL * 64,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            usage: skin_storage_usage(),
             mapped_at_creation: false,
         });
         // Кастомные параметры поверхностей (42a): минимальный блок 16 Б —

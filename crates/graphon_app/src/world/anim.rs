@@ -19,6 +19,15 @@ pub(crate) fn pick_skeleton<'a>(
     }
 }
 
+pub(crate) fn pick_shared_skeleton<'a>(
+    override_skeleton: Option<&'a std::sync::Arc<graphon_render::anim::Skeleton>>,
+    skin: &'a std::sync::Arc<graphon_render::anim::Skeleton>,
+) -> &'a std::sync::Arc<graphon_render::anim::Skeleton> {
+    override_skeleton
+        .filter(|s| same_layout(s, skin))
+        .unwrap_or(skin)
+}
+
 /// Раскладки совпадают: число костей, имена и родители. `rest_local`/
 /// `inverse_binds` отличаться могут — это легальная подмена (исправленный
 /// бинд). Чужая топология — ретаргет, тут не поддерживается.
@@ -547,6 +556,7 @@ impl World {
             })
             .collect::<Vec<_>>();
         if layers.is_empty()
+            && animator.controller.skeleton_lod().is_empty()
             && limits.is_empty()
             && ik_chains.is_empty()
             && multi_ik.is_empty()
@@ -556,6 +566,7 @@ impl World {
         } else {
             Some(crate::scene::GesAnim {
                 layers,
+                skeleton_lod: animator.controller.skeleton_lod().clone(),
                 limits,
                 ik_chains,
                 multi_ik,
@@ -592,6 +603,9 @@ impl World {
             return;
         };
         let skeleton = &skin.skeleton;
+        animator
+            .controller
+            .set_skeleton_lod(anim.skeleton_lod.clone());
         animator.controller.rig_limits = anim
             .limits
             .iter()
@@ -1538,13 +1552,13 @@ fn key_channel(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use glam::Mat4;
 
     /// Мини-Манекин: двухджойнтный скин с клипами-тегами, прицепленный к
     /// первому инстансу демо-сцены. Возвращает (мир, инстанс).
-    fn mannequin_world() -> (World, usize) {
+    pub(in crate::world) fn mannequin_world() -> (World, usize) {
         let mut world = World::from_scene_in(&SceneData::demo(), &AssetRegistry::empty());
         let rest = vec![graphon_render::anim::LocalTransform::default(); 2];
         let mk_clip = |name: &str| graphon_render::anim::Clip {
@@ -2002,6 +2016,239 @@ mod tests {
         );
     }
 
+    #[test]
+    fn skeleton_lod_uses_compact_gpu_block() {
+        use graphon_render::anim::BranchLod;
+        let (mut world, instance) = mannequin_world();
+        world.playing = true;
+        let tip = world
+            .meshes
+            .skin_of(world.instances[instance].instance.mesh)
+            .unwrap()
+            .skeleton
+            .names[1]
+            .clone();
+        world.animators[0]
+            .controller
+            .set_skeleton_lod([(tip, BranchLod::Lod1)].into());
+        let camera = world.camera(1.0, 50.0, 0.1, 500.0).0;
+        world.instances[instance].instance.transform =
+            Mat4::from_translation(camera + Vec3::X * (World::animation_lod_distances().1 + 10.0));
+        let snapshot = world.extract(1.0, 50.0, 0.1, 500.0);
+        let object_id = world.instances[instance].id;
+        let draw = snapshot
+            .instances
+            .iter()
+            .find(|draw| draw.object_id == object_id)
+            .unwrap();
+        assert_ne!(
+            draw.skin_base & 0x8000_0000,
+            0,
+            "LOD still addresses a full, expanded palette"
+        );
+    }
+
+    #[test]
+    fn skeleton_lod_raw_shader_material_pass_and_sections_keep_dense_abi() {
+        use graphon_render::anim::{BranchLod, SkinPaletteView};
+        let (mut world, actor) = mannequin_world();
+        let mesh = world.instances[actor].instance.mesh;
+        let tip = world.meshes.skin_of(mesh).unwrap().skeleton.names[1].clone();
+        world.animators[0]
+            .controller
+            .set_skeleton_lod([(tip, BranchLod::Lod1)].into());
+        world.playing = true;
+        let camera = world.camera(1.0, 50.0, 0.1, 500.0).0;
+        world.instances[actor].instance.transform =
+            Mat4::from_translation(camera + Vec3::X * (World::animation_lod_distances().1 + 10.0));
+        let id = world.instances[actor].id;
+        let active = |world: &mut World| {
+            let frame = world.extract(1.0, 50.0, 0.1, 500.0);
+            let d = frame.instances.iter().find(|d| d.object_id == id).unwrap();
+            let view = SkinPaletteView::new(&frame.skin_palette, d.skin_base, 2).unwrap();
+            assert_eq!(view.matrix(0), view.matrix(1)); // Same nearest-ancestor result, both ABIs.
+            view.active_matrices().len()
+        };
+        let raw = 41923;
+        world.shader_codes.insert(
+            raw,
+            crate::world::ShaderCodeAsset {
+                kind: graphon_render::SgKind::MaterialPass,
+                source: String::new(),
+                identity_hash: 1,
+                rel: "qa/raw.wgsl".into(),
+            },
+        );
+        assert_eq!(active(&mut world), 1);
+        world.instances[actor].instance.material.shader = raw;
+        assert_eq!(active(&mut world), 2);
+        world.instances[actor].instance.material.shader = 0;
+        let mut mat = crate::graphon_material::GraphonMaterial::default();
+        let raw_ref = crate::scene::GesRef {
+            uid: raw,
+            path: "qa/raw.wgsl".into(),
+        };
+        mat.shader = Some(raw_ref.clone());
+        world.materials.insert(51, mat.clone());
+        world.instances[actor].instance.material_asset = 51;
+        assert_eq!(active(&mut world), 2);
+        mat.shader = None;
+        let mut pass = crate::graphon_material::GraphonMaterialPass::new("raw");
+        pass.shader = Some(raw_ref);
+        mat.passes.push(pass);
+        world.materials.insert(51, mat);
+        world.instances[actor].instance.material_asset = 0;
+        let material = world.instances[actor].instance.material;
+        world.instances[actor].instance.surface_mats.insert(
+            0,
+            crate::world::SurfaceMat {
+                material,
+                sg_params: Default::default(),
+                material_asset: 51,
+                material_params: Default::default(),
+                transparent: false,
+            },
+        );
+        assert_eq!(active(&mut world), 2);
+        world.instances[actor].instance.surface_mats.clear();
+        assert_eq!(active(&mut world), 1);
+    }
+
+    #[test]
+    fn skeleton_lod_scatter_never_uses_another_actors_pose() {
+        use graphon_render::anim::{skin_gpu_base, SkinPaletteView, SKIN_UNBOUND};
+        let (mut world, actor) = mannequin_world();
+        let mesh = world.instances[actor].instance.mesh;
+        let id = world.instances[actor].id;
+        let host_id = world.instances[1].id;
+        let mut ty = crate::world::ScatterType::default();
+        ty.variants[0].mesh = mesh;
+        let point = crate::scene::GesGrassPoint {
+            pos: [0.; 3],
+            normal: [0., 1., 0.],
+            scale: 1.0,
+            variant: 0,
+        };
+        world.instances[1].scatter = Some(crate::world::ScatterHost {
+            types: vec![ty],
+            layers: vec![crate::scene::GesScatterLayer {
+                type_index: 0,
+                points: vec![point; 12],
+                procedural_tiles: vec![],
+            }],
+        });
+        let generated_id = crate::scene::derived_id(host_id, (1u64 << 44) ^ 1);
+        let frame = world.extract(1.0, 50.0, 0.1, 500.0);
+        let actor_draw = frame.instances.iter().find(|d| d.object_id == id).unwrap();
+        let prop = frame
+            .instances
+            .iter()
+            .find(|d| d.object_id == generated_id)
+            .unwrap();
+        assert_eq!(frame.skin_palette.len(), 4); // 2 shared identity slots, 2 animated slots, not 12 copies.
+        assert_eq!(actor_draw.skin_base, 2);
+        assert_eq!(prop.skin_base, SKIN_UNBOUND);
+        assert!(SkinPaletteView::new(&frame.skin_palette, prop.skin_base, 2).is_none());
+        assert_eq!(skin_gpu_base(prop.skin_base), 0.);
+        assert_eq!(&frame.skin_palette[..2], &[Mat4::IDENTITY; 2]);
+    }
+
+    #[test]
+    fn skeleton_lod_crowd_keeps_per_actor_palette_order() {
+        use graphon_render::anim::{BranchLod, LocalTransform};
+        let (mut world, instance) = mannequin_world();
+        let key = LocalTransform {
+            t: Vec3::Y,
+            ..Default::default()
+        };
+        world.key_joint_transform(instance, 0, 1, 0.0, key).unwrap();
+        world.animators[0].controller.play_on(0, 0, 0.0);
+        world.playing = true;
+        let camera = world.camera(1.0, 50.0, 0.1, 500.0).0;
+        let far = World::animation_lod_distances().1 + 10.0;
+        world.instances[instance].instance.transform =
+            Mat4::from_translation(camera + Vec3::X * far);
+        for i in 1..32 {
+            let mut actor = world.instances[instance].clone();
+            actor.id = crate::scene::new_scene_id();
+            let mut animator = world.animators[0].clone();
+            animator.instance = world.instances.len();
+            if i % 2 == 1 {
+                animator
+                    .controller
+                    .set_skeleton_lod([("кончик".into(), BranchLod::Lod2)].into());
+            }
+            world.instances.push(actor);
+            world.animators.push(animator);
+        }
+        let frame = world.extract(1.0, 50.0, 0.1, 500.0);
+        // Two-joint rig: one metadata slot + one matrix breaks even in bytes.
+        assert_eq!(frame.skin_palette.len(), 64);
+        for (i, actor) in world.animators.iter().enumerate() {
+            let id = world.instances[actor.instance].id;
+            let draw = frame
+                .instances
+                .iter()
+                .find(|draw| draw.object_id == id)
+                .unwrap();
+            let view =
+                graphon_render::anim::SkinPaletteView::new(&frame.skin_palette, draw.skin_base, 2)
+                    .unwrap();
+            assert_eq!(view.matrix(0) == view.matrix(1), i % 2 == 1, "actor {i}");
+            assert_eq!(view.active_matrices().len(), if i % 2 == 1 { 1 } else { 2 });
+        }
+    }
+
+    #[test]
+    fn skeleton_lod_scene_play_and_full_pose_fallback() {
+        use graphon_render::anim::{BranchLod, LocalTransform};
+        let (mut world, instance) = mannequin_world();
+        let mut obj = crate::scene::author_object(&world, instance).unwrap();
+        let anim: crate::scene::GesAnim =
+            serde_yaml_ng::from_str("skeleton_lod: {кончик: Lod2}").unwrap();
+        obj.animation = Some(anim.clone());
+        world.apply_object_start_animation(instance, &obj);
+        assert_eq!(world.animation_snapshot(instance), Some(anim));
+        let key = LocalTransform {
+            t: Vec3::Y,
+            ..Default::default()
+        };
+        world.key_joint_transform(instance, 0, 1, 0.0, key).unwrap();
+        world.animators[0].controller.play_on(0, 0, 0.0);
+        let (near, mid) = World::animation_lod_distances();
+        let pose = |world: &mut World, distance: f32| {
+            let camera = world.camera(1.0, 50.0, 0.1, 500.0).0;
+            world.instances[instance].instance.transform =
+                Mat4::from_translation(camera + Vec3::X * distance);
+            let frame = world.extract(1.0, 50.0, 0.1, 500.0);
+            let id = world.instances[instance].id;
+            let draw = frame
+                .instances
+                .iter()
+                .find(|draw| draw.object_id == id)
+                .unwrap();
+            let view =
+                graphon_render::anim::SkinPaletteView::new(&frame.skin_palette, draw.skin_base, 2)
+                    .unwrap();
+            [*view.matrix(0).unwrap(), *view.matrix(1).unwrap()]
+        };
+        let full = pose(&mut world, mid + 10.0);
+        assert_ne!(full[0], full[1]);
+        world.playing = true;
+        let far = pose(&mut world, mid + 10.0);
+        assert_eq!(far.len(), full.len());
+        assert_eq!(far[0], far[1]);
+        assert_eq!(pose(&mut world, (near + mid) * 0.5), full);
+        world.animators[0].controller.pose_preview = Some((1, key));
+        assert_eq!(pose(&mut world, mid + 10.0), full);
+        world.animators[0].controller.pose_preview = None;
+        world.animators[0]
+            .controller
+            .set_skeleton_lod([("кончик".into(), BranchLod::Lod1)].into());
+        assert_eq!(pose(&mut world, (near + mid) * 0.5), far);
+        assert_eq!(pose(&mut world, 0.0), full);
+    }
+
     /// Потребитель поля «Скелет»: extract собирает палитру по привязанному
     /// скелету (его inverse_binds), перепривязка того же скелета — нулевой
     /// эффект, чужая раскладка в кэше — молчаливый фолбэк на скелон скина.
@@ -2126,6 +2373,7 @@ mod tests {
         assert!(sampled[1].r.dot(pose.r).abs() > 0.999);
         let mut obj = crate::scene::author_object(&world, instance).unwrap();
         obj.animation = Some(crate::scene::GesAnim {
+            skeleton_lod: Default::default(),
             layers: Vec::new(),
             limits: vec![crate::scene::GesBoneLimit {
                 bone: "кончик".into(),

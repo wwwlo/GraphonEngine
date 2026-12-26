@@ -8,6 +8,11 @@ pub struct GpuSkinJobs {
 }
 
 impl GpuSkinJobs {
+    #[cfg(test)]
+    pub(crate) fn upload_slots(&self) -> usize {
+        self.data.len()
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.jobs.is_empty()
     }
@@ -17,9 +22,14 @@ impl GpuSkinJobs {
         base: u32,
         start: u32,
         vertices: usize,
-        skin: Option<(&crate::mesh::SkinAsset, &[glam::Mat4])>,
+        skin: Option<(&crate::mesh::SkinAsset, crate::anim::SkinPaletteView<'_>)>,
         morph: Option<(&crate::mesh::MorphTargets, &[f32])>,
     ) {
+        if skin.is_some_and(|(skin, _)| {
+            skin.joints.len() != vertices || skin.weights.len() != vertices
+        }) {
+            return;
+        }
         let offset = self.data.len();
         self.jobs
             .push([base, start, vertices as u32, offset as u32]);
@@ -28,9 +38,19 @@ impl GpuSkinJobs {
         if let Some((skin, palette)) = skin {
             self.data[offset][0] = 1 + 2 * vertices as u32;
             for (&j, &w) in skin.joints.iter().zip(&skin.weights) {
-                self.data.extend([j, w.map(f32::to_bits)]);
+                // RT already owns a vertex-joint stream; translate it directly
+                // instead of expanding a compact pose or changing its WGSL ABI.
+                let [Some(a), Some(b), Some(c), Some(d)] = std::array::from_fn(|i| {
+                    let source = if w[i] == 0.0 { 0 } else { j[i] as usize };
+                    palette.joint_index(source).map(|k| k as u32)
+                }) else {
+                    self.jobs.pop();
+                    self.data.truncate(offset);
+                    return;
+                };
+                self.data.extend([[a, b, c, d], w.map(f32::to_bits)]);
             }
-            for mat in palette {
+            for mat in palette.active_matrices() {
                 self.data
                     .extend(mat.to_cols_array_2d().map(|v| v.map(f32::to_bits)));
             }
