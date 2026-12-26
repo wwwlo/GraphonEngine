@@ -18,6 +18,9 @@ mod assets;
 mod collection_authoring;
 #[cfg(test)]
 mod expansion_tests;
+#[cfg(test)]
+mod tree_navigation_tests;
+mod tree_navigation;
 mod style_editor;
 mod validation;
 
@@ -95,6 +98,8 @@ pub struct PanelState {
     pub canvas_rect: Option<egui::Rect>,
     /// Rect канваса прошлого кадра (для дельты переноса origin).
     last_canvas_rect: Option<egui::Rect>,
+    /// Nudge belongs to the canvas only after a real press; hover never takes it from another pane.
+    canvas_keys: bool,
     /// СКМ зажата над канвасом (панорама; кнопку глотает frame.rs).
     pub mmb_down: bool,
     /// Последняя позиция указателя при панораме СКМ.
@@ -104,7 +109,8 @@ pub struct PanelState {
     /// Rubber-band выделение: [старт, текущая] в дизайн-координатах.
     marquee: Option<[egui::Pos2; 2]>,
     /// Драг в дереве (имя тащимого элемента) → репарент по отпусканию.
-    tree_drag: Option<String>,
+    tree_drag: Option<Vec<String>>,
+    tree_nav: tree_navigation::TreeNavigation,
     /// Поиск и свёрнутые ветки иерархии (состояние текущего документа).
     tree_filter: String,
     tree_collapsed: std::collections::HashSet<String>,
@@ -621,11 +627,13 @@ impl Default for PanelState {
             origin: egui::Pos2::ZERO,
             canvas_rect: None,
             last_canvas_rect: None,
+            canvas_keys: false,
             mmb_down: false,
             mmb_last: None,
             drag: None,
             marquee: None,
             tree_drag: None,
+            tree_nav: Default::default(),
             tree_filter: String::new(),
             tree_collapsed: std::collections::HashSet::new(),
             clipboard: Vec::new(),
@@ -748,6 +756,7 @@ impl PanelState {
             return;
         }
         self.preview = on;
+        self.canvas_keys = false;
         self.anim_preview = false;
         self.playing_anims.clear();
         if on {
@@ -913,6 +922,9 @@ impl PanelState {
         self.loaded = Some(rel.to_string());
         self.selected.clear();
         self.tree_filter.clear();
+        self.tree_nav = Default::default();
+        self.canvas_keys = false;
+        self.tree_drag = None;
         self.tree_collapsed.clear();
         self.drag = None;
         // Новый документ — другой атлас/кадр: старая текстура не валидна.
@@ -1614,6 +1626,7 @@ fn show_core(
         changed = false;
     }
     if changed {
+        panel.tree_nav.invalidate();
         let after = panel.doc_text();
         if before != after {
             let rel = panel.loaded.clone().unwrap_or_default();
@@ -1859,6 +1872,7 @@ fn body_ui(
     // Правая колонка — Panel (не ScrollArea в horizontal — ловушка №1
     // egui-layout-guard): честно оставляет канвасу полную высоту.
     let mut side_changed = false;
+    let mut tree_changed = false;
     egui::Panel::right("ui_panel_side")
         .frame(egui::Frame::NONE)
         .resizable(false)
@@ -1872,7 +1886,8 @@ fn body_ui(
                         anims_ui(ui, panel);
                         preview_events_ui(ui, panel);
                     } else {
-                        side_changed |= tree_ui(ui, panel);
+                        tree_changed = tree_navigation::tree_ui(ui, panel);
+                        side_changed |= tree_changed;
                         ui.separator();
                         side_changed |= inspector_ui(ui, panel);
                         ui.separator();
@@ -1908,7 +1923,14 @@ fn body_ui(
 
     // Канвас — остаток.
     canvas_ui(ui, panel, changed);
-    if !panel.preview && !ui.ctx().egui_wants_keyboard_input() {
+    let tree_has_keys = crate::tree_controls::TreeFocus::existing(
+        crate::tree_controls::TreeOwner::UiEditor.id(),
+    ).active(ui);
+    if !panel.preview
+        && ui.is_enabled()
+        && ui.memory(|m| m.top_modal_layer().is_none())
+        && (!ui.ctx().egui_wants_keyboard_input() || tree_has_keys)
+    {
         let (ctrl, shift, s) = ui.input(|i| {
             (
                 i.modifiers.ctrl,
@@ -1923,7 +1945,7 @@ fn body_ui(
         }
     }
     panel.flush_resource_changes();
-    panel.edit_group = if *changed {
+    panel.edit_group = if *changed && !tree_changed {
         panel.continuous_edit_group(ui.ctx())
     } else {
         0
@@ -3639,345 +3661,6 @@ fn tl_events_row(
     });
 }
 
-/// Дерево элементов (корни → дети по parent). Выделение, контекстное меню,
-/// D&D-репарент (драг строки → отпускание над целью).
-fn tree_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.label("Элементы");
-        ui.add(
-            egui::TextEdit::singleline(&mut panel.tree_filter)
-                .hint_text("Поиск")
-                .desired_width(150.0),
-        );
-    });
-    let Some(doc) = panel.doc().cloned() else {
-        ui.weak("нет документа");
-        return false;
-    };
-    let filter = panel.tree_filter.trim().to_lowercase();
-    let visible = tree_visible_indices(&doc, &filter);
-    let roots: Vec<usize> = doc
-        .elements
-        .iter()
-        .enumerate()
-        .filter(|(i, e)| {
-            visible.contains(i)
-                && match e.parent.as_deref() {
-                    None => true,
-                    Some(p) => doc.find(p).is_none(),
-                }
-        })
-        .map(|(i, _)| i)
-        .collect();
-    let mut drop: Option<(String, String)> = None;
-    for &r in &roots {
-        tree_node(
-            ui,
-            panel,
-            &doc,
-            r,
-            0,
-            &visible,
-            !filter.is_empty(),
-            &mut changed,
-            &mut drop,
-        );
-    }
-    let mut drop_root = false;
-    if let Some(drag_name) = panel.tree_drag.clone() {
-        let (rect, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
-        let hot = rect.contains(ui.input(|i| i.pointer.latest_pos()).unwrap_or_default());
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "Отпустите — перенести в корень",
-            egui::FontId::proportional(11.0),
-            if hot {
-                crate::theme::ACCENT
-            } else {
-                ui.visuals().weak_text_color()
-            },
-        );
-        if hot && ui.input(|i| i.pointer.any_released()) {
-            drop_root = true;
-            drop = None;
-            if let Some(rt) = panel.runtime.as_mut() {
-                match rt.doc_mut().reparent(&drag_name, None) {
-                    Ok(()) => {
-                        rt.invalidate();
-                        changed = true;
-                    }
-                    Err(e) => log::warn!("перенос в корень: {e}"),
-                }
-            }
-        }
-    }
-    if ui.input(|i| i.pointer.any_released()) {
-        panel.tree_drag = None;
-    }
-    if !drop_root {
-        if let Some((drag_name, target)) = drop {
-            if drag_name != target {
-                if let Some(rt) = panel.runtime.as_mut() {
-                    match rt.doc_mut().reparent(&drag_name, Some(&target)) {
-                        Ok(()) => {
-                            rt.invalidate();
-                            changed = true;
-                        }
-                        Err(e) => log::warn!("репарент: {e}"),
-                    }
-                }
-            }
-        }
-    }
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
-        if ui.small_button("＋ Панель").clicked() {
-            add_element(panel, None, KindTemplate::Panel, None);
-            changed = true;
-        }
-        if ui.small_button("＋ Текст").clicked() {
-            add_element(panel, None, KindTemplate::Text, None);
-            changed = true;
-        }
-        if ui.small_button("＋ Кнопка").clicked() {
-            add_element(panel, None, KindTemplate::Button, None);
-            changed = true;
-        }
-    });
-    changed
-}
-
-/// Индексы совпадений и всех их предков; пустой фильтр показывает всё.
-fn tree_visible_indices(
-    doc: &graphon_ui::UiDocument,
-    filter: &str,
-) -> std::collections::HashSet<usize> {
-    if filter.is_empty() {
-        return (0..doc.elements.len()).collect();
-    }
-    let mut out = std::collections::HashSet::new();
-    for (idx, el) in doc.elements.iter().enumerate() {
-        if !el.name.to_lowercase().contains(filter) {
-            continue;
-        }
-        out.insert(idx);
-        let mut parent = el.parent.clone();
-        let mut guard = 0;
-        while let Some(name) = parent {
-            let Some(pi) = doc.find(&name) else {
-                break;
-            };
-            if !out.insert(pi) {
-                break;
-            }
-            parent = doc.elements[pi].parent.clone();
-            guard += 1;
-            if guard > doc.elements.len() {
-                break;
-            }
-        }
-    }
-    out
-}
-
-fn tree_node(
-    ui: &mut egui::Ui,
-    panel: &mut PanelState,
-    doc: &graphon_ui::UiDocument,
-    idx: usize,
-    depth: usize,
-    visible: &std::collections::HashSet<usize>,
-    force_open: bool,
-    changed: &mut bool,
-    drop: &mut Option<(String, String)>,
-) {
-    if !visible.contains(&idx) {
-        return;
-    }
-    let el = &doc.elements[idx];
-    let name = el.name.clone();
-    let children: Vec<usize> = doc
-        .elements
-        .iter()
-        .enumerate()
-        .filter(|(i, e)| visible.contains(i) && e.parent.as_deref() == Some(name.as_str()))
-        .map(|(i, _)| i)
-        .collect();
-    let siblings: Vec<String> = doc
-        .elements
-        .iter()
-        .filter(|e| e.parent == el.parent)
-        .map(|e| e.name.clone())
-        .collect();
-    let sibling_index = siblings.iter().position(|n| n == &name).unwrap_or(0);
-    let is_sel = panel.selected.contains(&name);
-    ui.horizontal(|ui| {
-        ui.add_space(depth as f32 * 14.0);
-        if children.is_empty() {
-            ui.add_space(18.0);
-        } else {
-            let collapsed = panel.tree_collapsed.contains(&name) && !force_open;
-            if ui
-                .small_button(if collapsed { "▸" } else { "▾" })
-                .on_hover_text(if collapsed {
-                    "Развернуть"
-                } else {
-                    "Свернуть"
-                })
-                .clicked()
-            {
-                if collapsed {
-                    panel.tree_collapsed.remove(&name);
-                } else {
-                    panel.tree_collapsed.insert(name.clone());
-                }
-            }
-        }
-        let label = if el.visible {
-            name.clone()
-        } else {
-            format!("{} (скрыт)", name)
-        };
-        let resp = ui.selectable_label(is_sel, label);
-        if resp.clicked() {
-            let ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.shift);
-            if ctrl {
-                if let Some(p) = panel.selected.iter().position(|n| n == &name) {
-                    panel.selected.swap_remove(p);
-                } else {
-                    panel.selected.push(name.clone());
-                }
-            } else {
-                panel.selected = vec![name.clone()];
-            }
-        }
-        // Palette payload can be dropped on a container (as a child),
-        // or on a leaf row (immediately after it as a sibling).
-        if resp.dnd_hover_payload::<PaletteDrag>().is_some() {
-            ui.painter().line_segment(
-                [resp.rect.left_bottom(), resp.rect.right_bottom()],
-                egui::Stroke::new(2.0, crate::theme::ACCENT),
-            );
-        }
-        if let Some(payload) = resp.dnd_release_payload::<PaletteDrag>() {
-            let as_child = is_ui_container(el);
-            let parent = if as_child {
-                Some(name.clone())
-            } else {
-                el.parent.clone()
-            };
-            add_palette_item(panel, parent.as_deref(), &payload, None);
-            if let Some(new_name) = panel.selected.first().cloned() {
-                if let Some(rt) = panel.runtime.as_mut() {
-                    if !as_child && parent.is_none() {
-                        if let Err(e) = rt.doc_mut().reparent(&new_name, None) {
-                            log::warn!("palette hierarchy root insertion: {e}");
-                        }
-                    }
-                    if !as_child {
-                        if let Err(e) = rt.doc_mut().reorder_subtree(&new_name, sibling_index + 1) {
-                            log::warn!("palette hierarchy sibling placement: {e}");
-                        }
-                    }
-                    rt.invalidate();
-                }
-            }
-            *changed = true;
-        }
-        if resp.drag_started() {
-            panel.tree_drag = Some(name.clone());
-        }
-        if panel.tree_drag.is_some()
-            && panel.tree_drag.as_deref() != Some(name.as_str())
-            && resp.hovered()
-            && ui.input(|i| i.pointer.any_released())
-        {
-            *drop = panel.tree_drag.clone().map(|d| (d, name.clone()));
-        }
-        resp.context_menu(|ui| {
-            ui.label("Добавить дочерний:");
-            for tpl in KindTemplate::ALL {
-                if ui.button(tpl.label()).clicked() {
-                    add_element(panel, Some(&name), tpl, None);
-                    *changed = true;
-                    ui.close();
-                }
-            }
-            ui.separator();
-            ui.label("Порядок (z и фокус):");
-            for (label, target) in [
-                ("Выше", sibling_index.saturating_sub(1)),
-                (
-                    "Ниже",
-                    (sibling_index + 1).min(siblings.len().saturating_sub(1)),
-                ),
-                ("На задний план", 0),
-                ("На передний план", siblings.len().saturating_sub(1)),
-            ] {
-                if ui
-                    .add_enabled(target != sibling_index, egui::Button::new(label))
-                    .clicked()
-                {
-                    if let Some(rt) = panel.runtime.as_mut() {
-                        match rt.doc_mut().reorder_subtree(&name, target) {
-                            Ok(()) => {
-                                rt.invalidate();
-                                *changed = true;
-                            }
-                            Err(e) => log::warn!("порядок UI: {e}"),
-                        }
-                    }
-                    ui.close();
-                }
-            }
-            ui.separator();
-            if ui.button("Дублировать").clicked() {
-                if let Some(rt) = panel.runtime.as_mut() {
-                    if let Some(fresh) = rt.doc_mut().duplicate_subtree(&name) {
-                        rt.invalidate();
-                        panel.selected = vec![fresh];
-                        *changed = true;
-                    }
-                }
-                ui.close();
-            }
-            if ui.button("Сохранить как шаблон").clicked() {
-                save_template(panel, &name);
-                ui.close();
-            }
-            if ui.button("Удалить поддерево").clicked() {
-                if let Some(rt) = panel.runtime.as_mut() {
-                    if rt.doc_mut().remove_element(&name) {
-                        panel.selected.retain(|s| rt.doc().find(s).is_some());
-                        rt.invalidate();
-                        *changed = true;
-                    }
-                }
-                ui.close();
-            }
-        });
-    });
-    if panel.tree_collapsed.contains(&name) && !force_open {
-        return;
-    }
-    for c in children {
-        tree_node(
-            ui,
-            panel,
-            doc,
-            c,
-            depth + 1,
-            visible,
-            force_open,
-            changed,
-            drop,
-        );
-    }
-}
-
 /// Шаблон виджета палитры/контекст-меню. Payload D&D палитры на канвас
 /// (egui dnd требует Any + Send + Sync — enum удовлетворяет).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -5467,7 +5150,14 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     }
     // Горячие клавиши правки активны только над канвасом и не перехватывают
     // текстовые поля/Preview. Nudge работает с повтором key_pressed ОС.
-    if resp.hovered() && !ui.ctx().egui_wants_keyboard_input() {
+    if ui.input(|i| i.pointer.any_pressed()) {
+        panel.canvas_keys = resp.is_pointer_button_down_on();
+    }
+    if resp.hovered()
+        && ui.is_enabled()
+        && !ui.ctx().egui_wants_keyboard_input()
+        && ui.memory(|m| m.top_modal_layer().is_none())
+    {
         let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
         if ctrl && ui.input(|i| i.key_pressed(egui::Key::D)) {
             *changed |= duplicate_selected(panel);
@@ -5487,7 +5177,7 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
             *changed |= delete_selected(panel);
         } else if ui.input(|i| i.key_pressed(egui::Key::F)) {
             fit_selection(panel);
-        } else if !ctrl {
+        } else if !ctrl && panel.canvas_keys {
             let step = if shift { 10.0 } else { 1.0 };
             let mut delta = egui::Vec2::ZERO;
             ui.input(|i| {
@@ -6452,18 +6142,34 @@ fn inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
     };
 
     // Имя + видимость.
-    let mut rename = name.clone();
+    let rename_id = ui.make_persistent_id(("ui_element_name", &panel.loaded, &name));
     ui.horizontal(|ui| {
         ui.label("Имя");
-        if ui
-            .add(egui::TextEdit::singleline(&mut rename).desired_width(140.0))
-            .lost_focus()
-            && rename != name
+        // TextEdit stores the cursor, not the draft. Keep the candidate name
+        // until Enter/blur; never change document identity while typing.
+        let mut rename = ui
+            .data_mut(|d| d.remove_temp::<String>(rename_id))
+            .unwrap_or_else(|| name.clone());
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut rename)
+                .id(rename_id)
+                .desired_width(140.0),
+        );
+        if response.has_focus() && rename != name {
+            ui.data_mut(|d| d.insert_temp(rename_id, rename.clone()));
+        }
+        if response.lost_focus()
+            && rename.trim() != name
+            && !ui.input(|i| i.key_pressed(egui::Key::Escape))
         {
             match rt.doc_mut().rename_element(&name, rename.trim()) {
                 Ok(()) => {
                     if let Some(p) = panel.selected.iter_mut().find(|n| **n == name) {
                         *p = rename.trim().to_string();
+                    }
+                    panel.tree_nav.renamed(&name, rename.trim());
+                    if panel.tree_collapsed.remove(&name) {
+                        panel.tree_collapsed.insert(rename.trim().to_owned());
                     }
                     rt.invalidate();
                     changed = true;

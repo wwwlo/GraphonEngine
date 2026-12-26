@@ -155,6 +155,7 @@ impl NavigationHistory {
 impl Browser {
     fn set_location(&mut self, rel: &str) {
         self.scroll_to_selection = false;
+        self.tree_cursor = None;
         self.cwd = rel.to_string();
         self.selected = None;
         self.selected_extra.clear();

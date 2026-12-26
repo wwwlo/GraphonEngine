@@ -20,7 +20,7 @@ pub(crate) struct AssetClipboard {
 }
 
 impl Browser {
-    fn is_builtin_selection(&self, key: &str) -> bool {
+    pub(super) fn is_builtin_selection(&self, key: &str) -> bool {
         self.cwd == BUILTIN_REL
             && self.search.trim().is_empty()
             && matches!(key, "cube" | "plane" | "sphere")
@@ -111,7 +111,9 @@ impl Browser {
         use crate::input::Binding;
         use winit::keyboard::KeyCode;
         if !self.open
-            || ctx.egui_wants_keyboard_input()
+            || (ctx.egui_wants_keyboard_input()
+                && !TreeFocus::owns(ctx, tree_navigation::focus_id()))
+            || egui::Popup::is_any_open(ctx)
             || self.editing.is_some()
             || self.rename_file.is_some()
             || self.delete_pending.is_some()
@@ -151,25 +153,14 @@ impl Browser {
         }
     }
 
-    pub(crate) fn tree_click(&mut self, rel: &str, ctrl: bool, shift: bool) {
-        self.tree_click_in(Path::new(ROOT), rel, ctrl, shift);
-    }
-
+    #[cfg(test)]
     pub(super) fn tree_click_in(&mut self, root: &Path, rel: &str, ctrl: bool, shift: bool) {
-        if !navigable(root, rel) || rel.starts_with(':') {
-            return;
-        }
-        if (!ctrl && !shift) || self.is_builtin_selection(rel) {
-            if self.navigate_in(root, rel) {
-                self.select_single(rel);
-            }
-        } else {
-            // Shift ranges use only visible expanded tree rows, never the
-            // unrelated tile order or collapsed descendants.
-            let order = std::mem::replace(&mut self.order, self.tree_order.clone());
-            self.click_select(rel, ctrl, shift);
-            self.order = order;
-        }
+        let mode = SelectionMode::click(egui::Modifiers {
+            ctrl,
+            shift,
+            ..Default::default()
+        });
+        self.choose_folder(root, rel, mode, true);
     }
 }
 
@@ -178,7 +169,10 @@ pub(crate) fn queue_browser_shortcut(
     ctx: &egui::Context,
     chord: crate::editor_hotkeys::Chord,
 ) -> bool {
-    session.visible && session.browser.queue_shortcut(ctx, chord)
+    session.visible
+        && !crate::editor::save_prompt::pending(session)
+        && !crate::texture_picker::is_open(ctx)
+        && session.browser.queue_shortcut(ctx, chord)
 }
 
 pub(crate) fn set_clipboard(session: &mut EditorSession, cut: bool) {

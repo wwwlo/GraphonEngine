@@ -31,20 +31,14 @@ use crate::world::{EntitySlot, EntityValue, World};
 
 // ─── Палитра (согласована с content_browser) ─────────────────────────────
 
+mod navigation;
 mod viewport;
+use crate::tree_controls::{DropZone as DropMode, SelectionMode, TreeFocus};
+use navigation::{focus_id, Cursor};
 use viewport::HierarchyRows;
 
 const ROW_H: f32 = 20.0;
 const INDENT: f32 = 14.0;
-
-/// Зона дропа в строке (v2): верхняя треть — вставка НАД (соседом),
-/// средняя — ребёнком цели, нижняя — ПОД.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DropMode {
-    Above,
-    Into,
-    Below,
-}
 
 /// Состояние панели «Иерархия» (живёт в EditorSession).
 #[derive(Default)]
@@ -79,6 +73,7 @@ pub struct Outliner {
     /// Буфер строки переименования.
     rename_buf: String,
     rows: HierarchyRows,
+    cursor: Option<Cursor>,
 }
 
 impl Outliner {
@@ -555,7 +550,11 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     );
     // Delete/Ctrl+D прямо в панели (не работают, пока фокус в строке
     // поиска или идёт переименование — там клавиши у текстовых полей).
-    if !search_resp.has_focus() && session.outliner.renaming.is_none() {
+    if !world.playing
+        && TreeFocus::existing(focus_id()).active(ui)
+        && !search_resp.has_focus()
+        && session.outliner.renaming.is_none()
+    {
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
             session.delete_selected(world);
         } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D)) {
@@ -687,6 +686,7 @@ fn draw_world_node(ui: &mut egui::Ui, session: &mut EditorSession) {
             .selectable_label(session.world_selected(), "Мир")
             .on_hover_text("Глобальные настройки сцены: солнце, ambient, звук");
         if label.clicked() {
+            navigation::claim(ui, session, Cursor::World);
             session.select_world();
         }
     });
@@ -751,7 +751,7 @@ fn draw_node(
     id: u64,
     depth: usize,
     has_children: bool,
-    order: &[u64],
+    model: &HierarchyRows,
 ) {
     let name = world.entity_name(node.slot());
     let locked = session.locked.contains(&id);
@@ -837,6 +837,7 @@ fn draw_node(
         if has_children {
             paint_triangle(ui.painter(), tri, expanded);
             if tri_resp.clicked() {
+                navigation::claim(ui, session, Cursor::Entity(id));
                 if !session.outliner.expanded.remove(&id) {
                     session.outliner.expanded.insert(id);
                 }
@@ -943,10 +944,15 @@ fn draw_node(
             if std::mem::take(&mut session.outliner.rename_focus_pending) {
                 resp.request_focus();
             }
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 session.outliner.renaming = None;
-            } else if resp.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                navigation::claim(ui, session, Cursor::Entity(id));
+            } else if resp.lost_focus() || enter {
                 commit_rename(world, session, id);
+                if enter {
+                    navigation::claim(ui, session, Cursor::Entity(id));
+                }
             }
         } else {
             let text = if locked {
@@ -956,30 +962,14 @@ fn draw_node(
             };
             let label =
                 ui.add(egui::Button::selectable(selected, text).sense(Sense::click_and_drag()));
-            // F2 по наведённой строке — переименование (как в Unity).
-            if label.hovered() && ui.input(|i| i.key_pressed(egui::Key::F2)) && !world.playing {
-                start_rename(world, session, id);
-            }
             if !locked && label.clicked() {
-                let ctrl = ui.input(|i| i.modifiers.ctrl);
-                let shift = ui.input(|i| i.modifiers.shift);
-                if shift {
-                    session.select_range_to(world, order, id);
-                } else if ctrl {
-                    session.toggle_extra_id(world, id);
-                } else {
-                    session.select_entity_slot(world, node.slot());
-                    session.extra_selected.clear();
-                }
+                navigation::claim(ui, session, Cursor::Entity(id));
+                let mode = SelectionMode::click(ui.input(|i| i.modifiers));
+                navigation::select(world, session, node, id, mode, model);
             }
             // Двойной клик — F-фокус камеры на выделение (якорь — строка).
             if !locked && !world.playing && label.double_clicked() {
-                session.select_entity_slot(world, node.slot());
-                session.extra_selected.clear();
-                if let Some((c, r)) = session.selection_focus_bounds(world) {
-                    world.focus_camera_on(c, r.max(0.5));
-                    world.view_camera = None;
-                }
+                navigation::activate(world, session, node, id);
             }
             // Бейдж префаб-инстанса (14b): ромб перед именем связи.
             if world.link_of(id).is_some() {
@@ -1044,7 +1034,7 @@ fn draw_node(
                     session.locked.remove(&id);
                 }
             }
-            row_drag_and_menu(ui, world, session, node, id, &label);
+            row_drag_and_menu(ui, world, session, node, id, &label, model);
         }
     });
 }
@@ -1060,11 +1050,15 @@ fn row_drag_and_menu(
     node: OutNode,
     id: u64,
     label: &egui::Response,
+    model: &HierarchyRows,
 ) {
     // Замкнутая строка драг не начинает (мoved_ids тоже фильтрует —
     // двойная страховка на случай замка посреди жеста).
     if !session.locked.contains(&id) && label.drag_started() {
-        egui::DragAndDrop::set_payload(ui.ctx(), viewport::TreeDrag(id));
+        egui::DragAndDrop::set_payload(
+            ui.ctx(),
+            viewport::TreeDrag::begin(world, session, model, id),
+        );
         session.outliner.drop_target = None;
     }
 
@@ -1092,39 +1086,19 @@ fn row_drag_and_menu(
         );
     }
 
-    if egui::DragAndDrop::has_payload_of_type::<viewport::TreeDrag>(ui.ctx()) {
+    if let Some(drag) = egui::DragAndDrop::payload::<viewport::TreeDrag>(ui.ctx()) {
         // v2: цель дропа — строка ЛЮБОГО типа (родителем может быть любая
         // сущность). Верх/низ строки — перестановка рядом, середина — ребёнок.
         if label.contains_pointer() {
             let mode = match ui.input(|i| i.pointer.hover_pos()) {
-                Some(p) => drop_mode_of(label.rect, p.y),
+                Some(p) => DropMode::at(label.rect, p.y),
                 None => DropMode::Into,
             };
             // Единственная наведённая строка становится целью дропа.
-            session.outliner.drop_target = Some(id);
-            session.outliner.drop_mode = Some(mode);
-            match mode {
-                DropMode::Into => {
-                    ui.painter().rect_stroke(
-                        label.rect,
-                        2.0,
-                        Stroke::new(2.0, ACCENT),
-                        StrokeKind::Inside,
-                    );
-                }
-                m => {
-                    let y = match m {
-                        DropMode::Above => label.rect.top(),
-                        _ => label.rect.bottom(),
-                    };
-                    ui.painter().line_segment(
-                        [
-                            egui::pos2(label.rect.left(), y),
-                            egui::pos2(label.rect.right(), y),
-                        ],
-                        Stroke::new(2.0, ACCENT),
-                    );
-                }
+            if drag.can_hover(world, session, model, Some((id, mode))) {
+                session.outliner.drop_target = Some(id);
+                session.outliner.drop_mode = Some(mode);
+                mode.paint(ui, label.rect);
             }
         }
     }
@@ -1324,11 +1298,64 @@ fn reparent_many(world: &mut World, session: &mut EditorSession, ids: &[u64], pa
     session.push_multi_edit(world, &edits);
 }
 
+/// Check the complete operation before painting or applying a drop. In
+/// particular a failed reparent must not still write an explicit sibling order.
+fn drop_allowed(
+    world: &World,
+    session: &EditorSession,
+    ids: &[u64],
+    target: Option<(u64, DropMode)>,
+) -> bool {
+    if world.playing
+        || ids.is_empty()
+        || ids.iter().any(|id| {
+            session.locked.contains(id) || !world.entity_exists(*id) || world.link_of(*id).is_some()
+        })
+    {
+        return false;
+    }
+    let Some((id, zone)) = target else {
+        return ids.iter().any(|x| world.parent_of_id(*x).is_some());
+    };
+    if ids.contains(&id)
+        || !world.entity_exists(id)
+        || session.locked.contains(&id)
+        || world.link_of(id).is_some()
+        || ids
+            .iter()
+            .any(|x| session.scene_of_entity(*x) != session.scene_of_entity(id))
+    {
+        return false;
+    }
+    let parent = match zone {
+        DropMode::Into => Some(id),
+        _ => world.parent_of_id(id),
+    };
+    if zone == DropMode::Into && ids.iter().all(|x| world.parent_of_id(*x) == parent) {
+        return false;
+    }
+    if parent.is_some_and(|p| world.link_of(p).is_some()) {
+        return false;
+    }
+    let mut next = parent;
+    let mut seen = HashSet::new();
+    while let Some(p) = next {
+        if ids.contains(&p) || !seen.insert(p) {
+            return false;
+        }
+        next = world.parent_of_id(p);
+    }
+    true
+}
+
 /// Дроп пачки на строку-цель (v2): Into — ребёнком цели; Above/Below —
 /// соседом рядом (родитель цели сохраняется; у корня — в корень). Если
 /// родитель пачки не менялся — чистый реордер одной Command::ChildOrder;
 /// при смене родителя репарент и порядок едят одной undo-записью.
 fn drop_at(world: &mut World, session: &mut EditorSession, ids: &[u64], tid: u64, mode: DropMode) {
+    if !drop_allowed(world, session, ids, Some((tid, mode))) {
+        return;
+    }
     let moved: Vec<u64> = ids.iter().copied().filter(|x| *x != tid).collect();
     if moved.is_empty() {
         return;
@@ -1383,19 +1410,6 @@ fn drop_at(world: &mut World, session: &mut EditorSession, ids: &[u64], tid: u64
                 },
             );
         }
-    }
-}
-
-/// Зона дропа по вертикали строки: верхняя треть — НАД, нижняя — ПОД,
-/// середина — ребёнком.
-fn drop_mode_of(rect: egui::Rect, y: f32) -> DropMode {
-    let t = ((y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
-    if t < 0.34 {
-        DropMode::Above
-    } else if t > 0.66 {
-        DropMode::Below
-    } else {
-        DropMode::Into
     }
 }
 
@@ -2622,3 +2636,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tree_controls_tests;

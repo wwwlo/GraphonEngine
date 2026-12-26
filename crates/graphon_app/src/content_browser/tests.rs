@@ -2020,6 +2020,14 @@ pub(crate) mod sg22i_material_files {
         }
     }
 
+    pub(in crate::content_browser) fn with_folder_tree_fixture(run: impl FnOnce()) {
+        let temp = super::TempDir::new("folder_tree_controls");
+        for rel in ["scenes", "behaviors/ai_demo", "curves", "fonts", "input"] {
+            std::fs::create_dir_all(temp.0.join("assets").join(rel)).unwrap();
+        }
+        with_cwd(&temp.0, run);
+    }
+
     fn with_cwd<T>(root: &Path, f: impl FnOnce() -> T) -> T {
         // Замок (заявлен выше): параллельные cwd-тесты ловили бы чужой
         // cwd; отравление не каскадим — упавший тест не ломает соседей.

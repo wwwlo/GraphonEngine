@@ -19,8 +19,93 @@ use winit::keyboard::{Key, NamedKey, PhysicalKey};
 use super::{App, Grab, SHIFT_UNITS};
 use crate::editor::Tool;
 use crate::editor_hotkeys::{Chord, EditorAction};
+use crate::tree_controls::{TreeFocus, TreeOwner};
+
+// A real tree owns egui keyboard focus. Only editor-wide commands (and scene
+// clipboard commands for the Hierarchy) may cross that boundary. In particular,
+// arrows, text, the filesystem clipboard and canvas shortcuts stay local.
+fn focused_tree_action(owner: TreeOwner, action: EditorAction) -> Option<EditorAction> {
+    match action {
+        EditorAction::SaveScene | EditorAction::Undo | EditorAction::Redo => Some(action),
+        EditorAction::Copy | EditorAction::Paste if owner == TreeOwner::Outliner => Some(action),
+        _ => None,
+    }
+}
+
+fn visible_tree_owner(
+    ctx: &egui::Context,
+    session: &crate::editor::EditorSession,
+) -> Option<TreeOwner> {
+    use crate::editor::DockPane;
+    if !session.visible
+        || crate::editor::save_prompt::pending(session)
+        || crate::texture_picker::is_open(ctx)
+        || session.input_capture.is_some()
+        || session.hotkey_capture.is_some()
+    {
+        return None;
+    }
+    let owner = TreeFocus::owner(ctx)?;
+    let pane = match owner {
+        TreeOwner::Outliner => DockPane::Outliner,
+        TreeOwner::AssetBrowser => DockPane::Browser,
+        TreeOwner::UiEditor => DockPane::UiEditor,
+    };
+    session.dock_pane_visible(pane).then_some(owner)
+}
 
 impl App {
+    /// Called only for events already delivered to egui; do not forward
+    /// navigation into viewport/game input or dispatch a command twice.
+    pub(super) fn dispatch_focused_tree_shortcut(&mut self, event: &winit::event::WindowEvent) {
+        use winit::event::{ElementState, WindowEvent};
+        let WindowEvent::KeyboardInput { event, .. } = event else {
+            return;
+        };
+        let PhysicalKey::Code(code) = event.physical_key else {
+            return;
+        };
+        if event.state == ElementState::Released {
+            // Focus may have changed since the corresponding press.
+            self.held_chords.retain(|c| c.key != Chord::key(code, false, false, false).key);
+            return;
+        }
+        if event.repeat || self.world.playing {
+            return;
+        }
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        let Some(owner) = visible_tree_owner(&editor.ctx, &editor.session) else {
+            return;
+        };
+        let chord = Chord::key(
+            code, self.mods.control_key(), self.mods.shift_key(), self.mods.alt_key(),
+        );
+        let Some(action) = crate::editor_hotkeys::match_action(
+            chord, Some(&editor.session.hotkey_rebinds), false,
+        ).and_then(|action| focused_tree_action(owner, action)) else {
+            return;
+        };
+        match action {
+            // Do not change the routing according to the pointer position: the
+            // focused hierarchy owns the selected scene objects.
+            EditorAction::Copy => {
+                if let Some(editor) = &mut self.editor {
+                    editor.session.copy_selected(&mut self.world);
+                }
+            }
+            EditorAction::Paste => {
+                if let Some(editor) = &mut self.editor {
+                    editor.session.paste_clipboard(&mut self.world);
+                }
+            }
+            _ => {
+                self.run_editor_action(action);
+            }
+        }
+    }
+
     /// Per-user ребинды хоткеев: рабочая копия сессии; в плеере — None
     /// (голые дефолты, редактировать нечем).
     fn hotkey_rebinds(&self) -> Option<&crate::editor_hotkeys::Rebinds> {
@@ -779,5 +864,51 @@ impl App {
         self.world.view_camera = None;
         self.world.apply_editor_camera_prefs(&prefs);
         log::info!("закладка {}: камера возвращена", slot + 1);
+    }
+}
+
+#[cfg(test)]
+mod tree_shortcut_tests {
+    use super::*;
+
+    #[test]
+    fn focused_tree_only_routes_global_commands_and_hierarchy_clipboard() {
+        use EditorAction::*;
+        use TreeOwner::*;
+        for owner in [Outliner, AssetBrowser, UiEditor] {
+            for action in [SaveScene, Undo, Redo] {
+                assert_eq!(focused_tree_action(owner, action), Some(action));
+            }
+            for action in [Copy, Paste] {
+                assert_eq!(focused_tree_action(owner, action), (owner == Outliner).then_some(action));
+            }
+            for action in [Duplicate, DeleteSelected, GizmoMove, ToggleUi, FocusSelection] {
+                assert_eq!(focused_tree_action(owner, action), None);
+            }
+        }
+    }
+
+    #[test]
+    fn tree_shortcut_owner_requires_real_focus_and_visible_panel() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        session.visible = true;
+        session.outliner.open = true;
+        session.outliner.docked = false;
+        let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., 480.))), ..Default::default() };
+        let mut output = ctx.run_ui(input(), |ui| {
+            TreeFocus::new(ui, TreeOwner::Outliner.id()).claim(ui);
+        });
+        output.textures_delta.clear();
+        assert_eq!(visible_tree_owner(&ctx, &session), Some(TreeOwner::Outliner));
+        session.outliner.open = false;
+        assert_eq!(visible_tree_owner(&ctx, &session), None);
+        session.outliner.open = true;
+        let mut output = ctx.run_ui(input(), |ui| {
+            let mut text = String::new();
+            ui.text_edit_singleline(&mut text).request_focus();
+        });
+        output.textures_delta.clear();
+        assert_eq!(visible_tree_owner(&ctx, &session), None);
     }
 }

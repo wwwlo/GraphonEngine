@@ -1,6 +1,55 @@
 use super::*;
 use std::time::Instant;
 
+#[test]
+fn unified_tree_asset_browser_keyboard_reaches_offscreen_and_preserves_selection() {
+    super::tests::sg22i_material_files::with_folder_tree_fixture(|| {
+        for dock in [true, false] {
+            for zoom in [1.0, 2.0] {
+                let mut h = Harness::new(0, dock, zoom, ViewMode::List);
+                let first = "curves";
+                let last = "input";
+                h.session.browser.tree_dirs = std::iter::once(first.to_owned())
+                    .chain((0..1000).map(|i| format!("fixture_{i:04}")))
+                    .chain(std::iter::once(last.to_owned()))
+                    .collect();
+                for _ in 0..4 {
+                    h.idle();
+                }
+                let top = h.idle();
+                let (first_hit, tree_clip) =
+                    label_in(&top, first, Rect::EVERYTHING).expect("first directory");
+                assert!(label(&top, last).is_none());
+                h.click(first_hit, egui::Modifiers::NONE);
+                assert_eq!(h.session.browser.selected.as_deref(), Some(first));
+                h.idle();
+                let cache = h.session.browser.tree_rows.as_ref().unwrap().clone();
+                h.key(egui::Key::End, egui::Modifiers::CTRL);
+                for _ in 0..3 {
+                    h.idle();
+                }
+                let bottom = h.idle();
+                assert!(
+                    label_in(&bottom, last, tree_clip).is_some(),
+                    "Ctrl+End must reveal the focused folder: dock={dock}, zoom={zoom}"
+                );
+                // The selected folder still appears in the breadcrumb outside this clip.
+                assert!(label_in(&bottom, first, tree_clip).is_none());
+                assert!(h.session.browser.viewport_probe.tree_rows < 70);
+                assert!(Arc::ptr_eq(
+                    &cache,
+                    h.session.browser.tree_rows.as_ref().unwrap()
+                ));
+                assert_eq!(h.session.browser.selected_source_rels(), [first]);
+                h.key(egui::Key::Space, egui::Modifiers::CTRL);
+                assert_eq!(h.session.browser.selected_source_rels(), [first, last]);
+                h.key(egui::Key::Enter, egui::Modifiers::NONE);
+                assert_eq!(h.session.browser.cwd, last);
+            }
+        }
+    });
+}
+
 #[derive(Default)]
 pub(super) struct Probe {
     pub(super) full_layout: bool,
@@ -84,6 +133,18 @@ impl Harness {
         self.paint(vec![], egui::Modifiers::NONE)
     }
 
+    fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+        let event = |pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        self.paint(vec![event(true)], modifiers);
+        self.paint(vec![event(false)], modifiers);
+    }
+
     fn click(&mut self, pos: Pos2, modifiers: egui::Modifiers) {
         let button = |pressed| egui::Event::PointerButton {
             pos,
@@ -109,12 +170,17 @@ impl Harness {
 }
 
 fn label(frame: &egui::FullOutput, text: &str) -> Option<Pos2> {
+    label_in(frame, text, Rect::EVERYTHING).map(|(pos, _)| pos)
+}
+
+fn label_in(frame: &egui::FullOutput, text: &str, panel: Rect) -> Option<(Pos2, Rect)> {
     frame.shapes.iter().find_map(|s| {
         let egui::epaint::Shape::Text(t) = &s.shape else {
             return None;
         };
         let rect = Rect::from_min_size(t.pos, t.galley.size());
-        (t.galley.job.text == text && s.clip_rect.contains_rect(rect)).then(|| rect.center())
+        (t.galley.job.text == text && s.clip_rect.intersect(panel).contains_rect(rect))
+            .then(|| (rect.center(), s.clip_rect))
     })
 }
 
@@ -284,13 +350,12 @@ fn tree_virtualization_hides_collapsed_descendants_and_keeps_rename_visible() {
             assert_eq!(folder, "D0999");
             h.click(tri.center(), egui::Modifiers::NONE);
             h.idle();
-            assert!(
-                h.session
-                    .browser
-                    .tree_order
-                    .iter()
-                    .any(|d| d == "D0999/child")
-            );
+            assert!(h
+                .session
+                .browser
+                .tree_order
+                .iter()
+                .any(|d| d == "D0999/child"));
             // Inline rename keeps the real widget, not a painted mock. Escape
             // must cancel the edit without trying to rename a synthetic path.
             h.session.browser.editing = Some(folder.clone());
@@ -353,27 +418,24 @@ fn hidden_texture_does_not_create_preview_work_and_lod_order_remains_complete() 
         assert!(h.session.browser.pending_previews.is_empty());
     }
 
-    assert!(
-        h.session
-            .browser
-            .order
-            .contains(&format!("file:{rel}#Tree_LOD0"))
-    );
-    assert!(
-        !h.session
-            .browser
-            .order
-            .contains(&format!("file:{rel}#Tree_LOD1"))
-    );
+    assert!(h
+        .session
+        .browser
+        .order
+        .contains(&format!("file:{rel}#Tree_LOD0")));
+    assert!(!h
+        .session
+        .browser
+        .order
+        .contains(&format!("file:{rel}#Tree_LOD1")));
     h.session.browser.lod_expanded.insert(format!("{rel}#Tree"));
     h.session.browser.tile_slots = None;
     h.idle();
-    assert!(
-        h.session
-            .browser
-            .order
-            .contains(&format!("file:{rel}#Tree_LOD1"))
-    );
+    assert!(h
+        .session
+        .browser
+        .order
+        .contains(&format!("file:{rel}#Tree_LOD1")));
 }
 
 #[test]
@@ -449,7 +511,9 @@ fn horizontal_wheel(h: &mut Harness, p: Pos2) -> egui::FullOutput {
 #[test]
 fn first_switch_to_details_does_not_repeat_editor_layout() {
     let mut h = Harness::new(1_000, true, 1.0, ViewMode::List);
-    for _ in 0..5 { h.idle(); }
+    for _ in 0..5 {
+        h.idle();
+    }
     h.session.browser.view = ViewMode::Details;
     let first = h.idle();
     assert_eq!(first.platform_output.num_completed_passes, 1);
@@ -605,4 +669,141 @@ fn bench_details_table() {
             );
         }
     }
+}
+
+#[test]
+fn unified_tree_asset_browser_branches_ranges_and_modal_focus() {
+    super::tests::sg22i_material_files::with_folder_tree_fixture(|| {
+        use crate::editor_hotkeys::Chord;
+        use egui::{Key, Modifiers as M};
+        use winit::keyboard::KeyCode;
+        for dock in [true, false] {
+            for zoom in [1., 2.] {
+                let mut h = Harness::new(0, dock, zoom, ViewMode::List);
+                h.session.browser.tree_dirs =
+                    ["behaviors", "behaviors/ai_demo", "curves", "fonts", "input"]
+                        .map(str::to_owned)
+                        .to_vec();
+                for _ in 0..4 {
+                    h.idle();
+                }
+                let start = label(&h.idle(), "behaviors").unwrap();
+                h.click(start, M::NONE);
+                h.idle();
+                assert!(h.session.browser.expanded.contains("behaviors"));
+                h.key(Key::ArrowLeft, M::NONE);
+                assert!(!h.session.browser.expanded.contains("behaviors"));
+                h.key(Key::ArrowRight, M::NONE);
+                assert!(h.session.browser.expanded.contains("behaviors"));
+                h.key(Key::ArrowRight, M::NONE);
+                assert_eq!(
+                    h.session.browser.selected_source_rels(),
+                    ["behaviors/ai_demo"]
+                );
+                assert_eq!(h.session.browser.cwd, "behaviors"); // select, do not open yet
+                h.key(Key::ArrowLeft, M::NONE);
+                assert_eq!(h.session.browser.selected_source_rels(), ["behaviors"]);
+                h.key(Key::ArrowDown, M::SHIFT);
+                assert_eq!(
+                    h.session.browser.selected_source_rels(),
+                    ["behaviors", "behaviors/ai_demo"]
+                );
+                h.key(Key::End, M::CTRL | M::SHIFT);
+                assert_eq!(
+                    h.session.browser.selected_source_rels(),
+                    ["behaviors", "behaviors/ai_demo", "curves", "fonts", "input"]
+                );
+                // Changing the cached index must not move keyboard focus to a different
+                // folder. Insert a directory before the End cursor, then Ctrl+Space.
+                h.session.browser.tree_dirs.insert(0, "anims".into());
+                h.session.browser.tree_rows = None;
+                h.idle();
+                h.key(Key::Space, M::CTRL);
+                assert!(!h.session.browser.selection_contains_rel("input"));
+                assert!(h.session.browser.selection_contains_rel("fonts"));
+                h.key(Key::Space, M::CTRL);
+                assert_eq!(h.session.browser.selected_source_rels().len(), 5);
+                // Keyboard scope belongs to the tree but explicit browser accelerators
+                // still reach its existing command queue. Do not execute a file edit.
+                for code in [
+                    KeyCode::F2,
+                    KeyCode::Delete,
+                    KeyCode::ArrowLeft,
+                    KeyCode::ArrowRight,
+                    KeyCode::ArrowUp,
+                ] {
+                    let alt = !matches!(code, KeyCode::Delete | KeyCode::F2);
+                    assert!(h
+                        .session
+                        .browser
+                        .queue_shortcut(&h.ctx, Chord::key(code, false, false, alt)));
+                    h.session.browser.shortcuts.clear();
+                }
+                h.session.pending_guard = Some(crate::editor::PendingGuard {
+                    action: crate::editor::GuardAction::New,
+                });
+                h.key(Key::Home, M::NONE);
+                assert_eq!(h.session.browser.selected_source_rels().len(), 5);
+                h.session.pending_guard = None;
+                let search = label(&h.idle(), "Поиск…").expect("visible search field");
+                h.click(search, M::NONE);
+                h.paint(vec![egui::Event::Text("qa".into())], M::NONE);
+                h.key(Key::Home, M::NONE);
+                h.key(Key::Space, M::CTRL);
+                assert_eq!(h.session.browser.search, "qa");
+                assert!(h.session.browser.selected_source_rels().is_empty());
+                assert!(!h
+                    .session
+                    .browser
+                    .queue_shortcut(&h.ctx, Chord::key(KeyCode::Delete, false, false, false)));
+            }
+        }
+    });
+}
+
+#[test]
+fn unified_tree_asset_browser_drag_into_only_keeps_invalid_destination_read_only() {
+    super::tests::sg22i_material_files::with_folder_tree_fixture(|| {
+        use egui::{Event, Modifiers, PointerButton};
+        for dock in [true, false] {
+            for zoom in [1., 2.] {
+                let mut h = Harness::new(0, dock, zoom, ViewMode::List);
+                h.session.browser.tree_dirs = ["behaviors", "behaviors/ai_demo", "curves"]
+                    .map(str::to_owned)
+                    .to_vec();
+                h.session.browser.expanded.insert("behaviors".into());
+                for _ in 0..4 {
+                    h.idle();
+                }
+                let frame = h.idle();
+                let start = label(&frame, "behaviors").unwrap();
+                let invalid = label(&frame, "ai_demo").unwrap();
+                let valid = label(&frame, "curves").unwrap();
+                let button = |pos, pressed| Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                h.paint(
+                    vec![Event::PointerMoved(start), button(start, true)],
+                    Modifiers::NONE,
+                );
+                // Cross the drag threshold while staying over the source, then hover
+                // its descendant and a valid target. No OS clipboard/file mutation.
+                for p in [start + vec2(9., 0.), invalid, valid] {
+                    begin_asset_drag_frame(&h.ctx, &mut h.session.browser);
+                    h.paint(vec![Event::PointerMoved(p)], Modifiers::NONE);
+                    h.idle();
+                    let preview = asset_drop_preview(&h.ctx).expect("folder drag feedback");
+                    assert_eq!(preview.target, AssetDropTarget::Folder);
+                    assert!(preview.rect.contains(p));
+                    assert_eq!(preview.count, 1);
+                    assert_eq!(preview.valid, p == valid);
+                }
+                egui::DragAndDrop::clear_payload(&h.ctx);
+                h.paint(vec![button(valid, false)], Modifiers::NONE);
+            }
+        }
+    });
 }

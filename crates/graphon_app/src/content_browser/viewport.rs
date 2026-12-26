@@ -299,6 +299,24 @@ pub(super) fn tree_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Editor
             ui.spacing().interact_size.y.max(18.0),
         ),
     );
+    let focus = TreeFocus::new(ui, tree_navigation::focus_id());
+    let browse_enabled = ui.is_enabled()
+        && session.browser.rename_file.is_none()
+        && session.browser.delete_pending.is_none()
+        && !crate::editor::save_prompt::pending(session)
+        && !crate::texture_picker::is_open(ui.ctx());
+    let keys_enabled = browse_enabled
+        && session.browser.editing.is_none()
+        && !egui::DragAndDrop::has_any_payload(ui.ctx());
+    if let Some(target) = focus
+        .input(ui, keys_enabled)
+        .and_then(|key| session.browser.tree_key(&rows, key))
+    {
+        let rect = cells.rect(target);
+        if !ui.clip_rect().contains_rect(rect) {
+            ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::none());
+        }
+    }
     let clip = ui.clip_rect();
     let visible = cells.visible(clip, rows.len());
     // New Folder/F2 can request an editor outside the viewport. Keep its one
@@ -323,36 +341,35 @@ pub(super) fn tree_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Editor
     let cwd = session.browser.cwd.clone();
     let pinned = edit_row.filter(|i| !visible.contains(i));
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+    let tree_focused = keys_enabled && focus.active(ui);
     for index in visible.chain(pinned) {
         let row = &rows[index];
-        let id = match row {
-            TreeRow::Directory { index, .. } => ui
-                .id()
-                .with(("directory", session.browser.tree_dirs.get(*index))),
-            TreeRow::Favorite(i) => ui.id().with((
-                "favorite",
-                session.browser.settings.favorite_folders.get(*i),
-            )),
-            TreeRow::Search(i) => ui.id().with((
-                "search",
-                session
-                    .browser
-                    .settings
-                    .saved_searches
-                    .get(*i)
-                    .map(|s| &s.name),
-            )),
-            TreeRow::Root | TreeRow::Builtin | TreeRow::Favorites => {
-                ui.id().with(("virtual", index))
-            }
-        };
+        let id = row.widget_id(ui.id(), &session.browser);
         let mut cell = ui.new_child(
             egui::UiBuilder::new()
                 .id(id)
                 .max_rect(cells.rect(index))
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        tree_row_ui(&mut cell, world, session, &cwd, row);
+        if !browse_enabled {
+            cell.disable();
+        }
+        let gesture = tree_row_ui(&mut cell, world, session, &cwd, row);
+        if gesture != RowGesture::None && browse_enabled {
+            session
+                .browser
+                .tree_gesture(index, row, gesture, ui.input(|i| i.modifiers));
+            focus.claim(ui);
+        }
+        if tree_focused
+            && session
+                .browser
+                .tree_cursor
+                .as_ref()
+                .is_some_and(|c| c.matches(row, &session.browser))
+        {
+            focus.paint_cursor(&cell, cells.rect(index));
+        }
     }
 }
 

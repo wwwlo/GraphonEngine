@@ -81,17 +81,13 @@ pub(crate) fn register_asset_drop_preview(ui: &egui::Ui, preview: AssetDropPrevi
     if !over {
         return;
     }
-    let color = if preview.valid {
-        ACCENT
+    if preview.valid && preview.target == AssetDropTarget::Folder {
+        // A filesystem drop always means "into", never reorder siblings.
+        DropZone::Into.paint(ui, preview.rect);
     } else {
-        crate::theme::STATUS_ERROR
-    };
-    ui.painter().rect_stroke(
-        preview.rect,
-        3.0,
-        Stroke::new(2.0, color),
-        StrokeKind::Inside,
-    );
+        let color = if preview.valid { ACCENT } else { crate::theme::STATUS_ERROR };
+        ui.painter().rect_stroke(preview.rect, 3.0, Stroke::new(2.0, color), StrokeKind::Inside);
+    }
     ui.ctx().data_mut(|data| {
         data.insert_temp(asset_drop_preview_id(), preview);
     });
@@ -686,6 +682,9 @@ fn last_seg(rel: &str) -> &str {
 // === этап R7: механический вынос без изменения логики ===
 pub(crate) mod asset_ops;
 mod folder_ui;
+mod tree_navigation;
+use crate::tree_controls::{DropZone, SelectionMode, TreeAction, TreeFocus};
+use tree_navigation::{FolderTreeCursor, RowGesture};
 mod details_table;
 mod viewport;
 #[cfg(test)]
@@ -787,6 +786,7 @@ pub struct Browser {
     tile_slots: Option<Arc<Vec<TileSlot>>>,
     tree_rows: Option<Arc<Vec<TreeRow>>>,
     tree_edit_row: Option<usize>,
+    tree_cursor: Option<FolderTreeCursor>,
     tree_order: Vec<String>,
     asset_clipboard: Option<AssetClipboard>,
     keyboard_rect: Option<(LayerId, Rect)>,
@@ -1318,6 +1318,7 @@ impl Browser {
         }
         let remap = |key: &str| remap_key(key, old, new);
         self.remap_navigation(old, new);
+        if let Some(cursor) = &mut self.tree_cursor { cursor.remap(old, new); }
         self.expanded = self
             .expanded
             .iter()
@@ -1913,7 +1914,7 @@ fn folder_drop_target(
     resp: &egui::Response,
     rel: &str,
 ) {
-    if !egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx()) {
+    if !ui.is_enabled() || !egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx()) {
         return;
     }
     if resp.contains_pointer() {
@@ -1972,7 +1973,8 @@ fn tree_row_ui(
     session: &mut EditorSession,
     cwd: &str,
     row: &TreeRow,
-) {
+) -> RowGesture {
+    let mut gesture = RowGesture::None;
     #[cfg(test)]
     {
         session.browser.viewport_probe.tree_rows += 1;
@@ -1985,7 +1987,7 @@ fn tree_row_ui(
                 ui.add_space(16.0);
                 let lbl = ui.selectable_label(cwd.is_empty(), ROOT);
                 if lbl.clicked() {
-                    session.browser.navigate("");
+                    gesture = RowGesture::Select;
                 }
                 folder_drop_target(ui, session, &lbl, "");
                 lbl.context_menu(|ui| {
@@ -2009,7 +2011,7 @@ fn tree_row_ui(
                     .selectable_label(cwd == BUILTIN_REL, "Встроенные")
                     .clicked()
                 {
-                    session.browser.navigate(BUILTIN_REL);
+                    gesture = RowGesture::Select;
                 }
             });
         }
@@ -2022,14 +2024,14 @@ fn tree_row_ui(
                     .selectable_label(cwd == FAVORITES_REL, "Избранное")
                     .clicked()
                 {
-                    session.browser.navigate(FAVORITES_REL);
+                    gesture = RowGesture::Select;
                 }
             });
             // Сохранённые поиски: клик применяет запрос и фильтр типов.
         }
         TreeRow::Search(i) => {
             let Some(saved) = session.browser.settings.saved_searches.get(*i).cloned() else {
-                return;
+                return RowGesture::None;
             };
             ui.horizontal(|ui| {
                 ui.add_space(18.0);
@@ -2044,11 +2046,7 @@ fn tree_row_ui(
                     .on_hover_text(format!("Поиск «{}»", saved.query))
                     .clicked()
                 {
-                    session.browser.selected = None;
-                    session.browser.selected_extra.clear();
-                    session.browser.search = saved.query;
-                    session.browser.filters.set_from_names(&saved.kinds);
-                    session.browser.listing = None;
+                    gesture = RowGesture::Select;
                 }
                 // Удаление сохранённого поиска.
                 if ui.small_button("×").clicked() {
@@ -2061,20 +2059,19 @@ fn tree_row_ui(
         // Избранные папки: клик — навигация, драг из сетки — цель переноса.
         TreeRow::Favorite(i) => {
             let Some(folder) = session.browser.settings.favorite_folders.get(*i).cloned() else {
-                return;
+                return RowGesture::None;
             };
             ui.horizontal(|ui| {
                 ui.add_space(18.0);
                 paint_folder_icon(ui);
                 ui.add_space(17.0);
-                let selected = session.browser.selection_contains_rel(&folder) || cwd == folder;
+                let selected = session.browser.selection_contains_rel(&folder) || (session.browser.tree_cursor.is_none() && cwd == folder);
                 let lbl = ui.add(
                     egui::Button::selectable(selected, last_seg(&folder))
                         .sense(Sense::click_and_drag()),
                 );
                 if lbl.clicked() {
-                    let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
-                    session.browser.tree_click(&folder, ctrl, shift);
+                    gesture = RowGesture::Select;
                 }
                 folder_drag_source(ui, session, &lbl, &folder);
                 folder_drop_target(ui, session, &lbl, &folder);
@@ -2090,11 +2087,12 @@ fn tree_row_ui(
 
         TreeRow::Directory { index, depth } => {
             let Some(d) = session.browser.tree_dirs.get(*index).cloned() else {
-                return;
+                return RowGesture::None;
             };
-            tree_directory_ui(ui, world, session, cwd, &d, *depth);
+            gesture = tree_directory_ui(ui, world, session, cwd, &d, *depth, *index);
         }
     }
+    gesture
 }
 
 fn tree_directory_ui(
@@ -2104,21 +2102,26 @@ fn tree_directory_ui(
     cwd: &str,
     d: &str,
     depth: usize,
-) {
+    index: usize,
+) -> RowGesture {
+    let mut gesture = RowGesture::None;
     let name = last_seg(d);
     ui.horizontal(|ui| {
         ui.add_space(depth as f32 * 14.0 + 2.0);
         // Треугольник раскрытия (рисован — глифы шрифта не гарантированы).
-        let (tri, tri_resp) = ui.allocate_exact_size(vec2(13.0, 16.0), Sense::click());
+        let has_children = session.browser.folder_has_children(index);
+        let sense = if has_children { Sense::click() } else { Sense::hover() };
+        let (tri, tri_resp) = ui.allocate_exact_size(vec2(13.0, 16.0), sense);
         #[cfg(test)]
         {
             session.browser.viewport_probe.last_triangle = Some((d.to_owned(), tri));
         }
-        paint_triangle(ui.painter(), tri, session.browser.expanded.contains(d));
-        if tri_resp.clicked() {
-            session.browser.tree_rows = None;
-            if !session.browser.expanded.remove(d) {
-                session.browser.expanded.insert(d.to_string());
+        if has_children {
+            paint_triangle(ui.painter(), tri, session.browser.expanded.contains(d));
+            if tri_resp.clicked() {
+                let open = !session.browser.expanded.contains(d);
+                session.browser.set_folder_open(d, open);
+                gesture = RowGesture::Focus;
             }
         }
         paint_folder_icon(ui);
@@ -2151,18 +2154,20 @@ fn tree_directory_ui(
                 }
             }
         } else {
-            let selected = session.browser.selection_contains_rel(d) || cwd == d;
+            let selected = session.browser.selection_contains_rel(d) || (session.browser.tree_cursor.is_none() && cwd == d);
             let lbl =
                 ui.add(egui::Button::selectable(selected, name).sense(Sense::click_and_drag()));
             if lbl.clicked() {
-                let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
-                session.browser.tree_click(d, ctrl, shift);
+                gesture = RowGesture::Select;
+            } else if lbl.drag_started() {
+                gesture = RowGesture::Focus;
             }
             folder_drag_source(ui, session, &lbl, d);
             folder_drop_target(ui, session, &lbl, d);
             folder_context_menu(&lbl, world, session, d);
         }
     });
+    gesture
 }
 
 /// Тайлы текущей папки: папки — навигация, файлы — по типу.

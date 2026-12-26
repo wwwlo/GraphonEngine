@@ -757,6 +757,10 @@ pub(crate) fn drop_payload(
     // этого же кадра (дерево рисуется раньше сетки).
     if let Some(dest) = session.browser.drop_folder.take() {
         egui::DragAndDrop::clear_payload(ui.ctx());
+        if let Some(rejected) = asset_drop_preview(ui.ctx()).filter(|p| p.target == AssetDropTarget::Folder && !p.valid) {
+            session.add_toast(crate::toast::Kind::Warn, rejected.action);
+            return;
+        }
         let rels = session.browser.file_drag_rels(&drag);
         if rels.is_empty() {
             session.add_toast(

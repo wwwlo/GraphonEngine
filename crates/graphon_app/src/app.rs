@@ -1874,6 +1874,7 @@ impl ApplicationHandler for App {
                 self.world.playing,
             );
             if consumed {
+                self.dispatch_focused_tree_shortcut(&event);
                 return;
             }
         }

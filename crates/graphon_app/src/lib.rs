@@ -48,6 +48,7 @@ mod navigation_candidates;
 pub mod navmesh_window;
 pub mod nla_editor;
 pub mod nvapi_perf;
+mod tree_controls;
 pub mod outliner;
 pub mod particles;
 pub mod photo;
