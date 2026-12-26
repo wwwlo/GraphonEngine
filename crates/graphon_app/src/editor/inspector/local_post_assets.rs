@@ -7,6 +7,7 @@ pub(super) fn controls(
     world: &mut World,
     session: &mut EditorSession,
     resources: &mut LocalPostResources,
+    volume: u64,
 ) -> bool {
     egui::CollapsingHeader::new("Ресурсы и пост-материалы").id_salt("volume_optical_inputs")
         .show(ui,|ui|{
@@ -15,7 +16,9 @@ pub(super) fn controls(
             ui.separator();
             ui.strong("Локальные пост-материалы");
             ui.weak("В каждой стадии: сцена, камера, затем активные зоны по приоритету. Вес зоны смешивает результат прохода с его входом.");
-            if let Some(edit)=camera_post::stack_ui(ui,world,&resources.post_stack,true) {
+            let owner = session.scene_of_entity(volume);
+            let editable = owner.is_some() && session.can_switch_active_scene(world) && !crate::editor::save_prompt::pending(session);
+            if let Some(edit) = ui.add_enabled_ui(editable, |ui| camera_post::stack_ui(ui, world, &resources.post_stack, true, (crate::post_stage_ui::sortable::owner(session, owner), volume))).inner {
                 dirty|=camera_post::apply_edit(ui,world,session,&mut resources.post_stack,edit).is_some();
             }
             dirty

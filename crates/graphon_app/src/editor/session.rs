@@ -342,6 +342,8 @@ pub struct EditorSession {
     pub active_scene: super::scenes::SceneHandle,
     /// Счётчик хендлов (монотонен внутри сессии/реестра).
     pub(crate) next_scene_handle: super::scenes::SceneHandle,
+    /// A complete scene replacement reuses handles; retained UI gestures must not.
+    pub(crate) scene_registry_generation: u64,
     /// Отложенное действие, ждущее решения модалки стража.
     pub pending_guard: Option<PendingGuard>,
     /// Страж Quit решён «Сохранить»/«Не сохранять» — главный цикл

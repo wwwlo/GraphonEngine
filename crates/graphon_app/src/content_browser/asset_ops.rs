@@ -1729,7 +1729,7 @@ pub(crate) fn new_shader_code(
         Ok(_) => log::info!("создан рукописный шейдер {rel}"),
         Err(e) => log::warn!("создан {rel}, но валидация не прошла: {e}"),
     }
-    session.browser.listing = None;
+    session.browser.invalidate_listing();
     session.browser.select_single(&rel);
     session.refs_dirty = true;
     rel
@@ -1846,7 +1846,7 @@ pub(crate) fn write_material_asset(
             );
         }
     }
-    session.browser.listing = None;
+    session.browser.invalidate_listing();
     session.browser.select_single(&rel);
     session.refs_dirty = true;
     rel
@@ -1920,7 +1920,7 @@ pub(crate) fn duplicate_material(
         Ok(_) => log::info!("дублирован материал {rel} → {new_rel}"),
         Err(e) => log::warn!("{new_rel} записан, но загрузка не прошла: {e}"),
     }
-    session.browser.listing = None;
+    session.browser.invalidate_listing();
     session.browser.select_single(&new_rel);
     session.refs_dirty = true;
     new_rel
@@ -2003,7 +2003,7 @@ pub(crate) fn new_shader_graph_asset(
     match load {
         Ok(()) => {
             log::info!("создан шейдер-граф {gsg_rel}");
-            session.browser.listing = None;
+            session.browser.invalidate_listing();
             session.browser.select_single(&gsg_rel);
             session.refs_dirty = true;
         }
@@ -2043,7 +2043,7 @@ pub(crate) fn new_scene_file(session: &mut EditorSession, dir: &str) {
         return;
     }
     crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::Scene);
-    session.browser.listing = None;
+    session.browser.invalidate_listing();
     log::info!("создана сцена: {rel}");
 }
 
@@ -2138,7 +2138,7 @@ pub(crate) fn new_deformable_file(
         .save(&path)?;
     }
     crate::asset_ids::ensure_uid(&path, meta);
-    session.browser.listing = None;
+    session.browser.invalidate_listing();
     log::info!("создан деформируемый ассет: {rel}");
     Ok(rel)
 }
@@ -2190,7 +2190,7 @@ pub(crate) fn new_curve_file(
         return;
     }
     crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::Curve);
-    session.browser.listing = None;
+    session.browser.invalidate_listing();
     log::info!("создана кривая: {rel}");
 }
 
@@ -2233,7 +2233,7 @@ pub(crate) fn new_nla_file(session: &mut EditorSession, dir: &str) {
         return;
     }
     crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::NlaComposition);
-    session.browser.listing = None;
+    session.browser.invalidate_listing();
     log::info!("создана NLA-композиция: {rel}");
 }
 
@@ -2278,7 +2278,7 @@ pub(crate) fn new_sequence_file(session: &mut EditorSession, dir: &str) {
         return;
     }
     crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::Sequence);
-    session.browser.listing = None;
+    session.browser.invalidate_listing();
     log::info!("создана последовательность: {rel}");
 }
 
@@ -2321,7 +2321,7 @@ pub(crate) fn new_machine_file(session: &mut EditorSession, dir: &str) {
         return;
     }
     crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::AnimMachine);
-    session.browser.listing = None;
+    session.browser.invalidate_listing();
     log::info!("создана анимационная машина: {rel}");
 }
 
@@ -2363,7 +2363,7 @@ pub(crate) fn new_input_map_file(session: &mut EditorSession, dir: &str) {
         return;
     }
     crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::InputMap);
-    session.browser.listing = None;
+    session.browser.invalidate_listing();
     log::info!("создана карта ввода: {rel}");
 }
 
@@ -2434,7 +2434,7 @@ pub(crate) fn asset_context_menu(
         if ui.button(if favorite { "Убрать из избранного" } else { "★ В избранное" }).clicked() {
             session.browser.settings.toggle_asset(rel);
             session.browser.settings.save();
-            session.browser.listing = None;
+            session.browser.invalidate_listing();
             ui.close();
         }
         selection_context_entries(ui, session, rel);

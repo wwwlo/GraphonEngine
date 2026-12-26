@@ -1,4 +1,6 @@
 //! The three color domains available to authored Post graphs.
+pub(crate) mod sortable;
+
 use crate::world::World;
 use graphon_render::shader_graph::{PostStage, SgKind, SgParamValue};
 use std::{collections::BTreeMap, path::Path};
@@ -134,3 +136,6 @@ pub(crate) fn parameter_edit(
         });
     edit
 }
+
+#[cfg(test)]
+pub(crate) mod pointer_tests;

@@ -397,7 +397,7 @@ fn hidden_texture_does_not_create_preview_work_and_lod_order_remains_complete() 
     let mut entries = h.session.browser.listing.as_deref().unwrap().to_vec();
     entries.extend([mesh, texture]);
     h.session.browser.listing = Some(entries.into());
-    h.session.browser.mesh_names.insert(
+    Arc::make_mut(&mut h.session.browser.mesh_names).insert(
         rel.into(),
         ["Tree_LOD0", "Tree_LOD1", "Rock"]
             .map(str::to_owned)
@@ -805,5 +805,189 @@ fn unified_tree_asset_browser_drag_into_only_keeps_invalid_destination_read_only
                 h.paint(vec![button(valid, false)], Modifiers::NONE);
             }
         }
+    });
+}
+
+#[test]
+fn hello_egui_async_listing_shows_loading_before_new_search_results() {
+    super::tests::sg22i_material_files::with_folder_tree_fixture(|| {
+        for d in 0..24 {
+            let path = PathBuf::from(ROOT).join(format!("batch{d:02}"));
+            std::fs::create_dir_all(&path).unwrap();
+            for f in 0..50 {
+                std::fs::write(path.join(format!("query{f:03}.geb")), []).unwrap();
+            }
+        }
+        let query = "batch19/query040";
+        let expected = ["batch19/query040.geb"];
+        for dock in [true, false] {
+            for zoom in [1.0, 2.0] {
+                let mut h = Harness::new(1, dock, zoom, ViewMode::List);
+                for _ in 0..4 { h.idle(); }
+                h.session.browser.set_search_str(query.into());
+                let start = Instant::now();
+                let first = h.idle();
+                let submit = start.elapsed();
+                assert!(h.session.browser.listing.is_none(),
+                    "recursive filesystem walk ran in the submit frame: {submit:?}");
+                assert!(label(&first, "Загрузка списка…").is_some());
+                let deadline = Instant::now() + std::time::Duration::from_secs(8);
+                while h.session.browser.listing.is_none() && Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    h.idle();
+                }
+                assert_eq!(h.session.browser.order, expected);
+                assert!(h.session.browser.viewport_probe.tiles <= 2);
+            }
+        }
+    });
+}
+
+/// The fixture redirects the entire editor working directory and restores it on drop.
+/// No files, settings or thumbnails in the user's project are modified.
+#[test]
+fn hello_egui_async_listing_error_retry_and_navigation_coalesce() {
+    super::tests::sg22i_material_files::with_folder_tree_fixture(|| {
+        for d in ["one", "two"] {
+            std::fs::create_dir_all(PathBuf::from(ROOT).join(d)).unwrap();
+            std::fs::write(PathBuf::from(ROOT).join(d).join("known.geb"), []).unwrap();
+        }
+        for dock in [true, false] {
+            for zoom in [1.0, 2.0] {
+                let mut h = Harness::new(1, dock, zoom, ViewMode::List);
+                for _ in 0..4 { h.idle(); }
+                h.session.browser.navigate("one");
+                h.idle(); // Request A
+                h.session.browser.navigate("two");
+                h.idle(); // Supersede A, even if its completion was already published
+                std::fs::write(PathBuf::from(ROOT).join("one/reloaded.geb"), []).unwrap();
+                h.session.browser.invalidate_asset("one/reloaded.geb");
+                h.session.browser.navigate("one");
+                h.idle(); // A again with different contents
+                let _ = wait_for_browser(&mut h, |b| b.listing.is_some());
+                assert_eq!(h.session.browser.order, ["one/known.geb", "one/reloaded.geb"]);
+                assert_eq!(h.session.browser.cwd, "one");
+                let ready = h.session.browser.listing.clone().unwrap();
+                for _ in 0..4 { h.idle(); }
+                assert!(Arc::ptr_eq(h.session.browser.listing.as_ref().unwrap(), &ready));
+
+                // Loading failure is a real filesystem error, not an empty folder.
+                std::fs::rename(ROOT, "missing-root").unwrap();
+                h.session.browser.invalidate();
+                let failed = wait_for_browser(&mut h, |b| b.listing_loader.error.is_some());
+                let retry = label(&failed, "Повторить").expect("visible Retry on failure");
+                assert!(h.session.browser.listing.is_none());
+                assert!(h.session.browser.order.is_empty());
+                std::fs::rename("missing-root", ROOT).unwrap();
+                for _ in 0..3 {
+                    h.idle();
+                    assert!(h.session.browser.listing_loader.error.is_some(), "no automatic retry loop");
+                }
+                h.click(retry, egui::Modifiers::NONE);
+                wait_for_browser(&mut h, |b| b.listing.is_some());
+                assert_eq!(h.session.browser.order, ["one/known.geb", "one/reloaded.geb"]);
+                std::fs::remove_file(PathBuf::from(ROOT).join("one/reloaded.geb")).unwrap();
+            }
+        }
+    });
+}
+
+fn wait_for_browser(h: &mut Harness, ready: impl Fn(&Browser) -> bool) -> egui::FullOutput {
+    let deadline = Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        let out = h.idle();
+        if ready(&h.session.browser) { return out; }
+        assert!(Instant::now() < deadline, "timed out waiting for browser state");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn hello_egui_async_listing_ab_real_frames() {
+    super::tests::sg22i_material_files::with_folder_tree_fixture(|| {
+        let root = Path::new(ROOT);
+        for d in 0..32 {
+            let path = root.join(format!("pack{d:02}"));
+            std::fs::create_dir_all(&path).unwrap();
+            for f in 0..64 {
+                std::fs::write(path.join(format!("asset{f:03}.geb")), []).unwrap();
+            }
+        }
+        // Each arm uses a fresh UI cache but the same warm OS file cache, same
+        // physical files and target, same view and egui frame. No renderer FPS claim.
+        let query = "pack12/asset014";
+        println!("ASYNC_LISTING_AB;pair;arm;submit_frame_us;ready_elapsed_us;steady_frame_us;matches");
+        for pair in 0..8 {
+            for asynchronous in if pair % 2 == 0 { [false, true] } else { [true, false] } {
+                let mut h = Harness::new(1, true, 1.0, ViewMode::List);
+                for _ in 0..4 { h.idle(); }
+                h.session.browser.set_search_str(query.into());
+                let started = Instant::now();
+                if !asynchronous {
+                    // Exact former cold search path: recursive search, directory tree,
+                    // snapshot publication, then painting through the same virtualized UI.
+                    let entries = search_all(root, query);
+                    walk_dirs(root, "", &mut h.session.browser.tree_dirs);
+                    h.session.browser.listing = Some(entries.into());
+                    h.session.browser.tile_slots = None;
+                    h.session.browser.tree_rows = None;
+                }
+                h.idle();
+                let submit = started.elapsed().as_micros();
+                if asynchronous {
+                    wait_for_browser(&mut h, |b| b.listing.is_some());
+                }
+                let visible = started.elapsed().as_micros();
+                let start = Instant::now();
+                for _ in 0..16 { h.idle(); }
+                let idle = start.elapsed().as_micros() / 16;
+                assert_eq!(h.session.browser.order, ["pack12/asset014.geb"]);
+                println!("ASYNC_LISTING_AB;{pair};{};{submit};{visible};{idle};1", if asynchronous {"async"} else {"sync"});
+            }
+        }
+    });
+}
+
+#[test]
+fn hello_egui_async_listing_hydrates_mesh_names_and_respects_hot_reload() {
+    super::tests::sg22i_material_files::with_folder_tree_fixture(|| {
+        let path = PathBuf::from(ROOT).join("scenes/model.gltf");
+        let meta = path.with_extension("gltf.meta");
+        let uid = b"uid: 12345\n";
+        std::fs::write(&meta, uid).unwrap();
+        let data = r#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":36,"uri":"positions.bin"}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,1]}],"meshes":[{"name":"old","primitives":[{"attributes":{"POSITION":0}}]}]}"#;
+        std::fs::write(&path, data).unwrap();
+        assert_eq!(std::fs::read(&meta).unwrap(), uid);
+        let mut h = Harness::new(1, true, 1.0, ViewMode::List);
+        // World::new -> scan_asset_bases deliberately backfills fingerprint,
+        // kind and timestamps *before* a browser task is ever submitted.
+        let initialized_meta = std::fs::read(&meta).unwrap();
+        assert_ne!(initialized_meta, uid);
+        assert_eq!(crate::asset_ids::read_meta(&path).unwrap().uid, 12345);
+        let scene = crate::scene::SceneData::empty();
+        for path in ["assets/scenes/first.ges", "assets/scenes/second.ges"] {
+            scene.save_ges(path, None).unwrap();
+        }
+        h.session.load_scene_from(&mut h.world, "assets/scenes/first.ges");
+        assert_eq!(h.session.scene_path, "assets/scenes/first.ges");
+        assert_eq!(std::fs::read(&meta).unwrap(), initialized_meta);
+        h.session.browser.set_search_str("model.gltf".into());
+        wait_for_browser(&mut h, |b| b.listing.is_some());
+        assert_eq!(h.session.browser.order, ["file:scenes/model.gltf#old"]);
+        // Cold request has its own generation. Even if its parser finishes after
+        // the watcher event, no stale submesh key or thumbnail job survives.
+        h.session.browser.invalidate_asset("scenes/model.gltf");
+        h.idle();
+        // This is the editor's actual scene-open path; no worker owns World or
+        // per-scene IDs, so swapping the scene while discovery is pending is safe.
+        h.session.load_scene_from(&mut h.world, "assets/scenes/second.ges");
+        assert_eq!(h.session.scene_path, "assets/scenes/second.ges");
+        std::fs::write(&path, data.replace("old", "new")).unwrap();
+        h.session.browser.invalidate_asset("scenes/model.gltf");
+        wait_for_browser(&mut h, |b| b.listing.is_some());
+        assert_eq!(h.session.browser.order, ["file:scenes/model.gltf#new"]);
+        assert_eq!(std::fs::read(&meta).unwrap(), initialized_meta);
+        assert_eq!(crate::asset_ids::read_meta(&path).unwrap().uid, 12345);
+        assert!(h.session.browser.thumb_executor.is_none());
     });
 }

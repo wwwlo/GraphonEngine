@@ -1,6 +1,6 @@
 //! Scene-global material stack. A row is a scene slot, never a stage-local parameter page.
 use super::{EditorSession, World};
-use crate::post_stage_ui::{hint, label, name_of, stage_of, choose_project_post, parameter_edit};
+use crate::post_stage_ui::{choose_project_post, hint, label, name_of, parameter_edit, stage_of};
 use graphon_render::shader_graph::PostStage;
 
 pub(super) fn controls(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
@@ -8,7 +8,7 @@ pub(super) fn controls(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
         .id_salt("scene_global_post_materials")
         .show(ui, |ui| {
             ui.weak("Список активной сцены, общий для её камер. Стадия задаётся в свойствах Post Graph.");
-            let editable = !world.playing && !session.sequence_editor.preview;
+            let editable = !world.playing && !session.sequence_editor.preview && !crate::editor::save_prompt::pending(session);
             ui.add_enabled_ui(editable, |ui| material_list(ui, world, session));
             if !editable {
                 ui.weak("Правка доступна после остановки Play или предпросмотра.");
@@ -25,6 +25,7 @@ fn material_list(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
         ));
     }
     let mut next = None;
+    let mut dropped = false;
     for stage in PostStage::ALL.into_iter().map(Some).chain([None]) {
         let slots: Vec<_> = (0..ids.len())
             .filter(|&i| stage_of(world, ids[i]) == stage)
@@ -37,48 +38,68 @@ fn material_list(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
         } else {
             ui.strong("Недоступны");
         }
-        for (row, &i) in slots.iter().enumerate() {
-            let uid = ids[i];
-            ui.push_id(("global_post", uid, i), |ui| {
-                ui.horizontal(|ui| {
-                    for (arrow, target, tooltip) in [
-                        (
-                            "↑",
-                            row.checked_sub(1).and_then(|r| slots.get(r)),
-                            "Раньше внутри стадии",
-                        ),
-                        ("↓", slots.get(row + 1), "Позже внутри стадии"),
-                    ] {
-                        if ui
-                            .add_enabled(
-                                stage.is_some() && target.is_some(),
-                                egui::Button::new(arrow).small(),
-                            )
-                            .on_hover_text(tooltip)
-                            .clicked()
-                        {
-                            if let Some(&j) = target {
-                                let mut after = ids.clone();
-                                after.swap(i, j);
-                                next = Some(after);
+        let moved = crate::post_stage_ui::sortable::show(
+            ui,
+            (
+                "global",
+                crate::post_stage_ui::sortable::owner(session, Some(session.active_scene())),
+                stage,
+            ),
+            &ids,
+            &slots,
+            stage.is_some(),
+            |slot| egui::Id::new(ids[slot]),
+            |ui, row, grip| {
+                let i = slots[row];
+                let uid = ids[i];
+                ui.push_id("global_post_row", |ui| {
+                    ui.horizontal(|ui| {
+                        grip.draw(ui);
+                        for (arrow, target, tooltip) in [
+                            (
+                                "↑",
+                                row.checked_sub(1).and_then(|r| slots.get(r)),
+                                "Раньше внутри стадии",
+                            ),
+                            ("↓", slots.get(row + 1), "Позже внутри стадии"),
+                        ] {
+                            if ui
+                                .add_enabled(
+                                    stage.is_some() && target.is_some(),
+                                    egui::Button::new(arrow).small(),
+                                )
+                                .on_hover_text(tooltip)
+                                .clicked()
+                            {
+                                if let Some(&j) = target {
+                                    let mut after = ids.clone();
+                                    after.swap(i, j);
+                                    next = Some(after);
+                                }
                             }
                         }
-                    }
-                    if ui
-                        .small_button("×")
-                        .on_hover_text("Убрать из сцены")
-                        .clicked()
-                    {
-                        let mut after = ids.clone();
-                        after.remove(i);
-                        next = Some(after);
-                    }
-                    let name = name_of(world, uid);
-                    ui.add(egui::Label::new(&name).truncate())
-                        .on_hover_text(world.shader_rel_of(uid).unwrap_or(name));
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Убрать из сцены")
+                            .clicked()
+                        {
+                            let mut after = ids.clone();
+                            after.remove(i);
+                            next = Some(after);
+                        }
+                        let name = name_of(world, uid);
+                        ui.add(egui::Label::new(&name).truncate())
+                            .on_hover_text(world.shader_rel_of(uid).unwrap_or(name));
+                    });
+                    parameter_controls(ui, world, session, uid);
                 });
-                parameter_controls(ui, world, session, uid);
-            });
+            },
+        );
+        if let Some(moved) = moved {
+            dropped = true;
+            let mut after = ids.clone();
+            moved.apply(&mut after, &slots);
+            next = Some(after);
         }
     }
     if let Some(index) = session.scene_index(session.active_scene()) {
@@ -88,7 +109,11 @@ fn material_list(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
         }
     }
     if let Some(after) = next {
-        session.push_post(world, after);
+        if dropped {
+            session.drop_post(world, after);
+        } else {
+            session.push_post(world, after);
+        }
     }
     if ui
         .add_enabled(

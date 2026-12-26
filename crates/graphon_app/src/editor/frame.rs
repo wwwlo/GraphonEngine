@@ -138,6 +138,7 @@ impl EditorUi {
                 scenes: Vec::new(),
                 active_scene: 0,
                 next_scene_handle: 1,
+                scene_registry_generation: 0,
                 pending_guard: None,
                 quit_confirmed: false,
                 recent_scenes: Vec::new(),

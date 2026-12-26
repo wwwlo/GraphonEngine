@@ -1113,6 +1113,7 @@ mod tests {
 
         // Контентная команда помечает грязным.
         session.push(Command::PostStack {
+            discrete: true,
             owner: session.active_scene(),
             before: vec![].into(),
             after: vec![7].into(),
@@ -1367,6 +1368,7 @@ mod tests {
         let active_a = session.active_scene();
 
         session.push(crate::editor::undo::Command::PostStack {
+            discrete: true,
             owner: session.active_scene(),
             before: vec![].into(),
             after: vec![7].into(),
@@ -1545,6 +1547,7 @@ mod tests {
         assert!(!session.is_dirty(), ".gsg — посторонний ассет");
         session.push(Command::Batch {
             cmds: vec![Command::PostStack {
+                discrete: true,
                 owner: session.active_scene(),
                 before: vec![].into(),
                 after: vec![3].into(),

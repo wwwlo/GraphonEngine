@@ -38,6 +38,10 @@ impl Panel {
     }
 
     fn frame(&mut self, events: Vec<Event>) -> Vec<(String, Rect)> {
+        self.frame_with_margin(events, 0.)
+    }
+
+    fn frame_with_margin(&mut self, events: Vec<Event>, edge_margin: f32) -> Vec<(String, Rect)> {
         let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(1600., 960.) / self.scale);
         self.time += 0.1;
         let mut input = egui::RawInput {
@@ -69,6 +73,7 @@ impl Panel {
                 let rect = Rect::from_min_size(t.pos, t.galley.size());
                 s.clip_rect
                     .intersect(screen)
+                    .shrink2(egui::vec2(0., edge_margin))
                     .expand(1.)
                     .contains_rect(rect)
                     .then(|| (t.galley.job.text.clone(), rect))
@@ -363,4 +368,112 @@ fn kuwahara_controls_scroll_click_and_undo_in_dock_float_at_both_scales() {
         panel.session.redo(&mut panel.world);
         assert!(panel.world.post.kuwahara.enabled);
     }}
+}
+
+#[test]
+fn sortable_hdr_pointer_commits_once_on_drop_in_dock_float_at_both_scales() {
+    for dock in [true, false] {
+        for scale in [1., 2.] {
+            let mut p = Panel::new(dock, scale);
+            p.click("Порядок HDR-эффектов", None);
+            // Drag from and to the interior of the actual clip. Near a scroll
+            // edge egui_dnd intentionally scrolls the target out from underneath
+            // the pointer, so fixed pre-drag coordinates no longer name that row.
+            let (start,target)=crate::post_stage_ui::pointer_tests::points("Цепочка Post Graph","Bloom: выборка HDR",1,true,|events|p.frame_with_margin(events,32.));
+            let button = |pos, pressed| Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            };
+            p.frame(vec![Event::PointerMoved(start)]);
+            p.frame(vec![button(start, true)]);
+            let mut observed = vec![];
+            for i in 1..=12 {
+                let pos = start.lerp(target, i as f32 / 12.);
+                let labels=p.frame(vec![Event::PointerMoved(pos)]);
+                let bloom_y = labels.iter().find(|(t,_)| t=="Bloom: выборка HDR").map(|(_,r)|r.center().y);
+                observed.push((pos, bloom_y));
+                assert_eq!(p.world.post.order, PostEffectOrder::default(), "preview is not an edit");
+            }
+            p.frame(vec![button(target, false)]);
+            assert_eq!(p.world.post.order.effects()[2], PostEffect::ShaderGraphs, "dock={dock} scale={scale}, order={:?}, pointer / Bloom center y: {observed:?}", p.world.post.order);
+            assert_eq!(p.session.undo.len(), 1);
+            let after = p.world.post.order;
+            p.session.undo(&mut p.world);
+            assert_eq!(p.world.post.order, PostEffectOrder::default());
+            p.session.redo(&mut p.world);
+            assert_eq!(p.world.post.order, after);
+        }
+    }
+}
+
+#[test]
+fn sortable_hdr_rejects_outside_escape_and_modal_during_drag() {
+    use crate::post_stage_ui::pointer_tests::button;
+    let mut p = Panel::new(false, 1.);
+    p.click("Порядок HDR-эффектов", None);
+    for mode in ["outside", "escape", "modal", "preview", "play", "replace", "stale"] {
+        let (start,target)=crate::post_stage_ui::pointer_tests::points("Цепочка Post Graph","Bloom: выборка HDR",1,true,|events|p.frame(events));
+        p.frame(vec![Event::PointerMoved(start)]);
+        p.frame(vec![button(start, true)]);
+        p.frame(vec![Event::PointerMoved(start + egui::vec2(0., 2.))]);
+        p.frame(vec![Event::PointerMoved(target)]);
+        let mut dest = target;
+        match mode {
+            "outside" => { dest = egui::pos2(760., 400.); p.frame(vec![Event::PointerMoved(dest)]); }
+            "escape" => { p.frame(vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]); }
+            "modal" => { p.session.pending_guard = Some(crate::editor::PendingGuard { action: crate::editor::GuardAction::Quit }); }
+            "preview" => { p.session.sequence_editor.preview = true; }
+            "play" => { p.world.playing = true; }
+            "replace" => {
+                let fresh = SceneData::empty();
+                p.world = World::from_scene(&fresh);
+                p.session.reset_scenes("post-order-test.ges".into(), &fresh, &p.world);
+            }
+            "stale" => { p.world.post.order.move_by(0,1); }
+            _ => unreachable!(),
+        }
+        p.frame(vec![]);
+        p.frame(vec![button(dest, false)]);
+        let mut expected = PostEffectOrder::default();
+        if mode == "stale" { expected.move_by(0,1); }
+        assert_eq!(p.world.post.order, expected, "{mode}");
+        p.world.post.order=PostEffectOrder::default();
+        assert!(p.session.undo.is_empty(), "{mode}");
+        p.session.pending_guard=None;
+        p.session.sequence_editor.preview=false;
+        p.world.playing=false;
+    }
+}
+
+#[test]
+fn sortable_global_persists_stage_order_and_separates_each_drop_in_history() {
+    use crate::post_stage_ui::pointer_tests::drag;
+    use graphon_render::shader_graph::{PostStage, SgKind, SgParamValue};
+    let mut p = Panel::new(true, 1.);
+    for (id, name, stage) in [
+        (11,"HDR A",PostStage::HdrStack),(12,"Temporal",PostStage::BeforeTaa),
+        (13,"HDR B",PostStage::HdrStack),(14,"HDR C",PostStage::HdrStack),
+    ] {
+        let mut g=graphon_render::ShaderGraph::code_shell(SgKind::Post);
+        g.name=name.into(); g.post_stage=stage;
+        p.world.shader_graphs.insert(id,g);
+        p.world.shader_graph_paths.insert(id,format!("qa/{id}.gsg"));
+        p.world.post_graph_uids.push(id);
+    }
+    p.world.post_sg_params.insert(11,[("gain".into(),SgParamValue::Scalar(0.7))].into_iter().collect());
+    p.session.active_scene_mut().source.post_graphs=["assets/qa/11.gsg","assets/qa/missing.gsg","assets/qa/12.gsg","assets/qa/13.gsg","assets/qa/14.gsg"].map(String::from).to_vec();
+    p.click("Глобальные пост-материалы",None);
+    let (from,to)=crate::post_stage_ui::pointer_tests::points("HDR A","HDR C",1,true,|events|p.frame(events));
+    drag(from,to,|events|p.frame(events));
+    assert_eq!(p.world.post_graph_uids,[13,12,14,11]);
+    assert_eq!(p.session.undo.len(),1);
+    let mut saved=SceneData::empty();
+    p.session.active_scene_mut().write_post_settings(&p.world,&mut saved);
+    assert_eq!(saved.post_graphs,["assets/qa/13.gsg","assets/qa/missing.gsg","assets/qa/12.gsg","assets/qa/14.gsg","assets/qa/11.gsg"]);
+    let (from,to)=crate::post_stage_ui::pointer_tests::points("HDR A","HDR B",1,false,|events|p.frame(events));
+    drag(from,to,|events|p.frame(events));
+    assert_eq!(p.world.post_graph_uids,[11,12,13,14]);
+    assert_eq!(p.session.undo.len(),2);
+    p.session.undo(&mut p.world);
+    assert_eq!(p.world.post_graph_uids,[13,12,14,11]);
+    assert_eq!(p.world.post_sg_params[&11]["gain"],SgParamValue::Scalar(0.7));
 }

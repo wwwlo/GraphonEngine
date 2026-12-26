@@ -498,7 +498,7 @@ pub(crate) fn inspect_post_volume(
 
     section_ui(ui,"postvol_settings","Локальный профиль",|ui|{
         dirty_overrides |= super::local_post_profile::controls(ui, world, before.id, &mut profile,&mut overrides);
-        dirty_overrides |= super::local_post_assets::controls(ui,world,session,&mut profile.resources);
+        dirty_overrides |= super::local_post_assets::controls(ui,world,session,&mut profile.resources,before.id);
     });
     let mut tags = before.tags.clone();
     let tags_dirty = tags_edit_section(ui, world, &mut tags);

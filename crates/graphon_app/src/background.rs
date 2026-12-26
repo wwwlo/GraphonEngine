@@ -110,6 +110,7 @@ struct Task {
     key: TaskKey,
     cancel: CancelToken,
     work: Work,
+    after_publish: Option<Box<dyn FnOnce() + Send>>,
 }
 
 #[derive(Default)]
@@ -166,7 +167,7 @@ impl BackgroundExecutor {
         F: FnOnce(CancelToken) -> T + Send + 'static,
         T: Any + Send,
     {
-        self.submit(key, work, false)
+        self.submit(key, work, false, None)
     }
 
     /// Заменить работу по ключу. Уже запущенная задача получает cancel token;
@@ -176,10 +177,23 @@ impl BackgroundExecutor {
         F: FnOnce(CancelToken) -> T + Send + 'static,
         T: Any + Send,
     {
-        self.submit(key, work, true)
+        self.submit(key, work, true, None)
     }
 
-    fn submit<F, T>(&self, key: TaskKey, work: F, replace: bool) -> Result<TaskId, SubmitError>
+    /// Unlike waking from inside the task, this notification cannot race ahead
+    /// of its result. Replaced queued tasks need no wakeup.
+    pub fn try_submit_latest_notifying<F, T>(
+        &self, key: TaskKey, work: F, after_publish: impl FnOnce() + Send + 'static,
+    ) -> Result<TaskId, SubmitError>
+    where
+        F: FnOnce(CancelToken) -> T + Send + 'static,
+        T: Any + Send,
+    {
+        self.submit(key, work, true, Some(Box::new(after_publish)))
+    }
+
+    fn submit<F, T>(&self, key: TaskKey, work: F, replace: bool,
+        after_publish: Option<Box<dyn FnOnce() + Send>>) -> Result<TaskId, SubmitError>
     where
         F: FnOnce(CancelToken) -> T + Send + 'static,
         T: Any + Send,
@@ -230,6 +244,7 @@ impl BackgroundExecutor {
             key,
             cancel: cancel.clone(),
             work: Box::new(move |cancel| Box::new(work(cancel))),
+            after_publish,
         });
         self.shared.wake.notify_one();
         Ok(id)
@@ -284,8 +299,16 @@ impl BackgroundExecutor {
     }
 }
 
-impl Drop for BackgroundExecutor {
-    fn drop(&mut self) {
+impl BackgroundExecutor {
+    /// UI-owned, read-only work can be disposed while a slow system call is still
+    /// outstanding. Cancel queued/running jobs; workers own their data until the OS
+    /// returns. Unlike ordinary Drop this deliberately does not join on the UI thread.
+    pub fn cancel_and_detach(&mut self) {
+        self.cancel_workers();
+        self.workers.clear();
+    }
+
+    fn cancel_workers(&mut self) {
         for (_, cancel) in self.active.lock().unwrap().values() {
             cancel.cancel();
         }
@@ -298,6 +321,12 @@ impl Drop for BackgroundExecutor {
             state.tasks.clear();
             self.shared.wake.notify_all();
         }
+    }
+}
+
+impl Drop for BackgroundExecutor {
+    fn drop(&mut self) {
+        self.cancel_workers();
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
@@ -327,6 +356,9 @@ fn worker_loop(shared: Arc<Shared>, result_tx: mpsc::Sender<(TaskId, TaskKey, Ta
         };
         if result_tx.send((task.id, task.key.clone(), result)).is_err() {
             return;
+        }
+        if !task.cancel.is_cancelled() {
+            if let Some(notify) = task.after_publish { notify(); }
         }
     }
 }

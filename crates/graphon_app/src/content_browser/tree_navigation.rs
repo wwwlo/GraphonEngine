@@ -212,7 +212,7 @@ impl Browser {
                     self.filters.set_from_names(&search.kinds);
                     self.selected = None;
                     self.selected_extra.clear();
-                    self.listing = None;
+                    self.invalidate_listing();
                 }
             }
             TreeRow::Root | TreeRow::Builtin | TreeRow::Favorites if activate => {

@@ -296,7 +296,7 @@ pub(crate) enum Command {
     },
     /// Правка пост-цепочки (SG7c): упорядоченные uid до/после (состав и
     /// порядок fullscreen-эффектов до тонмапа).
-    PostStack { owner: super::scenes::SceneHandle, before: PostStackState, after: PostStackState },
+    PostStack { owner: super::scenes::SceneHandle, before: PostStackState, after: PostStackState, discrete: bool },
     CameraPostStack {
         owner: super::scenes::SceneHandle,
         camera: u64,
@@ -2824,6 +2824,14 @@ impl EditorSession {
     }
 
     pub fn push_post(&mut self, world: &mut World, after: Vec<u64>) {
+        self.edit_post_stack(world, after, false);
+    }
+
+    pub(crate) fn drop_post(&mut self, world: &mut World, after: Vec<u64>) {
+        self.edit_post_stack(world, after, true);
+    }
+
+    fn edit_post_stack(&mut self, world: &mut World, after: Vec<u64>, discrete: bool) {
         if world.post_graph_uids == after {
             return;
         }
@@ -2836,7 +2844,7 @@ impl EditorSession {
         let owner = self.active_scene();
         self.mark_dirty();
         self.merge_push(
-            |c| matches!(c, Command::PostStack { owner: old, .. } if *old == owner),
+            |c| !discrete && matches!(c, Command::PostStack { owner: old, discrete: false, .. } if *old == owner),
             |c| {
                 if let Command::PostStack {
                     after: last_after, ..
@@ -2847,6 +2855,7 @@ impl EditorSession {
             },
             || Command::PostStack {
                 owner,
+                discrete,
                 before: before.clone(),
                 after: after.clone(),
             },

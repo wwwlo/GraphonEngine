@@ -60,7 +60,7 @@ pub(crate) fn params_ui(
             {
                 session.browser.settings.toggle_asset(&rel);
                 session.browser.settings.save();
-                session.browser.listing = None;
+                session.browser.invalidate_listing();
             }
         });
     });

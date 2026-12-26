@@ -15,6 +15,7 @@ pub(super) enum Edit {
     Choose,
     Clear,
     Move(usize, usize),
+    Sort(crate::post_stage_ui::sortable::Move, Vec<usize>),
     Remove(usize),
     Parameter {
         row: usize,
@@ -32,8 +33,9 @@ pub(super) fn controls(
     let Some(c) = world.cameras.iter().find(|c| c.id == camera) else {
         return;
     };
-    let editable =
-        session.can_switch_active_scene(world) && session.scene_of_entity(camera).is_some();
+    let editable = session.can_switch_active_scene(world)
+        && session.scene_of_entity(camera).is_some()
+        && !crate::editor::save_prompt::pending(session);
     let mut edit = None;
     egui::CollapsingHeader::new(egui::RichText::new("Пост-материалы камеры").strong())
         .id_salt(("camera_post_stack", camera))
@@ -45,7 +47,19 @@ pub(super) fn controls(
             }
             ui.add_enabled_ui(editable, |ui| {
                 ui.push_id(("camera_post", camera), |ui| {
-                    edit = stack_ui(ui, world, &c.post_stack, false);
+                    edit = stack_ui(
+                        ui,
+                        world,
+                        &c.post_stack,
+                        false,
+                        (
+                            crate::post_stage_ui::sortable::owner(
+                                session,
+                                session.scene_of_entity(camera),
+                            ),
+                            camera,
+                        ),
+                    );
                 });
             });
         });
@@ -53,12 +67,19 @@ pub(super) fn controls(
         return;
     };
     let mut next = c.post_stack.clone();
-    let Some(gesture) = apply_edit(ui, world, session, &mut next, edit) else {return;};
+    let Some(gesture) = apply_edit(ui, world, session, &mut next, edit) else {
+        return;
+    };
     session.edit_camera_post(world, camera, next, gesture);
 }
 
-pub(super) fn apply_edit(ui:&egui::Ui, world: &mut World, session: &mut EditorSession, next: &mut Vec<CameraPostEntry>, edit: Edit)
-    -> Option<Option<(usize,String,u64)>> {
+pub(super) fn apply_edit(
+    ui: &egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    next: &mut Vec<CameraPostEntry>,
+    edit: Edit,
+) -> Option<Option<(usize, String, u64)>> {
     let mut gesture = None;
     match edit {
         Edit::Clear => next.clear(),
@@ -66,6 +87,7 @@ pub(super) fn apply_edit(ui:&egui::Ui, world: &mut World, session: &mut EditorSe
             next.remove(i);
         }
         Edit::Move(i, j) => next.swap(i, j),
+        Edit::Sort(moved, slots) => moved.apply(next, &slots),
         Edit::Parameter { row, name, value } => {
             gesture = ui
                 .input(|i| i.pointer.press_start_time())
@@ -142,7 +164,13 @@ pub(super) fn load_entry(world: &mut World, path: &str) -> Result<CameraPostEntr
     })
 }
 
-pub(super) fn stack_ui(ui: &mut egui::Ui, world: &World, stack: &[CameraPostEntry], volume:bool) -> Option<Edit> {
+pub(super) fn stack_ui(
+    ui: &mut egui::Ui,
+    world: &World,
+    stack: &[CameraPostEntry],
+    volume: bool,
+    owner: (egui::Id, u64),
+) -> Option<Edit> {
     let resolved: Vec<_> = stack
         .iter()
         .map(|e| {
@@ -172,58 +200,74 @@ pub(super) fn stack_ui(ui: &mut egui::Ui, world: &World, stack: &[CameraPostEntr
                     .on_hover_text("Ссылки сохранены. Эти записи не исполняются.");
             }
         }
-        for (nth, &row) in rows.iter().enumerate() {
-            let entry = &stack[row];
-            let uid = resolved[row].0;
-            ui.push_id((row, entry.graph.uid, &entry.graph.path), |ui| {
-                ui.horizontal(|ui| {
-                    for (arrow, target, tooltip) in [
-                        (
-                            "↑",
-                            nth.checked_sub(1).and_then(|n| rows.get(n)),
-                            "Раньше внутри стадии",
-                        ),
-                        ("↓", rows.get(nth + 1), "Позже внутри стадии"),
-                    ] {
-                        if ui
-                            .add_enabled(
-                                stage.is_some() && target.is_some(),
-                                egui::Button::new(arrow).small(),
-                            )
-                            .on_hover_text(tooltip)
-                            .clicked()
-                        {
-                            if let Some(&j) = target {
-                                edit = Some(Edit::Move(row, j));
+        let moved = crate::post_stage_ui::sortable::show(
+            ui,
+            (owner, volume, stage),
+            stack,
+            &rows,
+            stage.is_some(),
+            |slot| {
+                let graph = &stack[slot].graph;
+                egui::Id::new((graph.uid, &graph.path))
+            },
+            |ui, nth, grip| {
+                let row = rows[nth];
+                let entry = &stack[row];
+                let uid = resolved[row].0;
+                ui.push_id("post_instance_row", |ui| {
+                    ui.horizontal(|ui| {
+                        grip.draw(ui);
+                        for (arrow, target, tooltip) in [
+                            (
+                                "↑",
+                                nth.checked_sub(1).and_then(|n| rows.get(n)),
+                                "Раньше внутри стадии",
+                            ),
+                            ("↓", rows.get(nth + 1), "Позже внутри стадии"),
+                        ] {
+                            if ui
+                                .add_enabled(
+                                    stage.is_some() && target.is_some(),
+                                    egui::Button::new(arrow).small(),
+                                )
+                                .on_hover_text(tooltip)
+                                .clicked()
+                            {
+                                if let Some(&j) = target {
+                                    edit = Some(Edit::Move(row, j));
+                                }
                             }
                         }
-                    }
-                    if ui
-                        .small_button("×")
-                        .on_hover_text("Убрать из этой камеры")
-                        .clicked()
-                    {
-                        edit = Some(Edit::Remove(row));
-                    }
-                    let name = uid.map(|id| name_of(world, id)).unwrap_or_else(|| {
-                        if entry.graph.path.is_empty() {
-                            format!("UID {}", entry.graph.uid)
-                        } else {
-                            entry.graph.path.clone()
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Убрать из этой камеры")
+                            .clicked()
+                        {
+                            edit = Some(Edit::Remove(row));
                         }
+                        let name = uid.map(|id| name_of(world, id)).unwrap_or_else(|| {
+                            if entry.graph.path.is_empty() {
+                                format!("UID {}", entry.graph.uid)
+                            } else {
+                                entry.graph.path.clone()
+                            }
+                        });
+                        let path = uid
+                            .and_then(|id| world.shader_rel_of(id))
+                            .unwrap_or_else(|| entry.graph.path.clone());
+                        ui.add(egui::Label::new(name).truncate())
+                            .on_hover_text(format!("{path}\nUID {}", entry.graph.uid));
                     });
-                    let path = uid
-                        .and_then(|id| world.shader_rel_of(id))
-                        .unwrap_or_else(|| entry.graph.path.clone());
-                    ui.add(egui::Label::new(name).truncate())
-                        .on_hover_text(format!("{path}\nUID {}", entry.graph.uid));
+                    if let Some((name, value)) =
+                        uid.and_then(|id| parameter_edit(ui, world, id, &entry.params))
+                    {
+                        edit = Some(Edit::Parameter { row, name, value });
+                    }
                 });
-                if let Some((name, value)) =
-                    uid.and_then(|id| parameter_edit(ui, world, id, &entry.params))
-                {
-                    edit = Some(Edit::Parameter { row, name, value });
-                }
-            });
+            },
+        );
+        if let Some(moved) = moved {
+            edit = Some(Edit::Sort(moved, rows));
         }
     }
     if ui
@@ -231,12 +275,24 @@ pub(super) fn stack_ui(ui: &mut egui::Ui, world: &World, stack: &[CameraPostEntr
             stack.len() < MAX_POST_STACK_ENTRIES,
             egui::Button::new("Добавить пост-материал…"),
         )
-        .on_disabled_hover_text(if volume {"Пост-стек зоны заполнен"} else {"Пост-стек камеры заполнен"})
+        .on_disabled_hover_text(if volume {
+            "Пост-стек зоны заполнен"
+        } else {
+            "Пост-стек камеры заполнен"
+        })
         .clicked()
     {
         edit = Some(Edit::Choose);
     }
-    if !stack.is_empty() && ui.small_button(if volume {"Очистить стек зоны"} else {"Очистить стек камеры"}).clicked() {
+    if !stack.is_empty()
+        && ui
+            .small_button(if volume {
+                "Очистить стек зоны"
+            } else {
+                "Очистить стек камеры"
+            })
+            .clicked()
+    {
         edit = Some(Edit::Clear);
     }
     edit

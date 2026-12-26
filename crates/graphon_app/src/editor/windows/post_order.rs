@@ -20,7 +20,8 @@ pub(super) fn controls(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
             ui.weak("Сохраняется в сцене. До HDR-стека: материалы «До TAA» → TAA → Motion Blur.");
             let editable = !world.playing && !session.sequence_editor.preview;
             let before = world.post.order;
-            let response = ui.add_enabled_ui(editable, |ui| edit_rows(ui, &mut world.post.order));
+            let editable = editable && !crate::editor::save_prompt::pending(session);
+            let response = ui.add_enabled_ui(editable, |ui| edit_rows(ui, &mut world.post.order, crate::post_stage_ui::sortable::owner(session, Some(session.active_scene()))));
             if response.inner {
                 // Post-only changes must not invalidate TAA/lighting history.
                 session.push(crate::editor::Command::PostOrder {
@@ -35,24 +36,38 @@ pub(super) fn controls(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
         });
 }
 
-fn edit_rows(ui: &mut egui::Ui, order: &mut PostEffectOrder) -> bool {
+fn edit_rows(ui: &mut egui::Ui, order: &mut PostEffectOrder, owner: egui::Id) -> bool {
     let effects = *order.effects();
     let mut changed = false;
-    for (index, effect) in effects.into_iter().enumerate() {
-        ui.push_id(effect.key(), |ui| {
-            ui.horizontal(|ui| {
-                let up = ui.add_enabled(index > 0, egui::Button::new("↑").small());
-                if up.on_hover_text("Переместить раньше").clicked() {
-                    changed |= order.move_by(index, -1);
-                }
-                let down =
-                    ui.add_enabled(index + 1 < effects.len(), egui::Button::new("↓").small());
-                if down.on_hover_text("Переместить позже").clicked() {
-                    changed |= order.move_by(index, 1);
-                }
-                ui.label(label(effect));
+    let slots = [0, 1, 2, 3, 4];
+    let moved = crate::post_stage_ui::sortable::show(
+        ui,
+        ("hdr", owner),
+        &effects,
+        &slots,
+        true,
+        |index| egui::Id::new(effects[index].key()),
+        |ui, index, grip| {
+            let effect = effects[index];
+            ui.push_id(effect.key(), |ui| {
+                ui.horizontal(|ui| {
+                    grip.draw(ui);
+                    let up = ui.add_enabled(index > 0, egui::Button::new("↑").small());
+                    if up.on_hover_text("Переместить раньше").clicked() {
+                        changed |= order.move_by(index, -1);
+                    }
+                    let down =
+                        ui.add_enabled(index + 1 < effects.len(), egui::Button::new("↓").small());
+                    if down.on_hover_text("Переместить позже").clicked() {
+                        changed |= order.move_by(index, 1);
+                    }
+                    ui.label(label(effect));
+                });
             });
-        });
+        },
+    );
+    if let Some(moved) = moved {
+        changed |= order.move_by(moved.from, moved.to as isize - moved.from as isize);
     }
     let reset = ui.add_enabled(
         *order != PostEffectOrder::default(),

@@ -178,7 +178,7 @@ impl TableDelegate for Details<'_> {
             self.session.browser.viewport_probe.detail_cells += 1;
         }
         if col == 0 {
-            let key = self.session.browser.order[i].clone();
+            let Some(key) = self.session.browser.order.get(i).cloned() else { return; };
             let id = egui::Id::new(("asset_details_row", ui.layer_id(), &key));
             let pinned = ui.interact(ui.max_rect(), id.with("name"), Sense::click_and_drag());
             let response = match self.metadata_hits.remove(&cell.row_nr) {

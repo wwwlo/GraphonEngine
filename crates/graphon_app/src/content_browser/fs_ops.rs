@@ -1110,7 +1110,7 @@ pub(crate) fn after_fs_change(world: &mut World, session: &mut EditorSession, ol
     world.rescan_assets();
     session.refs_dirty = true;
     session.browser.invalidate_asset(old_rel);
-    session.browser.tree_dirs.clear();
+    session.browser.invalidate_tree();
 }
 
 /// Дроп тайла на папку дерева: перенос файла + обновление избранных
@@ -1886,8 +1886,8 @@ pub(crate) fn new_folder(session: &mut EditorSession, dir: &str) {
             return;
         }
     };
-    session.browser.listing = None;
-    session.browser.tree_dirs.clear();
+    session.browser.invalidate_listing();
+    session.browser.invalidate_tree();
     session.browser.expanded.insert(dir.to_string());
     session.browser.editing = Some(rel.clone());
     session.browser.edit_buffer = last_seg(&rel).to_string();

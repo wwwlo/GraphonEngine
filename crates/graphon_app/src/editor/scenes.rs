@@ -102,6 +102,7 @@ impl EditorSession {
         self.scenes.clear();
         self.selected_scatter_field = None;
         self.scatter_staged_meshes.clear();
+        self.scene_registry_generation = self.scene_registry_generation.wrapping_add(1);
         self.next_scene_handle = 1;
         let handle = self.alloc_scene_handle();
         self.active_scene = handle;

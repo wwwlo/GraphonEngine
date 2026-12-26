@@ -575,14 +575,16 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
 /// classify по-прежнему отдаёт их Mesh: дроп-импорт и реимпорт по вотчеру
 /// диспатчатся по classify.
 pub fn scan_dir(root: &Path, rel: &str) -> Vec<AssetEntry> {
-    let Ok(dir) = fs_ops::checked_rel(root, rel, true) else {
-        return Vec::new();
-    };
-    let Ok(read) = std::fs::read_dir(&dir) else {
-        return Vec::new();
-    };
+    scan_dir_checked(root, rel, &|| true).unwrap_or_default()
+}
+
+fn scan_dir_checked(root: &Path, rel: &str, current: &impl Fn() -> bool) -> Result<Vec<AssetEntry>, String> {
+    let dir = fs_ops::checked_rel(root, rel, true)?;
+    let read = std::fs::read_dir(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let (mut folders, mut files) = (Vec::new(), Vec::new());
-    for e in read.flatten() {
+    for e in read {
+        if !current() { return Err("Отменено".into()); }
+        let e = e.map_err(|error| format!("{}: {error}", dir.display()))?;
         let Some(safe_meta) = crate::asset_ids::asset_scan_metadata(&e.path()) else {
             continue;
         };
@@ -611,7 +613,7 @@ pub fn scan_dir(root: &Path, rel: &str) -> Vec<AssetEntry> {
     folders.sort_by(by_name);
     files.sort_by(by_name);
     folders.extend(files);
-    folders
+    Ok(folders)
 }
 
 /// Shared traversal for tree, favorites and search. scan_dir validates
@@ -660,13 +662,17 @@ pub fn search_all(root: &Path, query: &str) -> Vec<AssetEntry> {
             out.push(entry);
         }
     });
+    sort_search_results(&mut out);
+    out
+}
+
+fn sort_search_results(out: &mut [AssetEntry]) {
     out.sort_by(|a, b| {
         (a.kind != AssetKind::Folder)
             .cmp(&(b.kind != AssetKind::Folder))
             .then_with(|| a.rel.to_lowercase().cmp(&b.rel.to_lowercase()))
             .then_with(|| a.rel.cmp(&b.rel))
     });
-    out
 }
 
 /// Родительский путь rel-строки ("" у корневых).
@@ -692,6 +698,7 @@ mod viewport_tests;
 use viewport::{TileSlot, TreeRow};
 mod fs_ops;
 mod navigation;
+mod listing_async;
 mod reveal;
 pub(crate) use folder_ui::*;
 use navigation::*;
@@ -768,6 +775,7 @@ pub struct Browser {
     expanded: HashSet<String>,
     /// Неизменяемый снимок папки/поиска (None — пересканировать).
     listing: Option<Arc<[AssetEntry]>>,
+    listing_loader: listing_async::ListingLoader,
     /// Поиск по всему дереву (непустой — сетка показывает его результаты).
     search: String,
     /// Подсветка выбранного тайла (ключ = rel файла или ключ меша) — якорь
@@ -794,7 +802,7 @@ pub struct Browser {
     shortcuts: Vec<BrowserShortcut>,
     /// Кэш имён мешей glTF-файлов (rel → имена; пустой вектор — файл не
     /// читается, тайл один на файл).
-    mesh_names: HashMap<String, Vec<String>>,
+    mesh_names: Arc<HashMap<String, Vec<String>>>,
     /// Раскрытые LOD-группы меш-файлов (49b-UI): ключ «rel#base». По
     /// умолчанию группа `<base>_LOD0..n` свёрнута — в сетке видна только
     /// голова `_LOD0`, стрелка у её тайла тоглит раскрытие.
@@ -940,7 +948,7 @@ impl Browser {
             self.selected_extra.clear();
         }
         self.search = s;
-        self.listing = None;
+        self.invalidate_listing();
     }
 
     /// Раскрытые узлы дерева — сортированный список (HashSet сам по себе
@@ -1022,17 +1030,17 @@ impl Browser {
 
     /// Полная инвалидация кэшей (кнопка «Обновить», импорт, вотчер).
     pub fn invalidate(&mut self) {
-        self.listing = None;
-        self.mesh_names.clear();
-        self.tree_dirs.clear();
+        self.invalidate_listing();
+        self.mesh_names = Arc::default();
+        self.invalidate_tree();
     }
 
     /// Точечная инвалидация одного ассета (вотчер, этап 15d): листинг,
     /// кэш имён мешей и превью файла — ключи превью мешей начинаются с
     /// «file:{rel}».
     pub fn invalidate_asset(&mut self, rel: &str) {
-        self.listing = None;
-        self.mesh_names.remove(rel);
+        self.invalidate_listing();
+        if self.mesh_names.contains_key(rel) { Arc::make_mut(&mut self.mesh_names).remove(rel); }
         if self
             .params_tex
             .as_ref()
@@ -1108,8 +1116,8 @@ impl Browser {
                 });
             }
         }
-        self.listing = None;
-        self.tree_dirs.clear();
+        self.invalidate_listing();
+        self.invalidate_tree();
         // Выделение: ключи «file:rel», «file:rel#имя» и голый rel папки.
         let hit = |key: &str| -> bool {
             let k = key.strip_prefix("file:").unwrap_or(key);
@@ -1127,65 +1135,31 @@ impl Browser {
         fav_changed
     }
 
-    /// Готовый листинг для сетки: поиск по дереву, «Избранное» либо
-    /// текущая папка (с фильтром типов, этап 15e).
-    fn ensure_listing(&mut self) {
-        if self.listing.is_some() {
-            return;
-        }
-        let root = PathBuf::from(ROOT);
-        self.recover_location_in(&root);
-        let entries = if !self.search.trim().is_empty() {
-            search_all(&root, self.search.trim())
-        } else if self.cwd == BUILTIN_REL {
-            Vec::new()
-        } else if self.cwd == FAVORITES_REL {
-            let mut all = Vec::new();
-            walk_files(&root, "", &mut all);
-            all.retain(|e| self.settings.favorite_assets.contains(&e.rel));
-            all
-        } else {
-            scan_dir(&root, &self.cwd)
-        };
-        self.finish_listing(&root, entries);
-    }
-
-    fn finish_listing(&mut self, root: &Path, mut entries: Vec<AssetEntry>) {
-        self.tile_slots = None;
-        self.tree_rows = None;
-        if self.tree_dirs.is_empty() {
-            walk_dirs(root, "", &mut self.tree_dirs);
-        }
-        if self.cwd != BUILTIN_REL || !self.search.trim().is_empty() {
-            entries.retain(|e| self.filters.allows(e.kind));
-        }
-        self.listing = Some(entries.into());
-    }
-
-    /// Имена мешей файла (лениво, с кэшем). Пустой вектор — файл не
-    /// разобран (сетка покажет один тайл на файл). .blend раскрывается по
-    /// мешам ТОЛЬКО из свежего кэша конверсии: без кэша — один тайл (первый
-    /// меш), конверсия в отрисовке UI не запускается — она бывает при
-    /// импорте или первом спавне, после чего тайлы появляются. NB: сетка
-    /// .blend не показывает (scan_dir скрывает источник) — ветка осталась
-    /// для ручных листингов и тестов.
-    fn mesh_names(&mut self, rel: &str) -> Vec<String> {
-        self.mesh_names_in(Path::new(ROOT), rel)
-    }
-
-    fn mesh_names_in(&mut self, root: &Path, rel: &str) -> Vec<String> {
-        if !self.mesh_names.contains_key(rel) {
-            let path = root.join(rel);
-            let names = if is_blend(&path) {
-                crate::blend::fresh_runtime_glb(&path)
-                    .map(|glb| read_visual_mesh_names(&glb))
-                    .unwrap_or_default()
-            } else {
-                read_mesh_names(&path)
-            };
-            self.mesh_names.insert(rel.to_string(), names);
-        }
+    /// Painting reads the snapshot only. Native GEM has a single tile and
+    /// does not require opening its vertex/index data to discover submeshes.
+    fn mesh_names(&self, rel: &str) -> Vec<String> {
         self.mesh_names.get(rel).cloned().unwrap_or_default()
+    }
+
+    /// Explicit Show in Browser requires an immediate, verified submesh target.
+    /// This path reads only that selected source file; it never imports or cooks geometry.
+    fn mesh_names_in(&mut self, root: &Path, rel: &str) -> Vec<String> {
+        if Self::needs_mesh_names(rel) && !self.mesh_names.contains_key(rel) {
+            let names = Self::read_browser_mesh_names(root, rel);
+            Arc::make_mut(&mut self.mesh_names).insert(rel.to_owned(), names);
+        }
+        self.mesh_names(rel)
+    }
+
+    fn needs_mesh_names(rel: &str) -> bool {
+        Path::new(rel).extension().and_then(|ext| ext.to_str()).is_some_and(|ext|
+            ext.eq_ignore_ascii_case("gltf") || ext.eq_ignore_ascii_case("glb"))
+    }
+
+    fn read_browser_mesh_names(root: &Path, rel: &str) -> Vec<String> {
+        // Recheck the directory policy at access, not just at enumeration.
+        let Ok(path) = fs_ops::checked_rel(root, rel, false) else { return Vec::new(); };
+        read_mesh_names(&path)
     }
 
     /// Одиночный выбор: ключ — новый якорь, мультиселект сбрасывается
@@ -1451,7 +1425,6 @@ pub fn browser_docked_ui(
         out.shown
     });
     if let Some(rect) = rect {
-        session.browser.ensure_listing();
         browser_drop_zone_ui(ui, rect.top(), session);
         rename_popup(ui, world, session);
         delete_popup(ui, world, session);
@@ -1475,7 +1448,6 @@ pub fn browser_float_ui(
     if ui.current_pass_index() == 0 {
         session.browser.poll_thumbs();
     }
-    session.browser.ensure_listing();
     const CB_TITLE: &str = "Ассеты";
     let saved = session.float_rect_of(CB_TITLE);
     let out = crate::editor::floating_window_ui(
@@ -1550,7 +1522,6 @@ fn browser_body_ui(
     if session.browser.scroll_to_selection && !session.browser.docked {
         ui.ctx().move_to_top(ui.layer_id());
     }
-    session.browser.ensure_listing();
     session.browser.begin_browser_input(ui);
     process_shortcuts(world, session);
     ui.horizontal_wrapped(|ui| {
@@ -1572,7 +1543,7 @@ fn browser_body_ui(
         if search.changed() {
             session.browser.selected = None;
             session.browser.selected_extra.clear();
-            session.browser.listing = None;
+            session.browser.invalidate_listing();
         }
         // Сохранить поиск (этап 15e) — активен при непустой строке.
         if !session.browser.search.trim().is_empty()
@@ -1623,7 +1594,7 @@ fn browser_body_ui(
                 }
                 session.browser.selected = None;
                 session.browser.selected_extra.clear();
-                session.browser.listing = None;
+                session.browser.invalidate_listing();
             }
         }
         ui.separator();
@@ -1668,6 +1639,7 @@ fn browser_body_ui(
             });
     }
 
+    session.browser.tick_listing(ui.ctx());
     // Дерево слева, сетка — всё остальное.
     egui::Panel::left("content_browser_tree")
         .resizable(true)
@@ -1684,6 +1656,7 @@ fn browser_body_ui(
         });
 
     egui::CentralPanel::no_frame().show(ui, |ui| {
+        if session.browser.listing_status_ui(ui) { return; }
         let search_active = !session.browser.search.trim().is_empty();
         let cwd = session.browser.cwd.clone();
         let allow_background = !search_active && cwd != BUILTIN_REL && cwd != FAVORITES_REL;
@@ -2051,8 +2024,9 @@ fn tree_row_ui(
                 // Удаление сохранённого поиска.
                 if ui.small_button("×").clicked() {
                     session.browser.settings.remove_search(&saved.name);
+                    session.browser.tree_rows = None;
                     session.browser.settings.save();
-                    session.browser.listing = None;
+                    session.browser.invalidate_listing();
                 }
             });
         }
@@ -2079,8 +2053,9 @@ fn tree_row_ui(
                 // Убрать из избранного.
                 if ui.small_button("×").clicked() {
                     session.browser.settings.toggle_folder(&folder);
+                    session.browser.tree_rows = None;
                     session.browser.settings.save();
-                    session.browser.listing = None;
+                    session.browser.invalidate_listing();
                 }
             });
         }

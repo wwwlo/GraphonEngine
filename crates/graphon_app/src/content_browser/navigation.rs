@@ -18,7 +18,7 @@ pub(super) fn navigable(root: &Path, rel: &str) -> bool {
     virtual_location(rel) || fs_ops::checked_rel(root, rel, true).is_ok_and(|path| path.is_dir())
 }
 
-fn nearest_location(root: &Path, rel: &str) -> String {
+pub(super) fn nearest_location(root: &Path, rel: &str) -> String {
     if navigable(root, rel) {
         return rel.to_string();
     }
@@ -160,11 +160,11 @@ impl Browser {
         self.selected = None;
         self.selected_extra.clear();
         self.search.clear();
-        self.listing = None;
+        self.invalidate_listing();
         if !virtual_location(rel) {
             let mut ancestor = rel;
             while !ancestor.is_empty() {
-                self.expanded.insert(ancestor.to_string());
+                if self.expanded.insert(ancestor.to_string()) { self.tree_rows = None; }
                 ancestor = parent_of(ancestor);
             }
         }
@@ -192,12 +192,9 @@ impl Browser {
         self.set_location(&rel);
     }
 
-    pub(super) fn recover_location_in(&mut self, root: &Path) {
-        if !navigable(root, &self.cwd) {
-            let fallback = nearest_location(root, &self.cwd);
-            self.navigation.visit(&self.cwd, &fallback);
-            self.set_location(&fallback);
-        }
+    pub(super) fn recover_scanned_location(&mut self, rel: &str) {
+        self.navigation.visit(&self.cwd, rel);
+        self.set_location(rel);
     }
 
     pub(super) fn navigate_history(&mut self, root: &Path, forward: bool) -> bool {

@@ -432,3 +432,38 @@ fn cached_object_schema_resets_visible_override_and_follows_undo_at_both_scales(
         }
     }
 }
+
+#[test]
+fn sortable_camera_and_volume_preserve_duplicate_graph_instances_and_undo() {
+    use crate::post_stage_ui::pointer_tests::drag;
+    for volume in [false, true] {
+        let mut p = Panel::new(!volume, if volume { 2. } else { 1. });
+        let mut graph = graphon_render::ShaderGraph::code_shell(SgKind::Post);
+        graph.name = "Repeated".into();
+        p.world.shader_graphs.insert(11, graph.clone());
+        graph.name = "Tail".into();
+        p.world.shader_graphs.insert(12, graph);
+        for id in [11,12] { p.world.shader_graph_paths.insert(id,format!("qa/{id}.gsg")); }
+        let stack = vec![entry(11, 0.1), entry(11, 0.9), entry(12, 0.4)];
+        p.world.cameras[0].post_stack = stack.clone();
+        if volume {
+            p.session.add_post_volume(&mut p.world,(0.,0.));
+            p.session.select_entity_slot(&p.world, EntitySlot::PostVolume(0));
+            p.world.post_volumes[0].profile.resources.post_stack=stack.clone();
+            p.click("Ресурсы и пост-материалы",None);
+        }
+        let before_undo = p.session.undo.len();
+        // Bring the entire three-row group into the visible clip.
+        p.reveal("Tail", Some("↓"));
+        let (from,to)=crate::post_stage_ui::pointer_tests::points("Repeated","Tail",2,true,|events|p.frame(events));
+        drag(from,to,|events|p.frame(events));
+        let current = |w: &World| if volume {w.post_volumes[0].profile.resources.post_stack.clone()} else {w.cameras[0].post_stack.clone()};
+        assert_eq!(current(&p.world),[stack[1].clone(),stack[2].clone(),stack[0].clone()],"volume={volume}");
+        assert_eq!(p.session.undo.len(),before_undo+1);
+        if volume { assert_eq!(p.world.cameras[0].post_stack,stack); }
+        p.session.undo(&mut p.world);
+        assert_eq!(current(&p.world),stack);
+        p.session.redo(&mut p.world);
+        assert_eq!(current(&p.world)[2],stack[0]);
+    }
+}

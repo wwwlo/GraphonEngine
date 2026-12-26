@@ -892,10 +892,7 @@ fn lod_groups_collapsed_by_default() {
     ] {
         let mut session = crate::editor::test_session();
         session.browser.view = mode;
-        session
-            .browser
-            .mesh_names
-            .insert(rel.to_string(), names.clone());
+        Arc::make_mut(&mut session.browser.mesh_names).insert(rel.to_string(), names.clone());
         let mut world = crate::world::World::new();
         let ctx = egui::Context::default();
         let run = |session: &mut crate::editor::EditorSession,
@@ -2470,88 +2467,51 @@ pub(crate) mod sg22i_material_files {
 /// проверки id_of, и превью чужих мешей не появлялось никогда.
 #[test]
 fn mesh_tile_lazy_loads_asset_for_preview() {
-    // Чтение assets/ требует cwd корня репозитория. Тот же замок, что у
-    // with_cwd (sg22i), плюс восстановление prev — без него CWD утекал
-    // процессу (фикстуры поздних тестов падали в реальный assets/).
-    struct RestoreCwd(std::path::PathBuf);
-    impl Drop for RestoreCwd {
-        fn drop(&mut self) {
-            let _ = std::env::set_current_dir(&self.0);
+    let meshes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/meshes");
+    sg22i_material_files::with_folder_tree_fixture(|| {
+        // Use the real listing -> submesh discovery -> visible tile path, rather
+        // than injecting unhydrated entries directly into the painter.
+        std::fs::create_dir_all("assets/meshes").unwrap();
+        for name in ["crystal.gltf", "crystal.bin"] {
+            std::fs::copy(meshes.join(name), Path::new("assets/meshes").join(name)).unwrap();
         }
-    }
-    let _serial = sg22i_material_files::CWD_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let prev = std::env::current_dir().unwrap();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    std::env::set_current_dir(&root).expect("cwd корня репозитория");
-    let _restore = RestoreCwd(prev);
-
-    let previews: PreviewStore =
-        std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
-    let mut session = crate::editor::test_session();
-    session.browser.view = ViewMode::LargeIcons;
-    let mut world = crate::world::World::new();
-    let key = "file:meshes/crystal.gltf#Crystal";
-    assert!(
-        world.meshes.id_of(key).is_none(),
-        "предусловие: демо-библиотека без файловых мешей"
-    );
-
-    let entries = vec![AssetEntry::new(
-        "crystal.gltf".into(),
-        "meshes/crystal.gltf".into(),
-        AssetKind::Mesh,
-        None,
-    )];
-    let ctx = egui::Context::default();
-    let run = |world: &mut crate::world::World, session: &mut crate::editor::EditorSession| {
-        let mut raw = egui::RawInput::default();
-        raw.screen_rect = Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(600.0, 400.0),
-        ));
-        let mut full = ctx.run_ui(raw, |ui| {
-            egui::CentralPanel::default().show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            listing_tiles(ui, world, session, &previews, &entries, false, "meshes");
-                        });
-                    });
+        let previews = PreviewStore::default();
+        let mut session = crate::editor::test_session();
+        session.browser.open = true;
+        session.browser.docked = true;
+        session.browser.params_open = false;
+        session.browser.dock_height = Some(480.0);
+        session.browser.view = ViewMode::LargeIcons;
+        session.browser.set_search_str("meshes/crystal.gltf".into());
+        let mut world = World::new();
+        let key = "file:meshes/crystal.gltf#Crystal";
+        assert!(world.meshes.id_of(key).is_none());
+        let ctx = egui::Context::default();
+        let run = |world: &mut World, session: &mut EditorSession| {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 900.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                let dock = browser_docked_ui(ui, world, session, &previews);
+                browser_float_ui(ui, world, session, &previews, dock);
             });
-        });
-        full.textures_delta.clear();
-    };
+            out.textures_delta.clear();
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while world.meshes.id_of(key).is_none() && std::time::Instant::now() < deadline {
+            run(&mut world, &mut session);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(world.meshes.id_of(key).is_some(), "visible file mesh loaded for preview");
+        let count = |s: &EditorSession| s.browser.preview_requests.iter()
+            .filter(|(_, requested)| requested == key).count();
+        let before = count(&session);
+        assert!(before > 0, "renderer received a preview request");
+        run(&mut world, &mut session);
+        assert_eq!(count(&session), before + 1, "retry once while preview is absent");
+    });
 
-    run(&mut world, &mut session);
-    assert!(
-        world.meshes.id_of(key).is_some(),
-        "ассет догружен в библиотеку для превью"
-    );
-    assert!(
-        session
-            .browser
-            .preview_requests
-            .iter()
-            .any(|(_, k)| k == key),
-        "запрос превью ушёл в очередь кадра"
-    );
-    // Рендер-поток берёт ≤2 запроса из кадра и теряет остаток — тайл
-    // обязан слать запрос повторно, пока результата нет в store (в тесте
-    // store пуст, очередь не дрейнится — повтор копит ту же пару).
-    run(&mut world, &mut session);
-    assert_eq!(
-        session
-            .browser
-            .preview_requests
-            .iter()
-            .filter(|(_, k)| k == key)
-            .count(),
-        2,
-        "повторный кадр шлёт запрос снова (retry до появления результата)"
-    );
 }
 
 #[test]
@@ -2831,7 +2791,7 @@ fn reveal_asset_keeps_navigation_and_unrelated_filters() {
     assert!(browser.expanded.contains("pack"));
     assert_eq!(browser.cwd, "pack/sub");
     assert_eq!(browser.listing.as_ref().unwrap().len(), 2);
-    browser.mesh_names.insert(
+    Arc::make_mut(&mut browser.mesh_names).insert(
         "pack/sub/tree.glb".into(),
         vec!["Tree_LOD0".into(), "Tree_LOD1".into()],
     );

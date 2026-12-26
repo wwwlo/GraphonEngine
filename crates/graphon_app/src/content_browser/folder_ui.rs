@@ -323,8 +323,9 @@ pub(crate) fn folder_context_menu(
             .clicked()
         {
             session.browser.settings.toggle_folder(rel);
+            session.browser.tree_rows = None;
             session.browser.settings.save();
-            session.browser.listing = None;
+            session.browser.invalidate_listing();
             ui.close();
         }
         if ui.button("Новая папка").clicked() {
