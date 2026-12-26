@@ -176,6 +176,21 @@ pub fn asset_drag_overlay(ctx: &egui::Context, world: &World, session: &EditorSe
     }
 }
 
+/// The browser can dock at any edge or share a tab with the scene. The
+/// preview and release must consult the *same* visible scene rectangle.
+fn scene_drop_rect(ctx: &egui::Context, session: &EditorSession) -> Rect {
+    if let Some([x, y, w, h]) = session.ui_hole_px {
+        if w <= 0.0 || h <= 0.0 { return Rect::NOTHING; }
+        let ppp = ctx.pixels_per_point();
+        return Rect::from_min_size(Pos2::new(x/ppp, y/ppp), egui::vec2(w/ppp, h/ppp));
+    }
+    // Before the first workspace frame (and in isolated panel hosts) use
+    // the old free-area rule. A hidden scene is explicitly zero, not None.
+    let mut rect = ctx.viewport_rect();
+    if let Some(y) = session.browser.panel_top { rect.max.y = rect.max.y.min(y); }
+    rect
+}
+
 /// Preview свободного viewport: вычисляется только над рабочей областью,
 /// не накрытой доками или плавающими окнами.
 fn viewport_asset_drop_preview(
@@ -185,9 +200,7 @@ fn viewport_asset_drop_preview(
     drag: &DragAsset,
     pointer: Pos2,
 ) -> Option<AssetDropPreview> {
-    let screen = ctx.viewport_rect();
-    let bottom = session.browser.panel_top.unwrap_or(screen.bottom());
-    let rect = Rect::from_min_max(screen.min, Pos2::new(screen.max.x, bottom));
+    let rect = scene_drop_rect(ctx, session);
     if !rect.contains(pointer)
         || session.ui_rects.iter().any(|ui| ui.contains(pointer))
         || crate::editor::pointer_over_egui_area_for_dnd(ctx, pointer)
@@ -819,7 +832,7 @@ pub(crate) fn drop_payload(
         egui::DragAndDrop::clear_payload(ui.ctx());
         return;
     }
-    let over_viewport = session.browser.panel_top.is_none_or(|top| pos.y < top)
+    let over_viewport = scene_drop_rect(ui.ctx(), session).contains(pos)
         && !session.ui_rects.iter().any(|rect| rect.contains(pos))
         && !crate::editor::pointer_over_egui_area_for_dnd(ui.ctx(), pos);
     if !over_viewport {
@@ -2561,4 +2574,92 @@ pub(crate) fn asset_context_menu(
             ui.close();
         }
     });
+}
+
+#[cfg(test)]
+mod tiled_viewport_tests {
+    use super::*;
+
+    #[test]
+    fn side_docked_browser_uses_actual_scene_for_preview_and_drop_at_both_scales() {
+        for ppp in [1.0, 2.0] {
+            let ctx = egui::Context::default();
+            let mut session = crate::editor::test_session();
+            let mut world = World::new();
+            let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 720.0));
+            let scene = Rect::from_min_size(egui::pos2(280.0, 100.0), egui::vec2(700.0, 550.0));
+            let drag = DragAsset {
+                key: "assets/audio/drop.ogg".into(),
+                rel: "audio/drop.ogg".into(),
+                label: "drop".into(),
+                kind: AssetKind::Sound,
+            };
+            let mut raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            raw.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(ppp);
+            let mut frame = ctx.run_ui(raw, |ui| {
+                session.browser.panel_top = Some(72.0); // browser moved to left, above scene center
+                session.browser.win_px = (screen.width() * ppp, screen.height() * ppp);
+                session.ui_hole_px = Some([
+                    scene.left() * ppp,
+                    scene.top() * ppp,
+                    scene.width() * ppp,
+                    scene.height() * ppp,
+                ]);
+                let viewport =
+                    viewport_asset_drop_preview(ui.ctx(), &world, &session, &drag, scene.center())
+                        .unwrap();
+                assert_eq!(viewport.rect, scene);
+                assert!(viewport.valid);
+
+                for pointer in [
+                    egui::pos2(140.0, 340.0),
+                    egui::pos2(scene.center().x, scene.top() - 5.0),
+                ] {
+                    assert!(viewport_asset_drop_preview(
+                        ui.ctx(),
+                        &world,
+                        &session,
+                        &drag,
+                        pointer
+                    )
+                    .is_none());
+                    egui::DragAndDrop::set_payload(ui.ctx(), drag.clone());
+                    let count = world.emitters.len();
+                    drop_payload(ui, &mut world, &mut session, Some(pointer));
+                    assert_eq!(
+                        world.emitters.len(),
+                        count,
+                        "panel/tab header is not a scene target"
+                    );
+                }
+                egui::DragAndDrop::set_payload(ui.ctx(), drag.clone());
+                let count = world.emitters.len();
+                drop_payload(ui, &mut world, &mut session, Some(scene.center()));
+                assert_eq!(world.emitters.len(), count + 1);
+                session.ui_hole_px = Some([0.0; 4]);
+                egui::DragAndDrop::set_payload(ui.ctx(), drag.clone());
+                assert!(viewport_asset_drop_preview(
+                    ui.ctx(),
+                    &world,
+                    &session,
+                    &drag,
+                    scene.center()
+                )
+                .is_none());
+                drop_payload(ui, &mut world, &mut session, Some(scene.center()));
+                assert_eq!(
+                    world.emitters.len(),
+                    count + 1,
+                    "hidden scene must never consume a drop"
+                );
+            });
+            frame.textures_delta.clear();
+        }
+    }
 }

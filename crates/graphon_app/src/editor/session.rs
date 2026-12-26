@@ -165,6 +165,7 @@ pub struct ParticleGraphDiagnostic {
 }
 
 pub struct EditorSession {
+    pub(crate) workspace_dock: super::dock_layout::DockLayout,
     /// Панель показана (F1 или крестик окна скрывают; Context жив всегда).
     pub visible: bool,
     /// Выделенный объект (индекс в World::instances) — выбор кликом по
@@ -1199,6 +1200,7 @@ impl EditorSession {
     pub fn ui_snapshot(&self) -> crate::editor_settings::UiPrefs {
         let picker = self.texture_picker_prefs.snapshot();
         crate::editor_settings::UiPrefs {
+            workspace_dock: self.workspace_dock.snapshot(),
             texture_picker_bounds: picker.bounds,
             texture_picker_icon_size: picker.icon_size,
             blue_noise: self
@@ -1306,6 +1308,7 @@ impl EditorSession {
     ) {
         self.texture_picker_prefs
             .restore(ui.texture_picker_bounds, ui.texture_picker_icon_size);
+        self.workspace_dock = super::dock_layout::DockLayout::restore(ui.workspace_dock.as_ref());
         self.browser.settings.ui.blue_noise = ui.blue_noise.clone();
         self.blue_noise_generator = ui
             .blue_noise

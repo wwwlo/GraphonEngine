@@ -58,10 +58,9 @@ pub(crate) fn flush_reveal(
     let Some(target) = take_request(ctx) else {
         return;
     };
-    if !session
-        .browser
-        .reveal_reference_in(Path::new(ROOT), assets, &target)
-    {
+    if session.browser.reveal_reference_in(Path::new(ROOT), assets, &target) {
+        crate::editor::focus_dock_pane(ctx, crate::editor::DockPane::Browser);
+    } else {
         let path = target.path;
         session.add_toast(
             crate::toast::Kind::Error,

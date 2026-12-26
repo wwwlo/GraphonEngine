@@ -78,6 +78,7 @@ impl EditorUi {
             rt_preview,
             custom_chrome,
             session: EditorSession {
+                workspace_dock: Default::default(),
                 selected_reflection_probe: None,
                 probe_cube_bake: None,
                 visible: true,
@@ -632,7 +633,6 @@ impl EditorUi {
             // Гейт мыши (30b): список поверхностей текущего кадра. Читатель
             // on_window_event видит rect'ы прошлого кадра — стандартный
             // для egui лаг в один кадр.
-            session.ui_rects.clear();
             crate::content_browser::begin_asset_drag_frame(ctx, &mut session.browser);
             // Файлы висят над окном — рамка-подсказка (DB2).
             if session.browser.os_hover {
@@ -642,6 +642,7 @@ impl EditorUi {
                 // UI редактора не рисуется — игровой UI раскладывается на
                 // весь таргет (дырки нет). Страж закрытия `.gui` обязан
                 // остаться доступным даже после F1, иначе Quit зависнет.
+                session.ui_rects.clear();
                 session.ui_hole_px = None;
                 restore_input(ctx);
                 save_prompt::draw(ctx, world, session, &previews);
@@ -753,6 +754,8 @@ impl EditorUi {
             // команды. Первой среди панелей — резервирует верхнюю полосу
             // до доков. Старый тулбар (этап 28) удалён на этапе 5 —
             // его «＋ Создать», debug-ComboBox и ▶ Играть живут на ленте.
+            // Pre-layout scene overlays above consult last frame's input blockers.
+            session.ui_rects.clear();
             if let Some(rect) = crate::ribbon::ribbon_ui(ctx, world, session, custom_chrome) {
                 session.ui_rects.push(rect);
             }
@@ -764,189 +767,14 @@ impl EditorUi {
             // панель (egui 0.36). Плавающие ветки — после всех Areas ниже.
             // Рельсы-вкладки по краям (SP-стиль, rails.rs): левая — ПЕРВОЙ,
             // левые доки начинаются правее; правая — до правых доков.
-            let rail_left = crate::rails::left_rail_ui(ctx, session);
-            let browser_rect =
-                crate::content_browser::browser_docked_ui(ctx, world, session, &previews);
-            let details_rect = crate::details::docked_ui(ctx, world, session);
-            let rail_right = crate::rails::right_rail_ui(ctx, session);
-            let outliner_rect = crate::outliner::docked_ui(ctx, world, session);
-            let main_rect = main_docked_ui(ctx, world, session);
-            let history_rect = history_docked_ui(ctx, world, session);
-            let anim_rect = anim_docked_ui(ctx, world, session);
-            let console_rect = crate::console::console_docked_ui(ctx, session);
-            let project_rect = crate::editor::project_window::docked_ui(ctx, world, session);
-            let shader_rect = crate::shader_graph_panel::docked_ui(ctx, world, session, &previews);
-            let behavior_rect = crate::behavior_panel::docked_ui(ctx, world, session, &*input);
-            let ui_editor_rect = crate::ui_panel::docked_ui(ctx, world, session);
-            let profiler_rect = profiler_docked_ui(ctx, session);
-            let audio_mixer_rect = crate::audio_mixer::docked_ui(ctx, world, session);
-            let curve_rect = crate::curve_editor::docked_ui(ctx, world, session);
-            let input_rect = crate::input_window::docked_ui(ctx, world, session, input);
-            let navmesh_rect = crate::navmesh_window::docked_ui(ctx, world, session);
-            let nla_rect = crate::nla_editor::docked_ui(ctx, world, session);
-            let machine_rect = crate::machine_editor::docked_ui(ctx, world, session);
-            let sequence_rect = crate::sequence_editor::docked_ui(ctx, world, session);
-            let scatter_rect =
-                crate::editor::scatter_window::docked_ui(ctx, world, session, &previews);
-            // Все док-площади и рельсы — в гейт мыши (30b): клики по ним не
-            // должны доставаться камере.
             for rect in [
-                rail_left,
-                browser_rect,
-                details_rect,
-                rail_right,
-                outliner_rect,
-                main_rect,
-                history_rect,
-                anim_rect,
-                console_rect,
-                project_rect,
-                shader_rect,
-                behavior_rect,
-                ui_editor_rect,
-                profiler_rect,
-                audio_mixer_rect,
-                curve_rect,
-                input_rect,
-                navmesh_rect,
-                nla_rect,
-                machine_rect,
-                sequence_rect,
-                scatter_rect,
-            ]
-            .into_iter()
-            .flatten()
-            {
+                crate::rails::left_rail_ui(ctx, session),
+                crate::rails::right_rail_ui(ctx, session),
+            ].into_iter().flatten() {
                 session.ui_rects.push(rect);
             }
-            // Рект свободного места после всех док-панелей ([x, y, w, h]
-            // физических px, y вниз) — раскладка игрового UI в Play: сцена
-            // блитится в полный свопчейн, панели поверх; центр UI обязан
-            // совпадать с центром видимой области, а не окна (регресс
-            // «кнопки меню не по центру вьюпорта»). Лаг в кадр —
-            // стандартный для egui: панели не двигаются каждый кадр.
-            let hole = ctx.available_rect_before_wrap();
-            let ppp = ctx.pixels_per_point();
-            session.ui_hole_px = Some([
-                hole.min.x * ppp,
-                hole.min.y * ppp,
-                hole.width() * ppp,
-                hole.height() * ppp,
-            ]);
-            // Пины открепления поверх углов прикреплённых панелей (этап 29).
-            // Браузер без углового пина — его пин встроен в строку тулбара.
-            undock_pin_ui(
-                ctx,
-                "pin_details",
-                details_rect,
-                28.0,
-                WIN_DETAILS,
-                &mut session.details.docked,
-            );
-            undock_pin_ui(
-                ctx,
-                "pin_outliner",
-                outliner_rect,
-                40.0,
-                WIN_OUTLINER,
-                &mut session.outliner.docked,
-            );
-            undock_pin_ui(
-                ctx,
-                "pin_main_dock",
-                main_rect,
-                24.0,
-                WIN_MAIN,
-                &mut session.main_docked,
-            );
-            undock_pin_ui(
-                ctx,
-                "pin_history_dock",
-                history_rect,
-                24.0,
-                WIN_HISTORY,
-                &mut session.history_docked,
-            );
-            undock_pin_ui(
-                ctx,
-                "pin_anim_dock",
-                anim_rect,
-                24.0,
-                WIN_ANIM,
-                &mut session.anim_docked,
-            );
-            undock_pin_ui(
-                ctx,
-                "pin_console_dock",
-                console_rect,
-                24.0,
-                WIN_CONSOLE,
-                &mut session.console_docked,
-            );
-            undock_pin_ui(
-                ctx,
-                "pin_project_dock",
-                project_rect,
-                24.0,
-                WIN_PROJECT,
-                &mut session.project_docked,
-            );
-            undock_pin_ui(
-                ctx,
-                "pin_shader_dock",
-                shader_rect,
-                24.0,
-                WIN_SHADER_GRAPH,
-                &mut session.shader_editor_docked,
-            );
-            undock_pin_ui(
-                ctx,
-                "pin_behavior_dock",
-                behavior_rect,
-                24.0,
-                WIN_BEHAVIOR,
-                &mut session.behavior_editor_docked,
-            );
-            undock_pin_ui(
-                ctx,
-                "pin_ui_editor_dock",
-                ui_editor_rect,
-                24.0,
-                crate::editor::WIN_UI,
-                &mut session.ui_editor_docked,
-            );
-            undock_pin_ui(
-                ctx,
-                "pin_profiler_dock",
-                profiler_rect,
-                24.0,
-                WIN_PROFILER,
-                &mut session.profiler_docked,
-            );
-            undock_pin_ui(
-                ctx,
-                "pin_audio_mixer_dock",
-                audio_mixer_rect,
-                24.0,
-                WIN_AUDIO_MIXER,
-                &mut session.audio_mixer_docked,
-            );
-            undock_pin_ui(
-                ctx,
-                "pin_curve_dock",
-                curve_rect,
-                24.0,
-                WIN_CURVE,
-                &mut session.curve_docked,
-            );
-            undock_pin_ui(
-                ctx,
-                "pin_input_dock",
-                input_rect,
-                24.0,
-                WIN_INPUT,
-                &mut session.input_window_docked,
-            );
+            let workspace = super::dock_workspace::show(ctx, world, session, input, &previews);
+            let scene_pointer = workspace.scene_pointer(ctx);
             // Тогглы окон редактора — вкладками правой рельсы (в док-блоке
             // выше, rails.rs): прежняя Area у правого края наезжала на рельсу.
             // Окно ошибки/сводки предупреждений последней загрузки сцены —
@@ -960,21 +788,21 @@ impl EditorUi {
             // следующую панель (egui 0.36). Кольца рисуются до ленты —
             // см. начало run_ui (gizmo_overlay_ui).
             if let Some(node) = gizmo_node.filter(|_| {
-                !camera_grabbed && !crate::editor::deformable_pin_paint::active(ctx, world, session)
+                (scene_pointer || session.gizmo_drag.is_some()) && !camera_grabbed && !crate::editor::deformable_pin_paint::active(ctx, world, session)
             }) {
                 gizmo_interact_ui(ctx, world, node, session);
             }
             // Интерактив ручек коллайдера — той же ловушкой, после гизмо
             // переноса: её Area позже и ближе к курсору, при совпадении
             // ховера ручка коллайдера побеждает (специфичнее оси переноса).
-            if matches!(gizmo_node, Some(GizmoNode::Object(_)) if !camera_grabbed) {
+            if (scene_pointer || session.collider_drag.is_some()) && matches!(gizmo_node, Some(GizmoNode::Object(_)) if !camera_grabbed) {
                 collider_interact_ui(ctx, world, session);
             }
-            if !camera_grabbed {
+            if scene_pointer && !camera_grabbed {
                 deformable_authoring_interact_ui(ctx, world, session);
                 crate::editor::deformable_size_gizmo::interact(ctx, world, session);
             }
-            if !camera_grabbed {
+            if (scene_pointer || session.spline_drag.is_some()) && !camera_grabbed {
                 crate::editor::spline_overlay::spline_interact_ui(ctx, world, session);
             }
             // ── Плавающие окна (этап 29): открытые и НЕ прикреплённые.
@@ -983,7 +811,7 @@ impl EditorUi {
             // копии (&mut в .open() конфликтовал бы с заимствованием session).
             crate::details::float_ui(ctx, world, session);
             crate::outliner::float_ui(ctx, world, session);
-            crate::content_browser::browser_float_ui(ctx, world, session, &previews, browser_rect);
+            crate::content_browser::browser_float_ui(ctx, world, session, &previews, workspace.browser);
             main_float_ui(ctx, world, session);
             history_float_ui(ctx, world, session);
             anim_float_ui(ctx, world, session);
@@ -1025,6 +853,7 @@ impl EditorUi {
             // Окно «Расселение» (Э1+Э7): настройки кисти и слоёв scatter-хоста
             // (пара док/плавающее; док-ветка — в док-блоке выше).
             crate::editor::scatter_window::float_ui(ctx, world, session, &previews);
+            workspace.apply(session);
             // Окно «Настройки» (предпочтения редактора): плавающий диалог
             // из ленты «Файл» — рядом с прочими окнами, до грипсов кэпшена.
             crate::editor::settings_window::settings_window_ui(ctx, world, session);

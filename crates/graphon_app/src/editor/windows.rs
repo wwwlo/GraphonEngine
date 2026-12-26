@@ -136,6 +136,18 @@ pub(crate) fn docked_window_ui_with_saved_size(
         DockSide::Left | DockSide::Right => 0,
         DockSide::Bottom => 1,
     };
+    // The tiles host already owns size, resizing and clipping. Reuse the full
+    // panel lifecycle, but never nest a second resizable Panel inside its tile.
+    if super::dock_panes::is_tile_host(ui) {
+        let shown = ui.max_rect();
+        let fallback = saved_size.unwrap_or(cfg.panel_default);
+        let frame = egui::Frame::side_top_panel(ui.style());
+        frame.show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            body(ui);
+        });
+        return Some(DockOutcome { shown, persist_size: fallback });
+    }
     let avail_before = ui.available_rect_before_wrap().size()[axis];
     let good_key = egui::Id::new(cfg.panel_id).with("dock_good_size");
     let stored_good: Option<f32> = ui.ctx().data_mut(|d| d.get_persisted(good_key));

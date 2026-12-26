@@ -321,7 +321,7 @@ impl App {
                     // кнопка в ней подписана «Сохранить (Ctrl+S)», а
                     // сохранение сцены затирало бы .gsg смысл хоткея.
                     // «Новый несохранённый» не перехватывает.
-                    if s.ui_editor_open && s.ui_editing.is_some() && s.ui_panel.dirty {
+                    if s.dock_pane_visible(crate::editor::DockPane::UiEditor) && s.ui_editing.is_some() && s.ui_panel.dirty {
                         match s.save_active_ui(&mut self.world) {
                             Ok(rel) => s.add_toast(
                                 crate::toast::Kind::Success,
@@ -332,7 +332,7 @@ impl App {
                                 format!("Сохранение интерфейса не удалось: {e}"),
                             ),
                         }
-                    } else if s.shader_editor_open
+                    } else if s.dock_pane_visible(crate::editor::DockPane::Shader)
                         && s.shader_editing.is_some()
                         && s.shader_panel
                             .loaded
@@ -385,7 +385,7 @@ impl App {
                 if let Some(editor) = &mut self.editor {
                     let session = &mut editor.session;
                     // При открытом графе не передаём эти команды объектам сцены.
-                    if session.shader_editor_open && session.shader_editing.is_some() {
+                    if session.dock_pane_visible(crate::editor::DockPane::Shader) && session.shader_editing.is_some() {
                         return true;
                     }
                     match action {
@@ -412,7 +412,7 @@ impl App {
                     })
                 });
                 if let Some(editor) = &mut self.editor {
-                    let sg_editing = editor.session.shader_editor_open
+                    let sg_editing = editor.session.dock_pane_visible(crate::editor::DockPane::Shader)
                         && editor.session.shader_editing.is_some();
                     if !sg_editing && !over_ui {
                         editor.session.delete_selected(&mut self.world);

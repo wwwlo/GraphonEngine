@@ -44,6 +44,11 @@ mod deformable_gizmo;
 mod deformable_pin_paint;
 mod deformable_size_gizmo;
 mod dithering_window;
+pub(crate) mod dock_layout;
+mod dock_panes;
+pub(crate) use dock_panes::DockPane;
+pub(crate) use dock_workspace::request_focus as focus_dock_pane;
+mod dock_workspace;
 pub(crate) mod fonts;
 mod frame;
 mod gizmo;
@@ -123,6 +128,7 @@ pub const WIN_SEQUENCE: &str = "Последовательность";
 /// #[cfg(test)] — бинарники пакета (curve_smoke и пр.) тоже пользуются.
 pub fn test_session() -> EditorSession {
     let mut session = EditorSession {
+        workspace_dock: Default::default(),
         visible: true,
         gizmo_mode: Default::default(),
         selected: None,

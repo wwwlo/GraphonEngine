@@ -92,6 +92,9 @@ impl Default for WindowPrefs {
 // Без Eq: float_rects (39e) несёт f32 — PartialEq достаточно.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct UiPrefs {
+    /// Workspace topology; flags and floating geometry below remain authoritative.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::editor::dock_layout::deserialize_workspace")]
+    pub(crate) workspace_dock: Option<crate::editor::dock_layout::SavedDockLayout>,
     #[serde(default)]
     pub blue_noise: Option<crate::blue_noise::ui::WindowPrefs>,
     /// Texture picker [left, top, width, height] in viewport-local egui points.
@@ -300,6 +303,7 @@ impl Default for UiPrefs {
     /// открыты, кроме браузера и графов (они закрыты).
     fn default() -> Self {
         Self {
+            workspace_dock: None,
             blue_noise: None,
             texture_picker_bounds: None,
             texture_picker_icon_size: None,

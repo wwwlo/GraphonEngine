@@ -650,6 +650,7 @@ fn shader_function_tile(
         // Как у .gsg: окно редактора обязано ОТКРЫТЬСЯ — иначе при
         // закрытом редакторе двойной клик молча терялся (фикс SG22e).
         session.shader_editor_open = true;
+        crate::editor::focus_dock_pane(ui.ctx(), crate::editor::DockPane::Shader);
     }
     tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
 }
@@ -674,6 +675,7 @@ fn curve_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession,
         // Как у .gsg: окно обязано ОТКРЫТЬСЯ — иначе при закрытом
         // редакторе двойной клик молча теряется (фикс SG22e).
         session.curve_editor_open = true;
+        crate::editor::focus_dock_pane(ui.ctx(), crate::editor::DockPane::Curve);
     }
     tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
 }
@@ -700,6 +702,7 @@ fn input_map_tile(
     );
     if resp.double_clicked() {
         session.input_window_open = true;
+        crate::editor::focus_dock_pane(ui.ctx(), crate::editor::DockPane::Input);
     }
     asset_context_menu(&resp, world, session, &rel, e.kind, None);
 }
@@ -721,6 +724,7 @@ fn navmesh_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
     );
     if resp.double_clicked() {
         session.navmesh_window_open = true;
+        crate::editor::focus_dock_pane(ui.ctx(), crate::editor::DockPane::Navmesh);
     }
     asset_context_menu(&resp, world, session, &rel, e.kind, None);
 }
@@ -745,6 +749,7 @@ fn nla_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e
         // редакторе двойной клик молча теряется.
         session.nla_editing = Some(rel.clone());
         session.nla_window_open = true;
+        crate::editor::focus_dock_pane(ui.ctx(), crate::editor::DockPane::Nla);
     }
     // Драг — груз .genla: дроп на «NLA:» в инспекторе.
     tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
@@ -770,6 +775,7 @@ fn machine_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         // при закрытом редакторе молча теряется.
         session.machine_editing = Some(rel.clone());
         session.machine_window_open = true;
+        crate::editor::focus_dock_pane(ui.ctx(), crate::editor::DockPane::Machine);
     }
     // Драг — груз .geam: дроп на «Аниматор:» в инспекторе.
     tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
@@ -798,6 +804,7 @@ fn sequence_tile(
     );
     if resp.double_clicked() {
         crate::sequence_editor::request_open_sequence(world, session, rel.clone());
+        crate::editor::focus_dock_pane(ui.ctx(), crate::editor::DockPane::Sequence);
     }
     tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
 }
@@ -998,6 +1005,7 @@ fn shader_graph_tile(
     if resp.double_clicked() {
         session.shader_editing = Some(rel.clone());
         session.shader_editor_open = true;
+        crate::editor::focus_dock_pane(ui.ctx(), crate::editor::DockPane::Shader);
     }
     // Драг — груз: дроп на выделенный объект назначает материалу.
     tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
@@ -1125,6 +1133,7 @@ fn material_tile(
     if resp.double_clicked() {
         session.shader_editing = Some(rel.clone());
         session.shader_editor_open = true;
+        crate::editor::focus_dock_pane(ui.ctx(), crate::editor::DockPane::Shader);
     }
     // Драг — груз: дроп на выделенный объект назначает материал.
     tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
@@ -1233,6 +1242,7 @@ fn behavior_graph_tile(
     if resp.double_clicked() {
         session.behavior_editing = Some(rel.clone());
         session.behavior_editor_open = true;
+        crate::editor::focus_dock_pane(ui.ctx(), crate::editor::DockPane::Behavior);
     }
     tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
 }
@@ -1254,6 +1264,7 @@ fn ui_doc_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession
     );
     if resp.double_clicked() {
         session.open_ui_doc(&rel);
+        crate::editor::focus_dock_pane(ui.ctx(), crate::editor::DockPane::UiEditor);
     }
     tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
 }

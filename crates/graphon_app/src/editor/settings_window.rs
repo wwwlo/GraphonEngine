@@ -114,6 +114,12 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
         .id_salt("settings_window_section")
         .default_open(true)
         .show(ui, |ui| {
+            if ui.button("Восстановить раскладку панелей")
+                .on_hover_text("Вернуть начальное расположение вкладок, сохранив открытые и плавающие окна")
+                .clicked()
+            {
+                session.workspace_dock.reset();
+            }
             // Режим окна: рабочая копия — session.window_prefs, применение
             // к живому окну — рельс в App::frame (расхождение с
             // App.window_mode). Работает и headless (окна нет — правится
