@@ -1,6 +1,24 @@
 //! Панель «Параметры»: настройки импорта текстур (TEX_PRESETS и др.), превью параметров (этап R7: механический вынос без изменения логики).
 use super::*;
 
+/// Known key columns do not need egui::Grid's extra full-editor sizing pass.
+/// Cap the key column in narrow inspectors and wrap both labels and values.
+fn field_row(ui: &mut egui::Ui, key_width: f32, key: &str, value: impl FnOnce(&mut egui::Ui)) {
+    let width = key_width.min((ui.available_width() - 10.0).max(0.0) * 0.6);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.allocate_ui_with_layout(
+            vec2(width, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(width);
+                ui.add(egui::Label::new(key).wrap());
+            },
+        );
+        ui.vertical(value);
+    });
+}
+
 /// Панель параметров выделенного ассета (этап 15e, Unigine-стиль):
 /// отпечаток из ассет-базы, реимпорт, каналы текстуры, «используется в».
 pub(crate) fn params_ui(
@@ -50,41 +68,46 @@ pub(crate) fn params_ui(
     // Отпечаток из ассет-базы (этап 15a).
     let entry = world.asset_db.entry_of_rel(&rel).cloned();
     if kind != AssetKind::Texture {
-        egui::Grid::new("params_grid")
-            .num_columns(2)
-            .spacing([10.0, 3.0])
-            .show(ui, |ui| {
-                ui.label("Путь");
-                ui.label(format!("{ROOT}/{rel}"));
-                ui.end_row();
-                ui.label("Тип");
-                ui.label(kind_name(kind));
-                ui.end_row();
-                if let Some(e) = &entry {
-                    ui.label("uid");
-                    ui.monospace(format!("{:016x}", e.uid));
-                    ui.end_row();
-                    ui.label("Хэш");
-                    ui.monospace(format!("{:016x}", e.hash));
-                    ui.end_row();
-                    ui.label("Размер");
-                    ui.label(size_string(e.size));
-                    ui.end_row();
-                    ui.label("Изменён");
-                    ui.label(age_string(e.mtime));
-                    ui.end_row();
-                } else {
-                    ui.label("База");
-                    ui.small("нет записи (файл вне скана?)");
-                    ui.end_row();
-                }
-                ui.label("Импорт");
-                ui.label(match entry.as_ref().and_then(|e| e.settings.as_ref()) {
-                    Some(_) => "настроен",
-                    None => "по умолчанию",
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            let row = |ui: &mut egui::Ui, name: &str, text: egui::RichText| {
+                field_row(ui, 62.0, name, |ui| {
+                    ui.add(egui::Label::new(text).wrap());
                 });
-                ui.end_row();
-            });
+            };
+            row(ui, "Путь", format!("{ROOT}/{rel}").into());
+            row(ui, "Тип", kind_name(kind).into());
+            if let Some(e) = &entry {
+                row(
+                    ui,
+                    "uid",
+                    egui::RichText::new(format!("{:016x}", e.uid)).monospace(),
+                );
+                row(
+                    ui,
+                    "Хэш",
+                    egui::RichText::new(format!("{:016x}", e.hash)).monospace(),
+                );
+                row(ui, "Размер", size_string(e.size).into());
+                row(ui, "Изменён", age_string(e.mtime).into());
+            } else {
+                row(
+                    ui,
+                    "База",
+                    egui::RichText::new("нет записи (файл вне скана?)").small(),
+                );
+            }
+            row(
+                ui,
+                "Импорт",
+                if entry.as_ref().and_then(|e| e.settings.as_ref()).is_some() {
+                    "настроен"
+                } else {
+                    "по умолчанию"
+                }
+                .into(),
+            );
+        });
     }
 
     // Настройки импорта (этап 18a): масштаб/UV для glTF/GLB/.blend.
@@ -103,24 +126,22 @@ pub(crate) fn params_ui(
             Some((cached_rel, draft)) if cached_rel == &rel => draft.clone(),
             _ => stored.clone(),
         };
-        egui::Grid::new("import_settings_grid")
-            .num_columns(2)
-            .spacing([10.0, 3.0])
-            .show(ui, |ui| {
-                ui.label("Масштаб");
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            field_row(ui, 124.0, "Масштаб", |ui| {
                 ui.add(
                     egui::DragValue::new(&mut st.scale)
                         .speed(0.01)
                         .range(0.001..=1000.0),
                 );
-                ui.end_row();
-                ui.label("Перевернуть V (UV)");
-                ui.checkbox(&mut st.flip_uv_v, "");
-                ui.end_row();
-                ui.label("Сгладить нормали");
-                ui.checkbox(&mut st.smooth_normals, "");
-                ui.end_row();
             });
+            field_row(ui, 124.0, "Перевернуть V (UV)", |ui| {
+                ui.checkbox(&mut st.flip_uv_v, "");
+            });
+            field_row(ui, 124.0, "Сгладить нормали", |ui| {
+                ui.checkbox(&mut st.smooth_normals, "");
+            });
+        });
         ui.horizontal(|ui| {
             let changed = st != stored;
             if ui

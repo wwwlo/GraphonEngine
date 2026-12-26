@@ -13,7 +13,7 @@
 use egui::{Color32, FontId, Pos2, Rect, Sense, Vec2};
 
 use graphon_render::render_graph::{
-    format_color, topology, EdgeKind, FrameReport, PassCategory, ReportSlot, Topology,
+    format_color, topology, EdgeKind, FrameReport, PassCategory, Topology,
 };
 
 use crate::editor::EditorSession;
@@ -374,16 +374,18 @@ pub fn show(
     ctx: &egui::Context,
     world: &mut World,
     session: &mut EditorSession,
-    report_slot: &ReportSlot,
+    frame_report: Option<&FrameReport>,
     rt_preview: &crate::rt_preview::RtPreview,
 ) {
     if !session.render_graph_open {
         return;
     }
-    // Живой отчёт: кратко держим мьютекс, копируем и уходим.
-    if let Ok(mut slot) = report_slot.lock() {
-        if slot.is_some() {
-            session.render_graph_panel.report = slot.take();
+    // All layout passes and the profiler observe the same published frame.
+    // Do not drain the renderer's shared slot from inside a layout callback.
+    if let Some(report) = frame_report {
+        let old = session.render_graph_panel.report.as_ref();
+        if !old.is_some_and(|r| (r.profiler_stream_id, r.frame_index) == (report.profiler_stream_id, report.frame_index)) {
+            session.render_graph_panel.report = Some(report.clone());
         }
     }
     session.render_graph_panel.ensure_layout();

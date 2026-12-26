@@ -1,10 +1,10 @@
 use super::*;
 use egui::epaint::{CubicBezierShape, PaintCallback, Primitive};
-use egui::{pos2, vec2, Color32, Rect, Stroke, TextureId};
+use egui::{pos2, vec2, Color32, Rect, Shape, Stroke, TextureId};
 use std::sync::Arc;
 use std::time::Instant;
 
-fn assert_same(a: &[ClippedPrimitive], b: &[ClippedPrimitive]) {
+pub(super) fn assert_same(a: &[ClippedPrimitive], b: &[ClippedPrimitive]) {
     assert_eq!(a.len(), b.len(), "primitive count");
     for (i, (a, b)) in a.iter().zip(b).enumerate() {
         assert_eq!(a.clip_rect, b.clip_rect, "scissor {i}");
@@ -26,7 +26,7 @@ fn assert_same(a: &[ClippedPrimitive], b: &[ClippedPrimitive]) {
     }
 }
 
-fn curve(start: egui::Pos2, end: egui::Pos2) -> Shape {
+pub(super) fn curve(start: egui::Pos2, end: egui::Pos2) -> Shape {
     CubicBezierShape::from_points_stroke(
         [start, start + vec2(90., 10.), end - vec2(80., 15.), end],
         false,
@@ -140,6 +140,36 @@ fn terrain_editor_tessellation_ab() {
             ),
         });
     }
+    // A real production canvas, not extra synthetic wires. Load only into the
+    // isolated session; the benchmark does not save graphs or asset settings.
+    let rel = "shader_graphs/gtao_graph.gsg";
+    session.shader_editor_open = true;
+    session.shader_editor_docked = true;
+    session.shader_editing = Some(rel.to_owned());
+    let mut graph_shapes = Vec::new();
+    for i in 0..3 {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(2560., 1440.))),
+            time: Some((i + 8) as f64 / 60.),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let area =
+                crate::shader_graph_panel::docked_ui(ui, &mut world, &mut session, &previews);
+            assert!(area.is_some_and(|r| r.is_positive()));
+        });
+        out.textures_delta.clear();
+        graph_shapes = out.shapes;
+    }
+    let nodes = session
+        .shader_panel
+        .base
+        .as_ref()
+        .expect("real graph must be loaded")
+        .nodes
+        .len();
+    assert!(nodes > 100, "expected a large real graph: {nodes}");
+    println!("GTAO_CANVAS,nodes={nodes},shapes={}", graph_shapes.len());
     // Both arms use the same local contention; no global Rayon pool reconfiguration.
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
@@ -162,6 +192,7 @@ fn terrain_editor_tessellation_ab() {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             measure("terrain_panels", &ctx, &panel_shapes, ppp, pressure);
             measure("terrain_panels_plus_384_wires", &ctx, &dense, ppp, pressure);
+            measure("gtao_shader_graph", &ctx, &graph_shapes, ppp, pressure);
         }));
         stop.store(true, Ordering::Relaxed);
         if let Err(payload) = res {
@@ -172,7 +203,14 @@ fn terrain_editor_tessellation_ab() {
 
 fn measure(name: &str, ctx: &Context, shapes: &[ClippedShape], ppp: f32, pressure: usize) {
     let mut samples = [Vec::new(), Vec::new()];
-    let threads = rayon::current_num_threads();
+    let threads = std::env::var("RAYON_NUM_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(4)
+        .min(4)
+        .min(std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1)));
+    let mut scheduled = (0, 0);
     let mut vertices = 0;
     for pair in 0..212 {
         let mut output = [Vec::new(), Vec::new()];
@@ -184,6 +222,10 @@ fn measure(name: &str, ctx: &Context, shapes: &[ClippedShape], ppp: f32, pressur
             let start = Instant::now();
             let meshes = tessellate(ctx, input, ppp);
             let ns = start.elapsed().as_nanos();
+            if arm == 1 {
+                let (jobs, active) = last_geometry_work();
+                scheduled = (scheduled.0.max(jobs), scheduled.1.max(active));
+            }
             if pair >= 12 {
                 samples[arm].push(ns);
             }
@@ -201,6 +243,10 @@ fn measure(name: &str, ctx: &Context, shapes: &[ClippedShape], ppp: f32, pressur
             assert!(vertices > 100);
         }
     }
+    println!(
+        "GEOMETRY_WORK,{name},{threads},{pressure},{},{}",
+        scheduled.0, scheduled.1
+    );
     for (i, (a, b)) in samples[0].iter().zip(&samples[1]).enumerate() {
         println!("SAMPLE,{name},{threads},{pressure},{i},{a},{b}");
     }

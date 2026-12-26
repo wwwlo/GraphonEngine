@@ -26,6 +26,8 @@ license = "MIT"
 # egui-snarl 0.12.0 — последняя версия без выделения простым кликом; вендор с
 # GE-патчем Unity-выделения (метки «GE:» в vendor/egui-snarl/src/ui.rs).
 [patch.crates-io]
+# GE: ordered parallel batches use the active epaint frame atlas and clipping.
+epaint = { path = "vendor/epaint" }
 egui-snarl = { path = "vendor/egui-snarl" }
 # GE: persistent staging для egui VB/IB вместо двух GPU-аллокаций на UI-кадр.
 egui-wgpu = { path = "vendor/egui-wgpu" }

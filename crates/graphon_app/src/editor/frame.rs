@@ -515,7 +515,7 @@ impl EditorUi {
         // Хранилище превью для замыкания (self.ctx занят run_ui).
         let previews = std::sync::Arc::clone(&self.previews);
         // Отчёт кадра (RG): панель «Конвейер» читает клон ячейки.
-        let report_slot = std::sync::Arc::clone(&self.report_slot);
+        let report = self.report_slot.lock().ok().and_then(|slot| slot.clone());
         // Миниатюры ресурсов (RG-d): общий стор с рендер-потоком.
         let rt_preview = std::sync::Arc::clone(&self.rt_preview);
         // Кастомный кэпшен рамлесс-окна для замыкания (self.ctx занят run_ui).
@@ -592,7 +592,7 @@ impl EditorUi {
         // может быть закрыта — очередь копится с window_event.
         crate::content_browser::drain_os_drops(world, session);
 
-        let full = self.ctx.run_ui(raw, |ctx| {
+        let (full, mut layout_stats) = crate::profiler_panel::ui_layout::run_profiled(&self.ctx, raw, |ctx| {
             let restore_input = save_prompt::mask_background(ctx, session);
             let object_id = session
                 .selected
@@ -997,7 +997,7 @@ impl EditorUi {
             // Дизайнер игрового UI (Этап 2, docs/ui.md): пара док/окно.
             crate::ui_panel::show(ctx, world, session);
             // Конвейер (RG-b/c): DAG пассов и ресурсов кадра.
-            crate::render_graph_panel::show(ctx, world, session, &report_slot, &rt_preview);
+            crate::render_graph_panel::show(ctx, world, session, report.as_ref(), &rt_preview);
             // Профайлер: история кадров, графики CPU/GPU-таймингов.
             profiler_float_ui(ctx, session);
             // Микшер: шины/группы источников звука (шины — в project.gproj).
@@ -1093,24 +1093,24 @@ impl EditorUi {
         self.state
             .handle_platform_output(window, full.platform_output);
         self.wants_keyboard_prev = self.ctx.egui_wants_keyboard_input();
+        let tess_start = std::time::Instant::now();
         let primitives =
             super::tessellation::tessellate(&self.ctx, full.shapes, full.pixels_per_point);
+        layout_stats.tessellation_ms = tess_start.elapsed().as_secs_f32() * 1e3;
+        layout_stats.geometry_work = super::tessellation::last_geometry_work();
         // Профайлер: сэмпл кадра — отчёт рендер-потока (если уже опубликован;
         // иначе кадр пропускается — следующий придёт через ~16 мс) + dt цикла
         // + замер build() этого кадра. Окно панели закрыто — захват идёт
         // (стоит одна копированная запись в кольцо).
         let ui_ms = t_ui_start.elapsed().as_secs_f32() * 1e3;
-        if let Some(report) = self
-            .report_slot
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().cloned())
-        {
-            session.profiler_panel.push_frame_with_timestep(
-                &report,
+        let layout_stats = session.profiler_panel.layout_history.observe(layout_stats);
+        if let Some(report) = report {
+            session.profiler_panel.push_observed_frame(
+                report,
                 frame_dt * 1e3,
                 dt * 1e3,
                 ui_ms,
+                Some(layout_stats),
             );
         }
         UiFrame {

@@ -8,6 +8,7 @@
 //! Горячий путь — без аллокаций: сэмпл — фиксированный массив под стадии
 //! ([`MAX_STAGES`]), история — кольцевой буфер с выделенной ёмкостью.
 
+pub(crate) mod ui_layout;
 mod webray_csv;
 use graphon_render::render_graph::FrameReport;
 use graphon_render::profiler_audit::ResolvedProfilerAudit;
@@ -54,6 +55,7 @@ pub struct FrameSample {
     pub extract_ms: f32,
     /// Длительность `EditorUi::build` этого кадра, мс.
     pub ui_ms: f32,
+    layout: Option<ui_layout::LayoutStats>,
     /// Кодирование кадра рендер-потоком (`Renderer::render`), мс.
     pub encode_ms: f32,
     /// Acquire свопчейна, мс.
@@ -107,6 +109,7 @@ impl FrameSample {
             update_ms: report.update_ms,
             extract_ms: report.extract_ms,
             ui_ms,
+            layout: None,
             encode_ms: report.encode_ms,
             acquire_ms: report.acquire_ms,
             acquire_profile: report.acquire_profile,
@@ -340,6 +343,7 @@ pub struct PanelState {
     /// для детализации выбранной стадии. Один клон на кадр — как у
     /// панели «Конвейер» (render_graph_panel).
     pub last_report: Option<FrameReport>,
+    pub(crate) layout_history: ui_layout::LayoutHistory,
 }
 
 impl Default for PanelState {
@@ -361,6 +365,7 @@ impl Default for PanelState {
             gpu_supported: false,
             history: ProfilerHistory::new(HISTORY_WINDOWS[1]),
             last_report: None,
+            layout_history: Default::default(),
         }
     }
 }
@@ -378,7 +383,19 @@ impl PanelState {
         simulation_dt_ms: f32,
         ui_ms: f32,
     ) {
-        self.last_report = Some(report.clone());
+        self.push_observed_frame(report.clone(), frame_dt_ms, simulation_dt_ms, ui_ms, None);
+    }
+
+    pub(crate) fn push_observed_frame(
+        &mut self,
+        report: FrameReport,
+        frame_dt_ms: f32,
+        simulation_dt_ms: f32,
+        ui_ms: f32,
+        layout: Option<ui_layout::LayoutStats>,
+    ) {
+        self.last_report = Some(report);
+        let report = self.last_report.as_ref().unwrap();
         if !self.capture {
             return;
         }
@@ -398,6 +415,7 @@ impl PanelState {
         }
         let mut sample = FrameSample::from_report(report, frame_dt_ms, ui_ms);
         sample.simulation_dt_ms = simulation_dt_ms;
+        sample.layout = layout;
         self.history.push(sample);
         self.history.attach_report_readbacks(report);
     }
@@ -594,7 +612,10 @@ fn profiler_body_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
     ui.add_space(8.0);
     if let Some((sample, _)) = panel.viewed_sample() {
         acquire_ui(ui, sample);
+
     }
+    let selected_layout = panel.viewed_sample().and_then(|(s, selected)| selected.then_some(s.layout).flatten());
+    panel.layout_history.panel(ui, selected_layout);
     ui.add_enabled(panel.gpu_timing, egui::Checkbox::new(&mut panel.cloth_gpu_detail, "Cloth GPU detail"))
         .on_hover_text("Sample phase timings of one substep on the slowest cloth object from the previous frame; requires in-pass timestamp support.");
     cloth_profile_ui(ui, panel);
@@ -1598,7 +1619,7 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
     for i in 0..graphon_render::stage::EncodeBreakdown::default().encoder_range_finish_ms.len() {
         out.push_str(&format!(";encoder_range_{i}_finish_ms"));
     }
-    for column in VULKAN_ACQUIRE_COLUMNS {
+    for &column in VULKAN_ACQUIRE_COLUMNS.iter().chain(ui_layout::COLUMNS) {
         out.push(';');
         out.push_str(column);
     }
@@ -1879,6 +1900,7 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
                 out.push_str(&format!("{ms:.6}"));
             }
         }
+        ui_layout::csv(&mut out, s.layout);
         out.push('\n');
     }
     out
@@ -2549,7 +2571,8 @@ mod tests {
                 + graphon_render::stage::EncodeBreakdown::default()
                     .encoder_range_finish_ms
                     .len()
-                + VULKAN_ACQUIRE_COLUMNS.len(),
+                + VULKAN_ACQUIRE_COLUMNS.len()
+                + ui_layout::COLUMNS.len(),
             "колонки CPU и GPU на каждую стадию"
         );
         for (i, pass) in topo.passes.iter().enumerate() {
@@ -2579,9 +2602,12 @@ mod tests {
             &header[encode_start..encode_start + ENCODER_DETAIL_COLUMNS.len()],
             &ENCODER_DETAIL_COLUMNS
         );
-        let acquire_start = header.len() - VULKAN_ACQUIRE_COLUMNS.len();
+        let layout_start = header.len() - ui_layout::COLUMNS.len();
+        let acquire_start = layout_start - VULKAN_ACQUIRE_COLUMNS.len();
         assert_eq!(header[acquire_start - 1], "encoder_range_7_finish_ms");
-        assert_eq!(&header[acquire_start..], &VULKAN_ACQUIRE_COLUMNS);
+        assert_eq!(&header[acquire_start..layout_start], &VULKAN_ACQUIRE_COLUMNS);
+        assert_eq!(&header[layout_start..], ui_layout::COLUMNS);
+        assert!(first[layout_start..].iter().all(|cell| cell.is_empty()));
         let field = |name| first[header.iter().position(|&n| n == name).unwrap()];
         assert_eq!(field("encode_ranges"), "2");
         assert_eq!(field("encode_parallel"), "1");

@@ -57,7 +57,7 @@ foreach ($p in $Pressure) {
             # libtest prefixes the first sample with the test name.
             $samples = [regex]::Matches($body, 'SAMPLE,[^\r\n]+')
             $rows = [regex]::Matches($body, '(?m)^AB,([^\r\n]+)')
-            if ($child.ExitCode -ne 0 -or $body -notmatch '1 passed' -or $rows.Count -ne 4 -or $samples.Count -ne 400) {
+            if ($child.ExitCode -ne 0 -or $body -notmatch '1 passed' -or $rows.Count -ne 6 -or $samples.Count -ne 600) {
                 throw "A/B failed or was filtered out; see $log"
             }
             foreach ($row in $rows) {

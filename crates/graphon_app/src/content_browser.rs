@@ -1432,7 +1432,7 @@ pub fn browser_docked_ui(
     session: &mut EditorSession,
     previews: &PreviewStore,
 ) -> Option<egui::Rect> {
-    if session.browser.open && session.browser.docked {
+    if session.browser.open && session.browser.docked && ui.current_pass_index() == 0 {
         session.browser.poll_thumbs();
     }
     let saved_height = session.browser.dock_height;
@@ -1470,7 +1470,9 @@ pub fn browser_float_ui(
     if dock_rect.is_some() || !session.browser.open || session.browser.docked {
         return;
     }
-    session.browser.poll_thumbs();
+    if ui.current_pass_index() == 0 {
+        session.browser.poll_thumbs();
+    }
     session.browser.ensure_listing();
     const CB_TITLE: &str = "Ассеты";
     let saved = session.float_rect_of(CB_TITLE);
