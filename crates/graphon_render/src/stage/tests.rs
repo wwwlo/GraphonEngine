@@ -1,5 +1,6 @@
 //! Тесты stage: pt_scene_tests (ключи сцен) + tests_41c (блоки кастомных параметров) (этап R6: механический вынос без изменения логики).
 
+mod fog_phase_gpu;
 mod compact_skin_consumers;
 mod ibl_bake;
 mod post_chain_acceptance;
@@ -8,6 +9,7 @@ mod ycocg_switch;
 mod transparency_debug;
 mod compact_skin_gpu;
 mod smaa;
+mod fog_slice_depth;
 
 #[test]
 fn camera_lod_changes_invalidate_only_affected_instance_records() {
@@ -41,7 +43,10 @@ fn camera_lod_changes_invalidate_only_affected_instance_records() {
 fn fog_integrates_view_slices_along_pixel_ray() {
     let shader = include_str!("../../../../shaders/fog_apply.wgsl");
     assert!(shader.contains("let ray_scale = length(frustum_ray_view(in.uv))"));
-    assert!(shader.contains("seg_nd * (fog_far - near) * ray_scale"));
+    // Both the ordinary march and the split cloud/fog composition integrate
+    // metric overlap. A normalized froxel-coordinate span is not a distance.
+    assert_eq!(shader.matches("fog_slice_overlap(").count(), 2);
+    assert!(!shader.contains("0.5 + jz"));
 }
 
 #[cfg(test)]
@@ -606,7 +611,28 @@ mod pt_scene_tests {
     }
 
     #[test]
+    fn fog_noise_mode_resolves_optional_mask_and_resets_history() {
+        use crate::snapshot::FogNoiseMode;
+        for (mode, with_mask) in [(FogNoiseMode::Auto, 1.),(FogNoiseMode::Volume3d, 0.),(FogNoiseMode::Masked3d, 2.)] {
+            assert_eq!(mode.shader_mode(false), 0.);
+            assert_eq!(mode.shader_mode(true), with_mask);
+        }
+        let mut s=snap_with_cube(Mat4::IDENTITY);
+        let auto=super::super::fog_scene_key(&s,(256,256));
+        s.fog.noise_mode=FogNoiseMode::Masked3d;
+        assert_ne!(auto, super::super::fog_scene_key(&s,(256,256)));
+    }
+
+    #[test]
     fn fog_scene_key_reset_semantics() {
+        let mut phase = snap_with_cube(Mat4::IDENTITY);
+        let baseline = super::super::fog_scene_key(&phase, (100, 100));
+        phase.shadows_enabled = !phase.shadows_enabled;
+        assert_ne!(baseline, super::super::fog_scene_key(&phase, (100, 100)));
+        phase.shadows_enabled = !phase.shadows_enabled;
+        assert_eq!(baseline, super::super::fog_scene_key(&phase, (100, 100)));
+        phase.fog.anisotropy = -0.7;
+        assert_ne!(baseline, super::super::fog_scene_key(&phase, (100, 100)));
         let base = || snap_with_cube(Mat4::IDENTITY);
         let size = (1920u32, 1080u32);
 

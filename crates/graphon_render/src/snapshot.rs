@@ -2482,20 +2482,57 @@ impl Default for FogSkyMode {
     }
 }
 
+/// Auto retains an authored XZ texture. Explicit modes keep that texture
+/// reference intact when comparing procedural noise with and without a mask.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FogNoiseMode {
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "volume_3d")]
+    Volume3d,
+    #[serde(rename = "masked_3d")]
+    Masked3d,
+}
+
+impl FogNoiseMode {
+    pub(crate) fn shader_mode(self, has_mask: bool) -> f32 {
+        match (self, has_mask) {
+            (Self::Auto, true) => 1.0,     // legacy XZ
+            (Self::Masked3d, true) => 2.0, // volume times mask
+            _ => 0.0,                      // procedural volume alone
+        }
+    }
+
+    pub fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+}
+
+/// Keep an angular lobe finite even for an exactly axial ray. Non-finite
+/// scene input has no useful directionality; use a neutral isotropic medium.
+pub const FOG_MAX_ANISOTROPY: f32 = 0.95;
+pub fn fog_anisotropy(g: f32) -> f32 {
+    if g.is_finite() { g.clamp(-FOG_MAX_ANISOTROPY, FOG_MAX_ANISOTROPY) } else { 0.0 }
+}
+
 /// Настройки тумана сцены (глобальный exp-профиль + ленты + шум).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FogSettingsSnapshot {
+    /// Mean scattering cosine. Shared by Global, Layer, Box and Baked media.
+    pub anisotropy: f32,
     /// Плотность у земли (1/м).
     pub density: f32,
     /// Высотный спад глобального профиля (1/м).
     pub height_falloff: f32,
     /// Ветер: скорость прокрутки шума, м/с (x, z).
     pub wind: [f32; 2],
-    /// Масштаб шума (м⁻¹ по мировым xz).
+    pub noise_mode: FogNoiseMode,
+    /// Spatial frequency (cells/metre in XYZ; legacy mask uses repeats/metre on XZ).
     pub noise_scale: f32,
     /// Сила шума 0..1 (0 — выкл).
     pub noise_strength: f32,
-    /// Дальность тома тумана (м): срезы по Z линейны по [near,
+    /// Дальность тома тумана (м): срезы по Z сгущены к началу [near,
     /// min(cam_far, max_distance)].
     pub max_distance: f32,
     /// Наложение тумана на env-небо (HDRI/граф). Процедурное небо
@@ -2516,9 +2553,11 @@ impl Default for FogSettingsSnapshot {
     fn default() -> Self {
         Self {
             density: crate::stage::FOG_DENSITY,
+            anisotropy: 0.0,
             height_falloff: crate::stage::FOG_HEIGHT_FALLOFF,
             wind: [0.0; 2],
             noise_scale: 1.0,
+            noise_mode: FogNoiseMode::Auto,
             noise_strength: 0.0,
             max_distance: FOG_MAX_DISTANCE_DEFAULT,
             sky_mode: FogSkyMode::Off,

@@ -1062,6 +1062,9 @@ pub struct GesSettings {
 /// спад), ветер/шум и ленты «река/слой». Дефолт движка не пишется.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SceneFogSettings {
+    /// Mean scattering cosine of illuminated fog; legacy scenes are isotropic.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub anisotropy: f32,
     /// Absent in older scenes: the legacy editor preference supplies this switch.
     #[serde(
         default,
@@ -1096,7 +1099,9 @@ pub struct SceneFogSettings {
     /// Ветер (скорость прокрутки шума по xz, м/с).
     #[serde(default)]
     pub wind: [f32; 2],
-    /// Масштаб шума (м⁻¹ по мировым xz). Ассет — seamless-тайлинговый PNG.
+    #[serde(default, skip_serializing_if = "graphon_render::snapshot::FogNoiseMode::is_auto")]
+    pub noise_mode: graphon_render::snapshot::FogNoiseMode,
+    /// Масштаб шума в м⁻¹. Для старого PNG это повторы по XZ.
     #[serde(default = "default_fog_noise_scale")]
     pub noise_scale: f32,
     /// Сила шума 0..1 (0 — выкл).
@@ -1199,9 +1204,11 @@ impl Default for SceneFogSettings {
             temporal_alpha: default_fog_temporal_alpha(),
             spatial_filter: true,
             density: default_fog_density(),
+            anisotropy: 0.0,
             height_falloff: default_fog_height_falloff(),
             wind: [0.0; 2],
             noise_scale: default_fog_noise_scale(),
+            noise_mode: Default::default(),
             noise_strength: 0.0,
             max_distance: default_fog_max_distance(),
             sky_mode: graphon_render::snapshot::FogSkyMode::default(),
@@ -1272,10 +1279,12 @@ impl SceneFogSettings {
     /// Маппинг в снапшот рендера (рендерные дефолты — в Default там).
     pub fn to_snapshot(&self) -> graphon_render::snapshot::FogSettingsSnapshot {
         graphon_render::snapshot::FogSettingsSnapshot {
+            anisotropy: graphon_render::snapshot::fog_anisotropy(self.anisotropy),
             density: self.density,
             height_falloff: self.height_falloff,
             wind: self.wind,
             noise_scale: self.noise_scale,
+            noise_mode: self.noise_mode,
             noise_strength: self.noise_strength,
             max_distance: self.max_distance,
             sky_mode: self.sky_mode,
@@ -1319,9 +1328,11 @@ impl SceneFogSettings {
             base_height: s.base_height,
             tint: s.tint.to_array(),
             density: s.density,
+            anisotropy: graphon_render::snapshot::fog_anisotropy(s.anisotropy),
             height_falloff: s.height_falloff,
             wind: s.wind,
             noise_scale: s.noise_scale,
+            noise_mode: s.noise_mode,
             noise_strength: s.noise_strength,
             max_distance: s.max_distance,
             sky_mode: s.sky_mode,

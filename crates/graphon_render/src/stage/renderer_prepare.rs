@@ -817,7 +817,10 @@ impl Renderer {
         let fog_key = fog_scene_key(snapshot, internal_size) ^ self.resources.fog_fields.selection_revision.wrapping_mul(0x9e3779b97f4a7c15);
         let fog_cut=self.prev_camera_pos.is_some_and(|p|p.distance(snapshot.camera.position)>5.0)
             || self.prev_camera_fwd.is_some_and(|f| f.dot((-snapshot.camera.view.z_axis.truncate()).normalize())<0.5);
-        let fog_alpha = if strict || snapshot.reset_history || fog_cut {
+        // Reverse playback/seek moves the world-space noise backwards. The
+        // exposure time step is positive-clamped and cannot represent that jump.
+        let fog_time_reversed = snapshot.time_s < self.prev_time_s;
+        let fog_alpha = if strict || snapshot.reset_history || fog_cut || fog_time_reversed {
             self.fog_prev_key = None;
             1.0
         } else if self.fog_prev_key == Some(fog_key) {
@@ -1400,7 +1403,7 @@ impl Renderer {
         // FogParams (shared WGSL layout): timing/noise, wind/range,
         // global tint / previous near, base height / media count / noise validity /
         // previous far, eight Gaussian layers, sky-composition and dispatch gates.
-        let mut fog_params = vec![0.0f32; (5 + crate::snapshot::MAX_FOG_BANDS) * 4];
+        let mut fog_params = vec![0.0f32; (crate::resources::FOG_PARAMS_UNIFORM_SIZE / 4) as usize];
         let band_count = if snapshot.fog_enabled {
             snapshot.fog.bands.iter().filter(|b|b.kind==crate::snapshot::FogBandKind::Layer).take(crate::snapshot::MAX_FOG_BANDS).count()
         } else {
@@ -1432,7 +1435,7 @@ impl Renderer {
         ]);
         fog_params[8..12].copy_from_slice(&snapshot.fog.tint.max(glam::Vec3::ZERO).extend(self.prev_cam_near.unwrap_or(snapshot.camera.near)).to_array());
         fog_params[12..16].copy_from_slice(&[snapshot.fog.base_height,media_count as f32,
-            if snapshot.fog_noise.is_some(){1.0}else{0.0},self.prev_cam_far.unwrap_or(snapshot.camera.far)]);
+            snapshot.fog.noise_mode.shader_mode(snapshot.fog_noise.is_some()),self.prev_cam_far.unwrap_or(snapshot.camera.far)]);
         for (i,b) in snapshot.fog.bands.iter().filter(|b|b.kind==crate::snapshot::FogBandKind::Layer).take(band_count).enumerate() {
             let base=16+i*4;
             fog_params[base..base+4].copy_from_slice(&[
@@ -1458,6 +1461,11 @@ impl Renderer {
                 0.0
             },
             if snapshot.fog_enabled || legacy_fog_volume_count>0 || media_count>0 {1.0}else{0.0},
+        ]);
+        let previous_eye = self.prev_camera_pos.unwrap_or(snapshot.camera.position);
+        fog_params[52..56].copy_from_slice(&[
+            crate::snapshot::fog_anisotropy(snapshot.fog.anisotropy),
+            previous_eye.x, previous_eye.y, previous_eye.z,
         ]);
         uploads.write_buffer(
             &self.resources.fog_params_buffer,

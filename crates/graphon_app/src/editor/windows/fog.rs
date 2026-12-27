@@ -83,13 +83,26 @@ pub(super) fn show(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSes
                         }
                     }
 
+                    let max_g = graphon_render::snapshot::FOG_MAX_ANISOTROPY;
+                    ui.add(egui::Slider::new(&mut world.fog.anisotropy, -max_g..=max_g)
+                        .text("Анизотропия").fixed_decimals(2))
+                        .on_hover_text("Общий параметр для Global, Layer, Box и Baked. 0 — изотропно; положительные значения усиливают свет при взгляде на источник, отрицательные — в обратном направлении.");
                     ui.add(
                         egui::Slider::new(&mut world.fog.temporal_alpha, 0.0..=1.0)
                             .text("Вес текущего кадра"),
                     );
                     ui.checkbox(&mut world.fog.spatial_filter, "Пространственная фильтрация");
                     ui.separator();
-                    ui.label("Общий шум (Global / Local)");
+                    ui.label("Шум плотности (Global / Local)");
+                    ui.horizontal_wrapped(|ui| {
+                        use graphon_render::snapshot::FogNoiseMode;
+                        ui.selectable_value(&mut world.fog.noise_mode, FogNoiseMode::Auto, "Авто")
+                            .on_hover_text("С картой: прежний шум по XZ. Без карты: объёмный 3D-шум.");
+                        ui.selectable_value(&mut world.fog.noise_mode, FogNoiseMode::Volume3d, "3D")
+                            .on_hover_text("Процедурный объёмный шум. Выбранная карта сохраняется, но не используется.");
+                        ui.selectable_value(&mut world.fog.noise_mode, FogNoiseMode::Masked3d, "3D × PNG")
+                            .on_hover_text("Умножает объёмный шум на карту по XZ. Без карты работает как 3D.");
+                    });
                     ui.horizontal(|ui| {
                         let current = world
                             .fog_noise
@@ -101,7 +114,7 @@ pub(super) fn show(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSes
                             ui,
                             egui::Id::new("fog_noise_pick"),
                             &mut picked,
-                            crate::texture_picker::Options::required("выкл"),
+                            crate::texture_picker::Options::optional("Без карты", "Убрать карту"),
                             || {
                                 world
                                     .asset_db
@@ -132,7 +145,7 @@ pub(super) fn show(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSes
                         }
                     })
                     .response
-                    .on_hover_text("Seamless-тайлинговый PNG (luma); мажет плотность тумана");
+                    .on_hover_text("Необязательная бесшовная PNG-маска плотности по XZ.");
                     let mut n_scale = world.fog.noise_scale;
                     if ui
                         .add(egui::Slider::new(&mut n_scale, 0.05..=10.0).text("Масштаб шума"))
@@ -142,7 +155,7 @@ pub(super) fn show(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSes
                         world.touch();
                     }
                     ui.horizontal(|ui| {
-                        ui.label("Ветер");
+                        ui.label("Ветер").on_hover_text("3D: скорость в м/с по XZ. Авто с PNG: прежняя прокрутка в UV/с.");
                         let mut wx = world.fog.wind[0];
                         let mut wz = world.fog.wind[1];
                         let changed_x = ui
@@ -289,6 +302,10 @@ mod tests {
                 let ctx = Context::default();
                 ctx.set_pixels_per_point(dpi);
                 let mut world = World::from_scene(&crate::scene::SceneData::demo());
+                world.fog_noise = Some(crate::fog_noise::FogNoiseState {
+                    rel: "test/noise.png".into(), width: 1, height: 1,
+                    key: 6789, gray8: std::sync::Arc::new(vec![128]),
+                });
                 world.fog_enabled = true;
                 world.local_fog_enabled = true;
                 world.fog_authored.global_enabled = None;
@@ -335,6 +352,12 @@ mod tests {
                         draw(w, s, vec![]);
                     }
                     let labels = draw(w, s, vec![]);
+                    if label != "Туман" {
+                        for control in ["Авто", "3D", "3D × PNG", "Масштаб шума", "Сила глобального шума"] {
+                            assert!(labels.iter().any(|r| r.0 == control), "{control} clipped: {dock}/{dpi}");
+                        }
+                        assert!(labels.iter().any(|r| r.0 == "Анизотропия"), "phase control clipped: {dock}/{dpi}");
+                    }
                     let p = labels
                         .iter()
                         .find(|r| r.0 == label)
@@ -356,6 +379,13 @@ mod tests {
                     draw(w, s, vec![]);
                 };
                 click(&mut world, &mut session, "Туман");
+                use graphon_render::snapshot::FogNoiseMode;
+                let mask = world.fog_noise.as_ref().map(|n| n.key);
+                for (label, mode) in [("3D", FogNoiseMode::Volume3d), ("3D × PNG", FogNoiseMode::Masked3d), ("Авто", FogNoiseMode::Auto)] {
+                    click(&mut world, &mut session, label);
+                    assert_eq!(world.fog.noise_mode, mode, "{dock}/{dpi}");
+                    assert_eq!(world.fog_noise.as_ref().map(|n| n.key), mask);
+                }
                 for (name, expected) in [
                     ("Local Fog", (true, false)),
                     ("Global Fog", (false, false)),

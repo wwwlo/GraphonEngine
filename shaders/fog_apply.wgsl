@@ -1,9 +1,10 @@
 #import "cloud_sun.wgsl"
+#import "fog_slice_depth.wgsl"
 // Интеграция тумана по лучу: march по срезам фроксель-объёма,
 // inscatter с транссмиттансом. Пишет fogged = T·scene + Σ inscatter.
 // Небо (depth=1) тоже туманится — атмосферная перспектива.
 //
-// Сетка тома по Z линейна по [near, min(cam_far, fog.max_distance)]
+// Квадратичная сетка по Z покрывает [near, min(cam_far, fog.max_distance)]
 // (слот wind.z FogParams — единая точка правды с fog_scatter.wgsl и
 // reset-ключом fog_scene_key): марш в пространстве тома, луч кончается
 // на дальности тома (дальше — транссмиттанс зафиксирован, тумана нет).
@@ -18,13 +19,6 @@ struct FogApplyOut {
     @location(1) mask: f32,
 }
 
-// Interleaved gradient noise (Jimenez): пространственно низкочастотный
-// синий дизер-паттерн — подходит для смещения фазы марша (белый хэш дал бы
-// видимую пиксельную структуру).
-fn ign(p: vec3f) -> f32 {
-    return fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y + 0.00623 * p.z));
-}
-
 // Дальность тома (wind.z) — тот же FogParams, что в fog_scatter.wgsl
 // (поля info/profile/domain/bands интегратору не нужны; читаются wind.z и sky).
 // Порядок полей = порядок записи на CPU (renderer_prepare.rs).
@@ -35,6 +29,7 @@ struct FogParams {
     domain: vec4f,
     bands: array<vec4f, 8>,
     sky: vec4f,
+    scattering: vec4f,
 }
 
 @group(1) @binding(0) var volume: texture_3d<f32>;
@@ -93,25 +88,22 @@ fn fc_sample_air(uv: vec2f, dist_m: f32) -> AirLT {
 
 // Local froxel fog only (Lnear, Tnear relative to segment start), over the part
 // of [d0_m, d1_m] (metres from eye along the ray) inside the fog volume range.
-fn fc_fog_segment(in_uv: vec2f, d0_m: f32, d1_m: f32, jz: f32, near: f32, fog_far: f32, ray_scale: f32, vol_slices: f32) -> LocalFog {
+fn fc_fog_segment(in_uv: vec2f, d0_m: f32, d1_m: f32, near: f32, fog_far: f32, ray_scale: f32, vol_slices: f32) -> LocalFog {
     if fog_params.sky.w<0.5 {return LocalFog(vec3f(0.),1.);}
-    let span_range = max(fog_far - near, 1e-3);
-    let nd_lo = clamp((d0_m / ray_scale - near) / span_range, 0.0, 1.0);
-    let nd_hi = clamp((d1_m / ray_scale - near) / span_range, 0.0, 1.0);
-    if nd_hi <= nd_lo {
+    let segment = vec2f(max(near, d0_m / ray_scale), min(fog_far, d1_m / ray_scale));
+    if segment.y <= segment.x {
         return LocalFog(vec3f(0.0), 1.0);
     }
     var l = vec3f(0.0);
     var t = 1.0;
-    for (var i = 0; i < i32(vol_slices); i++) {
-        let nd0 = f32(i) / vol_slices;
-        let nd1 = f32(i + 1) / vol_slices;
-        let seg_nd = min(nd1, nd_hi) - max(nd0, nd_lo);
-        if seg_nd <= 0.0 {
-            continue;
-        }
-        let froxel = textureSampleLevel(volume, vol_sampler, vec3f(in_uv, (f32(i) + 0.5 + jz) / vol_slices), 0.0);
-        let seg_meters = seg_nd * span_range * ray_scale;
+    let first = i32(fog_slice_index(segment.x, vol_slices, near, fog_far));
+    for (var i = first; i < i32(vol_slices); i++) {
+        let cell = fog_slice_bounds(f32(i), vol_slices, near, fog_far);
+        if cell.x >= segment.y { break; }
+        let overlap = fog_slice_overlap(cell, segment);
+        let seg_meters = max(0., overlap.y-overlap.x) * ray_scale;
+        // Z stores cell averages, not point values to jitter into adjacent cells.
+        let froxel = textureSampleLevel(volume, vol_sampler, vec3f(in_uv, (f32(i) + 0.5) / vol_slices), 0.0);
         let ext = max(froxel.a, 0.0);
         let step_trans = exp(-ext * seg_meters);
         let integrated_distance = select(seg_meters, (1.0 - step_trans) / max(ext, 1e-6), ext > 1e-6);
@@ -123,7 +115,7 @@ fn fc_fog_segment(in_uv: vec2f, d0_m: f32, d1_m: f32, jz: f32, near: f32, fog_fa
 
 // Air (exact LUT segment composition) + local froxel fog over [d0_m, d1_m],
 // expressed relative to d0_m: L_seg, T_seg compose via L = L1 + T1 * L2.
-fn fc_segment_air_fog(in_uv: vec2f, air_uv: vec2f, d0_m: f32, d1_m: f32, jz: f32, near: f32, fog_far: f32, ray_scale: f32, vol_slices: f32) -> MediumSeg {
+fn fc_segment_air_fog(in_uv: vec2f, air_uv: vec2f, d0_m: f32, d1_m: f32, near: f32, fog_far: f32, ray_scale: f32, vol_slices: f32) -> MediumSeg {
     if d1_m <= d0_m {
         return MediumSeg(vec3f(0.0), vec3f(1.0));
     }
@@ -132,7 +124,7 @@ fn fc_segment_air_fog(in_uv: vec2f, air_uv: vec2f, d0_m: f32, d1_m: f32, jz: f32
     let denom = max(a0.t, vec3f(1e-3));
     let t_air = a1.t / denom;
     let l_air = max(a1.l - a0.l, vec3f(0.0)) / denom;
-    let fg = fc_fog_segment(in_uv, d0_m, d1_m, jz, near, fog_far, ray_scale, vol_slices);
+    let fg = fc_fog_segment(in_uv, d0_m, d1_m, near, fog_far, ray_scale, vol_slices);
     let t_air_mid = sqrt(max(t_air, vec3f(0.0)));
     let l = l_air * fg.t + fg.l * t_air_mid;
     let t = t_air * fg.t;
@@ -202,9 +194,7 @@ fn fs_fog_apply(in: VsOut) -> FogApplyOut {
     if (depth < 1.0) {
         frag_view_z = linear_depth(depth);
     }
-    // Конец луча в долях дальности тома: небо и дальняя геометрия
-    // (за пределами тома) дают 1 — march по всем срезам.
-    let frag_nd = clamp((frag_view_z - near) / (fog_far - near), 0.0, 1.0);
+    let fog_segment_z = vec2f(near, min(frag_view_z, fog_far));
 
     var bow = vec3f(0.);
     if fog_cloud.limits.y > 0. && frame.sun_dir.w > 0. && frame.sun_dir.y > 0. {
@@ -219,7 +209,6 @@ fn fs_fog_apply(in: VsOut) -> FogApplyOut {
     // surface; here we use the identical interval and compose L = Ln + Tn*Lf.
     if fog_cloud.layer.w > 0.5 && frame.sky.x > 1.5 {
         let ray_scale_v = length(frustum_ray_view(in.uv));
-        let jz_v = ign(vec3f(vec2f(pix), 0.0)) - 0.5;
         let cam_pos = frame.camera_pos.xyz;
         let ray_o = world_pos(in.uv, 0.0);
         let dir_v = normalize(world_pos(in.uv, 1.0) - ray_o);
@@ -253,8 +242,8 @@ fn fs_fog_apply(in: VsOut) -> FogApplyOut {
         // cloud, keeping haze in front of distant clouds at grazing angles.
         let contribution = textureLoad(cloud_aux,pix,0).y * 1000.0 + cam_off;
         let split = clamp(contribution, a_m, b_m);
-        let near_seg = fc_segment_air_fog(in.uv, air_uv_v, 0.0, split, jz_v, near, fog_far, ray_scale_v, vol_slices);
-        let mid_air = fc_segment_air_fog(in.uv, air_uv_v, split, b_m, jz_v, near, fog_far, ray_scale_v, vol_slices);
+        let near_seg = fc_segment_air_fog(in.uv, air_uv_v, 0.0, split, near, fog_far, ray_scale_v, vol_slices);
+        let mid_air = fc_segment_air_fog(in.uv, air_uv_v, split, b_m, near, fog_far, ray_scale_v, vol_slices);
         let l_mid = l_c + t_c * mid_air.l;
         let t_mid = vec3f(t_c) * mid_air.t;
 
@@ -263,7 +252,7 @@ fn fs_fog_apply(in: VsOut) -> FogApplyOut {
             // [a, b] clean-air interval; beyond b keep clean air/fog exactly once.
             let fog_limit = fog_far * ray_scale_v;
             let split_m = max(b_m, fog_limit);
-            let tail_local = fc_segment_air_fog(in.uv, air_uv_v, b_m, split_m, jz_v, near, fog_far, ray_scale_v, vol_slices);
+            let tail_local = fc_segment_air_fog(in.uv, air_uv_v, b_m, split_m, near, fog_far, ray_scale_v, vol_slices);
             let a_end = fc_sample_air(air_uv_v, split_m);
             let dim=vec2f(textureDimensions(clean_sky));
             let sky=textureSampleLevel(clean_sky,vol_sampler,(0.5+air_uv_v*(dim-1.))/dim,0.).rgb;
@@ -278,39 +267,29 @@ fn fs_fog_apply(in: VsOut) -> FogApplyOut {
             return FogApplyOut(vec4f(max(out_sky, vec3f(0.0)) + bow * near_seg.t, 1.0), clamp(1.0 - mean_t, 0.0, 1.0));
         }
 
-        let far_seg = fc_segment_air_fog(in.uv, air_uv_v, b_m, d_end_cam, jz_v, near, fog_far, ray_scale_v, vol_slices);
+        let far_seg = fc_segment_air_fog(in.uv, air_uv_v, b_m, d_end_cam, near, fog_far, ray_scale_v, vol_slices);
         let out_geo = near_seg.l + near_seg.t * (l_mid + t_mid * (far_seg.l + far_seg.t * raw));
         let t_all_g = near_seg.t * t_mid * far_seg.t;
         let mean_tg = (t_all_g.x + t_all_g.y + t_all_g.z) / 3.0;
         return FogApplyOut(vec4f(max(out_geo, vec3f(0.0)) + bow * near_seg.t, 1.0), clamp(1.0 - mean_tg, 0.0, 1.0));
     }
 
-    // Статический per-pixel IGN: туман уже накоплен во froxel-объёме, а
-    // reactive TAA не усредняет его повторно. Кадровой член здесь давал
-    // самостоятельное дрожание и экранные полосы при движении камеры.
-    let jz = ign(vec3f(vec2f(pix), 0.0)) - 0.5;
     var inscatter = vec3f(0.0);
     var transmittance = 1.0;
     // Convert view-Z slice thickness to metres along the pixel ray.
     let ray_scale = length(frustum_ray_view(in.uv));
     for (var i = 0; i < i32(vol_slices); i++) {
-        let nd0 = f32(i) / vol_slices;
-        let nd1 = f32(i + 1) / vol_slices;
-        // Сегмент луча внутри среза (отсечение до глубины фрагмента).
-        let s0 = max(nd0, 0.0);
-        let s1 = min(nd1, frag_nd);
-        let seg_nd = s1 - s0;
-        if (seg_nd <= 0.0) {
-            continue;
-        }
+        let cell = fog_slice_bounds(f32(i), vol_slices, near, fog_far);
+        if cell.x >= fog_segment_z.y { break; }
+        let overlap = fog_slice_overlap(cell, fog_segment_z);
 
         let froxel = textureSampleLevel(
             volume,
             vol_sampler,
-            vec3f(in.uv, (f32(i) + 0.5 + jz) / vol_slices),
+            vec3f(in.uv, (f32(i) + 0.5) / vol_slices),
             0.0,
         );
-        let seg_meters = seg_nd * (fog_far - near) * ray_scale;
+        let seg_meters = (overlap.y - overlap.x) * ray_scale;
         let extinction = max(froxel.a, 0.0);
         let step_trans = exp(-extinction * seg_meters);
         // Analytic integration of constant coefficients within a froxel:
@@ -324,7 +303,7 @@ fn fs_fog_apply(in: VsOut) -> FogApplyOut {
         );
         // Integrate clear-air intervals between non-empty local fog slices.
         if air && (extinction > 0. || any(froxel.rgb > vec3f(0.))) {
-            let distance = (near + (s0+s1)*0.5*(fog_far-near))*ray_scale;
+            let distance = (overlap.x + overlap.y) * 0.5 * ray_scale;
             let uvw = air_coords(air_uv,distance);
             let l = textureSampleLevel(air_light,vol_sampler,uvw,0.).rgb;
             inscatter += transmittance * (l-air_l);

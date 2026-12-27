@@ -1,6 +1,9 @@
 #import "cloud_sun.wgsl"
+#import "fog_noise_3d.wgsl"
+#import "fog_slice_depth.wgsl"
+#import "fog_sphere_profile.wgsl"
 // Froxel-рассеяние тумана (compute, Flax-стиль): сетка (экран/16)×64 срезов,
-// Z линеен по view-глубине [near, min(cam_far, max_distance)] (дальность
+// Z-срезы сгущены квадратично к near в [near, min(cam_far, max_distance)] (дальность
 // тома — fog_params.wind.z). rgb = коэффициент inscatter,
 // a = экстинкция (плотность). Высотный профиль: exp(-y·falloff).
 //
@@ -19,6 +22,7 @@
 // используется reactive TAA: м/кадр + хорда направления взгляда.
 
 #import "common.wgsl"
+#import "fog_phase.wgsl"
 
 @group(0) @binding(1) var<uniform> point_lights: array<PointLight, 32>;
 @group(1) @binding(0) var volume: texture_storage_3d<rgba16float, write>;
@@ -38,7 +42,7 @@ struct MediaBlock { spheres: array<FogVolume,16>, media: array<LitMedium,32> }
 @group(1) @binding(3) var<uniform> fog_volumes: MediaBlock;
 @group(1) @binding(4) var point_atlas: texture_depth_2d; // 38d: тени точечных
 // Keep this layout identical to fog_apply: profile.rgb is the global tint;
-// domain.xyz is base-height, accepted lit media count, noise texture valid.
+// domain.xyz is base height, accepted lit media count, resolved noise mode.
 struct FogParams {
     info: vec4f,
     wind: vec4f,
@@ -46,6 +50,7 @@ struct FogParams {
     domain: vec4f,
     bands: array<vec4f, 8>,
     sky: vec4f,
+    scattering: vec4f, // normalized HG g; previous eye xyz
 }
 @group(1) @binding(5) var<uniform> fog_params: FogParams;
 @group(1) @binding(6) var fog_noise: texture_2d<f32>;
@@ -137,17 +142,37 @@ fn fog_world_at_z(xy:vec2f,z:f32)->vec3f{
     let h=frame.inv_view_proj*vec4f(xy,d,1.);
     return h.xyz/h.w;
 }
-fn fog_box_sigma(m:LitMedium, start:vec3f,end:vec3f)->f32 {
+fn fog_density_multiplier(world:vec3f, footprint:f32, strength:f32)->f32 {
+    let mode = fog_params.domain.z;
+    let scale = fog_params.info.z;
+    let drift = fog_params.wind.xy * frame.params.x;
+    if mode == 1.0 {
+        // Keep authored XZ maps' original scroll units and direction in Auto.
+        let mask = textureSampleLevel(fog_noise,fog_noise_sampler,world.xz * scale + drift,0.).r;
+        return 1.0 - strength * (1.0 - mask);
+    }
+    var noise = fog_volume_noise(world, fog_params.wind.xy, frame.params.x, scale, footprint);
+    if mode == 2.0 {
+        // In the explicit mixed mode the mask moves WITH the 3D medium in m/s.
+        noise *= textureSampleLevel(fog_noise,fog_noise_sampler,(world.xz - drift) * scale,0.).r;
+    }
+    return 1.0 - strength * (1.0 - noise);
+}
+
+// x: extinction over the entire segment, y: strength of supported moving noise.
+fn fog_box_sigma(m:LitMedium, start:vec3f,end:vec3f, xy_footprint:f32, slice_width_ratio:f32)->vec2f {
     let a=(m.world_to_uvw*vec4f(start,1.)).xyz;
     let b=(m.world_to_uvw*vec4f(end,1.)).xyz;
     let interval=fog_clip(a,b);
     let coverage=max(interval.y-interval.x,0.);
-    if coverage<=0. || m.tint_density.w<=0. {return 0.;}
+    if coverage<=0. || m.tint_density.w<=0. {return vec2f(0.);}
     // Clip first: even a sub-slice-width analytic box cannot fall between taps.
-    // Eight subcells resolve internal thin layers within the clipped baked field.
+    // Wide far cells retain the original metric sample density inside the field.
     let slot=i32(m.field.x);
-    let n=select(1u,8u,slot>=0 || m.field.z>0. || m.field.w>0.);
+    var n=select(1u,8u,m.field.z>0. || m.field.w>0.);
+    if slot>=0 { n=fog_baked_taps(slice_width_ratio,coverage); }
     var sum=0.;
+    var active_noise=0.;
     for(var j=0u;j<n;j++){
         let t=interval.x+coverage*(f32(j)+0.5)/f32(n);
         let uvw=mix(a,b,t);
@@ -156,14 +181,64 @@ fn fog_box_sigma(m:LitMedium, start:vec3f,end:vec3f)->f32 {
             let edge=min(uvw,vec3f(1.)-uvw);
             sigma*=smoothstep(0.,m.field.z,min(edge.x,min(edge.y,edge.z)));
         }
-        if m.field.w>0. && fog_params.domain.z>0.5 {
-            let uv=mix(start,end,t).xz*fog_params.info.z+fog_params.wind.xy*frame.params.x;
-            sigma*=mix(1.,textureSampleLevel(fog_noise,fog_noise_sampler,uv,0.).r,m.field.w);
+        if m.field.w>0. && sigma>0. {
+            let footprint=max(xy_footprint,coverage*length(end-start)/f32(n));
+            sigma*=fog_density_multiplier(mix(start,end,t),footprint,m.field.w);
+            if footprint*fog_params.info.z<2. || fog_params.domain.z==2. {active_noise=m.field.w;}
         }
         sum+=sigma;
     }
-    return max(0.,sum*m.tint_density.w*coverage/f32(n));
+    return vec2f(max(0.,sum*m.tint_density.w*coverage/f32(n)),active_noise);
 }
+// Directional visibility is independent of phase. With an unshadowed sun the
+// atlas can contain unrelated/stale depths and must not be sampled.
+fn fog_sun_visibility(world: vec3f, view_z: f32, gid: vec3u, cam_static: bool) -> f32 {
+    if frame.shadows.x <= 0.0 || view_z > frame.shadow_params.y { return 1.0; }
+    let cascade = cascade_index(view_z);
+    let pos = frame.csm[cascade] * vec4f(world, 1.0);
+    if any(abs(pos.xy) > vec2f(1.0)) || pos.z < 0.0 || pos.z > 1.0 { return 1.0; }
+    let tile = cascade_tile(cascade);
+    let atlas_uv = tile + vec2f(1.0 + pos.x, 1.0 - pos.y) * 0.25;
+    let texel = 1.0 / vec2f(textureDimensions(shadow_atlas));
+    let lo = tile + 0.5 * texel;
+    let hi = tile + vec2f(0.5) - 0.5 * texel;
+    let seed = dot(vec3f(gid), vec3f(13.73, 7.31, 3.17));
+    let tick = select(f32(frame.shadows.y), 0.0, cam_static);
+    var visibility = 0.0;
+    for (var i = 0; i < 8; i++) {
+        let s = f32(i);
+        let jitter = vec2f(hash12(vec2f(seed+s*5.77, tick+s)),
+            hash12(vec2f(seed*1.71-s*2.93, tick*1.31+s*4.1))) - vec2f(0.5);
+        let uv = clamp(atlas_uv + jitter * 6.0 * texel, lo, hi);
+        visibility += textureSampleCompareLevel(shadow_atlas, shadow_sampler, uv, pos.z+0.0015);
+    }
+    return mix(1.0, visibility / 8.0, frame.shadows.x);
+}
+
+// Perspective uses the actual (possibly jittered) inverse-VP world point,
+// while orthographic rays are parallel regardless of screen position.
+fn fog_camera_ray(world: vec3f) -> vec3f {
+    if frame.gi_accum.w > 0.5 {
+        return normalize((frame.inv_view * vec4f(0., 0., -1., 0.)).xyz);
+    }
+    return normalize(world - frame.camera_pos.xyz);
+}
+
+// A perspective ray changes direction after camera translation. Orthographic
+// rays are all parallel; the previous orthographic VP depth row gives -view Z.
+fn fog_phase_history_weight(center_world: vec3f, current_ray: vec3f) -> f32 {
+    let g = fog_params.scattering.x;
+    if g == 0.0 { return 1.0; }
+    var previous_ray = center_world - fog_params.scattering.yzw;
+    if frame.gi_accum.w > 0.5 {
+        let p = frame.prev_view_proj;
+        previous_ray = vec3f(p[0].z, p[1].z, p[2].z);
+    }
+    let len2 = dot(previous_ray, previous_ray);
+    if len2 <= 1e-14 { return 0.0; }
+    return fog_phase_history_confidence(length(current_ray - previous_ray * inverseSqrt(len2)), g);
+}
+
 @compute @workgroup_size(4, 4, 4)
 fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
     let dims = textureDimensions(volume);
@@ -177,6 +252,8 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
     // (TLoU2-стиль; единая точка правды с reset-ключом fog_scene_key).
     let far = fog_params.wind.z;
     let slices = f32(dims.z);
+    let slice_z = fog_slice_bounds(f32(gid.z), slices, near, far);
+    let slice_dz = slice_z.y - slice_z.x;
 
     // UV в текстурной ориентации (v вниз — согласовано с apply-пассом).
     // Субвоксельный джиттер центра (xy в долях ячейки, z в долях среза):
@@ -195,37 +272,21 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
     let jit = FOG_JITTER[phase_ix % 64u];
     let uv = (vec2f(gid.xy) + vec2f(0.5) + jit.xy) / vec2f(dims.xy);
     let ndc_y = 1.0 - uv.y * 2.0;
-    let view_z = near + (f32(gid.z) + 0.5 + jit.z) / slices * (far - near);
+    let view_z = slice_z.x + (0.5 + jit.z) * slice_dz;
 
     // Мировая позиция центра фрокселя — через ТУ ЖЕ текущую inv_view_proj,
     // что и prev_view_proj в temporal-репроекции ниже. Ручной луч через
     // inv_view не учитывал projection jitter (особенно заметно у ортокамеры).
     let ndc_xy = vec2f(uv.x * 2.0 - 1.0, ndc_y);
-    var ndc_z: f32;
-    if (frame.gi_accum.w > 0.5) {
-        ndc_z = (view_z - near) / max(frame.misc.y - near, 1e-6);
-    } else {
-        ndc_z = frame.misc.y * (view_z - near)
-            / max(view_z * (frame.misc.y - near), 1e-6);
-    }
-    let world_h = frame.inv_view_proj * vec4f(ndc_xy, ndc_z, 1.0);
-    let world = world_h.xyz / world_h.w;
+    let world = fog_world_at_z(ndc_xy, view_z);
 
     // История описывает ЯЧЕЙКИ, а не случайные точки сэмплирования:
     // репроецируем неподвижный центр фрокселя. Иначе даже статичная фаза
     // каждый кадр читает историю со смещением jit и медленно переносит поле.
     let center_uv = (vec2f(gid.xy) + vec2f(0.5)) / vec2f(dims.xy);
     let center_ndc_xy = vec2f(center_uv.x * 2.0 - 1.0, 1.0 - center_uv.y * 2.0);
-    let center_view_z = near + (f32(gid.z) + 0.5) / slices * (far - near);
-    var center_ndc_z: f32;
-    if (frame.gi_accum.w > 0.5) {
-        center_ndc_z = (center_view_z - near) / max(frame.misc.y - near, 1e-6);
-    } else {
-        center_ndc_z = frame.misc.y * (center_view_z - near)
-            / max(center_view_z * (frame.misc.y - near), 1e-6);
-    }
-    let center_h = frame.inv_view_proj * vec4f(center_ndc_xy, center_ndc_z, 1.0);
-    let center_world = center_h.xyz / center_h.w;
+    let center_view_z = slice_z.x + 0.5 * slice_dz;
+    let center_world = fog_world_at_z(center_ndc_xy, center_view_z);
 
     var density=frame.fog.x * exp(-max(world.y-fog_params.domain.x,0.)*frame.fog.y);
     for(var band=0u;band<u32(fog_params.info.x);band++){
@@ -234,122 +295,77 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
         density+=layer.y*exp(-t*t);
     }
 
-    // Шум: рваные кромки лент/глобального тумана. Тайлинг по мировым xz,
-    // прокрутка ветром; плейсхолдер 1×1 (нет ассета) даёт множитель 1.
-    if (density > 1e-6 && fog_params.info.y > 0.0 && fog_params.domain.z > 0.5) {
-        let n_uv = world.xz * fog_params.info.z
-            + fog_params.wind.xy * frame.params.x;
-        let n = textureSampleLevel(fog_noise, fog_noise_sampler, n_uv, 0.0).r;
-        density *= 1.0 - fog_params.info.y * (1.0 - n);
+    let ortho = frame.gi_accum.w > 0.5;
+    let frustum_half_y = frame.fog.z * select(center_view_z,1.,ortho);
+    let xy_footprint = 2. * frustum_half_y * max(frame.misc.z / f32(dims.x), 1. / f32(dims.y));
+    var active_noise = 0.0;
+    if density > 1e-6 && fog_params.info.y > 0.0 {
+        let ray_scale = select(length(center_world-frame.camera_pos.xyz)/max(center_view_z,1e-5),1.,ortho);
+        let footprint = max(xy_footprint,ray_scale*slice_dz);
+        density *= fog_density_multiplier(world,footprint,fog_params.info.y);
+        if footprint*fog_params.info.z<2. || fog_params.domain.z==2. {active_noise=fog_params.info.y;}
     }
 
     // Локальные туманные объёмы: сфера с квадратичным спадом от центра.
     // Их плотность идёт в экстинкцию, но НЕ в белый sun/ambient/point scatter:
     // иначе освещение сцены перекрывает собственный tint объёма. Локальный
-    // объём может быть тоньше Z-среза (при far=500 срез ≈7.8 м), поэтому один
-    // случайный субвоксельный сэмпл то попадает в него, то полностью теряет.
-    // Интегрируем объёмы в 8 фиксированных Z-точках в центре XY-фрокселя:
-    // результат не зависит от кадровой фазы и одинаков стоя и в движении.
+    // объём может быть тоньше дальнего Z-среза: усредняем его по реальной
+    // отсечённой хорде в центре XY-фрокселя, независимо от фазы джиттера.
     let base_density = density;
-    var local_density = 0.0;
     var vol_scatter = vec3f(0.0);
     let vol_count = i32(post.godrays.y + 0.5);
-    if (vol_count > 0) {
-        for (var s = 0u; s < 8u; s++) {
-            let local_view_z = near
-                + (f32(gid.z) + (f32(s) + 0.5) / 8.0) / slices * (far - near);
-            var local_ndc_z: f32;
-            if (frame.gi_accum.w > 0.5) {
-                local_ndc_z = (local_view_z - near) / max(frame.misc.y - near, 1e-6);
-            } else {
-                local_ndc_z = frame.misc.y * (local_view_z - near)
-                    / max(local_view_z * (frame.misc.y - near), 1e-6);
-            }
-            let local_h = frame.inv_view_proj * vec4f(center_ndc_xy, local_ndc_z, 1.0);
-            let local_world = local_h.xyz / local_h.w;
-            for (var v = 0; v < vol_count; v++) {
+
+    var sigma_s = max(base_density,0.) * clamp(fog_params.profile.rgb, vec3f(0.), vec3f(1.));
+    let medium_count=u32(fog_params.domain.y);
+    if vol_count > 0 || medium_count > 0u {
+        let a=fog_world_at_z(center_ndc_xy,slice_z.x);
+        let b=fog_world_at_z(center_ndc_xy,slice_z.y);
+        if vol_count > 0 {
+            let length_m = max(length(b-a), 1e-8);
+            let axis = (b-a)/length_m;
+            for (var v=0; v<vol_count; v++) {
                 let fv = fog_volumes.spheres[v];
-                let d = length(local_world - fv.center_radius.xyz);
-                let r = max(fv.center_radius.w, 1e-4);
-                if (d < r) {
-                    let fall = 1.0 - (d / r) * (d / r);
-                    let sample_density = fv.tint_density.w * fall;
-                    local_density += sample_density;
-                    vol_scatter += fv.tint_density.rgb * sample_density;
-                }
+                let ds = fv.tint_density.w * fog_sphere_coverage(fv.center_radius, a, axis, length_m);
+                density += ds;
+                vol_scatter += fv.tint_density.rgb * ds;
             }
         }
-    }
-    local_density /= 8.0;
-    vol_scatter /= 8.0;
-    density = base_density + local_density;
-
-    var sigma_s = max(base_density,0.) * fog_params.profile.rgb;
-    let medium_count=u32(fog_params.domain.y);
-    if medium_count>0u {
-        let dz=(far-near)/slices;
-        let z0=near+f32(gid.z)*dz;
-        let a=fog_world_at_z(center_ndc_xy,z0);
-        let b=fog_world_at_z(center_ndc_xy,z0+dz);
         for(var i=0u;i<medium_count;i++){
             let m=fog_volumes.media[i];
-            let ds=fog_box_sigma(m,a,b);
-            density+=ds;
-            sigma_s+=ds*m.tint_density.rgb;
+            let medium=fog_box_sigma(m,a,b,xy_footprint,slice_dz*slices/(far-near));
+            density+=medium.x;
+            sigma_s+=medium.x*clamp(m.tint_density.rgb, vec3f(0.), vec3f(1.));
+            active_noise=max(active_noise,medium.y);
         }
     }
+    let rd = fog_camera_ray(world);
+    let g = fog_params.scattering.x;
     var scatter = vec3f(0.0);
     if (any(sigma_s > vec3f(1e-6))) {
         // Солнце с каскадными тенями (выбор каскада по view-дистанции).
-        if (frame.sun_dir.w > 0.0) {
-            let idx = cascade_index(view_z);
-            let pos = frame.csm[idx] * vec4f(world, 1.0);
-            // v = 0.5 − 0.5·ndc.y (строка 0 атласа = light-ndc y=+1), как в
-            // project_to_uv — иначе атлас читается зеркально по вертикали.
-            let uv_tile = vec2f(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5) * 0.5
-                + cascade_tile(idx);
-            let z_ref = pos.z + 0.0015;
-
-            // God rays (Beautify): 8 сэмплов CSM с хэш-смещениями ±1.5 текселя,
-            // интерливинг по фрокселю и кадру (TAA после тумана глушит шум) —
-            // мягкие шахты вместо точечного сэмпла. Сила множит только
-            // солнечный инскаттер (post.godrays.x: 0 = выкл, 1 = физичный).
-            let tile_px = f32(textureDimensions(shadow_atlas).x) * 0.5;
-            let spread = 3.0 / tile_px;
-            var shadow = 0.0;
-            let seed = f32(gid.x) * 13.73 + f32(gid.y) * 7.31 + f32(gid.z) * 3.17;
-            // Кадровый сид интерлива: у неподвижной камеры — константа
-            // (вместе с фазой джиттера), иначе рандом сэмплов даёт белый
-            // остаток EMA (~0.18·σ свежего кадра) по световым шахтам.
-            let fseed = select(f32(frame.shadows.y), 0.0, cam_static);
-            for (var s = 0; s < 8; s++) {
-                let h1 = hash12(vec2f(seed + f32(s) * 5.77, fseed + f32(s)));
-                let h2 = hash12(vec2f(seed * 1.71 - f32(s) * 2.93, fseed * 1.31 + f32(s) * 4.1));
-                let jitter = (vec2f(h1, h2) - vec2f(0.5)) * spread;
-                shadow += textureSampleCompareLevel(shadow_atlas, shadow_sampler, uv_tile + jitter, z_ref);
-            }
-            shadow /= 8.0;
-
-            // Изотропная фаза (HG с g=0 усредняет солнце на 0.25).
-            scatter += frame.sun_color.rgb * frame.sun_dir.w * 0.25 * shadow * post.godrays.x * cloud_sun(world);
+        if fog_valid_sun(frame.sun_dir, frame.sun_color.rgb) {
+            let l = normalize(frame.sun_dir.xyz);
+            scatter += max(frame.sun_color.rgb, vec3f(0.0)) * frame.sun_dir.w
+                * hg_phase(dot(rd, l), g) * fog_sun_visibility(world, view_z, gid, cam_static)
+                * max(post.godrays.x, 0.0) * cloud_sun(world);
         }
 
         // Полусферный ambient.
-        scatter += mix(frame.ambient_ground.rgb, frame.ambient_sky.rgb, 0.5);
+        scatter += 0.5 * (max(frame.ambient_ground.rgb, vec3f(0.0)) + max(frame.ambient_sky.rgb, vec3f(0.0)));
 
         // Точечные света (квадратичное затухание; прожектор даёт световую
         // шаху через угловой фактор, этап 36).
-        let count = i32(frame.params.w + 0.5);
+        let count = clamp(i32(frame.params.w + 0.5), 0, 32);
         for (var i = 0; i < count; i++) {
             let pl = point_lights[i];
             let to_light = pl.pos_radius.xyz - world;
             let dist = length(to_light);
-            if (dist < pl.pos_radius.w) {
-                let l = to_light / max(dist, 1e-4);
+            if (dist < pl.pos_radius.w && dist > 1e-4) {
+                let l = to_light / dist;
                 // Тени точечных (38d): рассеяние гасится в тени огня.
                 let shadow = point_shadow_factor(world, vec3f(0.0), pl, point_atlas, shadow_sampler);
-                scatter += pl.color.rgb
-                    * (point_light_falloff(dist, pl.pos_radius.w) / (3.14159265 * max(dist * dist, 1e-6)))
+                scatter += max(pl.color.rgb, vec3f(0.0)) * hg_phase(dot(rd, l), g)
+                    * (point_light_falloff(dist, pl.pos_radius.w) / max(dist * dist, 1e-6))
                     * spot_factor(pl, l) * shadow;
             }
         }
@@ -384,22 +400,29 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
             } else {
                 d_prev = f_prev * n_prev / max(f_prev - ndc_z * (f_prev - n_prev), 1e-6);
             }
-            let slice_prev = (d_prev - near) / (far - near) * slices;
-            if (slice_prev >= 0.0 && slice_prev < slices) {
+            // A changed fog range/projection resets EMA before this lookup;
+            // previous camera clip far is NOT necessarily the froxel far.
+            if (fog_params.info.w < 1. && d_prev >= n_prev && d_prev < far) {
+                let prev_z_uv = fog_slice_texcoord(d_prev, slices, n_prev, far);
                 let hist = textureSampleLevel(
                     fog_hist, fog_hist_sampler,
-                    // slice_prev уже непрерывная координата в единицах
-                    // срезов: центр k = k+0.5. Деления на slices достаточно;
-                    // лишний +0.5 здесь смещал историю к следующему срезу.
-                    vec3f(uv_prev, slice_prev / slices), 0.0);
+                    vec3f(uv_prev, prev_z_uv), 0.0);
                 // NaN/Inf-гигиена: отравленная история = полный сброс кадра.
                 if (all(abs(hist) < vec4f(1.0e30))) {
                     // Мировая репроекция остаётся валидной и на быстрой
                     // орбите: не отключаем накопление по скорости камеры.
-                    out = mix(hist, cur, fog_params.info.w);
+                    let center_ray = fog_camera_ray(center_world);
+                    var history = 1.0 - fog_params.info.w;
+                    if active_noise > 0.0 && fog_params.domain.z != 1.0 {
+                        let travel_cells = length(fog_params.wind.xy) * post.exposure.w * fog_params.info.z;
+                        history = fog_noise_history_weight(history,travel_cells,active_noise,fog_params.domain.z==2.0,cur.a,hist.a);
+                    }
+                    let directional_history = history * fog_phase_history_weight(center_world, center_ray);
+                    out = vec4f(mix(cur.rgb, hist.rgb, directional_history), mix(cur.a, hist.a, history));
                 }
             }
         }
     }
-    textureStore(volume, vec3i(gid), out);
+    // Prevent legitimate bright point-light samples overflowing the FP16 history.
+    textureStore(volume, vec3i(gid), fog_finite_rgba16(out));
 }

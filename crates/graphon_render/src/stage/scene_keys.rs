@@ -236,14 +236,17 @@ pub(crate) fn fog_scene_key(snapshot: &RenderSnapshot, internal_size: (u32, u32)
     }
     mix(&mut h, snapshot.scene_version);
     mix(&mut h, snapshot.fog_enabled as u64);
+    mix(&mut h, snapshot.shadows_enabled as u64);
     let fog = &snapshot.fog;
     mix(&mut h, fog.density.to_bits() as u64);
     mix(&mut h, fog.height_falloff.to_bits() as u64);
+    mix(&mut h, crate::snapshot::fog_anisotropy(fog.anisotropy).to_bits() as u64);
     for w in fog.wind {
         mix(&mut h, w.to_bits() as u64);
     }
     mix(&mut h, fog.noise_scale.to_bits() as u64);
     mix(&mut h, fog.noise_strength.to_bits() as u64);
+    mix(&mut h, fog.noise_mode as u64);
     mix(&mut h, snapshot.local_fog_enabled as u64);
     mix(&mut h, fog.base_height.to_bits() as u64);
     mix3(&mut h, fog.tint);
@@ -277,7 +280,7 @@ pub(crate) fn fog_scene_key(snapshot: &RenderSnapshot, internal_size: (u32, u32)
     }
     mix(&mut h, snapshot.camera.near.to_bits() as u64);
     // В ключ идёт ДАЛЬНОСТЬ ТОМА (min(cam_far, fog.max_distance)), а не
-    // сырой cam_far: froxel-сетка по Z линейна по [near, fog_volume_far]:
+    // сырой cam_far: Z-срезы определены диапазоном [near, fog_volume_far]:
     // смена cam_far за пределами max_distance сетку не трогает — историю
     // добирают репроекция (prev near/far из profile.w/domain.w + prev_view_proj),
     // а не сброс накопления.

@@ -33,6 +33,8 @@ use crate::snapshot::{
     MAX_DECALS, MAX_POINT_LIGHTS,
 };
 mod bgl_specs;
+#[cfg(test)]
+mod fog_noise_3d_tests;
 pub(crate) mod blue_noise;
 mod contact_filter;
 mod contact_rt_queue;
@@ -145,6 +147,7 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
         "transport_hash.wgsl",
         include_str!("../../../shaders/transport_hash.wgsl"),
     ),
+    ("fog_phase.wgsl", include_str!("../../../shaders/fog_phase.wgsl")),
     ("common.wgsl", include_str!("../../../shaders/common.wgsl")),
     ("sky_radiance.wgsl", include_str!("../../../shaders/sky_radiance.wgsl")),
     ("sky_selected.wgsl", include_str!("../../../shaders/sky_selected.wgsl")),
@@ -238,7 +241,10 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
         "gi_sh_sampling.wgsl",
         include_str!("../../../shaders/gi_sh_sampling.wgsl"),
     ),
+    ("fog_slice_depth.wgsl", include_str!("../../../shaders/fog_slice_depth.wgsl")),
+    ("fog_sphere_profile.wgsl", include_str!("../../../shaders/fog_sphere_profile.wgsl")),
     ("display_restore.wgsl", include_str!("../../../shaders/display_restore.wgsl")),
+    ("fog_noise_3d.wgsl", include_str!("../../../shaders/fog_noise_3d.wgsl")),
     (
         "denoise_common.wgsl",
         include_str!("../../../shaders/denoise_common.wgsl"),

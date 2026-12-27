@@ -230,6 +230,44 @@ mod tests {
     }
 
     #[test]
+    fn fog_noise_source_round_trips_and_old_scenes_use_auto() {
+        use graphon_render::snapshot::FogNoiseMode;
+        let reg = AssetRegistry::empty();
+        let mut scene = SceneData::demo();
+        for (mode, key) in [(FogNoiseMode::Auto, ""), (FogNoiseMode::Volume3d, "volume_3d"), (FogNoiseMode::Masked3d, "masked_3d")] {
+            scene.fog.noise_mode = mode;
+            let world = World::from_scene_in(&scene, &reg);
+            assert_eq!(world.fog.noise_mode, mode);
+            let yaml = serde_yaml_ng::to_string(&SceneData::from_world(&world).fog).unwrap();
+            if mode.is_auto() {
+                assert!(!yaml.contains("noise_mode:"));
+            } else {
+                assert!(yaml.contains(&format!("noise_mode: {key}")));
+            }
+            let saved: crate::scene::SceneFogSettings = serde_yaml_ng::from_str(&yaml).unwrap();
+            assert_eq!(saved.to_snapshot().noise_mode, mode);
+        }
+        assert!(serde_yaml_ng::from_str::<FogNoiseMode>("bad_mode").is_err());
+    }
+
+    #[test]
+    fn fog_phase_scene_roundtrip_normalizes_invalid_values() {
+        let reg = AssetRegistry::empty();
+        let mut scene = SceneData::demo();
+        assert_eq!(scene.fog.to_snapshot().anisotropy, 0.0);
+        for (input, expected) in [(0.65, 0.65), (-0.75, -0.75), (2., 0.95), (-1., -0.95), (f32::NAN, 0.)] {
+            scene.fog.anisotropy = input;
+            let world = World::from_scene_in(&scene, &reg);
+            assert_eq!(world.fog.anisotropy, expected);
+            let saved = SceneData::from_world(&world);
+            assert_eq!(saved.fog.anisotropy, expected);
+            let yaml = serde_yaml_ng::to_string(&saved.fog).unwrap();
+            let reloaded: crate::scene::SceneFogSettings = serde_yaml_ng::from_str(&yaml).unwrap();
+            assert_eq!(reloaded.to_snapshot().anisotropy, expected);
+        }
+    }
+
+    #[test]
     fn fog_scene_install_uses_legacy_preference_only_for_implicit_scenes() {
         let reg = AssetRegistry::empty();
         let implicit = SceneData::demo();

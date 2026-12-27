@@ -25,8 +25,8 @@ pub(crate) const CLOUD_PROJECTION_BYTES: u64 = 16;
 pub const POST_PARAMS_SIZE: u64 = 272;
 /// Sixteen legacy sphere records, followed by typed local medium records.
 pub const FOG_VOLUMES_UNIFORM_SIZE: u64 = (crate::snapshot::MAX_FOG_VOLUMES * 32 + super::fog_media::MAX_MEDIA * super::fog_media::RECORD_FLOATS * 4) as u64;
-/// info, wind, profile, domain, 8 Gaussian layers and sky (vec4 each).
-pub const FOG_PARAMS_UNIFORM_SIZE: u64 = ((5 + crate::snapshot::MAX_FOG_BANDS) * 16) as u64;
+/// info, wind, profile, domain, 8 Gaussian layers, sky and scattering (vec4 each).
+pub const FOG_PARAMS_UNIFORM_SIZE: u64 = ((6 + crate::snapshot::MAX_FOG_BANDS) * 16) as u64;
 /// Шаг слота динамического uniform-биндинга, байт: дефолт
 /// wgpu Limits::min_uniform_buffer_offset_alignment. Адаптерный лимит
 /// намеренно не запрашивается — код полагается на дефолт 256 (буферы-слоты

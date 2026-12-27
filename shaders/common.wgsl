@@ -524,7 +524,9 @@ fn spot_factor(pl: PointLight, l: vec3f) -> f32 {
     if (pl.dir_kind.w < 0.5) {
         return 1.0;
     }
-    let cd = dot(normalize(pl.dir_kind.xyz), l);
+    // The authored spot axis points from the source into the scene, whereas
+    // lighting callers pass the direction from the sample to the source.
+    let cd = dot(normalize(pl.dir_kind.xyz), -l);
     let inner = max(pl.cone.y, pl.cone.x + 1e-5);
     return smoothstep(pl.cone.x, inner, cd);
 }

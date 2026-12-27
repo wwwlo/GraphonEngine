@@ -214,6 +214,16 @@ fn main() {
     println!("physical={info:?} dims={w}x{h} camera={camera:?} warm={warm} samples={samples} fields={count} gi={:?}",world.gi_mode);
     let (fov, near, far) = world.view_params();
     let zero = world.extract(w as f32 / h as f32, fov, near, far);
+    println!(
+        "fog global={} mode={:?} strength={} scale={} g={} asset2d={} distance_m={}",
+        zero.fog_enabled,
+        zero.fog.noise_mode,
+        zero.fog.noise_strength,
+        zero.fog.noise_scale,
+        zero.fog.anisotropy,
+        zero.fog_noise.is_some(),
+        zero.fog.max_distance
+    );
     let forward = zero
         .camera
         .inv_view

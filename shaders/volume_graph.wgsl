@@ -1,4 +1,5 @@
 #import "common.wgsl"
+#import "fog_phase.wgsl"
 
 struct VolumeParams {
     world_to_local: mat4x4f,
@@ -86,10 +87,6 @@ fn volume_light_transmittance(
 }
 
 fn volume_hash(p: vec2f) -> f32 { return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))); }
-fn hg_phase(ct: f32, g: f32) -> f32 {
-    let gg=g*g; let d=max(1.0+gg-2.0*g*ct,1e-3);
-    return (1.0-gg)/(12.5663706*d*sqrt(d));
-}
 
 // Small, bounded CSM PCF for raymarched local media. Clamp taps inside the
 // selected cascade tile to avoid leaking depth from an adjacent cascade.
@@ -124,7 +121,7 @@ fn volume_lighting(world: vec3f, rd: vec3f, g: f32, frag_pos: vec4f, frag_uv: ve
         max(frame.ambient_ground.rgb, vec3f(0.0))
     );
     // Incident and outgoing propagation directions are -l and -rd.
-    if (frame.sun_dir.w > 0.0) {
+    if fog_valid_sun(frame.sun_dir, frame.sun_color.rgb) {
         let l = normalize(frame.sun_dir.xyz);
         let self_shadow = volume_light_transmittance(
             world, l, volume_params.settings.w,
@@ -142,7 +139,7 @@ fn volume_lighting(world: vec3f, rd: vec3f, g: f32, frag_pos: vec4f, frag_uv: ve
         if (dist >= pl.pos_radius.w || dist <= 1e-4) { continue; }
         let l = to_light / dist;
         let attenuation = point_light_falloff(dist, pl.pos_radius.w)
-            * spot_factor(pl, l) / (3.14159265 * dist * dist);
+            * spot_factor(pl, l) / max(dist * dist, 1e-6);
         if (attenuation <= 1e-7) { continue; }
         let shadow = point_shadow_factor(
             world, vec3f(0.0), pl, point_shadow_atlas, volume_shadow_sampler
@@ -213,7 +210,7 @@ fn volume_integrate(in: VsOut, pix: vec2i, depth: f32, ray: VolumeRay) -> Volume
         let integral=(1.0-step_trans)/max(extinction,1e-6);
         let weight=select(step_len,integral,extinction>1e-6);
         let lighting=volume_lighting(p, rd, v.anisotropy, in.pos, in.uv);
-        let scattering=extinction*v.albedo*volume_params.tint_density.rgb*lighting;
+        let scattering=extinction*v.albedo*clamp(volume_params.tint_density.rgb, vec3f(0.), vec3f(1.))*lighting;
         radiance += trans*(scattering+v.emission)*weight;
         trans *= step_trans;
     }
