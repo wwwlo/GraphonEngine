@@ -6248,7 +6248,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             return;
         }
         let tex = device.create_texture(&TextureDescriptor {
-            label: Some("sky graph bake"),
+            label: Some("sky bake"),
             size: Extent3d {
                 width: SKY_BAKE_WIDTH,
                 height: SKY_BAKE_HEIGHT,
@@ -6260,7 +6260,8 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             format: TextureFormat::Rgba16Float,
             usage: TextureUsages::TEXTURE_BINDING
                 | TextureUsages::RENDER_ATTACHMENT
-                | TextureUsages::COPY_SRC,
+                | TextureUsages::COPY_SRC
+                | TextureUsages::STORAGE_BINDING,
             view_formats: &[],
         });
         self.sky_bake_view = Some(tex.create_view(&TextureViewDescriptor::default()));
@@ -6339,6 +6340,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
     fn rebind_native_material_groups(&mut self, device: &Device) {
         let native = &self.gpu_texture_descriptors;
         self.frame_group_compute = Self::build_frame_compute_group(
+            &self.cloud_shadow_view,
             device,
             &self.bgl_frame_compute,
             &self.frame_buffer,
@@ -6348,6 +6350,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             native,
         );
         self.frame_group = Self::build_frame_group(
+            &self.cloud_shadow_view,
             device,
             &self.bgl_frame,
             &self.frame_buffer,
@@ -6359,6 +6362,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             native,
         );
         self.planar_frame_group = Self::build_frame_group(
+            &self.cloud_shadow_view,
             device,
             &self.bgl_frame,
             &self.planar_frame_buffer,
@@ -6374,6 +6378,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             .iter()
             .map(|buffer| {
                 Self::build_frame_group(
+                    &self.cloud_shadow_view,
                     device,
                     &self.bgl_frame,
                     buffer,

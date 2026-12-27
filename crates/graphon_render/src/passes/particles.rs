@@ -187,6 +187,18 @@ fn has_visible_mode(ctx: &FrameContext, mode: Option<ParticleMode>) -> bool {
     })
 }
 
+/// Only consume the particle depth copy in a frame that actually writes it.
+pub(crate) fn writes_air_depth(s: &crate::snapshot::RenderSnapshot) -> bool {
+    s.sky_source.atmosphere().is_some()
+        && s.debug_view != DebugView::PathTrace
+        && s.particles_enabled
+        && s.particles.records.len() >= PARTICLE_RECORD_FLOATS
+        && s.particles
+            .draws
+            .iter()
+            .any(|d| d.visible && d.count > 0 && (d.depth_write || d.alpha_hashed))
+}
+
 pub fn run(ctx: &mut FrameContext) {
     if ctx.snapshot.debug_view == DebugView::PathTrace || !ctx.snapshot.particles_enabled {
         ctx.note_skip("PathTrace или частицы выключены");

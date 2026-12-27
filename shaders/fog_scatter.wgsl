@@ -1,3 +1,4 @@
+#import "cloud_sun.wgsl"
 // Froxel-рассеяние тумана (compute, Flax-стиль): сетка (экран/16)×64 срезов,
 // Z линеен по view-глубине [near, min(cam_far, max_distance)] (дальность
 // тома — fog_params.wind.z). rgb = коэффициент inscatter,
@@ -295,7 +296,7 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
             shadow /= 8.0;
 
             // Изотропная фаза (HG с g=0 усредняет солнце на 0.25).
-            scatter += frame.sun_color.rgb * frame.sun_dir.w * 0.25 * shadow * post.godrays.x;
+            scatter += frame.sun_color.rgb * frame.sun_dir.w * 0.25 * shadow * post.godrays.x * cloud_sun(world);
         }
 
         // Полусферный ambient.

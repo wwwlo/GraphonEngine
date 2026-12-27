@@ -1,3 +1,4 @@
+#import "cloud_sun.wgsl"
 // Lens flares (Beautify, группа Lens & Lighting): ¼-res аддитивный пасс.
 // anamorphic — горизонтальный стрейч ярких мест (префильтр + 15-tap блюр),
 // sun flares — ghosts по оси центр—солнце + гало, окклюзия — сравнение
@@ -63,7 +64,7 @@ fn fs_flares(in: VsOut) -> @location(0) vec4f {
     // Sun flares: ghosts + гало, гасятся окклюзией.
     let su = sun_uv();
     if (post.flare.x > 0.0 && su.z > 0.0) {
-        let vis = sun_visible(su.xy);
+        let vis = sun_visible(su.xy) * cloud_sun(frame.camera_pos.xyz);
         if (vis > 0.001) {
             // Ghosts: точки, зеркальные солнцу относительно центра.
             for (var k = 1; k <= 4; k++) {

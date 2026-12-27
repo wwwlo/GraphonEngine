@@ -805,3 +805,169 @@ fn rolling_probes_and_previous_indirect_do_not_mix_sky_sources_gpu() {
         }
     }
 }
+
+#[test]
+fn cloud_layer_modes() {
+    use crate::atmosphere::{AtmosphereSnapshot, CloudMode};
+    let mut s = snap_with(
+        std::sync::Arc::new(MeshLibrary::procedural()),
+        MeshId::CUBE,
+        Mat4::IDENTITY,
+    );
+    let mut a = AtmosphereSnapshot::default();
+    let clear = a.parameters(&s);
+    a.clouds.mode = CloudMode::Static;
+    a.clouds.coverage = 0.;
+    assert_eq!(a.parameters(&s), clear);
+    a.clouds.coverage = 0.5;
+    let fixed = a.parameters(&s);
+    s.time_s += 1.;
+    assert_eq!(fixed, a.parameters(&s));
+    a.clouds.mode = CloudMode::Dynamic2D;
+    let wind = a.parameters(&s);
+    s.time_s += 1.;
+    assert_ne!(wind, a.parameters(&s));
+    a.clouds.wind_mps = [0.; 2];
+    let still = a.parameters(&s);
+    s.time_s += 1.;
+    assert_eq!(still, a.parameters(&s));
+}
+
+#[test]
+#[ignore = "requires hardware Vulkan"]
+fn atmosphere_ibl_cache_and_abort_gpu() {
+    use crate::{
+        atmosphere::AtmosphereSnapshot,
+        snapshot::{DirectionalSnapshot, SkySource},
+    };
+    let mut h = Harness::new();
+    let mut s = snap_with(
+        std::sync::Arc::new(MeshLibrary::procedural()),
+        MeshId::CUBE,
+        Mat4::IDENTITY,
+    );
+    s.sun = Some(DirectionalSnapshot {
+        dir_to_light: Vec3::Y,
+        color: Vec3::ONE,
+        intensity: 8.,
+        sun_size: 0.01,
+    });
+    s.env_spec_enabled = true;
+    s.sky_source = SkySource::Atmosphere(Default::default());
+    h.frame(&s, false, true, true);
+    let initial = h.samples();
+    assert!(initial.iter().flatten().all(|v| v.is_finite()));
+    assert!(initial[2][2] > 0.);
+    let source = h.r.resources.sky_plan.source;
+    s.time_s += 1.;
+    h.frame(&s, false, false, false);
+    s.camera.position.y += 100.;
+    h.frame(&s, false, true, false);
+    assert_eq!(source, h.r.resources.sky_plan.source);
+    s.sky_source = SkySource::Atmosphere(AtmosphereSnapshot {
+        mie: 4.,
+        ..Default::default()
+    });
+    drop(h.record(&s));
+    h.r.abort_frame();
+    h.frame(&s, false, true, true);
+    assert_ne!(initial, h.samples());
+
+    s.instances = Vec::new().into();
+    s.debug_view = crate::debug_view::DebugView::PathTrace;
+    for energy in [8., 0.] {
+        s.sun.as_mut().unwrap().intensity = energy;
+        let commands = h.record(&s);
+        h.q.submit(commands);
+        h.d.poll(PollType::wait_indefinitely()).unwrap();
+        let data = center_bytes(&h, "pt display");
+        let value = decode_half(u16::from_le_bytes([data[0], data[1]]));
+        assert!(value.is_finite());
+        assert_eq!(value > 0.0001, energy > 0., "PT air {energy}: {value}");
+    }
+    s.debug_view = crate::debug_view::DebugView::Final;
+    s.camera.position.y = 110_000.;
+    s.sun.as_mut().unwrap().intensity = 8.;
+    h.frame(&s, false, true, false);
+    assert!(h.samples().iter().flatten().all(|v| v.is_finite()));
+    s.sky_source = SkySource::Procedural;
+    h.frame(&s, false, true, false);
+    assert!(h.r.resources.atmosphere.is_none());
+}
+
+#[test]
+fn cloud_capture_consistency() {
+    use crate::atmosphere::{AtmosphereSnapshot, CloudMode};
+    let mut s = snap_with(
+        std::sync::Arc::new(MeshLibrary::procedural()),
+        MeshId::CUBE,
+        Mat4::IDENTITY,
+    );
+    let mut a = AtmosphereSnapshot::default();
+    a.clouds.mode = CloudMode::Volumetric;
+    a.clouds.wind_mps = [6., 1.];
+    a.clouds.coverage = 0.6;
+    s.time_s = 2.;
+    let fixed = a.parameters(&s);
+    s.time_s = 2.24;
+    assert_eq!(a.parameters(&s), fixed);
+    s.time_s = 2.25;
+    assert_ne!(a.parameters(&s), fixed);
+    assert_eq!(a.capture_inputs(&s, Some(2.)), fixed);
+}
+
+#[test]
+#[ignore = "requires hardware Vulkan"]
+fn cloud_shadow_transport() {
+    use crate::{
+        atmosphere::{AtmosphereSnapshot, CloudMode},
+        snapshot::{DirectionalSnapshot, SkySource},
+    };
+    let mut h = Harness::new();
+    let mut s = snap_with(
+        std::sync::Arc::new(MeshLibrary::procedural()),
+        MeshId::CUBE,
+        Mat4::IDENTITY,
+    );
+    let mut a = AtmosphereSnapshot::default();
+    a.clouds.mode = CloudMode::Dynamic2D;
+    a.clouds.wind_mps = [100., 0.];
+    a.clouds.coverage = 0.65;
+    a.clouds.density = 3.;
+    s.sun = Some(DirectionalSnapshot {
+        dir_to_light: Vec3::Y,
+        color: Vec3::ONE,
+        intensity: 8.,
+        sun_size: 0.01,
+    });
+    let mut sample = |air: AtmosphereSnapshot, t: f32, sun: Vec3| {
+        s.time_s = t;
+        s.sun.as_mut().unwrap().dir_to_light = sun;
+        s.sky_source = SkySource::Atmosphere(air);
+        let commands = h.record(&s);
+        h.q.submit(commands);
+        let tex = h.r.resources.cloud_shadow_view.texture();
+        (0..12)
+            .map(|i| {
+                let p = texel(
+                    &h,
+                    tex,
+                    0,
+                    Origin3d {
+                        x: 140 + i * 65,
+                        y: 512,
+                        z: 0,
+                    },
+                );
+                decode_half(u16::from_le_bytes([p[0], p[1]]))
+            })
+            .collect::<Vec<_>>()
+    };
+    let lit = sample(a, 0., Vec3::Y);
+    assert!(lit.iter().any(|&v| v < 0.9));
+    assert_ne!(lit, sample(a, 17., Vec3::Y));
+    assert_eq!(sample(a, 0., Vec3::NEG_Y), vec![1.; 12]);
+    a.clouds.density = 0.000001;
+    // A nonzero optical depth may round down by one FP16 step at 1.
+    assert!(sample(a, 0., Vec3::Y).iter().all(|v| (1.-v).abs()<=1./2048.));
+}

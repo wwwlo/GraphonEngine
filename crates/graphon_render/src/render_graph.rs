@@ -275,7 +275,9 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "planar_reflection" => ("Planar: зеркало воды", PassCategory::Reflection),
         "deferred_light" => ("Освещение", PassCategory::Lighting),
         "indirect_apply" => ("Непрямое (webray)", PassCategory::Indirect),
-        "sky_bake" => ("Небо: бейк графа", PassCategory::Lighting),
+        "sky_bake" => ("Небо и атмосфера", PassCategory::Lighting),
+        "cloud_shadow" => ("Тени облаков", PassCategory::Atmosphere),
+        "cloud_trace" => ("Объёмные облака", PassCategory::Atmosphere),
         "sky" => ("Небо", PassCategory::Lighting),
         "ssr" => ("SSR", PassCategory::Reflection),
         "ssr_accumulate" => ("Накопление SSR", PassCategory::Reflection),
@@ -351,6 +353,41 @@ fn build_topology() -> Topology {
             format: "RGBA16F",
             size_hint: "внутр",
             internal: false,
+        },
+        ResourceNode {
+            id: "aerial",
+            title: "Воздушная перспектива",
+            format: "2×RGBA16F",
+            size_hint: "64×32×32",
+            internal: true,
+        },
+        ResourceNode {
+            id: "cloud_sun",
+            title: "Пропускание облаков",
+            format: "RGBA16F",
+            size_hint: "1024²",
+            internal: true,
+        },
+        ResourceNode {
+            id: "cloud_history",
+            title: "История облаков",
+            format: "RGBA16F + R32F",
+            size_hint: "кадр × 2",
+            internal: true,
+        },
+        ResourceNode {
+            id: "cloud_trace_scatter",
+            title: "Облачное рассеяние",
+            format: "RGBA16F",
+            size_hint: "кадр",
+            internal: true,
+        },
+        ResourceNode {
+            id: "cloud_depth",
+            title: "Глубина вклада облаков",
+            format: "R32F",
+            size_hint: "кадр",
+            internal: true,
         },
         ResourceNode {
             id: "sky_bake",
@@ -1270,6 +1307,33 @@ fn build_topology() -> Topology {
     r(&mut topo, "sky_bake", "gbuffer0", EdgeKind::SameFrame);
     r(&mut topo, "sky_bake", "taa_hist", EdgeKind::PrevFrame);
     w(&mut topo, "sky_bake", "sky_bake");
+    w(&mut topo, "sky_bake", "aerial");
+    r(&mut topo, "volumetric_fog", "aerial", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "volumetric_fog",
+        "particle_depth_test",
+        EdgeKind::SameFrame,
+    );
+    w(&mut topo, "cloud_shadow", "cloud_sun");
+    for pass in [
+        "volumetric_fog",
+        "lens_flares",
+        "planar_reflection",
+        "deferred_light",
+        "forward_opaque_base",
+        "forward_transparent",
+    ] {
+        r(&mut topo, pass, "cloud_sun", EdgeKind::SameFrame);
+    }
+    r(&mut topo, "cloud_trace", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "cloud_trace", "sky_bake", EdgeKind::SameFrame);
+    r(&mut topo, "cloud_trace", "aerial", EdgeKind::SameFrame);
+    w(&mut topo, "cloud_trace", "cloud_trace_scatter");
+    w(&mut topo, "cloud_trace", "cloud_depth");
+    w(&mut topo,"cloud_trace","cloud_history");
+    r(&mut topo,"cloud_trace","cloud_history",EdgeKind::PrevFrame);
+    r(&mut topo, "volumetric_fog", "cloud_trace_scatter", EdgeKind::SameFrame);
     for consumer in ["env_spec", "probe_capture", "gi_trace", "forward_transparent", "forward_refraction", "path_trace"] {
         r(&mut topo, consumer, "sky_bake", EdgeKind::SameFrame);
     }

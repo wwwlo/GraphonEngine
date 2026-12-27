@@ -33,29 +33,45 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
     });
     // Небо (sky-пасс): источник — процедурное / HDRI .exr / шейдер-граф
     // .gsg. Декод .exr синхронный (~0.7 c для 4k) — редкое действие, ок в
-    // UI-потоке. Правки напрямую, без undo/touch: extract неба безусловен
-    // каждый кадр (как туман/экспозиция в главном окне).
+    // UI-потоке. Настройки атмосферы и переключение режима поддерживают undo.
     section_ui(ui, "world_sky", "Небо", |ui| {
         use crate::world::SkyMode;
         ui.horizontal(|ui| {
             ui.label("Источник:");
-            let mut mode = world.sky_mode();
+            let before = world.sky_mode();
+            let mut mode = before;
             egui::ComboBox::from_id_salt("sky_mode_pick")
                 .selected_text(match mode {
                     SkyMode::Procedural => "процедурное",
+                    SkyMode::Atmosphere => "Атмосфера",
                     SkyMode::Hdri => "HDRI",
                     SkyMode::Graph => "шейдер-граф",
                 })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut mode, SkyMode::Procedural, "процедурное");
+                    ui.selectable_value(&mut mode, SkyMode::Atmosphere, "Атмосфера");
                     ui.selectable_value(&mut mode, SkyMode::Hdri, "HDRI");
                     ui.selectable_value(&mut mode, SkyMode::Graph, "шейдер-граф");
                 });
+            if mode != before {
+                session.push_sky_mode(before, mode);
+                world.touch();
+            }
             if let Err(e) = world.set_sky_mode(mode) {
                 log::warn!("Небо: {e}");
             }
         });
         match world.sky_mode() {
+            SkyMode::Atmosphere => {
+                let before = world.atmosphere;
+                atmosphere_ui(ui, &mut world.atmosphere);
+                world.atmosphere = world.atmosphere.validated();
+                if before != world.atmosphere {
+                    session.push_atmosphere(before, world.atmosphere);
+                    world.touch();
+                }
+                return;
+            }
             SkyMode::Procedural => {
                 ui.small("Градиент + диск солнца (sky_radiance).");
             }
@@ -976,6 +992,51 @@ mod tests {
                 texts.iter().any(|t| t.contains(needle)),
                 "плавающее окно: «{needle}» пропала: {texts:?}"
             );
+        }
+    }
+}
+
+fn atmosphere_ui(ui: &mut egui::Ui, air: &mut graphon_render::atmosphere::AtmosphereSnapshot) {
+    use graphon_render::atmosphere::{CloudMode, CloudProfile};
+    drag_f32(ui, "Уровень моря, м", &mut air.sea_level_m, 1.);
+    drag_f32(ui, "Рассеяние Рэлея", &mut air.rayleigh, 0.01);
+    drag_f32(ui, "Рассеяние Ми", &mut air.mie, 0.01);
+    drag_f32(ui, "Анизотропия", &mut air.anisotropy, 0.005);
+    drag_f32(ui, "Озон", &mut air.ozone, 0.01);
+    drag_f32(ui, "Альбедо земли", &mut air.ground_albedo, 0.01);
+    let c = &mut air.clouds;
+    ui.label("Облака");
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut c.mode, CloudMode::Off, "Выкл.");
+        ui.selectable_value(&mut c.mode, CloudMode::Static, "Статика");
+        ui.selectable_value(&mut c.mode, CloudMode::Dynamic2D, "Динамика 2D");
+        ui.selectable_value(&mut c.mode, CloudMode::Volumetric, "Объёмные");
+    });
+    if c.mode != CloudMode::Off {
+        drag_f32(ui, "Покрытие", &mut c.coverage, 0.005);
+        drag_f32(ui, "Плотность", &mut c.density, 0.01);
+        drag_f32(ui, "Основание, м", &mut c.base_m, 1.);
+        drag_f32(ui, "Толщина, м", &mut c.thickness_m, 1.);
+        drag_f32(ui, "Масштаб, м", &mut c.scale_m, 1.);
+        if matches!(c.mode, CloudMode::Dynamic2D | CloudMode::Volumetric) {
+            drag_f32(ui, "Ветер X, м/с", &mut c.wind_mps[0], 0.1);
+            drag_f32(ui, "Ветер Z, м/с", &mut c.wind_mps[1], 0.1);
+        }
+        if c.mode == CloudMode::Volumetric {
+            ui.horizontal(|ui| {
+                ui.label("Зерно шума");
+                ui.add(
+                    egui::DragValue::new(&mut c.seed)
+                        .range(0..=16_777_215)
+                        .speed(1),
+                );
+            });
+            ui.label("Профиль");
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut c.profile, CloudProfile::Reference, "Эталон");
+                ui.selectable_value(&mut c.profile, CloudProfile::High, "Высокий");
+                ui.selectable_value(&mut c.profile, CloudProfile::Medium, "Средний");
+            });
         }
     }
 }

@@ -235,6 +235,7 @@ pub(super) fn bgl_frame_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         },
+        color_tex_entry(3, true),
     ]
 }
 /// `bgl frame compute` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -275,7 +276,7 @@ pub(super) fn bgl_frame_compute_entries() -> Vec<BindGroupLayoutEntry> {
     entries.extend(
         bgl_frame_entries()
             .into_iter()
-            .filter(|e| matches!(e.binding, 8 | 4 | 9))
+            .filter(|e| matches!(e.binding, 8 | 4 | 9 | 3))
             .map(|mut e| {
                 e.visibility = wgpu::ShaderStages::COMPUTE;
                 e
@@ -1781,6 +1782,7 @@ pub(super) fn bgl_fog_apply_entries() -> Vec<BindGroupLayoutEntry> {
         },
         depth_tex_entry(2),
         color_tex_entry(3, true),
+        depth_tex_entry(5),
         // FogParams: дальность тома по Z (wind.z) — та же разводка срезов,
         // что и в scatter (единая точка правды — fog_volume_far).
         BindGroupLayoutEntry {
@@ -2672,8 +2674,8 @@ mod tests {
     /// Снапшот состава: (лейаут, число входов). Любое расхождение —
     /// сознательная правка биндингов, а не случайность.
     const EXPECTED_COUNTS: &[(&str, usize)] = &[
-        ("bgl_frame", 8),
-        ("bgl_frame_compute", 6),
+        ("bgl_frame", 9),
+        ("bgl_frame_compute", 7),
         ("bgl_geometry", 4),
         (
             "bgl_geometry_sg",
@@ -2709,7 +2711,7 @@ mod tests {
         ("bgl_flares", 3),
         ("bgl_decal", 7),
         ("bgl_fog_scatter", 12),
-        ("bgl_fog_apply", 5),
+        ("bgl_fog_apply", 6),
         ("bgl_ssr", 8),
         ("bgl_ssr_acc", 10),
         ("bgl_cas", 2),
@@ -2740,7 +2742,7 @@ mod tests {
 
     #[test]
     fn forward_resolve_accounts_for_all_fragment_textures() {
-        assert_eq!(forward_resolve_sampled_textures(), 2 + 10 + 5 + 18);
+        assert_eq!(forward_resolve_sampled_textures(), 3 + 10 + 5 + 18);
     }
 
     #[test]
@@ -2870,7 +2872,11 @@ mod tests {
                     && matches!(e.ty, BindingType::Texture { .. })
             })
             .collect();
-        assert_eq!(textures.len(), 2, "bgl_frame: material + data (44b)");
+        assert_eq!(
+            textures.len(),
+            3,
+            "bgl_frame: material + data + cloud shadow"
+        );
         let e = &entries[3];
         assert!(
             matches!(
@@ -3072,8 +3078,8 @@ mod tests {
         let frame = bgl_frame_entries();
         assert_eq!(
             groups[&0].len(),
-            4,
-            "группа 0: frame + post + point_lights + light_clusters"
+            5,
+            "группа 0: frame + post + point_lights + light_clusters + cloud_shadow"
         );
         for e in &groups[&0] {
             let engine = frame

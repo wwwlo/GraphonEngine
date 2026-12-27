@@ -137,3 +137,76 @@ fn active_hdri_reimport_detects_shape_with_unchanged_texels() {
     assert_ne!(before.key, after.key);
     assert_ne!(after.key, 0);
 }
+
+#[test]
+fn legacy_sky_defaults() {
+    let saved = SceneData::demo().to_ges_string(None).unwrap();
+    let scene = SceneData::from_ges_str(&saved, &AssetRegistry::empty()).unwrap();
+    assert_eq!(scene.sky_mode, SkyMode::Procedural);
+    assert!(!scene.to_ges_string(None).unwrap().contains("atmosphere:"));
+}
+
+#[test]
+fn atmosphere_roundtrip_and_stop() {
+    use graphon_render::atmosphere::CloudMode;
+    let mut scene = SceneData::demo();
+    scene.sky_mode = SkyMode::Atmosphere;
+    scene.sky_env_rel = Some("sky.hdr".into());
+    scene.sky_graph_rel = Some("sky.gsg".into());
+    scene.atmosphere.mie = 2.25;
+    scene.atmosphere.clouds.mode = CloudMode::Dynamic2D;
+    scene.atmosphere.clouds.wind_mps = [-11., 9.];
+    let mut world = World::from_scene(&scene);
+    let snap = world.snapshot();
+    world.atmosphere.mie = 5.;
+    world.set_sky_mode(SkyMode::Procedural).unwrap();
+    world.restore(snap);
+    assert_eq!(selected(&world).atmosphere(), Some(scene.atmosphere));
+    let text = SceneData::from_world(&world).to_ges_string(None).unwrap();
+    let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+    assert_eq!(back.sky_mode, SkyMode::Atmosphere);
+    assert_eq!(back.atmosphere, scene.atmosphere);
+    assert_eq!(back.sky_env_rel, scene.sky_env_rel);
+    assert_eq!(back.sky_graph_rel, scene.sky_graph_rel);
+}
+
+#[test]
+fn volumetric_clouds_serde_and_defaults() {
+    use graphon_render::atmosphere::{CloudMode, CloudProfile};
+    let mut scene = SceneData::demo();
+    scene.sky_mode = SkyMode::Atmosphere;
+    scene.atmosphere.clouds.mode = CloudMode::Volumetric;
+    scene.atmosphere.clouds.seed = 4242;
+    scene.atmosphere.clouds.profile = CloudProfile::Medium;
+    scene.atmosphere.clouds.base_m = 1500.;
+    scene.atmosphere.clouds.thickness_m = 900.;
+    scene.atmosphere.clouds.wind_mps = [-7., 13.];
+    let mut world = World::from_scene(&scene);
+    let snap = world.snapshot();
+    world.atmosphere.clouds.seed = 99;
+    world.set_sky_mode(SkyMode::Procedural).unwrap();
+    world.restore(snap);
+    assert_eq!(selected(&world).atmosphere(), Some(scene.atmosphere));
+
+    let text = SceneData::from_world(&world).to_ges_string(None).unwrap();
+    let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+    assert_eq!(back.atmosphere, scene.atmosphere);
+
+    // Older saves without the new cloud fields deserialize with serde defaults.
+    let legacy: String = text
+        .lines()
+        .filter(|line| {
+            let t = line.trim_start();
+            !t.starts_with("seed:") && !t.starts_with("profile:")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let legacy_scene = SceneData::from_ges_str(&legacy, &AssetRegistry::empty()).unwrap();
+    assert_eq!(legacy_scene.atmosphere.clouds.mode, CloudMode::Volumetric);
+    assert_eq!(legacy_scene.atmosphere.clouds.seed, 0);
+    assert_eq!(
+        legacy_scene.atmosphere.clouds.profile,
+        CloudProfile::default()
+    );
+    assert_eq!(legacy_scene.atmosphere.clouds.wind_mps, [-7., 13.]);
+}

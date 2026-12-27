@@ -82,6 +82,23 @@ impl SkyPlan {
         s.sky_source.hdri().map(|e| (e.key, e.width, e.height)).hash(&mut h);
         let mut temporal = DefaultHasher::new();
         let mut plan = Self::default();
+        if let Some(air) = s.sky_source.atmosphere() {
+            let inputs = air.capture_inputs(s,r.pt_cloud_time);
+            if inputs[5][3]>0. {
+                air.sea_level_m.to_bits().hash(&mut h);
+                if inputs[5][3]>1. { air.clouds.wind_mps.map(f32::to_bits).hash(&mut h); }
+                if inputs[5][3]>2. { air.clouds.seed.hash(&mut h); }
+            }
+            // The camera and advection change the bake, not the authored source.
+            inputs[0].map(f32::to_bits).hash(&mut h);
+            inputs[1][0].to_bits().hash(&mut h);
+            inputs[4].map(f32::to_bits).hash(&mut h);
+            inputs[5][2..].iter().for_each(|v| v.to_bits().hash(&mut h));
+            inputs[1][1].to_bits().hash(&mut temporal);
+            inputs[5][..2]
+                .iter()
+                .for_each(|v| v.to_bits().hash(&mut temporal));
+        }
         if let Some(g) = s.sky_source.graph() {
             let statics = if g.code.is_some() {
                 0

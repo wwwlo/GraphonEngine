@@ -685,7 +685,27 @@ impl Renderer {
         // Path tracer: reset накопления при движении камеры и при входе в
         // режим (анимация сцены не сбрасывает — сойдшийся кадр показывает
         // «призраки» траекторий, см. комментарий pathtrace.wgsl).
-        let sky_key = crate::passes::env_spec::SkyPlan::for_frame(snapshot, &self.resources, self.frame_index).key;
+        if snapshot.debug_view == crate::debug_view::DebugView::PathTrace
+            && snapshot.pt_accum_enabled
+            && snapshot.sky_source.atmosphere().is_some()
+        {
+            if snapshot.reset_history || self.resources.pt_cloud_time.is_none() {
+                self.resources.pt_cloud_time = Some(snapshot.time_s);
+            }
+        } else {
+            self.resources.pt_cloud_time = None;
+        }
+        let sky_plan = crate::passes::env_spec::SkyPlan::for_frame(
+            snapshot,
+            &self.resources,
+            self.frame_index,
+        );
+        let sky_key = sky_plan.key;
+        let transport_sky = if snapshot.sky_source.atmosphere().is_some() {
+            sky_plan.source
+        } else {
+            sky_key
+        };
         let pt_key = pt_scene_key(snapshot, snapshot.pt_temporal_enabled) ^ sky_key;
         let pt_reset = strict || self.pt_prev_key != Some(pt_key);
         self.pt_prev_key = (!strict).then_some(pt_key);
@@ -714,7 +734,7 @@ impl Renderer {
         } else if !rgb_active {
             self.resources.rt.rgb_motion = None;
         }
-        let gi_key = gi_scene_key(snapshot) ^ sky_key;
+        let gi_key = gi_scene_key(snapshot) ^ transport_sky;
         let rgb_cut = self.resources.rt.rgb_motion.as_mut().is_some_and(|history| {
             let forward = -cam.inv_view.z_axis.truncate().normalize_or_zero();
             let previous_forward = history.previous_forward.replace(forward);
@@ -737,7 +757,7 @@ impl Renderer {
             .directional_sh()
             .and_then(|sh| sh.temporal())
         {
-            let key = super::scene_keys::gi_sh_scene_key(snapshot) ^ sky_key;
+            let key = super::scene_keys::gi_sh_scene_key(snapshot) ^ transport_sky;
             let fwd = (-cam.view.z_axis.truncate()).normalize();
             // Teleports and abrupt cuts should reset even if no explicit cut flag
             // was supplied. Normal orbit/pan motion keeps the SH key unchanged.
@@ -763,7 +783,8 @@ impl Renderer {
         // Темпоральный накопитель SSR (Этап 3 плана «аналог HDRP»):
         // камера в ключ НЕ входит — история репроецируется по velocity/
         // prev_view_proj (как у TAA/тумана); ресет по сцене/режиму/размеру.
-        let ssr_acc_key = ssr_acc_scene_key(snapshot, snapshot.ssr_temporal_enabled, internal_size) ^ sky_key;
+        let ssr_acc_key = ssr_acc_scene_key(snapshot, snapshot.ssr_temporal_enabled, internal_size)
+            ^ transport_sky;
         let ssr_acc_reset = strict || self.ssr_acc_prev_key != Some(ssr_acc_key);
         self.ssr_acc_prev_key = (!strict).then_some(ssr_acc_key);
         // x = сброс/выключенный SSR; w = однокадровый режим. При temporal
@@ -1451,7 +1472,11 @@ impl Renderer {
                 crate::snapshot::FogSkyMode::Full => 2.0,
             },
             snapshot.fog.sky_blend.clamp(0.0, 1.0),
-            0.0,
+            if crate::passes::particles::writes_air_depth(snapshot) {
+                1.0
+            } else {
+                0.0
+            },
             0.0,
         ]);
         uploads.write_buffer(
@@ -1635,13 +1660,106 @@ impl Renderer {
         // Equirect-окружения нод «Окружение (equirect)» (SG26f): слои по ключу.
         self.resources.ensure_sg_envs(queue, &snapshot.sg_envs);
         // Sky-граф: текстура бейка — до ensure_sky_env (группа биндит её view).
-        if snapshot.sky_source.graph().is_some() { self.resources.ensure_sky_bake(device); }
-        self.resources.ensure_sky_env(
+        let atmosphere = snapshot.sky_source.atmosphere();
+        let bake = snapshot.sky_source.graph().is_some() || atmosphere.is_some();
+        let r = &mut self.resources;
+        if bake {
+            r.ensure_sky_bake(device);
+        }
+        if let Some(params) = atmosphere {
+            let state = r.atmosphere.get_or_insert_with(|| {
+                crate::passes::atmosphere::Atmosphere::new(
+                    device,
+                    r.sky_bake_view.as_ref().unwrap(),
+                    &r.fog_apply_pipeline,
+                )
+            });
+            let inputs = params.capture_inputs(snapshot, r.pt_cloud_time);
+            state.prepare(queue, inputs);
+            let want_clouds = crate::passes::clouds::volumetric_active(snapshot);
+            let clouds_ready = if want_clouds {
+                let full = r.rt.size;
+                let spec = params.clouds.profile.spec();
+                let size = (
+                    full.0.div_ceil(spec.axis_divisor),
+                    full.1.div_ceil(spec.axis_divisor),
+                );
+                if r.clouds.as_ref().is_none_or(|c| {
+                    c.size != size
+                        || c.resolve.size != full
+                        || c.resolve.depth != r.rt.depth
+                        || c.resolve.particles != r.rt.particle_depth_test
+                }) {
+                    let air = r.atmosphere.as_mut().unwrap();
+                    let c = crate::passes::clouds::Clouds::new(
+                        device,
+                        air,
+                        &r.rt.depth,
+                        &r.rt.particle_depth_test,
+                        size,
+                        full,
+                    );
+                    air.rebind_clouds(
+                        device,
+                        &r.fog_apply_pipeline,
+                        Some((&c.resolve.output, &c.resolve.aux)),
+                    );
+                    r.clouds = Some(c);
+                }
+                let c = r.clouds.as_mut().unwrap();
+                let phase = (c.resolve.phase % 1024) as f32;
+                let jitter = if spec.temporal {
+                    [
+                        (0.5 + phase * 0.7548777).fract(),
+                        (0.5 + phase * 0.5698403).fract(),
+                    ]
+                } else {
+                    [0.5; 2]
+                };
+                let u = crate::passes::clouds::make_trace_uniform(
+                    snapshot,
+                    full,
+                    size,
+                    None,
+                    jitter,
+                    spec.temporal,
+                    phase,
+                    crate::passes::particles::writes_air_depth(snapshot),
+                );
+                c.resolve.prepare(queue, snapshot, &u);
+                c.prepare(queue, u, params.clouds.seed, inputs, params.clouds.wind_mps);
+                true
+            } else {
+                if r.clouds.take().is_some() {
+                    r.atmosphere.as_mut().unwrap().rebind_clouds(
+                        device,
+                        &r.fog_apply_pipeline,
+                        None,
+                    );
+                }
+                false
+            };
+            r.atmosphere.as_mut().unwrap().write_fog_cloud(
+                queue,
+                params.clouds.base_m,
+                params.clouds.thickness_m,
+                params.sea_level_m,
+                clouds_ready,
+                crate::passes::clouds::MAX_CLOUD_DIST_M,
+            );
+        } else {
+            r.clouds = None;
+            r.atmosphere = None;
+        }
+        crate::passes::clouds::Shadow::prepare(
+            &mut r.cloud_shadow,
             device,
             queue,
-            snapshot.sky_source.hdri(),
-            snapshot.sky_source.graph().is_some(),
+            snapshot,
+            r.clouds.as_ref(),
+            &r.cloud_shadow_view,
         );
+        r.ensure_sky_env(device, queue, snapshot.sky_source.hdri(), bake);
         // Текстуры тумана (шум + карта высот): перезаливка/пересборка
         // fog scatter group при смене ключей.
         self.resources.ensure_fog_textures(

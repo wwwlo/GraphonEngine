@@ -954,6 +954,7 @@ impl SceneData {
         self.sao = src.sao;
         self.occlusion = src.occlusion;
         self.sky_mode = src.sky_mode;
+        self.atmosphere = src.atmosphere;
         self.sky_env_rel = src.sky_env_rel.clone();
         self.sky_graph_rel = src.sky_graph_rel.clone();
         self.sky_env_intensity = src.sky_env_intensity;
@@ -1144,6 +1145,7 @@ impl SceneData {
             // Небо (нода «Мир»): режим и rel-пути — в сейв; декод HDRI
             // и uid графа восстанавливаются при открытии (world/load.rs).
             sky_mode: world.sky_mode(),
+            atmosphere: world.atmosphere,
             sky_env_rel: world.sky_hdri_path().map(str::to_owned),
             sky_graph_rel: world.sky_graph_path().map(str::to_owned),
             sky_env_intensity: trim_zero(world.sky_env_intensity),
@@ -1364,6 +1366,7 @@ pub(crate) fn content_scene(
         occlusion: OcclusionSettings::default(),
         shadows: ShadowSettings::default(),
         sky_mode: crate::world::SkyMode::default(),
+        atmosphere: Default::default(),
         sky_env_rel: None,
         sky_graph_rel: None,
         sky_env_intensity: 1.0,

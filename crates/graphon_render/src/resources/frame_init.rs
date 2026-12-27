@@ -869,6 +869,7 @@ impl FrameResources {
             material_sampler_clamp,
             sg_preset_samplers,
             frame_group,
+            cloud_shadow_view,
             frame_group_compute,
             geometry_group,
             occl_counters,
@@ -902,6 +903,7 @@ impl FrameResources {
             .iter()
             .map(|buf| {
                 Self::build_frame_group(
+                    &cloud_shadow_view,
                     device,
                     &bgl_frame,
                     buf,
@@ -1064,6 +1066,7 @@ impl FrameResources {
         // Группа бейка спекулярного IBL: источник — 1×1 плейсхолдер неба;
         // первый prepare пересоберёт её через ensure_sky_env (тот же вью,
         // что у sky-группы, — инвариант sky_env_binding).
+        let neutral_air = crate::passes::atmosphere::neutral(device, &fog_apply_pipeline);
         let sky_miss_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("selected sky for compute misses"),
             entries: &sky_layout(ShaderStages::COMPUTE),
@@ -1402,8 +1405,13 @@ impl FrameResources {
             env_spec_hash: None,
             brdf_lut_ready: false,
             sky_bake_hash: None,
+            atmosphere: None,
+            clouds: None,
+            cloud_shadow: None,
+            neutral_air,
             sky_miss_layout,
             sky_miss_group,
+            pt_cloud_time: None,
             sky_plan: Default::default(),
             indirect_frame_sky: None,
             planar_reflect_tex,
@@ -1457,6 +1465,7 @@ impl FrameResources {
             material_data_tex_version: 0,
             physical_texture_pools: PhysicalTexturePools::default(),
             gpu_texture_descriptors,
+            cloud_shadow_view,
             frame_group_compute,
             geometry_group,
             geometry_sg_group,
@@ -2995,7 +3004,9 @@ impl FrameResources {
         // (rgba8unorm — БЕЗ sRGB-декода: данные, не цвет). Слой 0 — белый;
         // использование слоя 0 шейдер гасит селектом.
 
+        let cloud_shadow_view = crate::passes::clouds::shadow_texture(device);
         let frame_group = Self::build_frame_group(
+            &cloud_shadow_view,
             device,
             &bgl_frame,
             &frame_buffer,
@@ -3012,6 +3023,7 @@ impl FrameResources {
             uniform_buffer(device, "planar frame uniform", FRAME_UNIFORM_SIZE);
 
         let planar_frame_group = Self::build_frame_group(
+            &cloud_shadow_view,
             device,
             &bgl_frame,
             &planar_frame_buffer,
@@ -3023,6 +3035,7 @@ impl FrameResources {
             native_descriptors,
         );
         let frame_group_compute = Self::build_frame_compute_group(
+            &cloud_shadow_view,
             device,
             &bgl_frame_compute,
             &frame_buffer,
@@ -3245,6 +3258,7 @@ impl FrameResources {
             material_sampler_clamp,
             sg_preset_samplers,
             frame_group,
+            cloud_shadow_view,
             frame_group_compute,
             geometry_group,
             occl_counters,

@@ -1009,6 +1009,7 @@ pub enum SkyMode {
     Procedural,
     Hdri,
     Graph,
+    Atmosphere,
 }
 
 /// (`gi_enabled` / `indirect_enabled`) — контракт рендера не меняется, но в
@@ -1940,6 +1941,7 @@ pub struct World {
     pub scene_version: u64,
     pub lights: Vec<PointLight>,
     pub sun: DirectionalSnapshot,
+    pub atmosphere: graphon_render::atmosphere::AtmosphereSnapshot,
     pub ambient_sky: Vec3,
     pub ambient_ground: Vec3,
     pub debug_view: DebugView,
@@ -4548,6 +4550,7 @@ pub struct PlayBg {
 /// Снимок мутируемого контента мира для Play/Stop (этап 21c).
 #[derive(Clone)]
 pub struct WorldSnapshot {
+    pub sky_mode: SkyMode,
     pub(crate) scene_scatter: Vec<WorldScatterField>,
     pub deformable_scene:
         std::collections::BTreeMap<u64, crate::deformable_assets::SceneDeformableComponents>,
@@ -4569,6 +4572,7 @@ pub struct WorldSnapshot {
     /// (`apply_sequence_property`) — без снимка Stop/превью оставляли бы
     /// кадр таймлайна в мире, а Ctrl+S сохранял бы его.
     pub sun: DirectionalSnapshot,
+    pub atmosphere: graphon_render::atmosphere::AtmosphereSnapshot,
     pub ambient_sky: Vec3,
     pub ambient_ground: Vec3,
     pub exposure: f32,

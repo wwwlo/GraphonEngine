@@ -916,6 +916,12 @@ impl Renderer {
         // dynamic parameter page; do not skip that upload on retry.
         self.graph_pages_cache.clear();
         self.resources.sky_bake_hash = None;
+        if let Some(air) = &mut self.resources.atmosphere {
+            air.invalidate();
+        }
+        if let Some(c) = &mut self.resources.clouds {
+            c.invalidate();
+        }
         self.resources.env_spec_hash = None;
         self.realtime_probe_sky.fill(None);
         self.resources.indirect_frame_sky = None;
@@ -1337,6 +1343,15 @@ impl Renderer {
         &self,
         label: &str,
     ) -> Option<(wgpu::Texture, wgpu::TextureFormat, (u32, u32))> {
+        if label == "atmosphere panorama" {
+            self.resources.atmosphere.as_ref()?;
+            let tex = self.resources.sky_bake_tex.as_ref()?;
+            return Some((tex.clone(), tex.format(), (tex.width(), tex.height())));
+        }
+        if label == "atmosphere transmittance" {
+            let t = self.resources.atmosphere.as_ref()?.optical.texture();
+            return Some((t.clone(), t.format(), (t.width(), t.height())));
+        }
         if label == "SSRTGI fresh" {
             let t=self.resources.ssrtgi_hybrid.capture.as_ref()?;
             return Some((t.clone(), t.format(), (t.width(), t.height())));
@@ -2547,7 +2562,7 @@ impl Renderer {
             SkySource::Hdri(Some(env)) if r.sky_env_key == Some((env.key, env.width, env.height)) => {
                 Ok(Some(r.sky_env_tex.clone()))
             }
-            SkySource::Graph(Some(_)) if r.sky_plan.variant.is_some()
+            SkySource::Graph(Some(_)) | SkySource::Atmosphere(_) if (r.sky_plan.variant.is_some() || r.atmosphere.is_some())
                 && r.sky_bake_hash == Some(r.sky_plan.key) =>
             {
                 let src = r.sky_bake_tex.as_ref().ok_or("Нет текстуры запечённого неба")?;

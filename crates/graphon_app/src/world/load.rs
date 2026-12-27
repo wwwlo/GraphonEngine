@@ -833,6 +833,7 @@ impl World {
             pt_temporal_max_frames: graphon_render::stage::PT_TEMPORAL_MAX_FRAMES,
             pt_outlier_sigmas: graphon_render::stage::PT_TEMPORAL_OUTLIER_K,
             sky: Default::default(),
+            atmosphere: scene.atmosphere.validated(),
             sky_env_intensity: 1.0,
             navmesh: None,
             navmesh_rel: None,

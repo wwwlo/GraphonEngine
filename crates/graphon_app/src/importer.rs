@@ -73,6 +73,7 @@ fn template_settings() -> GesSettings {
         occlusion: Default::default(),
         shadows: Default::default(),
         sky_mode: Default::default(),
+        atmosphere: Default::default(),
         sky_env: None,
         sky_graph: None,
         sky_intensity: 1.0,

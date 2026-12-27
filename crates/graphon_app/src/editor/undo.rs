@@ -75,6 +75,14 @@ pub(crate) enum Command {
     /// Пачка команд одной операцией (мультиселект-удаление 24e,
     /// вставка копипастом): redo — по порядку, undo — в обратном.
     Batch { cmds: Vec<Command> },
+    SkyMode {
+        before: crate::world::SkyMode,
+        after: crate::world::SkyMode,
+    },
+    Atmosphere {
+        before: graphon_render::atmosphere::AtmosphereSnapshot,
+        after: graphon_render::atmosphere::AtmosphereSnapshot,
+    },
     /// Правка солнца (этап 8): было → стало.
     Sun {
         before: DirectionalSnapshot,
@@ -1143,6 +1151,16 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             "reflection-проба",
             undo,
         )?,
+        Command::SkyMode { before, after } => {
+            if let Err(e) = world.set_sky_mode(if undo { before } else { after }) {
+                log::warn!("Restore sky: {e}");
+            }
+            world.touch();
+        }
+        Command::Atmosphere { before, after } => {
+            world.atmosphere = if undo { before } else { after };
+            world.touch();
+        }
         Command::Sun {
             ref before,
             ref after,
@@ -2035,6 +2053,30 @@ impl EditorSession {
                 before: before.clone(),
                 after: after.clone(),
             },
+        );
+    }
+
+    pub(crate) fn push_sky_mode(
+        &mut self,
+        before: crate::world::SkyMode,
+        after: crate::world::SkyMode,
+    ) {
+        self.push(Command::SkyMode { before, after });
+    }
+
+    pub(crate) fn push_atmosphere(
+        &mut self,
+        before: graphon_render::atmosphere::AtmosphereSnapshot,
+        after: graphon_render::atmosphere::AtmosphereSnapshot,
+    ) {
+        self.merge_push(
+            |c| matches!(c, Command::Atmosphere { after, .. } if *after == before),
+            |c| {
+                if let Command::Atmosphere { after: last, .. } = c {
+                    *last = after;
+                }
+            },
+            || Command::Atmosphere { before, after },
         );
     }
 
@@ -3368,6 +3410,8 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         DecalAdd { .. } => "Спавн декали".into(),
         DecalDelete { .. } => "Удаление декали".into(),
         Batch { cmds } => format!("Пачка правок ({} команд)", cmds.len()),
+        SkyMode { .. } => "Источник неба".into(),
+        Atmosphere { .. } => "Атмосфера".into(),
         Sun { .. } => "Правка солнца".into(),
         Ambient { .. } => "Правка ambient".into(),
         Emitter { .. } => "Правка эмиттера".into(),

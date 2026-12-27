@@ -1365,11 +1365,19 @@ pub const DEFAULT_SMAA_THRESHOLD: f32 = 0.05;
 pub enum SkySource {
     #[default]
     Procedural,
+    Atmosphere(crate::atmosphere::AtmosphereSnapshot),
     Hdri(Option<SkyEnvSnapshot>),
     Graph(Option<SgFrameGraph>),
 }
 
 impl SkySource {
+    pub fn atmosphere(&self) -> Option<crate::atmosphere::AtmosphereSnapshot> {
+        match self {
+            Self::Atmosphere(a) => Some(a.validated()),
+            _ => None,
+        }
+    }
+
     pub fn hdri(&self) -> Option<&SkyEnvSnapshot> {
         match self { Self::Hdri(env) => env.as_ref(), _ => None }
     }
@@ -1387,6 +1395,7 @@ impl SkySource {
     pub(crate) fn shader_mode(&self) -> f32 {
         match self {
             Self::Procedural => 0.0,
+            Self::Atmosphere(_) => 2.0,
             Self::Hdri(Some(_)) | Self::Graph(Some(_)) => 1.0,
             _ => -1.0,
         }

@@ -259,7 +259,11 @@ impl LightPipelines {
             label: Some("fog apply"),
             layout: Some(&pipeline_layout(
                 device,
-                &[Some(&bgl_frame), Some(&bgl_fog_apply)],
+                &[
+                    Some(&bgl_frame),
+                    Some(&bgl_fog_apply),
+                    Some(&crate::passes::atmosphere::aerial_layout(device)),
+                ],
             )),
             vertex: fullscreen_vertex_state(&fog_apply_shader),
             fragment: Some(FragmentState {

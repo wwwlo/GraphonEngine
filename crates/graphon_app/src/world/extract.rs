@@ -1549,7 +1549,11 @@ impl World {
             pt_temporal_max_frames: self.pt_temporal_max_frames,
             pt_outlier_sigmas: self.pt_outlier_sigmas,
             sky_source,
-            sky_env_intensity: self.sky_env_intensity,
+            sky_env_intensity: if self.sky_mode() == super::SkyMode::Atmosphere {
+                1.0
+            } else {
+                self.sky_env_intensity
+            },
             // Редактор (этап 3): версия сцены — в ключ сброса PT/GI,
             // выделение подставляет App (живёт в EditorUi). Серийник —
             // в сброс TAA/CSM при замене мира: last_view_source умирает

@@ -298,7 +298,7 @@ vsync, лимит FPS, автосейв) — не ассет, кладётся �
 
 - `settings` (`crates/graphon_app/src/scene/defs.rs:745-849`): `camera`, `sun`,
   `ambient`, `audio`, `physics`, `fog`, `ssao`, `sao`, `occlusion`, `shadows`,
-  `sky_mode`/`sky_env`/`sky_graph`, `navmesh`, `ui_doc`/`ui_lang`, `exposure`,
+  `sky_mode`/`atmosphere`/`sky_env`/`sky_graph`, `navmesh`, `ui_doc`/`ui_lang`, `exposure`,
   `probe_volumes`, `reflection_probes`, `custom_params`, `post_graphs`/
   `post_params`, `compute_graphs`/`compute_params`.
 - `settings.navmesh` — необязательный rel-путь от `assets/` до запечённого

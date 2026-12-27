@@ -1058,6 +1058,10 @@ impl FrameResources {
                         binding: 4,
                         resource: fog_params_buffer.as_entire_binding(),
                     },
+                    BindGroupEntry {
+                        binding: 5,
+                        resource: tex(&rt.particle_depth_test),
+                    },
                 ],
             })
         };
@@ -3008,6 +3012,7 @@ impl FrameResources {
     }
 
     pub(crate) fn build_frame_compute_group(
+        cloud_shadow_view: &TextureView,
         device: &Device,
         layout: &BindGroupLayout,
         frame: &Buffer,
@@ -3046,6 +3051,10 @@ impl FrameResources {
                 ),
             },
         ];
+        entries.push(BindGroupEntry {
+            binding: 3,
+            resource: BindingResource::TextureView(cloud_shadow_view),
+        });
         if native_descriptors.material_enabled() {
             entries.extend(native_descriptors.material_bindings(8));
         }
@@ -3057,6 +3066,7 @@ impl FrameResources {
     }
 
     pub(crate) fn build_frame_group(
+        cloud_shadow_view: &TextureView,
         device: &Device,
         layout: &BindGroupLayout,
         frame: &Buffer,
@@ -3105,6 +3115,10 @@ impl FrameResources {
                 resource: BindingResource::Sampler(material_sampler_clamp),
             },
         ];
+        entries.push(BindGroupEntry {
+            binding: 3,
+            resource: BindingResource::TextureView(cloud_shadow_view),
+        });
         if native_descriptors.material_enabled() {
             entries.extend(native_descriptors.material_bindings(8));
         }

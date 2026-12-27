@@ -20,7 +20,7 @@ struct Frame {
     misc: vec4f,        // near, far, aspect, shadow_debug
     sun_dir: vec4f,     // xyz = к солнцу (to-light), w = интенсивность
     sun_color: vec4f,
-    ambient_sky: vec4f,
+    ambient_sky: vec4f, // w = geometric horizon cosine in Atmosphere mode
     ambient_ground: vec4f,
     csm_splits: vec4f,  // дальние границы каскадов ×4
     csm_radii: vec4f,   // полурадиусы каскадов (размер текселя в мире)
@@ -571,6 +571,11 @@ fn sky_radiance(dir: vec3f, disk_weight: f32) -> vec3f {
 // positive = HDRI or freshly baked graph. Authored texels are never augmented.
 fn resolved_sky(tex: texture_2d<f32>, smp: sampler, dir: vec3f, disk_weight: f32) -> vec3f {
     if frame.sky.x < 0.0 { return vec3f(0.0); }
+    if frame.sky.x > 1.5 {
+        let air = sky_texel(tex, smp, dir);
+        let disk = sky_radiance(dir, disk_weight) - sky_gradient(dir);
+        return air.rgb + select(vec3f(0.), air.a * disk, dir.y >= frame.ambient_sky.w);
+    }
     if frame.sky.x > 0.0 { return sky_sample_source(tex, smp, dir, frame.sky.y); }
     return sky_radiance(dir, disk_weight);
 }

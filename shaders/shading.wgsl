@@ -1,3 +1,4 @@
+#import "cloud_sun.wgsl"
 // Общий шейдинг поверхности (прямой свет: солнце + кластерные точечные +
 // ambient APV/hemi) — единый источник правды для deferred-пасса
 // (shaders/light.wgsl) и forward-прохода мешей (shaders/mesh_forward.wgsl).
@@ -126,7 +127,7 @@ fn sun_lighting(
     } else {
         shadow = shadow_vis_factor(screen_uv);
     }
-    let radiance = frame.sun_color.rgb * frame.sun_dir.w;
+    let radiance = frame.sun_color.rgb * frame.sun_dir.w * cloud_sun(world);
     let sun_shadow = mix(1.0, shadow, frame.shadows.x);
     var result = shade(n, l, v, f0, rough, albedo, metal) * radiance * sun_shadow;
     // Backlight (SG-T2): view-аппроксимация «тонкой пластины»

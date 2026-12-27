@@ -24,6 +24,7 @@ pub struct RangeSideEffects {
     pub(crate) indirect_frame_sky: Option<(u64, u64)>,
     pub(crate) brdf_lut_ready: bool,
     pub(crate) sky_bake_hash: Option<u64>,
+    pub(crate) cloud_trace_ran: bool,
     /// Новое состояние «в overlay-таргете есть контент» (стадия ui_overlay):
     /// без него кадр без UI не погасил бы протухшее меню.
     pub(crate) ui_overlay_content: Option<bool>,
@@ -42,6 +43,7 @@ pub struct FrameSideEffects {
     pub(crate) indirect_frame_sky: Option<(u64, u64)>,
     pub(crate) brdf_lut_ready: bool,
     pub(crate) sky_bake_hash: Option<u64>,
+    pub(crate) cloud_trace_ran: bool,
     /// Состояние overlay-таргета от стадии ui_overlay (она одна в кадре).
     pub(crate) ui_overlay_content: Option<bool>,
 }
@@ -55,6 +57,7 @@ impl FrameSideEffects {
         for part in parts {
             out.tess_done.extend(part.tess_done.iter().copied());
             out.brdf_lut_ready |= part.brdf_lut_ready;
+            out.cloud_trace_ran |= part.cloud_trace_ran;
             if part.sky_bake_hash.is_some() {
                 out.sky_bake_hash = part.sky_bake_hash;
             }
@@ -427,6 +430,10 @@ pub fn default_stages() -> Vec<Stage> {
         // после gpu_cull: списки инстансов — свои CPU (prepare), буферы
         // куллера не читает; общий geometry-набор берёт instances-buffer.
         Stage {
+            name: "cloud_shadow",
+            run: crate::passes::clouds::run_shadow,
+        },
+        Stage {
             name: "planar_shadow",
             run: crate::passes::planar_shadow::run,
         },
@@ -601,6 +608,12 @@ pub fn default_stages() -> Vec<Stage> {
         Stage {
             name: "composite_depth_late",
             run: crate::passes::composite_depth::run_late,
+        },
+        // Volumetric cloud raymarch: after opaque/particle depth is complete,
+        // before froxel integration in volumetric_fog (fog_apply composes it).
+        Stage {
+            name: "cloud_trace",
+            run: crate::passes::clouds::run_trace,
         },
         Stage {
             name: "volumetric_fog",
@@ -864,13 +877,28 @@ pub(crate) fn build_frame_uniform(
         sun.dir_to_light.z,
         sun.intensity,
     );
-    v4(&mut u, sun.color.x, sun.color.y, sun.color.z, sun.sun_size);
+    let mut horizon = 0.;
+    let color = if let Some(a) = snapshot.sky_source.atmosphere() {
+        let height = (snapshot.camera.position.y - a.sea_level_m).max(0.) * 0.001;
+        horizon = -(height * (12720. + height)).sqrt() / (6360. + height);
+        let y = sun.dir_to_light.y;
+        // Allow a partial disk while the upper limb is above the planet.
+        let mu = if y < horizon && y + sun.sun_size > horizon {
+            horizon + 1e-6
+        } else {
+            y
+        };
+        sun.color * a.transmittance(height, mu)
+    } else {
+        sun.color
+    };
+    v4(&mut u, color.x, color.y, color.z, sun.sun_size);
     v4(
         &mut u,
         snapshot.ambient_sky.x,
         snapshot.ambient_sky.y,
         snapshot.ambient_sky.z,
-        0.0,
+        horizon,
     );
     v4(
         &mut u,
@@ -1013,7 +1041,15 @@ pub(crate) fn build_frame_uniform(
     // (1/0 — гейт env_specular в shading.wgsl).
     v4(
         &mut u,
-        snapshot.sky_source.shader_mode(),
+        if snapshot
+            .sky_source
+            .atmosphere()
+            .is_some_and(|a| a.parameters(snapshot)[5][3] > 0.)
+        {
+            3.
+        } else {
+            snapshot.sky_source.shader_mode()
+        },
         snapshot.sky_env_intensity,
         if forward_mask_debug { 1.0 } else { 0.0 },
         if snapshot.env_spec_enabled { 1.0 } else { 0.0 },

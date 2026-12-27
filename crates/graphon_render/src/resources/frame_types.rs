@@ -1001,9 +1001,14 @@ pub struct FrameResources {
     /// перебейк в пассе env_spec.
     pub(crate) env_spec_hash: Option<u64>,
     pub(crate) brdf_lut_ready: bool,
+    pub(crate) atmosphere: Option<crate::passes::atmosphere::Atmosphere>,
+    pub(crate) cloud_shadow: Option<crate::passes::clouds::Shadow>,
+    pub(crate) clouds: Option<crate::passes::clouds::Clouds>,
+    pub(crate) neutral_air: BindGroup,
     pub(crate) sky_bake_hash: Option<u64>,
     pub(crate) sky_miss_group: BindGroup,
     pub(crate) sky_miss_layout: BindGroupLayout,
+    pub(crate) pt_cloud_time: Option<f32>,
     pub(crate) sky_plan: crate::passes::env_spec::SkyPlan,
     pub(crate) indirect_frame_sky: Option<(u64, u64)>,
     /// Planar reflections (Этап 5): зеркальный кадр. Размер таргета —
@@ -1159,6 +1164,7 @@ pub struct FrameResources {
     pub(crate) material_data_tex_version: u64,
     pub(crate) physical_texture_pools: PhysicalTexturePools,
     pub(crate) gpu_texture_descriptors: GpuTextureDescriptorTable,
+    pub(crate) cloud_shadow_view: TextureView,
     pub(crate) frame_group_compute: BindGroup,
     /// Геометрия кадра: storage-инстансы + регион списка видимых (динамиче-
     /// ский offset выбирает меш — группы всех мешей идентичны, поэтому
@@ -1557,6 +1563,7 @@ pub(crate) struct FrameBuffers {
     /// биндятся в bgl_geometry_sg (g1b11..).
     pub(crate) sg_preset_samplers: Vec<Sampler>,
     pub(crate) frame_group: BindGroup,
+    pub(crate) cloud_shadow_view: TextureView,
     pub(crate) frame_group_compute: BindGroup,
     pub(crate) geometry_group: BindGroup,
     /// Окклюзионный куллинг: счётчики гистерезиса (2 слова на инстанс),

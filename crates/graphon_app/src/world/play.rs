@@ -5416,6 +5416,8 @@ impl World {
             fog_volume_nodes: self.fog_volume_nodes.clone(),
             reflection_probe_nodes: self.reflection_probe_nodes.clone(),
             sun: self.sun,
+            sky_mode: self.sky_mode(),
+            atmosphere: self.atmosphere,
             ambient_sky: self.ambient_sky,
             ambient_ground: self.ambient_ground,
             exposure: self.exposure,
@@ -5455,6 +5457,10 @@ impl World {
         // Свет/окружение/пост/туман секвенция пишет как свойства кадра —
         // снимок возвращает авторские значения (возврат exposure/post и пр.).
         self.sun = s.sun;
+        self.atmosphere = s.atmosphere;
+        if let Err(e) = self.set_sky_mode(s.sky_mode) {
+            log::warn!("Restore sky: {e}");
+        }
         self.ambient_sky = s.ambient_sky;
         self.ambient_ground = s.ambient_ground;
         self.exposure = s.exposure;

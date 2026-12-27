@@ -75,6 +75,25 @@ fn apv_captures_submitted_sky_and_integrates_frozen_radiance_gpu() {
         let commands = r.render_batched(&d, &q, s, &target, (64, 48), false);
         q.submit(commands);
     };
+    snap.sky_source = SkySource::Atmosphere(Default::default());
+    frame(&mut renderer, &snap);
+    let air = renderer.freeze_probe_sky(&d, &q, &snap).unwrap().unwrap();
+    assert_eq!((air.width(), air.height()), (2048, 1024));
+    let mut changed = snap.sky_source.atmosphere().unwrap();
+    changed.clouds.mode = graphon_render::atmosphere::CloudMode::Volumetric;
+    changed.clouds.coverage = 0.6;
+    changed.clouds.wind_mps = [5., 0.];
+    snap.time_s = 1.;
+    snap.sky_source = SkySource::Atmosphere(changed);
+    frame(&mut renderer, &snap);
+    let frozen = renderer.freeze_probe_sky(&d, &q, &snap).unwrap().unwrap();
+    snap.time_s += 1.;
+    assert!(renderer.freeze_probe_sky(&d, &q, &snap).is_err());
+    frame(&mut renderer, &snap);
+    assert_eq!(frozen.width(), 2048);
+    changed.ozone = 2.;
+    snap.sky_source = SkySource::Atmosphere(changed);
+    assert!(renderer.freeze_probe_sky(&d, &q, &snap).is_err());
     snap.sky_source = SkySource::Hdri(Some(SkyEnvSnapshot {
         key: 43,
         width: 2,

@@ -608,6 +608,7 @@ impl SceneData {
             occlusion: OcclusionSettings::default(),
             shadows: ShadowSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
+            atmosphere: Default::default(),
             probe_volumes: Vec::new(),
             reflection_probes: Vec::new(),
             sky_env_rel: None,

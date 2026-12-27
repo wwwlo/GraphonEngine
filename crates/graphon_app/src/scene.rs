@@ -111,6 +111,7 @@ impl SceneData {
             occlusion: OcclusionSettings::default(),
             shadows: ShadowSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
+            atmosphere: Default::default(),
             sky_env_rel: None,
             navmesh_rel: None,
             ui_doc: None,

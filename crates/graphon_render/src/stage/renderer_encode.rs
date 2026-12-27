@@ -3390,6 +3390,14 @@ impl Renderer {
         }
         if let Some(hash) = effects.sky_bake_hash {
             self.resources.sky_bake_hash = Some(hash);
+            if let Some(air) = &mut self.resources.atmosphere {
+                air.commit();
+            }
+        }
+        if effects.cloud_trace_ran {
+            if let Some(c) = &mut self.resources.clouds {
+                c.commit_trace();
+            }
         }
         if let Some(content) = effects.ui_overlay_content {
             self.resources.ui_overlay_content = content;

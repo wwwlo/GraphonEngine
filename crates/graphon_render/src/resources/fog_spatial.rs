@@ -179,6 +179,7 @@ impl FogSpatial {
                 },
                 tex(2, &r.rt.depth),
                 tex(3, &r.rt.gi_applied),
+                tex(5, &r.rt.particle_depth_test),
                 BindGroupEntry {
                     binding: 4,
                     resource: r.fog_params_buffer.as_entire_binding(),

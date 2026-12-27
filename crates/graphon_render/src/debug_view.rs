@@ -113,6 +113,10 @@ impl DebugCategory {
             DebugCategory::Frame => &[
                 DebugView::Final,
                 DebugView::Unlit,
+                DebugView::CloudTransmission,
+                DebugView::CloudDepth,
+                DebugView::CloudShadow,
+                DebugView::CloudHistory,
                 DebugView::LightBuffer,
                 DebugView::Ssao,
                 DebugView::Sao,
@@ -384,14 +388,22 @@ pub enum DebugView {
     TransparentResolved,
     RefractionChange,
     TransparencyPath,
+    CloudTransmission,
+    CloudDepth,
+    CloudShadow,
+    CloudHistory,
 }
 
 impl DebugView {
     /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
-    pub const ALL: [DebugView; 84] = [
+    pub const ALL: [DebugView; 88] = [
         // Кадр
         DebugView::Final,
         DebugView::Unlit,
+        DebugView::CloudTransmission,
+        DebugView::CloudDepth,
+        DebugView::CloudShadow,
+        DebugView::CloudHistory,
         DebugView::LightBuffer,
         DebugView::Ssao,
         DebugView::Sao,
@@ -497,6 +509,10 @@ impl DebugView {
             | DebugView::TransparencyPath => DebugCategory::Transparency,
             DebugView::Final
             | DebugView::Unlit
+            | DebugView::CloudTransmission
+            | DebugView::CloudDepth
+            | DebugView::CloudShadow
+            | DebugView::CloudHistory
             | DebugView::LightBuffer
             | DebugView::Ssao
             | DebugView::Sao
@@ -642,6 +658,10 @@ impl DebugView {
             DebugView::RefractionSource => 80,
             DebugView::TransparentResolved => 81,
             DebugView::RefractionChange => 82,
+            DebugView::CloudTransmission => 84,
+            DebugView::CloudDepth => 85,
+            DebugView::CloudShadow => 86,
+            DebugView::CloudHistory => 87,
             DebugView::TransparencyPath => 83,
 
             DebugView::Final => 0,
@@ -733,6 +753,10 @@ impl DebugView {
             DebugView::RefractionSource => "SceneColor до прозрачных слоёв",
             DebugView::TransparentResolved => "HDR после разрешения прозрачности",
             DebugView::RefractionChange => "Изменение HDR рефракционными слоями",
+            DebugView::CloudTransmission => "Пропускание облаков",
+            DebugView::CloudDepth => "Глубина облаков (км, лог.)",
+            DebugView::CloudShadow => "Облачная тень",
+            DebugView::CloudHistory => "Вес истории облаков",
             DebugView::TransparencyPath => "Путь прозрачности кадра",
 
             DebugView::Final => "финальный кадр (ACES + виньетка)",
@@ -879,6 +903,10 @@ impl DebugView {
             DebugView::RefractionSource => "refraction_source",
             DebugView::TransparentResolved => "transparent_resolved",
             DebugView::RefractionChange => "refraction_change",
+            DebugView::CloudTransmission => "cloud_transmission",
+            DebugView::CloudDepth => "cloud_depth",
+            DebugView::CloudShadow => "cloud_shadow",
+            DebugView::CloudHistory => "cloud_history",
             DebugView::TransparencyPath => "transparency_path",
 
             DebugView::Final => "final",
@@ -1005,7 +1033,7 @@ mod tests {
         modes.sort_unstable();
         assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(DebugView::Final.mode(), 0);
-        assert_eq!(DebugView::ALL.len(), 84);
+        assert_eq!(DebugView::ALL.len(), 88);
     }
 
     /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок

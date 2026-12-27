@@ -157,7 +157,9 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
     let hdr = textureSampleLevel(light_buffer, linear_sampler, in.uv, 0).rgb;
 
     var color = vec3f(0.0);
-    if (mode == 0) {
+    if mode>=84 && mode<=87 {
+        color=textureSampleLevel(light_buffer,linear_sampler,in.uv,0.).rgb;
+    } else if (mode == 0) {
         // final (Кадр), порядок по Beautify: pixelate → (CA + bloom) → ACES
         // → грейд → Purkinje/Daltonize → NV/thermal → зерно → виньетка →
         // полосы → пульс маски → рамка.

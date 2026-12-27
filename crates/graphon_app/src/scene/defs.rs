@@ -108,6 +108,7 @@ pub struct SceneData {
     /// В файле — settings.sky_mode/sky_env/sky_graph/sky_intensity;
     /// декод HDRI и uid графа — runtime, восстанавливаются при загрузке.
     pub sky_mode: crate::world::SkyMode,
+    pub atmosphere: graphon_render::atmosphere::AtmosphereSnapshot,
     pub sky_env_rel: Option<String>,
     pub sky_graph_rel: Option<String>,
     pub sky_env_intensity: f32,
@@ -948,6 +949,11 @@ pub struct GesSettings {
     /// Небо (нода «Мир»): режим/файл HDRI/sky-граф/яркость. Дефолт
     /// (процедурное, без файлов, яркость 1.0) не пишется — старые .ges
     /// грузятся с процедурным небом.
+    #[serde(
+        default,
+        skip_serializing_if = "graphon_render::atmosphere::AtmosphereSnapshot::is_default"
+    )]
+    pub atmosphere: graphon_render::atmosphere::AtmosphereSnapshot,
     #[serde(default, skip_serializing_if = "is_default_sky_mode")]
     pub sky_mode: crate::world::SkyMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]

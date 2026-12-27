@@ -268,6 +268,7 @@ impl DitherCamera {
         state.guide_groups = state.full_coverage().then(|| {
             std::array::from_fn(|i| {
                 FrameResources::build_frame_group(
+                    &resources.cloud_shadow_view,
                     device,
                     &resources.bgl_frame,
                     &state.guide_uniforms[i],

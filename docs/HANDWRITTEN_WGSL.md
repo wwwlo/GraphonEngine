@@ -92,7 +92,7 @@ y metalness, z emissive-фактор), `object.params2.y` (ior, glass),
 Group(0) у surface/glass/post — `bgl_frame`: b0 `frame` (uniform), b1
 `point_lights: array<PointLight,32>` (uniform), b2 битмаски света (storage),
 b3 `material_tex` (D2Array), b4 `material_sampler`, b5 `post` (PostParams).
-У compute group(0) — `bgl_frame_compute`: только b0/b1/b5.
+У compute group(0) пользовательский контракт по-прежнему включает только b0/b1/b5. Внутренний слот b3 в `bgl_frame` и `bgl_frame_compute` занят картой пропускания облаков.
 
 Group(1) — свой BGL класса:
 

@@ -6,8 +6,10 @@
 //! 3. Геометрия собирается в draw-листы со своей сортировкой ([`draw_list`]).
 
 pub mod anim;
+pub mod atmosphere;
 pub mod blend_space;
 pub mod bvh;
+pub mod clouds;
 pub mod hybrid_trace;
 pub mod compute_preview;
 pub mod csm;
@@ -35,8 +37,10 @@ pub mod simulation_billboard;
 pub mod simulation_mesh_lod;
 pub mod vertex_composition;
 pub mod passes {
+    pub(crate) mod atmosphere;
     pub mod blit;
     pub mod bloom;
+    pub(crate) mod clouds;
     pub mod composite_depth;
     pub mod cull;
     pub mod custom_indirect;
@@ -178,6 +182,7 @@ mod tests {
                 "shadow_cull",
                 "shadow_csm",
                 "point_shadow",
+                "cloud_shadow",
                 "planar_shadow",
                 "planar_reflection",
                 "planar_mips",
@@ -209,6 +214,7 @@ mod tests {
                 "material_passes_post_light",
                 "particles",
                 "composite_depth_late",
+                "cloud_trace",
                 "volumetric_fog",
                 "particles_distortion",
                 "material_passes_post_fog",
@@ -247,6 +253,40 @@ mod tests {
     /// общие модули (common/objects/proxies) проверяем и сами по себе.
     #[test]
     fn wgsl_shaders_parse() {
+        naga::front::wgsl::parse_str(crate::passes::atmosphere::SOURCE).unwrap();
+        for (name, raw) in [
+            (
+                "cloud_density.wgsl",
+                include_str!("../../../shaders/cloud_density.wgsl"),
+            ),
+            (
+                "cloud_noise_gen.wgsl",
+                include_str!("../../../shaders/cloud_noise_gen.wgsl"),
+            ),
+            (
+                "cloud_shadow.wgsl",
+                include_str!("../../../shaders/cloud_shadow.wgsl"),
+            ),
+            (
+                "cloud_resolve.wgsl",
+                include_str!("../../../shaders/cloud_resolve.wgsl"),
+            ),
+            (
+                "cloud_trace.wgsl",
+                include_str!("../../../shaders/cloud_trace.wgsl"),
+            ),
+        ] {
+            let resolved = resources::resolve_imports(raw);
+            let module = naga::front::wgsl::parse_str(&resolved).unwrap_or_else(|e| {
+                panic!("{name}: {}\n{}", e.emit_to_string(&resolved), e.message())
+            });
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{name} validate: {e}"));
+        }
         for source in [
             include_str!("../../../shaders/shadow_denoise_variance.wgsl"),
             include_str!("../../../shaders/shadow_denoise_atrous.wgsl"),

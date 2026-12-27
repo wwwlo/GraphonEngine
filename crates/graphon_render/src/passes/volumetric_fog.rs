@@ -79,6 +79,12 @@ fn fog_apply(ctx: &mut FrameContext, parity: u32) {
         multiview_mask: None,
     });
     pass.set_pipeline(&ctx.resources.fog_apply_pipeline);
+    let air = ctx
+        .resources
+        .atmosphere
+        .as_ref()
+        .map_or(&ctx.resources.neutral_air, |a| &a.group);
+    pass.set_bind_group(2, air, &[]);
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
     let group = ctx
         .resources

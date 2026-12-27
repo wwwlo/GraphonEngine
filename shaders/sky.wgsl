@@ -21,7 +21,10 @@ fn fs_sky(in: VsOut) -> @location(0) vec4f {
 
     // Направление луча через дальнюю плоскость.
     let far_point = world_pos(in.uv, 1.0);
-    let dir = normalize(far_point - frame.camera_pos.xyz);
+    var dir = normalize(far_point - frame.camera_pos.xyz);
+    if frame.sky.x > 1.5 && frame.gi_accum.w > 0.5 {
+        dir = normalize(-frame.inv_view[2].xyz);
+    }
 
     return vec4f(resolved_sky(env_tex, env_sampler, dir, 1.0), 1.0);
 }

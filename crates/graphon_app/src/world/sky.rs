@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 enum ActiveSky {
     #[default]
     Procedural,
+    Atmosphere,
     Hdri(Option<SkyEnvSnapshot>),
     Graph(Option<u64>),
 }
@@ -27,6 +28,7 @@ impl World {
     pub fn sky_mode(&self) -> SkyMode {
         match self.sky.active {
             ActiveSky::Procedural => SkyMode::Procedural,
+            ActiveSky::Atmosphere => SkyMode::Atmosphere,
             ActiveSky::Hdri(_) => SkyMode::Hdri,
             ActiveSky::Graph(_) => SkyMode::Graph,
         }
@@ -42,7 +44,7 @@ impl World {
 
     fn selected_sky_path(&self) -> Option<&str> {
         match self.sky_mode() {
-            SkyMode::Procedural => None,
+            SkyMode::Atmosphere | SkyMode::Procedural => None,
             SkyMode::Hdri => self.sky_hdri_path(),
             SkyMode::Graph => self.sky_graph_path(),
         }
@@ -52,7 +54,7 @@ impl World {
     pub(crate) fn selected_sky_unavailable(&self) -> bool {
         self.selected_sky_path().is_some()
             && match &self.sky.active {
-                ActiveSky::Procedural => false,
+                ActiveSky::Procedural | ActiveSky::Atmosphere => false,
                 ActiveSky::Hdri(pixels) => pixels.is_none(),
                 ActiveSky::Graph(uid) => !uid.is_some_and(|id| self.is_sky_graph(id)),
             }
@@ -67,6 +69,7 @@ impl World {
     pub fn sky_source(&self) -> SkySource {
         match &self.sky.active {
             ActiveSky::Procedural => SkySource::Procedural,
+            ActiveSky::Atmosphere => SkySource::Atmosphere(self.atmosphere.validated()),
             ActiveSky::Hdri(asset) => SkySource::Hdri(asset.clone()),
             ActiveSky::Graph(uid) => {
                 SkySource::Graph(uid.filter(|id| self.is_sky_graph(*id)).and_then(|id| {
@@ -106,6 +109,7 @@ impl World {
     fn activate_sky(&mut self, mode: SkyMode, root: &Path) -> Result<(), String> {
         self.sky.active = match mode {
             SkyMode::Procedural => ActiveSky::Procedural,
+            SkyMode::Atmosphere => ActiveSky::Atmosphere,
             SkyMode::Hdri => ActiveSky::Hdri(None),
             SkyMode::Graph => ActiveSky::Graph(None),
         };
@@ -116,7 +120,7 @@ impl World {
         let path = sky_disk_path(root, &rel);
         self.sky.stamp = file_stamp(&path);
         match mode {
-            SkyMode::Procedural => {}
+            SkyMode::Atmosphere | SkyMode::Procedural => {}
             SkyMode::Hdri => {
                 let pixels = crate::sky_env::load_env(&path)?;
                 self.sky.active = ActiveSky::Hdri(Some(SkyEnvSnapshot {
