@@ -25,6 +25,7 @@ pub struct RangeSideEffects {
     pub(crate) brdf_lut_ready: bool,
     pub(crate) sky_bake_hash: Option<u64>,
     pub(crate) cloud_trace_ran: bool,
+    pub(crate) cloud_shadow_ran: bool,
     /// Новое состояние «в overlay-таргете есть контент» (стадия ui_overlay):
     /// без него кадр без UI не погасил бы протухшее меню.
     pub(crate) ui_overlay_content: Option<bool>,
@@ -44,6 +45,7 @@ pub struct FrameSideEffects {
     pub(crate) brdf_lut_ready: bool,
     pub(crate) sky_bake_hash: Option<u64>,
     pub(crate) cloud_trace_ran: bool,
+    pub(crate) cloud_shadow_ran: bool,
     /// Состояние overlay-таргета от стадии ui_overlay (она одна в кадре).
     pub(crate) ui_overlay_content: Option<bool>,
 }
@@ -58,6 +60,7 @@ impl FrameSideEffects {
             out.tess_done.extend(part.tess_done.iter().copied());
             out.brdf_lut_ready |= part.brdf_lut_ready;
             out.cloud_trace_ran |= part.cloud_trace_ran;
+            out.cloud_shadow_ran |= part.cloud_shadow_ran;
             if part.sky_bake_hash.is_some() {
                 out.sky_bake_hash = part.sky_bake_hash;
             }

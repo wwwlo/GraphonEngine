@@ -236,6 +236,13 @@ pub(super) fn bgl_frame_entries() -> Vec<BindGroupLayoutEntry> {
             count: None,
         },
         color_tex_entry(3, true),
+        BindGroupLayoutEntry {
+            binding: super::CLOUD_PROJECTION_BINDING,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer { ty: BufferBindingType::Uniform, has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(super::CLOUD_PROJECTION_BYTES) },
+            count: None,
+        },
     ]
 }
 /// `bgl frame compute` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -276,7 +283,7 @@ pub(super) fn bgl_frame_compute_entries() -> Vec<BindGroupLayoutEntry> {
     entries.extend(
         bgl_frame_entries()
             .into_iter()
-            .filter(|e| matches!(e.binding, 8 | 4 | 9 | 3))
+            .filter(|e| matches!(e.binding, 8 | 4 | 9 | 3 | super::CLOUD_PROJECTION_BINDING))
             .map(|mut e| {
                 e.visibility = wgpu::ShaderStages::COMPUTE;
                 e
@@ -1661,6 +1668,11 @@ pub(super) fn bgl_decal_entries() -> Vec<BindGroupLayoutEntry> {
         },
     ]
 }
+fn fog_density_tex(binding:u32) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry { binding, visibility:wgpu::ShaderStages::COMPUTE,
+        ty:BindingType::Texture{sample_type:TextureSampleType::Float{filterable:true},
+            view_dimension:TextureViewDimension::D3,multisampled:false},count:None}
+}
 /// `bgl fog scatter` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_fog_scatter_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
@@ -1723,26 +1735,10 @@ pub(super) fn bgl_fog_scatter_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Sampler(SamplerBindingType::Filtering),
             count: None,
         },
-        // Карта высот (лента «рельеф», маска реки) и её сэмплер (Clamp).
-        BindGroupLayoutEntry {
-            binding: 8,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: BindingType::Texture {
-                sample_type: TextureSampleType::Float { filterable: true },
-                view_dimension: TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        },
-        BindGroupLayoutEntry {
-            binding: 9,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: BindingType::Sampler(SamplerBindingType::Filtering),
-            count: None,
-        },
+        fog_density_tex(8),fog_density_tex(9),fog_density_tex(12),fog_density_tex(13),
         // История froxel-тома (паритетный том прошлого кадра) и её сэмплер
         // (Clamp — Repeat завернул бы край фрустума на противоположную
-        // сторону; сэмплер тот же clamp, что у карты высот).
+        // сторону; тот же Clamp обслуживает поля плотности).
         BindGroupLayoutEntry {
             binding: 10,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -1760,6 +1756,14 @@ pub(super) fn bgl_fog_scatter_entries() -> Vec<BindGroupLayoutEntry> {
             count: None,
         },
     ]
+}
+/// Count actual layouts, including shared frame entries unused by the shader:
+/// wgpu validates these against the negotiated device limit at pipeline creation.
+pub(super) fn fog_sampled_textures() -> u32 {
+    bgl_frame_compute_entries().into_iter().chain(bgl_fog_scatter_entries())
+        .filter(|e| e.visibility.contains(wgpu::ShaderStages::COMPUTE)
+            && matches!(e.ty, BindingType::Texture{..}))
+        .map(|e| e.count.map_or(1,|c|c.get())).sum()
 }
 /// `bgl fog apply` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_fog_apply_entries() -> Vec<BindGroupLayoutEntry> {
@@ -2681,8 +2685,8 @@ mod tests {
     /// Снапшот состава: (лейаут, число входов). Любое расхождение —
     /// сознательная правка биндингов, а не случайность.
     const EXPECTED_COUNTS: &[(&str, usize)] = &[
-        ("bgl_frame", 9),
-        ("bgl_frame_compute", 7),
+        ("bgl_frame", 10),
+        ("bgl_frame_compute", 8),
         ("bgl_geometry", 4),
         (
             "bgl_geometry_sg",
@@ -2717,7 +2721,7 @@ mod tests {
         ("bgl_dof", 3),
         ("bgl_flares", 3),
         ("bgl_decal", 7),
-        ("bgl_fog_scatter", 12),
+        ("bgl_fog_scatter", 14),
         ("bgl_fog_apply", 8),
         ("bgl_ssr", 8),
         ("bgl_ssr_acc", 10),
@@ -2746,6 +2750,16 @@ mod tests {
         ("bgl_particles", 5),
         ("bgl_fade", 1),
     ];
+
+    #[test]
+    fn lit_fog_fits_the_webgpu_baseline_without_binding_arrays() {
+        assert!(fog_sampled_textures()<=wgpu::Limits::default().max_sampled_textures_per_shader_stage);
+        for b in [8,9,12,13] {
+            let entries=bgl_fog_scatter_entries();
+            assert!(entries.iter().any(|e|e.binding==b && e.count.is_none() &&
+                matches!(e.ty, BindingType::Texture{view_dimension:TextureViewDimension::D3,..})));
+        }
+    }
 
     #[test]
     fn forward_resolve_accounts_for_all_fragment_textures() {
@@ -3085,7 +3099,7 @@ mod tests {
         let frame = bgl_frame_entries();
         assert_eq!(
             groups[&0].len(),
-            5,
+            6,
             "группа 0: frame + post + point_lights + light_clusters + cloud_shadow"
         );
         for e in &groups[&0] {

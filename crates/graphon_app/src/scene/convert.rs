@@ -796,11 +796,12 @@ impl SceneData {
                     rot_x: trim_zero(v.rot_x),
                     rot_y: trim_zero(v.rot_y),
                     rot_z: trim_zero(v.rot_z),
-                    scale: [1.0; 3],
+                    scale: trim_zero3(v.scale),
                 },
             );
             node.tags = v.tags.clone();
             node.fog_volume = Some(GesFogVolume {
+                medium: v.medium.clone(),
                 radius: trim_zero(v.radius),
                 shape: v.shape.clone(),
                 box_half_extents: v.box_half_extents,
@@ -1118,6 +1119,7 @@ impl SceneData {
                 audio: self.audio_settings.clone(),
                 physics: self.physics.clone(),
                 fog: self.fog.clone(),
+                legacy_fog_enabled: None,
                 ssao: self.ssao,
                 sao: self.sao,
                 occlusion: self.occlusion,
@@ -1239,7 +1241,11 @@ impl SceneData {
             post_volumes: Vec::new(),
             instances: Vec::new(),
             physics: doc.settings.physics,
-            fog: doc.settings.fog,
+            fog: {
+                let mut fog = doc.settings.fog;
+                fog.global_enabled = fog.global_enabled.or(doc.settings.legacy_fog_enabled);
+                fog
+            },
             ssao: doc.settings.ssao,
             sao: doc.settings.sao,
             occlusion: doc.settings.occlusion,
@@ -1317,6 +1323,8 @@ impl SceneData {
                 .fog_volumes
                 .iter()
                 .map(|v| SceneFogVolume {
+                    scale: [1.0; 3],
+                    medium: Default::default(),
                     id: new_scene_id(),
                     name: "Туманный объём".to_string(),
                     tags: Vec::new(),
@@ -1382,6 +1390,10 @@ impl SceneData {
                 .collect(),
             warnings: version_warn.into_iter().collect(),
         };
+        if let Some(message) = out.fog.migration_warning() {
+            log::warn!("{message}");
+            out.warnings.push(message);
+        }
         out.normalize_sequences();
         out.post_graphs = doc
             .settings
@@ -2205,6 +2217,7 @@ pub(crate) fn walk_nodes(
                     log::warn!("{message}");
                     out.warnings.push(message);
                     GesFogVolume {
+                        medium: Default::default(),
                         radius: default_fog_volume_radius(),
                         shape: default_volume_shape(),
                         box_half_extents: default_volume_box_extents(),
@@ -2219,6 +2232,12 @@ pub(crate) fn walk_nodes(
                     }
                 });
                 out.fog_volumes.push(SceneFogVolume {
+                    scale: if g.medium.mode == FogMediumMode::Legacy {
+                        [1.0; 3]
+                    } else {
+                        t.scale
+                    },
+                    medium: g.medium,
                     id,
                     name,
                     tags: n.tags.clone(),

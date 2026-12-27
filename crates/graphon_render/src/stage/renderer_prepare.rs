@@ -806,15 +806,22 @@ impl Renderer {
             frame_uniform_as_bytes(&acc_params),
         );
 
+        let fog_frustum=crate::resources::fog_media::FogFrustum::new(&snapshot.camera,
+            crate::stage::scene_keys::fog_volume_far(snapshot),internal_size);
+        let (media,fields_changed)=self.resources.fog_fields.prepare(device,queue,
+            snapshot.local_fog_enabled,&snapshot.fog_media,&fog_frustum);
+        self.resources.ensure_fog_textures(device,queue,snapshot.fog_noise.as_ref(),fields_changed);
         // Froxel-туман: EMA-история с репроекцией (fog_scatter.wgsl) —
         // камера в ключ НЕ входит (вращение/перемещение репроецируется
         // по prev_view_proj, дискретизацию добирает субвоксельный джиттер).
-        let fog_key = fog_scene_key(snapshot, internal_size);
-        let fog_alpha = if strict {
+        let fog_key = fog_scene_key(snapshot, internal_size) ^ self.resources.fog_fields.selection_revision.wrapping_mul(0x9e3779b97f4a7c15);
+        let fog_cut=self.prev_camera_pos.is_some_and(|p|p.distance(snapshot.camera.position)>5.0)
+            || self.prev_camera_fwd.is_some_and(|f| f.dot((-snapshot.camera.view.z_axis.truncate()).normalize())<0.5);
+        let fog_alpha = if strict || snapshot.reset_history || fog_cut {
             self.fog_prev_key = None;
             1.0
         } else if self.fog_prev_key == Some(fog_key) {
-            FOG_TEMPORAL_ALPHA
+            snapshot.fog.temporal_alpha.clamp(0.001,1.0)
         } else {
             self.fog_prev_key = Some(fog_key);
             1.0
@@ -1353,7 +1360,7 @@ impl Renderer {
         let legacy_fog_volume_count = snapshot
             .fog_volumes
             .iter()
-            .filter(|v| v.shader == 0)
+            .filter(|v| snapshot.local_fog_enabled && v.shader == 0)
             .take(crate::snapshot::MAX_FOG_VOLUMES)
             .count();
         let post_params = build_post_params(post, dt, legacy_fog_volume_count);
@@ -1368,7 +1375,7 @@ impl Renderer {
         for (i, fv) in snapshot
             .fog_volumes
             .iter()
-            .filter(|v| v.shader == 0)
+            .filter(|v| snapshot.local_fog_enabled && v.shader == 0)
             .take(crate::snapshot::MAX_FOG_VOLUMES)
             .enumerate()
         {
@@ -1382,22 +1389,20 @@ impl Renderer {
             volumes_uniform[base + 4..base + 8]
                 .copy_from_slice(&[fv.tint.x, fv.tint.y, fv.tint.z, fv.density]);
         }
+        let media_count=media.len();
+        for row in &media{volumes_uniform.extend_from_slice(row);}
         uploads.write_buffer(
             &self.resources.fog_volumes_buffer,
             0,
             frame_uniform_as_bytes(&volumes_uniform),
         );
 
-        // Ленты тумана + шум + карта высот (FogParams в fog_scatter.wgsl):
-        // info, wind (xy = ветер, z = дальность тома, w = скорость камеры),
-        // hm1 (угол + высота рельефа, w = prev_near), hm2 (1/размер + флаг,
-        // w = prev_far), далее 8 × vec4 (kind, density, level, softness),
-        // sky (x = режим наложения на env-небо 0/1/2, y = доля смешивания).
-        // Порядок полей — ОДИН в обоих шейдерах и здесь (рассинхрон молча
-        // сдвигает ленты, см. регресс 2026-11-06).
+        // FogParams (shared WGSL layout): timing/noise, wind/range,
+        // global tint / previous near, base height / media count / noise validity /
+        // previous far, eight Gaussian layers, sky-composition and dispatch gates.
         let mut fog_params = vec![0.0f32; (5 + crate::snapshot::MAX_FOG_BANDS) * 4];
         let band_count = if snapshot.fog_enabled {
-            snapshot.fog.bands.len().min(crate::snapshot::MAX_FOG_BANDS)
+            snapshot.fog.bands.iter().filter(|b|b.kind==crate::snapshot::FogBandKind::Layer).take(crate::snapshot::MAX_FOG_BANDS).count()
         } else {
             0
         };
@@ -1425,38 +1430,13 @@ impl Renderer {
             fog_far,
             cam_speed,
         ]);
-        // hm1.w/hm2.w — клип-плоскости проекции ПРОШЛОГО кадра:
-        // репроекция истории восстанавливает view-глубину из clip_prev.z
-        // (перспектива z∈[0,1]: d = f·n/(f − ndc_z·(f−n)); ortho — линейно).
-        // None — первый кадр/сброс: текущие (историю отсекает prev_view_proj).
-        fog_params[8..12].copy_from_slice(&[
-            snapshot.fog.heightmap_offset[0],
-            snapshot.fog.heightmap_offset[1],
-            snapshot.fog.heightmap_height,
-            self.prev_cam_near.unwrap_or(snapshot.camera.near),
-        ]);
-        let hm_size = [
-            snapshot.fog.heightmap_size[0].max(1e-3),
-            snapshot.fog.heightmap_size[1].max(1e-3),
-        ];
-        fog_params[12..16].copy_from_slice(&[
-            1.0 / hm_size[0],
-            1.0 / hm_size[1],
-            if snapshot.fog_heightmap.is_some() {
-                1.0
-            } else {
-                0.0
-            },
-            self.prev_cam_far.unwrap_or(snapshot.camera.far),
-        ]);
-        for (i, b) in snapshot.fog.bands.iter().take(band_count).enumerate() {
-            let base = 16 + i * 4;
-            fog_params[base..base + 4].copy_from_slice(&[
-                match b.kind {
-                    crate::snapshot::FogBandKind::River => 0.0,
-                    crate::snapshot::FogBandKind::Layer => 1.0,
-                    crate::snapshot::FogBandKind::Terrain => 2.0,
-                },
+        fog_params[8..12].copy_from_slice(&snapshot.fog.tint.max(glam::Vec3::ZERO).extend(self.prev_cam_near.unwrap_or(snapshot.camera.near)).to_array());
+        fog_params[12..16].copy_from_slice(&[snapshot.fog.base_height,media_count as f32,
+            if snapshot.fog_noise.is_some(){1.0}else{0.0},self.prev_cam_far.unwrap_or(snapshot.camera.far)]);
+        for (i,b) in snapshot.fog.bands.iter().filter(|b|b.kind==crate::snapshot::FogBandKind::Layer).take(band_count).enumerate() {
+            let base=16+i*4;
+            fog_params[base..base+4].copy_from_slice(&[
+                0.0,
                 b.density,
                 b.level,
                 b.softness,
@@ -1477,7 +1457,7 @@ impl Renderer {
             } else {
                 0.0
             },
-            0.0,
+            if snapshot.fog_enabled || legacy_fog_volume_count>0 || media_count>0 {1.0}else{0.0},
         ]);
         uploads.write_buffer(
             &self.resources.fog_params_buffer,
@@ -1729,7 +1709,8 @@ impl Renderer {
                     crate::passes::particles::writes_air_depth(snapshot),
                 );
                 c.resolve.prepare(queue, snapshot, &u);
-                c.prepare(queue, u, params.clouds.seed, inputs, params.clouds.wind_mps);
+                c.prepare(queue, u, params.clouds.seed, inputs, params.clouds.wind_mps,
+                    snapshot.scene_serial, crate::passes::cloud_thickness::identity(snapshot));
                 true
             } else {
                 if r.clouds.take().is_some() {
@@ -1757,17 +1738,9 @@ impl Renderer {
             r.clouds.as_ref(),
             r.cloud_thickness.as_ref(),
             &r.cloud_shadow_view,
+            &r.lights_buffer,
         );
         r.ensure_sky_env(device, queue, snapshot.sky_source.hdri(), bake);
-        // Текстуры тумана (шум + карта высот): перезаливка/пересборка
-        // fog scatter group при смене ключей.
-        self.resources.ensure_fog_textures(
-            device,
-            queue,
-            snapshot.fog_noise.as_ref(),
-            snapshot.fog_heightmap.as_ref(),
-        );
-
         // Индексированные списки: консервативная проекция всей сферы света.
         let clusters = build_light_clusters(snapshot);
         uploads.write_buffer(&self.resources.cluster_buffer, 0, cluster_bytes(&clusters));

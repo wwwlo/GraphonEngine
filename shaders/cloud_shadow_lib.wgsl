@@ -11,16 +11,13 @@ struct CloudShadowBasis {
     center: vec3f,
 };
 
-// Orthonormal basis perpendicular to sun with texel-snapped origin (shimmer-free).
-fn cloud_shadow_basis(sun_dir_in: vec3f, camera_pos: vec3f) -> CloudShadowBasis {
+// CPU supplies the same texel-snapped coordinates to the baker and every receiver.
+fn cloud_shadow_basis(sun_dir_in: vec3f, center_uv: vec2f) -> CloudShadowBasis {
     let sun = normalize(sun_dir_in);
     let up_ref = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(sun.y) > 0.98);
     let u = normalize(cross(up_ref, sun));
     let v = cross(sun, u);
-    let texel = (2.0 * CLOUD_SHADOW_RADIUS_M) / 1024.0;
-    let px = round(dot(camera_pos, u) / texel) * texel;
-    let py = round(dot(camera_pos, v) / texel) * texel;
-    let center = u * px + v * py;
+    let center = u * center_uv.x + v * center_uv.y;
     return CloudShadowBasis(u, v, sun, center);
 }
 
@@ -58,11 +55,11 @@ fn cloud_shadow_curve(tau: f32) -> f32 {
 }
 
 // World-space cloud shadow transmittance at a surface point (1 = unshadowed).
-fn cloud_shadow_sample(tex: texture_2d<f32>, p_m: vec3f, sun_dir: vec3f, camera_pos: vec3f) -> f32 {
+fn cloud_shadow_sample(tex: texture_2d<f32>, p_m: vec3f, sun_dir: vec3f, center: vec2f) -> f32 {
     if length(sun_dir) < 1e-5 {
         return 1.0;
     }
-    let basis = cloud_shadow_basis(sun_dir, camera_pos);
+    let basis = cloud_shadow_basis(sun_dir, center);
     let pr = cloud_shadow_project(p_m, basis);
     if pr.z <= 0.0 {
         return 1.0;

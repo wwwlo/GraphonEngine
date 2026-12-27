@@ -490,6 +490,7 @@ pub(crate) fn assign_drag_to_slot(
                 let mut after = world.fog_volume_nodes[index].clone();
                 after.shader = uid;
                 after.shader_rel = Some(drag.key.clone());
+                after.medium.mode=crate::scene::FogMediumMode::ShaderGraph;
                 world.set_entity(slot, crate::world::EntityValue::FogVolume(after.clone()));
                 world.touch();
                 session.push_entity_edit(

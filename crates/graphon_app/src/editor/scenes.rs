@@ -146,8 +146,11 @@ impl EditorSession {
         if let Some(next) = self.scene_index(handle) {
             if let Some(current) = self.scene_index(self.active_scene) {
                 self.scenes[current].capture_post(world);
+                self.scenes[current].source.fog =
+                    crate::scene::SceneFogSettings::from_world_fog(world);
             }
             self.scenes[next].restore_post(world);
+            world.apply_scene_fog(&self.scenes[next].source.fog);
             self.grass_drags.clear();
             self.selected_scatter_field = None;
             self.scatter_selected.clear();
@@ -254,6 +257,70 @@ mod tests {
         assert!(!session.is_dirty(), "новая активная чиста");
         assert!(session.any_dirty(), "любая грязная — да");
         assert_eq!(session.scene_path, "b.ges", "scene_path — зеркало активной");
+    }
+
+    #[test]
+    fn fog_additive_owner_settings_and_subset_roundtrip() {
+        use crate::scene::{FogMediumMode, SceneData};
+        let reg = crate::asset_ids::AssetRegistry::empty();
+        let mut a = SceneData::demo();
+        a.fog.global_enabled = Some(false);
+        a.fog.local_enabled = true;
+        let mut world = World::from_scene_in(&a, &reg);
+        let mut session = test_session();
+        session.reset_scenes("a.ges".into(), &a, &world);
+        let a_handle = session.active_scene();
+        let mut b = SceneData::demo();
+        b.fog.global_enabled = Some(true);
+        b.fog.local_enabled = false;
+        b.fog.base_height = 7.0;
+        b.fog_volumes.truncate(1);
+        b.fog_volumes[0].medium.mode = FogMediumMode::Box;
+        b.fog_volumes[0].parent = b.objects.first().map(|o| o.id);
+        let mut used = world_entity_ids(&world);
+        let parsed =
+            SceneData::from_ges_str_with_used(&b.to_ges_string(None).unwrap(), &reg, &mut used)
+                .unwrap();
+        let id = parsed.fog_volumes[0].id;
+        assert!(!a.fog_volumes.iter().any(|v| v.id == id));
+        let ids = world.adopt_scene_additive(World::from_scene_in(&parsed, &reg));
+        let b_handle = session.push_scene("b.ges".into(), parsed.clone(), ids);
+        assert!(session.scenes[1].entity_ids.contains(&id));
+        assert_eq!(world.fog_volume_nodes.len(), a.fog_volumes.len() + 1);
+        assert!(!world.fog_enabled && world.local_fog_enabled);
+        session.set_active_scene(&mut world, b_handle);
+        assert!(world.fog_enabled && !world.local_fog_enabled);
+        assert_eq!(world.fog.base_height, 7.0);
+        world.set_global_fog_enabled(false);
+        world.fog.base_height = 9.0;
+        world.local_fog_enabled = true;
+        let edited = world
+            .fog_volume_nodes
+            .iter_mut()
+            .find(|v| v.id == id)
+            .unwrap();
+        edited.density = 0.25;
+        session.set_active_scene(&mut world, a_handle);
+        assert!(!world.fog_enabled && world.local_fog_enabled);
+        assert_eq!(world.fog.base_height, 0.0);
+        let mut subset = SceneData::from_world_subset(&world, &session.scenes[1].entity_ids);
+        subset.apply_settings_from(&session.scenes[1].source);
+        assert_eq!(subset.fog.base_height, 9.0);
+        assert_eq!(subset.fog.global_enabled, Some(false));
+        assert_eq!(subset.fog_volumes.len(), 1);
+        assert_eq!(subset.fog_volumes[0].density, 0.25);
+        assert_eq!(subset.fog_volumes[0].parent, parsed.fog_volumes[0].parent);
+        let back = SceneData::from_ges_str(&subset.to_ges_string(None).unwrap(), &reg).unwrap();
+        assert_eq!(back.fog_volumes, subset.fog_volumes);
+        let a_subset = SceneData::from_world_subset(&world, &session.scenes[0].entity_ids);
+        assert_eq!(a_subset.fog_volumes.len(), a.fog_volumes.len());
+        session.set_active_scene(&mut world, b_handle);
+        assert_eq!(world.fog.base_height, 9.0);
+        assert!(!world.fog_enabled && world.local_fog_enabled);
+        assert_eq!(world.fog_volume_nodes.len(), a.fog_volumes.len() + 1);
+        let removed = session.scenes[1].entity_ids.clone();
+        world.remove_entities_by_ids(&removed);
+        assert_eq!(world.fog_volume_nodes.len(), a.fog_volumes.len());
     }
 
     /// МС-1: регистрация спавна идёт в активную сцену.

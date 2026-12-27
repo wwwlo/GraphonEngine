@@ -43,6 +43,11 @@ use crate::world::{
 mod author;
 mod convert;
 mod defs;
+mod fog_medium;
+pub use fog_medium::{
+    FogBakeFormat, FogBakeRule, FogBakeSettings, FogMediumMode, FogMediumSettings, FogRuleMode,
+    FogRuleOp,
+};
 mod demo;
 pub mod gei;
 mod patch;
@@ -1210,6 +1215,8 @@ nodes: []
     fn ges_box_volume_round_trip() {
         let mut scene = scene_with_camera();
         scene.fog_volumes.push(crate::scene::SceneFogVolume {
+            scale: [1.0; 3],
+            medium: Default::default(),
             id: 990,
             name: "Cloud Box".into(),
             tags: vec!["cloud".into(), "volume".into()],
@@ -2246,18 +2253,18 @@ nodes:
         assert!(!plain.contains("fog:"), "дефолтный туман не пишется");
         // Снапшот кадра подхватывает ленты и параметры.
         let world = World::from_scene(&back);
-        assert_eq!(world.fog.bands.len(), 2);
-        assert!((world.fog.noise_strength - 0.6).abs() < 1e-6);
+        assert_eq!(world.fog.bands.len(), 1);
+        assert!(back
+            .warnings
+            .iter()
+            .any(|w| w.contains("River") && w.contains("Above Surface")));
         let snap = world.extract(1.0, 50.0, 0.1, 100.0);
-        assert_eq!(snap.fog.bands.len(), 2);
+        assert_eq!(snap.fog.bands.len(), 1);
         assert_eq!(
             snap.fog.bands[0].kind,
-            graphon_render::snapshot::FogBandKind::River
-        );
-        assert_eq!(
-            snap.fog.bands[1].kind,
             graphon_render::snapshot::FogBandKind::Layer
         );
+        assert_eq!(SceneData::from_world(&world).fog.bands, s.fog.bands);
         assert!((snap.fog.height_falloff - 0.35).abs() < 1e-6);
         // Шум: пиксели не декодируются без файла, но rel-путь миром хранится.
         assert!(
@@ -2298,15 +2305,68 @@ nodes:
         assert!(!plain.contains("heightmap"), "дефолтная карта не пишется");
         // Мир и снапшот подхватывают трансформ и ленту.
         let world = World::from_scene(&back);
-        assert_eq!(world.fog.heightmap_size, [24.0, 12.0]);
-        assert!((world.fog.heightmap_height - 10.0).abs() < 1e-6);
-        let snap = world.extract(1.0, 50.0, 0.1, 100.0);
-        assert_eq!(snap.fog.bands.len(), 1);
-        assert_eq!(
-            snap.fog.bands[0].kind,
-            graphon_render::snapshot::FogBandKind::Terrain
+        assert!(world.extract(1.0, 50.0, 0.1, 100.0).fog.bands.is_empty());
+        assert_eq!(SceneData::from_world(&world).fog, s.fog);
+        assert!(back
+            .warnings
+            .iter()
+            .any(|w| w.contains("Terrain") && w.contains("heightmap")));
+    }
+
+    #[test]
+    fn fog_baked_scene_round_trip_keeps_identity_rules_and_source_transforms() {
+        let reg = AssetRegistry::empty();
+        let mut scene = SceneData::demo();
+        let v = &mut scene.fog_volumes[0];
+        v.scale = [1.0, 1.5, 2.0];
+        v.rot_y = 0.45;
+        v.medium.mode = FogMediumMode::BakedVolume;
+        v.medium.bake = FogBakeSettings {
+            resolution: [128, 32, 128],
+            format: FogBakeFormat::R16Float,
+            baked_uid: 0x1234,
+            baked_fingerprint: 0xabcdef,
+            rules: vec![FogBakeRule {
+                tags: vec!["Water".into(), "Water.Pool".into()],
+                include_children: true,
+                mode: FogRuleMode::BelowSurface,
+                offset: 0.5,
+                operation: FogRuleOp::Exclude,
+                priority: 30,
+                ..Default::default()
+            }],
+        };
+        let v = v.clone();
+        let wire = scene.to_ges_string(None).unwrap();
+        assert!(!wire.contains("heightmap_") && !wire.contains("density_data"));
+        let saved = SceneData::from_ges_str(&wire, &reg).unwrap();
+        assert_eq!(saved.fog_volumes.iter().find(|f| f.id == v.id), Some(&v));
+        let world = World::from_scene_in(&saved, &reg);
+        let back = SceneData::from_world(&world);
+        let node = back.fog_volumes.iter().find(|f| f.id == v.id).unwrap();
+        assert_eq!(node.medium, v.medium);
+        assert!(Vec3::from_array(node.scale).abs_diff_eq(Vec3::from_array(v.scale), 1e-5));
+        assert!(
+            world.extract(1.0, 50.0, 0.1, 100.).fog_media.is_empty(),
+            "a missing UID must never silently become homogeneous box fog"
         );
-        assert_eq!(snap.fog.heightmap_offset, [-12.0, -6.0]);
+    }
+
+    #[test]
+    fn fog_global_migrates_from_flat_legacy_key_but_nested_setting_wins() {
+        let reg = AssetRegistry::empty();
+        let s = SceneData::demo().to_ges_string(None).unwrap();
+        let old = s.replacen("settings:", "settings:\n  fog_enabled: false", 1);
+        let old = SceneData::from_ges_str(&old, &reg).unwrap();
+        assert_eq!(old.fog.global_enabled, Some(false));
+        assert!(old.fog.local_enabled);
+        let new=s.replacen("settings:", "settings:\n  fog_enabled: false\n  fog: { global_enabled: true, local_enabled: false }",1);
+        let scene = SceneData::from_ges_str(&new, &reg).unwrap();
+        assert_eq!(scene.fog.global_enabled, Some(true));
+        assert!(!scene.fog.local_enabled);
+        let wire = scene.to_ges_string(None).unwrap();
+        assert!(!wire.contains("fog_enabled:"));
+        assert!(!wire.contains("heightmap"));
     }
 
     /// SSAO узла «Мир» (как SSAO Godot WorldEnvironment): нестандартные

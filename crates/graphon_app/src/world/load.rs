@@ -603,7 +603,9 @@ impl World {
                 .collect(),
             fog: scene.fog.to_snapshot(),
             fog_noise: None,
-            fog_heightmap: None,
+            fog_authored: scene.fog.clone(),
+            fog_migration_warning: scene.fog.migration_warning(),
+            legacy_fog_pref: true,
             exposure: scene.exposure,
             local_post_assets: Default::default(),
             scene_lut: Default::default(),
@@ -787,7 +789,8 @@ impl World {
             vsync: VSync::EveryVBlank,
             output_depth: graphon_gfx::OutputDepth::Auto,
             max_fps: 0.0,
-            fog_enabled: true,
+            fog_enabled: scene.fog.global_enabled.unwrap_or(true),
+            local_fog_enabled: scene.fog.local_enabled,
             ssr_enabled: true,
             ssr_temporal_enabled: true,
             ssr_roughness_threshold: graphon_render::stage::DEFAULT_SSR_ROUGHNESS_THRESHOLD,
@@ -918,21 +921,7 @@ impl World {
         world.sky_env_intensity = scene.sky_env_intensity;
         world.cloud_thickness.selected.clone_from(&scene.cloud_thickness_map);
         world.restore_sky_selection(scene);
-        // Текстура шума тумана (ленты): декод luma8 — тот же контракт, что
-        // у HDRI-неба; рендер заливает GPU-текстуру по ключу (ensure_fog_textures).
-        if let Some(rel) = &scene.fog.noise {
-            match crate::fog_noise::load_fog_noise(&asset_disk_path(rel)) {
-                Ok(n) => world.fog_noise = Some(n),
-                Err(e) => log::warn!("Шум тумана «{rel}»: {e}"),
-            }
-        }
-        // Карта высот (лента «рельеф» + маска реки): тот же формат.
-        if let Some(rel) = &scene.fog.heightmap {
-            match crate::fog_noise::load_fog_noise(&asset_disk_path(rel)) {
-                Ok(n) => world.fog_heightmap = Some(n),
-                Err(e) => log::warn!("Карта высот тумана «{rel}»: {e}"),
-            }
-        }
+        world.apply_scene_fog(&scene.fog);
         // Навмеш (.genav): декод сетки из rel-пути — та же сетка в
         // редакторе (оверлей) и в Play (поиск путей).
         if let Some(rel) = &scene.navmesh_rel {
@@ -1374,6 +1363,7 @@ impl World {
         world.detach_legacy_scatter(authored_count);
         world.apply_advanced_post(&scene.advanced_post);
         world.sync_local_post_inputs();
+        crate::fog_asset::load_world_fields(&mut world, assets);
         world
     }
 }

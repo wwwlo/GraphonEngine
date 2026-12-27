@@ -1334,7 +1334,7 @@ impl FrameResources {
             &self.blue_noise_view,
             &self.gi_stbn_view,
             &self.fog_noise_view,
-            &self.fog_heightmap_view,
+            self.fog_fields.views(),
             &self.planar_reflect_view,
             &self.planar_params_buffer,
             &self.ssr_acc_params,
@@ -2838,7 +2838,7 @@ impl FrameResources {
                     .get(resource_name)
                     .expect("карта полная: SampledTexture в карте"),
             ),
-            S::FrameUniform | S::PointLights | S::LightClusters | S::PostUniform => {
+            S::FrameUniform | S::PointLights | S::LightClusters | S::PostUniform | S::CloudProjection | S::CloudShadowMap => {
                 unreachable!("буферные слоты живут в группе 0")
             }
             S::GraphOwned | S::SgChainOut | S::UserStorageTexture => {
@@ -6147,42 +6147,18 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         );
     }
 
-    /// Текстуры тумана (шум + карта высот): пересоздают R8Unorm-текстуры
-    /// и view при смене ключей и пересобирают fog scatter group (группа
-    /// биндит оба view). None — возврат к 1×1 плейсхолдерам (шум даёт
-    /// множитель 1, рельеф/маска реки отключены флагом в uniform).
-    pub fn ensure_fog_textures(
-        &mut self,
-        device: &Device,
-        queue: &Queue,
-        noise: Option<&crate::snapshot::FogNoiseSnapshot>,
-        heightmap: Option<&crate::snapshot::FogNoiseSnapshot>,
-    ) {
-        let noise_key = noise.map_or(0, |n| n.key);
-        let hm_key = heightmap.map_or(0, |n| n.key);
-        if noise_key == self.fog_noise_key && hm_key == self.fog_heightmap_key {
-            return;
+    pub fn ensure_fog_textures(&mut self, device:&Device,queue:&Queue,
+        noise:Option<&crate::snapshot::FogNoiseSnapshot>, fields_changed:bool) {
+        let noise_key=noise.map_or(0,|n|n.key);
+        if noise_key==self.fog_noise_key && !fields_changed {return;}
+        if noise_key!=self.fog_noise_key {
+            if let Some(n)=noise {
+                self.fog_noise_tex=upload_fog_tex(device,queue,"fog noise",n);
+                self.fog_noise_view=self.fog_noise_tex.create_view(&Default::default());
+            } else {self.fog_noise_view=self.fog_noise_placeholder_view.clone();}
+            self.fog_noise_key=noise_key;
         }
-        if let Some(n) = noise {
-            self.fog_noise_tex = upload_fog_tex(device, queue, "fog noise", n);
-            self.fog_noise_view = self
-                .fog_noise_tex
-                .create_view(&TextureViewDescriptor::default());
-        } else {
-            self.fog_noise_view = self.fog_noise_placeholder_view.clone();
-        }
-        if let Some(n) = heightmap {
-            self.fog_heightmap_tex = upload_fog_tex(device, queue, "fog heightmap", n);
-            self.fog_heightmap_view = self
-                .fog_heightmap_tex
-                .create_view(&TextureViewDescriptor::default());
-        } else {
-            self.fog_heightmap_view = self.fog_heightmap_placeholder_view.clone();
-        }
-        self.fog_noise_key = noise_key;
-        self.fog_heightmap_key = hm_key;
-        // Обе scatter-группы (ping-pong in/out, см. groups.rs): смена
-        // текстур шума/карты затрагивает их обе.
+        let fields=self.fog_fields.views();
         let bgl = &self.bgl_fog_scatter;
         let volumes_buf = &self.fog_volumes_buffer;
         let params_buf = &self.fog_params_buffer;
@@ -6223,14 +6199,10 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                         binding: 7,
                         resource: BindingResource::Sampler(&self.linear_sampler),
                     },
-                    BindGroupEntry {
-                        binding: 8,
-                        resource: BindingResource::TextureView(&self.fog_heightmap_view),
-                    },
-                    BindGroupEntry {
-                        binding: 9,
-                        resource: BindingResource::Sampler(&self.material_sampler_clamp),
-                    },
+                    BindGroupEntry { binding: 8, resource: BindingResource::TextureView(fields[0]) },
+                    BindGroupEntry { binding: 9, resource: BindingResource::TextureView(fields[1]) },
+                    BindGroupEntry { binding: 12, resource: BindingResource::TextureView(fields[2]) },
+                    BindGroupEntry { binding: 13, resource: BindingResource::TextureView(fields[3]) },
                     // История: паритетный том прошлого кадра.
                     BindGroupEntry {
                         binding: 10,

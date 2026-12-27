@@ -707,6 +707,8 @@ impl SceneData {
         self.fog_volumes
             .iter()
             .map(|v| crate::world::FogVolumeNode {
+                medium: v.medium.clone(),
+                field: None,
                 id: v.id,
                 name: v.name.clone(),
                 tags: v.tags.clone(),
@@ -714,12 +716,12 @@ impl SceneData {
                 local: trs(
                     vec3(v.pos[0], v.pos[1], v.pos[2]),
                     vec3(v.rot_x, v.rot_y, v.rot_z),
-                    Vec3::ONE,
+                    Vec3::from_array(v.scale),
                 ),
                 transform: trs(
                     vec3(v.pos[0], v.pos[1], v.pos[2]),
                     vec3(v.rot_x, v.rot_y, v.rot_z),
-                    Vec3::ONE,
+                    Vec3::from_array(v.scale),
                 ),
                 radius: v.radius,
                 shape: match v.shape.as_str() {
@@ -876,6 +878,7 @@ impl SceneData {
         s.audio.retain(|a| ids.contains(&a.id));
         s.particles.retain(|p| ids.contains(&p.id));
         s.post_volumes.retain(|v| ids.contains(&v.id));
+        s.fog_volumes.retain(|v| ids.contains(&v.id));
         s.instances.retain(|i| ids.contains(&i.id));
         s.physics
             .joints
@@ -935,6 +938,21 @@ impl SceneData {
         for v in &mut s.post_volumes {
             fix(&mut v.parent);
         }
+        for v in &mut s.fog_volumes {
+            // A cross-scene parent is absent from this file. Serialize the
+            // volume as a root while preserving its baked-volume world bounds.
+            if v.parent.is_some_and(|id| !known.contains(&id)) {
+                if let Some(node) = world.fog_volume_nodes.iter().find(|node| node.id == v.id) {
+                    let (p, r, k) = decompose_trs(node.transform);
+                    v.pos = p.to_array();
+                    v.rot_x = r.x;
+                    v.rot_y = r.y;
+                    v.rot_z = r.z;
+                    v.scale = k.to_array();
+                }
+            }
+            fix(&mut v.parent);
+        }
         s
     }
 
@@ -971,7 +989,6 @@ impl SceneData {
         self.sequence_takes = src.sequence_takes.clone();
         self.probe_volumes = src.probe_volumes.clone();
         self.reflection_probes = src.reflection_probes.clone();
-        self.fog_volumes = src.fog_volumes.clone();
         self.exposure = src.exposure;
         self.audio_settings = src.audio_settings.clone();
         self.post_graphs = src.post_graphs.clone();
@@ -1134,11 +1151,7 @@ impl SceneData {
             // Туман и экспозиция (этап 24d): настройки сцены; ленты и
             // глобальный профиль — из снапшотных настроек мира, rel-путь
             // шума — из состояния декода.
-            fog: SceneFogSettings::from_snapshot(
-                &world.fog,
-                world.fog_noise.as_ref().map(|n| n.rel.clone()),
-                world.fog_heightmap.as_ref().map(|n| n.rel.clone()),
-            ),
+            fog: SceneFogSettings::from_world_fog(world),
             ssao: world.ssao,
             shadows: world.shadows.validated(),
             sao: world.sao,
@@ -1209,8 +1222,10 @@ impl SceneData {
                 .fog_volume_nodes
                 .iter()
                 .map(|v| {
-                    let (pos, rot, _scale) = decompose_trs(v.local);
+                    let (pos, rot, scale) = decompose_trs(v.local);
                     SceneFogVolume {
+                        scale: scale.to_array(),
+                        medium: v.medium.clone(),
                         id: v.id,
                         name: v.name.clone(),
                         tags: v.tags.clone(),
@@ -2074,8 +2089,10 @@ pub(crate) fn author_post_volume(world: &World, idx: usize) -> Option<ScenePostV
 /// единичный, в файле не живёт).
 pub(crate) fn author_fog_volume(world: &World, idx: usize) -> Option<SceneFogVolume> {
     let v = world.fog_volume_nodes.get(idx)?;
-    let (pos, rot, _scale) = decompose_trs(v.local);
+    let (pos, rot, scale) = decompose_trs(v.local);
     Some(SceneFogVolume {
+        scale: scale.to_array(),
+        medium: v.medium.clone(),
         id: v.id,
         name: v.name.clone(),
         tags: v.tags.clone(),

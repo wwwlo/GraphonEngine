@@ -11,7 +11,7 @@ use wgpu::*;
 type Pixels = Vec<[f32; 4]>;
 
 /// Evenly spaced samples; submit a single copy and readback for each texture.
-fn pixels(h: &Harness, t: &Texture) -> Pixels {
+pub(super) fn pixels(h: &Harness, t: &Texture) -> Pixels {
     assert_eq!(t.format(), TextureFormat::Rgba16Float);
     let extent = t.size();
     let pitch = (extent.width * 8).div_ceil(256) * 256;

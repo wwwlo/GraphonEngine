@@ -31,6 +31,7 @@ gilrs = "0.11"
 # assets/player_icon.ico (png-кадр внутри ico; крейт png уже в дереве).
 image = { version = "0.25", default-features = false, features = ["hdr", "png", "ico"] }
 glam = "0.33.8"
+half = "2.7.1"
 gltf = "1.4.1"
 # MSDF-генерация шрифтов UI (волна 3 текста, docs/ui.md): чистый Rust
 # (ttf-parser уже в дереве через cosmic-text), без C++-тулчейна; гоняется

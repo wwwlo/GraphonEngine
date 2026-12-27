@@ -1965,6 +1965,9 @@ pub struct RenderSnapshot {
     pub lights: Vec<LightSnapshot>,
     /// Локальные туманные объёмы (кап MAX_FOG_VOLUMES).
     pub fog_volumes: Vec<FogVolumeSnapshot>,
+    pub local_fog_enabled: bool,
+    /// Independently lit box media; never duplicated in fog_volumes.
+    pub fog_media: Vec<FogMediumSnapshot>,
     pub debug_view: DebugView,
     /// Contains at least one base-pass, non-transparent Forward instance.
     /// Gates Forward fill and lighting: transparent instances have separate
@@ -2131,9 +2134,6 @@ pub struct RenderSnapshot {
     /// Текстура шума тумана (fog_scatter): None — плейсхолдер 1×1,
     /// множитель плотности 1.
     pub fog_noise: Option<FogNoiseSnapshot>,
-    /// Карта высот для ленты «рельеф» (fog_scatter): luma8, Clamp.
-    /// None — лента «рельеф» не даёт плотности, река не маскируется.
-    pub fog_heightmap: Option<FogNoiseSnapshot>,
     /// Optional linear R8 cloud thickness, sampled in advected world XZ.
     pub cloud_thickness_map: Option<FogNoiseSnapshot>,
     /// Equirect-окружения нод «Окружение (equirect)» (SG26f): индекс слоя —
@@ -2504,11 +2504,10 @@ pub struct FogSettingsSnapshot {
     /// Доля тумана в режиме смешивания (0..1; 0 — сырое небо, 1 — полный
     /// туман).
     pub sky_blend: f32,
-    /// Трансформ карты высот (лента «рельеф»): мировой угол текстуры,
-    /// размер покрытия (м по x/z), высота рельефа (H = tex.r · height).
-    pub heightmap_offset: [f32; 2],
-    pub heightmap_size: [f32; 2],
-    pub heightmap_height: f32,
+    pub temporal_alpha: f32,
+    pub spatial_filter: bool,
+    pub base_height: f32,
+    pub tint: Vec3,
     /// Ленты плотности (кап [`MAX_FOG_BANDS`]).
     pub bands: Vec<FogBandSnapshot>,
 }
@@ -2524,12 +2523,48 @@ impl Default for FogSettingsSnapshot {
             max_distance: FOG_MAX_DISTANCE_DEFAULT,
             sky_mode: FogSkyMode::Off,
             sky_blend: 0.5,
-            heightmap_offset: [0.0; 2],
-            heightmap_size: [100.0; 2],
-            heightmap_height: 50.0,
+            temporal_alpha: crate::stage::FOG_TEMPORAL_ALPHA,
+            spatial_filter: true,
+            base_height: 0.0,
+            tint: Vec3::ONE,
             bands: Vec::new(),
         }
     }
+}
+
+impl RenderSnapshot {
+    /// SG volumes use a separate segment pass; they never activate the froxel march.
+    pub fn has_froxel_fog(&self) -> bool {
+        self.fog_enabled || (self.local_fog_enabled &&
+           (!self.fog_media.is_empty() || self.fog_volumes.iter().any(|v|v.shader==0)))
+    }
+}
+
+/// Baked extinction samples in X-major order. Scale converts samples to m^-1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FogFieldFormat { R8Unorm, R16Float }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FogFieldSnapshot {
+    pub uid: u64,
+    pub revision: u64,
+    pub size: [u32;3],
+    pub format: FogFieldFormat,
+    pub scale: f32,
+    pub data: std::sync::Arc<[u8]>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FogMediumSnapshot {
+    pub id: u64,
+    /// Affine world position to unit cube. Supports mirrored/nonuniform transforms.
+    pub world_to_uvw: Mat4,
+    pub tint: Vec3,
+    pub density: f32,
+    pub edge: f32,
+    pub noise_strength: f32,
+    /// None means analytic Box. Missing/stale baked fields must not be emitted.
+    pub field: Option<FogFieldSnapshot>,
 }
 
 /// Текстура шума тумана: luma8-пиксели, заливаются при смене `key`

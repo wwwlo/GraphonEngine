@@ -1,6 +1,10 @@
 //! Билдеры бинд-групп кадра: build_groups/build_rt_groups и мелкие build_*_group (этап R2: механический вынос из resources.rs без изменения логики).
 use super::*;
 
+pub(crate) fn point_lights_binding(lights: &Buffer) -> BindingResource<'_> {
+    BindingResource::Buffer(BufferBinding { buffer: lights, offset: 0, size: BufferSize::new(LIGHTS_UNIFORM_SIZE) })
+}
+
 impl FrameResources {
     /// Группы, зависящие от рендер-таргетов и теневого атласа: сам атлас,
     /// RenderTargets, rt-группы, пост-группы и SG-варианты geometry/glass.
@@ -33,7 +37,7 @@ impl FrameResources {
         // в световой набор зеркала (b15).
         planar_shadow_atlas: &TextureView,
         fog_noise: &TextureView,
-        fog_heightmap: &TextureView,
+        fog_fields: [&TextureView; super::fog_media::FIELD_SLOTS],
         // Reflection-пробы (Этап 4 плана «аналог HDRP»): куб-кэш и
         // параметры проб для gi_apply/ssr_fallback-групп.
         probe_cubes: &TextureView,
@@ -312,7 +316,7 @@ impl FrameResources {
             blue_noise,
             gi_stbn,
             fog_noise,
-            fog_heightmap,
+            fog_fields,
             planar_reflect,
             planar_params,
             ssr_acc_params,
@@ -554,7 +558,7 @@ impl FrameResources {
         blue_noise: &TextureView,
         gi_stbn: &TextureView,
         fog_noise: &TextureView,
-        fog_heightmap: &TextureView,
+        fog_fields: [&TextureView; super::fog_media::FIELD_SLOTS],
         // Зеркальный кадр воды: debug-режим «Планарное зеркало» (composite
         // биндит его в binding 23) читает тот же вью; glass-группы (Этап 9
         // доработки) биндят его в b8, PlanarParams — в b7.
@@ -613,7 +617,7 @@ impl FrameResources {
             depth_pyramid_down,
             decal: decal_bgl,
         } = layouts;
-        let (linear, comparison, heightmap_sampler) = samplers;
+        let (linear, comparison, clamp_sampler) = samplers;
         fn tex(view: &TextureView) -> BindingResource<'_> {
             BindingResource::TextureView(view)
         }
@@ -967,9 +971,7 @@ impl FrameResources {
         ];
         // Froxel-туман: temporal ping-pong (см. fog_scatter.wgsl). Scatter
         // [0]: out=A/hist=B; [1]: наоборот. Apply [i] читает том, записанный
-        // scatter[i] этого кадра. Сэмплер истории — тот же clamp, что у
-        // карты высот (U/V/W ClampToEdge): Repeat завернул бы край фрустума
-        // на противоположную сторону.
+        // scatter[i] этого кадра. История и запечённые поля используют ClampToEdge.
         let fog_scatter_group = |hist: &TextureView, out: &TextureView| {
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some("fog scatter group"),
@@ -1008,15 +1010,10 @@ impl FrameResources {
                         binding: 7,
                         resource: BindingResource::Sampler(linear),
                     },
-                    // Карта высот (лента «рельеф», маска реки): сэмплер Clamp.
-                    BindGroupEntry {
-                        binding: 8,
-                        resource: tex(fog_heightmap),
-                    },
-                    BindGroupEntry {
-                        binding: 9,
-                        resource: BindingResource::Sampler(heightmap_sampler),
-                    },
+                    BindGroupEntry { binding: 8, resource: tex(fog_fields[0]) },
+                    BindGroupEntry { binding: 9, resource: tex(fog_fields[1]) },
+                    BindGroupEntry { binding: 12, resource: tex(fog_fields[2]) },
+                    BindGroupEntry { binding: 13, resource: tex(fog_fields[3]) },
                     // История: паритетный том прошлого кадра.
                     BindGroupEntry {
                         binding: 10,
@@ -1024,7 +1021,7 @@ impl FrameResources {
                     },
                     BindGroupEntry {
                         binding: 11,
-                        resource: BindingResource::Sampler(heightmap_sampler),
+                        resource: BindingResource::Sampler(clamp_sampler),
                     },
                 ],
             })
@@ -3036,7 +3033,7 @@ impl FrameResources {
             },
             BindGroupEntry {
                 binding: 1,
-                resource: lights.as_entire_binding(),
+                resource: point_lights_binding(lights),
             },
             BindGroupEntry {
                 binding: 8,
@@ -3062,6 +3059,12 @@ impl FrameResources {
         entries.push(BindGroupEntry {
             binding: 3,
             resource: BindingResource::TextureView(cloud_shadow_view),
+        });
+        entries.push(BindGroupEntry {
+            binding: CLOUD_PROJECTION_BINDING,
+            resource: BindingResource::Buffer(BufferBinding {
+                buffer: lights, offset: LIGHTS_UNIFORM_SIZE, size: BufferSize::new(CLOUD_PROJECTION_BYTES),
+            }),
         });
         if native_descriptors.material_enabled() {
             entries.extend(native_descriptors.material_bindings(8));
@@ -3092,7 +3095,7 @@ impl FrameResources {
             },
             BindGroupEntry {
                 binding: 1,
-                resource: lights.as_entire_binding(),
+                resource: point_lights_binding(lights),
             },
             BindGroupEntry {
                 binding: 2,
@@ -3126,6 +3129,12 @@ impl FrameResources {
         entries.push(BindGroupEntry {
             binding: 3,
             resource: BindingResource::TextureView(cloud_shadow_view),
+        });
+        entries.push(BindGroupEntry {
+            binding: CLOUD_PROJECTION_BINDING,
+            resource: BindingResource::Buffer(BufferBinding {
+                buffer: lights, offset: LIGHTS_UNIFORM_SIZE, size: BufferSize::new(CLOUD_PROJECTION_BYTES),
+            }),
         });
         if native_descriptors.material_enabled() {
             entries.extend(native_descriptors.material_bindings(8));
@@ -3402,7 +3411,7 @@ impl FrameResources {
             },
             BindGroupEntry {
                 binding: 8,
-                resource: lights.as_entire_binding(),
+                resource: point_lights_binding(lights),
             },
             BindGroupEntry {
                 binding: 17,

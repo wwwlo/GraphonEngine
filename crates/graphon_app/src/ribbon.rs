@@ -1637,7 +1637,7 @@ fn tab_game(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
 
 // ─── Таб «Качество» ────────────────────────────────────────────────────────
 
-fn tab_quality(ui: &mut egui::Ui, world: &mut World, _session: &mut EditorSession) {
+fn tab_quality(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     rib_group(ui, "Свет и тени", |ui| {
         if rib_item(
             ui,
@@ -1691,9 +1691,14 @@ fn tab_quality(ui: &mut egui::Ui, world: &mut World, _session: &mut EditorSessio
         {
             world.ssr_enabled = !world.ssr_enabled;
         }
-        if rib_item(ui, true, world.fog_enabled, RibIcon::Fog, "туман", "Туман").clicked()
-        {
-            world.fog_enabled = !world.fog_enabled;
+        let editable = !world.playing && !session.sequence_editor.preview && !crate::editor::save_prompt::pending(session);
+        for global in [true,false] {
+            let (on,caption,hint)=if global{(world.fog_enabled,"Global Fog","Глобальный профиль и слои тумана")}else{(world.local_fog_enabled,"Local Fog","Локальные объёмы тумана")};
+            if rib_item(ui, editable, on, RibIcon::Fog,caption,hint).clicked() {
+                let before=crate::editor::FogControls::capture(world);
+                if global {world.set_global_fog_enabled(!on);} else {world.local_fog_enabled=!on;}
+                session.finish_fog_controls(world,before,None);
+            }
         }
         if rib_item(
             ui,

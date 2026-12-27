@@ -139,6 +139,7 @@ impl EditorUi {
                 active_scene: 0,
                 next_scene_handle: 1,
                 scene_registry_generation: 0,
+                fog_bake_jobs: Default::default(), fog_tools: Default::default(),
                 pending_guard: None,
                 quit_confirmed: false,
                 recent_scenes: Vec::new(),
@@ -497,6 +498,7 @@ impl EditorUi {
         // FPS: экспоненциальное среднее, при первом кадре — сразу значение.
         let fps = if frame_dt > 1e-5 { 1.0 / frame_dt } else { 0.0 };
         let session = &mut self.session;
+        crate::editor::fog_editor::poll(world,session);
         session.fps_ema = if session.fps_ema <= 0.0 {
             fps
         } else {
@@ -670,6 +672,7 @@ impl EditorUi {
             crate::icons::joint_gizmos_ui(ctx, world, session);
             crate::icons::emitter_gizmos_ui(ctx, world, session);
             crate::icons::probe_gizmos_ui(ctx, world, session);
+            crate::editor::fog_editor::source_overlay(ctx,world,session);
             // Скелет выделенного скин-объекта (54a): кости/суставы, тогл —
             // лента «Вид» → «Оверлеи» («кости»).
             crate::icons::skeleton_gizmos_ui(ctx, world, session);

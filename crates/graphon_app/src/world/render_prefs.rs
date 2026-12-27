@@ -11,6 +11,12 @@ use super::*;
 use crate::editor_settings::RenderPrefs;
 
 impl World {
+    /// An explicit scene edit, unlike applying the migration fallback in old render preferences.
+    pub fn set_global_fog_enabled(&mut self, enabled: bool) {
+        self.fog_enabled = enabled;
+        self.fog_authored.global_enabled = Some(enabled);
+    }
+
     /// Снимок рендер-переключателей для настроек редактора.
     pub fn render_prefs(&self) -> RenderPrefs {
         RenderPrefs {
@@ -39,7 +45,7 @@ impl World {
             smaa_enabled: self.smaa_enabled,
             flares_enabled: self.flares_enabled,
             auto_exposure_enabled: self.auto_exposure_enabled,
-            fog_enabled: self.fog_enabled,
+            fog_enabled: self.legacy_fog_pref,
             taa_enabled: self.taa_enabled,
             taa_history_alpha: self.taa_history_alpha,
             render_scale: self.render_scale,
@@ -99,7 +105,11 @@ impl World {
         self.smaa_enabled = prefs.smaa_enabled;
         self.flares_enabled = prefs.flares_enabled;
         self.auto_exposure_enabled = prefs.auto_exposure_enabled;
-        self.fog_enabled = prefs.fog_enabled;
+        self.legacy_fog_pref = prefs.fog_enabled;
+        self.fog_enabled = self
+            .fog_authored
+            .global_enabled
+            .unwrap_or(prefs.fog_enabled);
         self.taa_enabled = prefs.taa_enabled;
         self.taa_history_alpha = prefs.taa_history_alpha;
         // Масштаб кадра: NaN/0/мусор — натив; кламп диапазона 0.25..2.0 —

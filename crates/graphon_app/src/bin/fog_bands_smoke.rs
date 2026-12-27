@@ -1,29 +1,27 @@
-//! Headless-смоук туманных лент «река/слой/рельеф»: сцена «пол + два куба»
-//! на заполняющем свету (солнце выключено) рендерится с лентой и без.
-//! Слой: куб в полосе (y≈2) млеет, куб выше полосы (y=6) не меняется.
-//! Река: дальний пол у земли млеет, высокий куб не меняется.
-//! Рельеф: подушка по карте высот (PNG в temp: долина|холм) — куб в долине
-//! млеет, куб у холма ниже подушки — нет; река с картой маскируется по
-//! суше — куб у холма сухой, без карты — млеет. PNG всех кадров —
-//! в artifacts/ (визуальная проверка руками).
-//!
-//! Прогон: `cargo run --bin fog_bands_smoke` из корня репо.
-//! Код возврата 0 — ленты доходят до картинки, 1 — нет.
-
+//! Hardware acceptance: legacy Layer/spheres, independent fog switches and local fields.
+//! Run in an isolated project with unchanged assets and shaders. Images are written
+//! into FOG_QA_OUT (default: artifacts/fog_sources); assertions use GPU readback.
 use std::sync::mpsc;
 
-use glam::Vec3;
+use glam::{Mat4, Quat, Vec3};
 use graphon_app::asset_ids::{AssetRegistry, ASSETS_ROOT};
 use graphon_app::scene::SceneData;
 use graphon_app::world::{GiMode, World};
-use graphon_render::snapshot::{FogBandKind, FogBandSnapshot};
+use graphon_render::snapshot::{
+    FogBandKind, FogBandSnapshot, FogFieldFormat, FogFieldSnapshot, FogMediumSnapshot,
+    FogVolumeSnapshot, VolumeShape,
+};
+use graphon_render::RenderSnapshot;
 use graphon_render::Renderer;
+
+#[path = "transport_scene_probe/volume.rs"]
+mod volume;
 
 const WIDTH: u32 = 1280; // bytes_per_row = 5120, кратно 256 (требование COPY)
 const HEIGHT: u32 = 720;
 const FOV_DEG: f32 = 50.0;
 const NEAR: f32 = 0.1;
-const FAR: f32 = 80.0;
+const FAR: f32 = 128.0;
 /// Камера чуть сверху, без крена: право мира = право экрана (проекция
 /// проб ниже посчитана вручную: fov 50°, eye→look в плоскости xz=0).
 const EYE: [f32; 3] = [0.0, 4.0, 12.0];
@@ -32,9 +30,6 @@ const LOOK: [f32; 3] = [0.0, 1.5, 0.0];
 const PROBE_IN: (f32, f32, f32, f32) = (0.32, 0.40, 0.12, 0.12);
 /// Куб над слоем (y=6 — луч к нему полосу не пересекает).
 const PROBE_OUT: (f32, f32, f32, f32) = (0.57, 0.05, 0.12, 0.12);
-/// Дальний пол (z≈−8): у реки луч к нему идёт сквозь приземный туман.
-const PROBE_GROUND: (f32, f32, f32, f32) = (0.46, 0.42, 0.12, 0.12);
-
 const SCENE_YAML: &str = r#"
 scene:
   version: 1
@@ -106,11 +101,6 @@ fn probe_iter(bgra: &[u8], probe: (f32, f32, f32, f32)) -> impl Iterator<Item = 
     (y0..y1).flat_map(move |y| (x0..x1).map(move |x| luma(bgra, (y * WIDTH as usize + x) * 4)))
 }
 
-fn mean_luma(bgra: &[u8], probe: (f32, f32, f32, f32)) -> f64 {
-    let sum = probe_iter(bgra, probe).sum::<f64>();
-    sum / probe_iter(bgra, probe).count().max(1) as f64
-}
-
 /// Средняя |разница| люмы в пробе (8-бит).
 fn mean_abs_diff(a: &[u8], b: &[u8], probe: (f32, f32, f32, f32)) -> f64 {
     let sum: f64 = probe_iter(a, probe)
@@ -124,6 +114,7 @@ fn mean_abs_diff(a: &[u8], b: &[u8], probe: (f32, f32, f32, f32)) -> f64 {
 fn render_last(
     world: &mut World,
     frames: usize,
+    configure: &impl Fn(&mut RenderSnapshot),
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     renderer: &mut Renderer,
@@ -134,7 +125,8 @@ fn render_last(
     let mut last_commands = None;
     for i in 0..frames {
         world.time_s = i as f32 / 60.0;
-        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        configure(&mut snapshot);
         let commands = renderer.render(
             device,
             queue,
@@ -202,34 +194,24 @@ fn write_png(path: &std::path::Path, bgra: &[u8]) {
     writer.write_image_data(&flat).expect("png data");
 }
 
-/// Карта высот смоука 16×16: левая половина (x<0 мира) — долина 40/255,
-/// правая — холм 76/255. Со heightmap_height=10: H_долины ≈ 1.6, H_холма = 3.
-/// Низкие высоты намеренно: контрольный куб (y=6) обязан быть ВЫШЕ подушки
-/// холма, иначе «ниже рельефа = полная плотность» законно его мылит.
-fn write_heightmap_png(path: &std::path::Path) {
-    let mut rows = Vec::with_capacity(16 * 16);
-    for _z in 0..16 {
-        for x in 0..16 {
-            rows.push(if x < 8 { 40u8 } else { 76u8 });
-        }
-    }
-    let file = std::fs::File::create(path).expect("hm png file");
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), 16, 16);
-    encoder.set_color(png::ColorType::Grayscale);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header().expect("hm png header");
-    writer.write_image_data(&rows).expect("hm png data");
-}
-
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(desc);
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
     }))
     .expect("нет GPU-адаптера");
+    let info = adapter.get_info();
+    assert_ne!(
+        info.device_type,
+        wgpu::DeviceType::Cpu,
+        "physical GPU required"
+    );
+    println!("hardware={info:?} dims={WIDTH}x{HEIGHT}");
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("fog bands smoke"),
         required_limits: graphon_gfx::desktop_limits(&adapter),
@@ -261,7 +243,7 @@ fn main() {
         mapped_at_creation: false,
     });
 
-    let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
+    let reg = AssetRegistry::scan_read_only(std::path::Path::new(ASSETS_ROOT));
     let scene = SceneData::from_ges_str(SCENE_YAML, &reg).expect("встроенная сцена");
     let mut world = World::from_scene_in(&scene, &reg);
     // Солнце выключено сценой: только заполняющий свет. TAA/GI/SSAO/bloom
@@ -277,10 +259,15 @@ fn main() {
     // Глобальный exp-профиль в ноль — изолируем ленты.
     world.fog.density = 0.0;
     world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
-    let mut render = |world: &mut World| {
+    let out = std::env::var_os("FOG_QA_OUT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("artifacts/fog_sources"));
+    std::fs::create_dir_all(&out).expect("fog artifacts");
+    let mut render = |w: &mut World, config: &dyn Fn(&mut RenderSnapshot)| {
         render_last(
-            world,
-            2,
+            w,
+            1,
+            &|s| config(s),
             &device,
             &queue,
             &mut renderer,
@@ -289,124 +276,399 @@ fn main() {
             &buf,
         )
     };
+    cases(&mut world, &mut render, &out);
+}
 
-    // Сценарий 1: слой (level 2, w 1) — куб в полосе млеет, над полосой нет.
+// GPU-visible luma differences in 8-bit levels. Preserve the tripod, exposure,
+// opaque geometry and sky for both members of every comparison.
+fn cases(
+    world: &mut World,
+    render: &mut impl FnMut(&mut World, &dyn Fn(&mut RenderSnapshot)) -> Vec<u8>,
+    out: &std::path::Path,
+) {
+    type Roi = (f32, f32, f32, f32);
+    const FULL: Roi = (0., 0., 1., 1.);
+    const LEFT: Roi = (0.25, 0.24, 0.17, 0.42);
+    const RIGHT: Roi = (0.58, 0.24, 0.17, 0.42);
+    let extent = Vec3::new(9., 7., 2.);
+    let center = Vec3::new(0., 3., 6.);
+    let box_with = |id, spin, field| {
+        let local =
+            Mat4::from_scale_rotation_translation(extent, Quat::from_rotation_z(spin), center);
+        FogMediumSnapshot {
+            id,
+            world_to_uvw: Mat4::from_translation(Vec3::splat(0.5)) * local.inverse(),
+            tint: Vec3::new(1.0, 0.25, 0.05),
+            density: 0.65,
+            edge: 0.0,
+            noise_strength: 0.0,
+            field,
+        }
+    };
+    let make_field = |uid, revision, format, half: bool, flip: bool| {
+        const N: usize = 16;
+        let mut bytes = vec![];
+        for i in 0..N * N * N {
+            let on = !half || ((i % N < N / 2) != flip);
+            match format {
+                FogFieldFormat::R8Unorm => bytes.push(if on { 255 } else { 0 }),
+                FogFieldFormat::R16Float => {
+                    bytes.extend_from_slice(&(if on { 0x3c00_u16 } else { 0 }).to_le_bytes())
+                }
+            }
+        }
+        FogFieldSnapshot {
+            uid,
+            revision,
+            format,
+            size: [N as u32; 3],
+            scale: 1.,
+            data: bytes.into(),
+        }
+    };
+    let sphere = FogVolumeSnapshot {
+        center,
+        radius: 4.,
+        tint: Vec3::new(0.05, 0.4, 1.0),
+        density: 0.4,
+        shader: 0,
+        texture_layer: None,
+        atlas: [1, 1],
+        steps: 16,
+        shadow_steps: 0,
+        shadow_distance: 0.,
+        world_to_local: Mat4::IDENTITY,
+        shape: VolumeShape::Sphere,
+    };
+    let one = box_with(7, 0., None);
+    let r8f = make_field(1001, 1, FogFieldFormat::R8Unorm, true, false);
+    let r8 = box_with(7, 0., Some(r8f.clone()));
+    let take = |render: &mut _,
+                world: &mut World,
+                global,
+                local,
+                fields: &[FogMediumSnapshot],
+                spheres: &[FogVolumeSnapshot]| {
+        let cb = |s: &mut RenderSnapshot| {
+            s.fog_enabled = global;
+            s.local_fog_enabled = local;
+            s.fog_media = fields.to_vec();
+            s.fog_volumes = spheres.to_vec();
+        };
+        call_render(render, world, &cb)
+    };
+    // Two legacy producers and all four switch states; first-frame transitions
+    // are intentional (a stale local history must not survive disabling it).
     world.fog.bands = vec![FogBandSnapshot {
         kind: FogBandKind::Layer,
         density: 0.25,
-        level: 2.0,
-        softness: 1.0,
+        level: 2.,
+        softness: 1.,
     }];
-    let layer_on = render(&mut world);
+    take(render, world, false, false, &[], &[]); // first frame establishes IBL
+    let off = take(render, world, false, false, &[], &[sphere]);
+    let global = take(render, world, true, false, &[], &[sphere]);
+    let both = take(render, world, true, true, &[], &[sphere]);
+    let local = take(render, world, false, true, &[], &[sphere]);
+    let off_again = take(render, world, false, false, &[one.clone()], &[sphere]);
+    for (name, image) in [
+        ("off", &off),
+        ("global", &global),
+        ("local-sphere", &local),
+        ("both", &both),
+    ] {
+        write_png(&out.join(format!("{name}.png")), image);
+    }
+    let layer_in = mean_abs_diff(&global, &off, PROBE_IN);
+    let layer_out = mean_abs_diff(&global, &off, PROBE_OUT);
+    let sphere_delta = mean_abs_diff(&local, &off, FULL);
+    let ignored = mean_abs_diff(&off, &off_again, FULL);
+    println!("legacy Layer ROI in/out={layer_in:.4}/{layer_out:.4}; local sphere={sphere_delta:.4}; both-off stale={ignored:.5}");
+    assert!(layer_in > 8.0 && layer_out < 3.0 && sphere_delta > 1.0 && ignored < 0.25);
+    for other in [&global, &local] {
+        assert!(mean_abs_diff(&both, other, FULL) > 1.0);
+    }
+    // Existing SG Volume graph receives only the Local gate, never the global
+    // profile switch. It must not be evaluated twice. Use a constant profile
+    // of zero and the authored transport fixture (no graph assets written).
     world.fog.bands.clear();
-    let layer_off = render(&mut world);
-
-    // Сценарий 2: река (level 0, k 1.5) — дальний пол млеет, высокий куб нет.
-    world.fog.bands = vec![FogBandSnapshot {
-        kind: FogBandKind::River,
-        density: 0.3,
-        level: 0.0,
-        softness: 1.5,
-    }];
-    let river_on = render(&mut world);
+    let sg_only = |s: &mut RenderSnapshot, global, local| {
+        volume::configure(s, "static", 0, 1);
+        s.fog_enabled = global;
+        s.local_fog_enabled = local;
+    };
+    call_render(render, world, &|s| sg_only(s, false, true)); // prepare generated pipeline
+    let sg_l = call_render(render, world, &|s| sg_only(s, false, true));
+    let sg_b = call_render(render, world, &|s| sg_only(s, true, true));
+    let sg_g = call_render(render, world, &|s| sg_only(s, true, false));
+    let sg_off = call_render(render, world, &|s| sg_only(s, false, false));
+    let sg_diff = mean_abs_diff(&sg_l, &sg_off, FULL);
+    let global_delta = mean_abs_diff(&sg_b, &sg_l, FULL);
+    let forbidden = mean_abs_diff(&sg_g, &sg_off, FULL);
+    println!("SG only delta={sg_diff:.4}, both/only delta={global_delta:.4}, global-only/off delta={forbidden:.4}");
+    assert!(sg_diff > 0.1 && global_delta < 0.5 && forbidden < 0.5);
+    write_png(&out.join("shader-volume.png"), &sg_l);
+    // Legacy inactive river/terrain sources are intentionally ignored by the GPU.
+    world.fog.bands = [FogBandKind::River, FogBandKind::Terrain]
+        .into_iter()
+        .map(|kind| FogBandSnapshot {
+            kind,
+            density: 1.,
+            level: 4.,
+            softness: 1.,
+        })
+        .collect();
+    let disabled_legacy = take(render, world, true, false, &[], &[]);
+    assert!(
+        mean_abs_diff(&off, &disabled_legacy, FULL) < 0.25,
+        "legacy River/Terrain became active fog"
+    );
     world.fog.bands.clear();
-    let river_off = render(&mut world);
-
-    // Сценарий 3: рельеф — подушка по карте высот. Долина (x<0, H≈1.6)
-    // низкая, холм (x>0, H=3) выше; куб в долине в плотной зоне млеет,
-    // куб у холма (y=6, луч над подушкой 3..4.5) — нет.
-    let hm_path = std::env::temp_dir().join(format!("graphon_fog_hm_{}.png", std::process::id()));
-    write_heightmap_png(&hm_path);
-    world.fog.heightmap_offset = [-12.0, -12.0];
-    world.fog.heightmap_size = [24.0, 24.0];
-    world.fog.heightmap_height = 10.0;
-    world.fog_heightmap =
-        Some(graphon_app::fog_noise::load_fog_noise(&hm_path).expect("карта высот смоука"));
-    world.fog.bands = vec![FogBandSnapshot {
-        kind: FogBandKind::Terrain,
-        density: 0.35,
-        level: 0.0,
-        softness: 1.5,
-    }];
-    let terrain_on = render(&mut world);
-    world.fog_heightmap = None;
-    let terrain_off = render(&mut world);
-
-    // Сценарий 4: река с картой — маска по суше. Уровень 2.2: долина
-    // (H≈1.6) затоплена, холм (H=3) сухой. Спад k=0.5 — иначе немаскированная
-    // река (A/B) не достаёт до куба у холма и разницы не будет. Долина
-    // затоплена в обоих вариантах — Δ малая; у холма с картой сухо, без
-    // карты млеет — Δ большая.
-    world.fog_heightmap =
-        Some(graphon_app::fog_noise::load_fog_noise(&hm_path).expect("карта высот смоука"));
-    world.fog.bands = vec![FogBandSnapshot {
-        kind: FogBandKind::River,
-        density: 0.3,
-        level: 2.2,
-        softness: 0.5,
-    }];
-    let river_hm_on = render(&mut world);
-    world.fog_heightmap = None;
-    let river_hm_off = render(&mut world);
-    world.fog_heightmap = None;
+    // Position-dependent density, orientation, two actual GPU texture formats and
+    // hot replacement at the same UID (including change of format/dimensions).
     world.fog.bands.clear();
-    std::fs::remove_file(&hm_path).ok();
-
-    let out = std::path::Path::new("artifacts");
-    std::fs::create_dir_all(out).expect("artifacts/");
-    write_png(&out.join("fog_bands_layer_on.png"), &layer_on);
-    write_png(&out.join("fog_bands_layer_off.png"), &layer_off);
-    write_png(&out.join("fog_bands_river_on.png"), &river_on);
-    write_png(&out.join("fog_bands_river_off.png"), &river_off);
-    write_png(&out.join("fog_bands_terrain_on.png"), &terrain_on);
-    write_png(&out.join("fog_bands_terrain_off.png"), &terrain_off);
-    write_png(&out.join("fog_bands_river_hm_on.png"), &river_hm_on);
-    write_png(&out.join("fog_bands_river_hm_off.png"), &river_hm_off);
-
-    let layer_in = mean_abs_diff(&layer_on, &layer_off, PROBE_IN);
-    let layer_out = mean_abs_diff(&layer_on, &layer_off, PROBE_OUT);
-    let river_ground = mean_abs_diff(&river_on, &river_off, PROBE_GROUND);
-    let river_out = mean_abs_diff(&river_on, &river_off, PROBE_OUT);
-    // Рельеф: куб в долине в подушке — млеет; куб у холма ниже подушки — нет.
-    let terrain_in = mean_abs_diff(&terrain_on, &terrain_off, PROBE_IN);
-    let terrain_out = mean_abs_diff(&terrain_on, &terrain_off, PROBE_OUT);
-    // Река+карта: у холма с картой сухо, без карты млеет (A/B обратный
-    // сценарию 2); долина затоплена в обоих — Δ малая.
-    let river_hm_in = mean_abs_diff(&river_hm_on, &river_hm_off, PROBE_IN);
-    let river_hm_out = mean_abs_diff(&river_hm_on, &river_hm_off, PROBE_OUT);
-    println!(
-        "слой: {layer_in:.2}/{layer_out:.2}; река: {river_ground:.2}/{river_out:.2}; \
-         рельеф: {terrain_in:.2}/{terrain_out:.2}; река+карта: {river_hm_in:.2}/{river_hm_out:.2}"
+    let analytic = take(render, world, false, true, &[one.clone()], &[]);
+    let half = take(render, world, false, true, &[r8.clone()], &[]);
+    let flipped = take(
+        render,
+        world,
+        false,
+        true,
+        &[box_with(7, std::f32::consts::PI, Some(r8f.clone()))],
+        &[],
     );
-    println!(
-        "люмы: слой вкл {} выкл {} | река вкл {} выкл {} | рельеф вкл {} выкл {}",
-        mean_luma(&layer_on, PROBE_IN).round(),
-        mean_luma(&layer_off, PROBE_IN).round(),
-        mean_luma(&river_on, PROBE_GROUND).round(),
-        mean_luma(&river_off, PROBE_GROUND).round(),
-        mean_luma(&terrain_on, PROBE_IN).round(),
-        mean_luma(&terrain_off, PROBE_IN).round(),
+    let reload = take(
+        render,
+        world,
+        false,
+        true,
+        &[box_with(
+            7,
+            0.,
+            Some(make_field(1001, 2, FogFieldFormat::R16Float, true, true)),
+        )],
+        &[],
     );
+    for (name, image) in [
+        ("analytic", &analytic),
+        ("baked-left-r8", &half),
+        ("rotated", &flipped),
+        ("hot-reload-r16", &reload),
+    ] {
+        write_png(&out.join(format!("{name}.png")), image);
+    }
+    let l = mean_abs_diff(&half, &off, LEFT);
+    let r = mean_abs_diff(&half, &off, RIGHT);
+    let lf = mean_abs_diff(&flipped, &off, LEFT);
+    let rf = mean_abs_diff(&flipped, &off, RIGHT);
+    let rr = mean_abs_diff(&reload, &flipped, FULL);
+    println!("half field vs off L/R={l:.3}/{r:.3}; rotated={lf:.3}/{rf:.3}; R16 reload vs rotated R8={rr:.4}");
+    assert!(l > r + 2. && rf > lf + 2. && rr < 0.75);
+    let full = box_with(
+        7,
+        0.,
+        Some(make_field(1002, 1, FogFieldFormat::R8Unorm, false, false)),
+    );
+    let full_img = take(render, world, false, true, &[full.clone()], &[]);
+    let uniform_equivalence = mean_abs_diff(&analytic, &full_img, FULL);
+    println!("uniform field vs analytic {uniform_equivalence:.4}");
+    assert!(uniform_equivalence < 1.0 && mean_abs_diff(&analytic, &off, FULL) > 1.);
+    let mut second = full.clone();
+    second.id = 8;
+    second.tint = Vec3::new(0.1, 0.2, 1.0);
+    let overlay = take(
+        render,
+        world,
+        false,
+        true,
+        &[full.clone(), second.clone()],
+        &[],
+    );
+    let reversed = take(render, world, false, true, &[second, full.clone()], &[]);
+    write_png(&out.join("overlap.png"), &overlay);
+    let additive = mean_abs_diff(&overlay, &full_img, FULL);
+    let order = mean_abs_diff(&overlay, &reversed, FULL);
+    println!("overlap changes image={additive:.4}; order delta={order:.4}");
+    assert!(additive > 0.5 && order < 0.5);
+    let mut bad = full.clone();
+    let field = bad.field.as_mut().unwrap();
+    field.revision += 1;
+    field.data = vec![42].into();
+    let malformed = take(render, world, false, true, &[bad], &[]);
+    let malformed_delta = mean_abs_diff(&off, &malformed, FULL);
+    println!("malformed vs off={malformed_delta:.5}");
+    assert!(malformed_delta < 0.25);
+    // Four device-independent bindings are selected by persistent ID. An extra
+    // bright field must not displace any of the four dimmer, earlier ones.
+    let mut budget_fields: Vec<_> = (0..5)
+        .map(|i| {
+            let field = make_field(800 + i, 1, FogFieldFormat::R8Unorm, false, false);
+            let mut m = box_with(500 + i, 0., Some(field));
+            m.density = if i == 4 { 0.6 } else { 0.02 };
+            m.tint = if i == 4 {
+                Vec3::new(0.0, 1.0, 0.0)
+            } else {
+                Vec3::new(1.0, 0.02, 0.02)
+            };
+            m
+        })
+        .collect();
+    let at_cap = take(render, world, false, true, &budget_fields[..4], &[]);
+    budget_fields.reverse();
+    let overflow = take(render, world, false, true, &budget_fields, &[]);
+    let budget_delta = mean_abs_diff(&at_cap, &overflow, FULL);
+    println!("budget fifth ID reversed input vs accepted four: {budget_delta:.4}");
+    assert!(budget_delta < 0.5);
+    // Four invalid negative-cache entries may not consume the four real slots.
+    let mut invalids: Vec<_> = (0..4)
+        .map(|i| {
+            let mut bad = make_field(1800 + i, 1, FogFieldFormat::R16Float, false, false);
+            let mut poison = bad.data.to_vec();
+            poison[..2].copy_from_slice(&0x7e00u16.to_le_bytes());
+            bad.data = poison.into();
+            box_with(1 + i, 0., Some(bad))
+        })
+        .collect();
+    invalids.push(full);
+    let with_nan = take(render, world, false, true, &invalids, &[]);
+    let nan_delta = mean_abs_diff(&full_img, &with_nan, FULL);
+    println!("four invalid R16 fields vs only valid R8: {nan_delta:.4}");
+    assert!(nan_delta < 0.5);
 
-    // В полосе/у земли/в долине разница заметная; над полосой/высоко/у
-    // холма — нет; маска реки по суше работает (у холма Δ большая против
-    // немаскированной реки). Пороги с запасом от шума dither-тени и
-    // 8-битного квантования.
-    let ok = layer_in > 8.0
-        && layer_out < 3.0
-        && river_ground > 8.0
-        && river_out < 3.0
-        && terrain_in > 8.0
-        && terrain_out < 3.0
-        && river_hm_in < 4.0
-        && river_hm_out > 8.0;
-    println!(
-        "{}",
-        if ok {
-            "СМОК OK: ленты тумана меняют картинку"
-        } else {
-            "СМОК ПРОВАЛЕН: ленты тумана не доходят до рендера"
-        }
+    // Four low-ID but distant fields must not starve a valid visible fifth
+    // under the binding cap. The camera teleports to the formerly distant area,
+    // where it must see the same visible field contents on the very next frame.
+    let translated = |mut m: FogMediumSnapshot, d: Vec3| {
+        m.world_to_uvw *= Mat4::from_translation(-d);
+        m
+    };
+    let d = Vec3::new(0., 0., -1000.);
+    let remote = vec![
+        translated(
+            box_with(
+                1,
+                0.,
+                Some(make_field(24001, 1, FogFieldFormat::R8Unorm, false, false)),
+            ),
+            d,
+        ),
+        translated(
+            box_with(
+                2,
+                0.,
+                Some(make_field(24002, 1, FogFieldFormat::R8Unorm, false, false)),
+            ),
+            d,
+        ),
+        translated(
+            box_with(
+                3,
+                0.,
+                Some(make_field(24003, 1, FogFieldFormat::R8Unorm, false, false)),
+            ),
+            d,
+        ),
+        translated(
+            box_with(
+                4,
+                0.,
+                Some(make_field(24004, 1, FogFieldFormat::R8Unorm, false, false)),
+            ),
+            d,
+        ),
+    ];
+    let visible = box_with(
+        500,
+        0.,
+        Some(make_field(24999, 1, FogFieldFormat::R8Unorm, false, false)),
     );
-    std::process::exit(if ok { 0 } else { 1 });
+    let mut scene = remote.clone();
+    scene.push(visible.clone());
+    let only = take(
+        render,
+        world,
+        false,
+        true,
+        std::slice::from_ref(&visible),
+        &[],
+    );
+    let combined = take(render, world, false, true, &scene, &[]);
+    let visible_delta = mean_abs_diff(&only, &combined, FULL);
+    println!("far fields do not starve visible: {visible_delta:.4}");
+    assert!(visible_delta < 0.5);
+    world.set_free_camera(Vec3::from(EYE) + d, Vec3::from(LOOK) + d);
+    let pivot = take(render, world, false, true, &scene, &[]);
+    let reference = take(render, world, false, true, &remote, &[]);
+    let cut_delta = mean_abs_diff(&pivot, &reference, FULL);
+    println!("teleport to remote field set fresh vs same set: {cut_delta:.4}");
+    assert!(cut_delta < 1.0);
+    world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
+    // Z-slice transitions: thin slab (0.5 m vs 2 m grid step) perpendicular
+    // to the viewing direction; move the eye by 0.25m for a full slice phase.
+    world.fog.max_distance = 128.;
+    let mut thin = one;
+    thin.world_to_uvw = Mat4::from_translation(Vec3::splat(0.5))
+        * Mat4::from_scale_rotation_translation(
+            Vec3::new(8., 5., 0.5),
+            Quat::IDENTITY,
+            Vec3::new(0., 3.5, 8.),
+        )
+        .inverse();
+    let mut baked_thin = thin.clone();
+    baked_thin.world_to_uvw = Mat4::from_translation(Vec3::splat(0.5))
+        * Mat4::from_scale_rotation_translation(
+            Vec3::new(8., 5., 8.),
+            Quat::IDENTITY,
+            Vec3::new(0., 3.5, 4.0),
+        )
+        .inverse();
+    let mut slab = vec![0u8; 16 * 16 * 16];
+    slab[14 * 16 * 16..15 * 16 * 16].fill(255);
+    baked_thin.field = Some(FogFieldSnapshot {
+        uid: 32001,
+        revision: 1,
+        format: FogFieldFormat::R8Unorm,
+        size: [16; 3],
+        scale: 1.,
+        data: slab.into(),
+    });
+    // One world-space slab near z=7.25 (within the 8m depth volume); all sample
+    // phases are compared with the same clear image, not with adjacent poses.
+    let mut baked_min = f64::INFINITY;
+    let mut min = f64::INFINITY;
+    let mut max = 0.0_f64;
+    let mut thin_log = String::from("step,offset_m,roi_mae_analytic,roi_mae_baked\n");
+    for i in 0..=8 {
+        let d = Vec3::Z * (i as f32 * 0.25);
+        world.set_free_camera(Vec3::from(EYE) + d, Vec3::from(LOOK) + d);
+        let clear = take(render, world, false, false, &[], &[]);
+        let slab = take(render, world, false, true, std::slice::from_ref(&thin), &[]);
+        let v = mean_abs_diff(&clear, &slab, (0.32, 0.30, 0.36, 0.34));
+        let baked = take(
+            render,
+            world,
+            false,
+            true,
+            std::slice::from_ref(&baked_thin),
+            &[],
+        );
+        let bv = mean_abs_diff(&clear, &baked, (0.32, 0.30, 0.36, 0.34));
+        baked_min = baked_min.min(bv);
+        thin_log.push_str(&format!("{i},{:.2},{v:.6},{bv:.6}\n", d.z));
+        min = min.min(v);
+        max = max.max(v);
+    }
+    std::fs::write(out.join("thin.csv"), thin_log).unwrap();
+    println!("thin 0.5m MAE through slice cycle={min:.3}..{max:.3}");
+    println!("thin baked min MAE={baked_min:.3}");
+    assert!(
+        min > 0.75 && baked_min > 0.75,
+        "thin interface vanished at one camera phase"
+    );
+}
+fn call_render<R>(r: &mut R, w: &mut World, cb: &dyn Fn(&mut RenderSnapshot)) -> Vec<u8>
+where
+    R: FnMut(&mut World, &dyn Fn(&mut RenderSnapshot)) -> Vec<u8>,
+{
+    r(w, cb)
 }

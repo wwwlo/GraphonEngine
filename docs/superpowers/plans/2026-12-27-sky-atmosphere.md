@@ -143,3 +143,10 @@ cargo run -p graphon_app --bin sky_atmosphere_smoke
 ```
 
 **Критерий завершения** — все режимы доступны в редакторе и после загрузки сцены, пять регрессий закрыты, визуальные сравнения и измерения воспроизводимы, прежние источники неба сохраняют поведение. Наличие плана само по себе не подтверждает реализацию или производительность.
+
+
+Stage 8 performance and visual evidence (Windows Debug, RTX 4070 Ti):
+see [cloud refresh acceptance](../../SKY_RADIANCE.md#panorama-and-sunlight-shadow-refresh).
+Whole-frame GPU timestamps and PresentMon intervals are reported separately.
+Full CI, physical allocation residency counters and subjective interactive
+Play inspection remain separate from this targeted acceptance.

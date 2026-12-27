@@ -8,7 +8,7 @@ struct CloudShadowParams {
     shape0: vec4f,   // coverage, density, base_m, thickness_m
     shape1: vec4f,   // scale_m, seed, wind_advect_x_m, wind_advect_z_m
     geo: vec4f,      // sea_level_m, mode_kind (0 off, 1 static, 2 dyn2d, 3 volumetric), unused, unused
-    camera: vec4f,   // camera_pos xyz, unused
+    grid: vec4f,     // light-space centre xyz in co-moving shadow space
     sun: vec4f,      // sun_dir xyz, unused
 };
 
@@ -48,12 +48,12 @@ fn cs_cloud_shadow(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
 
-    let basis = cloud_shadow_basis(sun_vec, sp.camera.xyz);
+    let basis = cloud_shadow_basis(sun_vec, sp.grid.xy);
     let uv = (vec2f(id.xy) + vec2f(0.5)) / vec2f(dims);
     let offset = (uv * 2.0 - vec2f(1.0)) * CLOUD_SHADOW_RADIUS_M;
     // Keep the plane near the camera along the sun axis, including distant world origins.
     let p_plane = basis.center + basis.u * offset.x + basis.v * offset.y
-        + basis.sun * dot(basis.sun,sp.camera.xyz);
+        + basis.sun * sp.grid.z;
 
     if kind < 2.5 {
         let tr = cs_2d_sun_transmittance(p_plane+basis.sun*((sp.geo.x-p_plane.y)/basis.sun.y), basis.sun);

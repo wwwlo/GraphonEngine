@@ -1323,6 +1323,7 @@ mod tests {
             sky_bake_hash: Some(11),
             ui_overlay_content: None,
             cloud_trace_ran: false,
+            cloud_shadow_ran: false,
         };
         let b = RangeSideEffects {
             tess_done: vec![MeshId(3)],
@@ -1333,6 +1334,7 @@ mod tests {
             sky_bake_hash: None,
             ui_overlay_content: Some(true),
             cloud_trace_ran: false,
+            cloud_shadow_ran: false,
         };
         let c = RangeSideEffects {
             tess_done: Vec::new(),
@@ -1343,6 +1345,7 @@ mod tests {
             sky_bake_hash: None,
             ui_overlay_content: Some(false),
             cloud_trace_ran: false,
+            cloud_shadow_ran: false,
         };
         let merged = FrameSideEffects::merge([&a, &b, &c]);
         assert_eq!(merged.tess_done, vec![MeshId(1), MeshId(2), MeshId(3)]);

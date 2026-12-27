@@ -561,12 +561,18 @@ pub(crate) fn inspect_fog_volume(
     vi: usize,
     session: &mut EditorSession,
 ) {
+    let editable=!world.playing && !session.sequence_editor.preview && !crate::editor::save_prompt::pending(session) && !session.is_locked_slot(world, EntitySlot::FogVolume(vi));
+    ui.add_enabled_ui(editable, |ui| inspect_fog_volume_body(ui,world,vi,session));
+}
+
+fn inspect_fog_volume_body(ui:&mut egui::Ui, world:&mut World, vi:usize,session:&mut EditorSession) {
+    use crate::scene::FogMediumMode;
     let Some(v) = world.fog_volume_nodes.get(vi) else {
         return;
     };
     let before = v.clone();
     let name = before.name.clone();
-    let (mut pos, rot, _scale) = decompose_trs(before.local);
+    let (mut pos, rot, mut scale) = decompose_trs(before.local);
     let mut rot_deg = vec3(rot.x.to_degrees(), rot.y.to_degrees(), rot.z.to_degrees());
     let mut radius = before.radius;
     let mut shape = before.shape;
@@ -584,6 +590,9 @@ pub(crate) fn inspect_fog_volume(
     let mut dirty_volume = false;
     let mut reset_volume = false;
 
+    let mut medium=before.medium.clone();
+    let mut graph_pick=None;
+    let mut action=None;
     let mut name_edit = name.clone();
     dirty_name |= name_edit_ui(ui, &mut name_edit);
     type_id_rows_ui(ui, type_label_of(EntitySlot::FogVolume(vi)), before.id);
@@ -606,15 +615,24 @@ pub(crate) fn inspect_fog_volume(
         return; // кадр с новой структурой — следующая перерисует поля
     }
 
+    let old_mode=if before.medium.mode==FogMediumMode::Legacy {if before.shader!=0 || before.shader_rel.is_some(){FogMediumMode::ShaderGraph}else{FogMediumMode::Sphere}}else{before.medium.mode};
+    let mut mode=old_mode;
+    crate::editor::fog_editor::mode_row(ui,&mut mode);
+    if mode!=old_mode { medium.mode=mode; dirty_volume=true; }
+    let box_medium=matches!(mode,FogMediumMode::Box|FogMediumMode::BakedVolume);
+    if mode==FogMediumMode::ShaderGraph {
+        if let Some(message)=session.fog_tools.error_for(before.id){ui.colored_label(ui.visuals().error_fg_color,message);}
+    }
     let mut paste = false;
     section_ui(
         ui,
         "fogvol_transform",
-        "Трансформ (центр сферы)",
+        if mode==FogMediumMode::Sphere {"Трансформ (центр сферы)"} else {"Трансформ объёма"},
         |ui| {
             paste |= transform_clip_menu_ui(ui, session, pos, rot_deg, None);
             dirty_transform |= drag_vec3_reset(ui, "Позиция", &mut pos, 0.05, Vec3::ZERO);
             dirty_transform |= drag_vec3_reset(ui, "Поворот°", &mut rot_deg, 1.0, Vec3::ZERO);
+            if box_medium {dirty_transform |= drag_vec3_reset(ui,"Масштаб",&mut scale,0.01, Vec3::ONE);}
         },
     );
     if paste {
@@ -630,7 +648,7 @@ pub(crate) fn inspect_fog_volume(
         "Оптические свойства",
         |ui| {
             // Box shader volumes use half_extents, not radius. Legacy volumes are spheres.
-            if before.shader == 0 || shape == graphon_render::snapshot::VolumeShape::Sphere {
+            if mode==FogMediumMode::Sphere || (mode==FogMediumMode::ShaderGraph && shape == graphon_render::snapshot::VolumeShape::Sphere) {
                 dirty_sphere |= ui
                     .add(
                         egui::DragValue::new(&mut radius)
@@ -639,6 +657,12 @@ pub(crate) fn inspect_fog_volume(
                             .prefix("Радиус, м "),
                     )
                     .changed();
+            }
+            if box_medium {
+                let mut size = half_extents*2.0;
+                if drag_vec3_reset(ui, "Размер, м", &mut size,0.1,Vec3::splat(4.0)){half_extents=size.max(Vec3::splat(0.02))*0.5;dirty_volume=true;}
+                dirty_volume|=ui.add(egui::Slider::new(&mut medium.edge,0.0..=0.5).text("Смягчение края")).changed();
+                dirty_volume|=ui.add(egui::Slider::new(&mut medium.noise_strength,0.0..=1.0).text("Сила шума")).changed();
             }
             ui.horizontal(|ui| {
                 ui.label("Цвет");
@@ -650,24 +674,26 @@ pub(crate) fn inspect_fog_volume(
             // artificially prevented dense smoke even though runtime did not.
             dirty_sphere |= ui
                 .add(
-                    egui::DragValue::new(&mut density)
+                    egui::DragValue::new(if mode==FogMediumMode::BakedVolume {&mut medium.density_multiplier}else{&mut density})
                         .speed(0.02)
                         .range(0.0..=50.0)
-                        .prefix("Плотность, 1/м "),
+                        .prefix(if mode==FogMediumMode::BakedVolume {"Множитель плотности "} else {"Плотность, 1/м "}),
                 )
                 .changed();
         },
     );
 
+    if mode==FogMediumMode::ShaderGraph {
     section_ui(
         ui,
         "fogvol_volume",
         "Объёмный материал",
         |ui| {
-            ui.label(match &before.shader_rel {
-                Some(path) => format!("Shader Graph: {path}"),
-                None => "Shader Graph: legacy froxel (перетащите Volume .gsg)".to_string(),
-            });
+            match asset_pick_ui_labeled(ui,egui::Id::new(("fog_graph",before.id)),&[crate::content_browser::AssetKind::ShaderGraph],
+                before.shader_rel.as_deref(),before.shader_rel.as_deref().and_then(|p|p.rsplit('/').next())) {
+                PickChange::Assign(path)=>graph_pick=Some(Some(path)),PickChange::Clear=>graph_pick=Some(None),PickChange::None=>{}
+            }
+            if before.shader==0 {ui.weak("Выберите Shader Graph класса Volume. Без графа объём не рисуется.");}
             if before.shader != 0 {
                 ui.label(match &before.texture {
                     Some(path) => format!("Volume Texture (RGBA): {path}"),
@@ -746,13 +772,26 @@ pub(crate) fn inspect_fog_volume(
         },
     );
 
+    }
+    if mode==FogMediumMode::BakedVolume {
+        action=crate::editor::fog_editor::baked_ui(ui,world,session,&before,&mut medium.bake,half_extents);
+        dirty_volume |= medium.bake != before.medium.bake;
+    }
     let mut tags = before.tags.clone();
     let tags_dirty = tags_edit_section(ui, world, &mut tags);
-    if !dirty_name && !dirty_transform && !dirty_sphere && !dirty_volume && !tags_dirty {
+    if let Some(action)=action {crate::editor::fog_editor::apply_action(world,session,vi,action);return;}
+    if !dirty_name && !dirty_transform && !dirty_sphere && !dirty_volume && !tags_dirty && graph_pick.is_none() {
         return;
     }
     let mut after = before.clone();
     after.tags = tags;
+    after.medium=medium;
+    if let Some(pick)=graph_pick {
+        if let Some(path)=pick {match world.load_shader_graph(&path) {
+          Ok(uid) if world.shader_kind_of(uid)==Some(graphon_render::SgKind::Volume)=>{after.shader=uid;after.shader_rel=Some(path);}
+          _=>{session.fog_tools.report_error(before.id,"Для объёма нужен Shader Graph класса Volume".into());return;}
+        }} else {after.shader=0;after.shader_rel=None;}
+    }
     if dirty_name {
         after.name = name_edit;
     }
@@ -762,7 +801,7 @@ pub(crate) fn inspect_fog_volume(
             rot_deg.y.to_radians(),
             rot_deg.z.to_radians(),
         );
-        let local = trs(pos, rot_rad, Vec3::ONE);
+        let local = trs(pos, rot_rad, scale);
         after.local = local;
         after.transform = world
             .entity_parent_world_of(after.parent, after.id)
@@ -783,6 +822,7 @@ pub(crate) fn inspect_fog_volume(
         if reset_volume {
             after.shader = 0;
             after.shader_rel = None;
+            after.medium.mode=FogMediumMode::Sphere;
         }
     }
     let slot = EntitySlot::FogVolume(vi);
@@ -794,7 +834,8 @@ pub(crate) fn inspect_fog_volume(
     }
     world.set_entity(slot, EntityValue::FogVolume(after.clone()));
     world.touch();
-    session.push_entity_edit(world, slot, before_v, EntityValue::FogVolume(after));
+    if world.link_of(before.id).is_some() {session.push_entity_edit(world,slot,before_v,EntityValue::FogVolume(after));}
+    else {session.fog_node_step(before,after,ui.input(|i|i.pointer.press_start_time()).map(f64::to_bits));}
 }
 
 /// Запись тела .gecube в assets/probes/<сцена>__<проба>.gecube

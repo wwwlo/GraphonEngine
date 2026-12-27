@@ -22,6 +22,27 @@ cloud_resolve читает cloud_history прошлого кадра, восст
 При включённой атмосфере для частиц с записью глубины используется
 particle_depth_test текущего кадра. Порядок стадий сохранён.
 
+### Global/Local Fog
+Подготовка renderer до запуска DAG выбирает видимые Box и Baked Volume и
+передаёт буфер записей среды и четыре обычных 3D-привязки плотности
+(R8Unorm/R16Float, группа fog_scatter, binding 8/9/12/13).
+Данные read-only внутри `volumetric_fog`: обновление при смене поля/ревизии,
+а не на каждый кадр. Неиспользуемые слоты привязаны к валидной заглушке.
+Старой heightmap-привязки тумана в активных layout и upload paths больше нет.
+Внутри стадии:
+- `fog scatter` читает освещение, shadow_atlas, cloud_sun, noise, параметры
+  среды и историю; пишет противоположный froxel ping-pong. При включённом
+  spatial filter возможен variance-guided à trous.
+- `fog apply` читает глубину геометрии/частиц, только валидный текущий
+  froxel, atmospheric воздушную перспективу и cloud transport. Пишет
+  `fogged` и `fog_mask` даже при выключенных Global и Local.
+- `sg volume` / Segment transport — отдельное условие Local Fog, после
+  воспроизведения froxel/atmosphere. Затем неизменный порядок
+  `particles_distortion` → `material_passes_post_fog` →
+  `forward_scene_color_pyramid` → прозрачность → TAA.
+Панель не должна маркировать всю стадию пропущенной только из-за
+выключения Global Fog: композиция атмосферных ресурсов остаётся активной.
+
 ## Открытие
 
 - **Ctrl+R** — тоггл панели (плавающее окно).

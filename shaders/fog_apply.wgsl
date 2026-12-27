@@ -26,13 +26,13 @@ fn ign(p: vec3f) -> f32 {
 }
 
 // Дальность тома (wind.z) — тот же FogParams, что в fog_scatter.wgsl
-// (поля info/hm1/hm2/bands интегратору не нужны; читаются wind.z и sky).
+// (поля info/profile/domain/bands интегратору не нужны; читаются wind.z и sky).
 // Порядок полей = порядок записи на CPU (renderer_prepare.rs).
 struct FogParams {
     info: vec4f,
     wind: vec4f,
-    hm1: vec4f,
-    hm2: vec4f,
+    profile: vec4f,
+    domain: vec4f,
     bands: array<vec4f, 8>,
     sky: vec4f,
 }
@@ -94,6 +94,7 @@ fn fc_sample_air(uv: vec2f, dist_m: f32) -> AirLT {
 // Local froxel fog only (Lnear, Tnear relative to segment start), over the part
 // of [d0_m, d1_m] (metres from eye along the ray) inside the fog volume range.
 fn fc_fog_segment(in_uv: vec2f, d0_m: f32, d1_m: f32, jz: f32, near: f32, fog_far: f32, ray_scale: f32, vol_slices: f32) -> LocalFog {
+    if fog_params.sky.w<0.5 {return LocalFog(vec3f(0.),1.);}
     let span_range = max(fog_far - near, 1e-3);
     let nd_lo = clamp((d0_m / ray_scale - near) / span_range, 0.0, 1.0);
     let nd_hi = clamp((d1_m / ray_scale - near) / span_range, 0.0, 1.0);
@@ -171,7 +172,7 @@ fn fs_fog_apply(in: VsOut) -> FogApplyOut {
     let near = frame.misc.x;
     let cam_far = frame.misc.y;
     let fog_far = fog_params.wind.z;
-    let vol_slices = f32(textureDimensions(volume).z);
+    let vol_slices = select(0.,f32(textureDimensions(volume).z),fog_params.sky.w>0.5);
 
     // Небо (depth=1): наложение тумана выбирается режимом fog_params.sky.x:
     // 0 — выкл: env-небо (HDRI/шейдер-граф, frame.sky.x > 0) без тумана,

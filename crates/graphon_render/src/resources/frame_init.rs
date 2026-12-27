@@ -146,24 +146,7 @@ impl FrameResources {
         let fog_noise_placeholder_view =
             fog_noise_tex.create_view(&TextureViewDescriptor::default());
         let fog_noise_view = fog_noise_placeholder_view.clone();
-        // Карта высот (лента «рельеф»): тот же формат, сэмплится с Clamp.
-        let fog_heightmap_tex = device.create_texture(&TextureDescriptor {
-            label: Some("fog heightmap (placeholder)"),
-            size: Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: TextureFormat::R8Unorm,
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let fog_heightmap_placeholder_view =
-            fog_heightmap_tex.create_view(&TextureViewDescriptor::default());
-        let fog_heightmap_view = fog_heightmap_placeholder_view.clone();
+        let fog_fields = super::fog_media::Fields::new(device);
         // Equirect-окружения для нод «Окружение (equirect)» (SG26f): слой 0
         // чёрный (нет env / пропуск ключа), слои заливаются ensure_sg_envs.
         let sg_env_tex = device.create_texture(&TextureDescriptor {
@@ -640,7 +623,7 @@ impl FrameResources {
             &ssr_acc_params,
             &planar_shadow_atlas_view,
             &fog_noise_view,
-            &fog_heightmap_view,
+            fog_fields.views(),
             &probe_cube_view,
             &probe_params_buffer,
             &probe_zero_cube_view,
@@ -1379,10 +1362,7 @@ impl FrameResources {
             fog_noise_view,
             fog_noise_placeholder_view,
             fog_noise_key: 0,
-            fog_heightmap_tex,
-            fog_heightmap_view,
-            fog_heightmap_placeholder_view,
-            fog_heightmap_key: 0,
+            fog_fields,
             sg_env_tex,
             sg_env_view,
             blue_noise_tex,
@@ -1768,6 +1748,10 @@ impl FrameResources {
             entries: &bgl_decal_entries(),
         });
 
+        let fog_slots=fog_sampled_textures();
+        let texture_limit=device.limits().max_sampled_textures_per_shader_stage;
+        log::info!("Froxel fog: {fog_slots}/{texture_limit} sampled textures per compute stage (4 baked volumes)");
+        debug_assert!(fog_slots<=texture_limit,"froxel textures exceed device limit");
         let bgl_fog_scatter = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl fog scatter"),
             entries: &bgl_fog_scatter_entries(),
@@ -2608,10 +2592,14 @@ impl FrameResources {
         let async_shared = graphon_gfx::device_has_async_compute(device);
         let frame_buffer =
             uniform_buffer_with_sharing(device, "frame uniform", FRAME_UNIFORM_SIZE, async_shared);
-        let lights_buffer = uniform_buffer_with_sharing(
+        let lights_buffer = graphon_gfx::create_buffer_with_sharing(
             device,
-            "lights uniform",
-            LIGHTS_UNIFORM_SIZE,
+            &BufferDescriptor {
+                label: Some("lights and private cloud projection"),
+                size: LIGHTS_UNIFORM_SIZE + CLOUD_PROJECTION_BYTES,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            },
             async_shared,
         );
         let post_params_buffer =

@@ -363,7 +363,7 @@ impl SignalFilters {
         // switches still control whether the producers execute.
         let key = (
             settings,
-            snapshot.fog_enabled,
+            snapshot.has_froxel_fog() && snapshot.fog.spatial_filter,
             snapshot.gi_enabled,
             snapshot.ssr_enabled,
             resources.fog_grid,

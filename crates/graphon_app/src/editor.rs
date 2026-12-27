@@ -72,6 +72,7 @@ pub(crate) mod spawn;
 mod spline_overlay;
 mod tessellation;
 pub(crate) mod undo;
+pub(crate) mod fog_editor;
 pub mod vehicle_debug_overlay;
 mod widgets;
 pub(crate) mod save_prompt;
@@ -252,6 +253,7 @@ pub fn test_session() -> EditorSession {
         active_scene: 0,
         next_scene_handle: 1,
         scene_registry_generation: 0,
+        fog_bake_jobs:Default::default(), fog_tools:Default::default(),
         pending_guard: None,
         quit_confirmed: false,
         recent_scenes: Vec::new(),

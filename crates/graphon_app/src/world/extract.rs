@@ -677,7 +677,9 @@ impl World {
             self.fog_volume_nodes
                 .iter()
                 .filter(|v| {
-                    v.shader != 0
+                    self.local_fog_enabled
+                        && v.uses_graph()
+                        && v.shader != 0
                         && self.visible_in_editor(v.id)
                         && self
                             .shader_graphs
@@ -1303,14 +1305,19 @@ impl World {
         let mut fog_volumes: Vec<_> = self
             .fog_volume_nodes
             .iter()
-            .filter(|v| v.shader == 0 && self.visible_in_editor(v.id))
+            .filter(|v| self.local_fog_enabled && v.emits_sphere() && self.visible_in_editor(v.id))
             .take(graphon_render::snapshot::MAX_FOG_VOLUMES)
             .map(|v| v.snapshot(&self.textures))
             .collect();
         let mut shader_volumes: Vec<_> = self
             .fog_volume_nodes
             .iter()
-            .filter(|v| v.shader != 0 && self.visible_in_editor(v.id))
+            .filter(|v| {
+                self.local_fog_enabled
+                    && v.uses_graph()
+                    && v.shader != 0
+                    && self.visible_in_editor(v.id)
+            })
             .filter(|v| {
                 self.shader_graphs
                     .get(&v.shader)
@@ -1483,6 +1490,7 @@ impl World {
             lod_bias: self.lod_bias,
             taa_enabled: self.taa_enabled,
             fog_enabled: self.fog_enabled,
+            local_fog_enabled: self.local_fog_enabled,
             ssr_enabled: self.ssr_enabled,
             ssr_temporal_enabled: self.ssr_temporal_enabled,
             ssr_roughness_threshold: self.ssr_roughness_threshold,
@@ -1570,17 +1578,15 @@ impl World {
             // Legacy froxel (до 16) + Shader Graph Volume (до 16,
             // far->near). Потребители фильтруют по shader == 0 / != 0.
             fog_volumes,
+            fog_media: self
+                .fog_volume_nodes
+                .iter()
+                .filter(|v| self.visible_in_editor(v.id))
+                .filter_map(FogVolumeNode::medium_snapshot)
+                .collect(),
             fog: self.fog.clone(),
             cloud_thickness_map: self.cloud_thickness_snapshot(),
             fog_noise: self.fog_noise.as_ref().map(|n| {
-                graphon_render::snapshot::FogNoiseSnapshot {
-                    key: n.key,
-                    width: n.width,
-                    height: n.height,
-                    gray8: n.gray8.clone(),
-                }
-            }),
-            fog_heightmap: self.fog_heightmap.as_ref().map(|n| {
                 graphon_render::snapshot::FogNoiseSnapshot {
                     key: n.key,
                     width: n.width,

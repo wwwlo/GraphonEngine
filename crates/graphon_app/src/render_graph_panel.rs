@@ -1042,7 +1042,10 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
                     .range(0.25..=1.0),
             );
         }
-        "volumetric_fog" => flag(ui, &mut world.fog_enabled, "Туман"),
+        "volumetric_fog" | "fog_scatter" | "fog_apply" => {
+            ui.label(format!("Global Fog: {} · Local Fog: {}", if world.fog_enabled {"вкл"}else{"выкл"}, if world.local_fog_enabled {"вкл"}else{"выкл"}));
+            ui.weak("Изменить: главное окно → Туман");
+        }
         // Z-prepass: depth-only проход перед тенями/gbuffer. Обычно
         // гейт — snapshot.z_prepass_enabled; mesh-blend и активный particle
         // ShadowCaster с DepthFade форсируют его независимо от тоггла.

@@ -143,6 +143,14 @@ pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPla
             .and_then(|e| e.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
+        // Generated fields travel only as validated runtime payloads, with identity in
+        // uids.map; never copy their editable project path as a second payload.
+        if ext == "gefog" { continue; }
+        if index.baked_fog_scenes.contains(&rel) {
+            for entry in crate::fog_asset::collect_fields(assets_root,&rel,&registry)? {
+                add_file(&mut plan,&mut files,entry.src,entry.dst);
+            }
+        }
         let source_converted = matches!(
             ext.as_str(),
             "glb" | "gltf" | "blend" | "png" | "jpg" | "jpeg" | "tga"

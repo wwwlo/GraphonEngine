@@ -414,6 +414,8 @@ impl Renderer {
     pub fn set_hybrid_refraction_budget(&mut self, bytes: u64) { self.resources.hybrid.set_budget(bytes); }
 
     /// GPU selection is immediate. The optional counters here are the latest completed readback.
+    pub fn fog_field_stats(&self)->crate::resources::fog_media::FogFieldStats { self.resources.fog_fields.stats }
+    pub fn invalidate_fog_history(&mut self) {self.fog_prev_key=None;}
     pub fn transparency_status(&self, requested: crate::snapshot::TransparencyMode) -> String {
         self.resources.hybrid_status(requested)
     }
@@ -916,6 +918,7 @@ impl Renderer {
         // dynamic parameter page; do not skip that upload on retry.
         self.graph_pages_cache.clear();
         self.resources.sky_bake_hash = None;
+        if let Some(shadow) = &mut self.resources.cloud_shadow { shadow.invalidate(); }
         if let Some(air) = &mut self.resources.atmosphere {
             air.invalidate();
         }
@@ -1699,7 +1702,8 @@ impl Renderer {
             fog_volumes: Vec::new(),
             fog: crate::snapshot::FogSettingsSnapshot::default(),
             fog_noise: None,
-            fog_heightmap: None,
+            local_fog_enabled: true,
+            fog_media: Vec::new(),
             cloud_thickness_map: None,
             surface_graphs: vec![crate::snapshot::SgFrameGraph {
                 uid,

@@ -20,6 +20,8 @@ pub const PROJECT_USER: &str = "project.gproj";
 /// rel-пути в индексах — с «/», относительно корня ассетов (как всюду).
 #[derive(Default, Clone, Debug)]
 pub struct RefsIndex {
+    /// Reachable entries in this set need full geometry/fingerprint validation at build time.
+    pub(crate) baked_fog_scenes: std::collections::BTreeSet<String>,
     /// Source image needed by a reachable scene, distinct from cooked material texture dependencies.
     pub(crate) raw_mask_sources: HashMap<String, HashMap<String, bool>>,
     /// Ассет → сцены/префабы, которые его используют.
@@ -249,6 +251,16 @@ impl RefsIndex {
                 }
             };
             let mut uses: Vec<String> = gei.into_iter().map(|r| r.path).collect();
+            if scene.fog_volumes.iter().any(|v| v.medium.bake.baked_uid!=0 || (scene.fog.local_enabled && v.medium.mode==crate::scene::FogMediumMode::BakedVolume)) {
+                index.baked_fog_scenes.insert(rel.clone());
+            }
+            for node in &scene.fog_volumes {
+                let uid = node.medium.bake.baked_uid;
+                if uid != 0 {
+                    let registry = camera_assets.get_or_init(|| AssetRegistry::scan_read_only(root));
+                    if let Some(rel) = registry.path_of(uid) { uses.push(rel.to_owned()); }
+                }
+            }
             for key in scene.file_mesh_refs() {
                 if let Some(asset) = asset_rel_from_key(key) {
                     uses.push(asset);

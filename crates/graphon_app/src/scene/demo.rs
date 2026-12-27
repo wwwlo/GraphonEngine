@@ -622,6 +622,8 @@ impl SceneData {
             // эмиттерами и частицами).
             fog_volumes: vec![
                 SceneFogVolume {
+                    scale: [1.0; 3],
+                    medium: Default::default(),
                     id: 0,
                     name: "Бирюзовая аномалия".to_string(),
                     tags: Vec::new(),
@@ -643,6 +645,8 @@ impl SceneData {
                     shadow_distance: default_volume_shadow_distance(),
                 },
                 SceneFogVolume {
+                    scale: [1.0; 3],
+                    medium: Default::default(),
                     id: 0,
                     name: "Ржавая аномалия".to_string(),
                     tags: Vec::new(),
@@ -664,6 +668,8 @@ impl SceneData {
                     shadow_distance: default_volume_shadow_distance(),
                 },
                 SceneFogVolume {
+                    scale: [1.0; 3],
+                    medium: Default::default(),
                     id: 0,
                     name: "Лиловая аномалия".to_string(),
                     tags: Vec::new(),

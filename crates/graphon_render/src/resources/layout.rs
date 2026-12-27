@@ -16,16 +16,16 @@ pub const FRAME_UNIFORM_SIZE: u64 = FRAME_DITHER_UNIFORM_SIZE + 3 * 16;
 /// Uniform-массив точечного света (этап 36):
 /// 32 × { vec4 pos_radius, vec4 color, vec4 dir_kind, vec4 cone } = 64 Б.
 pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 64) as u64;
+/// Separate private uniform range; the public lights binding still exposes
+/// exactly the original 32 records. Its 2048-byte offset is 256-byte aligned.
+pub(crate) const CLOUD_PROJECTION_BINDING: u32 = 6;
+pub(crate) const CLOUD_PROJECTION_BYTES: u64 = 16;
 /// Параметры пост-стека (Beautify-каталог): 17 × vec4 (PostParams в
 /// shaders/common.wgsl, сборка — build_post_params в stage.rs).
 pub const POST_PARAMS_SIZE: u64 = 272;
-/// Uniform-массив туманных объёмов: 16 × { vec4 center_radius, vec4 tint_density }.
-pub const FOG_VOLUMES_UNIFORM_SIZE: u64 = (crate::snapshot::MAX_FOG_VOLUMES * 32) as u64;
-/// Параметры лент тумана и шума (FogParams в fog_scatter.wgsl /
-/// fog_apply.wgsl): info + wind + hm1 + hm2 (4 × vec4) + 8 × vec4
-/// (kind, density, level, softness) + sky (режим наложения на env-небо
-/// 0 off/1 blend/2 full, доля смешивания, reserved ×2) = 208 Б. Порядок
-/// полей = порядок записи в renderer_prepare.rs.
+/// Sixteen legacy sphere records, followed by typed local medium records.
+pub const FOG_VOLUMES_UNIFORM_SIZE: u64 = (crate::snapshot::MAX_FOG_VOLUMES * 32 + super::fog_media::MAX_MEDIA * super::fog_media::RECORD_FLOATS * 4) as u64;
+/// info, wind, profile, domain, 8 Gaussian layers and sky (vec4 each).
 pub const FOG_PARAMS_UNIFORM_SIZE: u64 = ((5 + crate::snapshot::MAX_FOG_BANDS) * 16) as u64;
 /// Шаг слота динамического uniform-биндинга, байт: дефолт
 /// wgpu Limits::min_uniform_buffer_offset_alignment. Адаптерный лимит

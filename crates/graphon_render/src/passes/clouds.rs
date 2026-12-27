@@ -156,6 +156,21 @@ fn storage_tex(
 
 #[path = "cloud_resolve.rs"]
 mod resolve;
+#[path = "cloud_refresh.rs"]
+mod refresh;
+#[path = "cloud_shadow_cache.rs"]
+mod shadow_cache;
+use shadow_cache::SHADOW_SIDE;
+
+#[derive(Clone, Copy, PartialEq)]
+struct CaptureKey {
+    uniform: CloudTraceUniform,
+    // Both the optical and directional sky LUTs are sampled by the trace.
+    air: [[f32; 4]; 4],
+    seed: u32,
+    scene: u64,
+    mask: Option<(u64, u32, u32)>,
+}
 
 fn compute(d: &Device, name: &str, source: &str) -> ComputePipeline {
     let module = d.create_shader_module(ShaderModuleDescriptor {
@@ -197,6 +212,8 @@ fn bind(d: &Device, pipe: &ComputePipeline, resources: &[BindingResource]) -> Bi
 pub(crate) struct Clouds {
     pub(crate) resolve: resolve::Resolve,
     capture: [(Buffer, BindGroup); 2],
+    wanted_capture: Option<[CaptureKey; 2]>,
+    resident_capture: Option<[CaptureKey; 2]>,
     pub(crate) size: (u32, u32),
     shape_view: TextureView,
     cov_view: TextureView,
@@ -415,6 +432,8 @@ impl Clouds {
             pending_uniform: bytemuck::Zeroable::zeroed(),
             committed_uniform: None,
             pending_seed: 0,
+            wanted_capture: None,
+            resident_capture: None,
             committed_seed: None,
         }
     }
@@ -423,13 +442,23 @@ impl Clouds {
         self.thickness_variant.prepare(device, map);
     }
 
-    pub(super) fn panorama(&self, encoder: &mut CommandEncoder, map: Option<&GpuMap>) {
-        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor::default());
+    pub(super) fn panorama_updates(&self) -> usize {
+        self.wanted_capture.map_or(0, |keys| (0..2).filter(|&i| self.resident_capture.is_none_or(|old| old[i] != keys[i])).count())
+    }
+
+    pub(super) fn panorama(&self, encoder: &mut CommandEncoder, map: Option<&GpuMap>, timestamp_writes: Option<ComputePassTimestampWrites<'_>>) {
+        let Some(keys) = self.wanted_capture else { return };
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { timestamp_writes, ..Default::default() });
         self.thickness_variant.bind(&mut pass, &self.trace_pipeline, map);
-        for (_, group) in &self.capture {
+        for (i, (_, group)) in self.capture.iter().enumerate() {
+            if self.resident_capture.is_some_and(|old| old[i] == keys[i]) { continue; }
             pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(64, 32, 1);
         }
+    }
+
+    pub(crate) fn commit_panorama(&mut self) {
+        self.resident_capture = self.wanted_capture;
     }
 
     pub(crate) fn prepare(
@@ -439,10 +468,17 @@ impl Clouds {
         seed: u32,
         inputs: crate::passes::atmosphere::Inputs,
         wind: [f32; 2],
+        scene: u64,
+        mask: Option<(u64, u32, u32)>,
     ) {
         // Symmetric shutter around the 4 Hz sky sample. No camera depth or history.
-        for ((uniform, _), dt) in self.capture.iter().zip([-0.125, 0.125]) {
+        let wanted = [-0.125, 0.125].map(|dt| {
             let mut capture = u;
+            // Equirectangular rays don't use screen projection, depth or camera rotation.
+            capture.inv_view = glam::Mat4::IDENTITY.to_cols_array_2d();
+            capture.camera_pos[3] = 1.;
+            capture.params2[2..].copy_from_slice(&[0.1, 1000.]);
+            capture.aspect_ortho[..2].copy_from_slice(&[1., 0.]);
             capture.dims = [512, 256, 512, 256];
             capture.steps = [24, 4, 0, 2];
             capture.jitter = [0.5, 0.5, 0., 0.];
@@ -453,8 +489,15 @@ impl Clouds {
                 capture.shape1[2] = inputs[7][1] + wind[0] * dt;
                 capture.shape1[3] = inputs[7][2] + wind[1] * dt;
             }
-            q.write_buffer(uniform, 0, bytemuck::bytes_of(&capture));
+            CaptureKey { uniform: capture, air: [inputs[0], inputs[1], inputs[2], inputs[3]], seed, scene, mask }
+        });
+        let wanted = refresh::shutter_lanes(wanted, self.resident_capture.as_ref());
+        for (i, (uniform, _)) in self.capture.iter().enumerate() {
+            if self.wanted_capture.is_none_or(|old| old[i].uniform != wanted[i].uniform) {
+                q.write_buffer(uniform, 0, bytemuck::bytes_of(&wanted[i].uniform));
+            }
         }
+        self.wanted_capture = Some(wanted);
         self.pending_uniform = u;
         self.pending_seed = seed;
         if self.committed_uniform != Some(u) {
@@ -479,18 +522,16 @@ impl Clouds {
         self.resolve.invalidate();
         self.committed_uniform = None;
         self.committed_seed = None;
+        self.resident_capture = None;
+        self.wanted_capture = None;
     }
 }
 
 pub(crate) fn shadow_texture(d: &Device) -> TextureView {
     storage_tex(
-        d,
-        "cloud solar transmission",
-        [1024, 1024, 1],
-        TextureFormat::Rgba16Float,
-        false,
-    )
-    .create_view(&Default::default())
+        d, "cloud solar transmission", [SHADOW_SIDE, SHADOW_SIDE, 1],
+        TextureFormat::Rgba16Float, false,
+    ).create_view(&Default::default())
 }
 pub(crate) struct Shadow {
     pipe: ComputePipeline,
@@ -498,6 +539,9 @@ pub(crate) struct Shadow {
     group: BindGroup,
     uniform: Buffer,
     source: Option<TextureView>,
+    queued_projection: Option<[u32; 4]>,
+    pending: Option<shadow_cache::ShadowKey>,
+    resident: Option<shadow_cache::ShadowKey>,
 }
 impl Shadow {
     pub fn prepare(
@@ -508,14 +552,16 @@ impl Shadow {
         clouds: Option<&Clouds>,
         map: Option<&GpuMap>,
         target: &TextureView,
+        lights: &Buffer,
     ) {
-        let Some(air) = s.sky_source.atmosphere() else {
+        let Some((key, center)) = shadow_cache::ShadowKey::plan(s) else {
+            if let Some(shadow) = slot {
+                shadow.pending = None;
+                shadow.resident = None;
+                shadow.write_projection(q, lights, [0.; 4]);
+            }
             return;
         };
-        let kind = air.parameters(s)[5][3];
-        if kind == 0. {
-            return;
-        }
         if slot
             .as_ref()
             .is_none_or(|v| v.source.as_ref() != clouds.map(|c| &c.shape_view))
@@ -565,30 +611,37 @@ impl Shadow {
                 group,
                 uniform,
                 source: clouds.map(|_| shape),
+                queued_projection: None,
+                pending: None,
+                resident: None,
             });
         }
-        slot.as_mut().unwrap().variant.prepare(d, map);
-        let u = make_trace_uniform(s, (1, 1), (1, 1), None, [0.5; 2], false, 0., false);
-        q.write_buffer(
-            &slot.as_ref().unwrap().uniform,
-            0,
-            bytemuck::bytes_of(&[
-                u.shape0,
-                u.shape1,
-                [air.sea_level_m, kind, u.aspect_ortho[3], 0.],
-                u.camera_pos,
-                u.sun_dir,
-            ]),
-        );
+        let shadow = slot.as_mut().unwrap();
+        shadow.variant.prepare(d, map);
+        shadow.write_projection(q, lights, [center[0], center[1], 0., 1.]);
+        if shadow.pending != Some(key) {
+            q.write_buffer(&shadow.uniform, 0, bytemuck::bytes_of(&key.uniform));
+        }
+        shadow.pending = Some(key);
+    }
+    fn write_projection(&mut self, q: &Queue, lights: &Buffer, grid: [f32; 4]) {
+        let bits = grid.map(f32::to_bits);
+        if self.queued_projection != Some(bits) {
+            q.write_buffer(lights, crate::resources::LIGHTS_UNIFORM_SIZE, bytemuck::bytes_of(&grid));
+            self.queued_projection = Some(bits);
+        }
+    }
+    pub(crate) fn commit(&mut self) {
+        self.resident = self.pending;
+    }
+    pub(crate) fn invalidate(&mut self) {
+        self.pending = None;
+        self.resident = None;
+        self.queued_projection = None;
     }
 }
 pub fn run_shadow(ctx: &mut FrameContext) {
-    let Some(shadow) = ctx.resources.cloud_shadow.as_ref().filter(|_| {
-        ctx.snapshot
-            .sky_source
-            .atmosphere()
-            .is_some_and(|a| a.parameters(ctx.snapshot)[5][3] > 0.)
-    }) else {
+    let Some(shadow) = ctx.resources.cloud_shadow.as_ref().filter(|s| s.pending.is_some()) else {
         ctx.note_skip("no cloud cover");
         return;
     };
@@ -615,6 +668,11 @@ pub fn run_shadow(ctx: &mut FrameContext) {
             drop(pass);
         }
     }
+    if shadow.resident == shadow.pending {
+        ctx.note_skip("cloud shadow map unchanged");
+        return;
+    }
+    ctx.side_effects.cloud_shadow_ran = true;
     let timestamp_writes = ctx.gpu_stamp_compute("cloud shadow");
     let mut pass = ctx.encoder.begin_compute_pass(&ComputePassDescriptor {
         label: Some("cloud shadow"),
@@ -622,7 +680,7 @@ pub fn run_shadow(ctx: &mut FrameContext) {
     });
     shadow.variant.bind(&mut pass, &shadow.pipe, ctx.resources.cloud_thickness.as_ref());
     pass.set_bind_group(0, &shadow.group, &[]);
-    pass.dispatch_workgroups(128, 128, 1);
+    pass.dispatch_workgroups(SHADOW_SIDE.div_ceil(WORKGROUP_SIZE), SHADOW_SIDE.div_ceil(WORKGROUP_SIZE), 1);
 }
 
 pub fn run_trace(ctx: &mut FrameContext) {

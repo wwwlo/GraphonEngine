@@ -192,10 +192,12 @@ impl World {
             );
         }
 
+        // Fog volumes are scene-owned entities, for both editor additive loads
+        // and streaming. Keep validated density payloads (Arc) and stable IDs.
+        ids.extend(additive.fog_volume_nodes.iter().map(|v| v.id));
+        self.fog_volume_nodes.append(&mut additive.fog_volume_nodes);
         if streaming {
-            ids.extend(additive.fog_volume_nodes.iter().map(|v| v.id));
             ids.extend(additive.reflection_probe_nodes.iter().map(|v| v.id));
-            self.fog_volume_nodes.append(&mut additive.fog_volume_nodes);
             self.reflection_probe_nodes
                 .append(&mut additive.reflection_probe_nodes);
             self.probe_volumes.append(&mut additive.probe_volumes);

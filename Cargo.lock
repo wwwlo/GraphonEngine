@@ -1680,6 +1680,7 @@ dependencies = [
  "graphon_simulation",
  "graphon_simulation_gpu",
  "graphon_ui",
+ "half",
  "image",
  "log",
  "notify",

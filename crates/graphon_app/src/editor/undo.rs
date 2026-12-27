@@ -45,6 +45,17 @@ impl From<Vec<u64>> for PostStackState {
 /// (строка + матрицы + материал), зато разворачивается любая правка
 /// (трансформ, материал, имя) без знания её типа.
 #[derive(Clone)]
+pub(crate) struct FogControls {
+    global: bool, explicit:Option<bool>,local: bool, settings: graphon_render::snapshot::FogSettingsSnapshot,
+    noise: Option<crate::fog_noise::FogNoiseState>,
+}
+impl FogControls {
+    pub(crate) fn capture(world:&World)->Self{Self{global:world.fog_enabled,explicit:world.fog_authored.global_enabled,local:world.local_fog_enabled,settings:world.fog.clone(),noise:world.fog_noise.clone()}}
+    fn equivalent(&self,other:&Self)->bool{self.global==other.global && self.explicit==other.explicit && self.local==other.local && self.settings==other.settings && self.noise.as_ref().map(|n|(&n.rel,n.key))==other.noise.as_ref().map(|n|(&n.rel,n.key))}
+    fn apply(&self,world:&mut World){world.fog_enabled=self.global;world.fog_authored.global_enabled=self.explicit; world.local_fog_enabled=self.local;world.fog=self.settings.clone();world.fog_noise=self.noise.clone();world.touch();}
+}
+
+#[derive(Clone)]
 pub(crate) enum Command {
     /// Правка объекта: было → стало.
     Edit {
@@ -75,6 +86,7 @@ pub(crate) enum Command {
     /// Пачка команд одной операцией (мультиселект-удаление 24e,
     /// вставка копипастом): redo — по порядку, undo — в обратном.
     Batch { cmds: Vec<Command> },
+    FogControls {owner:super::scenes::SceneHandle,before:FogControls,after:FogControls,gesture:Option<u64>},
     SkyMode {
         before: crate::world::SkyMode,
         after: crate::world::SkyMode,
@@ -235,7 +247,7 @@ pub(crate) enum Command {
     PostVolumeDelete { idx: usize, node: PostVolumeNode },
     /// Правка туманного объёма (сфера-лист): было → стало.
     FogVolume {
-        idx: usize,
+        owner:super::scenes::SceneHandle, gesture:Option<u64>,
         before: FogVolumeNode,
         after: FogVolumeNode,
     },
@@ -557,7 +569,7 @@ fn restored_post_refs(cmd: &Command, undo: bool) -> Option<&[String]> {
 fn any_post_owner(cmd: &Command, test: &impl Fn(super::scenes::SceneHandle) -> bool) -> bool {
     match cmd {
         Command::PostStack { owner, .. } | Command::PostParams { owner, .. }
-        | Command::PostOrder { owner, .. } | Command::AdvancedPost { owner, .. } => test(*owner),
+        | Command::PostOrder { owner, .. } | Command::AdvancedPost { owner, .. } | Command::FogControls{owner,..} => test(*owner),
         Command::Batch { cmds } => cmds.iter().any(|c| any_post_owner(c, test)),
         _ => false,
     }
@@ -1131,18 +1143,14 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             world.set_entity(EntitySlot::PostVolume(idx),EntityValue::PostVolume(next));
             if before.tags!=after.tags {world.tag_version+=1;}
         },
-        Command::FogVolume {
-            idx,
-            ref before,
-            ref after,
-        } => replace_at(
-            &mut world.fog_volume_nodes,
-            idx,
-            before,
-            after,
-            "туманный объём",
-            undo,
-        )?,
+        Command::FogVolume {ref before,ref after,..}=>{
+            let idx=world.fog_volume_nodes.iter().position(|v|v.id==before.id).ok_or("Туманный объём больше не загружен")?;
+            let mut next=if undo { before.clone() } else { after.clone() };
+            next.transform=world.entity_parent_world_of(next.parent,next.id).map_or(next.local,|p|p*next.local);
+            world.set_entity(EntitySlot::FogVolume(idx),EntityValue::FogVolume(next));
+            if before.tags!=after.tags {world.tag_version+=1;}
+            world.touch();
+        }
         Command::ReflectionProbe {
             idx,
             ref before,
@@ -1155,6 +1163,7 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             "reflection-проба",
             undo,
         )?,
+        Command::FogControls{ref before,ref after,..} => { (if undo { before } else { after }).apply(world); }
         Command::SkyMode { before, after } => {
             if let Err(e) = world.set_sky_mode(if undo { before } else { after }) {
                 log::warn!("Restore sky: {e}");
@@ -1563,7 +1572,7 @@ impl EditorSession {
     /// Обычная команда (структурная): история вперёд, redo сбрасывается.
     /// Контентные команды помечают сцену грязной (страж мультисценности).
     pub(crate) fn push(&mut self, cmd: Command) {
-        if let Command::CameraPostStack { owner, .. } | Command::PostVolume { owner, .. } = &cmd {
+        if let Command::CameraPostStack { owner, .. } | Command::PostVolume { owner, .. } | Command::FogVolume {owner,..} = &cmd {
             if let Some(i) = self.scene_index(*owner) { self.scenes[i].dirty = true; }
         } else if cmd_touches_scene(&cmd) {
             self.mark_dirty();
@@ -2021,22 +2030,15 @@ impl EditorSession {
         before: FogVolumeNode,
         after: FogVolumeNode,
     ) {
+        let _=idx;
+        self.fog_node_step(before,after,None);
+    }
+    pub(crate) fn fog_node_step(&mut self, before:FogVolumeNode, after:FogVolumeNode, gesture:Option<u64>) {
+        let owner=self.scene_of_entity(before.id).unwrap_or_else(||self.active_scene());
         self.merge_push(
-            |c| matches!(c, Command::FogVolume { idx: last_idx, .. } if *last_idx == idx),
-            |c| {
-                if let Command::FogVolume {
-                    after: last_after, ..
-                } = c
-                {
-                    *last_after = after.clone();
-                }
-            },
-            || Command::FogVolume {
-                idx,
-                before: before.clone(),
-                after: after.clone(),
-            },
-        );
+            |c|gesture.is_some() && matches!(c,Command::FogVolume {owner:o,gesture:g,after:last,..} if *o==owner && *g==gesture && last.id==before.id),
+            |c|if let Command::FogVolume {after:last,..}=c{*last=after.clone();},
+            ||Command::FogVolume {owner,gesture,before:before.clone(),after:after.clone()});
     }
 
     /// Правка reflection-пробы с поглощением непрерывной цепочки (как
@@ -2065,6 +2067,17 @@ impl EditorSession {
         );
     }
 
+    pub(crate) fn finish_fog_controls(&mut self, world:&mut World, before:FogControls, gesture:Option<u64>) {
+        let owner=self.active_scene();
+        let after=FogControls::capture(world);
+        if after.equivalent(&before) { return; }
+        world.touch();
+        self.merge_push(
+            |c| gesture.is_some() && matches!(c,Command::FogControls{owner:o,after:last,gesture:g,..} if *o==owner && *g==gesture && last.equivalent(&before)),
+            |c| if let Command::FogControls{after:last,..}=c{*last=after.clone();},
+            ||Command::FogControls{owner,before:before.clone(),after:after.clone(),gesture},
+        );
+    }
     pub(crate) fn push_sky_mode(
         &mut self,
         before: crate::world::SkyMode,
@@ -3158,6 +3171,9 @@ impl EditorSession {
 
     /// Never apply a scene-local post edit to a different world stack on Undo or Redo.
     fn post_history_blocked(&self, world: &World, cmd: &Command) -> bool {
+        if let Command::FogVolume{owner,before,..}=cmd {
+            return !self.can_switch_active_scene(world) || self.scene_of_entity(before.id).is_some_and(|o|o!=*owner) || !world.fog_volume_nodes.iter().any(|v|v.id==before.id);
+        }
         if let Command::PostVolume {owner,before,..}=cmd {
             return !self.can_switch_active_scene(world) || self.scene_of_entity(before.id).is_some_and(|o|o!=*owner)
                 || !world.post_volumes.iter().any(|v|v.id==before.id);
@@ -3194,7 +3210,7 @@ impl EditorSession {
                 if let Some(refs) = restored_post_refs(&cmd, true) {
                     self.active_scene_mut().set_post_refs(world, refs);
                 }
-                if let Command::CameraPostStack { owner, .. } | Command::PostVolume { owner, .. } = &cmd {
+                if let Command::CameraPostStack { owner, .. } | Command::PostVolume { owner, .. } | Command::FogVolume {owner,..} = &cmd {
                     if let Some(i) = self.scene_index(*owner) { self.scenes[i].dirty = true; }
                 }
                 self.dirty_scatter_command(world,&cmd);
@@ -3253,7 +3269,7 @@ impl EditorSession {
                 if let Some(refs) = restored_post_refs(&cmd, false) {
                     self.active_scene_mut().set_post_refs(world, refs);
                 }
-                if let Command::CameraPostStack { owner, .. } | Command::PostVolume { owner, .. } = &cmd {
+                if let Command::CameraPostStack { owner, .. } | Command::PostVolume { owner, .. } | Command::FogVolume {owner,..} = &cmd {
                     if let Some(i) = self.scene_index(*owner) { self.scenes[i].dirty = true; }
                 }
                 self.dirty_scatter_command(world,&cmd);
@@ -3419,6 +3435,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         DecalAdd { .. } => "Спавн декали".into(),
         DecalDelete { .. } => "Удаление декали".into(),
         Batch { cmds } => format!("Пачка правок ({} команд)", cmds.len()),
+        FogControls{..} => "Настройки тумана".into(),
         SkyMode { .. } => "Источник неба".into(),
         CloudThicknessMap { .. } => "Карта толщины облаков".into(),
         Atmosphere { .. } => "Атмосфера".into(),

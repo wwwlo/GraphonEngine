@@ -25,12 +25,17 @@ fn write_png(path: &std::path::Path, bgra: &[u8]) {
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(desc);
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
     }))
     .expect("нет GPU-адаптера");
+    let info = adapter.get_info();
+    assert_ne!(info.device_type, wgpu::DeviceType::Cpu);
+    println!("physical={info:?} dims={WIDTH}x{HEIGHT}");
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("sky atmosphere smoke"),
         required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
@@ -56,7 +61,7 @@ fn main() {
         view_formats: &[],
     });
     let target_view = target.create_view(&Default::default());
-    let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
+    let reg = AssetRegistry::scan_read_only(std::path::Path::new(ASSETS_ROOT));
     let dir = std::path::PathBuf::from("artifacts/sky-atmosphere")
         .join(std::env::var("SKY_RUN").unwrap_or_else(|_| "current".into()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -107,6 +112,7 @@ fn main() {
     world.gi_mode = GiMode::Off;
     world.auto_exposure_enabled = false;
     world.fog_enabled = false;
+    world.local_fog_enabled = false;
     world.exposure = 1.;
     world.orbit_yaw = std::f32::consts::FRAC_PI_2;
     world.camera_target.y = 3.5;
@@ -162,6 +168,7 @@ fn main() {
                 world.sun.intensity = 8.;
                 world.sun.sun_size = 0.009;
                 world.fog_enabled = name == "fog";
+                world.local_fog_enabled = name == "fog";
                 world.orbit_yaw = match name {
                     "east" => 0.,
                     "west" => std::f32::consts::PI,
@@ -374,6 +381,7 @@ fn run_sky_effects(
     world.auto_exposure_enabled = false;
     world.gi_mode = GiMode::Off;
     world.fog_enabled = false;
+    world.local_fog_enabled = false;
     world.exposure = 1.;
     world.sun.color = Vec3::ONE;
     world.sun.intensity = 8.;
@@ -470,6 +478,7 @@ fn run_sky_effects(
     // Keep the spatial adapter active, but isolate solar visibility from
     // changing froxel jitter and the previous camera's two-frame reconstruction.
     world.fog_enabled = true;
+    world.local_fog_enabled = true;
     world.fog.density = 0.;
     world.shadows.cascade_size = 512;
     let settings = &mut world.shadows.dithering;
@@ -524,6 +533,7 @@ fn run_volumetric_stage4(
     world.gi_mode = GiMode::Off;
     world.auto_exposure_enabled = false;
     world.fog_enabled = false;
+    world.local_fog_enabled = false;
     world.exposure = 1.;
     world.sun.dir_to_light = graphon_app::world::sun_dir_from_angles(25., 22.);
     world.sun.color = glam::Vec3::ONE;
@@ -540,6 +550,7 @@ fn run_volumetric_stage4(
      -> (Vec<f32>, u32, u32) {
         world.set_sky_mode(SkyMode::Atmosphere).unwrap();
         world.fog_enabled = fog_on;
+        world.local_fog_enabled = fog_on;
         let c = &mut world.atmosphere.clouds;
         c.mode = clouds;
         c.coverage = cov;
@@ -664,6 +675,7 @@ fn run_volumetric_stage4(
         w_ng.gi_mode = GiMode::Off;
         w_ng.auto_exposure_enabled = false;
         w_ng.fog_enabled = false;
+        w_ng.local_fog_enabled = false;
         w_ng.exposure = 1.;
         w_ng.sun.dir_to_light = world.sun.dir_to_light;
         w_ng.sun.color = world.sun.color;
@@ -694,6 +706,61 @@ fn run_volumetric_stage4(
         );
     }
 
+    // Keep an actual transparent object and volumetric cloud background
+    // while switching only the local fog source. Compare against the fresh
+    // both-off image, not against a different sky or transparent material.
+    world.fog_enabled = false;
+    world.local_fog_enabled = false;
+    let (clear, _, _) = render_hdr_frame(
+        device,
+        queue,
+        renderer,
+        &mut world,
+        target,
+        target_view,
+        60000.,
+    );
+    let saved_volumes = std::mem::take(&mut world.fog_volume_nodes);
+    let at = glam::Mat4::from_translation(glam::Vec3::new(0., 22., 891.));
+    let mut sphere = saved_volumes.first().expect("demo legacy sphere").clone();
+    sphere.id = 987654321;
+    sphere.local = at;
+    sphere.transform = at;
+    sphere.radius = 6.;
+    sphere.density = 0.6;
+    sphere.tint = [0.8, 0.2, 0.1];
+    world.fog_volume_nodes.push(sphere);
+    world.local_fog_enabled = true;
+    let (local, _, _) = render_hdr_frame(
+        device,
+        queue,
+        renderer,
+        &mut world,
+        target,
+        target_view,
+        60000.,
+    );
+    save_frame_png(device, queue, target, dir, "vol-4-glass-local-fog");
+    world.local_fog_enabled = false;
+    let (clear_again, _, _) = render_hdr_frame(
+        device,
+        queue,
+        renderer,
+        &mut world,
+        target,
+        target_view,
+        60000.,
+    );
+    let local_change = roi_mad(&clear, &local, w, h, 0.25, 0.25, 0.75, 0.75);
+    let stale = roi_mad(&clear, &clear_again, w, h, 0.25, 0.25, 0.75, 0.75);
+    println!(
+        "vol stage4: glass+cloud local-only delta={local_change:.5}, disable stale={stale:.6}"
+    );
+    // Cloud history may converge even with a fixed camera, but removing local
+    // fog must restore the clear image substantially more closely.
+    assert!(local_change > 0.001 && stale < local_change * 0.25);
+    world.fog_volume_nodes = saved_volumes;
+
     // 4. Particles with depth write in front of volumetric layer.
     {
         let mut scene_p = scene.clone();
@@ -706,6 +773,7 @@ fn run_volumetric_stage4(
         wp.gi_mode = GiMode::Off;
         wp.auto_exposure_enabled = false;
         wp.fog_enabled = false;
+        wp.local_fog_enabled = false;
         wp.exposure = 1.;
         wp.sun.dir_to_light = world.sun.dir_to_light;
         wp.sun.color = world.sun.color;

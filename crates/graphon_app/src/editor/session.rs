@@ -344,6 +344,8 @@ pub struct EditorSession {
     pub(crate) next_scene_handle: super::scenes::SceneHandle,
     /// A complete scene replacement reuses handles; retained UI gestures must not.
     pub(crate) scene_registry_generation: u64,
+    pub(crate) fog_bake_jobs:crate::fog_asset::FogBakeJobs,
+    pub(crate) fog_tools:crate::editor::fog_editor::FogTools,
     /// Отложенное действие, ждущее решения модалки стража.
     pub pending_guard: Option<PendingGuard>,
     /// Страж Quit решён «Сохранить»/«Не сохранять» — главный цикл

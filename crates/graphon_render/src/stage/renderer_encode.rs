@@ -3393,6 +3393,14 @@ impl Renderer {
             if let Some(air) = &mut self.resources.atmosphere {
                 air.commit();
             }
+            if let Some(c) = &mut self.resources.clouds {
+                c.commit_panorama();
+            }
+        }
+        if effects.cloud_shadow_ran {
+            if let Some(shadow) = &mut self.resources.cloud_shadow {
+                shadow.commit();
+            }
         }
         if effects.cloud_trace_ran {
             if let Some(c) = &mut self.resources.clouds {

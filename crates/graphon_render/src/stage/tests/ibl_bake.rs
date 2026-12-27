@@ -1063,3 +1063,6 @@ fn cloud_shadow_transport() {
 
 #[path = "cloud_thickness_map_gpu.rs"]
 mod cloud_thickness_map_gpu;
+
+#[path = "cloud_refresh_gpu.rs"]
+mod cloud_refresh_gpu;

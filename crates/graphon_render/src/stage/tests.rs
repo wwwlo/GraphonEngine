@@ -490,7 +490,8 @@ mod pt_scene_tests {
             fog_volumes: Vec::new(),
             fog: crate::snapshot::FogSettingsSnapshot::default(),
             fog_noise: None,
-            fog_heightmap: None,
+            local_fog_enabled: true,
+            fog_media: Vec::new(),
             cloud_thickness_map: None,
             surface_graphs: Vec::new(),
             post_graphs: Vec::new(),
@@ -584,6 +585,26 @@ mod pt_scene_tests {
     /// за пределами max_distance сетку не меняет — сброса нет. Центр
     /// fog_volume-объёма в ключ не входит: движение объёма даёт шлейф,
     /// а не мерцание от полного сброса.
+    #[test]
+    fn fog_sources_are_independent_and_temporal_inputs_invalidate() {
+        let mut s=snap_with_cube(Mat4::IDENTITY);
+        s.fog_enabled=false; s.local_fog_enabled=false;
+        assert!(!s.has_froxel_fog());
+        let a=super::super::fog_scene_key(&s,(256,256));
+        s.local_fog_enabled=true;
+        assert!(!s.has_froxel_fog()); // SG and empty Local never dispatch scatter.
+        s.fog_media.push(crate::snapshot::FogMediumSnapshot { id:1, world_to_uvw:Mat4::IDENTITY, tint:Vec3::ONE, density:1., edge:0., noise_strength:0., field:None });
+        assert!(s.has_froxel_fog());
+        let b=super::super::fog_scene_key(&s,(256,256));
+        assert_ne!(a,b);
+        s.fog_media[0].world_to_uvw=Mat4::from_scale(Vec3::splat(2.));
+        assert_ne!(b,super::super::fog_scene_key(&s,(256,256)));
+        s.local_fog_enabled=false;
+        assert!(!s.has_froxel_fog());
+        s.fog_enabled=true;
+        assert!(s.has_froxel_fog());
+    }
+
     #[test]
     fn fog_scene_key_reset_semantics() {
         let base = || snap_with_cube(Mat4::IDENTITY);

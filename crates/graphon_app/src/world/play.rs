@@ -5425,6 +5425,9 @@ impl World {
             scene_lut: self.scene_lut.clone(),
             scene_dirt: self.scene_dirt.clone(),
             cloud_thickness: self.cloud_thickness.clone(),
+            authored_global_fog: self.fog_authored.global_enabled,
+            fog_enabled: self.fog_enabled,
+            local_fog_enabled: self.local_fog_enabled,
             fog: self.fog.clone(),
             time_s: self.time_s,
             ui_doc: self.ui_doc.clone(),
@@ -5474,6 +5477,9 @@ impl World {
         self.reload_scene_lut();
         self.sync_local_post_inputs();
         self.refresh_camera_post_assets();
+        self.fog_authored.global_enabled = s.authored_global_fog;
+        self.fog_enabled = s.fog_enabled;
+        self.local_fog_enabled = s.local_fog_enabled;
         self.fog = s.fog;
         self.time_s = s.time_s;
         // UI-состояние возвращается вместе с контентом: подмены в Play

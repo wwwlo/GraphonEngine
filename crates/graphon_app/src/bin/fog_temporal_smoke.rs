@@ -4,10 +4,8 @@
 //! «перепрыгивает» между froxel-ячейками; temporal-история (субвоксельный
 //! Halton-джиттер + EMA с репроекцией, см. fog_scatter.wgsl) поле усредняет.
 //!
-//! A/B в одном прогоне: серия B каждый кадр будит fog_scene_key мёртвым
-//! параметром (heightmap_height: без лент и карты высот на рендер не
-//! влияет, см. fog_scatter.wgsl) — вес нового кадра форсируется
-//! в 1.0, аккумуляции нет. Метрика — средняя luma топ-64 ярких пикселей
+//! A/B в одном прогоне: серия B явно сбрасывает только историю тумана.
+//! Метрика — средняя luma топ-64 ярких пикселей
 //! кадра. Пасс-критерий — MAD соседних кадров серии A ≤ 35% от серии B:
 //! именно высокочастотные скачки яркости от кадра к кадру лечит EMA.
 //! Регулярный обход 64 фаз раньше создавал когерентную орбиту в EMA; после
@@ -252,7 +250,7 @@ fn run_vertical_diag(
         let mut lumas = Vec::with_capacity(MEASURED);
         for i in 0..WARMUP + MEASURED {
             if !fog_on {
-                world.fog.heightmap_height += 1e-5;
+                renderer.invalidate_fog_history();
             }
             let angle = -(i as f32 * PITCH_PER_FRAME_DEG).to_radians();
             let dir = Mat3::from_rotation_x(angle) * base_dir;
@@ -331,8 +329,9 @@ fn run_terrain_diag(
     buf: &wgpu::Buffer,
     artifacts: &std::path::Path,
 ) {
-    let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
-    let scene = SceneData::load("assets/scenes/test_terrain.ges", &reg).expect("test_terrain scene");
+    let reg = AssetRegistry::scan_read_only(std::path::Path::new(ASSETS_ROOT));
+    let scene =
+        SceneData::load("assets/scenes/test_terrain.ges", &reg).expect("test_terrain scene");
     let mut world = World::from_scene_in(&scene, &reg);
     world.view_camera = None;
     world.fog_enabled = true;
@@ -363,7 +362,7 @@ fn run_terrain_diag(
         let mut lumas = Vec::with_capacity(MEASURED);
         for i in 0..WARMUP + MEASURED {
             if !fog_on {
-                world.fog.heightmap_height += 1e-5;
+                renderer.invalidate_fog_history();
             }
             if std::env::var_os("FOG_TERRAIN_ORBIT").is_some() {
                 let angle = (i as f32 * ORBIT_PER_FRAME_DEG).to_radians();
@@ -451,7 +450,7 @@ fn run_saved_camera_diag(
         .and_then(|slots| slots[0])
         .or_else(|| settings.scene_cameras.get(SCENE_PATH).copied())
         .expect("закладка 1 или сохранённый ракурс test_terrain.ges");
-    let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
+    let reg = AssetRegistry::scan_read_only(std::path::Path::new(ASSETS_ROOT));
     let scene = SceneData::load(SCENE_PATH, &reg).expect("test_terrain scene");
     let mut world = World::from_scene_in(&scene, &reg);
     world.apply_editor_camera_prefs(&prefs);
@@ -520,6 +519,7 @@ fn run_saved_camera_diag(
     ] {
         world.apply_render_prefs(&settings.render);
         world.fog_enabled = fog_on;
+        world.local_fog_enabled = fog_on;
         world.taa_enabled = taa_on;
         *renderer = Renderer::new(
             device,
@@ -574,12 +574,17 @@ fn run_saved_camera_diag(
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(desc);
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
     }))
     .expect("нет GPU-адаптера");
+    let info = adapter.get_info();
+    assert_ne!(info.device_type, wgpu::DeviceType::Cpu);
+    println!("physical={info:?} dims={WIDTH}x{HEIGHT}");
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("fog temporal smoke"),
         required_limits: graphon_gfx::desktop_limits(&adapter),
@@ -611,7 +616,7 @@ fn main() {
         mapped_at_creation: false,
     });
 
-    let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
+    let reg = AssetRegistry::scan_read_only(std::path::Path::new(ASSETS_ROOT));
     let scene = SceneData::from_ges_str(SCENE_YAML, &reg).expect("встроенная сцена");
     let mut world = World::from_scene_in(&scene, &reg);
     // Изоляция тумана: ни солнца, ни GI/TAA/bloom — в кадре только ambient +
@@ -672,12 +677,12 @@ fn main() {
     }
 
     // Серия измерений при непрерывном стрейфе. `bust_key` — режим «без
-    // аккумуляции»: мёртвый параметр меняет fog_scene_key каждый кадр.
+    // аккумуляции»: контрольная серия явно инвалидирует только историю тумана.
     let mut run_series = |world: &mut World, bust_key: bool| -> Vec<f64> {
         let mut values = Vec::with_capacity(MEASURED);
         for i in 0..WARMUP + MEASURED {
             if bust_key {
-                world.fog.heightmap_height += 1e-5;
+                renderer.invalidate_fog_history();
             }
             world.set_free_camera(
                 Vec3::new(EYE[0] + STRAFE_PER_FRAME * i as f32, EYE[1], EYE[2]),
@@ -711,8 +716,6 @@ fn main() {
     };
 
     let a = run_series(&mut world, false);
-    // Вернуть мёртвый параметр обратно — следующая серия стартует со своего
-    // сброса ключа в любом случае (значение уже другое).
     let b = run_series(&mut world, true);
 
     // Серия C — припаркованная камера: скорость 0 → фаза джиттера и сиды

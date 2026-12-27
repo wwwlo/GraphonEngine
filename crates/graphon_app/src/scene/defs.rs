@@ -929,6 +929,9 @@ pub struct GesSettings {
     /// Плотность тумана (этап 24d): дефолт движка не пишется.
     #[serde(default, skip_serializing_if = "is_default_fog")]
     pub fog: SceneFogSettings,
+    /// Legacy scene-wide switch written by tools predating independent fog sources.
+    #[serde(default, rename = "fog_enabled", skip_serializing)]
+    pub(crate) legacy_fog_enabled: Option<bool>,
     /// SSAO (GTAO) из узла «Мир»: радиус/сила/степень/вкл. Дефолт —
     /// прежние константы gtao.wgsl — не пишется (старые .ges грузятся
     /// с прежним видом).
@@ -1059,7 +1062,32 @@ pub struct GesSettings {
 /// спад), ветер/шум и ленты «река/слой». Дефолт движка не пишется.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SceneFogSettings {
+    /// Absent in older scenes: the legacy editor preference supplies this switch.
+    #[serde(
+        default,
+        alias = "fog_enabled",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub global_enabled: Option<bool>,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub local_enabled: bool,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub base_height: f32,
+    /// Fraction of current frame in temporal accumulation; 1 disables history.
+    #[serde(
+        default = "default_fog_temporal_alpha",
+        skip_serializing_if = "is_default_fog_temporal_alpha"
+    )]
+    pub temporal_alpha: f32,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub spatial_filter: bool,
+    #[serde(
+        default = "default_fog_volume_tint",
+        skip_serializing_if = "is_default_fog_volume_tint"
+    )]
+    pub tint: [f32; 3],
     /// Плотность у земли (1/м).
+    #[serde(default = "default_fog_density")]
     pub density: f32,
     /// Высотный спад глобального профиля (1/м; рендерная константа 0.15
     /// переехала в сцену).
@@ -1099,24 +1127,48 @@ pub struct SceneFogSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heightmap: Option<String>,
     /// Мировой угол покрытия карты высот (м, xz).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_fog_hm_offset")]
     pub heightmap_offset: [f32; 2],
     /// Размер покрытия карты высот (м по x/z; uv = (world − offset)/size).
-    #[serde(default = "default_fog_hm_size")]
+    #[serde(
+        default = "default_fog_hm_size",
+        skip_serializing_if = "is_default_fog_hm_size"
+    )]
     pub heightmap_size: [f32; 2],
     /// Мировая высота рельефа: H = tex.r · heightmap_height.
-    #[serde(default = "default_fog_hm_height")]
+    #[serde(
+        default = "default_fog_hm_height",
+        skip_serializing_if = "is_default_fog_hm_height"
+    )]
     pub heightmap_height: f32,
     /// Ленты плотности (рендер вмещает MAX_FOG_BANDS = 8 — лишние режем).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bands: Vec<SceneFogBand>,
 }
 
+fn default_fog_temporal_alpha() -> f32 {
+    0.06
+}
+fn is_default_fog_temporal_alpha(v: &f32) -> bool {
+    *v == default_fog_temporal_alpha()
+}
+fn default_fog_density() -> f32 {
+    0.004
+}
 fn default_fog_height_falloff() -> f32 {
     0.15
 }
 fn default_fog_noise_scale() -> f32 {
     1.0
+}
+fn is_zero_fog_hm_offset(v: &[f32; 2]) -> bool {
+    *v == [0.0; 2]
+}
+fn is_default_fog_hm_size(v: &[f32; 2]) -> bool {
+    *v == default_fog_hm_size()
+}
+fn is_default_fog_hm_height(v: &f32) -> bool {
+    *v == default_fog_hm_height()
 }
 fn default_fog_hm_size() -> [f32; 2] {
     [100.0; 2]
@@ -1140,7 +1192,13 @@ pub(crate) fn is_default_fog_sky_blend(b: &f32) -> bool {
 impl Default for SceneFogSettings {
     fn default() -> Self {
         Self {
-            density: 0.004,
+            global_enabled: None,
+            local_enabled: true,
+            base_height: 0.0,
+            tint: [1.0; 3],
+            temporal_alpha: default_fog_temporal_alpha(),
+            spatial_filter: true,
+            density: default_fog_density(),
             height_falloff: default_fog_height_falloff(),
             wind: [0.0; 2],
             noise_scale: default_fog_noise_scale(),
@@ -1222,21 +1280,44 @@ impl SceneFogSettings {
             max_distance: self.max_distance,
             sky_mode: self.sky_mode,
             sky_blend: self.sky_blend,
-            heightmap_offset: self.heightmap_offset,
-            heightmap_size: self.heightmap_size,
-            heightmap_height: self.heightmap_height,
-            bands: self.bands.iter().map(SceneFogBand::to_snapshot).collect(),
+            temporal_alpha: self.temporal_alpha,
+            spatial_filter: self.spatial_filter,
+            base_height: self.base_height,
+            tint: Vec3::from_array(self.tint),
+            bands: self
+                .bands
+                .iter()
+                .filter(|b| b.kind == FogBandKind::Layer)
+                .map(SceneFogBand::to_snapshot)
+                .collect(),
         }
     }
 
-    /// Обратно, из мира. `noise`/`heightmap` — rel-пути текстур (живут в
-    /// мире, не в снапшоте).
-    pub fn from_snapshot(
-        s: &graphon_render::snapshot::FogSettingsSnapshot,
-        noise: Option<String>,
-        heightmap: Option<String>,
-    ) -> Self {
+    /// Restore disabled legacy entries at their authored positions without allowing them
+    /// into a renderer snapshot. Layer edits/deletes are merged back on explicit save.
+    pub fn from_world_fog(world: &World) -> Self {
+        let s = &world.fog;
+        let old = &world.fog_authored;
+        let mut edited = s.bands.iter().map(SceneFogBand::from_snapshot);
+        let mut bands = Vec::new();
+        for b in &old.bands {
+            if b.kind == FogBandKind::Layer {
+                bands.extend(edited.next());
+            } else {
+                bands.push(*b);
+            }
+        }
+        bands.extend(edited);
         Self {
+            global_enabled: old.global_enabled.map(|_| world.fog_enabled).or_else(|| {
+                (!world.fog_enabled || world.fog_enabled != world.legacy_fog_pref)
+                    .then_some(world.fog_enabled)
+            }),
+            local_enabled: world.local_fog_enabled,
+            temporal_alpha: s.temporal_alpha,
+            spatial_filter: s.spatial_filter,
+            base_height: s.base_height,
+            tint: s.tint.to_array(),
             density: s.density,
             height_falloff: s.height_falloff,
             wind: s.wind,
@@ -1245,13 +1326,32 @@ impl SceneFogSettings {
             max_distance: s.max_distance,
             sky_mode: s.sky_mode,
             sky_blend: s.sky_blend,
-            noise,
-            heightmap,
-            heightmap_offset: s.heightmap_offset,
-            heightmap_size: s.heightmap_size,
-            heightmap_height: s.heightmap_height,
-            bands: s.bands.iter().map(SceneFogBand::from_snapshot).collect(),
+            noise: world.fog_noise.as_ref().map(|n| n.rel.clone()),
+            bands,
+            ..old.clone()
         }
+    }
+
+    pub(crate) fn migration_warning(&self) -> Option<String> {
+        let mut retired = Vec::new();
+        for (kind, name) in [
+            (FogBandKind::River, "River"),
+            (FogBandKind::Terrain, "Terrain"),
+        ] {
+            if self.bands.iter().any(|b| b.kind == kind) {
+                retired.push(name);
+            }
+        }
+        if self.heightmap.is_some()
+            || self.heightmap_offset != [0.0; 2]
+            || self.heightmap_size != default_fog_hm_size()
+            || self.heightmap_height != default_fog_hm_height()
+        {
+            retired.push("fog heightmap");
+        }
+        (!retired.is_empty()).then(|| format!(
+            "Туман: {} отключены; данные сохранены. Для эффекта у поверхности используйте Baked Volume с правилом Above Surface.",
+            retired.join(", ")))
     }
 }
 
@@ -1261,6 +1361,8 @@ impl SceneFogSettings {
 /// пустышка.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SceneFogVolume {
+    #[serde(default, skip_serializing_if = "FogMediumSettings::is_default")]
+    pub medium: FogMediumSettings,
     pub id: u64,
     pub name: String,
 
@@ -1271,6 +1373,8 @@ pub struct SceneFogVolume {
     /// родителем волюм быть не может).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<u64>,
+    #[serde(default = "default_fog_volume_tint", skip_serializing_if = "is_one3")]
+    pub scale: [f32; 3],
     pub pos: [f32; 3],
     pub rot_x: f32,
     pub rot_y: f32,
@@ -1840,6 +1944,8 @@ impl Default for GesReflectionProbe {
 /// ноды. Дефолты не пишутся (канонический дамп стабилен).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct GesFogVolume {
+    #[serde(default, skip_serializing_if = "FogMediumSettings::is_default")]
+    pub medium: FogMediumSettings,
     /// Радиус сферы (м). Не пишется дефолт 2.0.
     #[serde(
         default = "default_fog_volume_radius",

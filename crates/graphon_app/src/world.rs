@@ -1578,9 +1578,10 @@ pub struct World {
     /// Текстура шума тумана: rel-путь + luma8-пиксели (декод — загрузчик
     /// сцены и пикер UI, контракт как у sky_env).
     pub fog_noise: Option<crate::fog_noise::FogNoiseState>,
-    /// Карта высот для ленты «рельеф»: тот же формат, что шум, но сэмплится
-    /// с Clamp и не тайлится.
-    pub fog_heightmap: Option<crate::fog_noise::FogNoiseState>,
+    /// Authored scene-only data, including retired inputs retained on an explicit save.
+    pub(crate) fog_authored: crate::scene::SceneFogSettings,
+    pub(crate) legacy_fog_pref: bool,
+    pub fog_migration_warning: Option<String>,
     /// Экспозиция композита (этап 24d, из настроек сцены).
     pub exposure: f32,
     /// Параметры пост-стека (Beautify-каталог): bloom/DoF/грейд/оптика.
@@ -1987,6 +1988,7 @@ pub struct World {
     pub taa_enabled: bool,
     /// Froxel-туман.
     pub fog_enabled: bool,
+    pub local_fog_enabled: bool,
     /// SSR (фаза 3).
     pub ssr_enabled: bool,
     /// Темпоральный накопитель SSR (план «аналог HDRP», Этап 3).
@@ -4582,6 +4584,9 @@ pub struct WorldSnapshot {
     pub(crate) scene_lut: SceneLut,
     pub(crate) scene_dirt: SceneDirt,
     pub(crate) cloud_thickness: cloud_thickness::CloudThicknessMap,
+    pub fog_enabled: bool,
+    pub local_fog_enabled: bool,
+    pub authored_global_fog: Option<bool>,
     pub fog: graphon_render::snapshot::FogSettingsSnapshot,
     pub time_s: f32,
     /// UI-состояние мира: подмены контента в Play («Играть из стартовой»,

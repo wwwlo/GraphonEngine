@@ -29,31 +29,31 @@ struct FogVolume {
     center_radius: vec4f,
     tint_density: vec4f,
 }
-@group(1) @binding(3) var<uniform> fog_volumes: array<FogVolume, 16>;
+struct LitMedium {
+    world_to_uvw: mat4x4f,
+    tint_density: vec4f,
+    field: vec4f, // slot (-1 = analytic Box), scale, edge fade, noise
+}
+struct MediaBlock { spheres: array<FogVolume,16>, media: array<LitMedium,32> }
+@group(1) @binding(3) var<uniform> fog_volumes: MediaBlock;
 @group(1) @binding(4) var point_atlas: texture_depth_2d; // 38d: тени точечных
-// Ленты тумана + шум + карта высот (FogParams): info = (count,
-// noise_strength, noise_scale, temporal_alpha — вес НОВОГО кадра, 1.0 =
-// истории нет/сброс), wind = (x, y, дальность тома по Z, скорость камеры —
-// м/кадр + хорда направления; статика и reactive TAA), hm1 = (offset.x, offset.z,
-// heightmap_height, prev_near — клип near прошлого кадра для Z-репроекции),
-// hm2 = (1/size.x, 1/size.y, has_heightmap, prev_far); bands[i] =
-// (kind: 0 river / 1 layer / 2 terrain, density, level, softness); sky =
-// (режим наложения на env-небо: 0 off / 1 blend / 2 full, доля смешивания,
-// reserved ×2 — читает fog_apply.wgsl). Порядок полей = порядок записи на
-// CPU (renderer_prepare.rs): info, wind, hm1, hm2, bands, sky.
+// Keep this layout identical to fog_apply: profile.rgb is the global tint;
+// domain.xyz is base-height, accepted lit media count, noise texture valid.
 struct FogParams {
     info: vec4f,
     wind: vec4f,
-    hm1: vec4f,
-    hm2: vec4f,
+    profile: vec4f,
+    domain: vec4f,
     bands: array<vec4f, 8>,
     sky: vec4f,
 }
 @group(1) @binding(5) var<uniform> fog_params: FogParams;
 @group(1) @binding(6) var fog_noise: texture_2d<f32>;
 @group(1) @binding(7) var fog_noise_sampler: sampler;
-@group(1) @binding(8) var fog_heightmap: texture_2d<f32>;
-@group(1) @binding(9) var fog_heightmap_sampler: sampler;
+@group(1) @binding(8) var fog_field_0: texture_3d<f32>;
+@group(1) @binding(9) var fog_field_1: texture_3d<f32>;
+@group(1) @binding(12) var fog_field_2: texture_3d<f32>;
+@group(1) @binding(13) var fog_field_3: texture_3d<f32>;
 // История froxel-тома: паритетный том прошлого кадра (CPU меняет местами
 // in/out каждый кадр). Сэмплер ClampToEdge — Repeat завернул бы край
 // фрустума на противоположную сторону.
@@ -105,6 +105,65 @@ const FOG_JITTER: array<vec3f, 64> = array<vec3f, 64>(
 // движение (смоук стрейфит 0.05) — включает хэшированную последовательность.
 const FOG_STATIC_EPS: f32 = 0.001;
 
+// No sampler on the slab exterior, even for rotated/mirrored thin boxes.
+// Return the interval on the segment (t=0..1), avoiding 0*infinity at faces.
+fn fog_clip(a: vec3f, b: vec3f) -> vec2f {
+    let v=b-a;
+    var span=vec2f(0.,1.);
+    for(var k=0u;k<3u;k++) {
+        if abs(v[k])<1e-8 {
+            if a[k]<0. || a[k]>1. { return vec2f(1.,0.); }
+        } else {
+            let t0=-a[k]/v[k]; let t1=(1.-a[k])/v[k];
+            span=vec2f(max(span.x,min(t0,t1)),min(span.y,max(t0,t1)));
+        }
+    }
+    return span;
+}
+
+fn fog_field_sample(slot:i32,p:vec3f)->f32{
+    switch slot{
+        case 0:{return textureSampleLevel(fog_field_0,fog_hist_sampler,p,0.).r;}
+        case 1:{return textureSampleLevel(fog_field_1,fog_hist_sampler,p,0.).r;}
+        case 2:{return textureSampleLevel(fog_field_2,fog_hist_sampler,p,0.).r;}
+        case 3:{return textureSampleLevel(fog_field_3,fog_hist_sampler,p,0.).r;}
+        default:{return 1.;}
+    }
+}
+fn fog_world_at_z(xy:vec2f,z:f32)->vec3f{
+    let n=frame.misc.x;let f=frame.misc.y;
+    var d=(z-n)/max(f-n,1e-6);
+    if frame.gi_accum.w<=0.5 {d=f*(z-n)/max(z*(f-n),1e-6);}
+    let h=frame.inv_view_proj*vec4f(xy,d,1.);
+    return h.xyz/h.w;
+}
+fn fog_box_sigma(m:LitMedium, start:vec3f,end:vec3f)->f32 {
+    let a=(m.world_to_uvw*vec4f(start,1.)).xyz;
+    let b=(m.world_to_uvw*vec4f(end,1.)).xyz;
+    let interval=fog_clip(a,b);
+    let coverage=max(interval.y-interval.x,0.);
+    if coverage<=0. || m.tint_density.w<=0. {return 0.;}
+    // Clip first: even a sub-slice-width analytic box cannot fall between taps.
+    // Eight subcells resolve internal thin layers within the clipped baked field.
+    let slot=i32(m.field.x);
+    let n=select(1u,8u,slot>=0 || m.field.z>0. || m.field.w>0.);
+    var sum=0.;
+    for(var j=0u;j<n;j++){
+        let t=interval.x+coverage*(f32(j)+0.5)/f32(n);
+        let uvw=mix(a,b,t);
+        var sigma=fog_field_sample(slot,uvw)*m.field.y;
+        if m.field.z>0. {
+            let edge=min(uvw,vec3f(1.)-uvw);
+            sigma*=smoothstep(0.,m.field.z,min(edge.x,min(edge.y,edge.z)));
+        }
+        if m.field.w>0. && fog_params.domain.z>0.5 {
+            let uv=mix(start,end,t).xz*fog_params.info.z+fog_params.wind.xy*frame.params.x;
+            sigma*=mix(1.,textureSampleLevel(fog_noise,fog_noise_sampler,uv,0.).r,m.field.w);
+        }
+        sum+=sigma;
+    }
+    return max(0.,sum*m.tint_density.w*coverage/f32(n));
+}
 @compute @workgroup_size(4, 4, 4)
 fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
     let dims = textureDimensions(volume);
@@ -168,54 +227,16 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
     let center_h = frame.inv_view_proj * vec4f(center_ndc_xy, center_ndc_z, 1.0);
     let center_world = center_h.xyz / center_h.w;
 
-    // Высотный профиль плотности (земля на y=0).
-    var density = frame.fog.x * exp(-max(world.y, 0.0) * frame.fog.y);
-
-    // Карта высот (лента «рельеф», маска реки по суше): H в метрах.
-    // has_heightmap = 0 — лента «рельеф» не даёт плотности, река
-    // не маскируется (поведение этапа 1). Сэмплится только когда ленты есть.
-    let band_count = i32(fog_params.info.x + 0.5);
-    let has_hm = fog_params.hm2.z > 0.5 && band_count > 0;
-    var terrain_h = 0.0;
-    if (has_hm) {
-        let hm_uv = (world.xz - fog_params.hm1.xy) * fog_params.hm2.xy;
-        terrain_h = textureSampleLevel(
-            fog_heightmap, fog_heightmap_sampler, hm_uv, 0.0).r * fog_params.hm1.z;
-    }
-
-    // Ленты тумана: река — exp-спад от уровня воды; слой — гауссова
-    // полоса по высоте; рельеф — подушка над картой высот. Добавка к
-    // глобальному профилю, суммируются.
-    for (var b = 0; b < band_count; b++) {
-        let band = fog_params.bands[b];
-        if (band.y < 1e-6) {
-            continue;
-        }
-        if (band.x < 0.5) {
-            // Река/море: прилипает к уровню воды (level), спад k (softness).
-            var d = band.y * exp(-max(world.y - band.z, 0.0) * band.w);
-            if (has_hm) {
-                // Туман только там, где земля ниже уровня воды.
-                d *= smoothstep(0.0, 0.5, band.z - terrain_h);
-            }
-            density += d;
-        } else if (band.x < 1.5) {
-            // Слой: гауссова полоса (level = центр, softness = ширина w).
-            let t = (world.y - band.z) / max(band.w, 1e-3);
-            density += band.y * exp(-t * t);
-        } else {
-            // Рельеф: подушка от земли до softness над рельефом, мягкая
-            // верхняя кромка. Без heightmap не даёт плотности.
-            if (has_hm) {
-                density += band.y
-                    * (1.0 - smoothstep(0.0, band.w, max(world.y - terrain_h, 0.0)));
-            }
-        }
+    var density=frame.fog.x * exp(-max(world.y-fog_params.domain.x,0.)*frame.fog.y);
+    for(var band=0u;band<u32(fog_params.info.x);band++){
+        let layer=fog_params.bands[band];
+        let t=(world.y-layer.z)/max(layer.w,1e-3);
+        density+=layer.y*exp(-t*t);
     }
 
     // Шум: рваные кромки лент/глобального тумана. Тайлинг по мировым xz,
     // прокрутка ветром; плейсхолдер 1×1 (нет ассета) даёт множитель 1.
-    if (density > 1e-6 && fog_params.info.y > 0.0) {
+    if (density > 1e-6 && fog_params.info.y > 0.0 && fog_params.domain.z > 0.5) {
         let n_uv = world.xz * fog_params.info.z
             + fog_params.wind.xy * frame.params.x;
         let n = textureSampleLevel(fog_noise, fog_noise_sampler, n_uv, 0.0).r;
@@ -247,7 +268,7 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
             let local_h = frame.inv_view_proj * vec4f(center_ndc_xy, local_ndc_z, 1.0);
             let local_world = local_h.xyz / local_h.w;
             for (var v = 0; v < vol_count; v++) {
-                let fv = fog_volumes[v];
+                let fv = fog_volumes.spheres[v];
                 let d = length(local_world - fv.center_radius.xyz);
                 let r = max(fv.center_radius.w, 1e-4);
                 if (d < r) {
@@ -263,8 +284,22 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
     vol_scatter /= 8.0;
     density = base_density + local_density;
 
+    var sigma_s = max(base_density,0.) * fog_params.profile.rgb;
+    let medium_count=u32(fog_params.domain.y);
+    if medium_count>0u {
+        let dz=(far-near)/slices;
+        let z0=near+f32(gid.z)*dz;
+        let a=fog_world_at_z(center_ndc_xy,z0);
+        let b=fog_world_at_z(center_ndc_xy,z0+dz);
+        for(var i=0u;i<medium_count;i++){
+            let m=fog_volumes.media[i];
+            let ds=fog_box_sigma(m,a,b);
+            density+=ds;
+            sigma_s+=ds*m.tint_density.rgb;
+        }
+    }
     var scatter = vec3f(0.0);
-    if (density > 1e-6) {
+    if (any(sigma_s > vec3f(1e-6))) {
         // Солнце с каскадными тенями (выбор каскада по view-дистанции).
         if (frame.sun_dir.w > 0.0) {
             let idx = cascade_index(view_z);
@@ -310,24 +345,24 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
             let to_light = pl.pos_radius.xyz - world;
             let dist = length(to_light);
             if (dist < pl.pos_radius.w) {
-                let l = to_light / dist;
+                let l = to_light / max(dist, 1e-4);
                 // Тени точечных (38d): рассеяние гасится в тени огня.
                 let shadow = point_shadow_factor(world, vec3f(0.0), pl, point_atlas, shadow_sampler);
                 scatter += pl.color.rgb
-                    * (point_light_falloff(dist, pl.pos_radius.w) / (3.14159265 * dist * dist))
+                    * (point_light_falloff(dist, pl.pos_radius.w) / (3.14159265 * max(dist * dist, 1e-6)))
                     * spot_factor(pl, l) * shadow;
             }
         }
     }
 
-    let cur = vec4f(scatter * base_density + vol_scatter, density);
+    let cur = vec4f(scatter * sigma_s + vol_scatter, density);
 
     // EMA с историей: репроекция мировой точки фрокселя в прошлый кадр.
     // XY — через prev_view_proj; Z — восстановление view-глубины из
     // clip_prev.z: точка мира в прошлом кадре имела ДРУГУЮ глубину (полёт
     // вперёд/назад), история читается из среза slice_prev, а не gid.z —
     // иначе пятно «плавает» между слоями. Клип-плоскости ПРОШЛОГО кадра —
-    // hm1.w/hm2.w (сброс на смене near/far-разводки — в fog_scene_key,
+    // profile.w/domain.w (сброс на смене near/far-разводки — в fog_scene_key,
     // сырой cam_far за пределами max_distance его не будит: репроекция
     // добирает). Перспектива (DX-NDC z∈[0,1]): d = f·n/(f − ndc_z·(f−n));
     // ortho — линейно (флаг — gi_accum.w). Кламп 3×3×3 не нужен — поле
@@ -340,8 +375,8 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
         // V-флип как у uv/ndc_y выше (v=0 — низ экрана).
         let uv_prev = vec2f(ndc_prev.x * 0.5 + 0.5, 0.5 - ndc_prev.y * 0.5);
         if (all(uv_prev >= vec2f(0.0)) && all(uv_prev <= vec2f(1.0))) {
-            let n_prev = fog_params.hm1.w;
-            let f_prev = fog_params.hm2.w;
+            let n_prev = fog_params.profile.w;
+            let f_prev = fog_params.domain.w;
             let ndc_z = clip_prev.z / clip_prev.w;
             var d_prev: f32;
             if (frame.gi_accum.w > 0.5) {

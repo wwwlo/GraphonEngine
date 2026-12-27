@@ -374,7 +374,7 @@ impl VolumeRuntime {
         for volume in snapshot
             .fog_volumes
             .iter()
-            .filter(|v| v.shader != 0)
+            .filter(|v| snapshot.local_fog_enabled && v.shader != 0)
             .take(crate::snapshot::MAX_FOG_VOLUMES)
         {
             let Some(graph) = snapshot

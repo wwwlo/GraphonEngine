@@ -244,24 +244,22 @@ pub(crate) fn fog_scene_key(snapshot: &RenderSnapshot, internal_size: (u32, u32)
     }
     mix(&mut h, fog.noise_scale.to_bits() as u64);
     mix(&mut h, fog.noise_strength.to_bits() as u64);
-    for v in fog.heightmap_offset {
-        mix(&mut h, v.to_bits() as u64);
+    mix(&mut h, snapshot.local_fog_enabled as u64);
+    mix(&mut h, fog.base_height.to_bits() as u64);
+    mix3(&mut h, fog.tint);
+    mix(&mut h,snapshot.fog_noise.as_ref().map_or(0,|n|n.key));
+    for m in &snapshot.fog_media {
+        mix(&mut h,m.id);mix3(&mut h,m.tint);
+        for f in m.world_to_uvw.to_cols_array().into_iter().chain([m.density,m.edge,m.noise_strength]){
+            mix(&mut h,f.to_bits() as u64);
+        }
+        if let Some(f)=&m.field{
+            mix(&mut h,f.uid);mix(&mut h,f.revision);mix(&mut h,f.format as u64);
+            for n in f.size {mix(&mut h,n as u64);}
+            mix(&mut h,f.scale.to_bits() as u64);
+        }
     }
-    for v in fog.heightmap_size {
-        mix(&mut h, v.to_bits() as u64);
-    }
-    mix(&mut h, fog.heightmap_height.to_bits() as u64);
-    // Шум тумана: хэш контента (0 = нет текстуры) — смена ассета = сброс.
-    mix(&mut h, snapshot.fog_heightmap.as_ref().map_or(0, |n| n.key));
-    for b in &fog.bands {
-        mix(
-            &mut h,
-            match b.kind {
-                crate::snapshot::FogBandKind::River => 0u64,
-                crate::snapshot::FogBandKind::Layer => 1,
-                crate::snapshot::FogBandKind::Terrain => 2,
-            },
-        );
+    for b in fog.bands.iter().filter(|b|b.kind==crate::snapshot::FogBandKind::Layer) {
         mix(&mut h, b.density.to_bits() as u64);
         mix(&mut h, b.level.to_bits() as u64);
         mix(&mut h, b.softness.to_bits() as u64);
@@ -281,7 +279,7 @@ pub(crate) fn fog_scene_key(snapshot: &RenderSnapshot, internal_size: (u32, u32)
     // В ключ идёт ДАЛЬНОСТЬ ТОМА (min(cam_far, fog.max_distance)), а не
     // сырой cam_far: froxel-сетка по Z линейна по [near, fog_volume_far]:
     // смена cam_far за пределами max_distance сетку не трогает — историю
-    // добирают репроекция (prev near/far из hm1.w/hm2.w + prev_view_proj),
+    // добирают репроекция (prev near/far из profile.w/domain.w + prev_view_proj),
     // а не сброс накопления.
     mix(&mut h, fog_volume_far(snapshot).to_bits() as u64);
     // Ортопроекция: детект по w-строке proj (как в build_frame_uniform).

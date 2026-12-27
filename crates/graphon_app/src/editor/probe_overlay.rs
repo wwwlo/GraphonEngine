@@ -126,7 +126,7 @@ pub fn probe_overlay_ui(ctx: &egui::Context, world: &World, session: &EditorSess
 }
 
 /// Каркас проволочного бокса (центр + полуразмеры).
-fn draw_box(
+pub(super) fn draw_box(
     painter: &mut egui::Painter,
     vp: glam::Mat4,
     w: f32,

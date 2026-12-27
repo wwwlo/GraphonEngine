@@ -747,11 +747,8 @@ pub struct FrameResources {
     /// View 1×1 белого плейсхолдера — состояние «шума нет».
     pub(crate) fog_noise_placeholder_view: TextureView,
     pub(crate) fog_noise_key: u64,
-    /// Карта высот для ленты «рельеф» (R8Unorm, Clamp): та же механика.
-    pub(crate) fog_heightmap_tex: Texture,
-    pub(crate) fog_heightmap_view: TextureView,
-    pub(crate) fog_heightmap_placeholder_view: TextureView,
-    pub(crate) fog_heightmap_key: u64,
+    /// Native 3D local density fields; not part of global texture streaming.
+    pub(crate) fog_fields: super::fog_media::Fields,
     pub exposure_buffer: Buffer,
     pub cluster_buffer: Buffer,
     pub gi_proxy_buffer: Buffer,

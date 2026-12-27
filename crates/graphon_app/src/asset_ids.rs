@@ -110,6 +110,8 @@ pub enum MetaKind {
     /// Запечённый объём световых проб (.gepv, APV этап 1): SH L2 + маска
     /// валидности. Сцена ссылается rel-путём (probe_volume_rel).
     LightProbeVolume,
+    /// Immutable, scene-referenced density field (.gefog).
+    FogDensityField,
     /// NLA-композиция (.genla): дорожки со стрипами под кости (клип/ключи/
     /// шум, режимы rep/add/sub) — монтаж поверх клипов скина, как Maya
     /// Anim Layers / Blender NLA. Биндинг к скелету по имени (как .gean);
@@ -174,6 +176,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "geim" => Some(MetaKind::InputMap),
         "genav" => Some(MetaKind::NavMesh),
         "gepv" => Some(MetaKind::LightProbeVolume),
+        "gefog" => Some(MetaKind::FogDensityField),
         "gecube" => Some(MetaKind::ReflectionProbeCubemap),
         "genla" => Some(MetaKind::NlaComposition),
         "geam" => Some(MetaKind::AnimMachine),
@@ -1335,6 +1338,13 @@ impl AssetRegistry {
             }
         }
         true
+    }
+
+    /// Register a just-published editor asset. Does not mark it as a packaged UID
+    /// and never replaces an existing identity. Avoid a full project rescan per bake.
+    pub(crate) fn register_generated(&mut self, uid:u64, rel:&str)->bool {
+        if self.uid_of(rel).is_some_and(|old|old!=uid) {return false;}
+        self.merge_row(rel.to_owned(),uid,"generated",&mut UidMergeReport::default())
     }
 
     /// The absence of a local .meta is legitimate only for entries explicitly loaded from a map.

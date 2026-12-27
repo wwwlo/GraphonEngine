@@ -128,6 +128,10 @@ pub enum SgResourceSource {
     FrameUniform,
     /// uniform-буфер точечных огней (bgl_frame@1).
     PointLights,
+    /// Frame-only cloud shadow map (group 0 binding 3).
+    CloudShadowMap,
+    /// Frame-only projection metadata (group 0 binding 6, 16 bytes).
+    CloudProjection,
     /// storage-список кластеров (bgl_frame@2), размер определяется в кадре.
     LightClusters,
     /// uniform пост-стека (bgl_frame@5, из common.wgsl).
@@ -207,13 +211,14 @@ impl SgResourceSource {
         match self {
             SgResourceSource::FrameUniform
             | SgResourceSource::PointLights
+            | SgResourceSource::CloudProjection
             | SgResourceSource::PostUniform => SgResourceClass::Uniform,
             SgResourceSource::ProbeSh => SgResourceClass::StorageRead,
             SgResourceSource::ProbeTable => SgResourceClass::Uniform,
             SgResourceSource::UserSampler => SgResourceClass::Sampler,
             SgResourceSource::UserComparisonSampler => SgResourceClass::ComparisonSampler,
             SgResourceSource::UserTexture => SgResourceClass::SampledTexture,
-            SgResourceSource::EnvSpecCube | SgResourceSource::EnvSpecBrdfLut => {
+            SgResourceSource::EnvSpecCube | SgResourceSource::EnvSpecBrdfLut | SgResourceSource::CloudShadowMap => {
                 SgResourceClass::SampledTexture
             }
             SgResourceSource::UserStorageTexture => SgResourceClass::StorageTexture,
@@ -234,6 +239,8 @@ impl SgResourceSource {
             SgResourceSource::RtView(v) => v.ty(),
             SgResourceSource::FrameUniform => "Frame",
             SgResourceSource::PointLights => "array<PointLight, 32>",
+            SgResourceSource::CloudProjection => "vec4f",
+            SgResourceSource::CloudShadowMap => "texture_2d<f32>",
             SgResourceSource::LightClusters => "array<u32>",
             SgResourceSource::PostUniform => "PostParams",
             SgResourceSource::ProbeTable => "ProbeTable",
@@ -263,6 +270,7 @@ impl SgResourceSource {
             SgResourceSource::ProbeTable => Some(PROBE_TABLE_BYTES as u64),
             // SH-коэффициенты — runtime-sized storage: размер в кадре.
             SgResourceSource::PointLights => Some(LIGHTS_UNIFORM_SIZE),
+            SgResourceSource::CloudProjection => Some(crate::resources::CLOUD_PROJECTION_BYTES),
             SgResourceSource::GraphOwned => Some(GRAPH_OWNED_BUFFER_CAP),
             _ => None,
         }
@@ -302,6 +310,8 @@ pub fn engine_resource(name: &str) -> Option<SgResourceSource> {
     Some(match name {
         "frame" => SgResourceSource::FrameUniform,
         "point_lights" => SgResourceSource::PointLights,
+        "cloud_shadow_map" => SgResourceSource::CloudShadowMap,
+        "cloud_projection" => SgResourceSource::CloudProjection,
         "light_clusters" => SgResourceSource::LightClusters,
         // Пост-параметры и запечённые проб-вольюмы APV — таблица свободного
         // графа несёт и импортированные (#import) ресурсы; реестр даёт им
@@ -465,6 +475,19 @@ pub fn resolve_resources(resources: &[SgResource]) -> Result<Vec<ResolvedResourc
                 ))
             }
         };
+        // Private cloud state is available only in the actual frame layout.
+        // Never let an authored group-1 resource borrow these names, or a
+        // different frame binding reinterpret an unrelated uniform/texture.
+        let private_binding = match src {
+            SgResourceSource::CloudProjection => Some(crate::resources::CLOUD_PROJECTION_BINDING),
+            SgResourceSource::CloudShadowMap => Some(3),
+            _ => None,
+        };
+        if let Some(binding)=private_binding {
+            if r.group!=0 || r.binding!=binding || canonical_ty(src.ty())!=canonical_ty(&r.ty) {
+                return Err(format!("resource {:?}: private frame binding requires group 0, binding {binding}, type {}",r.name,src.ty()));
+            }
+        }
         // Собственный буфер — класса графа (GraphOwned сам режим не несёт,
         // ёмкость уже проверена); движковые сверяются строго.
         if !matches!(
@@ -1134,6 +1157,22 @@ mod tests {
                 .map(|r| r.source)
         };
         assert_eq!(by_name("point_lights"), Some(SgResourceSource::PointLights));
+        assert_eq!(by_name("cloud_projection"), Some(SgResourceSource::CloudProjection));
+        assert_eq!(by_name("cloud_shadow_map"), Some(SgResourceSource::CloudShadowMap));
+        for name in ["cloud_projection","cloud_shadow_map"] {
+            let resource=graph.resources.iter().find(|r|r.name==name).unwrap();
+            let original=resource.clone();
+            for (group,binding) in [(1,original.binding),(0,original.binding+1)] {
+                let mut bad=original.clone();
+                bad.group=group;bad.binding=binding;
+                assert!(resolve_resources(&[bad]).is_err());
+            }
+            if name=="cloud_projection"{
+                let mut bad=original.clone();bad.ty="vec4u".into();assert!(resolve_resources(&[bad]).is_err());
+                let mut bad=original.clone();bad.min_size=32;assert!(resolve_resources(&[bad]).is_err());
+                let mut bad=original.clone();bad.class=SgResourceClass::StorageRead;assert!(resolve_resources(&[bad]).is_err());
+            }
+        }
         assert_eq!(
             by_name("light_clusters"),
             Some(SgResourceSource::LightClusters)

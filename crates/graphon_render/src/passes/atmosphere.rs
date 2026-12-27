@@ -19,8 +19,8 @@ struct Kernel {
     thickness: Option<Variant>,
 }
 impl Kernel {
-    fn run(&self, encoder: &mut CommandEncoder, map: Option<&GpuMap>) {
-        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor::default());
+    fn run(&self, encoder: &mut CommandEncoder, map: Option<&GpuMap>, timestamp_writes: Option<ComputePassTimestampWrites<'_>>) {
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { timestamp_writes, ..Default::default() });
         if let Some(variant) = &self.thickness {
             variant.bind(&mut pass, &self.pipeline, map);
         } else {
@@ -415,17 +415,26 @@ pub(super) fn bake(ctx: &mut FrameContext) {
         return;
     }
     if a.committed.is_none_or(|old| old[0] != a.pending[0]) {
-        a.kernels[0].run(ctx.encoder, None);
-        a.kernels[1].run(ctx.encoder, None);
+        let stamp = ctx.gpu_stamp_compute("atmosphere transmittance");
+        a.kernels[0].run(ctx.encoder, None, stamp);
+        let stamp = ctx.gpu_stamp_compute("atmosphere multiple scattering");
+        a.kernels[1].run(ctx.encoder, None, stamp);
     }
     if a.committed.is_none_or(|old| old[..4] != a.pending[..4]) {
-        a.kernels[2].run(ctx.encoder, None);
-        a.kernels[3].run(ctx.encoder, None);
+        let stamp = ctx.gpu_stamp_compute("atmosphere directional sky");
+        a.kernels[2].run(ctx.encoder, None, stamp);
+        let stamp = ctx.gpu_stamp_compute("atmosphere aerial perspective");
+        a.kernels[3].run(ctx.encoder, None, stamp);
     }
     let map = ctx.resources.cloud_thickness.as_ref();
     if let Some(clouds) = &ctx.resources.clouds {
-        clouds.panorama(ctx.encoder, map);
+        let n = clouds.panorama_updates();
+        if n > 0 {
+            let stamp = ctx.gpu_stamp_compute(if n == 1 { "cloud panorama: 1 sample" } else { "cloud panorama: 2 samples" });
+            clouds.panorama(ctx.encoder, map, stamp);
+        }
     }
-    a.kernels[4].run(ctx.encoder, map.filter(|_| a.pending[5][3] < 2.5));
+    let stamp = ctx.gpu_stamp_compute("sky panorama composite");
+    a.kernels[4].run(ctx.encoder, map.filter(|_| a.pending[5][3] < 2.5), stamp);
     ctx.side_effects.sky_bake_hash = Some(ctx.resources.sky_plan.key);
 }

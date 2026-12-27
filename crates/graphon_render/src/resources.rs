@@ -69,12 +69,14 @@ mod native_material_shader;
 pub(crate) use native_material_shader::image_offset;
 use native_material_shader::{native_material_source, NativeMaterialPass};
 pub(crate) mod fog_spatial;
+pub mod fog_media;
 mod frame_init;
 pub(crate) use frame_init::upload_fog_tex as upload_r8_map;
 mod frame_types;
 mod getters;
 pub use getters::MaterialTextureMemory;
 mod groups;
+pub(crate) use groups::point_lights_binding;
 /// Размер Frame-uniform (см. Frame в shaders/*.wgsl):
 /// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev_view_proj + taa + fog + post +
 /// shadows + pt_temporal + sky + gi_accum + shadow_params + gtao + viewport.

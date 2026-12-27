@@ -10,17 +10,26 @@
 //!    Небо интегрируется на всю глубину — атмосферная перспектива.
 //!    Выключенный туман = плотность 0: интегратор просто копирует сцену.
 
-use crate::stage::{FrameContext, CLEAR_BLACK};
+use crate::stage::{CLEAR_BLACK, FrameContext};
 
 pub fn run(ctx: &mut FrameContext) {
-    if !ctx.snapshot.fog_enabled {
-        // Туман выключен: плотность 0 в uniform — объём пуст, интегратор
-        // просто копирует сцену, TAA продолжает получать вход из `fogged`.
-    }
-
-    // Паритет кадра: scatter[parity] пишет том parity, читая другой;
-    // apply[parity] читает только что записанный том.
     let parity = (ctx.frame_index % 2) as u32;
+    if ctx.snapshot.fog_enabled
+        || (ctx.snapshot.local_fog_enabled
+            && (ctx.resources.fog_fields.stats.accepted_media > 0
+                || ctx.snapshot.fog_volumes.iter().any(|v| v.shader == 0)))
+    {
+        scatter(ctx, parity);
+    }
+    // Always compose air, clouds and particles. sky.w disables *only* the
+    // stale froxel sampling; the HDR/TAA and reactive outputs are still written.
+    fog_apply(ctx, parity);
+    if ctx.snapshot.local_fog_enabled {
+        volume_apply(ctx);
+    }
+}
+
+fn scatter(ctx: &mut FrameContext, parity: u32) {
     let grid = ctx.resources.fog_grid;
     let stamp = ctx.gpu_stamp_compute("fog scatter");
     let mut compute = ctx
@@ -45,8 +54,6 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_pass("froxel variance-guided atrous");
         filter.run(ctx.encoder, parity as usize);
     }
-    fog_apply(ctx, parity);
-    volume_apply(ctx);
 }
 
 fn fog_apply(ctx: &mut FrameContext, parity: u32) {

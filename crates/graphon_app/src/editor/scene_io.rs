@@ -1335,7 +1335,29 @@ mod tests {
 
         // Реестр: сет второй сцены — ровно её свежие id.
         let b_ids = &session.scenes[1].entity_ids;
-        assert_eq!(b_ids.len(), 2, "в сцене B два объекта");
+        assert_eq!(b_ids.intersection(&ids).count(), 2, "в сцене B два объекта");
+        let fog_a: std::collections::HashSet<_> = scene.fog_volumes.iter().map(|v| v.id).collect();
+        let all_fog: std::collections::HashSet<_> =
+            world.fog_volume_nodes.iter().map(|v| v.id).collect();
+        assert_eq!(
+            all_fog.len(),
+            2 * fog_a.len(),
+            "два независимых набора Fog Volume"
+        );
+        assert_eq!(
+            b_ids.intersection(&all_fog).count(),
+            fog_a.len(),
+            "Fog Volume принадлежат B"
+        );
+        assert_eq!(b_ids.len(), 2 + fog_a.len(), "все и только сущности B");
+        assert!(
+            b_ids.is_disjoint(&session.scenes[0].entity_ids),
+            "id двух сцен не пересекаются"
+        );
+        assert!(
+            fog_a.is_subset(&session.scenes[0].entity_ids),
+            "исходные Fog Volume остались в A"
+        );
         assert!(b_ids.iter().all(|id| *id != id0 && *id != id1));
 
         let _ = std::fs::remove_file(&path_a);
