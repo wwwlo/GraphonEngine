@@ -1783,6 +1783,13 @@ pub(super) fn bgl_fog_apply_entries() -> Vec<BindGroupLayoutEntry> {
         depth_tex_entry(2),
         color_tex_entry(3, true),
         depth_tex_entry(5),
+        depth_tex_entry(6),
+        BindGroupLayoutEntry {
+            binding: 7,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Comparison),
+            count: None,
+        },
         // FogParams: дальность тома по Z (wind.z) — та же разводка срезов,
         // что и в scatter (единая точка правды — fog_volume_far).
         BindGroupLayoutEntry {
@@ -2711,7 +2718,7 @@ mod tests {
         ("bgl_flares", 3),
         ("bgl_decal", 7),
         ("bgl_fog_scatter", 12),
-        ("bgl_fog_apply", 6),
+        ("bgl_fog_apply", 8),
         ("bgl_ssr", 8),
         ("bgl_ssr_acc", 10),
         ("bgl_cas", 2),

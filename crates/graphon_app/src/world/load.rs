@@ -608,6 +608,7 @@ impl World {
             local_post_assets: Default::default(),
             scene_lut: Default::default(),
             scene_dirt: Default::default(),
+            cloud_thickness: Default::default(),
             post: PostSettingsSnapshot {
                 order: scene.post_effect_order,
                 ..PostSettingsSnapshot::default()
@@ -915,6 +916,7 @@ impl World {
         }
 
         world.sky_env_intensity = scene.sky_env_intensity;
+        world.cloud_thickness.selected.clone_from(&scene.cloud_thickness_map);
         world.restore_sky_selection(scene);
         // Текстура шума тумана (ленты): декод luma8 — тот же контракт, что
         // у HDRI-неба; рендер заливает GPU-текстуру по ключу (ensure_fog_textures).

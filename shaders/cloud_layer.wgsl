@@ -28,10 +28,10 @@ fn cloud_layer(dir:vec3f, sky:vec3f, sun_light:vec3f)->vec4f {
     let h=params.cloud.z-params.view.y*1000.;
     let spacing=params.cloud.w;
     let uv=(params.motion.xy+dir.xz*(h/dir.y))/params.motion.z;
-    var density=cloud_field(uv)*smoothstep(0.,100.,h);
+    var density=cloud_field(uv)*smoothstep(0.,100.,h)*local_cloud_thickness(uv*params.motion.z,params.geo.w);
     if params.motion.w>1. {
         let uv2=uv+dir.xz*(spacing/dir.y)/params.motion.z;
-        density += 0.6*cloud_field(uv2*1.63+23.)*smoothstep(0.,100.,h+spacing);
+        density += 0.6*cloud_field(uv2*1.63+23.)*smoothstep(0.,100.,h+spacing)*local_cloud_thickness(uv2*params.motion.z,params.geo.w);
     }
     let tau=density*params.cloud.y*spacing/600.;
     let tr=mix(1.,exp(-tau/max(0.35,dir.y)),smoothstep(0.,0.15,dir.y));

@@ -1,0 +1,6 @@
+version: 2
+name: "Indicator_Green"
+albedo: [0.20000, 0.96000, 0.39000]
+metalness: 0.000
+roughness: 0.550
+emissive: 0.65

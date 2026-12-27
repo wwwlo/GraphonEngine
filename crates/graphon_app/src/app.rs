@@ -983,6 +983,7 @@ impl App {
                                     log::warn!("Scene sky: {e}");
                                 }
                             }
+                            self.world.reload_cloud_thickness_if_changed(root, &rel);
                             self.world.reload_selected_lut_if_changed(root,&rel);
                             self.world.reload_selected_dirt_if_changed(root,&rel);
                         }

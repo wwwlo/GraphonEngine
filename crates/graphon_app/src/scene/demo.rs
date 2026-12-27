@@ -611,6 +611,7 @@ impl SceneData {
             atmosphere: Default::default(),
             probe_volumes: Vec::new(),
             reflection_probes: Vec::new(),
+            cloud_thickness_map: None,
             sky_env_rel: None,
             navmesh_rel: None,
             sky_graph_rel: None,

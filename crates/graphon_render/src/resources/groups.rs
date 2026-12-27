@@ -1062,6 +1062,14 @@ impl FrameResources {
                         binding: 5,
                         resource: tex(&rt.particle_depth_test),
                     },
+                    BindGroupEntry {
+                        binding: 6,
+                        resource: tex(atlas),
+                    },
+                    BindGroupEntry {
+                        binding: 7,
+                        resource: BindingResource::Sampler(comparison),
+                    },
                 ],
             })
         };

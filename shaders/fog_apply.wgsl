@@ -10,6 +10,8 @@
 
 #import "common.wgsl"
 #import "cloud_density.wgsl"
+#import "aurora.wgsl"
+#import "rainbow.wgsl"
 
 struct FogApplyOut {
     @location(0) color: vec4f,
@@ -42,9 +44,14 @@ struct FogParams {
 @group(1) @binding(4) var<uniform> fog_params: FogParams;
 @group(1) @binding(5) var particle_depth: texture_depth_2d;
 
+@group(1) @binding(6) var solar_atlas: texture_depth_2d;
+@group(1) @binding(7) var solar_sampler: sampler_comparison;
+
 struct FogCloudLayer {
     layer: vec4f,  // base_m, thickness_m, sea_level_m, active flag
-    limits: vec4f, // max cloud ray distance, m
+    limits: vec4f, // max layer distance (m), manual moisture
+    emission: vec4f,
+    ribbons: vec4f,
 };
 
 @group(2) @binding(0) var air_light: texture_3d<f32>;
@@ -53,6 +60,21 @@ struct FogCloudLayer {
 @group(2) @binding(5) var cloud_aux: texture_2d<f32>;
 @group(2) @binding(2) var cloud_scatter: texture_2d<f32>;
 @group(2) @binding(3) var<uniform> fog_cloud: FogCloudLayer;
+
+fn camera_sun_visibility() -> f32 {
+    let eye = frame.camera_pos.xyz;
+    let clouds = cloud_sun(eye);
+    if frame.shadows.x <= 0. { return clouds; }
+    for (var i = 0u; i < u32(frame.shadow_params.x); i++) {
+        let p = frame.csm[i] * vec4f(eye, 1.);
+        if all(abs(p.xy) < vec2f(0.999)) && p.z >= 0. && p.z <= 1. {
+            let uv = cascade_tile(i) + vec2f(0.25) + p.xy * vec2f(0.25, -0.25);
+            let light = textureSampleCompareLevel(solar_atlas, solar_sampler, uv, p.z - 0.0001);
+            return clouds * mix(1., light, frame.shadows.x);
+        }
+    }
+    return clouds;
+}
 
 struct AirLT { l: vec3f, t: vec3f }
 struct LocalFog { l: vec3f, t: f32 }
@@ -183,6 +205,14 @@ fn fs_fog_apply(in: VsOut) -> FogApplyOut {
     // (за пределами тома) дают 1 — march по всем срезам.
     let frag_nd = clamp((frag_view_z - near) / (fog_far - near), 0.0, 1.0);
 
+    var bow = vec3f(0.);
+    if fog_cloud.limits.y > 0. && frame.sun_dir.w > 0. && frame.sun_dir.y > 0. {
+        let ray = world_pos(in.uv, 1.) - world_pos(in.uv, 0.);
+        let distance = select(length(world_pos(in.uv, depth) - frame.camera_pos.xyz), 1e6, depth >= 1.);
+        let energy = frame.sun_dir.w * dot(frame.sun_color.rgb, vec3f(0.2126, 0.7152, 0.0722));
+        bow = rainbow(normalize(ray), frame.sun_dir.xyz, fog_cloud.limits.y, energy, camera_sun_visibility(), distance);
+    }
+
     // Volumetric cloud interval inside stage-2 air + local fog composition.
     // Cloud trace already clips its interval to the nearest opaque/particle
     // surface; here we use the identical interval and compose L = Ln + Tn*Lf.
@@ -237,20 +267,21 @@ fn fs_fog_apply(in: VsOut) -> FogApplyOut {
             let dim=vec2f(textureDimensions(clean_sky));
             let sky=textureSampleLevel(clean_sky,vol_sampler,(0.5+air_uv_v*(dim-1.))/dim,0.).rgb;
             let disk=sky_radiance(dir_v,1.)-sky_gradient(dir_v);
-            let clean=sky+select(vec3f(0.),disk,dir_v.y>=frame.ambient_sky.w);
+            let glow = aurora_flat(dir_v, cam_pos.y - sea, fog_cloud.emission, fog_cloud.ribbons);
+            let clean=sky+glow+select(vec3f(0.),disk,dir_v.y>=frame.ambient_sky.w);
             let after_tail_at_split = (clean - a_end.l) / max(a_end.t, vec3f(0.05));
             let far_at_b = tail_local.l + tail_local.t * after_tail_at_split;
             let out_sky = near_seg.l + near_seg.t * (l_mid + t_mid * far_at_b);
             let t_all = near_seg.t * t_mid * tail_local.t;
             let mean_t = (t_all.x + t_all.y + t_all.z) / 3.0;
-            return FogApplyOut(vec4f(max(out_sky, vec3f(0.0)), 1.0), clamp(1.0 - mean_t, 0.0, 1.0));
+            return FogApplyOut(vec4f(max(out_sky, vec3f(0.0)) + bow * near_seg.t, 1.0), clamp(1.0 - mean_t, 0.0, 1.0));
         }
 
         let far_seg = fc_segment_air_fog(in.uv, air_uv_v, b_m, d_end_cam, jz_v, near, fog_far, ray_scale_v, vol_slices);
         let out_geo = near_seg.l + near_seg.t * (l_mid + t_mid * (far_seg.l + far_seg.t * raw));
         let t_all_g = near_seg.t * t_mid * far_seg.t;
         let mean_tg = (t_all_g.x + t_all_g.y + t_all_g.z) / 3.0;
-        return FogApplyOut(vec4f(max(out_geo, vec3f(0.0)), 1.0), clamp(1.0 - mean_tg, 0.0, 1.0));
+        return FogApplyOut(vec4f(max(out_geo, vec3f(0.0)) + bow * near_seg.t, 1.0), clamp(1.0 - mean_tg, 0.0, 1.0));
     }
 
     // Статический per-pixel IGN: туман уже накоплен во froxel-объёме, а
@@ -320,5 +351,5 @@ fn fs_fog_apply(in: VsOut) -> FogApplyOut {
         out = mix(raw, out, sky_blend);
         fog_amount *= sky_blend;
     }
-    return FogApplyOut(vec4f(out, 1.0), clamp(fog_amount, 0.0, 1.0));
+    return FogApplyOut(vec4f(out + bow * transmittance, 1.0), clamp(fog_amount, 0.0, 1.0));
 }

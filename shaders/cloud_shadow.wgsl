@@ -26,10 +26,10 @@ fn cs_2d_sun_transmittance(p_w: vec3f, sun: vec3f) -> f32 {
     let h_eff = c.z - (p_w.y - sp.geo.x);
     let sy = max(sun.y, 0.05);
     let uv = (p_w.xz - vec2f(sp.shape1.z, sp.shape1.w) + sun.xz * (h_eff / sy)) / scale_m;
-    var density = cloud_field_2d(uv, c.x) * smoothstep(0.0, 100.0, h_eff);
+    var density = cloud_field_2d(uv, c.x) * smoothstep(0.0, 100.0, h_eff) * local_cloud_thickness(uv * scale_m, sp.geo.z);
     if sp.geo.y > 1.5 && sp.geo.y < 2.5 {
         let uv2 = uv + sun.xz * (c.w / sy) / scale_m;
-        density += 0.6 * cloud_field_2d(uv2 * 1.63 + vec2f(23.0), c.x) * smoothstep(0.0, 100.0, h_eff + c.w);
+        density += 0.6 * cloud_field_2d(uv2 * 1.63 + vec2f(23.0), c.x) * smoothstep(0.0, 100.0, h_eff + c.w) * local_cloud_thickness(uv2 * scale_m, sp.geo.z);
     }
     let tau = density * c.y * c.w / 600.0;
     return mix(1.0, exp(-tau / max(0.35, sun.y)), smoothstep(0.0, 0.15, sun.y));
@@ -81,7 +81,8 @@ fn cs_cloud_shadow(@builtin(global_invocation_id) id: vec3u) {
     for (var i = 0; i < steps; i++) {
         let t = iv.x + (f32(i) + 0.5) * dt;
         let p = origin + march_dir * t;
-        tau_len += cloud_density(p, shape, cov_tex, shape_tex, repeat_s) * dt;
+        let fraction = local_cloud_thickness(p.xz - shape.motion.zw, sp.geo.z);
+        tau_len += cloud_density_column(p, shape, cov_tex, shape_tex, repeat_s, fraction) * dt;
     }
     let tau = tau_len * CLOUD_SIGMA_PER_DENSITY * sp.shape0.y;
     textureStore(dst_shadow, id.xy, vec4f(vec3f(cloud_shadow_curve(tau)), 1.0));

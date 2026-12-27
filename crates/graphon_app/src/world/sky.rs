@@ -113,6 +113,7 @@ impl World {
             SkyMode::Hdri => ActiveSky::Hdri(None),
             SkyMode::Graph => ActiveSky::Graph(None),
         };
+        self.sync_cloud_thickness_in(root);
         self.sky.stamp = None;
         let Some(rel) = self.selected_sky_path().map(str::to_owned) else {
             return Ok(());

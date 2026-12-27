@@ -1,0 +1,5 @@
+version: 2
+name: "Copper_Pipes"
+albedo: [0.46000, 0.26000, 0.14000]
+metalness: 0.780
+roughness: 0.310

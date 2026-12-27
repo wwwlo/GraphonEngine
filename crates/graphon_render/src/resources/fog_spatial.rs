@@ -180,6 +180,11 @@ impl FogSpatial {
                 tex(2, &r.rt.depth),
                 tex(3, &r.rt.gi_applied),
                 tex(5, &r.rt.particle_depth_test),
+                tex(6, &r.shadow_atlas_view),
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::Sampler(&r.comparison_sampler),
+                },
                 BindGroupEntry {
                     binding: 4,
                     resource: r.fog_params_buffer.as_entire_binding(),

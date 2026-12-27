@@ -1,0 +1,6 @@
+version: 2
+name: "Reagent_B_Yellow"
+albedo: [0.99000, 0.74000, 0.09000]
+metalness: 0.040
+roughness: 0.180
+transparent: true

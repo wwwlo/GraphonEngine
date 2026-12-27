@@ -1,0 +1,8 @@
+version: 2
+name: "Glass_Clear"
+albedo: [0.76000, 0.92000, 0.98000]
+metalness: 0.050
+roughness: 0.100
+transparent: true
+shader:
+  path: shader_graphs/demo_glass.gsg

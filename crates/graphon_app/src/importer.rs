@@ -74,6 +74,7 @@ fn template_settings() -> GesSettings {
         shadows: Default::default(),
         sky_mode: Default::default(),
         atmosphere: Default::default(),
+        cloud_thickness_map: None,
         sky_env: None,
         sky_graph: None,
         sky_intensity: 1.0,

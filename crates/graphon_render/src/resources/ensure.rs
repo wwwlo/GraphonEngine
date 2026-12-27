@@ -1412,6 +1412,15 @@ impl FrameResources {
         );
         self.shadow_atlas = tex;
         self.shadow_atlas_view = view;
+        // The spatial fog apply group also samples the solar atlas at the eye.
+        if self
+            .rt
+            .signal_filters
+            .as_ref()
+            .is_some_and(|f| f.fog.is_some())
+        {
+            self.rt.signal_filters = None;
+        }
         self.rebuild_rt_groups(device);
         // geometry_sg_group биндит атлас (b6/b7) — та же пересборка, что при
         // росте буферов кастомных параметров.

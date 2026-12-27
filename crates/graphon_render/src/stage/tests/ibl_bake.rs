@@ -896,6 +896,95 @@ fn atmosphere_ibl_cache_and_abort_gpu() {
 }
 
 #[test]
+fn aurora_capture_consistency() {
+    use crate::atmosphere::{AtmosphereSnapshot, AuroraMode};
+    let mut s = snap_with(
+        std::sync::Arc::new(MeshLibrary::procedural()),
+        MeshId::CUBE,
+        Mat4::IDENTITY,
+    );
+    let mut a = AtmosphereSnapshot::default();
+    a.aurora.mode = AuroraMode::Flat;
+    s.sun = None;
+    s.time_s = 2.;
+    let fixed = a.parameters(&s);
+    a.moisture = 1.;
+    assert_eq!(a.parameters(&s), fixed);
+    s.time_s = 2.25;
+    assert_ne!(a.parameters(&s), fixed);
+    assert_eq!(a.capture_inputs(&s, Some(2.)), fixed);
+    a.aurora.speed_mps = 0.;
+    assert_eq!(a.capture_inputs(&s, Some(2.)), a.parameters(&s));
+}
+
+#[test]
+#[ignore = "requires hardware Vulkan"]
+fn rainbow_visibility() {
+    // Exercise the same spectral function used by fog_apply with controlled occlusion.
+    let h = Harness::new();
+    let shader = h.d.create_shader_module(ShaderModuleDescriptor {
+        label: Some("rainbow visibility"),
+        source: ShaderSource::Wgsl(
+            concat!(
+                include_str!("../../../../../shaders/rainbow.wgsl"),
+                r#"
+@group(0) @binding(0) var dst: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8,8)
+fn test(@builtin(global_invocation_id) id: vec3u) {
+    if any(id.xy != vec2u(0)) { return; }
+    let sun = vec3f(0.,sin(radians(12.)),cos(radians(12.)));
+    let ray = vec3f(0.,sin(radians(30.)),-cos(radians(30.)));
+    textureStore(dst,id.xy,vec4f(
+        rainbow(ray,sun,1.,1.,1.,1000.).r,
+        rainbow(ray,sun,0.,1.,1.,1000.).r,
+        rainbow(ray,sun,1.,0.,1.,1000.).r,
+        rainbow(ray,sun,1.,1.,0.,1000.).r));
+}
+"#
+            )
+            .into(),
+        ),
+    });
+    let pipe = h.d.create_compute_pipeline(&ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &shader,
+        entry_point: Some("test"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let tex = h.d.create_texture(&TextureDescriptor {
+        label: None,
+        size: Extent3d::default(),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba16Float,
+        usage: TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let group = h.d.create_bind_group(&BindGroupDescriptor {
+        label: None,
+        layout: &pipe.get_bind_group_layout(0),
+        entries: &[BindGroupEntry {
+            binding: 0,
+            resource: BindingResource::TextureView(&tex.create_view(&Default::default())),
+        }],
+    });
+    let mut encoder = h.d.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipe);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    h.q.submit([encoder.finish()]);
+    let p = texel(&h, &tex, 0, Origin3d::ZERO);
+    assert!(decode_half(u16::from_le_bytes([p[0], p[1]])) > 0.);
+    assert_eq!(&p[2..], &[0; 6]);
+}
+
+#[test]
 fn cloud_capture_consistency() {
     use crate::atmosphere::{AtmosphereSnapshot, CloudMode};
     let mut s = snap_with(
@@ -971,3 +1060,6 @@ fn cloud_shadow_transport() {
     // A nonzero optical depth may round down by one FP16 step at 1.
     assert!(sample(a, 0., Vec3::Y).iter().all(|v| (1.-v).abs()<=1./2048.));
 }
+
+#[path = "cloud_thickness_map_gpu.rs"]
+mod cloud_thickness_map_gpu;

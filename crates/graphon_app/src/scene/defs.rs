@@ -109,6 +109,7 @@ pub struct SceneData {
     /// декод HDRI и uid графа — runtime, восстанавливаются при загрузке.
     pub sky_mode: crate::world::SkyMode,
     pub atmosphere: graphon_render::atmosphere::AtmosphereSnapshot,
+    pub cloud_thickness_map: Option<GesRef>,
     pub sky_env_rel: Option<String>,
     pub sky_graph_rel: Option<String>,
     pub sky_env_intensity: f32,
@@ -956,6 +957,8 @@ pub struct GesSettings {
     pub atmosphere: graphon_render::atmosphere::AtmosphereSnapshot,
     #[serde(default, skip_serializing_if = "is_default_sky_mode")]
     pub sky_mode: crate::world::SkyMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_thickness_map: Option<GesRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sky_env: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3150,6 +3153,23 @@ pub struct GesRef {
     #[serde(default, skip_serializing_if = "is_zero_u")]
     pub uid: u64,
     pub path: String,
+}
+
+impl GesRef {
+    /// Preserve a known asset identity if its old path is reused by another file.
+    pub(crate) fn refresh_asset_identity(&mut self, registry: &crate::asset_ids::AssetRegistry) {
+        if self.uid != 0 {
+            if let Some(rel) = registry.path_of(self.uid) {
+                self.path = rel.to_owned();
+            }
+        } else {
+            let rel = self.path.strip_prefix("assets/").unwrap_or(&self.path);
+            if let Some(uid) = registry.uid_of(rel) {
+                self.uid = uid;
+                self.path = rel.to_owned();
+            }
+        }
+    }
 }
 
 /// Игровой UI на сущности (Этап 3): ссылка на .gui-документ канваса.

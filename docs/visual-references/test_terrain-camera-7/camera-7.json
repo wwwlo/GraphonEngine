@@ -1,0 +1,306 @@
+{
+  "engine_commit": "becd3f95",
+  "scene": "assets/scenes/test_terrain.ges",
+  "scene_sha256": "a6c2f08098d16e74b8b5107251a97a74f644d00cde2d43e2fe3167db1432ba81",
+  "camera_slot": 7,
+  "bookmark": {
+    "free_cam": true,
+    "pos": [
+      94.55997,
+      5.480561,
+      -8.336111
+    ],
+    "yaw": -11.27719,
+    "pitch": -0.010948785,
+    "orbit_radius": 281.6,
+    "orbit_height": 153.6,
+    "orbit_target": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "orbit_yaw": 0.0
+  },
+  "vertical_fov_deg": 50,
+  "near_m": 0.1,
+  "far_m": 500.0,
+  "size_px": [
+    2560,
+    1440
+  ],
+  "time_s": 0,
+  "frame": 64,
+  "output": "Bgra8UnormSrgb",
+  "scene_settings": {
+    "sun": {
+      "dir": [
+        0.25313193,
+        0.57357645,
+        0.7790599
+      ],
+      "color": [
+        1.0,
+        0.90466136,
+        0.79129803
+      ],
+      "intensity": 8.0,
+      "size": 0.02
+    },
+    "ambient": {
+      "sky": [
+        0.13286833,
+        0.21952623,
+        0.29613832
+      ],
+      "sky_gain": 1.0,
+      "ground": [
+        0.21952623,
+        0.20863685,
+        0.1274377
+      ],
+      "ground_gain": 1.0
+    },
+    "fog": {
+      "density": 0.02,
+      "height_falloff": 0.48,
+      "wind": [
+        0.0,
+        0.0
+      ],
+      "noise_scale": 0.05,
+      "noise_strength": 1.0,
+      "max_distance": 900.0,
+      "sky_mode": "full",
+      "noise": "textures/карты_Displacement.png",
+      "heightmap_offset": [
+        0.0,
+        0.0
+      ],
+      "heightmap_size": [
+        100.0,
+        100.0
+      ],
+      "heightmap_height": 43.5
+    },
+    "ssao": {
+      "enabled": false,
+      "radius": 2.0,
+      "intensity": 3.1,
+      "power": 2.2
+    },
+    "sao": {
+      "enabled": false,
+      "radius": 1.9,
+      "bias": 0.09,
+      "intensity": 0.6
+    },
+    "occlusion": {
+      "enabled": true,
+      "frames": 2,
+      "margin": 0.0055,
+      "mip_bias": -0.2,
+      "early_prepass": true,
+      "two_phase": false,
+      "max_hiz_cells": 64,
+      "min_instances": 0,
+      "diagnostics": false
+    },
+    "shadows": {
+      "dithering": {
+        "complementary_alpha": false,
+        "camera_two_frame": false,
+        "full_coverage": false,
+        "alternate_phases": false,
+        "temporal": false,
+        "max_history": 2,
+        "spatial": true,
+        "atrous_iterations": 3,
+        "variance_sensitivity": 2.0,
+        "normal_sharpness": 32.0,
+        "adaptive_tiles": true
+      },
+      "denoiser": {
+        "enabled": false,
+        "temporal": true,
+        "max_history": 64,
+        "spatial": true,
+        "atrous_iterations": 5,
+        "variance_sensitivity": 2.0,
+        "normal_sharpness": 32.0,
+        "penumbra_aware": true,
+        "local_source_radius": 0.05,
+        "local_shadows": true,
+        "contact_shadows": true,
+        "adaptive_tiles": true,
+        "adaptive_rays": true,
+        "async_compute": true,
+        "local_resolution_divisor": 2
+      },
+      "max_distance": 100.0,
+      "near_pad": 256.0,
+      "cascades": 3,
+      "splits": [
+        3.0,
+        11.0,
+        55.0
+      ],
+      "cascade_size": 2048,
+      "depth_bias": 0.9,
+      "normal_bias": 2.0,
+      "soft_shadows": false,
+      "blur_enabled": true,
+      "blur_radius": 2.6
+    },
+    "atmosphere": {
+      "sea_level_m": -136.0,
+      "rayleigh": 1.5,
+      "mie": 3.21,
+      "anisotropy": 0.67,
+      "ozone": 1.0,
+      "ground_albedo": 0.83,
+      "clouds": {
+        "mode": "volumetric",
+        "coverage": 1.0,
+        "density": 0.2,
+        "base_m": 2025.0,
+        "thickness_m": 1821.0,
+        "scale_m": 13752.0,
+        "wind_mps": [
+          12.0,
+          4.0
+        ],
+        "seed": 30,
+        "profile": "reference"
+      }
+    },
+    "sky_mode": "atmosphere",
+    "sky_env": "textures/HDRI/blau_river_4k.exr",
+    "sky_graph": "shader_graphs/sky_demo.gsg",
+    "sky_intensity": 2.3,
+    "exposure": 0.7,
+    "advanced_post": {
+      "local_exposure": {
+        "strength": 0.0,
+        "shadows": 0.58,
+        "highlights": 0.5,
+        "detail": 1.0,
+        "max_ev": 2.0
+      },
+      "anamorphic_streaks": {
+        "enabled": false,
+        "intensity": 1.0,
+        "threshold": 2.0,
+        "knee": 0.5,
+        "length_px": 96.0,
+        "angle_deg": 0.0,
+        "tint": [
+          0.55,
+          0.75,
+          1.0
+        ]
+      },
+      "sharpen_deblur": {
+        "mode": "legacy",
+        "strength": 0.65,
+        "radius_px": 1.0,
+        "noise_floor": 0.007843138
+      }
+    }
+  },
+  "render": {
+    "shadows_enabled": true,
+    "glass_enabled": true,
+    "transparency_mode": "auto",
+    "ssr_enabled": true,
+    "ssr_temporal_enabled": true,
+    "ssr_roughness_threshold": 0.5,
+    "reflection_probes_enabled": false,
+    "env_spec_enabled": true,
+    "planar_reflections_enabled": false,
+    "planar_plane_y": 0.0,
+    "planar_plane_normal": [
+      0.0,
+      1.0,
+      0.0
+    ],
+    "planar_reflection_scale": 0.5,
+    "planar_shadows_enabled": false,
+    "cas_enabled": true,
+    "shadow_taa_enabled": true,
+    "bloom_enabled": true,
+    "dof_enabled": true,
+    "dlaa_enabled": true,
+    "smaa_enabled": true,
+    "flares_enabled": true,
+    "auto_exposure_enabled": true,
+    "fog_enabled": true,
+    "taa_enabled": false,
+    "taa_history_alpha": 0.5,
+    "render_scale": 1.0,
+    "pt_denoise_enabled": true,
+    "pt_accum_enabled": true,
+    "pt_reset_gi_switch": true,
+    "pt_reset_lights": false,
+    "pt_reset_camera": false,
+    "pt_temporal_enabled": true,
+    "pt_temporal_max_frames": 30.0,
+    "pt_outlier_sigmas": 2.0,
+    "particles_enabled": true,
+    "vsync": "off",
+    "output_depth": "auto",
+    "max_fps": 360.0,
+    "gi_mode": "ssrtgi_ycocg",
+    "gi_accum_enabled": true,
+    "directional_gi": {
+      "resolution_divisor": 2,
+      "rays_per_texel": 1,
+      "spatial": true,
+      "hybrid_apv": true,
+      "intensity": 1.0,
+      "trace_distance": 10.0
+    },
+    "ssrtgi": {
+      "resolution_divisor": 4,
+      "rays_per_texel": 8,
+      "march_steps": 14,
+      "refinement_steps": 4,
+      "screen_distance": 15.679999,
+      "surface_thickness": 0.25,
+      "proxy_fallback": true,
+      "world_cascade": true,
+      "ambient_cube": true,
+      "ambient_cube_near": 3.0,
+      "proxy_trace_distance": 32.0,
+      "intensity": 1.0,
+      "filter_radius": 1.0,
+      "depth_tolerance": 0.15,
+      "normal_sensitivity": 2.0
+    },
+    "ray_backend": "proxy",
+    "debug_view": "final",
+    "gbuffer_normals": "rg16_oct"
+  },
+  "fog_volumes": [
+    {
+      "id": 11105881705478282549,
+      "name": "Туманный объём 1",
+      "kind": "fog_volume",
+      "transform": {
+        "pos": [
+          74.755615,
+          15.42646,
+          0.0
+        ]
+      },
+      "fog_volume": {
+        "radius": 4.7,
+        "tint": [
+          1.0,
+          0.001214108,
+          0.001214108
+        ],
+        "density": 0.605
+      }
+    }
+  ]
+}

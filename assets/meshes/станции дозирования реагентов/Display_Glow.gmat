@@ -1,0 +1,6 @@
+version: 2
+name: "Display_Glow"
+albedo: [0.46000, 0.94000, 0.88000]
+metalness: 0.000
+roughness: 0.800
+emissive: 0.65

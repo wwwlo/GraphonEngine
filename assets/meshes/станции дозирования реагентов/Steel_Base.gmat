@@ -1,0 +1,5 @@
+version: 2
+name: "Steel_Base"
+albedo: [0.21000, 0.26000, 0.29000]
+metalness: 0.640
+roughness: 0.520

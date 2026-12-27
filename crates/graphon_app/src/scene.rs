@@ -112,6 +112,7 @@ impl SceneData {
             shadows: ShadowSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
             atmosphere: Default::default(),
+            cloud_thickness_map: None,
             sky_env_rel: None,
             navmesh_rel: None,
             ui_doc: None,
@@ -700,6 +701,17 @@ scatter:
     /// Небо (нода «Мир»): режим/HDRI/sky-граф/яркость пишутся в
     /// settings только ненулевые, round-trip бит-в-бит; дефолтное
     /// процедурное небо секции не создаёт (старые .ges — совместимы).
+    #[test]
+    fn cloud_thickness_map_reference_survives_scene_roundtrip() {
+        let baseline = scene_with_camera().to_ges_string(None).unwrap();
+        assert!(!baseline.contains("cloud_thickness_map:"));
+        let scene = baseline.replacen("settings:", "settings:\n  cloud_thickness_map: {uid: 73, path: textures/clouds.png}", 1);
+        let back = SceneData::from_ges_str(&scene, &AssetRegistry::empty()).unwrap();
+        let saved = back.to_ges_string(None).unwrap();
+        assert!(saved.contains("cloud_thickness_map:"), "the authored cloud texture was discarded");
+        assert!(saved.contains("textures/clouds.png") && saved.contains("uid: 73"));
+    }
+
     #[test]
     fn sky_round_trip_and_skip() {
         let mut scene = scene_with_camera();

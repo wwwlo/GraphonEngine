@@ -156,6 +156,7 @@ pub use extract::FoliageExtractProfile;
 mod fog_volume;
 mod footsteps;
 mod graphs;
+mod cloud_thickness;
 mod sky;
 mod hierarchy;
 mod interaction;
@@ -1587,6 +1588,7 @@ pub struct World {
     pub(crate) local_post_assets: local_post_assets::LocalPostAssets,
     pub(crate) scene_lut: SceneLut,
     pub(crate) scene_dirt: SceneDirt,
+    pub(crate) cloud_thickness: cloud_thickness::CloudThicknessMap,
     /// Кастомные параметры проекта (42a): layout surface/material —
     /// проектная настройка, читается кодогеном и параметр-буфером кадра.
     pub custom_params: CustomParamsLayout,
@@ -4579,6 +4581,7 @@ pub struct WorldSnapshot {
     pub post: PostSettingsSnapshot,
     pub(crate) scene_lut: SceneLut,
     pub(crate) scene_dirt: SceneDirt,
+    pub(crate) cloud_thickness: cloud_thickness::CloudThicknessMap,
     pub fog: graphon_render::snapshot::FogSettingsSnapshot,
     pub time_s: f32,
     /// UI-состояние мира: подмены контента в Play («Играть из стартовой»,

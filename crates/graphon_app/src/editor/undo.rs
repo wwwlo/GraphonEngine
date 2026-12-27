@@ -79,6 +79,10 @@ pub(crate) enum Command {
         before: crate::world::SkyMode,
         after: crate::world::SkyMode,
     },
+    CloudThicknessMap {
+        before: Option<crate::scene::GesRef>,
+        after: Option<crate::scene::GesRef>,
+    },
     Atmosphere {
         before: graphon_render::atmosphere::AtmosphereSnapshot,
         after: graphon_render::atmosphere::AtmosphereSnapshot,
@@ -1157,8 +1161,13 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             }
             world.touch();
         }
+        Command::CloudThicknessMap { ref before, ref after } => {
+            world.set_cloud_thickness(if undo { before } else { after }.clone());
+            world.touch();
+        }
         Command::Atmosphere { before, after } => {
             world.atmosphere = if undo { before } else { after };
+            world.sync_cloud_thickness();
             world.touch();
         }
         Command::Sun {
@@ -3411,6 +3420,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         DecalDelete { .. } => "Удаление декали".into(),
         Batch { cmds } => format!("Пачка правок ({} команд)", cmds.len()),
         SkyMode { .. } => "Источник неба".into(),
+        CloudThicknessMap { .. } => "Карта толщины облаков".into(),
         Atmosphere { .. } => "Атмосфера".into(),
         Sun { .. } => "Правка солнца".into(),
         Ambient { .. } => "Правка ambient".into(),

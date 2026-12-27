@@ -41,6 +41,7 @@ pub mod passes {
     pub mod blit;
     pub mod bloom;
     pub(crate) mod clouds;
+    pub(crate) mod cloud_thickness;
     pub mod composite_depth;
     pub mod cull;
     pub mod custom_indirect;
@@ -253,7 +254,10 @@ mod tests {
     /// общие модули (common/objects/proxies) проверяем и сами по себе.
     #[test]
     fn wgsl_shaders_parse() {
-        naga::front::wgsl::parse_str(crate::passes::atmosphere::SOURCE).unwrap();
+        for mapped in [false, true] {
+            let src = crate::passes::cloud_thickness::shader(crate::passes::atmosphere::SOURCE, mapped);
+            naga::front::wgsl::parse_str(&src).unwrap();
+        }
         for (name, raw) in [
             (
                 "cloud_density.wgsl",
@@ -276,7 +280,7 @@ mod tests {
                 include_str!("../../../shaders/cloud_trace.wgsl"),
             ),
         ] {
-            let resolved = resources::resolve_imports(raw);
+            let resolved = crate::passes::cloud_thickness::shader(raw, true);
             let module = naga::front::wgsl::parse_str(&resolved).unwrap_or_else(|e| {
                 panic!("{name}: {}\n{}", e.emit_to_string(&resolved), e.message())
             });

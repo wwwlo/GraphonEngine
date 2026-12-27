@@ -71,6 +71,13 @@ fn main() {
         ),
     )
     .unwrap();
+    // Keep the baseline cases on their original frame indices and jitter phases.
+    let effects = |renderer: &mut Renderer| {
+        run_sky_effects(&device, &queue, renderer, &target, &target_view, &dir, &reg);
+    };
+    if std::env::var_os("SKY_EFFECTS_ONLY").is_some() {
+        return effects(&mut renderer);
+    }
     let mut scene = SceneData::demo();
     scene.objects.truncate(6);
     scene.particles.clear();
@@ -253,6 +260,7 @@ fn main() {
         &dir,
         &reg,
     );
+    effects(&mut renderer);
 }
 
 fn hdr_rgb_bytes(raw: &[u8], w: u32, h: u32) -> Vec<f32> {
@@ -339,6 +347,143 @@ fn save_frame_png(
 ) {
     let out = read(device, queue, target);
     write_png(&dir.join(format!("{name}.png")), &out);
+}
+
+fn run_sky_effects(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    target: &wgpu::Texture,
+    target_view: &wgpu::TextureView,
+    dir: &std::path::Path,
+    reg: &AssetRegistry,
+) {
+    use glam::Vec3;
+    use graphon_render::atmosphere::{AuroraMode, CloudMode, CloudProfile};
+    let mut scene = SceneData::demo();
+    scene.sky_mode = SkyMode::Atmosphere;
+    scene.particles.clear();
+    scene.objects.truncate(2);
+    let roof = &mut scene.objects[1];
+    roof.mesh = "cube".into();
+    roof.pos = [0., 5., 8.];
+    roof.rot_y = 0.;
+    roof.scale = [8., 0.4, 18.];
+    let mut world = World::from_scene_in(&scene, reg);
+    world.taa_enabled = false;
+    world.auto_exposure_enabled = false;
+    world.gi_mode = GiMode::Off;
+    world.fog_enabled = false;
+    world.exposure = 1.;
+    world.sun.color = Vec3::ONE;
+    world.sun.intensity = 8.;
+    world.atmosphere.clouds.profile = CloudProfile::Reference;
+    world.atmosphere.clouds.coverage = 1.;
+    world.atmosphere.clouds.density = 8.;
+    let outside = Vec3::new(30., 2., 0.);
+    let view = Vec3::new(0., 0.36, -1.);
+    world.set_free_camera(outside, outside + view);
+    let sun = |el| graphon_app::world::sun_dir_from_angles(180., el);
+    world.sun.dir_to_light = sun(-18.);
+    let frame = |renderer: &mut Renderer, world: &mut World, name: &str| {
+        let (rgb, _, _) =
+            render_hdr_frame(device, queue, renderer, world, target, target_view, 60000.);
+        save_frame_png(device, queue, target, dir, name);
+        rgb
+    };
+    let panorama = |renderer: &Renderer| {
+        let (tex, _, (w, h)) = renderer.readback_source("atmosphere panorama").unwrap();
+        hdr_rgb_bytes(&read(device, queue, &tex), w, h)
+    };
+    let difference = |a: &[f32], b: &[f32]| roi_mad(a, b, WIDTH, HEIGHT, 0., 0., 1., 0.8);
+    let night = frame(renderer, &mut world, "night");
+    let dark = panorama(renderer);
+    for mode in [AuroraMode::Flat, AuroraMode::Volumetric] {
+        world.atmosphere.aurora.mode = mode;
+        world.time_s = 1.;
+        let first = frame(renderer, &mut world, &format!("aurora-{mode:?}"));
+        let sky = panorama(renderer);
+        assert!(mean_lum(&sky) > mean_lum(&dark) + 0.001);
+        world.time_s = 21.;
+        let next = frame(renderer, &mut world, &format!("aurora-{mode:?}-moved"));
+        let glow = difference(&night, &first);
+        let motion = difference(&first, &next);
+        println!("aurora {mode:?} HDR change {glow:.6} motion {motion:.6}");
+        assert!(glow > 0.001 && motion > 0.0001);
+        if mode == AuroraMode::Flat {
+            for clouds in [CloudMode::Dynamic2D, CloudMode::Volumetric] {
+                world.atmosphere.clouds.mode = clouds;
+                let covered = frame(renderer, &mut world, &format!("aurora-behind-{clouds:?}"));
+                let residual = difference(&night, &covered);
+                println!("aurora behind {clouds:?} HDR change {residual:.6}");
+                assert!(residual < glow * 0.6);
+            }
+            world.atmosphere.clouds.mode = CloudMode::Off;
+        }
+    }
+    // Emission has unit transmission. History must still accumulate it.
+    world.debug_view = graphon_render::DebugView::CloudHistory;
+    for profile in [CloudProfile::High, CloudProfile::Medium] {
+        world.atmosphere.clouds.profile = profile;
+        let _ = frame(renderer, &mut world, &format!("aurora-{profile:?}-reset"));
+        let history = frame(renderer, &mut world, &format!("aurora-{profile:?}-history"));
+        let weight = mean_lum(&history);
+        println!("aurora {profile:?} history {weight:.6}");
+        assert!(
+            weight > 0.01,
+            "no temporal accumulation for {profile:?} aurora"
+        );
+    }
+    world.debug_view = graphon_render::DebugView::Final;
+    world.atmosphere.clouds.profile = CloudProfile::Reference;
+    world.sun.dir_to_light = sun(18.);
+    let day = frame(renderer, &mut world, "aurora-day");
+    world.atmosphere.aurora.mode = AuroraMode::Off;
+    let clear = frame(renderer, &mut world, "rainbow-dry");
+    assert!(difference(&day, &clear) < 0.0001);
+    let mut bow = |world: &mut World, name: &str| {
+        world.atmosphere.moisture = 0.;
+        let dry = frame(renderer, world, &format!("{name}-off"));
+        let before = panorama(renderer);
+        world.atmosphere.moisture = 1.;
+        let wet = frame(renderer, world, name);
+        assert_eq!(before, panorama(renderer), "rainbow leaked into IBL");
+        let delta = difference(&dry, &wet);
+        println!("{name} HDR change {delta:.7}");
+        delta
+    };
+    let lit = bow(&mut world, "rainbow");
+    world.set_free_camera(outside, outside + world.sun.dir_to_light);
+    let toward = bow(&mut world, "rainbow-toward");
+    let inside = Vec3::new(0., 2., 0.);
+    world.set_free_camera(inside, inside + view);
+    let roof = bow(&mut world, "rainbow-roof");
+    world.set_free_camera(outside, outside + view);
+    world.atmosphere.clouds.mode = CloudMode::Dynamic2D;
+    let shadow = bow(&mut world, "rainbow-cloud-shadow");
+    world.atmosphere.clouds.coverage = 0.;
+    let restored = bow(&mut world, "rainbow-restored");
+    assert!(lit > 0.001 && toward < 0.0001 && restored > lit * 0.95);
+    assert!(roof < lit * 0.01 && shadow < lit * 0.01);
+
+    // Replacing the solar atlas must also rebind the spatial fog apply group.
+    // Keep the spatial adapter active, but isolate solar visibility from
+    // changing froxel jitter and the previous camera's two-frame reconstruction.
+    world.fog_enabled = true;
+    world.fog.density = 0.;
+    world.shadows.cascade_size = 512;
+    let settings = &mut world.shadows.dithering;
+    settings.complementary_alpha = true;
+    settings.camera_two_frame = true;
+    settings.full_coverage = true;
+    settings.temporal = false;
+    settings.spatial = true;
+    settings.atrous_iterations = 1;
+    let outside_fog = bow(&mut world, "rainbow-spatial");
+    world.shadows.cascade_size = 1024;
+    world.set_free_camera(inside, inside + view);
+    let inside_fog = bow(&mut world, "rainbow-spatial-roof");
+    assert!(outside_fog > 0.0001 && inside_fog < outside_fog * 0.01);
 }
 
 fn run_volumetric_stage4(

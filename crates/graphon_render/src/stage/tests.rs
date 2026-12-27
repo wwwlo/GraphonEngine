@@ -491,6 +491,7 @@ mod pt_scene_tests {
             fog: crate::snapshot::FogSettingsSnapshot::default(),
             fog_noise: None,
             fog_heightmap: None,
+            cloud_thickness_map: None,
             surface_graphs: Vec::new(),
             post_graphs: Vec::new(),
             local_post: Default::default(),

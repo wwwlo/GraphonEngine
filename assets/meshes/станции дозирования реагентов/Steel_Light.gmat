@@ -1,0 +1,5 @@
+version: 2
+name: "Steel_Light"
+albedo: [0.43000, 0.49000, 0.49000]
+metalness: 0.610
+roughness: 0.390

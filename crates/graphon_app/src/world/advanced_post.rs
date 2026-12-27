@@ -8,7 +8,7 @@ use graphon_render::lut3d::{CubeLut, MAX_CUBE_BYTES};
 use std::{io::Read, path::Path, sync::Arc};
 mod dirt;
 pub(crate) use dirt::SceneDirt;
-pub(super) use dirt::read_mask;
+pub(super) use dirt::{read_mask, read_mask_pixels};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SceneLut {

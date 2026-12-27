@@ -270,6 +270,7 @@ impl World {
             crate::asset_ids::ASSETS_ROOT,
         ));
         self.refresh_sky_after_rescan(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
+        self.reload_cloud_thickness_in(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
         self.refresh_camera_post_assets();
         self.sync_local_post_inputs_in(std::path::Path::new(crate::asset_ids::ASSETS_ROOT),Some("*"));
         self.reload_scene_lut();
@@ -304,6 +305,7 @@ impl World {
             self.reload_selected_lut_if_changed(root, rel);
             return Ok(());
         }
+        self.reload_cloud_thickness_if_changed(root, rel);
         self.reload_selected_dirt_if_changed(root,rel);
         let shader = rel.ends_with(".gsg") || rel.ends_with(".wgsl");
         let previous = shader

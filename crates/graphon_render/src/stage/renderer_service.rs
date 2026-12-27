@@ -1700,6 +1700,7 @@ impl Renderer {
             fog: crate::snapshot::FogSettingsSnapshot::default(),
             fog_noise: None,
             fog_heightmap: None,
+            cloud_thickness_map: None,
             surface_graphs: vec![crate::snapshot::SgFrameGraph {
                 uid,
                 graph: graph.clone(),

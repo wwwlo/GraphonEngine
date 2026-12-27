@@ -169,7 +169,7 @@ pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPla
         // Транзитивно: что ещё нужно этому файлу (материалы → текстуры,
         // .geb → звуки, инстансы → префабы и т.д.).
         for dep in index.uses_of(&rel) {
-            if let Some(&also_cooked)=index.dirt_masks.get(&rel).and_then(|m|m.get(dep)) {
+            if let Some(&also_cooked)=index.raw_mask_sources.get(&rel).and_then(|m|m.get(dep)) {
                 // Raw source is required only on this edge. An unrelated scene's mask
                 // must not cause another texture source to ship with a player.
                 add_mask_source(assets_root,dep,&mut plan,&mut files);
@@ -192,7 +192,7 @@ fn add_mask_source(root:&Path,rel:&str,plan:&mut BuildPlan,files:&mut BTreeSet<S
         let safe=path.canonicalize().ok().zip(trusted.as_ref())
             .is_some_and(|(file,root)|file.starts_with(root) && file.is_file());
         if safe { add_file(plan,files,path,dst); }
-        else {plan.warnings.push(format!("{dst}: нет доступного файла маски Lens Dirt")); }
+        else {plan.warnings.push(format!("{dst}: нет доступного файла маски")); }
     }
 }
 

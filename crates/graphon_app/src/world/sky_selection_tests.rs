@@ -171,6 +171,40 @@ fn atmosphere_roundtrip_and_stop() {
 }
 
 #[test]
+fn sky_effects_roundtrip_and_stop() {
+    use graphon_render::atmosphere::{AuroraMode, CloudMode};
+    let mut scene = SceneData::demo();
+    scene.sky_mode = SkyMode::Atmosphere;
+    scene.atmosphere.clouds.mode = CloudMode::Dynamic2D;
+    let legacy = scene.to_ges_string(None).unwrap();
+    assert!(!legacy.contains("aurora:") && !legacy.contains("moisture:"));
+    let back = SceneData::from_ges_str(&legacy, &AssetRegistry::empty()).unwrap();
+    assert_eq!(back.atmosphere, scene.atmosphere);
+    scene.atmosphere.aurora.mode = AuroraMode::Volumetric;
+    scene.atmosphere.aurora.color = [0.2, 0.6, 0.4];
+    scene.atmosphere.aurora.speed_mps = -225.;
+    scene.atmosphere.aurora.height_m = 94000.;
+    scene.atmosphere.aurora.intensity = 2.5;
+    scene.atmosphere.moisture = 0.72;
+    let mut world = World::from_scene(&scene);
+    let snap = world.snapshot();
+    world.atmosphere = Default::default();
+    world.restore(snap);
+    assert_eq!(
+        selected(&world).atmosphere(),
+        Some(scene.atmosphere.resolved())
+    );
+    let text = SceneData::from_world(&world).to_ges_string(None).unwrap();
+    let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+    assert_eq!(back.atmosphere, scene.atmosphere);
+    world.atmosphere.aurora.mode = AuroraMode::Off;
+    assert_eq!(
+        selected(&world).atmosphere().unwrap().clouds.mode,
+        CloudMode::Dynamic2D
+    );
+}
+
+#[test]
 fn volumetric_clouds_serde_and_defaults() {
     use graphon_render::atmosphere::{CloudMode, CloudProfile};
     let mut scene = SceneData::demo();

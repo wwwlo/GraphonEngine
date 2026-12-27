@@ -80,17 +80,7 @@ impl AdvancedPost {
             .into_iter()
             .flatten()
         {
-            if asset.uid != 0 {
-                if let Some(path) = reg.path_of(asset.uid) {
-                    asset.path = path.into();
-                }
-            } else {
-                let rel = asset.path.strip_prefix("assets/").unwrap_or(&asset.path);
-                if let Some(uid) = reg.uid_of(rel) {
-                    asset.uid = uid;
-                    asset.path = rel.into();
-                }
-            }
+            asset.refresh_asset_identity(reg);
         }
         state
     }

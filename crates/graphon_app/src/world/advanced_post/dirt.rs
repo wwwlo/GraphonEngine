@@ -19,6 +19,16 @@ pub(crate) fn read_mask(
     uid: u64,
     registry: &asset_ids::AssetRegistry,
 ) -> Result<LensDirtMask, String> {
+    let (w, h, pixels) = read_mask_pixels(root, rel, uid, registry)?;
+    LensDirtMask::from_luma8(w, h, pixels)
+}
+
+pub(crate) fn read_mask_pixels(
+    root: &Path,
+    rel: &str,
+    uid: u64,
+    registry: &asset_ids::AssetRegistry,
+) -> Result<(u32, u32, Vec<u8>), String> {
     let rel = crate::scene::dirt_rel(rel).ok_or("Маска должна быть PNG или JPEG внутри assets")?;
     let bytes = read_asset(
         root,
@@ -54,7 +64,7 @@ pub(crate) fn read_mask(
         }
         let pixels = decoder.decode().map_err(|e| e.to_string())?;
         if pixels.len() == (w * h) as usize {
-            return LensDirtMask::from_luma8(w, h, pixels);
+            return Ok((w, h, pixels));
         }
         image::DynamicImage::ImageRgb8(
             image::RgbImage::from_raw(w, h, pixels).ok_or("Некорректный размер JPEG")?,
@@ -62,7 +72,7 @@ pub(crate) fn read_mask(
     };
     // A data mask: use source RGB luminance codes; alpha does not change illumination.
     let gray = image.into_luma8();
-    LensDirtMask::from_luma8(gray.width(), gray.height(), gray.into_raw())
+    Ok((gray.width(), gray.height(), gray.into_raw()))
 }
 
 impl World {

@@ -1571,6 +1571,7 @@ impl World {
             // far->near). Потребители фильтруют по shader == 0 / != 0.
             fog_volumes,
             fog: self.fog.clone(),
+            cloud_thickness_map: self.cloud_thickness_snapshot(),
             fog_noise: self.fog_noise.as_ref().map(|n| {
                 graphon_render::snapshot::FogNoiseSnapshot {
                     key: n.key,

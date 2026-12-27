@@ -1,0 +1,5 @@
+version: 2
+name: "Steel_Dark"
+albedo: [0.07500, 0.09500, 0.11000]
+metalness: 0.700
+roughness: 0.470

@@ -1,4 +1,5 @@
 //! Compute work recorded at the head of sky_bake, before IBL and probe capture.
+use super::cloud_thickness::{Consumer, GpuMap, Variant};
 use crate::resources::{SKY_BAKE_HEIGHT, SKY_BAKE_WIDTH};
 use crate::stage::FrameContext;
 use wgpu::*;
@@ -6,19 +7,25 @@ use wgpu::*;
 pub(crate) const SOURCE: &str = concat!(
     include_str!("../../../../shaders/atmosphere.wgsl"),
     "\n",
+    include_str!("../../../../shaders/aurora.wgsl"),
     include_str!("../../../../shaders/cloud_layer.wgsl")
 );
-pub(crate) type Inputs = [[f32; 4]; 8];
+pub(crate) type Inputs = [[f32; 4]; 10];
 
 struct Kernel {
     pipeline: ComputePipeline,
     group: BindGroup,
     size: [u32; 3],
+    thickness: Option<Variant>,
 }
 impl Kernel {
-    fn run(&self, encoder: &mut CommandEncoder) {
+    fn run(&self, encoder: &mut CommandEncoder, map: Option<&GpuMap>) {
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor::default());
-        pass.set_pipeline(&self.pipeline);
+        if let Some(variant) = &self.thickness {
+            variant.bind(&mut pass, &self.pipeline, map);
+        } else {
+            pass.set_pipeline(&self.pipeline);
+        }
         pass.set_bind_group(0, &self.group, &[]);
         pass.dispatch_workgroups(
             self.size[0].div_ceil(8),
@@ -86,7 +93,7 @@ pub(crate) fn aerial_layout(d: &Device) -> BindGroupLayout {
         ty: BindingType::Buffer {
             ty: BufferBindingType::Uniform,
             has_dynamic_offset: false,
-            min_binding_size: BufferSize::new(32),
+            min_binding_size: BufferSize::new(64),
         },
         count: None,
     });
@@ -175,7 +182,7 @@ pub(crate) fn neutral(d: &Device, pipeline: &RenderPipeline) -> BindGroup {
             view_formats: &[],
         })
         .create_view(&Default::default());
-    let zero_params = uniform_zeroed(d, "neutral cloud fog", 32);
+    let zero_params = uniform_zeroed(d, "neutral cloud fog", 64);
     aerial_group(
         d,
         pipeline,
@@ -217,7 +224,7 @@ pub(crate) struct Atmosphere {
     t_view: TextureView,
     fog_cloud_buf: Buffer,
     dummy_cloud: TextureView,
-    last_fog_cloud: Option<[[f32; 4]; 2]>,
+    last_fog_cloud: Option<[[f32; 4]; 4]>,
     pending: Inputs,
     committed: Option<Inputs>,
 }
@@ -225,7 +232,7 @@ impl Atmosphere {
     pub(crate) fn new(d: &Device, target: &TextureView, fog: &RenderPipeline) -> Self {
         let module = d.create_shader_module(ShaderModuleDescriptor {
             label: Some("atmosphere"),
-            source: ShaderSource::Wgsl(SOURCE.into()),
+            source: ShaderSource::Wgsl(super::cloud_thickness::shader(SOURCE, false).into()),
         });
         let uniform = d.create_buffer(&BufferDescriptor {
             label: Some("atmosphere inputs"),
@@ -245,14 +252,20 @@ impl Atmosphere {
         let l = table(d, "air radiance", size, true);
         let t = table(d, "air transmission", size, true);
         let kernel = |name: &str, size, views: &[(u32, &TextureView)]| {
-            let pipeline = d.create_compute_pipeline(&ComputePipelineDescriptor {
-                label: Some(name),
-                layout: None,
-                module: &module,
-                entry_point: Some(name),
-                compilation_options: Default::default(),
-                cache: None,
-            });
+            let (pipeline, thickness) = if name == "panorama" {
+                let (pipeline, variant) = Variant::new(d, Consumer::Panorama);
+                (pipeline, Some(variant))
+            } else {
+                let pipeline = d.create_compute_pipeline(&ComputePipelineDescriptor {
+                    label: Some(name),
+                    layout: None,
+                    module: &module,
+                    entry_point: Some(name),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
+                (pipeline, None)
+            };
             let mut entries = vec![BindGroupEntry {
                 binding: 0,
                 resource: uniform.as_entire_binding(),
@@ -275,6 +288,7 @@ impl Atmosphere {
                 entries: &entries,
             });
             Kernel {
+                thickness,
                 pipeline,
                 group,
                 size,
@@ -307,7 +321,7 @@ impl Atmosphere {
                 ],
             ),
         ];
-        let fog_cloud_buf = uniform_zeroed(d, "atmosphere cloud fog params", 32);
+        let fog_cloud_buf = uniform_zeroed(d, "atmosphere cloud fog params", 64);
         let dummy_cloud = neutral_cloud_placeholder(d);
         let group = aerial_group(
             d,
@@ -330,12 +344,13 @@ impl Atmosphere {
             t_view: t,
             fog_cloud_buf,
             dummy_cloud,
-            last_fog_cloud: Some([[0.0; 4]; 2]),
+            last_fog_cloud: Some([[0.0; 4]; 4]),
             pending: Default::default(),
             committed: None,
         }
     }
-    pub(crate) fn prepare(&mut self, q: &Queue, inputs: Inputs) {
+    pub(crate) fn prepare(&mut self, q: &Queue, inputs: Inputs, d: &Device, map: Option<&GpuMap>) {
+        self.kernels[4].thickness.as_mut().unwrap().prepare(d, map);
         self.pending = inputs;
         if self.committed != Some(inputs) {
             q.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&inputs));
@@ -363,15 +378,20 @@ impl Atmosphere {
     pub(crate) fn write_fog_cloud(
         &mut self,
         q: &Queue,
-        base_m: f32,
-        thick_m: f32,
-        sea_level_m: f32,
+        air: crate::atmosphere::AtmosphereSnapshot,
         active: bool,
-        max_dist_m: f32,
     ) {
+        let (base, thickness, limit) = air.volume();
         let data = [
-            [base_m, thick_m, sea_level_m, if active { 1.0 } else { 0.0 }],
-            [max_dist_m, 0.0, 0.0, 0.0],
+            [
+                base,
+                thickness,
+                air.sea_level_m,
+                if active { 1.0 } else { 0.0 },
+            ],
+            [limit, air.moisture, 0., 0.],
+            self.pending[8],
+            self.pending[9],
         ];
         if self.last_fog_cloud != Some(data) {
             q.write_buffer(&self.fog_cloud_buf, 0, bytemuck::bytes_of(&data));
@@ -395,16 +415,17 @@ pub(super) fn bake(ctx: &mut FrameContext) {
         return;
     }
     if a.committed.is_none_or(|old| old[0] != a.pending[0]) {
-        a.kernels[0].run(ctx.encoder);
-        a.kernels[1].run(ctx.encoder);
+        a.kernels[0].run(ctx.encoder, None);
+        a.kernels[1].run(ctx.encoder, None);
     }
     if a.committed.is_none_or(|old| old[..4] != a.pending[..4]) {
-        a.kernels[2].run(ctx.encoder);
-        a.kernels[3].run(ctx.encoder);
+        a.kernels[2].run(ctx.encoder, None);
+        a.kernels[3].run(ctx.encoder, None);
     }
+    let map = ctx.resources.cloud_thickness.as_ref();
     if let Some(clouds) = &ctx.resources.clouds {
-        clouds.panorama(ctx.encoder);
+        clouds.panorama(ctx.encoder, map);
     }
-    a.kernels[4].run(ctx.encoder);
+    a.kernels[4].run(ctx.encoder, map.filter(|_| a.pending[5][3] < 2.5));
     ctx.side_effects.sky_bake_hash = Some(ctx.resources.sky_plan.key);
 }

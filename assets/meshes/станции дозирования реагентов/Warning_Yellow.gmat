@@ -1,0 +1,5 @@
+version: 2
+name: "Warning_Yellow"
+albedo: [0.99000, 0.73000, 0.12000]
+metalness: 0.180
+roughness: 0.530

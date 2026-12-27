@@ -1406,6 +1406,7 @@ impl FrameResources {
             brdf_lut_ready: false,
             sky_bake_hash: None,
             atmosphere: None,
+            cloud_thickness: None,
             clouds: None,
             cloud_shadow: None,
             neutral_air,

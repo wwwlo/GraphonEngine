@@ -4,6 +4,7 @@ use super::*;
 struct History {
     air: crate::atmosphere::AtmosphereSnapshot,
     scene: u64,
+    thickness: Option<(u64, u32, u32)>,
     time: f32,
     eye: Vec3,
     forward: Vec3,
@@ -15,6 +16,7 @@ struct History {
 impl History {
     fn accepts(self, old: Self) -> bool {
         self.scene == old.scene
+            && self.thickness == old.thickness
             && self.dims == old.dims
             && self.air == old.air
             && self.eye.distance(old.eye) < 100.
@@ -108,9 +110,16 @@ impl Resolve {
     }
     pub fn prepare(&mut self, q: &Queue, s: &RenderSnapshot, u: &CloudTraceUniform) {
         let cam = &s.camera;
+        let thickness = crate::passes::cloud_thickness::identity(s);
+        let mut air = s.sky_source.atmosphere().unwrap();
+        if thickness.is_none() {
+            // An unassigned map has no scale and must not discard cloud history.
+            air.clouds.thickness_map_scale_m = 0.;
+        }
         let cur = History {
-            air: s.sky_source.atmosphere().unwrap(),
+            air,
             scene: s.scene_serial,
+            thickness,
             time: s.time_s,
             eye: cam.position,
             forward: cam.inv_view.z_axis.truncate(),
@@ -121,8 +130,19 @@ impl Resolve {
         };
         let prev = self.committed.unwrap_or(cur);
         let valid = !s.reset_history && self.committed.is_some() && cur.accepts(prev);
-        let wind = cur.air.clouds.wind_mps;
-        let dt = if valid { cur.time - prev.time } else { 0. };
+        let dt = if !valid {
+            0.
+        } else if u.aspect_ortho[2] > 0. {
+            // Aurora and panorama advance together in quarter-second steps.
+            ((cur.time * 4.).floor() - (prev.time * 4.).floor()) * 0.25
+        } else {
+            cur.time - prev.time
+        };
+        let wind = if u.aspect_ortho[2] > 0. {
+            [cur.air.aurora.speed_mps, 0.]
+        } else {
+            cur.air.clouds.wind_mps
+        };
         let data = Uniform {
             cam: u.camera_pos,
             clip: [cam.near, cam.far, u.aspect_ortho[0], u.aspect_ortho[1]],
@@ -160,6 +180,7 @@ fn cloud_history_reset() {
     let h = History {
         air: Default::default(),
         scene: 1,
+        thickness: None,
         time: 2.,
         eye: Vec3::ZERO,
         forward: Vec3::Z,

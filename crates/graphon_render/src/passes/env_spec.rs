@@ -85,9 +85,20 @@ impl SkyPlan {
         if let Some(air) = s.sky_source.atmosphere() {
             let inputs = air.capture_inputs(s,r.pt_cloud_time);
             if inputs[5][3]>0. {
+                if let Some(key) = crate::passes::cloud_thickness::identity(s) {
+                    key.hash(&mut h);
+                    air.clouds.thickness_map_scale_m.to_bits().hash(&mut h);
+                }
                 air.sea_level_m.to_bits().hash(&mut h);
                 if inputs[5][3]>1. { air.clouds.wind_mps.map(f32::to_bits).hash(&mut h); }
                 if inputs[5][3]>2. { air.clouds.seed.hash(&mut h); }
+            }
+            if inputs[8][3] > 0. {
+                inputs[8].map(f32::to_bits).hash(&mut h);
+                air.aurora.height_m.to_bits().hash(&mut h);
+                air.aurora.speed_mps.to_bits().hash(&mut h);
+                air.sea_level_m.to_bits().hash(&mut h);
+                inputs[9].map(f32::to_bits).hash(&mut temporal);
             }
             // The camera and advection change the bake, not the authored source.
             inputs[0].map(f32::to_bits).hash(&mut h);

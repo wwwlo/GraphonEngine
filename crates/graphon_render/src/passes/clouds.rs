@@ -3,6 +3,7 @@
 
 use crate::atmosphere::CloudMode;
 use crate::passes::atmosphere::Atmosphere;
+use super::cloud_thickness::{Consumer, GpuMap, Variant};
 use crate::snapshot::RenderSnapshot;
 use crate::stage::FrameContext;
 use glam::Vec3;
@@ -15,7 +16,10 @@ const WORKGROUP_SIZE: u32 = 8;
 
 pub(crate) fn volumetric_active(s: &RenderSnapshot) -> bool {
     s.sky_source.atmosphere().is_some_and(|a| {
-        a.clouds.mode == CloudMode::Volumetric && a.clouds.coverage > 0.0 && a.clouds.density > 0.0
+        (a.clouds.mode == CloudMode::Volumetric
+            && a.clouds.coverage > 0.0
+            && a.clouds.density > 0.0)
+            || a.parameters(s)[8][3] == 2.
     })
 }
 
@@ -79,17 +83,29 @@ pub(crate) fn make_trace_uniform(
     } else {
         0.0
     };
+    let (base, thickness, limit) = a.volume();
+    let inputs = a.parameters(s);
+    let aurora = inputs[8][3] == 2.;
     CloudTraceUniform {
-        shape0: [c.coverage, c.density, c.base_m, c.thickness_m],
-        shape1: [
-            c.scale_m,
-            (c.seed & 0x00FF_FFFF) as f32,
-            wind_t * c.wind_mps[0],
-            wind_t * c.wind_mps[1],
-        ],
-        params2: [a.sea_level_m, MAX_CLOUD_DIST_M, cam.near, cam.far],
+        shape0: [c.coverage, c.density, base, thickness],
+        shape1: if aurora {
+            [inputs[8][0], inputs[8][1], inputs[8][2], inputs[9][3]]
+        } else {
+            [
+                c.scale_m,
+                (c.seed & 0x00FF_FFFF) as f32,
+                wind_t * c.wind_mps[0],
+                wind_t * c.wind_mps[1],
+            ]
+        },
+        params2: [a.sea_level_m, limit, cam.near, cam.far],
         camera_pos: [cam.position.x, cam.position.y, cam.position.z, tan_y],
-        aspect_ortho: [aspect, if ortho { 1.0 } else { 0.0 }, 0.0, 0.0],
+        aspect_ortho: [
+            aspect,
+            if ortho { 1.0 } else { 0.0 },
+            u32::from(aurora) as f32,
+            inputs[7][3],
+        ],
         sun_dir: [sun_dir.x, sun_dir.y, sun_dir.z, intensity],
         sun_col: [col.x, col.y, col.z, 0.0],
         jitter: [
@@ -190,6 +206,7 @@ pub(crate) struct Clouds {
     noise_group: BindGroup,
     noise_pipelines: [ComputePipeline; 2],
     trace_pipeline: ComputePipeline,
+    thickness_variant: Variant,
     pub(crate) trace_group: BindGroup,
     pub(crate) pending_uniform: CloudTraceUniform,
     committed_uniform: Option<CloudTraceUniform>,
@@ -331,11 +348,7 @@ impl Clouds {
             ..Default::default()
         });
 
-        let trace_pipeline = compute(
-            d,
-            "cs_cloud_trace",
-            include_str!("../../../../shaders/cloud_trace.wgsl"),
-        );
+        let (trace_pipeline, thickness_variant) = Variant::new(d, Consumer::Trace);
         let target = |format| {
             storage_tex(d, "cloud trace", [size.0, size.1, 1], format, false)
                 .create_view(&Default::default())
@@ -397,6 +410,7 @@ impl Clouds {
             noise_group,
             noise_pipelines,
             trace_pipeline,
+            thickness_variant,
             trace_group,
             pending_uniform: bytemuck::Zeroable::zeroed(),
             committed_uniform: None,
@@ -405,9 +419,13 @@ impl Clouds {
         }
     }
 
-    pub(super) fn panorama(&self, encoder: &mut CommandEncoder) {
+    pub(crate) fn prepare_thickness(&mut self, device: &Device, map: Option<&GpuMap>) {
+        self.thickness_variant.prepare(device, map);
+    }
+
+    pub(super) fn panorama(&self, encoder: &mut CommandEncoder, map: Option<&GpuMap>) {
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor::default());
-        pass.set_pipeline(&self.trace_pipeline);
+        self.thickness_variant.bind(&mut pass, &self.trace_pipeline, map);
         for (_, group) in &self.capture {
             pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(64, 32, 1);
@@ -428,8 +446,13 @@ impl Clouds {
             capture.dims = [512, 256, 512, 256];
             capture.steps = [24, 4, 0, 2];
             capture.jitter = [0.5, 0.5, 0., 0.];
-            capture.shape1[2] = inputs[7][1] + wind[0] * dt;
-            capture.shape1[3] = inputs[7][2] + wind[1] * dt;
+            if inputs[8][3] == 2. {
+                capture.shape1[3] = inputs[9][3];
+                capture.jitter[2] = dt;
+            } else {
+                capture.shape1[2] = inputs[7][1] + wind[0] * dt;
+                capture.shape1[3] = inputs[7][2] + wind[1] * dt;
+            }
             q.write_buffer(uniform, 0, bytemuck::bytes_of(&capture));
         }
         self.pending_uniform = u;
@@ -437,7 +460,7 @@ impl Clouds {
         if self.committed_uniform != Some(u) {
             q.write_buffer(&self.trace_uniform, 0, bytemuck::bytes_of(&u));
         }
-        if self.committed_seed != Some(seed) {
+        if u.aspect_ortho[2] == 0. && self.committed_seed != Some(seed) {
             let noise_data = [seed, 0u32, 0u32, 0u32];
             q.write_buffer(&self.noise_uniform, 0, bytemuck::bytes_of(&noise_data));
         }
@@ -446,7 +469,10 @@ impl Clouds {
     pub(crate) fn commit_trace(&mut self) {
         self.resolve.commit();
         self.committed_uniform = Some(self.pending_uniform);
-        self.committed_seed = Some(self.pending_seed);
+        // Emissive traces skip the shadow stage and its noise generation.
+        if self.pending_uniform.aspect_ortho[2] == 0. {
+            self.committed_seed = Some(self.pending_seed);
+        }
     }
 
     pub(crate) fn invalidate(&mut self) {
@@ -468,6 +494,7 @@ pub(crate) fn shadow_texture(d: &Device) -> TextureView {
 }
 pub(crate) struct Shadow {
     pipe: ComputePipeline,
+    variant: Variant,
     group: BindGroup,
     uniform: Buffer,
     source: Option<TextureView>,
@@ -479,6 +506,7 @@ impl Shadow {
         q: &Queue,
         s: &RenderSnapshot,
         clouds: Option<&Clouds>,
+        map: Option<&GpuMap>,
         target: &TextureView,
     ) {
         let Some(air) = s.sky_source.atmosphere() else {
@@ -492,11 +520,7 @@ impl Shadow {
             .as_ref()
             .is_none_or(|v| v.source.as_ref() != clouds.map(|c| &c.shape_view))
         {
-            let pipe = compute(
-                d,
-                "cs_cloud_shadow",
-                include_str!("../../../../shaders/cloud_shadow.wgsl"),
-            );
+            let (pipe, variant) = Variant::new(d, Consumer::Shadow);
             let uniform = uniform_buffer::<[[f32; 4]; 5]>(d, "cloud shadow");
             let placeholder = |volume| {
                 storage_tex(
@@ -537,11 +561,13 @@ impl Shadow {
             );
             *slot = Some(Self {
                 pipe,
+                variant,
                 group,
                 uniform,
                 source: clouds.map(|_| shape),
             });
         }
+        slot.as_mut().unwrap().variant.prepare(d, map);
         let u = make_trace_uniform(s, (1, 1), (1, 1), None, [0.5; 2], false, 0., false);
         q.write_buffer(
             &slot.as_ref().unwrap().uniform,
@@ -549,7 +575,7 @@ impl Shadow {
             bytemuck::bytes_of(&[
                 u.shape0,
                 u.shape1,
-                [air.sea_level_m, kind, 0., 0.],
+                [air.sea_level_m, kind, u.aspect_ortho[3], 0.],
                 u.camera_pos,
                 u.sun_dir,
             ]),
@@ -594,7 +620,7 @@ pub fn run_shadow(ctx: &mut FrameContext) {
         label: Some("cloud shadow"),
         timestamp_writes,
     });
-    pass.set_pipeline(&shadow.pipe);
+    shadow.variant.bind(&mut pass, &shadow.pipe, ctx.resources.cloud_thickness.as_ref());
     pass.set_bind_group(0, &shadow.group, &[]);
     pass.dispatch_workgroups(128, 128, 1);
 }
@@ -614,7 +640,7 @@ pub fn run_trace(ctx: &mut FrameContext) {
         label: Some("cloud trace"),
         timestamp_writes: stamp,
     });
-    pass.set_pipeline(&c.trace_pipeline);
+    c.thickness_variant.bind(&mut pass, &c.trace_pipeline, ctx.resources.cloud_thickness.as_ref());
     pass.set_bind_group(0, &c.trace_group, &[]);
     pass.dispatch_workgroups(
         c.size.0.div_ceil(WORKGROUP_SIZE),

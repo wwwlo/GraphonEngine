@@ -1,0 +1,6 @@
+version: 2
+name: "Label_White"
+albedo: [0.86000, 0.96000, 0.94000]
+metalness: 0.000
+roughness: 0.780
+emissive: 0.65

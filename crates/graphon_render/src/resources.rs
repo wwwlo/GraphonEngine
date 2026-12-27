@@ -70,6 +70,7 @@ pub(crate) use native_material_shader::image_offset;
 use native_material_shader::{native_material_source, NativeMaterialPass};
 pub(crate) mod fog_spatial;
 mod frame_init;
+pub(crate) use frame_init::upload_fog_tex as upload_r8_map;
 mod frame_types;
 mod getters;
 pub use getters::MaterialTextureMemory;
@@ -251,6 +252,11 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
     (
         "cloud_shadow_lib.wgsl",
         include_str!("../../../shaders/cloud_shadow_lib.wgsl"),
+    ),
+    ("aurora.wgsl", include_str!("../../../shaders/aurora.wgsl")),
+    (
+        "rainbow.wgsl",
+        include_str!("../../../shaders/rainbow.wgsl"),
     ),
     (
         "cloud_density.wgsl",

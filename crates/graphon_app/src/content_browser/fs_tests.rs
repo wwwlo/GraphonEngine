@@ -1541,3 +1541,138 @@ fn local_post_two_masks_build_copy_rename_and_roundtrip_uid_references() {
     rename_entry_in(root,&index,"dest/pack","moved",&[]).unwrap();
     check(from(&root.join("dest/moved/zones.ges")),"dest/moved",false);
 }
+
+#[test]
+fn cloud_thickness_map_lifecycle_and_packaged_player() {
+    use crate::{
+        project::ProjectSettings,
+        scene::{GesRef, SceneData},
+        world::{SkyMode, World},
+    };
+    use graphon_render::atmosphere::{AuroraMode, CloudMode};
+    let temp = TempRoot::new("cloud_mask");
+    let root = &temp.0;
+    let path = root.join("cloud.png");
+    let write = |path: &std::path::Path, width, height, pixels| {
+        image::GrayImage::from_raw(width, height, pixels)
+            .unwrap()
+            .save(path)
+            .unwrap()
+    };
+    write(&path, 2, 1, vec![0, 255]);
+    let uid = asset_ids::ensure_uid(&path, MetaKind::Texture).unwrap();
+    let reg = asset_ids::AssetRegistry::scan_read_only(root);
+    let mut scene = SceneData::empty();
+    scene.sky_mode = SkyMode::Atmosphere;
+    scene.cloud_thickness_map = Some(GesRef {
+        uid,
+        path: "cloud.png".into(),
+    });
+    scene.atmosphere.clouds.thickness_map_scale_m = 781.;
+    let scene_file = root.join("view.ges");
+    scene.save_ges(scene_file.to_str().unwrap(), None).unwrap();
+    let mut world = World::from_scene_in(&scene, &reg);
+    let snap = |w: &World| w.extract(1., 60., 0.1, 100.).cloud_thickness_map;
+    assert!(snap(&world).is_none());
+    assert!(
+        world.cloud_thickness.error.is_none(),
+        "disabled asset not decoded"
+    );
+    world.atmosphere.clouds.mode = CloudMode::Static;
+    world.reload_cloud_thickness_in(root);
+    let first = snap(&world).unwrap();
+    assert_eq!(&first.gray8[..], &[0, 255]);
+    assert!(std::sync::Arc::ptr_eq(
+        &first.gray8,
+        &snap(&world).unwrap().gray8
+    ));
+    write(&path, 1, 2, vec![0, 255]);
+    world.reload_cloud_thickness_if_changed(root, "other.png");
+    assert_eq!(snap(&world).unwrap().key, first.key);
+    world.reload_cloud_thickness_if_changed(root, "cloud.png");
+    let rotated = snap(&world).unwrap();
+    assert_eq!((rotated.width, rotated.height), (1, 2));
+    assert_ne!(rotated.key, first.key);
+    write(&path, 1, 2, vec![35, 194]);
+    world.reload_cloud_thickness_if_changed(root, "cloud.png");
+    assert_ne!(rotated.key, snap(&world).unwrap().key);
+    // Loss/corruption clears old pixels; the authored reference remains repairable.
+    std::fs::write(&path, b"bad png").unwrap();
+    let _ = world.reimport_asset_in(root, "cloud.png");
+    assert!(snap(&world).is_none() && world.cloud_thickness.error.is_some());
+    write(&path, 1, 2, vec![35, 194]);
+    world.reload_cloud_thickness_if_changed(root, "cloud.png");
+    assert_eq!(&snap(&world).unwrap().gray8[..], &[35, 194]);
+    world.atmosphere.aurora.mode = AuroraMode::Volumetric;
+    world.sync_cloud_thickness_in(root);
+    assert!(snap(&world).is_none());
+    let saved = SceneData::from_world(&world);
+    assert_eq!(saved.cloud_thickness_map, scene.cloud_thickness_map);
+    assert_eq!(saved.atmosphere.clouds.thickness_map_scale_m, 781.);
+    world.atmosphere.aurora.mode = AuroraMode::Off;
+    world.atmosphere.clouds.coverage = 0.;
+    world.sync_cloud_thickness_in(root);
+    assert!(snap(&world).is_none());
+    world.atmosphere.clouds.coverage = 1.;
+    world.atmosphere.clouds.density = 0.;
+    world.sync_cloud_thickness_in(root);
+    assert!(snap(&world).is_none());
+    world.atmosphere.clouds.density = 1.;
+    world.sync_cloud_thickness_in(root);
+    assert!(snap(&world).is_some());
+    let new = root.join("moved.png");
+    std::fs::rename(&path, &new).unwrap();
+    std::fs::rename(
+        asset_ids::meta_path_of(&path),
+        asset_ids::meta_path_of(&new),
+    )
+    .unwrap();
+    world.assets = asset_ids::AssetRegistry::scan_read_only(root);
+    world.reload_cloud_thickness_in(root);
+    assert_eq!(
+        world.cloud_thickness.selected.as_ref().unwrap().path,
+        "moved.png"
+    );
+    assert_eq!(&snap(&world).unwrap().gray8[..], &[35, 194]);
+    let project = ProjectSettings {
+        scenes: vec![GesRef {
+            uid: 0,
+            path: "view.ges".into(),
+        }],
+        ..Default::default()
+    };
+    let build = crate::build::collect::collect(&project, root).unwrap();
+    assert!(build.contains_dst("moved.png") && build.contains_dst("moved.png.meta"));
+    let packaged = TempRoot::new("cloud_mask_player");
+    let project_src = packaged.0.join("project.gproj");
+    project.save(&project_src).unwrap();
+    let out = packaged.0.join("build");
+    crate::build::package::package(
+        &build,
+        &project_src,
+        &packaged.0.join("no-audio.dll"),
+        &out,
+        "qa",
+        &Default::default(),
+    )
+    .unwrap();
+    let data = out.join("data");
+    let assets = data.join("assets");
+    assert!(!assets.join("moved.png.meta").exists());
+    world.assets = asset_ids::AssetRegistry::from_uids(
+        &std::fs::read_to_string(data.join("uids.map")).unwrap(),
+    )
+    .unwrap();
+    world.reload_cloud_thickness_in(&assets);
+    assert_eq!(&snap(&world).unwrap().gray8[..], &[35, 194]);
+    std::fs::write(
+        asset_ids::meta_path_of(&assets.join("moved.png")),
+        "uid: 73\nkind: Texture",
+    )
+    .unwrap();
+    world.reload_cloud_thickness_if_changed(&assets, "moved.png");
+    assert!(
+        snap(&world).is_none(),
+        "reused path cannot hijack a selected UID"
+    );
+}

@@ -74,6 +74,7 @@ fn cs_cloud_resolve(@builtin(global_invocation_id) id: vec3u) {
     let limit=select((cr_linear_depth(z)-rp.clip.x)*select(length(vec3f(slope,1.)),1.,rp.clip.w>0.5),1e20,z>=1.);
     var acc_l = vec3f(0.0);
     var acc_t = 0.0;
+    var has_extinction = false;
     var acc_d = 0.0;
     var wsum = 0.0;
     for (var sy = 0; sy < 2; sy++) {
@@ -88,19 +89,25 @@ fn cs_cloud_resolve(@builtin(global_invocation_id) id: vec3u) {
             let w = bw_x * bw_y * dw;
             acc_l += s.rgb * w;
             acc_t += s.a * w;
+            has_extinction = has_extinction || (w > 0. && s.a < 1.);
             acc_d += d_k * w;
             wsum += w;
         }
     }
     let cur_l = max(acc_l / max(wsum, 1e-6), vec3f(0.0));
-    let cur_t = select(1., clamp(acc_t / max(wsum, 1e-6), 0.0, 1.0), wsum>1e-6);
+    // A fully transparent footprint is exactly T=1. The weighted ratio can round
+    // below one before the RGBA16F store. Do not clamp away any real extinction
+    // or emissive radiance; retain the normal weighted filter for nonempty input.
+    let cur_t = select(1., clamp(acc_t / max(wsum, 1e-6), 0.0, 1.0), has_extinction && wsum > 1e-6);
     let cur_d = max(acc_d / max(wsum, 1e-6), 0.0);
 
     var out_l = cur_l;
     var out_t = cur_t;
     var hist_w = 0.0;
 
-    if cur_t < 0.99999 && rp.hist_cfg.x > 0.5 && rp.wind_shift.w > 0.5 && rp.clip.w < 0.5 {
+    // A purely emissive aurora contributes radiance without reducing transmission.
+    let has_signal = cur_t < 0.99999 || any(cur_l > vec3f(1e-6));
+    if has_signal && rp.hist_cfg.x > 0.5 && rp.wind_shift.w > 0.5 && rp.clip.w < 0.5 {
         let r = cr_ray(uv);
         let world_pt = r.ro + r.dir * cur_d;
         let p_prev = world_pt - rp.wind_shift.xyz;

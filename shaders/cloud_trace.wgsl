@@ -4,13 +4,14 @@
 // and cloud contribution depth (r = metres along the ray from ray_o).
 
 #import "cloud_density.wgsl"
+#import "aurora.wgsl"
 
 struct CloudTraceParams {
     shape0: vec4f,      // coverage, density, base_m, thickness_m
-    shape1: vec4f,      // scale_m, seed, wind_advect_x_m, wind_advect_z_m
+    shape1: vec4f,      // scale_m, seed, wind_advect_x_m, wind_advect_z_m OR aurora RGB and drift
     params2: vec4f,     // sea_level_m, max_dist_m, near, far
     camera_pos: vec4f,  // camera xyz, tan_half_fov (or ortho_size)
-    aspect_ortho: vec4f,// aspect, ortho flag, unused, unused
+    aspect_ortho: vec4f,// aspect, ortho flag, emissive layer, unused
     sun_dir: vec4f,     // xyz = to sun, w = intensity
     sun_col: vec4f,     // atmospheric-at-eye sun color rgb, unused w
     jitter: vec4f,      // trace-texel jitter (xy), phase (z), in_step_jitter flag (w)
@@ -76,6 +77,10 @@ fn ct_world_pos(uv: vec2f, depth: f32) -> vec3f {
     return cp.camera_pos.xyz + (cp.inv_view * vec4f(vp, 0.0)).xyz;
 }
 
+fn ct_column(p: vec3f, shape: CloudShape) -> f32 {
+    return local_cloud_thickness(p.xz - shape.motion.zw, cp.aspect_ortho.w);
+}
+
 fn ct_sun_tau(p_m: vec3f, sun_dir: vec3f, shape: CloudShape, light_steps: i32, max_light_m: f32) -> f32 {
     let liv = cloud_layer_interval(p_m, sun_dir, shape.eye.w, shape.params.z, shape.params.w, max_light_m);
     let span = liv.y - liv.x;
@@ -87,7 +92,8 @@ fn ct_sun_tau(p_m: vec3f, sun_dir: vec3f, shape: CloudShape, light_steps: i32, m
     var tau_len = 0.0;
     for (var j = 0; j < n; j++) {
         let t = liv.x + (f32(j) + 0.5) * dt;
-        tau_len += cloud_density(p_m + sun_dir * t, shape, cov_tex, shape_tex, repeat_s) * dt;
+        let sample_pos = p_m + sun_dir * t;
+        tau_len += cloud_density_column(sample_pos, shape, cov_tex, shape_tex, repeat_s, ct_column(sample_pos, shape)) * dt;
     }
     return tau_len * CLOUD_SIGMA_PER_DENSITY * shape.params.y;
 }
@@ -136,6 +142,7 @@ fn cs_cloud_trace(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
 
+    let emissive = cp.aspect_ortho.z > 0.5;
     let sun_dir = normalize(cp.sun_dir.xyz);
     let sun_energy = cp.sun_col.rgb * max(cp.sun_dir.w, 0.0);
     let shape = CloudShape(
@@ -172,7 +179,10 @@ fn cs_cloud_trace(@builtin(global_invocation_id) id: vec3u) {
     // scattering is only a few metres away. Preserve short near intervals.
     let bias = smoothstep(2.0, 12.0, span / max(c0.w, 1.0));
     let inv_count = 1.0 / f32(n_view);
-    let in_step_jitter = select(0.5, ct_ign(vec3f(vec2f(id.xy), cp.jitter.z)), cp.jitter.w > 0.5);
+    let capture_offset = select(0., cp.jitter.z, emissive && cp.steps.w == 2u);
+    let in_step_jitter = select(0.5 + capture_offset, ct_ign(vec3f(vec2f(id.xy), cp.jitter.z)), cp.jitter.w > 0.5);
+    // Fade distant, unresolved curtains near the horizon for ground observers.
+    let visibility = mix(smoothstep(0.1, 0.44, dir.y), 1., smoothstep(0., c0.z, ray_o.y - sea_level));
     for (var i = 0; i < n_view; i++) {
         if t_cloud <= 0.004 {
             break;
@@ -183,12 +193,23 @@ fn cs_cloud_trace(@builtin(global_invocation_id) id: vec3u) {
         let dt = (hi-lo)*span;
         let tm = a + lo*span + in_step_jitter*dt;
         let p = ray_o + dir * tm;
-        let dens = cloud_density(p, shape, cov_tex, shape_tex, repeat_s);
+        let h = cloud_altitude_above_sea_m(p, ray_o, sea_level);
+        let hn = clamp((h - c0.z) / max(c0.w, 1.0), 0.0, 1.0);
+        if emissive {
+            // Optically thin emission. No extinction, solar march or cloud noise.
+            let profile = smoothstep(0., 0.065, hn) * exp(-3.8 * hn) * (1. - smoothstep(0.7, 1., hn));
+            let field = aurora_curtain(p.xz, s1.w, hn);
+            let weight = field * profile * (dt / c0.w) * 4. * visibility;
+            l_acc += s1.rgb * weight;
+            depth_acc += tm * weight;
+            depth_weight += weight;
+            continue;
+        }
+        let column = ct_column(p, shape);
+        let dens = cloud_density_column(p, shape, cov_tex, shape_tex, repeat_s, column);
         if dens < 1e-4 {
             continue;
         }
-        let h = cloud_altitude_above_sea_m(p, ray_o, sea_level);
-        let hn = clamp((h - c0.z) / max(c0.w, 1.0), 0.0, 1.0);
         let sigma = dens * c0.y * CLOUD_SIGMA_PER_DENSITY;
         let step_t = exp(-sigma * dt);
 
@@ -201,7 +222,8 @@ fn cs_cloud_trace(@builtin(global_invocation_id) id: vec3u) {
         // incident energy between single scattering and a broader second lobe.
         let ms1 = phase1 * 0.72 * t_sun1;
         let ms2 = (phase2 * 0.18 + isotropic * 0.10) * t_sun2;
-        let ambient_term = ambient_rad * mix(0.68, 1.0, hn) * exp(-dens * 0.25);
+        let local_hn = clamp((h - c0.z) / (max(c0.w, 1.) * column), 0., 1.);
+        let ambient_term = ambient_rad * mix(0.68, 1.0, local_hn) * exp(-dens * 0.25);
         let source = (sun_light * (ms1 + ms2) + ambient_term) * CLOUD_ALBEDO;
 
         let dl = t_cloud * source * (1.0 - step_t);

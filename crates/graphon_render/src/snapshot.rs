@@ -1373,7 +1373,7 @@ pub enum SkySource {
 impl SkySource {
     pub fn atmosphere(&self) -> Option<crate::atmosphere::AtmosphereSnapshot> {
         match self {
-            Self::Atmosphere(a) => Some(a.validated()),
+            Self::Atmosphere(a) => Some(a.validated().resolved()),
             _ => None,
         }
     }
@@ -2134,6 +2134,8 @@ pub struct RenderSnapshot {
     /// Карта высот для ленты «рельеф» (fog_scatter): luma8, Clamp.
     /// None — лента «рельеф» не даёт плотности, река не маскируется.
     pub fog_heightmap: Option<FogNoiseSnapshot>,
+    /// Optional linear R8 cloud thickness, sampled in advected world XZ.
+    pub cloud_thickness_map: Option<FogNoiseSnapshot>,
     /// Equirect-окружения нод «Окружение (equirect)» (SG26f): индекс слоя —
     /// ключ запекания SampleCubemap (рендер заливает сменившиеся по ключу).
     pub sg_envs: Vec<SgEnvLayerSnapshot>,

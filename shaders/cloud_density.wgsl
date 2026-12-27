@@ -75,11 +75,17 @@ fn cloud_layer_interval(origin_m: vec3f, dir_in: vec3f, sea_level_m: f32, base_m
 // Dimensionless cloud density in [0, 1]: 2D coverage map + vertical profile +
 // periodic 3D shape noise + detail erosion. Pre-generated textures keyed by seed.
 fn cloud_density(p_m: vec3f, shape: CloudShape, cov_tex: texture_2d<f32>, shape_tex: texture_3d<f32>, smp: sampler) -> f32 {
+    return cloud_density_column(p_m, shape, cov_tex, shape_tex, smp, 1.);
+}
+
+// Only the sampled column shrinks; ray/sun intervals keep the full outer shell.
+fn cloud_density_column(p_m: vec3f, shape: CloudShape, cov_tex: texture_2d<f32>, shape_tex: texture_3d<f32>, smp: sampler, column: f32) -> f32 {
     let cov = shape.params.x;
     let dens = shape.params.y;
     let base = shape.params.z;
-    let thick = max(shape.params.w, 1.0);
-    if cov <= 0.0 || dens <= 0.0 {
+    let q = vec3f(p_m.x - shape.motion.z, p_m.y, p_m.z - shape.motion.w);
+    let thick = max(shape.params.w, 1.0) * column;
+    if cov <= 0.0 || dens <= 0.0 || thick <= 0.0 {
         return 0.0;
     }
     let h = cloud_altitude_above_sea_m(p_m, shape.eye.xyz, shape.eye.w);
@@ -88,7 +94,6 @@ fn cloud_density(p_m: vec3f, shape: CloudShape, cov_tex: texture_2d<f32>, shape_
         return 0.0;
     }
     let profile = smoothstep(0.0, 0.16, hn) * (1.0 - smoothstep(0.62, 1.0, hn));
-    let q = vec3f(p_m.x - shape.motion.z, p_m.y, p_m.z - shape.motion.w);
     let scale_m = max(shape.motion.x, 1.0);
     let n_cov = textureSampleLevel(cov_tex, smp, q.xz / (scale_m * 4.0), 0.0).r;
     let thr = mix(0.72, 0.18, cov);

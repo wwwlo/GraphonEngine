@@ -72,11 +72,20 @@ pub struct CloudSettings {
     pub density: f32,
     pub base_m: f32,
     pub thickness_m: f32,
+    /// World-space metres per repeat of the optional linear thickness mask.
+    #[serde(skip_serializing_if = "is_default_thickness_scale")]
+    pub thickness_map_scale_m: f32,
     pub scale_m: f32,
     pub wind_mps: [f32; 2],
     pub seed: u32,
     pub profile: CloudProfile,
 }
+const DEFAULT_THICKNESS_SCALE_M: f32 = 4200.;
+
+fn is_default_thickness_scale(scale: &f32) -> bool {
+    *scale == DEFAULT_THICKNESS_SCALE_M
+}
+
 impl Default for CloudSettings {
     fn default() -> Self {
         Self {
@@ -85,12 +94,51 @@ impl Default for CloudSettings {
             density: 1.6,
             base_m: 1800.,
             thickness_m: 600.,
+            thickness_map_scale_m: DEFAULT_THICKNESS_SCALE_M,
             scale_m: 4200.,
             wind_mps: [12., 4.],
             seed: 0,
             profile: CloudProfile::default(),
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuroraMode {
+    #[default]
+    Off,
+    Flat,
+    Volumetric,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AuroraSettings {
+    pub mode: AuroraMode,
+    pub color: [f32; 3],
+    pub height_m: f32,
+    pub speed_mps: f32,
+    pub intensity: f32,
+}
+impl Default for AuroraSettings {
+    fn default() -> Self {
+        Self {
+            mode: AuroraMode::Off,
+            color: [0.09, 1., 0.53],
+            height_m: 85000.,
+            speed_mps: 350.,
+            intensity: 1.,
+        }
+    }
+}
+impl AuroraSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+fn is_dry(value: &f32) -> bool {
+    *value == 0.
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -103,6 +151,10 @@ pub struct AtmosphereSnapshot {
     pub ozone: f32,
     pub ground_albedo: f32,
     pub clouds: CloudSettings,
+    #[serde(skip_serializing_if = "AuroraSettings::is_default")]
+    pub aurora: AuroraSettings,
+    #[serde(skip_serializing_if = "is_dry")]
+    pub moisture: f32,
 }
 impl Default for AtmosphereSnapshot {
     fn default() -> Self {
@@ -114,6 +166,8 @@ impl Default for AtmosphereSnapshot {
             ozone: 1.,
             ground_albedo: 0.15,
             clouds: CloudSettings::default(),
+            aurora: AuroraSettings::default(),
+            moisture: 0.,
         }
     }
 }
@@ -139,11 +193,20 @@ impl AtmosphereSnapshot {
         bound!(self.ozone, d.ozone, 0., 5.);
         bound!(self.anisotropy, d.anisotropy, 0., 0.95);
         bound!(self.ground_albedo, d.ground_albedo, 0., 1.);
+        bound!(self.moisture, 0., 0., 1.);
+        let a = &mut self.aurora;
+        bound!(a.height_m, d.aurora.height_m, 50000., 150000.);
+        bound!(a.speed_mps, d.aurora.speed_mps, -3000., 3000.);
+        bound!(a.intensity, d.aurora.intensity, 0., 20.);
+        for (v, fallback) in a.color.iter_mut().zip(d.aurora.color) {
+            bound!(*v, fallback, 0., 1.);
+        }
         let c = &mut self.clouds;
         bound!(c.coverage, d.clouds.coverage, 0., 1.);
         bound!(c.density, d.clouds.density, 0., 10.);
         bound!(c.base_m, d.clouds.base_m, 10., 30000.);
         bound!(c.thickness_m, d.clouds.thickness_m, 1., 10000.);
+        bound!(c.thickness_map_scale_m, d.clouds.thickness_map_scale_m, 1., 100000.);
         bound!(c.scale_m, d.clouds.scale_m, 10., 100000.);
         for v in &mut c.wind_mps {
             bound!(*v, 0., -200., 200.);
@@ -151,11 +214,39 @@ impl AtmosphereSnapshot {
         self
     }
 
-    pub(crate) fn parameters(self, s: &RenderSnapshot) -> [[f32; 4]; 8] {
+    /// Resolve conflicts on a copy. The editor and scene keep both authored choices.
+    pub fn resolved(mut self) -> Self {
+        match self.aurora.mode {
+            AuroraMode::Volumetric => self.clouds.mode = CloudMode::Off,
+            AuroraMode::Flat if self.clouds.mode == CloudMode::Static => {
+                self.aurora.mode = AuroraMode::Off
+            }
+            _ => {}
+        }
+        self
+    }
+
+    pub(crate) fn volume(self) -> (f32, f32, f32) {
+        if self.aurora.mode == AuroraMode::Volumetric {
+            (self.aurora.height_m, 32000., 1600000.)
+        } else {
+            (
+                self.clouds.base_m,
+                self.clouds.thickness_m,
+                crate::passes::clouds::MAX_CLOUD_DIST_M,
+            )
+        }
+    }
+
+    pub(crate) fn parameters(self, s: &RenderSnapshot) -> crate::passes::atmosphere::Inputs {
         self.capture_inputs(s, None)
     }
 
-    pub(crate) fn capture_inputs(self, s: &RenderSnapshot, frozen: Option<f32>) -> [[f32; 4]; 8] {
+    pub(crate) fn capture_inputs(
+        self,
+        s: &RenderSnapshot,
+        frozen: Option<f32>,
+    ) -> crate::passes::atmosphere::Inputs {
         let eye = s.camera.position;
         let c = self.clouds;
         let moving = matches!(c.mode, CloudMode::Dynamic2D | CloudMode::Volumetric);
@@ -188,6 +279,24 @@ impl AtmosphereSnapshot {
             ]
         };
         let profile = c.profile.spec();
+        let a = self.aurora;
+        // Civil twilight to night. An absent light has no daylight contribution.
+        let day = ((sun.y + 0.18) / 0.18).clamp(0., 1.);
+        let night = if light.max_element() > 0. {
+            1. - day * day * (3. - 2. * day)
+        } else {
+            1.
+        };
+        let mut emission = [0.; 4];
+        let mut ribbons = [0.; 4];
+        if a.mode != AuroraMode::Off && a.intensity * night > 0. {
+            let time = (frozen.unwrap_or(s.time_s) * 4.).floor() * 0.25;
+            let mode = if a.mode == AuroraMode::Flat { 1. } else { 2. };
+            emission = (Vec3::from_array(a.color) * a.intensity * night)
+                .extend(mode)
+                .to_array();
+            ribbons = [eye.x, eye.z, a.height_m, time * a.speed_mps];
+        }
         [
             [self.rayleigh, self.mie, self.ozone, self.ground_albedo],
             [
@@ -206,7 +315,12 @@ impl AtmosphereSnapshot {
                 profile.view_steps as f32,
                 profile.light_steps as f32,
             ],
-            [self.sea_level_m, t * c.wind_mps[0], t * c.wind_mps[1], 0.],
+            [
+                self.sea_level_m, t * c.wind_mps[0], t * c.wind_mps[1],
+                if crate::passes::cloud_thickness::identity(s).is_some() { c.thickness_map_scale_m } else { 0. },
+            ],
+            emission,
+            ribbons,
         ]
     }
 
@@ -245,6 +359,46 @@ impl AtmosphereSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sky_effect_modes() {
+        use AuroraMode::{Flat, Volumetric};
+        for cloud in [
+            CloudMode::Off,
+            CloudMode::Static,
+            CloudMode::Dynamic2D,
+            CloudMode::Volumetric,
+        ] {
+            for mode in [AuroraMode::Off, Flat, Volumetric] {
+                let mut air = AtmosphereSnapshot::default();
+                air.clouds.mode = cloud;
+                air.aurora.mode = mode;
+                let active = air.resolved();
+                assert_eq!(
+                    active.clouds.mode,
+                    if mode == Volumetric {
+                        CloudMode::Off
+                    } else {
+                        cloud
+                    }
+                );
+                assert_eq!(
+                    active.aurora.mode,
+                    if mode == Flat && cloud == CloudMode::Static {
+                        AuroraMode::Off
+                    } else {
+                        mode
+                    }
+                );
+                assert_eq!((air.clouds.mode, air.aurora.mode), (cloud, mode));
+            }
+        }
+        let mut air = AtmosphereSnapshot::default();
+        air.aurora.speed_mps = f32::NAN;
+        air.aurora.color[0] = f32::INFINITY;
+        air.moisture = -1.;
+        assert_eq!(air.validated(), AtmosphereSnapshot::default());
+    }
+
     #[test]
     fn atmosphere_horizon() {
         let a = AtmosphereSnapshot::default();

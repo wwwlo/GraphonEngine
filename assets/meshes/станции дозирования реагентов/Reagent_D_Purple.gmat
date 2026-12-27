@@ -1,0 +1,6 @@
+version: 2
+name: "Reagent_D_Purple"
+albedo: [0.63000, 0.22000, 0.89000]
+metalness: 0.040
+roughness: 0.180
+transparent: true

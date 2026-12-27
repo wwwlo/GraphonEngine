@@ -1,7 +1,7 @@
 // Kilometres, inverse kilometres, linear RGB. Y is local up.
 struct Inputs {
     medium:vec4f, view:vec4f, sun:vec4f, light:vec4f, cloud:vec4f, motion:vec4f,
-    trace:vec4f, geo:vec4f,
+    trace:vec4f, geo:vec4f, emission:vec4f, ribbons:vec4f,
 }
 @group(0) @binding(0) var<uniform> params:Inputs;
 @group(0) @binding(1) var dst:texture_storage_2d<rgba16float,write>;
@@ -140,10 +140,14 @@ fn panorama(@builtin(global_invocation_id) id:vec3u){
     let uv=(vec2f(id.xy)+0.5)/vec2f(textureDimensions(dst));
     let sky=textureSampleLevel(sky_view,linear_s,table_uv(uv,textureDimensions(sky_view)),0.).rgb;
     let sun_light=params.light.rgb*sun_t(0.,params.sun.y);
-    if params.motion.w>2.5 {
+    let dir = direction(uv);
+    let glow = aurora_flat(dir, params.view.y * 1000., params.emission, params.ribbons);
+    if params.motion.w>2.5 || params.emission.w == 2. {
         let c=0.5*(textureSampleLevel(cloud_a,linear_s,uv,0.)+textureSampleLevel(cloud_b,linear_s,uv,0.));
-        textureStore(dst,id.xy,vec4f(c.rgb+sky*c.a,c.a));
+        let transmission = select(vec3f(1.), sun_t(params.view.y, dir.y), params.emission.w == 2.);
+        textureStore(dst,id.xy,vec4f(c.rgb * transmission + (sky + glow) * c.a,c.a));
     } else {
-        textureStore(dst,id.xy,cloud_layer(direction(uv),sky,sun_light));
+        let layer = cloud_layer(dir, sky, sun_light);
+        textureStore(dst,id.xy,vec4f(layer.rgb + glow * layer.a, layer.a));
     }
 }

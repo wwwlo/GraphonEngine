@@ -1,0 +1,6 @@
+version: 2
+name: "Reagent_A_Cyan"
+albedo: [0.03500, 0.70000, 0.98000]
+metalness: 0.050
+roughness: 0.180
+transparent: true

@@ -5424,6 +5424,7 @@ impl World {
             post: self.post,
             scene_lut: self.scene_lut.clone(),
             scene_dirt: self.scene_dirt.clone(),
+            cloud_thickness: self.cloud_thickness.clone(),
             fog: self.fog.clone(),
             time_s: self.time_s,
             ui_doc: self.ui_doc.clone(),
@@ -5457,6 +5458,7 @@ impl World {
         // Свет/окружение/пост/туман секвенция пишет как свойства кадра —
         // снимок возвращает авторские значения (возврат exposure/post и пр.).
         self.sun = s.sun;
+        self.cloud_thickness = s.cloud_thickness;
         self.atmosphere = s.atmosphere;
         if let Err(e) = self.set_sky_mode(s.sky_mode) {
             log::warn!("Restore sky: {e}");
@@ -5466,6 +5468,7 @@ impl World {
         self.exposure = s.exposure;
         self.post = s.post;
         self.scene_lut = s.scene_lut;
+        self.reload_cloud_thickness_in(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
         self.scene_dirt = s.scene_dirt;
         self.reload_scene_dirt_in(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
         self.reload_scene_lut();

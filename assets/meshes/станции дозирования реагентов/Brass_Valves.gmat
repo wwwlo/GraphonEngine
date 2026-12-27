@@ -1,0 +1,5 @@
+version: 2
+name: "Brass_Valves"
+albedo: [0.68000, 0.48000, 0.22000]
+metalness: 0.720
+roughness: 0.350

@@ -1666,6 +1666,7 @@ impl Renderer {
         if bake {
             r.ensure_sky_bake(device);
         }
+        crate::passes::cloud_thickness::GpuMap::prepare(&mut r.cloud_thickness, device, queue, snapshot);
         if let Some(params) = atmosphere {
             let state = r.atmosphere.get_or_insert_with(|| {
                 crate::passes::atmosphere::Atmosphere::new(
@@ -1675,7 +1676,7 @@ impl Renderer {
                 )
             });
             let inputs = params.capture_inputs(snapshot, r.pt_cloud_time);
-            state.prepare(queue, inputs);
+            state.prepare(queue, inputs, device, r.cloud_thickness.as_ref().filter(|_| inputs[5][3] < 2.5));
             let want_clouds = crate::passes::clouds::volumetric_active(snapshot);
             let clouds_ready = if want_clouds {
                 let full = r.rt.size;
@@ -1707,6 +1708,7 @@ impl Renderer {
                     r.clouds = Some(c);
                 }
                 let c = r.clouds.as_mut().unwrap();
+                c.prepare_thickness(device, r.cloud_thickness.as_ref());
                 let phase = (c.resolve.phase % 1024) as f32;
                 let jitter = if spec.temporal {
                     [
@@ -1739,14 +1741,10 @@ impl Renderer {
                 }
                 false
             };
-            r.atmosphere.as_mut().unwrap().write_fog_cloud(
-                queue,
-                params.clouds.base_m,
-                params.clouds.thickness_m,
-                params.sea_level_m,
-                clouds_ready,
-                crate::passes::clouds::MAX_CLOUD_DIST_M,
-            );
+            r.atmosphere
+                .as_mut()
+                .unwrap()
+                .write_fog_cloud(queue, params, clouds_ready);
         } else {
             r.clouds = None;
             r.atmosphere = None;
@@ -1757,6 +1755,7 @@ impl Renderer {
             queue,
             snapshot,
             r.clouds.as_ref(),
+            r.cloud_thickness.as_ref(),
             &r.cloud_shadow_view,
         );
         r.ensure_sky_env(device, queue, snapshot.sky_source.hdri(), bake);

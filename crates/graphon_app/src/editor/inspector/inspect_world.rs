@@ -64,9 +64,11 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
         match world.sky_mode() {
             SkyMode::Atmosphere => {
                 let before = world.atmosphere;
-                atmosphere_ui(ui, &mut world.atmosphere);
-                world.atmosphere = world.atmosphere.validated();
+                let mut air = before;
+                atmosphere_ui(ui, &mut air, world, session);
+                world.atmosphere = air.validated();
                 if before != world.atmosphere {
+                    world.sync_cloud_thickness();
                     session.push_atmosphere(before, world.atmosphere);
                     world.touch();
                 }
@@ -996,28 +998,81 @@ mod tests {
     }
 }
 
-fn atmosphere_ui(ui: &mut egui::Ui, air: &mut graphon_render::atmosphere::AtmosphereSnapshot) {
-    use graphon_render::atmosphere::{CloudMode, CloudProfile};
+fn cloud_thickness_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    scale_m: &mut f32,
+) {
+    ui.label("Карта толщины (PNG/JPEG)")
+        .on_hover_text("Маска PNG/JPEG: чёрный убирает слой, белый сохраняет заданную толщину.");
+    let current = world
+        .cloud_thickness
+        .selected
+        .as_ref()
+        .map(|s| s.path.as_str());
+    let (_, change) = crate::texture_picker::field(
+        ui,
+        egui::Id::new("cloud_thickness_map"),
+        current,
+        None,
+        crate::texture_picker::Options::optional("Без карты", "Без карты"),
+        || {
+            world
+                .asset_db
+                .by_rel
+                .keys()
+                .filter(|p| crate::scene::dirt_rel(p).is_some())
+                .cloned()
+                .collect()
+        },
+    );
+    let next = match change {
+        PickChange::Assign(path) => Some(Some(crate::scene::GesRef {
+            uid: world.assets.uid_of(&path).unwrap_or_default(),
+            path,
+        })),
+        PickChange::Clear => Some(None),
+        PickChange::None => None,
+    };
+    if let Some(after) = next.filter(|s| *s != world.cloud_thickness.selected) {
+        let before = world.cloud_thickness.selected.clone();
+        world.set_cloud_thickness(after.clone());
+        session.push(crate::editor::undo::Command::CloudThicknessMap { before, after });
+        world.touch();
+    }
+    if let Some(error) = &world.cloud_thickness.error {
+        ui.small("Карта недоступна: используется полная толщина")
+            .on_hover_text(error);
+    }
+    drag_f32(ui, "Масштаб карты, м", scale_m, 1.);
+}
+
+fn atmosphere_ui(ui: &mut egui::Ui, air: &mut graphon_render::atmosphere::AtmosphereSnapshot,
+    world: &mut World, session: &mut EditorSession) {
+    use graphon_render::atmosphere::{AuroraMode, CloudMode, CloudProfile};
     drag_f32(ui, "Уровень моря, м", &mut air.sea_level_m, 1.);
     drag_f32(ui, "Рассеяние Рэлея", &mut air.rayleigh, 0.01);
     drag_f32(ui, "Рассеяние Ми", &mut air.mie, 0.01);
     drag_f32(ui, "Анизотропия", &mut air.anisotropy, 0.005);
     drag_f32(ui, "Озон", &mut air.ozone, 0.01);
     drag_f32(ui, "Альбедо земли", &mut air.ground_albedo, 0.01);
-    let c = &mut air.clouds;
     ui.label("Облака");
+    let c = &mut air.clouds;
     ui.horizontal_wrapped(|ui| {
         ui.selectable_value(&mut c.mode, CloudMode::Off, "Выкл.");
         ui.selectable_value(&mut c.mode, CloudMode::Static, "Статика");
         ui.selectable_value(&mut c.mode, CloudMode::Dynamic2D, "Динамика 2D");
         ui.selectable_value(&mut c.mode, CloudMode::Volumetric, "Объёмные");
     });
-    if c.mode != CloudMode::Off {
+    if air.resolved().clouds.mode != CloudMode::Off {
+        let c = &mut air.clouds;
         drag_f32(ui, "Покрытие", &mut c.coverage, 0.005);
         drag_f32(ui, "Плотность", &mut c.density, 0.01);
         drag_f32(ui, "Основание, м", &mut c.base_m, 1.);
         drag_f32(ui, "Толщина, м", &mut c.thickness_m, 1.);
-        drag_f32(ui, "Масштаб, м", &mut c.scale_m, 1.);
+        cloud_thickness_ui(ui, world, session, &mut c.thickness_map_scale_m);
+        drag_f32(ui, "Масштаб шума, м", &mut c.scale_m, 1.);
         if matches!(c.mode, CloudMode::Dynamic2D | CloudMode::Volumetric) {
             drag_f32(ui, "Ветер X, м/с", &mut c.wind_mps[0], 0.1);
             drag_f32(ui, "Ветер Z, м/с", &mut c.wind_mps[1], 0.1);
@@ -1031,12 +1086,54 @@ fn atmosphere_ui(ui: &mut egui::Ui, air: &mut graphon_render::atmosphere::Atmosp
                         .speed(1),
                 );
             });
-            ui.label("Профиль");
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut c.profile, CloudProfile::Reference, "Эталон");
-                ui.selectable_value(&mut c.profile, CloudProfile::High, "Высокий");
-                ui.selectable_value(&mut c.profile, CloudProfile::Medium, "Средний");
-            });
         }
     }
+
+    ui.label("Северное сияние")
+        .on_hover_text("Сияние видно ночью. К восходу оно гаснет.");
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut air.aurora.mode, AuroraMode::Off, "Выкл.");
+        ui.selectable_value(&mut air.aurora.mode, AuroraMode::Flat, "Ленты 2D");
+        ui.selectable_value(&mut air.aurora.mode, AuroraMode::Volumetric, "Объёмное");
+    });
+    let active = air.resolved();
+    if active.clouds.mode != air.clouds.mode {
+        ui.small("Объёмное сияние заменяет облака. Их настройки сохранены.");
+    } else if active.aurora.mode != air.aurora.mode {
+        ui.small("Для лент 2D смените статические облака или отключите их.");
+    }
+    let a = &mut air.aurora;
+    if a.mode != AuroraMode::Off {
+        ui.horizontal(|ui| {
+            ui.label("Цвет сияния");
+            // The picker converts through HSV, which can round RGB even on idle frames.
+            let mut color = a.color;
+            if ui.color_edit_button_rgb(&mut color).changed() {
+                a.color = color;
+            }
+        });
+        drag_f32(ui, "Высота, м", &mut a.height_m, 100.);
+        drag_f32(ui, "Скорость, м/с", &mut a.speed_mps, 1.);
+        drag_f32(ui, "Яркость сияния", &mut a.intensity, 0.01);
+    }
+    if active.clouds.mode == CloudMode::Volumetric || active.aurora.mode == AuroraMode::Volumetric {
+        ui.label("Профиль");
+        ui.horizontal_wrapped(|ui| {
+            let profile = &mut air.clouds.profile;
+            ui.selectable_value(profile, CloudProfile::Reference, "Эталон");
+            ui.selectable_value(profile, CloudProfile::High, "Высокий");
+            ui.selectable_value(profile, CloudProfile::Medium, "Средний");
+        });
+    }
+    ui.label("Радуга")
+        .on_hover_text("Встаньте спиной к низкому солнцу на освещённом месте.");
+    ui.horizontal(|ui| {
+        ui.label("Взвесь вручную")
+            .on_hover_text("Плотность капель воды в воздухе. При нуле радуга выключена.");
+        ui.add(
+            egui::DragValue::new(&mut air.moisture)
+                .range(0.0..=1.0)
+                .speed(0.005),
+        );
+    });
 }

@@ -44,7 +44,7 @@ Select **Мир → Небо → Источник → Атмосфера**. The 
 authored choices (atmosphere parameters and two paths). Only the active one
 is extracted. Brightness for HDRI and graphs is retained independently.
 The directional light supplies the direction, size, colour and energy.
-At zero intensity the sky is dark. No clock or ephemeris is implicit.
+At zero intensity the atmosphere receives no solar light. No clock or ephemeris is implicit.
 
 Inside sky_bake, compute dispatches first integrate extinction through a
 spherical shell (6360 km ground, 6460 km top) into a 256×64 transmittance
@@ -104,6 +104,62 @@ root. SKY_RUN names the subdirectory under artifacts/sky-atmosphere
 (default current). The original sky cases also save a raw linear fogged buffer with its format
 in the filename. The smoke reads back 512 GPU transmittance samples and
 checks the 0.02 absolute tolerance against the CPU path.
+
+### Cloud thickness map
+
+In **World → Sky → Atmosphere → Clouds**, select a monochrome project texture
+in **Карта толщины (PNG/JPEG)** and set **Масштаб карты, м** (1–100,000 m per
+repeat, default 4200). PNG/JPG/JPEG use their luminance bytes directly (alpha
+ignored, no sRGB transform); limits are 4096 pixels per side and 64 MiB input.
+The scene stores UID + path and player builds include the selected source.
+Turning clouds off preserves the choice. An unavailable or corrupt reference
+uses full thickness until repaired.
+The mask is sampled as linear R8, bilinear and repeating in world XZ. It moves
+with the same wind as density, independently of the shape noise scale.
+White preserves the authored thickness, black clears the local cloud column.
+In Volumetric mode grey lowers the local cloud top without moving the base;
+each camera and sunlight sample uses its own column. The surrounding spherical
+march interval remains conservative. Static/Dynamic 2D layers have no volume:
+grey scales each plane's optical depth instead of moving its intersection.
+
+Main view, sun shadow, secondary sky/IBL and frozen probe captures use the
+same map. Changing the map content or its repeat length invalidates affected
+sky and temporal history. Clearing it restores the original no-texture
+pipeline, with no mask upload, binding or texture sample. The volumetric
+aurora is independent of the cloud mask.
+
+### Northern lights and rainbow
+
+Under **Мир → Небо → Атмосфера → Северное сияние**, choose **Ленты 2D**
+or **Объёмное**. The tint is linear RGB. Height is the lower edge above
+sea level (50–150 km), speed is signed drift along world X in m/s.
+Emission fades from full strength at about −10° solar elevation to zero
+at the horizon. With no solar energy it stays visible. The same 250 ms
+time sample drives the panorama and the visible pattern.
+
+Static clouds suppress 2D ribbons. Dynamic 2D and volumetric clouds
+attenuate them by the layer transmission. Volumetric aurora replaces
+clouds, even during daylight. Switching it off restores the authored
+cloud settings. It shares the profile, shell intersection, depth limit,
+resolve and history of cloud_trace. The 32 km thick shell emits light
+without extinction or solar self-shadowing. Traces end at 1600 km.
+The lower-resolution panorama integrates independently of foreground
+depth, so fine rays can differ from the main view.
+
+For **Радуга**, set **Взвесь вручную** between 0 (off) and 1, face away
+from the Sun and keep it below 42° above the horizon. This is a manual
+water droplet density. The primary bow peaks near 42° from the antisolar
+direction. Its strength depends on solar irradiance, the cloud shadow
+at the eye and the clear path to the nearest opaque or depth-writing
+particle surface. The camera samples the first covering solar shadow
+cascade. With shadows off or outside all cascades, roofs cannot occlude
+the Sun. Only fog_apply draws the bow. It is absent from the panorama,
+IBL, probe bakes and the reference path tracer.
+
+Set SKY_EFFECTS_ONLY=1 to run just the stage 7 cases with the smoke
+command above. The smoke compares night, motion, dense clouds and
+daylight, then compares dry and wet frames in sunlight and shade while
+checking that the panorama stays identical.
 
 ### Cloud validation
 

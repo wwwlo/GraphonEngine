@@ -301,6 +301,10 @@ vsync, лимит FPS, автосейв) — не ассет, кладётся �
   `sky_mode`/`atmosphere`/`sky_env`/`sky_graph`, `navmesh`, `ui_doc`/`ui_lang`, `exposure`,
   `probe_volumes`, `reflection_probes`, `custom_params`, `post_graphs`/
   `post_params`, `compute_graphs`/`compute_params`.
+- `settings.atmosphere.aurora` хранит `mode` (off, flat, volumetric), `color`,
+  `height_m`, `speed_mps` и `intensity`. Для радуги `settings.atmosphere.moisture`
+  задаёт плотность взвеси от 0 до 1. По умолчанию оба эффекта выключены,
+  их поля опускаются. [Совместимость с облаками](SKY_RADIANCE.md#northern-lights-and-rainbow).
 - `settings.navmesh` — необязательный rel-путь от `assets/` до запечённого
   `.genav`; читается миром при загрузке и сохраняется при `Ctrl+S`. Окно
   «Навмеш» создаёт файл и привязывает его к сцене; «Импорт…» проверяет и

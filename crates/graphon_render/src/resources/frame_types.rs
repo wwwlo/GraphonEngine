@@ -1001,6 +1001,7 @@ pub struct FrameResources {
     /// перебейк в пассе env_spec.
     pub(crate) env_spec_hash: Option<u64>,
     pub(crate) brdf_lut_ready: bool,
+    pub(crate) cloud_thickness: Option<crate::passes::cloud_thickness::GpuMap>,
     pub(crate) atmosphere: Option<crate::passes::atmosphere::Atmosphere>,
     pub(crate) cloud_shadow: Option<crate::passes::clouds::Shadow>,
     pub(crate) clouds: Option<crate::passes::clouds::Clouds>,
