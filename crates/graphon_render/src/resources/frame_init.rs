@@ -752,6 +752,7 @@ impl FrameResources {
             grid_pipeline,
             light_pipeline,
             sky_pipeline,
+            probe_sky_pipeline,
             env_spec_pipeline,
             env_spec_brdf_pipeline,
             composite_pipeline,
@@ -1026,6 +1027,7 @@ impl FrameResources {
             &linear_sampler,
             &planar_zero_params_buffer,
             &planar_white_view,
+            &sky_env_view,
         );
         // Световой набор захвата проб: как зеркальный (белая 1×1 вместо
         // экранных буферов), но с МАИН-атласом солнца (своего мини-CSM у
@@ -1062,6 +1064,11 @@ impl FrameResources {
         // Группа бейка спекулярного IBL: источник — 1×1 плейсхолдер неба;
         // первый prepare пересоберёт её через ensure_sky_env (тот же вью,
         // что у sky-группы, — инвариант sky_env_binding).
+        let sky_miss_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("selected sky for compute misses"),
+            entries: &sky_layout(ShaderStages::COMPUTE),
+        });
+        let sky_miss_group = Self::build_sky_miss_group(device, &sky_miss_layout, &sky_env_view, &linear_sampler);
         let env_spec_group = Self::build_env_spec_group(
             device,
             &bgl_env_spec,
@@ -1206,6 +1213,7 @@ impl FrameResources {
             sg_free_compute: Vec::new(),
             sg_free_compute_size: (0, 0),
             sky_pipeline,
+            probe_sky_pipeline,
             env_spec_pipeline,
             env_spec_brdf_pipeline,
             composite_pipeline,
@@ -1363,7 +1371,7 @@ impl FrameResources {
             sg_preset_samplers,
             sky_env_tex,
             sky_env_view,
-            sky_env_key: 0,
+            sky_env_key: None,
             fog_noise_tex,
             fog_noise_view,
             fog_noise_placeholder_view,
@@ -1394,7 +1402,10 @@ impl FrameResources {
             env_spec_hash: None,
             brdf_lut_ready: false,
             sky_bake_hash: None,
+            sky_miss_layout,
+            sky_miss_group,
             sky_plan: Default::default(),
+            indirect_frame_sky: None,
             planar_reflect_tex,
             planar_reflect_view,
             planar_reflect_mips,
@@ -1442,6 +1453,7 @@ impl FrameResources {
             probe_frame_groups,
             probe_fwd_group,
             probe_capture_slot,
+            probe_base: None,
             material_data_tex_version: 0,
             physical_texture_pools: PhysicalTexturePools::default(),
             gpu_texture_descriptors,
@@ -2474,6 +2486,7 @@ impl FrameResources {
             grid_pipeline: editor.grid_pipeline,
             light_pipeline: light.light_pipeline,
             sky_pipeline: light.sky_pipeline,
+            probe_sky_pipeline: light.probe_sky_pipeline,
             env_spec_pipeline: light.env_spec_pipeline,
             env_spec_brdf_pipeline: light.env_spec_brdf_pipeline,
             composite_pipeline: post.composite_pipeline,

@@ -560,7 +560,7 @@ fn main() {
             manifest.push_str(&format!(
                 "geometry_{i}={k:016x}; surface_graphs:{}; sky_graph:{}; skin:{}\n",
                 s.surface_graphs.len(),
-                s.sky_graph.is_some(),
+                s.sky_source.graph().is_some(),
                 s.skin_palette.len()
             ));
         }

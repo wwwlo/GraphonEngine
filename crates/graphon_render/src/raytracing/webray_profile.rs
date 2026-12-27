@@ -259,6 +259,8 @@ impl Pipelines {
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("WebRay detailed profiler"),
             entries: &[
+                crate::resources::sky_layout(ShaderStages::COMPUTE)[0],
+                crate::resources::sky_layout(ShaderStages::COMPUTE)[1],
                 tex(3, TextureSampleType::Depth),
                 tex(4, float),
                 tex(5, float),
@@ -314,6 +316,8 @@ impl Pipelines {
             label: Some("WebRay G-buffer / paths"),
             layout: &self.layout,
             entries: &[
+                crate::resources::sky_entries(r.sky_env_binding(), &r.linear_sampler)[0].clone(),
+                crate::resources::sky_entries(r.sky_env_binding(), &r.linear_sampler)[1].clone(),
                 E {
                     binding: 3,
                     resource: V(&r.rt.depth),

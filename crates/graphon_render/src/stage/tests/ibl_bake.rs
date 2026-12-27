@@ -259,9 +259,8 @@ fn ibl_switch_edit_and_aborted_commands_gpu() {
     );
     s.env_spec_enabled = true;
     s.sky_env_intensity = 1.0;
-    s.sky_env = None;
     s.reset_history = false;
-    s.sky_graph = Some(graph(K::SkyDir, 1));
+    s.sky_source = crate::snapshot::SkySource::Graph(Some(graph(K::SkyDir, 1)));
     h.frame(&s, true, true, true);
     let direction = h.samples();
     for axis in 0..3 {
@@ -274,41 +273,39 @@ fn ibl_switch_edit_and_aborted_commands_gpu() {
     s.time_s += 1.;
     h.frame(&s, false, false, false); // static graph does not dispatch per frame
     s.scene_serial += 1;
-    s.sky_graph = None;
-    s.sky_env = Some(SkyEnvSnapshot {
+    s.sky_source = crate::snapshot::SkySource::Hdri(Some(SkyEnvSnapshot {
         key: 43,
         width: 2,
         height: 1,
         rgba_f16: std::sync::Arc::new([0x00, 0x00, 0x00, 0x3c, 0x00, 0x00, 0x00, 0x3c].repeat(2)),
-    });
+    }));
     h.frame(&s, false, true, false);
     h.assert_color([0., 1., 0.]);
-    s.sky_env = None;
     s.scene_serial += 1;
-    s.sky_graph = Some(graph(K::SkyDir, 1));
+    s.sky_source = crate::snapshot::SkySource::Graph(Some(graph(K::SkyDir, 1)));
     h.frame(&s, true, true, false);
     assert_eq!(direction, h.samples(), "A→HDRI→A in first frame");
     // Actual graph source change, same UID and same scene.
-    s.sky_graph = Some(graph(
+    s.sky_source = crate::snapshot::SkySource::Graph(Some(graph(
         K::ConstantColor {
             value: [1., 0., 1.],
         },
         2,
-    ));
+    )));
     h.frame(&s, true, true, false);
     h.assert_color([1., 0., 1.]);
-    s.sky_graph = Some(graph(
+    s.sky_source = crate::snapshot::SkySource::Graph(Some(graph(
         K::ParamScalar {
             name: "gain".into(),
         },
         3,
-    ));
-    let g = s.sky_graph.as_mut().unwrap();
+    )));
+    let g = s.sky_source.graph_mut().unwrap();
     g.params_key = 3;
     g.params_page[0] = 0.25;
     h.frame(&s, true, true, false);
     h.assert_color([0.25; 3]);
-    let g = s.sky_graph.as_mut().unwrap();
+    let g = s.sky_source.graph_mut().unwrap();
     g.params_key = 4;
     g.params_page[0] = 0.75;
     let discard = h.record(&s);
@@ -319,15 +316,15 @@ fn ibl_switch_edit_and_aborted_commands_gpu() {
     // A guaranteed invalid graph must not leave the magenta/grey baked image.
     let mut bad = graph(K::SkyDir, 4);
     bad.graph.nodes[0].kind = K::PostOutput;
-    s.sky_graph = Some(bad);
+    s.sky_source = crate::snapshot::SkySource::Graph(Some(bad));
     h.frame(&s, true, true, false);
     h.assert_color([0.; 3]);
     h.frame(&s, false, false, false);
-    s.sky_graph = Some(graph(K::SkyDir, 4));
-    s.sky_graph.as_mut().unwrap().identity_hash = 5;
+    s.sky_source = crate::snapshot::SkySource::Graph(Some(graph(K::SkyDir, 4)));
+    s.sky_source.graph_mut().unwrap().identity_hash = 5;
     h.frame(&s, true, true, false);
     assert_eq!(direction, h.samples());
-    s.sky_graph = Some(graph(K::Time, 6));
+    s.sky_source = crate::snapshot::SkySource::Graph(Some(graph(K::Time, 6)));
     s.time_s = 0.25;
     h.frame(&s, true, true, false);
     h.assert_color([0.25; 3]);
@@ -337,11 +334,11 @@ fn ibl_switch_edit_and_aborted_commands_gpu() {
     h.assert_color([0.5; 3]);
     // Two compiled variants at one UID must select the matching static key, even on return.
     for (on, color) in [(true, 0.125), (false, 0.875), (true, 0.125)] {
-        s.sky_graph = Some(static_switch(on));
+        s.sky_source = crate::snapshot::SkySource::Graph(Some(static_switch(on)));
         h.frame(&s, true, true, false);
         h.assert_color([color; 3]);
     }
-    s.sky_graph = Some(graph(K::SceneColor, 92));
+    s.sky_source = crate::snapshot::SkySource::Graph(Some(graph(K::SceneColor, 92)));
     s.scene_serial += 1;
     h.seed_scene_color_history();
     h.frame(&s, true, true, false);
@@ -350,7 +347,7 @@ fn ibl_switch_edit_and_aborted_commands_gpu() {
     h.seed_scene_color_history();
     h.frame(&s, true, true, false);
     h.assert_color([0.25, 0.5, 0.75]);
-    s.sky_graph = None;
+    s.sky_source = crate::snapshot::SkySource::Procedural;
     h.frame(&s, false, true, false);
     assert_ne!(h.samples(), direction, "procedural source selected");
     h.frame(&s, false, false, false);
@@ -483,12 +480,12 @@ fn metallic_roughness_white_environment_gpu() {
     s.indirect_enabled = false;
     s.ssr_temporal_enabled = false;
     s.ssr_roughness_threshold = 0.01;
-    s.sky_env = Some(SkyEnvSnapshot {
+    s.sky_source = crate::snapshot::SkySource::Hdri(Some(SkyEnvSnapshot {
         key: 1983,
         width: 2,
         height: 1,
         rgba_f16: std::sync::Arc::new([0x00, 0x3c].repeat(8)),
-    });
+    }));
     s.sky_env_intensity = 1.0;
     s.instances[0].material.albedo = Vec3::splat(0.6);
     s.instances[0].object_id = 1;
@@ -644,4 +641,167 @@ fn metallic_roughness_white_environment_gpu() {
         assert!((sky_only - center_hdr(&h, "reflect")).abs() < 0.003);
     }
 
+}
+/// Renderer boundary: six realtime capture faces must follow the selected sky
+/// on the same first submitted frame; a missing source cannot leak its predecessor.
+#[test]
+#[ignore = "requires hardware Vulkan"]
+fn selected_sky_probe_and_solar_disk_gpu() {
+    use crate::snapshot::{DirectionalSnapshot, ReflectionProbeSnapshot, SkySource};
+    let mut h = Harness::new();
+    let mut s = snap_with(std::sync::Arc::new(MeshLibrary::procedural()), MeshId::CUBE, Mat4::IDENTITY);
+    s.instances = Vec::new().into();
+    s.reflection_probes_enabled = true;
+    s.reflection_probes = vec![ReflectionProbeSnapshot::default()];
+    s.env_spec_enabled = true;
+    s.sky_env_intensity = 0.75;
+    let face = |h: &Harness, z, offset: i32| {
+        let t = &h.r.resources.probe_cube_tex;
+        let x = (t.width() as i32 / 2 + offset) as u32;
+        let bytes = texel(h, t, 0, Origin3d { x, y: t.height()/2, z });
+        std::array::from_fn::<_,3,_>(|i| decode_half(u16::from_le_bytes([bytes[2*i], bytes[2*i+1]])))
+    };
+    s.sky_source = SkySource::Graph(Some(graph(K::SkyDir, 809)));
+    let commands = h.record(&s);
+    h.q.submit(commands);
+    h.d.poll(PollType::wait_indefinitely()).unwrap();
+    for axis in 0..3 {
+        let positive = face(&h, 2*axis as u32, 0);
+        let negative = face(&h, 2*axis as u32+1, 0);
+        assert!(positive[axis] > 0.72 && negative[axis] < -0.72, "probe orientation axis {axis}: {positive:?}/{negative:?}");
+    }
+    for (source, rgb, bake) in [
+        (SkySource::Graph(Some(graph(K::ConstantColor { value: [1.,0.,0.] }, 810))), [0.75,0.,0.], true),
+        (SkySource::Hdri(Some(SkyEnvSnapshot { key: 82, width: 1, height: 1,
+            rgba_f16: std::sync::Arc::new(vec![0,0,0,0x3c,0,0,0,0x3c]) })), [0.,0.75,0.], false),
+        (SkySource::Hdri(None), [0.,0.,0.], false),
+        (SkySource::Graph(None), [0.,0.,0.], false),
+    ] {
+        s.sky_source = source;
+        let submitted = h.record(&s);
+        h.q.submit(submitted);
+        h.d.poll(PollType::wait_indefinitely()).unwrap();
+        h.assert_color(rgb);
+        for z in 0..6 {
+            let actual = face(&h, z, 0);
+            assert!(actual.iter().zip(rgb).all(|(a,b)| (a-b).abs()<0.004), "capture {z} = {actual:?}, expected {rgb:?}");
+        }
+        println!("probe six-face color {rgb:?} graph={bake}");
+    }
+    s.debug_view = crate::debug_view::DebugView::PathTrace;
+    for (id, rgb) in [(813, [1.,0.,0.]), (814, [0.,1.,0.])] {
+        s.sky_source = SkySource::Graph(Some(graph(K::ConstantColor { value: rgb }, id)));
+        let commands = h.record(&s);
+        h.q.submit(commands);
+        h.d.poll(PollType::wait_indefinitely()).unwrap();
+        let data = center_bytes(&h, "pt display");
+        let actual = std::array::from_fn::<_,3,_>(|i| decode_half(u16::from_le_bytes([data[2*i],data[2*i+1]])));
+        let expected = rgb.map(|c| c * s.sky_env_intensity);
+        assert!(actual.iter().zip(expected).all(|(a,b)| (a-b).abs()<0.004), "PT miss {id}: {actual:?} != {expected:?}");
+        println!("PT miss {id}: {actual:?}");
+    }
+    s.debug_view = crate::debug_view::DebugView::Final;
+    s.sky_source = SkySource::Procedural;
+    let sun = DirectionalSnapshot {dir_to_light:Vec3::Y,color:Vec3::X,intensity:0.,sun_size:0.3};
+    s.sun = Some(sun);
+    let sample = |h: &mut Harness, s: &RenderSnapshot| {
+        let commands = h.record(s); h.q.submit(commands);
+        h.d.poll(PollType::wait_indefinitely()).unwrap();
+        [face(h,2,0)[0],face(h,2,4)[0]]
+    };
+    let off = sample(&mut h,&s);
+    s.sun = Some(DirectionalSnapshot { intensity: 3., sun_size: 0., ..sun });
+    assert_eq!(sample(&mut h,&s),off, "zero size still draws a disk");
+    s.sun = Some(DirectionalSnapshot { intensity: 3., sun_size: 0.03, ..sun });
+    let small = sample(&mut h,&s);
+    s.sun = Some(DirectionalSnapshot { intensity: 3., ..sun });
+    let large = sample(&mut h,&s);
+    println!("probe disk center/edge: off {off:?}, small {small:?}, large {large:?}");
+    assert!(large[0]>off[0]+2.9 && large[1]>small[1]+1.0);
+    assert!(h.r.resources.sky_bake_tex.is_none());
+    // Sky drawing leaves depth writable by foreground geometry in a probe face.
+    let mut scene = snap_with(s.meshes.clone(), MeshId::CUBE, Mat4::from_translation(Vec3::Z*2.5));
+    scene.instances[0].material.albedo = Vec3::ZERO;
+    // The later sectioned draw must not overwrite nearer ordinary PBR.
+    let mut far = scene.instances[0].clone();
+    far.model = Mat4::from_translation(Vec3::Z*5.0);
+    far.prev_model = far.model;
+    far.object_id = 1;
+    far.material.emissive_intensity = 4.;
+    far.material.albedo = Vec3::Y;
+    far.sectioned = true;
+    scene.instances = vec![scene.instances[0].clone(),far].into();
+    scene.reflection_probes_enabled = true;
+    scene.reflection_probes = vec![ReflectionProbeSnapshot::default()];
+    scene.sky_source = SkySource::Graph(Some(graph(K::ConstantColor { value:[1.,0.,0.] }, 819)));
+    scene.sky_env_intensity=0.75;
+    let cmd=h.record(&scene); h.q.submit(cmd); h.d.poll(PollType::wait_indefinitely()).unwrap();
+    let covered=face(&h,4,0); let clear=face(&h,5,0);
+    assert!(covered[0]<0.65 && covered[1]<0.1 && (clear[0]-0.75).abs()<0.004, "probe depth: foreground={covered:?}, sky={clear:?}");
+    println!("probe depth foreground={covered:?}, unobstructed={clear:?}");
+
+}
+
+/// Use a real GBuffer receiver, not an empty raster target (sky pixels intentionally have no GI).
+#[test]
+#[ignore = "requires hardware Vulkan"]
+fn ssrtgi_selected_sky_miss_colour_gpu() {
+    let mut h=Harness::new();
+    let mut s=snap_with(std::sync::Arc::new(MeshLibrary::procedural()),MeshId::CUBE,
+        Mat4::from_scale_rotation_translation(Vec3::new(4.,4.,1.),glam::Quat::IDENTITY,Vec3::new(0.,0.,-3.)));
+    s.camera.proj=glam::camera::rh::proj::directx::perspective(65f32.to_radians(),1.5,0.1,100.);
+    s.camera.view_proj=s.camera.proj;
+    s.camera.inv_view_proj=s.camera.proj.inverse();
+    s.camera.position=Vec3::ZERO;
+    s.gi_enabled=true; s.directional_gi_enabled=false; s.probe_gi=false; s.indirect_enabled=false;
+    s.gi_accum_enabled=true; s.ssrtgi.proxy_fallback=false; s.ssrtgi.ambient_cube=false;
+    s.taa_enabled=false; s.sun=None; s.sky_env_intensity=0.75;
+    for ycocg in [false,true] {
+        s.ssrtgi_ycocg_enabled=ycocg;
+        for (i,color) in [[1.,0.,0.],[0.,1.,0.]].into_iter().enumerate() {
+            s.sky_source=crate::snapshot::SkySource::Graph(Some(graph(K::ConstantColor{value:color},920+i as u64)));
+            let commands=h.record(&s);h.q.submit(commands);h.d.poll(PollType::wait_indefinitely()).unwrap();
+            let t=&h.r.resources.rt.gi_tex;let b=texel(&h,t,0,Origin3d{x:t.width()/2,y:t.height()/2,z:0});
+            let actual=std::array::from_fn::<_,3,_>(|j|decode_half(u16::from_le_bytes([b[j*2],b[j*2+1]])));
+            eprintln!("SSRTGI {} {:?}: {:?}",if ycocg {"YCoCg"}else{"RGB"},color,actual);
+            assert!(actual[i]>0.1 && actual[1-i].abs()<0.03 && actual[2].abs()<0.03, "unexpected GI {actual:?}");
+        }
+    }
+}
+
+/// The current sky, rolling local probes and *previous-frame* WebRay indirect
+/// are three independent sources in this composite. Switching any two alone
+/// cannot guarantee the third did not leak a red contribution into green.
+#[test]
+#[ignore = "requires hardware Vulkan"]
+fn rolling_probes_and_previous_indirect_do_not_mix_sky_sources_gpu() {
+    let mut h=Harness::new();
+    let mut s=snap_with(std::sync::Arc::new(MeshLibrary::procedural()), MeshId::CUBE,
+        Mat4::from_translation(Vec3::new(0.,0.,-3.)));
+    s.camera.proj=glam::camera::rh::proj::directx::perspective(65f32.to_radians(),1.5,0.1,100.);
+    s.camera.view_proj=s.camera.proj; s.camera.inv_view_proj=s.camera.proj.inverse(); s.camera.position=Vec3::ZERO;
+    s.sun=None; s.ambient_sky=Vec3::ZERO; s.ambient_ground=Vec3::ZERO;
+    s.taa_enabled=false; s.ssao.enabled=false; s.sao.enabled=false; s.shadows_enabled=false; s.shadow_taa_enabled=false;
+    s.gi_enabled=false; s.gi_accum_enabled=false; s.ssr_enabled=true; s.ssr_temporal_enabled=false;
+    s.env_spec_enabled=true; s.ssr_roughness_threshold=0.01; s.sky_env_intensity=0.75;
+    s.instances[0].material.albedo=Vec3::ONE; s.instances[0].material.metalness=1.; s.instances[0].material.roughness=0.05;
+    s.reflection_probes_enabled=true;
+    s.reflection_probes=[-8.,8.].map(|x| crate::snapshot::ReflectionProbeSnapshot {
+        position:Vec3::X*x, radius:100., blend_distance:0., ..Default::default()
+    }).to_vec();
+    for indirect in [false,true] {
+        s.indirect_enabled=indirect;
+        for (frame, i) in [0,0,1,1,0,0].into_iter().enumerate() {
+            let mut rgba=vec![0u8;8]; rgba[2*i+1]=0x3c; rgba[7]=0x3c;
+            s.sky_source=crate::snapshot::SkySource::Hdri(Some(SkyEnvSnapshot {
+                key:500+i as u64, width:1, height:1, rgba_f16:std::sync::Arc::new(rgba)
+            }));
+            let cmd=h.record(&s);h.q.submit(cmd);h.d.poll(PollType::wait_indefinitely()).unwrap();
+            let b=center_bytes(&h,"reflect");
+            let pixel=std::array::from_fn::<_,3,_>(|j|decode_half(u16::from_le_bytes([b[j*2],b[j*2+1]])));
+            let expected=if indirect && frame%2==1 {1.5}else{0.75};
+            assert!((pixel[i]-expected).abs()<0.015 && pixel[1-i].abs()<0.005 && pixel[2].abs()<0.005,
+                    "frame {frame}, indirect {indirect}, channel {i}: {pixel:?}");
+        }
+    }
 }

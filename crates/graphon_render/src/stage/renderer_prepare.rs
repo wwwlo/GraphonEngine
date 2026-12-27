@@ -579,7 +579,7 @@ impl Renderer {
                 && !self.resources.deformable_gpu.is_active()
                 && snapshot.skin_palette.is_empty()
                 && snapshot.surface_graphs.is_empty()
-                && snapshot.sky_graph.is_none()
+                && snapshot.sky_source.graph().is_none()
                 && snapshot.debug_view != crate::debug_view::DebugView::PathTrace
                 && (snapshot.indirect_enabled
                     || snapshot.debug_view == crate::debug_view::DebugView::Indirect);
@@ -685,7 +685,8 @@ impl Renderer {
         // Path tracer: reset накопления при движении камеры и при входе в
         // режим (анимация сцены не сбрасывает — сойдшийся кадр показывает
         // «призраки» траекторий, см. комментарий pathtrace.wgsl).
-        let pt_key = pt_scene_key(snapshot, snapshot.pt_temporal_enabled);
+        let sky_key = crate::passes::env_spec::SkyPlan::for_frame(snapshot, &self.resources, self.frame_index).key;
+        let pt_key = pt_scene_key(snapshot, snapshot.pt_temporal_enabled) ^ sky_key;
         let pt_reset = strict || self.pt_prev_key != Some(pt_key);
         self.pt_prev_key = (!strict).then_some(pt_key);
 
@@ -713,7 +714,7 @@ impl Renderer {
         } else if !rgb_active {
             self.resources.rt.rgb_motion = None;
         }
-        let gi_key = gi_scene_key(snapshot);
+        let gi_key = gi_scene_key(snapshot) ^ sky_key;
         let rgb_cut = self.resources.rt.rgb_motion.as_mut().is_some_and(|history| {
             let forward = -cam.inv_view.z_axis.truncate().normalize_or_zero();
             let previous_forward = history.previous_forward.replace(forward);
@@ -736,7 +737,7 @@ impl Renderer {
             .directional_sh()
             .and_then(|sh| sh.temporal())
         {
-            let key = super::scene_keys::gi_sh_scene_key(snapshot);
+            let key = super::scene_keys::gi_sh_scene_key(snapshot) ^ sky_key;
             let fwd = (-cam.view.z_axis.truncate()).normalize();
             // Teleports and abrupt cuts should reset even if no explicit cut flag
             // was supplied. Normal orbit/pan motion keeps the SH key unchanged.
@@ -762,7 +763,7 @@ impl Renderer {
         // Темпоральный накопитель SSR (Этап 3 плана «аналог HDRP»):
         // камера в ключ НЕ входит — история репроецируется по velocity/
         // prev_view_proj (как у TAA/тумана); ресет по сцене/режиму/размеру.
-        let ssr_acc_key = ssr_acc_scene_key(snapshot, snapshot.ssr_temporal_enabled, internal_size);
+        let ssr_acc_key = ssr_acc_scene_key(snapshot, snapshot.ssr_temporal_enabled, internal_size) ^ sky_key;
         let ssr_acc_reset = strict || self.ssr_acc_prev_key != Some(ssr_acc_key);
         self.ssr_acc_prev_key = (!strict).then_some(ssr_acc_key);
         // x = сброс/выключенный SSR; w = однокадровый режим. При temporal
@@ -1084,7 +1085,8 @@ impl Renderer {
             // данных), смена слота/ассета перезаливает.
             if snapshot.reflection_probes_enabled {
                 for (i, p) in capped.iter().enumerate() {
-                    let Some(baked) = &p.baked else { continue };
+                    let Some(baked) = &p.baked else { self.probe_baked_uploaded[i] = None; continue };
+                    self.realtime_probe_sky[i] = None;
                     let key = std::sync::Arc::as_ptr(baked) as usize;
                     if self.probe_baked_uploaded[i] == Some(key) {
                         continue;
@@ -1136,6 +1138,8 @@ impl Renderer {
                     );
                     u[(crate::resources::FRAME_BASE_UNIFORM_SIZE / 4) as usize] =
                         (self.frame_index & 1) as f32;
+                    // Negative debug lane marks reversed face winding only for offscreen probe shading.
+                    u[(crate::resources::FRAME_IBL_ENABLE_OFFSET/4 - 1) as usize] = -1.;
                     uploads.write_buffer(
                         &self.resources.probe_frame_buffers[face],
                         0,
@@ -1156,6 +1160,10 @@ impl Renderer {
                     .take(crate::snapshot::MAX_REFLECTION_PROBES)
                     .enumerate()
                 {
+                    // A rolling probe from a previous sky can be arbitrarily
+                    // bright. Until refreshed, use the global sky instead.
+                    if p.baked.is_none() && self.resources.probe_capture_slot != i as i32
+                        && self.realtime_probe_sky[i] != Some(sky_key) { continue; }
                     let b = i * 28;
                     let is_box = p.shape == crate::snapshot::ProbeShape::Box;
                     params[b] = p.position.x;
@@ -1627,12 +1635,12 @@ impl Renderer {
         // Equirect-окружения нод «Окружение (equirect)» (SG26f): слои по ключу.
         self.resources.ensure_sg_envs(queue, &snapshot.sg_envs);
         // Sky-граф: текстура бейка — до ensure_sky_env (группа биндит её view).
-        self.resources.ensure_sky_bake(device);
+        if snapshot.sky_source.graph().is_some() { self.resources.ensure_sky_bake(device); }
         self.resources.ensure_sky_env(
             device,
             queue,
-            snapshot.sky_env.as_ref(),
-            snapshot.sky_graph.is_some(),
+            snapshot.sky_source.hdri(),
+            snapshot.sky_source.graph().is_some(),
         );
         // Текстуры тумана (шум + карта высот): перезаливка/пересборка
         // fog scatter group при смене ключей.
@@ -3093,14 +3101,16 @@ impl Renderer {
         }
         // A pending exact source is not proof of free space. Suppress both
         // legacy caches until its matching geometry/irradiance can be bound.
+        let cube_sky_key = if snapshot.ambient_cube_active() { crate::passes::env_spec::SkyPlan::for_frame(snapshot, &self.resources, self.frame_index).key } else { 0 };
         let mut cube_ready=false;
         if ssrtgi_hybrid && snapshot.ambient_cube_active() {
             let r=&mut self.resources;
+            let sky_view = r.sky_env_binding().clone();
             if let Some(program)=r.ssrtgi_hybrid.ready().and_then(|ready|ready.ambient) {
-                let key=super::scene_keys::ambient_hybrid_transport_key(snapshot,proxy_key);
+                let key=super::scene_keys::ambient_hybrid_transport_key(snapshot,proxy_key) ^ cube_sky_key;
                 let before=r.rt.ambient_cube.header[0];
                 match r.rt.ambient_cube.prepare_hybrid(device,program,key,snapshot.camera.position.to_array(),
-                    snapshot.ssrtgi.sanitized().ambient_cube_near,&r.frame_buffer,&r.lights_buffer) {
+                    snapshot.ssrtgi.sanitized().ambient_cube_near,&r.frame_buffer,&r.lights_buffer,&sky_view,&r.linear_sampler) {
                     Ok(rebuilt)=>{
                         if rebuilt {r.rebuild_rt_groups(device);}
                         let cube=&mut r.rt.ambient_cube;
@@ -3165,11 +3175,12 @@ impl Renderer {
         if !ssrtgi_hybrid && snapshot.ambient_cube_active() {
             // Light transport changes independently of proxy membership (sun, spot, punctual).
             let key = self.gi_proxy_cache.key.map(|geometry| {
-                geometry.rotate_left(21) ^ transport_scene_key(snapshot)
+                geometry.rotate_left(21) ^ transport_scene_key(snapshot) ^ cube_sky_key
                     ^ u64::from(snapshot.ssrtgi.sanitized().fallback_limit().to_bits())
             });
             let r = &mut self.resources;
             let previous_epoch = r.rt.ambient_cube.header[0];
+            let sky_view = r.sky_env_binding().clone();
             if r.rt.ambient_cube.prepare(
                 device,
                 key,
@@ -3177,7 +3188,7 @@ impl Renderer {
                 snapshot.ssrtgi.sanitized().ambient_cube_near,
                 &r.gi_proxy_buffer,
                 &r.frame_buffer,
-                &r.lights_buffer,
+                &r.lights_buffer, &sky_view, &r.linear_sampler,
             ) {
                 r.rebuild_rt_groups(device);
             }

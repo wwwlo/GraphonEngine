@@ -12,6 +12,14 @@ pub fn run(ctx: &mut FrameContext) {
         return;
     }
 
+    // The rich lighting buffer consumes *last frame’s* path-traced indirect
+    // result by design. A current-frame PT reset happens too late to protect
+    // this composite. Exclude another world/source and a skipped/aborted frame.
+    if !ctx.resources.indirect_frame_sky.is_some_and(|(frame, source)|
+        frame.checked_add(1) == Some(ctx.frame_index) && source == ctx.resources.sky_plan.source) {
+        ctx.note_skip("indirect history: new sky or discontinuity");
+        return;
+    }
     let stamp = ctx.gpu_stamp("indirect apply");
     fullscreen_draw(
         ctx.encoder,

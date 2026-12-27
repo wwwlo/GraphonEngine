@@ -802,35 +802,8 @@ fn grass_wind_graph_generates_valid_vertex_stage() {
 
 const TOL: f32 = 1e-4;
 
-/// Небо из графа: extract несёт sky-запись только в режиме Graph,
-/// переключение режима обратно на Procedural убирает её из кадра.
-#[test]
-fn sky_graph_enters_snapshot_only_in_graph_mode() {
-    let mut world = World::from_scene(&SceneData::demo());
-    // Граф в памяти (без диска: .meta-запись в тесте не нужна).
-    let uid = 77;
-    world
-        .shader_graphs
-        .insert(uid, graphon_render::ShaderGraph::new_sky("тест-небо"));
-    world.shader_graph_paths.insert(uid, "тест.gsg".into());
-    world.sky_graph = Some(super::SkyGraphState {
-        rel: "тест.gsg".into(),
-        uid,
-    });
-    // Процедурный режим: граф держится в мире, но в кадр не попадает.
-    let snap = world.extract(1.0, 50.0, 0.1, 80.0);
-    assert!(snap.sky_graph.is_none(), "Procedural: графа в кадре нет");
-    assert!(snap.sky_env.is_none());
-    // Режим Graph: запись есть, класс — Sky.
-    world.sky_mode = super::SkyMode::Graph;
-    let snap = world.extract(1.0, 50.0, 0.1, 80.0);
-    let g = snap.sky_graph.expect("Graph: граф в кадре");
-    assert_eq!(g.graph.kind, graphon_render::SgKind::Sky);
-    // Обратно — кадр чистится (загрузка сцены не оставит чужое небо).
-    world.sky_mode = super::SkyMode::Procedural;
-    let snap = world.extract(1.0, 50.0, 0.1, 80.0);
-    assert!(snap.sky_graph.is_none(), "обратно: графа в кадре нет");
-}
+#[path = "sky_selection_tests.rs"]
+mod sky_selection_tests;
 
 #[path = "camera_post_tests.rs"]
 mod camera_post_tests;

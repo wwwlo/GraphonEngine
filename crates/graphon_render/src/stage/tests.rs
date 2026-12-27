@@ -379,7 +379,7 @@ mod pt_scene_tests {
             time_s: 0.0,
             compute_graphs: Vec::new(),
             volume_graphs: Vec::new(),
-            sky_graph: None,
+            sky_source: crate::snapshot::SkySource::Procedural,
             fn_graphs: Vec::new(),
             material_pipelines: Vec::new(),
             free_light: None,
@@ -477,7 +477,7 @@ mod pt_scene_tests {
             render_scale: 1.0,
             pt_temporal_max_frames: crate::stage::PT_TEMPORAL_MAX_FRAMES,
             pt_outlier_sigmas: crate::stage::PT_TEMPORAL_OUTLIER_K,
-            sky_env: None,
+
             sg_envs: Vec::new(),
             sky_env_intensity: 1.0,
             scene_version: 0,

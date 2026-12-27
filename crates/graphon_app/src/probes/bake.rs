@@ -7,9 +7,8 @@
 //! у мира), свет — солнце и точечные из мира. Каждый кирпич — запись
 //! uniform-таблицы meta рантайма (сэмплинг с кроссфейдом — probes.wgsl).
 //!
-//! Устройство для бейка — отдельное ленивое headless-устройство (рендерный
-//! поток редактора живёт своим устройством и недоступен из UI). Смоуки
-//! передают собственное устройство напрямую.
+//! Редактор передаёт фоновому потоку свой device и неизменяемый источник
+//! неба после успешной отправки выбранного кадра; смоуки передают device явно.
 
 use glam::Vec3;
 use graphon_render::mesh::CpuMesh;
@@ -28,6 +27,8 @@ const SHADER_SRC: &str = concat!(
     include_str!("../../../../shaders/triangle_intersect.wgsl"),
     "\n",
     include_str!("../../../../shaders/triangle_wide_query.wgsl"),
+    "\n",
+    include_str!("../../../../shaders/sky_radiance.wgsl"),
     "\n",
     include_str!("../../../../shaders/probe_bake.wgsl")
 );
@@ -50,6 +51,10 @@ pub struct BakeProgress {
 /// (пишет .gepv, привязывает к вольюму). Параметры, которыми пекли, —
 /// в job: конфиг вольюма за время бейка могут изменить.
 pub struct ProbeBakeJob {
+    /// The frame carrying this request may not be coalesced away.
+    pub(crate) sky_request: Option<ProbeSkyReply>,
+    pub(crate) scene_serial: u64,
+    pub(crate) registry_generation: u64,
     /// Имя вольюма (ключ probe_last_bake, имя файла .gepv).
     pub name: String,
     /// Индекс вольюма на момент старта (в списке его могли удалить —
@@ -121,9 +126,20 @@ pub struct BakeLight {
     pub color: [f32; 3],
 }
 
-/// Световая среда бейка: солнце + точечные (процедурное небо вшито в шейдер).
+/// Immutable view from the exact submitted frame requested by the editor.
+pub struct ProbeSkyFrame {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub sampled: Option<(wgpu::Texture, f32)>,
+}
+pub type ProbeSkyReply = std::sync::mpsc::Sender<Result<ProbeSkyFrame, String>>;
+
+/// Frozen environment and explicit lights. None is procedural diffuse sky
+/// without an analytic disk: direct sunlight is already sampled by NEE.
 #[derive(Clone, Debug, Default)]
 pub struct BakeEnv {
+    /// Rgba16Float equirect and linear gain; the texture belongs to the bake device.
+    pub sampled_sky: Option<(wgpu::Texture, f32)>,
     /// Направление к солнцу (нормированное) и цвет × интенсивность.
     pub sun: Option<([f32; 3], [f32; 3])>,
     pub lights: Vec<BakeLight>,
@@ -269,6 +285,32 @@ pub fn bake(
     }
     queue.submit([encoder.finish()]);
 
+    // A valid binding is required even for the analytic branch. The dummy
+    // texel is never sampled and wgpu guarantees zero initial contents.
+    let dummy;
+    let (sky_texture, sky_gain) = match &env.sampled_sky {
+        Some((tex, gain)) => (tex, gain.max(0.0)),
+        None => {
+            dummy = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("APV analytic sky placeholder"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1, sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            (&dummy, -1.0)
+        }
+    };
+    let sky_view = sky_texture.create_view(&Default::default());
+    let sky_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("APV sky equirect"),
+        address_mode_u: wgpu::AddressMode::Repeat,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("probe bake bgl"),
         entries: &[
@@ -277,6 +319,18 @@ pub fn bake(
             storage_entry(2, true),
             storage_entry(3, true),
             storage_entry(4, false),
+            wgpu::BindGroupLayoutEntry {
+                binding: 5, visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2, multisampled: false,
+                }, count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 6, visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
         ],
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -337,7 +391,7 @@ pub fn bake(
             env.lights.len() as f32,
             f32::from_bits(job.scene[1]),
             f32::from_bits(if wide_plan.is_some() { binary_slots } else { 0 }),
-            0.0,
+            sky_gain,
         ]);
 
         let params_buf = buf("probe bake params", &params, wgpu::BufferUsages::UNIFORM);
@@ -380,6 +434,8 @@ pub fn bake(
                     binding: 4,
                     resource: out_buf.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&sky_view) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&sky_sampler) },
             ],
         });
 
@@ -396,14 +452,14 @@ pub fn bake(
             pass.dispatch_workgroups((count as u32 + 63) / 64, 1, 1);
         }
         encoder.copy_buffer_to_buffer(&out_buf, 0, &readback, 0, (sh_len * 4) as u64);
-        queue.submit([encoder.finish()]);
+        let brick_submission = queue.submit([encoder.finish()]);
 
         let (tx, rx) = std::sync::mpsc::channel();
         readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
         device
-            .poll(wgpu::PollType::wait_indefinitely())
+            .poll(wgpu::PollType::Wait { submission_index: Some(brick_submission), timeout: None })
             .map_err(|e| format!("бейк проб: poll: {e}"))?;
         rx.recv()
             .expect("map callback")
@@ -632,9 +688,7 @@ fn dilate(data: &mut ProbeVolumeData) {
     }
 }
 
-/// Ленивое headless-устройство для бейка из редактора (смоуки создают своё
-/// и передают напрямую — это для кнопки «Запечь» в окне, рендерный поток
-/// редактора своим устройством не делится).
+/// Standalone device for headless probe tools. The editor uses its rendering device.
 pub fn bake_device() -> Result<(&'static wgpu::Device, &'static wgpu::Queue), String> {
     use std::sync::OnceLock;
     static DEVICE: OnceLock<Result<(wgpu::Device, wgpu::Queue), String>> = OnceLock::new();
@@ -782,3 +836,7 @@ mod tests {
         assert_eq!(data.sh[3 * floats], 1.0);
     }
 }
+
+#[cfg(test)]
+#[path = "bake_sky_tests.rs"]
+mod bake_sky_tests;

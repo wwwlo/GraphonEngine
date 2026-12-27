@@ -420,6 +420,7 @@ impl FrameResources {
         let glass_sg_group = Self::build_glass_sg_group(
             device,
             &bgl_glass_sg,
+            sky_env,
             &gi_proxy_buffer,
             &sg_preset_samplers,
             &instances_buffer,
@@ -1211,6 +1212,7 @@ impl FrameResources {
         let gi_trace_a = Self::build_gi_trace_group(
             device,
             gi_trace,
+            sky_env,
             &rt.ssr_hist_b,
             rt,
             gi_proxy,
@@ -1222,6 +1224,7 @@ impl FrameResources {
         let gi_trace_b = Self::build_gi_trace_group(
             device,
             gi_trace,
+            sky_env,
             &rt.ssr_hist_a,
             rt,
             gi_proxy,
@@ -1823,6 +1826,8 @@ impl FrameResources {
         let (pt_a, pt_b) = Self::build_pt_groups(
             device,
             pt,
+            sky_env,
+            linear,
             pt_accum_a,
             pt_accum_b,
             pt_sq_a,
@@ -1887,6 +1892,7 @@ impl FrameResources {
         let glass = Self::build_glass_group(
             device,
             glass,
+            sky_env,
             instances_buffer,
             cull_buffer,
             &rt,
@@ -2294,6 +2300,7 @@ impl FrameResources {
     pub(crate) fn build_gi_trace_group(
         device: &Device,
         layout: &BindGroupLayout,
+        sky: &TextureView,
         radiance: &TextureView,
         rt: &RenderTargets,
         gi_proxy: &Buffer,
@@ -2306,6 +2313,8 @@ impl FrameResources {
             label: Some("gi trace group"),
             layout,
             entries: &[
+                BindGroupEntry { binding: 82, resource: BindingResource::TextureView(sky) },
+                BindGroupEntry { binding: 83, resource: BindingResource::Sampler(linear) },
                 BindGroupEntry {
                     binding: 13,
                     resource: rt.world_cascade.table.as_entire_binding(),
@@ -2535,6 +2544,7 @@ impl FrameResources {
     pub(crate) fn build_glass_sg_group(
         device: &Device,
         layout: &BindGroupLayout,
+        sky: &TextureView,
         shared_vertices: &Buffer,
         preset_samplers: &[Sampler],
         instances: &Buffer,
@@ -2549,6 +2559,8 @@ impl FrameResources {
         planar_reflect: &TextureView,
     ) -> BindGroup {
         let mut entries = vec![
+                sky_entries(sky, linear)[0].clone(),
+                sky_entries(sky, linear)[1].clone(),
             BindGroupEntry {
                 binding: 0,
                 resource: instances.as_entire_binding(),
@@ -2803,11 +2815,14 @@ impl FrameResources {
         linear: &Sampler,
         zero_params: &Buffer,
         white: &TextureView,
+        sky: &TextureView,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("planar glass group"),
             layout,
             entries: &[
+                BindGroupEntry { binding: 82, resource: BindingResource::TextureView(sky) },
+                BindGroupEntry { binding: 83, resource: BindingResource::Sampler(linear) },
                 BindGroupEntry {
                     binding: 0,
                     resource: instances.as_entire_binding(),
@@ -3103,6 +3118,7 @@ impl FrameResources {
     pub(crate) fn build_glass_group(
         device: &Device,
         layout: &BindGroupLayout,
+        sky: &TextureView,
         instances: &Buffer,
         cull: &Buffer,
         rt: &RenderTargets,
@@ -3114,6 +3130,8 @@ impl FrameResources {
             label: Some("glass group"),
             layout,
             entries: &[
+                BindGroupEntry { binding: 82, resource: BindingResource::TextureView(sky) },
+                BindGroupEntry { binding: 83, resource: BindingResource::Sampler(linear) },
                 BindGroupEntry {
                     binding: 0,
                     resource: instances.as_entire_binding(),
@@ -3630,9 +3648,17 @@ impl FrameResources {
     /// буфера и ресайзе). Возвращает (история A, история B). Единственное
     /// место сборки PT-биндингов — раскладка bgl_pt и shaders/pathtrace.wgsl.
     #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_sky_miss_group(device: &Device, layout: &BindGroupLayout, sky: &TextureView, sampler: &Sampler) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("selected sky for misses"), layout, entries: &sky_entries(sky, sampler)
+        })
+    }
+
     pub(crate) fn build_pt_groups(
         device: &Device,
         layout: &BindGroupLayout,
+        sky: &TextureView,
+        linear: &Sampler,
         pt_accum_a: &Buffer,
         pt_accum_b: &Buffer,
         pt_sq_a: &Buffer,
@@ -3647,6 +3673,8 @@ impl FrameResources {
                 label: Some(label),
                 layout,
                 entries: &[
+                BindGroupEntry { binding: 82, resource: BindingResource::TextureView(sky) },
+                BindGroupEntry { binding: 83, resource: BindingResource::Sampler(linear) },
                     BindGroupEntry {
                         binding: 0,
                         resource: hist.as_entire_binding(),

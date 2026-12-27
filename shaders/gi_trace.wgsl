@@ -1,3 +1,4 @@
+#import "sky_selected.wgsl"
 // SSRTGI «полный картофель» (Tiny Glade; рефакторинг 2026-09). 1 косинус-луч
 // на тексель ¼-разрешения, мапч по глубине с бисекцией и честной толщиной
 // (band ≥ шаг марша — стены между сэмплами не проскакивают); лестницы
@@ -310,7 +311,7 @@ fn proxy_scene_viz(uv: vec2f, mode:i32) -> vec3f {
         frame.gi_accum.w > 0.5,
     );
     let rd = normalize((frame.inv_view * vec4f(frustum_ray_view(uv), 0.0)).xyz);
-    let sky = sky_radiance(rd, 0.0) * 0.35;
+    let sky = selected_sky_radiance(rd, 0.0) * 0.35;
     if (mode==65 || mode==66) {
         let t=rt_debug_bounds(rt_ray(ro,rd,1e30,RT_GEOMETRY_MASK),mode==66);
         return select(vec3f(0.015),select(vec3f(0.15,0.85,1.0),vec3f(1.0,0.65,0.12),mode==66)*mix(1.0,0.35,clamp(t/80.0,0.0,1.0)),t>=0.0);
@@ -383,7 +384,7 @@ fn trace_gi_ray(p_view: vec3f, n_world: vec3f, dir: vec3f, quality: GiTraceQuali
     }
     if quality.fallback_distance <= 0.0 || (GE_HYBRID_RAY && quality.fallback_distance <= 0.01) {
         if PT_AUDIT_PAGE == 10u || PT_AUDIT_PAGE == 13u { audit_ssrtgi_routes.z++; }
-        return GiRayResult(hit, sky_radiance(dir, 0.0));
+        return GiRayResult(hit, selected_sky_radiance(dir, 0.0));
     }
     let ro = (frame.inv_view * vec4f(p_view, 1.0)).xyz + n_world * 0.01;
     let rd = normalize((frame.inv_view * vec4f(dir_view, 0.0)).xyz);
@@ -400,7 +401,7 @@ fn trace_gi_ray(p_view: vec3f, n_world: vec3f, dir: vec3f, quality: GiTraceQuali
             hit.dist = triangle.t;
             return GiRayResult(hit, rt_direct_light(triangle, ro + rd * triangle.t));
         }
-        return GiRayResult(hit, sky_radiance(dir, 0.0));
+        return GiRayResult(hit, selected_sky_radiance(dir, 0.0));
     }
     return ssrtgi_world_miss(hit,ro,rd,dir,quality.fallback_distance);
 }

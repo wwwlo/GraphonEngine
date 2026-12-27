@@ -396,6 +396,8 @@ mod tests {
                     "\n",
                     include_str!("../../../shaders/triangle_wide_query.wgsl"),
                     "\n",
+                    include_str!("../../../shaders/sky_radiance.wgsl"),
+                    "\n",
                     include_str!("../../../shaders/probe_bake.wgsl")
                 ),
             ),

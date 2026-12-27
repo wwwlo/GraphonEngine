@@ -12,6 +12,7 @@ struct SkyInput {
     sun_dir: [f32; 3],
     sun_color: [f32; 3],
     sun_intensity: f32,
+    sun_size: f32,
     ambient_sky: [f32; 3],
     ambient_ground: [f32; 3],
     sky_env_key: u64,
@@ -30,10 +31,11 @@ fn sky_input(s: &crate::snapshot::RenderSnapshot) -> SkyInput {
         sun_dir: sun.dir_to_light.to_array(),
         sun_color: sun.color.to_array(),
         sun_intensity: sun.intensity,
+        sun_size: sun.sun_size,
         ambient_sky: s.ambient_sky.to_array(),
         ambient_ground: s.ambient_ground.to_array(),
-        sky_env_key: s.sky_env.as_ref().map_or(0, |e| e.key),
-        sky_graph_uid: s.sky_graph.as_ref().map_or(0, |g| g.uid),
+        sky_env_key: s.sky_source.hdri().map_or(0, |e| e.key),
+        sky_graph_uid: s.sky_source.graph().map_or(0, |g| g.uid),
         sky_env_intensity: s.sky_env_intensity,
     }
 }
@@ -48,7 +50,7 @@ fn sky_hash(i: &SkyInput) -> u64 {
         .chain(i.sun_color.iter())
         .chain(i.ambient_sky.iter())
         .chain(i.ambient_ground.iter())
-        .chain([i.sun_intensity, i.sky_env_intensity].iter())
+        .chain([i.sun_intensity, i.sun_size, i.sky_env_intensity].iter())
     {
         bytes.extend_from_slice(&v.to_bits().to_le_bytes());
     }
@@ -73,13 +75,14 @@ impl SkyPlan {
     ) -> Self {
         let mut h = DefaultHasher::new();
         s.scene_serial.hash(&mut h);
+        std::mem::discriminant(&s.sky_source).hash(&mut h);
         sky_hash(&sky_input(s)).hash(&mut h);
         // Option discriminants distinguish a raw HDRI (even key zero) from
         // procedural sky, and a requested-but-unavailable graph from both.
-        s.sky_env.as_ref().map(|e| e.key).hash(&mut h);
+        s.sky_source.hdri().map(|e| (e.key, e.width, e.height)).hash(&mut h);
         let mut temporal = DefaultHasher::new();
         let mut plan = Self::default();
-        if let Some(g) = &s.sky_graph {
+        if let Some(g) = s.sky_source.graph() {
             let statics = if g.code.is_some() {
                 0
             } else {
@@ -217,6 +220,7 @@ mod tests {
             sun_dir: [0.3, 0.8, 0.1],
             sun_color: [1.0, 0.9, 0.8],
             sun_intensity: 3.0,
+            sun_size: 0.005,
             ambient_sky: [0.4, 0.5, 0.7],
             ambient_ground: [0.1, 0.1, 0.12],
             sky_env_key: 0,

@@ -41,6 +41,8 @@ impl Program {
         let jobs = local(
             "Hybrid Ambient probe jobs",
             &[
+                super::super::sky_layout(ShaderStages::COMPUTE)[0],
+                super::super::sky_layout(ShaderStages::COMPUTE)[1],
                 buffer(14, BufferBindingType::Storage { read_only: false }),
                 buffer(15, BufferBindingType::Storage { read_only: true }),
             ],
@@ -85,6 +87,7 @@ struct Buffers {
 struct Groups {
     pipeline: ComputePipeline,
     table: Buffer,
+    sky: TextureView,
     frame: BindGroup,
     jobs: BindGroup,
     scan_frame: BindGroup,
@@ -119,11 +122,12 @@ impl Hybrid {
         table: &Buffer,
         frame: &Buffer,
         lights: &Buffer,
+        sky: &TextureView, sampler: &Sampler,
     ) -> Result<(), String> {
         if self
             .groups
             .as_ref()
-            .is_some_and(|g| g.pipeline == p.integrate && &g.table == table)
+            .is_some_and(|g| g.pipeline == p.integrate && &g.table == table && &g.sky == sky)
         {
             return Ok(());
         }
@@ -157,8 +161,9 @@ impl Hybrid {
             Ok(Groups {
                 pipeline: p.integrate.clone(),
                 table: table.clone(),
+                sky: sky.clone(),
                 frame: bind(d, &p.integrate, 0, &[(0, frame), (1, lights)]),
-                jobs: bind(d, &p.integrate, 1, &[(14, table), (15, &b.jobs)]),
+                jobs: super::bind_sky_jobs(d, &p.integrate, &[(14, table), (15, &b.jobs)], sky, sampler),
                 scan_frame: bind(d, &p.compact, 0, &[(0, frame)]),
                 scan_jobs: bind(
                     d,

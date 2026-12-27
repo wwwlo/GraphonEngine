@@ -18,7 +18,7 @@
 // Сторона кубмапы, текселей. 8 мипов: 128..1.
 const ENV_SPEC_SIZE: u32 = 128u;
 const ENV_SPEC_MIPS: u32 = 8u;
-// Гладким мипам нужно больше выборок: солнечный диск (pow 420 в sky_radiance)
+// Гладким мипам нужно больше выборок: солнечный диск (угловой радиус источника)
 // — крошечная мишень, при 64 выборках гладкое префильтрованное зеркало
 // систематически промахивает мимо диска и темнеет рядом с честным небом.
 const SAMPLES_SMOOTH: u32 = 256u;
@@ -58,14 +58,7 @@ fn cube_dir(face: u32, f: vec2f) -> vec3f {
 
 // Радианс источника по направлению (ветвление — как в sky.wgsl).
 fn source_radiance(dir: vec3f) -> vec3f {
-    if (frame.sky.x > 0.0) {
-        let az = atan2(dir.z, dir.x) / 6.28318530718 + 0.5;
-        let polar = acos(clamp(dir.y, -1.0, 1.0)) / 3.14159265359;
-        return textureSampleLevel(env_src, src_sampler, vec2f(az, polar), 0.0).rgb
-            * frame.sky.y;
-    }
-    // sun_scale 1.0 — как у видимого неба (sky.wgsl).
-    return sky_radiance(dir, 1.0);
+    return resolved_sky(env_src, src_sampler, dir, 1.0);
 }
 
 // GGX importance sampling (Karis, UE4). a2 = (rough²)².

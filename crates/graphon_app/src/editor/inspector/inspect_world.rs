@@ -39,7 +39,7 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
         use crate::world::SkyMode;
         ui.horizontal(|ui| {
             ui.label("Источник:");
-            let mut mode = world.sky_mode;
+            let mut mode = world.sky_mode();
             egui::ComboBox::from_id_salt("sky_mode_pick")
                 .selected_text(match mode {
                     SkyMode::Procedural => "процедурное",
@@ -51,20 +51,18 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
                     ui.selectable_value(&mut mode, SkyMode::Hdri, "HDRI");
                     ui.selectable_value(&mut mode, SkyMode::Graph, "шейдер-граф");
                 });
-            world.sky_mode = mode;
+            if let Err(e) = world.set_sky_mode(mode) {
+                log::warn!("Небо: {e}");
+            }
         });
-        match world.sky_mode {
+        match world.sky_mode() {
             SkyMode::Procedural => {
                 ui.small("Градиент + диск солнца (sky_radiance).");
             }
             SkyMode::Hdri => {
                 ui.horizontal(|ui| {
                     ui.label("Файл:");
-                    let current = world
-                        .sky_env
-                        .as_ref()
-                        .map(|s| s.rel.clone())
-                        .unwrap_or_default();
+                    let current = world.sky_hdri_path().unwrap_or_default().to_owned();
                     let mut picked = current.clone();
                     crate::texture_picker::path_field(
                         ui,
@@ -98,20 +96,8 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
                         world.rescan_assets();
                     }
                     if picked != current {
-                        match crate::sky_env::load_env(
-                            &std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(&picked),
-                        ) {
-                            Ok(a) => {
-                                world.sky_env = Some(crate::sky_env::SkyEnvState {
-                                    rel: picked,
-                                    width: a.width,
-                                    height: a.height,
-                                    key: a.key,
-                                    rgba_f16: std::sync::Arc::new(a.rgba_f16),
-                                });
-                                world.sky_env_intensity = world.sky_env_intensity.max(1.0);
-                            }
-                            Err(e) => log::warn!("HDRI-небо: {e}"),
+                        if let Err(e) = world.select_sky_hdri(picked) {
+                            log::warn!("HDRI-небо: {e}");
                         }
                     }
                 });
@@ -134,11 +120,7 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
             SkyMode::Graph => {
                 ui.horizontal(|ui| {
                     ui.label("Файл:");
-                    let current = world
-                        .sky_graph
-                        .as_ref()
-                        .map(|g| g.rel.clone())
-                        .unwrap_or_default();
+                    let current = world.sky_graph_path().unwrap_or_default().to_owned();
                     let mut picked = current.clone();
                     egui::ComboBox::from_id_salt("sky_graph_pick")
                         .selected_text(if current.is_empty() {
@@ -160,37 +142,24 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
                             }
                         });
                     if picked != current {
-                        // Класс проверяется после загрузки (адд-пост-паттерн):
-                        // чужой класс — warn и откат выбора.
-                        match world.load_shader_graph(&picked) {
-                            Ok(uid) => {
-                                if world
-                                    .shader_graphs
-                                    .get(&uid)
-                                    .is_some_and(|g| g.kind == graphon_render::SgKind::Sky)
-                                {
-                                    world.sky_graph =
-                                        Some(crate::world::SkyGraphState { rel: picked, uid });
-                                    world.sky_env_intensity = world.sky_env_intensity.max(1.0);
-                                } else {
-                                    log::warn!(
-                                        "sky-граф: «{picked}» — класс не Sky (нужен граф неба)"
-                                    );
-                                }
-                            }
-                            Err(e) => log::warn!("sky-граф: {e}"),
+                        if let Err(e) = world.select_sky_graph(picked) {
+                            log::warn!("sky-граф: {e}");
                         }
                     }
                 });
-                if world.sky_graph.is_none() {
+                if world.sky_graph_path().is_none() {
                     ui.small("Выбери .gsg класса «небо» (sky_graph.wgsl-контракт).");
                 }
             }
         }
+        if world.selected_sky_unavailable() {
+            ui.colored_label(ui.visuals().error_fg_color, "Источник неба недоступен")
+                .on_hover_text("Небо останется чёрным. Исправьте файл или выберите другой источник.");
+        }
         // Яркость — общий множитель HDRI и бейка графа (умножает sky.wgsl).
         let mut sky_intensity = world.sky_env_intensity;
         let sky_intensity_resp = ui.add_enabled(
-            world.sky_mode != SkyMode::Procedural,
+            world.sky_mode() != SkyMode::Procedural,
             egui::Slider::new(&mut sky_intensity, 0.0..=8.0).text("Яркость"),
         );
         if sky_intensity_resp.changed() {

@@ -312,6 +312,8 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
                 Slot::Uniform(Some(crate::resources::PLANAR_PARAMS_SIZE)),
             ),
             (1, 8, Slot::Tex2d),
+            (1, 82, Slot::Tex2d),
+            (1, 83, Slot::Sampler),
         ],
         // bgl_sg_post (sky-бейк делит лейаут с пост-графами)
         SgKind::Post | SgKind::Sky => vec![

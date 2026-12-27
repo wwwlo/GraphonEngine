@@ -238,6 +238,7 @@ pub struct Renderer {
     pub(crate) probe_bake: Option<(usize, std::sync::mpsc::Sender<Result<Vec<u8>, String>>)>,
     /// Слоты куб-кэша, в которые уже залиты запечённые пиксели (ключ —
     /// Arc-указатель данных): смена ассета/слота — перезаливка.
+    pub(crate) realtime_probe_sky: [Option<u64>; crate::snapshot::MAX_REFLECTION_PROBES],
     pub(crate) probe_baked_uploaded: [Option<usize>; crate::snapshot::MAX_REFLECTION_PROBES],
     /// Ключ кадра для reset темпорального накопителя SSR (Этап 3 плана
     /// «аналог HDRP»): камера в ключ НЕ входит — история репроецируется
@@ -586,6 +587,7 @@ impl Renderer {
                 crate::passes::gbuffer::NormalsMode::default(),
             ),
             probe_bake: None,
+            realtime_probe_sky: [None; crate::snapshot::MAX_REFLECTION_PROBES],
             probe_baked_uploaded: [None; crate::snapshot::MAX_REFLECTION_PROBES],
             scatter_gpu: None,
             scatter_metrics: Default::default(),
@@ -915,6 +917,8 @@ impl Renderer {
         self.graph_pages_cache.clear();
         self.resources.sky_bake_hash = None;
         self.resources.env_spec_hash = None;
+        self.realtime_probe_sky.fill(None);
+        self.resources.indirect_frame_sky = None;
         self.resources.brdf_lut_ready = false;
         // A discarded first/transition GTAO command cannot have published neutral AO.
         self.resources
@@ -1559,7 +1563,7 @@ impl Renderer {
             ui: None,
             compute_graphs: Vec::new(),
             volume_graphs: Vec::new(),
-            sky_graph: None,
+            sky_source: crate::snapshot::SkySource::Procedural,
             fn_graphs: Vec::new(),
             material_pipelines: Vec::new(),
             free_light: None,
@@ -1667,7 +1671,7 @@ impl Renderer {
             render_scale: 1.0,
             pt_temporal_max_frames: crate::stage::PT_TEMPORAL_MAX_FRAMES,
             pt_outlier_sigmas: crate::stage::PT_TEMPORAL_OUTLIER_K,
-            sky_env: None,
+
             sg_envs: Vec::new(),
             sky_env_intensity: 1.0,
             scene_version: 0,
@@ -2514,6 +2518,55 @@ impl Renderer {
             compute: compute_cb,
             segments,
             fallback: false,
+        }
+    }
+}
+
+
+impl Renderer {
+    /// Freeze the selected environment for a background diffuse probe bake.
+    /// Call only after a successful submit for `snapshot`. HDRI revisions own
+    /// immutable allocations. The graph reuses its target, so copy it once in
+    /// queue order before the next frame is allowed to overwrite it.
+    pub fn freeze_probe_sky(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        snapshot: &crate::snapshot::RenderSnapshot,
+    ) -> Result<Option<wgpu::Texture>, String> {
+        use crate::snapshot::SkySource;
+        let r = &self.resources;
+        let submitted_frame = self.frame_index.checked_sub(1)
+            .ok_or("Запекание проб: ни один кадр ещё не готов")?;
+        let requested = crate::passes::env_spec::SkyPlan::for_frame(snapshot, r, submitted_frame);
+        if r.sky_plan.key != requested.key {
+            return Err("Запекание проб: источник неба изменился после подготовки кадра".into());
+        }
+        match &snapshot.sky_source {
+            SkySource::Procedural => Ok(None),
+            SkySource::Hdri(Some(env)) if r.sky_env_key == Some((env.key, env.width, env.height)) => {
+                Ok(Some(r.sky_env_tex.clone()))
+            }
+            SkySource::Graph(Some(_)) if r.sky_plan.variant.is_some()
+                && r.sky_bake_hash == Some(r.sky_plan.key) =>
+            {
+                let src = r.sky_bake_tex.as_ref().ok_or("Нет текстуры запечённого неба")?;
+                let frozen = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("APV frozen Sky Graph"),
+                    size: src.size(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: src.format(),
+                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let mut encoder = device.create_command_encoder(&Default::default());
+                encoder.copy_texture_to_texture(src.as_image_copy(), frozen.as_image_copy(), src.size());
+                queue.submit([encoder.finish()]);
+                Ok(Some(frozen))
+            }
+            _ => Err("Запекание проб: выбранное небо не готово в текущем кадре".into()),
         }
     }
 }

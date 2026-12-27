@@ -34,7 +34,8 @@ fn read(d: &Device, q: &Queue, src: &Buffer) -> Vec<u8> {
     dst.unmap();
     bytes
 }
-fn frame(camera: [f32; 3]) -> Vec<u8> {
+fn frame(camera: [f32; 3]) -> Vec<u8> { frame_with_sky(camera, [0.;4]) }
+fn frame_with_sky(camera: [f32; 3], sky: [f32; 4]) -> Vec<u8> {
     let source = super::super::resolve_imports("#import \"common.wgsl\"");
     let module = naga::front::wgsl::parse_str(&source).unwrap();
     let ty = &module
@@ -51,6 +52,7 @@ fn frame(camera: [f32; 3]) -> Vec<u8> {
     for (name, values) in [
         ("camera_pos", [camera[0], camera[1], camera[2], 1.]),
         ("sun_dir", [0., 1., 0., 0.]),
+        ("sky", sky),
         ("ssrtgi_quality", [1., 32., 1., 1.]),
     ] {
         let start = members
@@ -139,8 +141,11 @@ fn ambient_cube_real_update_directional_energy_thin_wall_and_invalidation() {
         BufferUsages::STORAGE | BufferUsages::COPY_DST,
     );
     let mut ac = AmbientCube::new(&d);
+    let sky_tex = d.create_texture(&TextureDescriptor { label: None, size: Extent3d { width: 1,height: 1,depth_or_array_layers: 1 }, mip_level_count: 1,sample_count: 1,dimension: TextureDimension::D2,format: TextureFormat::Rgba16Float,usage: TextureUsages::TEXTURE_BINDING|TextureUsages::COPY_DST,view_formats: &[] });
+    let sky = sky_tex.create_view(&Default::default());
+    let sampler = d.create_sampler(&Default::default());
     let set = |ac: &mut AmbientCube, key: Option<u64>, index: u64| {
-        ac.prepare(&d, key, index, 0., &proxy, &frame_buffer, &lights);
+        ac.prepare(&d, key, index, 0., &proxy, &frame_buffer, &lights, &sky, &sampler);
         q.write_buffer(&ac.table, 0, &words(&ac.header));
     };
     let update = |ac: &AmbientCube| {
@@ -269,6 +274,24 @@ fn ambient_cube_real_update_directional_energy_thin_wall_and_invalidation() {
     for f in 432..624 { set(&mut ac, Some(10), f); update(&ac); }
     let empty=query();
     assert!(empty[2][3]>0.99 && (empty[2][0]-empty[3][0]).abs()<0.01 && empty[2][0]<0.35);
+    // The very same update pipeline now samples an authored environment on misses.
+    // Reusing its GPU table across revisions must never retain the previous colour.
+    q.write_buffer(&frame_buffer, 0, &frame_with_sky([1.,0.,0.], [1.,0.75,0.,0.]));
+    for (generation, channel) in [(11,0usize),(12,1usize)] {
+        let mut bytes=[0u8;8];
+        bytes[channel*2+1]=0x3c; bytes[7]=0x3c;
+        q.write_texture(sky_tex.as_image_copy(), &bytes, TexelCopyBufferLayout {
+            offset:0, bytes_per_row:None, rows_per_image:None,
+        }, sky_tex.size());
+        for f in 0..192 { set(&mut ac,Some(generation),f); update(&ac); }
+        let irradiance=query();
+        for direction in [2,3] {
+            let rgba=irradiance[direction];
+            assert!(rgba[3]>0.9 && (rgba[channel]-0.75).abs()<0.02
+                && rgba[1-channel].abs()<0.001 && rgba[2].abs()<0.001, "ambient sky: {rgba:?}");
+        }
+        eprintln!("Ambient Cube generation {generation} +X={:?} -X={:?}",irradiance[2],irradiance[3]);
+    }
     // A +64 m teleport aliases ALL three toroidal addresses, not just one tier.
     // Probe the new local receiver, not only the old receiver outside the grid.
     q.write_buffer(&frame_buffer, 0, &frame([64., 0., 3.]));

@@ -666,7 +666,7 @@ fn gate_bloom_pair(names: &[&str], skips: &mut [Option<&'static str>]) {
 
 // A diagnostic skip must not feed stale sky texels to an active consumer.
 fn enforce_sky_bake_dependencies(names: &[&str], skips: &mut [Option<&'static str>]) {
-    if names.iter().zip(skips.iter()).any(|(name, skip)| matches!(*name, "env_spec" | "sky") && skip.is_none()) {
+    if names.iter().zip(skips.iter()).any(|(name, skip)| matches!(*name, "env_spec" | "sky" | "probe_capture" | "gi_trace" | "forward_transparent" | "forward_refraction" | "path_trace") && skip.is_none()) {
         if let Some(bake) = names.iter().position(|name| *name == "sky_bake") {
             skips[bake] = None;
         }
@@ -1317,6 +1317,8 @@ mod tests {
         let a = RangeSideEffects {
             tess_done: vec![MeshId(1), MeshId(2)],
             env_spec_hash: Some(7),
+            captured_probe: None,
+            indirect_frame_sky: None,
             brdf_lut_ready: true,
             sky_bake_hash: Some(11),
             ui_overlay_content: None,
@@ -1324,6 +1326,8 @@ mod tests {
         let b = RangeSideEffects {
             tess_done: vec![MeshId(3)],
             env_spec_hash: Some(8),
+            captured_probe: None,
+            indirect_frame_sky: None,
             brdf_lut_ready: false,
             sky_bake_hash: None,
             ui_overlay_content: Some(true),
@@ -1331,6 +1335,8 @@ mod tests {
         let c = RangeSideEffects {
             tess_done: Vec::new(),
             env_spec_hash: None,
+            captured_probe: None,
+            indirect_frame_sky: None,
             brdf_lut_ready: false,
             sky_bake_hash: None,
             ui_overlay_content: Some(false),

@@ -550,19 +550,29 @@ fn fresnel_schlick(cos_theta: f32, f0: vec3f) -> vec3f {
 
 // === Небо ===================================================================
 
-// Процедурное небо: градиент + диск и гало солнца (единственный источник
-// правды о цветах неба — sky.wgsl рисует им, GI/SSR-фолбэки досэмплируют).
-// sun_scale: sky.wgsl рисует диск без ослабления (1.0), эффекты берут
-// frame.sun_dir.w * 0.2.
-fn sky_radiance(dir: vec3f, sun_scale: f32) -> vec3f {
-    let t = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-    // Базовый градиент приглушён вдвое (было 0.72/0.16): слишком яркое небо
-    // заливало тени отскоком (sky ≈ 80% солнца — тень читалась светом).
-    var color = mix(vec3f(0.36, 0.40, 0.45), vec3f(0.08, 0.18, 0.36), pow(t, 0.65));
-    let sun = normalize(frame.sun_dir.xyz);
-    let ca = max(dot(dir, sun), 0.0);
-    color += frame.sun_color.rgb * (pow(ca, 420.0) * 24.0 + pow(ca, 10.0) * 0.06) * sun_scale;
-    return color;
+#import "sky_radiance.wgsl"
+
+// Analytical primitive for the Sky Graph node. Never sample its own bake.
+fn sky_radiance(dir: vec3f, disk_weight: f32) -> vec3f {
+    let base = sky_gradient(dir);
+    let tangent_radius = frame.sun_color.w;
+    if disk_weight <= 0.0 || frame.sun_dir.w <= 0.0 || tangent_radius <= 0.0 { return base; }
+    let towards = normalize(frame.sun_dir.xyz);
+    // Compare tangent-space chord distances rather than 1-cos(radius):
+    // the latter loses precision for very small angular sources.
+    let cos_theta = dot(dir, towards);
+    let radial = length(cross(dir, towards));
+    let radius = max(0.0, cos_theta) * tangent_radius;
+    let disk = (1.0 - smoothstep(0.9 * radius, max(radius, 1e-8), radial)) * select(0.0, 1.0, cos_theta > 0.0);
+    return base + frame.sun_color.rgb * (disk * frame.sun_dir.w * disk_weight);
+}
+
+// Source modes: negative = explicitly unavailable, zero = procedural,
+// positive = HDRI or freshly baked graph. Authored texels are never augmented.
+fn resolved_sky(tex: texture_2d<f32>, smp: sampler, dir: vec3f, disk_weight: f32) -> vec3f {
+    if frame.sky.x < 0.0 { return vec3f(0.0); }
+    if frame.sky.x > 0.0 { return sky_sample_source(tex, smp, dir, frame.sky.y); }
+    return sky_radiance(dir, disk_weight);
 }
 
 // === Тонмап и грейд (SG13e: перенос из composite.wgsl — шейдер-графовые

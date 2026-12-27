@@ -18,6 +18,7 @@ struct Update {
     frame: BindGroup,
     scene: BindGroup,
     proxy: Buffer,
+    sky: TextureView,
 }
 pub(crate) struct AmbientCube {
     pub(crate) terrain_program: bool,
@@ -46,6 +47,16 @@ fn capable(l: &Limits) -> bool {
         && l.max_compute_workgroup_size_x >= 64
         && l.max_compute_workgroup_storage_size >= 2064
         && l.max_compute_workgroups_per_dimension >= GROUPS
+}
+
+fn bind_sky_jobs(d: &Device, p: &ComputePipeline, buffers: &[(u32, &Buffer)], sky: &TextureView, sampler: &Sampler) -> BindGroup {
+    let mut entries: Vec<_> = buffers.iter().map(|(binding, buf)| BindGroupEntry {
+        binding: *binding, resource: buf.as_entire_binding(),
+    }).collect();
+    entries.extend(super::sky_entries(sky, sampler));
+    d.create_bind_group(&BindGroupDescriptor {
+        label: Some("Ambient Cube update + selected sky"), layout: &p.get_bind_group_layout(1), entries: &entries,
+    })
 }
 
 impl AmbientCube {
@@ -78,9 +89,12 @@ impl AmbientCube {
         proxy: &Buffer,
         uniform: &Buffer,
         lights: &Buffer,
+        sky: &TextureView, sampler: &Sampler,
     ) -> bool {
         self.suspend_hybrid();
         if key.is_none() || !capable(&device.limits()) {
+            // Inactive caches must not pin the previous full HDRI/graph texture.
+            if self.update.as_ref().is_some_and(|u| &u.sky != sky) { self.update = None; }
             self.header = [0; 4];
             self.key = None;
             return false;
@@ -104,21 +118,22 @@ impl AmbientCube {
                 cache: None,
             });
             let frame = bind(device, &pipeline, 0, &[(0, uniform), (1, lights)]);
-            let scene = bind(device, &pipeline, 1, &[(9, proxy), (14, &self.table)]);
+            let scene = bind_sky_jobs(device, &pipeline, &[(9, proxy), (14, &self.table)], sky, sampler);
             self.update = Some(Update {
                 terrain: self.terrain_program,
                 pipeline,
                 frame,
                 scene,
                 proxy: proxy.clone(),
+                sky: sky.clone(),
             });
-        } else if let Some(update) = self.update.as_mut().filter(|u| &u.proxy != proxy) {
-            update.scene = bind(
+        } else if let Some(update) = self.update.as_mut().filter(|u| &u.proxy != proxy || &u.sky != sky) {
+            update.scene = bind_sky_jobs(
                 device,
                 &update.pipeline,
-                1,
-                &[(9, proxy), (14, &self.table)],
+                &[(9, proxy), (14, &self.table)], sky, sampler,
             );
+            update.sky = sky.clone();
             update.proxy = proxy.clone();
         }
         if changed {
@@ -145,7 +160,7 @@ impl AmbientCube {
     /// The caller already proved these exact sources match this frame. Retain the table
     /// across exact/cache acceleration changes, never across a change to the transport.
     pub(crate) fn prepare_hybrid(&mut self, device:&Device, program:&hybrid::Program, key:u64,
-        camera:[f32;3], near:f32, uniform:&Buffer, lights:&Buffer) -> Result<bool,String> {
+        camera:[f32;3], near:f32, uniform:&Buffer, lights:&Buffer, sky: &TextureView, sampler: &Sampler) -> Result<bool,String> {
         if !capable(&device.limits()) || !camera.iter().all(|v|v.is_finite() && v.abs()<2.0e9) {
             self.suspend_hybrid(); return Err("unsupported Ambient Cube limits or camera coordinates".into());
         }
@@ -157,7 +172,7 @@ impl AmbientCube {
             Some(crate::stage::sdf_clipmap::checked_gpu(device,||Ok(table(device,PROBES)))?)
         } else {None};
         let candidate=replacement.as_ref().unwrap_or(&self.table);
-        self.hybrid.bind(device,program,candidate,uniform,lights)?;
+        self.hybrid.bind(device,program,candidate,uniform,lights,sky,sampler)?;
         if let Some(new_table)=replacement {self.table=new_table;}
         self.update=None;
         if reset {

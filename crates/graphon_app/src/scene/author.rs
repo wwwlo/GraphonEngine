@@ -1143,9 +1143,9 @@ impl SceneData {
             occlusion: world.occlusion,
             // Небо (нода «Мир»): режим и rel-пути — в сейв; декод HDRI
             // и uid графа восстанавливаются при открытии (world/load.rs).
-            sky_mode: world.sky_mode,
-            sky_env_rel: world.sky_env.as_ref().map(|s| s.rel.clone()),
-            sky_graph_rel: world.sky_graph.as_ref().map(|g| g.rel.clone()),
+            sky_mode: world.sky_mode(),
+            sky_env_rel: world.sky_hdri_path().map(str::to_owned),
+            sky_graph_rel: world.sky_graph_path().map(str::to_owned),
             sky_env_intensity: trim_zero(world.sky_env_intensity),
             navmesh_rel: world.navmesh_rel.clone(),
             ui_doc: world.ui_doc.clone(),

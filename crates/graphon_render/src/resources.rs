@@ -53,6 +53,7 @@ pub(crate) mod hybrid_kbuffer;
 pub(crate) mod hybrid_material;
 pub(crate) mod hybrid_frame;
 mod hybrid_draw_policy;
+pub(crate) use bgl_specs::{sky_entries, sky_layout};
 use bgl_specs::*;
 
 pub(crate) mod decal_graph;
@@ -142,6 +143,8 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
         include_str!("../../../shaders/transport_hash.wgsl"),
     ),
     ("common.wgsl", include_str!("../../../shaders/common.wgsl")),
+    ("sky_radiance.wgsl", include_str!("../../../shaders/sky_radiance.wgsl")),
+    ("sky_selected.wgsl", include_str!("../../../shaders/sky_selected.wgsl")),
     (
         "contact_lighting.wgsl",
         include_str!("../../../shaders/contact_lighting.wgsl"),

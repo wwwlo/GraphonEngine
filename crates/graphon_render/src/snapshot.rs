@@ -1359,6 +1359,40 @@ impl Default for PostSettingsSnapshot {
 /// SMAA: порог детекции рёбер по умолчанию (пресет Ultra, SMAA_THRESHOLD 0.05).
 pub const DEFAULT_SMAA_THRESHOLD: f32 = 0.05;
 
+/// The selected scene source; an unavailable authored asset is black, never
+/// a different retained source. Only one payload can enter a render frame.
+#[derive(Clone, Default)]
+pub enum SkySource {
+    #[default]
+    Procedural,
+    Hdri(Option<SkyEnvSnapshot>),
+    Graph(Option<SgFrameGraph>),
+}
+
+impl SkySource {
+    pub fn hdri(&self) -> Option<&SkyEnvSnapshot> {
+        match self { Self::Hdri(env) => env.as_ref(), _ => None }
+    }
+
+    pub fn graph(&self) -> Option<&SgFrameGraph> {
+        match self { Self::Graph(g) => g.as_ref(), _ => None }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn graph_mut(&mut self) -> Option<&mut SgFrameGraph> {
+        match self { Self::Graph(g) => g.as_mut(), _ => None }
+    }
+
+    /// Shader ABI: procedural, sampled equirect, or explicitly missing.
+    pub(crate) fn shader_mode(&self) -> f32 {
+        match self {
+            Self::Procedural => 0.0,
+            Self::Hdri(Some(_)) | Self::Graph(Some(_)) => 1.0,
+            _ => -1.0,
+        }
+    }
+}
+
 /// HDRI-небо (sky-пасс): декодированный .exr equirect в rgba16float.
 /// Arc — клонирование снапшота не копирует пиксели; рендер перезаливает
 /// GPU-текстуру при смене `key` (ensure_sky_env).
@@ -2084,7 +2118,7 @@ pub struct RenderSnapshot {
     /// только при включённых temporal-накоплении и денойзе.
     pub pt_outlier_sigmas: f32,
     /// HDRI-небо (sky-пасс): None — процедурный градиент + диск солнца.
-    pub sky_env: Option<SkyEnvSnapshot>,
+    pub sky_source: SkySource,
     /// Текстура шума тумана (fog_scatter): None — плейсхолдер 1×1,
     /// множитель плотности 1.
     pub fog_noise: Option<FogNoiseSnapshot>,
@@ -2138,9 +2172,6 @@ pub struct RenderSnapshot {
     /// Validated selected mask. None uses the built-in mask; a broken explicit reference
     /// must disable the effective effect at extraction, not replace it with a different mask.
     pub lens_dirt_mask: Option<Arc<crate::lens_dirt::LensDirtMask>>,
-    /// Sky-граф (класс Sky): оценивается в equirect-бейк каждый кадр,
-    /// sky-пасс сэмплирует его как HDRI (frame.sky.x = 1).
-    pub sky_graph: Option<SgFrameGraph>,
     /// Стек compute-графов сцены (SG15): по порядку, ping-pong chain;
     /// последний пишет rt.ssao — непустой стек заменяет built-in GTAO.
     pub compute_graphs: Vec<SgFrameGraph>,

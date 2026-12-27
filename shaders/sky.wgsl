@@ -23,16 +23,12 @@ fn fs_sky(in: VsOut) -> @location(0) vec4f {
     let far_point = world_pos(in.uv, 1.0);
     let dir = normalize(far_point - frame.camera_pos.xyz);
 
-    // HDRI-небо: equirect по направлению луча. u — азимут (шов повторно
-    // замыкается fract'ом), v — полярный угол (v=0 — верх карты = зенит).
-    if (frame.sky.x > 0.0) {
-        let az = atan2(dir.z, dir.x) / 6.28318530718 + 0.5;
-        let polar = acos(clamp(dir.y, -1.0, 1.0)) / 3.14159265359;
-        let env = textureSampleLevel(env_tex, env_sampler, vec2f(az, polar), 0.0);
-        return vec4f(env.rgb * frame.sky.y, 1.0);
-    }
+    return vec4f(resolved_sky(env_tex, env_sampler, dir, 1.0), 1.0);
+}
 
-    // Диск и гало солнца без ослабления интенсивностью (исторически так).
-    let color = sky_radiance(dir, 1.0);
-    return vec4f(color, 1.0);
+// Probe frame uniform contains the individual cube-face inverse projection.
+@fragment
+fn fs_probe_sky(in: VsOut) -> @location(0) vec4f {
+    let dir = normalize(world_pos(in.uv, 1.0) - frame.camera_pos.xyz);
+    return vec4f(resolved_sky(env_tex, env_sampler, dir, 1.0), 1.0);
 }

@@ -10,6 +10,7 @@ use super::{
     LIGHTS_UNIFORM_SIZE, POST_PARAMS_SIZE, SHADOW_VP_SIZE, TESS_PARAMS_SIZE,
 };
 use wgpu::{
+    ShaderStages, BindingResource, BindGroupEntry, TextureView, Sampler,
     BindGroupLayoutEntry, BindingType, BufferBindingType, BufferSize, SamplerBindingType,
     TextureFormat, TextureSampleType, TextureViewDimension,
 };
@@ -128,6 +129,22 @@ fn uint_tex_compute_entry(binding: u32) -> BindGroupLayoutEntry {
 }
 
 /// `bgl frame` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(crate) fn sky_layout(stage: ShaderStages) -> [BindGroupLayoutEntry; 2] {
+    [
+        BindGroupLayoutEntry { binding: 82, visibility: stage, ty: BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable: true }, view_dimension: TextureViewDimension::D2, multisampled: false,
+        }, count: None },
+        BindGroupLayoutEntry { binding: 83, visibility: stage, ty: BindingType::Sampler(SamplerBindingType::Filtering), count: None },
+    ]
+}
+
+pub(crate) fn sky_entries<'a>(view: &'a TextureView, linear: &'a Sampler) -> [BindGroupEntry<'a>; 2] {
+    [
+        BindGroupEntry { binding: 82, resource: BindingResource::TextureView(view) },
+        BindGroupEntry { binding: 83, resource: BindingResource::Sampler(linear) },
+    ]
+}
+
 pub(super) fn bgl_frame_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
         BindGroupLayoutEntry {
@@ -1924,6 +1941,8 @@ pub(super) fn bgl_shadow_blur_entries() -> Vec<BindGroupLayoutEntry> {
 /// `bgl gi trace` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_gi_trace_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
+        sky_layout(ShaderStages::FRAGMENT)[0],
+        sky_layout(ShaderStages::FRAGMENT)[1],
         storage_ro_entry(13),
         storage_ro_entry(14),
         color_tex_entry(0, true), // scene (reflect)
@@ -2189,6 +2208,8 @@ pub(super) fn bgl_probe_prefilter_entries() -> Vec<BindGroupLayoutEntry> {
 /// `bgl pathtrace` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_pt_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
+        sky_layout(ShaderStages::COMPUTE)[0],
+        sky_layout(ShaderStages::COMPUTE)[1],
         BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -2410,6 +2431,8 @@ pub(super) fn bgl_indirect_apply_entries() -> Vec<BindGroupLayoutEntry> {
 /// `bgl glass` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_glass_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
+        sky_layout(ShaderStages::FRAGMENT)[0],
+        sky_layout(ShaderStages::FRAGMENT)[1],
         BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -2460,6 +2483,8 @@ pub(super) fn bgl_glass_entries() -> Vec<BindGroupLayoutEntry> {
 /// `bgl glass sg` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_glass_sg_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
+        sky_layout(ShaderStages::FRAGMENT)[0],
+        sky_layout(ShaderStages::FRAGMENT)[1],
         BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -2696,19 +2721,19 @@ mod tests {
         ("bgl_shadow_march", 4),
         ("bgl_shadow_taa", 4),
         ("bgl_shadow_blur", 2),
-        ("bgl_gi_trace", 11),
+        ("bgl_gi_trace", 13),
         ("bgl_ssr_fallback", 18),
         ("bgl_gi_apply", 9),
         (
             "bgl_probe_prefilter",
             2 + (crate::resources::PROBE_CUBE_MIPS - 1) as usize,
         ),
-        ("bgl_pt", 15),
+        ("bgl_pt", 17),
         ("bgl_pt_filter", 9),
         ("bgl_pt_post", 6),
         ("bgl_indirect_apply", 5),
-        ("bgl_glass", 8),
-        ("bgl_glass_sg", 9 + crate::shader_graph::SG_PRESETS.len()),
+        ("bgl_glass", 10),
+        ("bgl_glass_sg", 11 + crate::shader_graph::SG_PRESETS.len()),
         ("bgl_particles", 5),
         ("bgl_fade", 1),
     ];

@@ -237,7 +237,7 @@ fn wf_shade(@builtin(global_invocation_id) id:vec3u) {
     var rng=p.info.y;
     var kind=p.info.w;
     let mask=vec2u(atomicLoad(&wf_control[WF_MASKS+i*2u]),atomicLoad(&wf_control[WF_MASKS+i*2u+1u]));
-    let alive=pt_triangle_step(&ray,&throughput,&radiance,&rng,hit,frame.sun_dir.w*0.2,&kind,mask,true);
+    let alive=pt_triangle_step(&ray,&throughput,&radiance,&rng,hit,1.0,&kind,mask,true);
     p.origin_width=vec4f(ray.origin,ray.cone_width);
     p.direction_spread=vec4f(ray.direction,ray.cone_spread);
     p.throughput=vec4f(throughput,0.0);

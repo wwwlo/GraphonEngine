@@ -629,6 +629,7 @@ pub struct FrameResources {
     /// storage-цели 1b) — см. sg_free_light_size.
     pub(crate) sg_free_compute_size: (u32, u32),
     pub sky_pipeline: RenderPipeline,
+    pub(crate) probe_sky_pipeline: RenderPipeline,
     /// Бейк спекулярного IBL: префильтр кубмапы + BRDF LUT (пасс env_spec).
     pub env_spec_pipeline: ComputePipeline,
     pub env_spec_brdf_pipeline: ComputePipeline,
@@ -954,7 +955,7 @@ pub struct FrameResources {
     pub(crate) sky_env_tex: Texture,
     pub(crate) sky_env_view: TextureView,
     /// Хэш залитого env (снапшотный ключ); 0 — процедурное небо.
-    pub(crate) sky_env_key: u64,
+    pub(crate) sky_env_key: Option<(u64, u32, u32)>,
     /// Equirect-окружения нод «Окружение (equirect)» (SG26f): фиксированный
     /// массив [`crate::textures::SG_ENV_LAYERS`] слоёв 1024×512 rgba16float
     /// (слой 0 — чёрный); `sg_env_keys` — ключи залитых слоёв (0 = пусто).
@@ -1001,7 +1002,10 @@ pub struct FrameResources {
     pub(crate) env_spec_hash: Option<u64>,
     pub(crate) brdf_lut_ready: bool,
     pub(crate) sky_bake_hash: Option<u64>,
+    pub(crate) sky_miss_group: BindGroup,
+    pub(crate) sky_miss_layout: BindGroupLayout,
     pub(crate) sky_plan: crate::passes::env_spec::SkyPlan,
+    pub(crate) indirect_frame_sky: Option<(u64, u64)>,
     /// Planar reflections (Этап 5): зеркальный кадр. Размер таргета —
     /// доля внутреннего кадра (planar_target_size, Э2 плана снятия
     /// ограничений; смена доли/ресайз пересоздают таргет и группы в
@@ -1133,6 +1137,7 @@ pub struct FrameResources {
     /// Слот rolling-захвата этого кадра (frame_index % числа проб; -1 —
     /// захвата нет). Пишет prepare, читает probe_capture/probe_prefilter.
     pub(crate) probe_capture_slot: i32,
+    pub(crate) probe_base: Option<crate::stage::probe_base::Batches>,
     /// Группы пост-графов (SG4): 0 = taa_b (чётный кадр), 1 = taa_a
     /// (нечётный), 2 = post_a, 3 = post_b. Ресайз/рост массива — пересборка.
     pub(crate) post_groups: [BindGroup; 8],
@@ -1404,6 +1409,7 @@ pub(crate) struct FramePipelines {
     pub(crate) grid_pipeline: RenderPipeline,
     pub(crate) light_pipeline: RenderPipeline,
     pub(crate) sky_pipeline: RenderPipeline,
+    pub(crate) probe_sky_pipeline: RenderPipeline,
     /// Бейк спекулярного IBL: префильтр кубмапы окружения + BRDF LUT
     /// (два entry одного модуля env_spec_bake.wgsl).
     pub(crate) env_spec_pipeline: ComputePipeline,

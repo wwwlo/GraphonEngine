@@ -29,8 +29,7 @@ pub fn run(ctx: &mut FrameContext) {
     let mut stamp = ctx.gpu_stamp("probe capture");
     let (geometry, _) = ctx.resources.geometry(0, 0);
     for face in 0..6usize {
-        // 1) Захват грани во временный таргет жёсткой правой камерой
-        // (переиспользуемые back-cull пайплайны forward-шейдинга).
+        // Depth-writing offscreen forward: reflected winding matches this face projection.
         {
             let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("probe capture"),
@@ -57,13 +56,26 @@ pub fn run(ctx: &mut FrameContext) {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &ctx.resources.probe_frame_groups[face], &[]);
+            pass.set_pipeline(&ctx.resources.probe_sky_pipeline);
+            pass.set_bind_group(1, ctx.resources.sky_group(), &[]);
+            pass.draw(0..3, 0..1);
             pass.set_bind_group(1, &ctx.resources.probe_fwd_group, &[]);
-            // Mesh blend (depth fade, e93b970): дефолтные forward_lit-
-            // пайплайны ждут fade-группу на 3 (fs_forward сэмплирует копию
-            // prepass-глубины; в пробе она не задана — fade-геометрии в
-            // capture-бакетах быть не должно). SG-варианты используют
-            // нейтральную VGSF-группу вместо истории основной камеры.
-            pass.set_bind_group(3, ctx.resources.fade_group(), &[]);
+            // Non-sectioned PBR lives in viewport-culled GPU regions rather
+            // than graph_draws. The capture list is camera-independent.
+            if let Some(base) = &ctx.resources.probe_base {
+                for (mesh, indices) in &base.draws {
+                    let gpu=ctx.resources.mesh(*mesh);
+                    let Some((first,count))=ctx.snapshot.meshes.asset(*mesh).lod_absolute_range(0) else { continue; };
+                    if let Some(skin)=&gpu.skin_buffer {
+                        pass.set_pipeline(&ctx.resources.planar_lit_skinned_pipeline);
+                        pass.set_vertex_buffer(1,skin.slice(..));
+                    } else { pass.set_pipeline(&ctx.resources.planar_lit_pipeline); }
+                    pass.set_bind_group(2,&base.group,&[0]);
+                    pass.set_vertex_buffer(0,gpu.vertex_buffer.slice(..));
+                    pass.set_index_buffer(gpu.index_buffer.slice(..),wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(first..first+count,0,indices.clone());
+                }
+            }
             // Те же CPU-бакеты, что main-кадр рисует в gbuffer и forward_lit
             // (спайк-решение planar: без перекулла — лишний овердроу принят).
             let draws_a = ctx.resources.graph_draws();
@@ -72,15 +84,14 @@ pub fn run(ctx: &mut FrameContext) {
                 let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
                 let default_section = gd.variant == crate::resources::DEFAULT_PIPELINE_VARIANT;
                 let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));
-                // SG — forward-вариантом (тот же пайплайн, что forward_lit);
-                // его нет (deferred-only граф) — дефолтный PBR (ограничение v1).
-                let pipes = variant.and_then(|v| v.forward.as_ref());
+                // An unsupported graph falls back to the default PBR capture pipeline.
+                let pipes = variant.and_then(|v| v.planar.as_ref());
                 let (pipeline, pipeline_skinned): (&wgpu::RenderPipeline, &wgpu::RenderPipeline) =
                     match pipes {
                         Some(p) => (&p.lit, &p.lit_skinned),
                         None => (
-                            &ctx.resources.forward_lit_pipeline,
-                            &ctx.resources.forward_lit_skinned_pipeline,
+                            &ctx.resources.planar_lit_pipeline,
+                            &ctx.resources.planar_lit_skinned_pipeline,
                         ),
                     };
                 let tess = (gd.lod == 0)
@@ -124,7 +135,7 @@ pub fn run(ctx: &mut FrameContext) {
                 }
                 let live_sg = !default_section && pipes.is_some();
                 if live_sg {
-                    pass.set_bind_group(3, ctx.resources.rt.forward_vgsf_group(0, false), &[]);
+
                     // Capture-safe geometry_sg: planar отключён, а ручная
                     // reflection-нода читает dummy cube + нулевые params —
                     // иначе sampled cube-array конфликтует с записываемой гранью.
@@ -134,7 +145,7 @@ pub fn run(ctx: &mut FrameContext) {
                         &[gd.byte_offset, gd.params_offset],
                     );
                 } else {
-                    pass.set_bind_group(3, ctx.resources.fade_group(), &[]);
+
                     pass.set_bind_group(2, geometry, &[gd.byte_offset]);
                 }
                 pass.draw_indexed(
@@ -144,8 +155,7 @@ pub fn run(ctx: &mut FrameContext) {
                 );
             }
         }
-        // 2) Flip-x блит временного таргета в грань cube-array: рамка грани
-        // WebGPU левосторонняя относительно камеры (см. probe_face_blit).
+        // The projection already has the correct WebGPU cube orientation.
         let face_view = &ctx.resources.probe_face_views[slot as usize * 6 + face];
         crate::stage::fullscreen_draw(
             ctx.encoder,
@@ -158,4 +168,5 @@ pub fn run(ctx: &mut FrameContext) {
             None,
         );
     }
+    ctx.side_effects.captured_probe = Some((slot as usize, ctx.resources.sky_plan.key));
 }

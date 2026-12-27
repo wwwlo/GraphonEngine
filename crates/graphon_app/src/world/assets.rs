@@ -269,6 +269,7 @@ impl World {
         self.asset_db = crate::asset_db::AssetDatabase::scan(std::path::Path::new(
             crate::asset_ids::ASSETS_ROOT,
         ));
+        self.refresh_sky_after_rescan(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
         self.refresh_camera_post_assets();
         self.sync_local_post_inputs_in(std::path::Path::new(crate::asset_ids::ASSETS_ROOT),Some("*"));
         self.reload_scene_lut();
@@ -311,7 +312,19 @@ impl World {
                     .or_else(|| self.shader_code_uid_of(rel))
             })
             .flatten();
-        let result = self.reimport_asset_content(root, rel);
+        let selected_sky = self.is_selected_sky_path(rel);
+        let result = if selected_sky && self.sky_mode() == SkyMode::Graph {
+            // The same load updates the graph library and the explicit sky selection.
+            self.reload_selected_sky(root)
+        } else {
+            // A texture can also be used by a material: preserve its normal reimport.
+            let sky_result = if selected_sky {
+                self.reload_selected_sky(root)
+            } else {
+                Ok(())
+            };
+            self.reimport_asset_content(root, rel).and(sky_result)
+        };
         if shader {
             if let Some(uid) = previous {
                 let file = root.join(rel);

@@ -1,3 +1,4 @@
+#import "sky_selected.wgsl"
 // Path-трассировщик в стиле webray (github.com/BLaZeKiLL/webray, MIT).
 //
 // ДВА кернела — структура Unigine «эффект → собственный temporal-фильтр»:
@@ -239,7 +240,7 @@ fn pt_triangle_step(ray:ptr<function,Ray>,throughput:ptr<function,vec3f>,
                     hit:TriangleHit,sun_scale:f32,kind:ptr<function,u32>,
                     shadow_mask:vec2u,precomputed:bool)->bool {
     if (hit.t<=0.0) {
-        (*radiance)+=(*throughput)*sky_radiance((*ray).direction,sun_scale);
+        (*radiance)+=(*throughput)*selected_sky_radiance((*ray).direction,select(0.0, sun_scale, (*kind) != 1u));
         return false;
     }
     let surface=(*ray).origin+(*ray).direction*hit.t;
@@ -316,18 +317,19 @@ fn trace_triangle_link(ro0: vec3f, rd0: vec3f, state: ptr<function,u32>, budget:
 }
 
 fn trace_path(ro0: vec3f, rd0: vec3f, state: ptr<function, u32>) -> vec3f {
-    if (rt_enabled()) { return trace_triangle_path(ro0,rd0,state,MAX_BOUNCES,frame.sun_dir.w*0.2,0.0); }
+    if (rt_enabled()) { return trace_triangle_path(ro0,rd0,state,MAX_BOUNCES,1.0,0.0); }
     var ro = ro0;
     var rd = rd0;
     var throughput = vec3f(1.0);
     var radiance = vec3f(0.0);
 
+    var show_sun_disk = true;
     for (var bounce = 0u; bounce <= MAX_BOUNCES; bounce++) {
         let hit = hit_scene(ro, rd);
         pt_audit_query(bounce, hit.t);
         if (hit.t < 0.0) {
-            // Промах — небо; диск и гало солнца ×0.2 (как в pathtrace.rs).
-            radiance += throughput * sky_radiance(rd, frame.sun_dir.w * 0.2);
+            // Diffuse paths already estimate the direct sun.
+            radiance += throughput * selected_sky_radiance(rd, select(0.0, 1.0, show_sun_disk));
             break;
         }
 
@@ -339,6 +341,7 @@ fn trace_path(ro0: vec3f, rd0: vec3f, state: ptr<function, u32>) -> vec3f {
         // TIR или Шлик → зеркало, иначе преломление. Самопересечение
         // отсекает min_t = 0.01 в proxy_trace (аналог Interval(0.001) webray).
         if (hit.transmission > 0.5) {
+            show_sun_disk = true;
             let unit_rd = normalize(rd);
             let eta = select(1.0 / hit.ior, hit.ior, dot(unit_rd, hit.n) > 0.0);
             let cos_theta = min(dot(-unit_rd, hit.n), 1.0);
@@ -358,6 +361,7 @@ fn trace_path(ro0: vec3f, rd0: vec3f, state: ptr<function, u32>) -> vec3f {
 
         // Бонс: металл — зеркало с fuzz (webray: reflect + roughness·random_unit),
         // диффуз — косинус (cosθ/π · PDF cosθ/π = 1).
+        show_sun_disk = hit.metal > 0.5;
         if (hit.metal > 0.5) {
             throughput *= hit.albedo;
             let reflected = reflect(normalize(rd), hit.n);
@@ -414,7 +418,7 @@ fn pt_proxy_indirect_step(ro: ptr<function,vec3f>, rd: ptr<function,vec3f>,
         // учёт И главный файрфлай indirect-терма (редкий луч в диск
         // pow(ca,420)*24 = белая искра). Небесный градиент и гало
         // остаются — это корректный небесный свет.
-        (*radiance) += (*throughput) * sky_radiance((*rd), 0.0);
+        (*radiance) += (*throughput) * selected_sky_radiance((*rd), 0.0);
         return false;
     }
     let surface = (*ro) + (*rd) * hit.t;

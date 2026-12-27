@@ -177,7 +177,7 @@ fn fs_forward(in: VsOutForward, @builtin(front_facing) ff: bool) -> @location(0)
 // ограничение). fade = 1.0 — умножение бит-точно, поведение прежнее.
 @fragment
 fn fs_forward_planar(in: VsOutForward, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
-    return fs_forward_impl(in, ff, 1.0);
+    return fs_forward_impl(in, select(ff, !ff, frame.sky.z < 0.0), 1.0);
 }
 
 fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {

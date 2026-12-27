@@ -133,6 +133,7 @@ impl Wavefront {
         }
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let mut entries = vec![storage_entry(6, false), storage_entry(9, true)];
+        entries.extend(crate::resources::sky_layout(wgpu::ShaderStages::COMPUTE));
         entries.extend((31..=34).map(|binding| storage_entry(binding, false)));
         entries.push(wgpu::BindGroupLayoutEntry {
             binding: 35,
@@ -246,13 +247,14 @@ impl Wavefront {
             (34, &self.control),
             (35, &uniform),
         ];
-        let entries: Vec<_> = buffers
+        let mut entries: Vec<_> = buffers
             .into_iter()
             .map(|(binding, buffer)| wgpu::BindGroupEntry {
                 binding,
                 resource: buffer.as_entire_binding(),
             })
             .collect();
+        entries.extend(crate::resources::sky_entries(resources.sky_env_binding(), &resources.linear_sampler));
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("wavefront tile/bounce resources"),
             layout: &self.layout,

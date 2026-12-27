@@ -358,6 +358,7 @@ impl FrameResources {
         self.groups.gi_trace_a = Self::build_gi_trace_group(
             device,
             &self.bgl_gi_trace,
+            self.sky_env_binding(),
             &self.rt.ssr_hist_b,
             &self.rt,
             &self.gi_proxy_buffer,
@@ -369,6 +370,7 @@ impl FrameResources {
         self.groups.gi_trace_b = Self::build_gi_trace_group(
             device,
             &self.bgl_gi_trace,
+            self.sky_env_binding(),
             &self.rt.ssr_hist_a,
             &self.rt,
             &self.gi_proxy_buffer,
@@ -751,17 +753,7 @@ impl FrameResources {
             &self.shadow_cull_buffer,
             &self.shadow_volume_vps,
         );
-        self.planar_glass_group = Self::build_planar_glass_group(
-            device,
-            &self.bgl_glass,
-            &self.instances_buffer,
-            &self.cull_buffer,
-            &self.planar_scene_view,
-            &self.planar_reflect_depth,
-            &self.linear_sampler,
-            &self.planar_zero_params_buffer,
-            &self.planar_white_view,
-        );
+
         self.rebuild_rt_groups(device);
         self.contact_shadows
             .ensure_excluded_capacity(device, capacity);
@@ -826,6 +818,7 @@ impl FrameResources {
         self.groups.glass = Self::build_glass_group(
             device,
             &self.bgl_glass,
+            self.sky_env_binding(),
             &self.instances_buffer,
             &self.cull_buffer,
             &self.rt,
@@ -1254,23 +1247,13 @@ impl FrameResources {
             &self.rt.overlay,
             &self.rt.ui_overlay,
         );
-        self.planar_glass_group = Self::build_planar_glass_group(
-            device,
-            &self.bgl_glass,
-            &self.instances_buffer,
-            &self.cull_buffer,
-            &self.planar_scene_view,
-            &self.planar_reflect_depth,
-            &self.linear_sampler,
-            &self.planar_zero_params_buffer,
-            &self.planar_white_view,
-        );
         self.planar_size = size;
         // Группы с биндингом вью таргета (аргументы — как в ensure_cull_capacity).
         self.rebuild_geometry_sg_group(device);
         self.groups.glass = Self::build_glass_group(
             device,
             &self.bgl_glass,
+            self.sky_env_binding(),
             &self.instances_buffer,
             &self.cull_buffer,
             &self.rt,
@@ -1286,6 +1269,7 @@ impl FrameResources {
         self.glass_sg_group = Self::build_glass_sg_group(
             device,
             &self.bgl_glass_sg,
+            self.sky_env_binding(),
             &self.gi_proxy_buffer,
             &self.sg_preset_samplers,
             &self.instances_buffer,
@@ -1301,6 +1285,18 @@ impl FrameResources {
     /// Пересборка всех rt-групп (вынесено из ensure_size): та же операция
     /// нужна при смене размера теневого атласа (ensure_shadow_atlas).
     pub(crate) fn rebuild_rt_groups(&mut self, device: &Device) {
+        self.planar_glass_group = Self::build_planar_glass_group(
+            device,
+            &self.bgl_glass,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.planar_scene_view,
+            &self.planar_reflect_depth,
+            &self.linear_sampler,
+            &self.planar_zero_params_buffer,
+            &self.planar_white_view,
+            self.sky_env_binding(),
+        );
         // SG glass samples scene color, depth and applied GI from the current RT.
         // GI quality/mode switches can replace all RTs without resizing the window.
         self.rebuild_glass_sg_group(device);
@@ -6046,7 +6042,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
     /// rebuild_rt_groups при ресайзе таргетов обязан биндить то же, что
     /// ensure_sky_env: иначе после смены размера/масштаба рендера небо
     /// молча отдавалось сырому HDRI в режиме графа (2026-11-13).
-    fn sky_env_binding(&self) -> &wgpu::TextureView {
+    pub(crate) fn sky_env_binding(&self) -> &wgpu::TextureView {
         if self.sky_group_bake {
             self.sky_bake_view
                 .as_ref()
@@ -6056,11 +6052,8 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         }
     }
 
-    /// HDRI-небо (sky-пасс): смена ключа снапшота — заливка equirect
-    /// rgba16float полного разрешения и пересбор sky-группы. None →
-    /// ключ 0: текстура остаётся с прошлого env (кадрируется frame.sky.x),
-    /// группа не трогается. `bake` — режим sky-графа: группа биндит бейк
-    /// (ensure_sky_bake обязан пройти раньше), env-ключ игнорируется.
+    /// Bind one active renderer source. Release a dormant HDRI or graph bake
+    /// instead of retaining two full-resolution environment textures.
     pub fn ensure_sky_env(
         &mut self,
         device: &Device,
@@ -6068,7 +6061,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         env: Option<&crate::snapshot::SkyEnvSnapshot>,
         bake: bool,
     ) {
-        let key = env.map_or(0, |e| e.key);
+        let key = env.map(|e| (e.key, e.width, e.height));
         if key == self.sky_env_key && bake == self.sky_group_bake {
             return;
         }
@@ -6108,14 +6101,29 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 .sky_env_tex
                 .create_view(&TextureViewDescriptor::default());
         }
+        // A dormant HDRI is a path on the World, not a second resident sky.
+        if env.is_none() && self.sky_env_key.is_some() {
+            self.sky_env_tex = device.create_texture(&TextureDescriptor {
+                label: Some("sky env placeholder"),
+                size: Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba16Float, usage: TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            self.sky_env_view = self.sky_env_tex.create_view(&Default::default());
+        }
+        if !bake && self.sky_group_bake {
+            self.sky_bake_view = None;
+            self.sky_bake_tex = None;
+            self.sky_bake_hash = None;
+        }
         self.sky_env_key = key;
         self.sky_group_bake = bake;
-        self.groups.sky = Self::build_sky_group(
-            device,
-            &self.bgl_sky,
-            &self.rt.depth,
-            self.sky_env_binding(),
-            &self.linear_sampler,
+        // A source-view change is rare. Rebind the GI, glass, path-trace and sky
+        // owners together, including both history parities. No steady-frame rebuild.
+        self.rebuild_rt_groups(device);
+        self.sky_miss_group = Self::build_sky_miss_group(
+            device, &self.sky_miss_layout, self.sky_env_binding(), &self.linear_sampler,
         );
         // Источник радианса бейка IBL — тот же вью, что у sky-группы:
         // пересобираем вместе, иначе после смены HDRI/sky-графа отражения

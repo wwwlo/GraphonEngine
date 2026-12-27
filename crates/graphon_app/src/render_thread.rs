@@ -66,7 +66,8 @@ pub enum Job {
         sg_previews: Vec<SgPreviewRequest>,
         sg_compute_previews: Vec<SgComputePreviewRequest>,
         ui_designer: Option<UiDesignerBakeRequest>,
-        /// Бейк reflection-пробы (редкий, как photo).
+        /// One-shot capture of the exact selected sky for a diffuse probe bake.
+        apv_sky: Option<crate::probes::bake::ProbeSkyReply>,
         probe_bake: Option<ProbeBakeRequest>,
     },
     /// Окно изменило размер.
@@ -198,6 +199,7 @@ enum Pending<S> {
         sg_previews: Vec<SgPreviewRequest>,
         sg_compute_previews: Vec<SgComputePreviewRequest>,
         ui_designer: Option<UiDesignerBakeRequest>,
+        apv_sky: Option<crate::probes::bake::ProbeSkyReply>,
         probe_bake: Option<ProbeBakeRequest>,
     },
     Exit,
@@ -229,6 +231,7 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
             sg_previews,
             sg_compute_previews,
             ui_designer,
+            apv_sky,
             probe_bake,
         } => Pending::Frame {
             snapshot,
@@ -243,6 +246,7 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
             sg_previews,
             sg_compute_previews,
             ui_designer,
+            apv_sky,
             probe_bake,
         },
     }
@@ -262,6 +266,7 @@ struct FrameJob<S> {
     sg_previews: Vec<SgPreviewRequest>,
     sg_compute_previews: Vec<SgComputePreviewRequest>,
     ui_designer: Option<UiDesignerBakeRequest>,
+    apv_sky: Option<crate::probes::bake::ProbeSkyReply>,
     probe_bake: Option<ProbeBakeRequest>,
 }
 
@@ -419,8 +424,10 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                 sg_previews,
                 sg_compute_previews,
                 ui_designer,
+                apv_sky,
                 probe_bake,
             } => {
+                let exact_bake_frame = apv_sky.is_some();
                 batch.frame = Some(match batch.frame.take() {
                     None => FrameJob {
                         snapshot,
@@ -435,10 +442,12 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                         sg_previews,
                         sg_compute_previews,
                         ui_designer,
+                        apv_sky,
                         probe_bake,
                     },
                     Some(mut prev) => {
                         prev.snapshot = snapshot;
+                        prev.apv_sky = apv_sky;
                         prev.cloth = cloth;
                         prev.soft_body = soft_body;
                         prev.rods = rods;
@@ -491,6 +500,10 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                         prev
                     }
                 });
+                // A manual APV bake captures the lights/geometry on this UI
+                // frame. Stop draining here so its sky matches exactly. Jobs
+                // after this one are still in the channel for the next tick.
+                if exact_bake_frame { break; }
             }
         }
     }
@@ -1071,6 +1084,7 @@ fn run(
             sg_previews: sg_requests,
             sg_compute_previews: sg_compute_requests,
             ui_designer: ui_designer_request,
+            apv_sky,
             probe_bake,
         } = frame_job;
         // Unified scene-wide broadphase. GPU positions remain owned by each
@@ -1288,6 +1302,19 @@ fn run(
         // кадром — readback и ответ заказчику (редкий синхронный, как
         // capture_png). На неполном кадре запрос остаётся на следующий.
         let t_readback = Instant::now();
+        if let Some(reply) = apv_sky {
+            let frame = if submit_ok {
+                renderer.freeze_probe_sky(&gfx.device, &gfx.queue, &snapshot).map(|sky| {
+                    crate::probes::bake::ProbeSkyFrame {
+                        device: gfx.device.clone(), queue: gfx.queue.clone(),
+                        sampled: sky.map(|t| (t, snapshot.sky_env_intensity)),
+                    }
+                })
+            } else {
+                Err("Кадр запекания не был отправлен на GPU".to_string())
+            };
+            let _ = reply.send(frame);
+        }
         if submit_ok {
             renderer.service_probe_bake(&gfx.device, &gfx.queue);
         }
@@ -1853,6 +1880,7 @@ mod tests {
             sg_previews: Vec::new(),
             sg_compute_previews: Vec::new(),
             ui_designer: None,
+            apv_sky: None,
             probe_bake: None,
         }
     }
@@ -1877,6 +1905,20 @@ mod tests {
         assert_eq!(parse_affinity("3-1"), None); // перепутаны границы
         assert_eq!(parse_affinity("64"), None); // за пределами первой группы
         assert_eq!(parse_affinity("x"), None);
+    }
+
+    #[test]
+    fn coalesce_preserves_exact_apv_sky_frame_and_leaves_later_frames_queued() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut bake_frame = fr(2, None, false, &[]);
+        if let Pending::Frame { apv_sky, .. } = &mut bake_frame {
+            *apv_sky = Some(tx);
+        }
+        let mut queued = [bake_frame, fr(3, None, false, &[])].into_iter();
+        let result = coalesce(fr(1,None,false,&[]), &mut queued).frame.unwrap();
+        assert_eq!(result.snapshot, 2);
+        assert!(result.apv_sky.is_some());
+        assert!(matches!(queued.next(), Some(Pending::Frame {snapshot:3, ..})));
     }
 
     #[test]

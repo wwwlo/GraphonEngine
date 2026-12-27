@@ -978,6 +978,11 @@ impl App {
                         }
                         if gone {
                             let root=std::path::Path::new(crate::content_browser::ROOT);
+                            if self.world.is_selected_sky_path(&rel) {
+                                if let Err(e) = self.world.reload_selected_sky(root) {
+                                    log::warn!("Scene sky: {e}");
+                                }
+                            }
                             self.world.reload_selected_lut_if_changed(root,&rel);
                             self.world.reload_selected_dirt_if_changed(root,&rel);
                         }
@@ -1282,6 +1287,9 @@ impl App {
                 sg_previews: sg_preview_requests,
                 sg_compute_previews: sg_compute_requests,
                 ui_designer: ui_designer_request,
+                apv_sky: self.editor.as_mut()
+                    .and_then(|e| e.session.probe_bake.as_mut())
+                    .and_then(|j| j.sky_request.take()),
                 probe_bake: probe_bake_request,
             });
         } else if let Some(mut ui) = ui {

@@ -1080,7 +1080,7 @@ impl Renderer {
                 .surface_graphs
                 .iter()
                 .chain(snapshot.post_graphs.iter())
-                .chain(snapshot.sky_graph.iter())
+                .chain(snapshot.sky_source.graph().into_iter())
                 .chain(snapshot.compute_graphs.iter())
             {
                 let sk = if g.code.is_some() {
@@ -1304,8 +1304,10 @@ impl Renderer {
             trace_mark = Instant::now();
         }
         let bucket_start = Instant::now();
+        let capture_base = snapshot.reflection_probes_enabled && snapshot.reflection_probes.iter().any(|p| p.baked.is_none());
         let membership_work = self.graph_membership.sync(
             MembershipSchema {
+                capture_base,
                 scene: snapshot.scene_serial,
                 associations: resolved_assets.revision,
                 shaders: snapshot.scene_asset_shader_revision,
@@ -1315,9 +1317,10 @@ impl Renderer {
             &snapshot.instances[..cpu_instance_slots],
             snapshot.foliage.instance_changes(&snapshot.instances),
             |instance| {
-                bucket_membership::classify(instance, snapshot, &self.resources, &resolved_assets)
+                bucket_membership::classify(capture_base, instance, snapshot, &self.resources, &resolved_assets)
             },
         );
+        super::probe_base::prepare(&mut self.resources, device, uploads, &self.graph_membership, capture_base);
         self.last_prep_breakdown.graph_membership_checked = membership_work.checked;
         self.last_prep_breakdown.graph_membership_changed_groups = membership_work.changed_groups;
         self.last_prep_breakdown.graph_membership_full = membership_work.full;
@@ -1946,7 +1949,7 @@ impl Renderer {
             &graph_variants,
             &snapshot.fn_graphs,
             &snapshot.custom_params.layout,
-            snapshot.planar.enabled,
+            snapshot.planar.enabled || self.resources.probe_capture_slot >= 0,
         );
         // Теневые SG-бакеты: слоты за граф-регионом (vs_sg_shadow читает их
         // через cull-биндинг), страницы параметров — за compute-стеком.
@@ -2466,7 +2469,7 @@ impl Renderer {
             pages[p * page_floats..p * page_floats + page_floats].copy_from_slice(&g.params_page);
         }
         // Sky has its own page, after the post and compute regions.
-        if let Some(g) = &snapshot.sky_graph {
+        if let Some(g) = snapshot.sky_source.graph() {
             let p = resources::SG_SKY_PARAM_PAGE;
             pages[p * page_floats..p * page_floats + page_floats].copy_from_slice(&g.params_page);
         }
@@ -2487,7 +2490,7 @@ impl Renderer {
             || !self.resources.shadow_graph_draws.is_empty()
             || !self.resources.material_pass_draws.is_empty()
             || !snapshot.post_graphs.is_empty()
-            || snapshot.sky_graph.is_some()
+            || snapshot.sky_source.graph().is_some()
             || !snapshot.compute_graphs.is_empty()
             || !snapshot.particles.draws.is_empty();
         // An empty page table has no consumers. Skip its multi-megabyte
@@ -3378,6 +3381,10 @@ impl Renderer {
             }
         }
         self.resources.brdf_lut_ready |= effects.brdf_lut_ready;
+        if let Some(tag) = effects.indirect_frame_sky { self.resources.indirect_frame_sky = Some(tag); }
+        if let Some((slot, sky)) = effects.captured_probe {
+            self.realtime_probe_sky[slot] = Some(sky);
+        }
         if let Some(hash) = effects.env_spec_hash {
             self.resources.env_spec_hash = Some(hash);
         }

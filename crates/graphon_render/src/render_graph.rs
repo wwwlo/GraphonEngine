@@ -1270,7 +1270,9 @@ fn build_topology() -> Topology {
     r(&mut topo, "sky_bake", "gbuffer0", EdgeKind::SameFrame);
     r(&mut topo, "sky_bake", "taa_hist", EdgeKind::PrevFrame);
     w(&mut topo, "sky_bake", "sky_bake");
-    r(&mut topo, "env_spec", "sky_bake", EdgeKind::SameFrame);
+    for consumer in ["env_spec", "probe_capture", "gi_trace", "forward_transparent", "forward_refraction", "path_trace"] {
+        r(&mut topo, consumer, "sky_bake", EdgeKind::SameFrame);
+    }
     w(&mut topo, "env_spec", "env_spec");
     // Reflection-пробы (Этап 4 плана «аналог HDRP»): захват граней рисует
     // те же CPU-бакеты, что gbuffer/forward_lit (косвенное чтение

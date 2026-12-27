@@ -12,7 +12,7 @@ fn ssrtgi_world_miss(screen_miss:TraceHit,ro:vec3f,rd:vec3f,dir:vec3f,limit:f32)
     let candidate=hybrid_closest_candidate(HybridRay(vec4f(ro,0.01),vec4f(rd,limit)));
     if candidate.t==HYBRID_VERIFIED_MISS {
         if PT_AUDIT_PAGE == 11u {audit_ssrtgi_outcomes.y++;}
-        return GiRayResult(hit,sky_radiance(dir,0.));
+        return GiRayResult(hit,selected_sky_radiance(dir,0.));
     }
     if candidate.t==HYBRID_INVALID {
         if PT_AUDIT_PAGE == 11u {audit_ssrtgi_outcomes.z++;}

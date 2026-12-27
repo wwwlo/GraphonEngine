@@ -339,9 +339,6 @@ fn main() {
     // независимо от неба (см. память smоука).
     if std::env::var("GRAPHON_SG_SKY").as_deref() == Ok("1") {
         const SKY_REL: &str = "assets/shader_graphs/sky_demo.gsg";
-        let uid = world
-            .load_shader_graph(SKY_REL)
-            .expect("демо-граф неба грузится");
         let before = render_frame_bytes(
             &mut world,
             &device,
@@ -351,11 +348,7 @@ fn main() {
             &target,
             &readback,
         );
-        world.sky_mode = graphon_app::world::SkyMode::Graph;
-        world.sky_graph = Some(graphon_app::world::SkyGraphState {
-            rel: SKY_REL.into(),
-            uid,
-        });
+        world.select_sky_graph(SKY_REL.into()).expect("demo sky graph loads");
         let after = render_frame_bytes(
             &mut world,
             &device,
@@ -387,8 +380,7 @@ fn main() {
             "верх кадра чёрный — бейк неба не попал в картинку: {top:?}"
         );
         log::info!("sky-бейк: верх кадра {top:?} — ок");
-        world.sky_mode = graphon_app::world::SkyMode::Procedural;
-        world.sky_graph = None;
+        world.set_sky_mode(graphon_app::world::SkyMode::Procedural).unwrap();
     }
 
     // Секции (41c): GRAPHON_SG_SECTIONS=1 — программный двухсекционный меш

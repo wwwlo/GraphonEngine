@@ -374,12 +374,21 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     /// обновляет граф по тому же uid. Путь нормализуется в rel-ключ
     /// («shader_graphs/x.gsg») — карта `shader_graph_paths` (SG7c).
     pub fn load_shader_graph(&mut self, path: &str) -> Result<u64, String> {
-        use crate::asset_ids::{ensure_uid, MetaKind};
         let resolved = crate::gltf::resolve_asset_path(path);
-        let uid = ensure_uid(&resolved, MetaKind::ShaderGraph)
+        self.load_shader_graph_file(path, &resolved)
+    }
+
+    /// Keep a stable logical asset key when the actual file comes from a mount.
+    pub(super) fn load_shader_graph_file(
+        &mut self,
+        path: &str,
+        resolved: &std::path::Path,
+    ) -> Result<u64, String> {
+        use crate::asset_ids::{ensure_uid, MetaKind};
+        let uid = ensure_uid(resolved, MetaKind::ShaderGraph)
             .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
         let text =
-            std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
+            std::fs::read_to_string(resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
         let graph =
             graphon_render::ShaderGraph::from_gsg_str(&text).map_err(|e| format!("{path}: {e}"))?;
         // Сверка арности вызовов vs загруженные тела (волна .gsf-2):

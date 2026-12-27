@@ -156,6 +156,7 @@ pub use extract::FoliageExtractProfile;
 mod fog_volume;
 mod footsteps;
 mod graphs;
+mod sky;
 mod hierarchy;
 mod interaction;
 mod load;
@@ -1008,14 +1009,6 @@ pub enum SkyMode {
     Procedural,
     Hdri,
     Graph,
-}
-
-/// Выбранный sky-граф: rel-ключ ассета (для UI и вотчера) + uid загруженного
-/// графа в `shader_graphs`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SkyGraphState {
-    pub rel: String,
-    pub uid: u64,
 }
 
 /// (`gi_enabled` / `indirect_enabled`) — контракт рендера не меняется, но в
@@ -2140,15 +2133,10 @@ pub struct World {
     /// Сигмы детектора несовместимости истории SVGF-style (0 — выкл;
     /// активен только с денойзом). Дефолт PT_TEMPORAL_OUTLIER_K.
     pub pt_outlier_sigmas: f32,
-    /// HDRI-небо (sky-пасс): декодированный .exr equirect. None —
-    /// процедурный градиент + диск солнца.
-    pub sky_env: Option<crate::sky_env::SkyEnvState>,
-    /// Множитель яркости HDRI-неба (солнце в .exr достигает 10⁴ нит).
+    /// Authored paths are retained for inactive modes; only one sky resource is resident.
+    sky: sky::SceneSky,
+    /// Brightness of HDRI and baked Sky Graph (the procedural sky ignores it).
     pub sky_env_intensity: f32,
-    /// Источник неба сцены: процедурное / HDRI (.exr) / шейдер-граф (.gsg).
-    pub sky_mode: SkyMode,
-    /// Выбранный sky-граф: rel-ключ ассета + uid в shader_graphs.
-    pub sky_graph: Option<SkyGraphState>,
     /// Навмеш сцены (.genav): запечённая сетка + rel-путь для сейва.
     /// Грузится при открытии сцены (world/load.rs), живёт и в редакторе
     /// (оверлей), и в Play (поиск путей нодами навигации).

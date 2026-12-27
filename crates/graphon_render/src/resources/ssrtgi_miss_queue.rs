@@ -61,9 +61,10 @@ fn program(
             d,
             &[Some(frame), Some(screen), Some(geometry), Some(&data)],
         );
+        let sky_layout = d.create_bind_group_layout(&BindGroupLayoutDescriptor {label: Some("selected sky for compute misses"), entries: &super::sky_layout(ShaderStages::COMPUTE)});
         let trace_layout = frame_init::pipeline_layout(
             d,
-            &[Some(compute_frame), None, Some(geometry), Some(&data)],
+            &[Some(compute_frame), Some(&sky_layout), Some(geometry), Some(&data)],
         );
         let resolve_layout = frame_init::pipeline_layout(d, &[None, None, None, Some(&data)]);
         let mut src = resolve_ssrtgi_hybrid_source(cache, ProxyBvhOptions::runtime());
@@ -403,6 +404,7 @@ impl State {
             });
             pass.set_pipeline(&p.trace);
             pass.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
+            pass.set_bind_group(1, &ctx.resources.sky_miss_group, &[]);
             pass.set_bind_group(2, source, &[]);
             pass.set_bind_group(3, &b.data, &[]);
             pass.dispatch_workgroups_indirect(&b.args, 0);

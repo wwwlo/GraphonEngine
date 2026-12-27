@@ -42,19 +42,6 @@ impl SkyEnvAsset {
     }
 }
 
-/// Текущее HDRI-небо мира: путь ассета + декодированные пиксели.
-/// Клонирование дешёвое (пиксели за Arc) — extract на каждый кадр.
-#[derive(Clone)]
-pub struct SkyEnvState {
-    /// Путь внутри assets/ (для UI и повторной загрузки).
-    pub rel: String,
-    pub width: u32,
-    pub height: u32,
-    /// Хэш контента — ключ перезаливки GPU-текстуры.
-    pub key: u64,
-    pub rgba_f16: std::sync::Arc<Vec<u8>>,
-}
-
 /// Декодирует .exr (RGB/RGBA, scanline или tile) в RGBA f16.
 /// Альфа без канала A в файле = 1.0 (exr crate).
 pub fn load_exr(path: &Path) -> Result<SkyEnvAsset, String> {

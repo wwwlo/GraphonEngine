@@ -207,7 +207,18 @@ fn check_projection(d: &Device, q: &Queue, module: &ShaderModule, proxy: &Buffer
         BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST,
     );
     let g0 = bind(d, &pipe, 0, &[(0, &fb), (1, &lights)]);
-    let g1 = bind(d, &pipe, 1, &[(14, &table), (15, &jobs)]);
+    let sky_tex = d.create_texture(&TextureDescriptor {
+        label: Some("sky fixture"), size: Extent3d { width:1, height:1, depth_or_array_layers:1 },
+        mip_level_count:1,sample_count:1,dimension:TextureDimension::D2,format:TextureFormat::Rgba16Float,
+        usage:TextureUsages::TEXTURE_BINDING,view_formats:&[],
+    });
+    let sky = sky_tex.create_view(&Default::default());
+    let sampler = d.create_sampler(&Default::default());
+    let [env, smp] = crate::resources::bgl_specs::sky_entries(&sky, &sampler);
+    let g1 = d.create_bind_group(&BindGroupDescriptor { label:None, layout:&pipe.get_bind_group_layout(1), entries:&[
+        BindGroupEntry{binding:14, resource:table.as_entire_binding()},
+        BindGroupEntry{binding:15, resource:jobs.as_entire_binding()}, env, smp,
+    ]});
     let g2 = bind(d, &pipe, 2, &[(6, proxy)]);
     let dispatch = |g2: &BindGroup, count: u32| {
         let mut e = d.create_command_encoder(&Default::default());

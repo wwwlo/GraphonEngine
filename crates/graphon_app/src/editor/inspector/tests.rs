@@ -1007,9 +1007,9 @@ mod asset_drop_target_headless {
 mod particles_section_guard {
     use super::super::*;
 
-    type TextBox = (String, egui::Rect, egui::Rect);
+    pub(super) type TextBox = (String, egui::Rect, egui::Rect);
 
-    fn run_details(
+    pub(super) fn run_details(
         ctx: &egui::Context,
         world: &mut World,
         session: &mut EditorSession,
@@ -1045,7 +1045,7 @@ mod particles_section_guard {
             .collect()
     }
 
-    fn assert_fully_visible(texts: &[TextBox], needle: &str, docked: bool) {
+    pub(super) fn assert_fully_visible(texts: &[TextBox], needle: &str, docked: bool) {
         let Some((_, rect, clip)) = texts.iter().find(|(t, _, _)| t.contains(needle)) else {
             panic!("docked={docked}: «{needle}» пропал из кадра: {texts:?}");
         };
@@ -1229,3 +1229,6 @@ fn decal_material_rebase_preserves_per_decal_color_and_alpha() {
     assert!((snapshot.color - original_color).length() < 1e-5);
     assert!((snapshot.alpha - 0.6).abs() < 1e-6);
 }
+
+#[path = "sky_selection_guard.rs"]
+mod sky_selection_guard;

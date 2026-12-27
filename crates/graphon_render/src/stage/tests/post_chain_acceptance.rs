@@ -377,17 +377,17 @@ fn post_chain_sky_scene_switch_resize_and_debug_gpu() {
     let mut clean = Run::new(&g, SIZE);
     let mut fx = Run::new(&g, SIZE);
     let mut s = snapshot();
-    s.sky_graph = Some(graph(
+    s.sky_source = crate::snapshot::SkySource::Graph(Some(graph(
         714,
         K::ConstantColor {
             value: [0.5, 0.25, 1.],
         },
-    ));
+    )));
     for i in 0..6 {
         if i == 1 {
-            s.sky_graph = Some(graph(715, K::SceneColor));
+            s.sky_source = crate::snapshot::SkySource::Graph(Some(graph(715, K::SceneColor)));
         }
-        let sky = s.sky_graph.as_mut().unwrap();
+        let sky = s.sky_source.graph_mut().unwrap();
         sky.graph.kind = SgKind::Sky;
         sky.graph.nodes[0].kind = K::SkyOutput;
         if i == 2 {

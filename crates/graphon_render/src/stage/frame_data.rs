@@ -20,6 +20,8 @@ pub struct RangeSideEffects {
     /// Новый хэш параметров неба (env_spec): перебейк в следующем кадре
     /// пропустится, пока небо не изменится.
     pub(crate) env_spec_hash: Option<u64>,
+    pub(crate) captured_probe: Option<(usize, u64)>,
+    pub(crate) indirect_frame_sky: Option<(u64, u64)>,
     pub(crate) brdf_lut_ready: bool,
     pub(crate) sky_bake_hash: Option<u64>,
     /// Новое состояние «в overlay-таргете есть контент» (стадия ui_overlay):
@@ -36,6 +38,8 @@ pub struct FrameSideEffects {
     pub(crate) tess_done: Vec<MeshId>,
     /// Хэш параметров неба от стадии env_spec (она одна в кадре).
     pub(crate) env_spec_hash: Option<u64>,
+    pub(crate) captured_probe: Option<(usize, u64)>,
+    pub(crate) indirect_frame_sky: Option<(u64, u64)>,
     pub(crate) brdf_lut_ready: bool,
     pub(crate) sky_bake_hash: Option<u64>,
     /// Состояние overlay-таргета от стадии ui_overlay (она одна в кадре).
@@ -54,6 +58,8 @@ impl FrameSideEffects {
             if part.sky_bake_hash.is_some() {
                 out.sky_bake_hash = part.sky_bake_hash;
             }
+            if part.indirect_frame_sky.is_some() { out.indirect_frame_sky = part.indirect_frame_sky; }
+            if part.captured_probe.is_some() { out.captured_probe = part.captured_probe; }
             if part.env_spec_hash.is_some() {
                 out.env_spec_hash = part.env_spec_hash;
             }
@@ -858,7 +864,7 @@ pub(crate) fn build_frame_uniform(
         sun.dir_to_light.z,
         sun.intensity,
     );
-    v4(&mut u, sun.color.x, sun.color.y, sun.color.z, 0.0);
+    v4(&mut u, sun.color.x, sun.color.y, sun.color.z, sun.sun_size);
     v4(
         &mut u,
         snapshot.ambient_sky.x,
@@ -1007,11 +1013,7 @@ pub(crate) fn build_frame_uniform(
     // (1/0 — гейт env_specular в shading.wgsl).
     v4(
         &mut u,
-        if snapshot.sky_env.is_some() || snapshot.sky_graph.is_some() {
-            1.0
-        } else {
-            0.0
-        },
+        snapshot.sky_source.shader_mode(),
         snapshot.sky_env_intensity,
         if forward_mask_debug { 1.0 } else { 0.0 },
         if snapshot.env_spec_enabled { 1.0 } else { 0.0 },
@@ -2609,12 +2611,8 @@ pub(crate) fn build_light_clusters(snapshot: &RenderSnapshot) -> Vec<u32> {
 /// оставить чистую directx::perspective (Э4: мини-CSM зеркала — построение
 /// каскадных боксов по обратной матрице oblique-проекции взрывает их:
 /// ndc z ∈ {0, 1} дают w ≈ 0, см. csm.rs::ndc_corners).
-/// Камера одной грани куб-захвата reflection-пробы (Этап 4 плана «аналог
-/// HDRP»): позиция пробы, fov 90°, aspect 1. Ориентация — таблица
-/// WebGPU-кубмап (та же, что cube_dir в probe_prefilter.wgsl): направление
-/// и up подобраны так, чтобы точка `probe_pos + cube_dir(face, uv)`
-/// проецировалась гранью ровно в uv (тест probe_face_camera_matches_cube_dir
-/// ниже — паритет с hardware-сэмплингом cube-array).
+/// Camera for a single cubemap face. Its horizontally reflected projection
+/// matches native cube addressing and the offscreen depth-writing forward shaders.
 pub(crate) fn probe_face_camera(
     position: glam::Vec3,
     face: usize,
@@ -2639,6 +2637,9 @@ pub(crate) fn probe_face_camera(
         crate::resources::PROBE_CAPTURE_NEAR,
         far.max(crate::resources::PROBE_CAPTURE_NEAR + 1.0),
     );
+    // Match cube addressing directly while reusing the mirrored, depth-writing
+    // offscreen forward pipelines. The face copy no longer flips a second time.
+    let proj = Mat4::from_scale(glam::vec3(-1.,1.,1.)) * proj;
     let view_proj = proj * view;
     crate::snapshot::CameraSnapshot {
         position,
@@ -2815,9 +2816,7 @@ mod planar_tests {
     }
 
     /// Камера грани пробы согласована с таблицей cube_dir probe_prefilter
-    /// ЧЕРЕЗ flip-x блита грани (probe_face_blit.wgsl): рамка грани WebGPU
-    /// левосторонняя относительно жёсткой правой камеры, поэтому тест
-    /// сравнивает flip∘proj с cube_dir(face, uv).
+    /// including orientation away from the face center.
     #[test]
     fn probe_face_camera_matches_cube_dir() {
         // Та же таблица, что в probe_prefilter.wgsl.
@@ -2839,8 +2838,8 @@ mod planar_tests {
                 let world = pos + cube_dir(face as u32, f).normalize();
                 let c = cam.view_proj * world.extend(1.0);
                 assert!(c.w > 0.0, "face {face}: точка за камерой");
-                // flip-x блита: u = 0.5 − 0.5·ndc.x.
-                let got = glam::vec2(0.5 - c.x / c.w * 0.5, 0.5 - c.y / c.w * 0.5) * 2.0
+                // Cube orientation is already in the capture projection.
+                let got = glam::vec2(0.5 + c.x / c.w * 0.5, 0.5 - c.y / c.w * 0.5) * 2.0
                     - glam::Vec2::ONE;
                 assert!(
                     (got - f).length() < 2e-3,

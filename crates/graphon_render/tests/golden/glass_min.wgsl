@@ -1,3 +1,4 @@
+#import "sky_selected.wgsl"
 // Реалтайм-стекло (webray-диэлектрик в реальном времени): forward-пасс
 // поверх готового LightBuffer. Физика уровня RTIOW/webray:
 //   • преломление — честный Снелл (dielectric_refract), η = 1/ior при входе,
@@ -131,15 +132,9 @@ fn schlick_reflectance(cosine: f32, refraction_ratio: f32) -> f32 {
     return r0 + (1.0 - r0) * pow(1.0 - cosine, 5.0);
 }
 
-// Фолбэк промаха пробы (SG51): выше горизонта — небо, ниже — тёмная
-// «глубина». Локальный хелпер стекла: градиент неба под горизонтом уходит
-// в светло-серый — вода с промахом выглядела серой плёнкой неба.
-// sky_radiance общий, не правится — меняется только фолбэк стекла.
+// A specular miss sees the selected environment on either side of the horizon.
 fn miss_radiance(dir: vec3f) -> vec3f {
-    if (dir.y >= 0.0) {
-        return sky_radiance(dir, 0.0);
-    }
-    return vec3f(0.02, 0.05, 0.07);
+    return selected_sky_radiance(dir, 1.0);
 }
 
 // Константы пробы экрана (SG50): подставлено кодогеном из настроек графа.

@@ -1,3 +1,4 @@
+#import "sky_selected.wgsl"
 #import "hybrid_surface_light.wgsl"
 // The lattice only certifies unsigned *clearance* to triangles. Signs are always
 // checked independently against the exact terrain column, even deep underground.
@@ -24,9 +25,9 @@ fn ac_overflow_visible(o:vec3f,delta:vec3f)->bool {
     return c.t==HYBRID_VERIFIED_MISS;
 }
 fn ac_incident(o:vec3f,d:vec3f,limit:f32)->vec4f {
-    if limit<=0.01 {return vec4f(sky_radiance(d,0.),1);}
+    if limit<=0.01 {return vec4f(selected_sky_radiance(d,0.),1);}
     let c=hybrid_closest_candidate(HybridRay(vec4f(o,0.01),vec4f(d,limit)));
-    if c.t==HYBRID_VERIFIED_MISS {return vec4f(sky_radiance(d,0.),1);}
+    if c.t==HYBRID_VERIFIED_MISS {return vec4f(selected_sky_radiance(d,0.),1);}
     if c.t==HYBRID_INVALID {return vec4f(0);}
     // Emitter NEE visibility, if needed, is a different ray. Never recast d for shading.
     return vec4f(hybrid_hit_light(c,o,d),1);

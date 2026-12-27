@@ -345,3 +345,40 @@ fn ambient_hybrid_exact_and_clip_share_the_primary_query_and_six_face_abi() {
         }
     }
 }
+
+/// Inspect Naga's actual entry-point global-use sets, not just declarations:
+/// the selected sky view and sampler must be reachable through each miss path.
+#[test]
+fn runtime_miss_programs_reach_selected_sky_but_authored_sky_is_independent() {
+    fn check(source: &str, entries: &[&str], selected: bool) {
+        let (module, info) = parse(source);
+        for &name in entries {
+            let i = module.entry_points.iter().position(|ep| ep.name == name).expect(name);
+            let uses = info.get_entry_point(i);
+            for slot in [82, 83] {
+                let found = module.global_variables.iter().any(|(g, v)| {
+                    v.binding.is_some_and(|b| b.group == 1 && b.binding == slot) && !uses[g].is_empty()
+                });
+                assert_eq!(found, selected, "{name} uses selected sky binding {slot}");
+            }
+        }
+    }
+    let gi = include_str!("../../../../shaders/gi_trace.wgsl");
+    let pt = include_str!("../../../../shaders/pathtrace.wgsl");
+    for triangles in [false, true] {
+        check(&super::resolve_ray_source(gi, triangles), &["fs_gi_trace", "fs_gi_trace_directional"], true);
+        check(&super::resolve_ray_source(pt, triangles), &["cs_trace"], true);
+    }
+    let wf = format!("{}\n{}", super::resolve_ray_source(pt, true), include_str!("../../../../shaders/pathtrace_wavefront.wgsl"));
+    check(&wf, &["wf_shade"], true);
+    for cache in [false, true] {
+        let src = resolve_ssrtgi_hybrid_source(cache, Default::default());
+        let queued = format!("{}\n{}", src, include_str!("../../../../shaders/ssrtgi_miss_queue.wgsl"));
+        check(&src, &["fs_gi_trace"], true);
+        check(&queued, &["cs_gi_misses"], true);
+        let ambient = super::resolve_ambient_hybrid_update_source(cache, Default::default());
+        check(&ambient, &["update_ambient_cube"], true);
+    }
+    check(&super::resolve_imports(include_str!("../../../../shaders/glass.wgsl")), &["fs_glass", "fs_glass_oit_alpha"], true);
+    check(&super::resolve_imports(include_str!("../../../../shaders/sky_graph.wgsl")), &["fs_sky_graph"], false);
+}

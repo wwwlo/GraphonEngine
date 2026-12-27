@@ -47,5 +47,5 @@ fn ssrtgi_world_miss(screen_miss:TraceHit,ro:vec3f,rd:vec3f,dir:vec3f,limit:f32)
         return GiRayResult(hit, proxy_direct_light(proxy, ro + rd * proxy.t));
     }
     // Sky transport is evaluated only on actual misses.
-    return GiRayResult(hit, sky_radiance(dir, 0.0));
+    return GiRayResult(hit, selected_sky_radiance(dir, 0.0));
 }

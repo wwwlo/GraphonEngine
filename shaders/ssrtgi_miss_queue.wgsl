@@ -58,7 +58,7 @@ fn fs_gi_miss_classify(in:VsOut)->@location(0) vec4f {
         if screen.uv.x>=0. {
             gi_wave[offset+i]=gi_wave_valid(ssrtgi_screen_light(screen.uv),true);
         } else if q.fallback_distance<=0.01 {
-            gi_wave[offset+i]=gi_wave_valid(sky_radiance(dir,0.),true);
+            gi_wave[offset+i]=gi_wave_valid(selected_sky_radiance(dir,0.),true);
         } else {
             gi_wave[offset+i]=vec4f(dir,-1.);
             mask|=1u<<i;

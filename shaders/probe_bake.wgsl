@@ -17,9 +17,7 @@
 // warp-uniform break) — работает, проверено смоуком; упрощать под
 // «драйверный баг» не стоит без перепроверки.
 //
-// Небо — копия градиента common.wgsl sky_radiance (sun_scale = 0, без диска
-// солнца: в GI диск не нужен, как в gi_trace.wgsl). Константы держать в
-// синхроне вручную (импорт common.wgsl невозможен — там объявлён frame).
+// Sky is the selected environment from the submitted bake frame.
 
 const PI: f32 = 3.14159265;
 
@@ -39,7 +37,7 @@ struct BakeParams {
     light_count: f32,
     pad0: f32,
     pad1: f32,
-    pad2: f32,
+    sky_gain: f32, // negative: procedural, otherwise selected equirect gain
 };
 
 struct BakeLight {
@@ -61,10 +59,14 @@ struct BvhTri {
 @group(0) @binding(3) var<storage, read> bvh_tris: array<BvhTri>;
 @group(0) @binding(4) var<storage, read_write> out_sh: array<f32>;
 
-// Градиент процедурного неба (копия sky_radiance из common.wgsl, sun_scale=0).
+@group(0) @binding(5) var apv_sky_tex: texture_2d<f32>;
+@group(0) @binding(6) var apv_sky_sampler: sampler;
+
 fn sky_bake(dir: vec3f) -> vec3f {
-    let t = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-    return mix(vec3f(0.36, 0.40, 0.45), vec3f(0.08, 0.18, 0.36), pow(t, 0.65));
+    if params.sky_gain < 0.0 {
+        return sky_gradient(dir); // Direct analytic sun is sampled separately.
+    }
+    return sky_sample_source(apv_sky_tex, apv_sky_sampler, dir, params.sky_gain);
 }
 
 // === Трассировка: мировой BVH, Möller–Trumbore ============================
@@ -213,13 +215,15 @@ fn radiance(ro: vec3f, rd: vec3f, ray_k: u32) -> vec3f {
         }
         let p2 = p + n * 0.01;
         let h2 = trace(p2, d2);
-        var inrad = sky_bake(d2);
+        var inrad = vec3f(0.0);
         if (h2.x >= 0.0) {
             let t2 = bvh_tris[u32(h2.y + 0.5)];
             let n2 = normalize(cross(t2.b.xyz - t2.a.xyz, t2.c.xyz - t2.a.xyz));
             var nn2 = n2;
             if (dot(nn2, d2) > 0.0) { nn2 = -nn2; }
             inrad = direct_light(p2 + d2 * h2.x, nn2, t2.albedo.xyz, t2.emissive.xyz);
+        } else {
+            inrad = sky_bake(d2);
         }
         rad += tri.albedo.xyz / PI * inrad;
     }

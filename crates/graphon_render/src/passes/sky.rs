@@ -89,7 +89,7 @@ impl SkyDependencies {
 }
 
 pub fn run_bake(ctx: &mut FrameContext) {
-    if ctx.snapshot.sky_graph.is_none() {
+    if ctx.snapshot.sky_source.graph().is_none() {
         ctx.note_skip("no sky graph");
         return;
     }

@@ -433,7 +433,8 @@ fn bake_now(world: &mut World, session: &mut EditorSession, index: usize) {
     let density = runtime.density;
     let density_boxes = runtime.density_boxes.clone();
     let (tris, albedos, emissives) = world.collect_render_triangles();
-    let env = bake_env(world);
+    let mut env = bake_env(world);
+    let (apv_sky_tx, apv_sky_rx) = std::sync::mpsc::channel::<Result<crate::probes::bake::ProbeSkyFrame, String>>();
     let progress = crate::probes::BakeProgress::default();
     let result = std::sync::Arc::new(std::sync::Mutex::new(None));
     let result_t = result.clone();
@@ -442,10 +443,15 @@ fn bake_now(world: &mut World, session: &mut EditorSession, index: usize) {
         .name("probe-bake".into())
         .spawn(move || {
             let outcome = (|| {
-                let (device, queue) = crate::probes::bake_device()?;
+                // No GPU readback of the sky through the UI thread; this
+                // worker only starts once the frame containing the click has
+                // submitted and the render thread has frozen its sky source.
+                let sky = apv_sky_rx.recv()
+                    .map_err(|_| "Кадр запекания не был отправлен на GPU".to_string())??;
+                env.sampled_sky = sky.sampled;
                 crate::probes::bake(
-                    device,
-                    queue,
+                    &sky.device,
+                    &sky.queue,
                     &tris,
                     &albedos,
                     &emissives,
@@ -461,6 +467,9 @@ fn bake_now(world: &mut World, session: &mut EditorSession, index: usize) {
         })
         .expect("спавн потока бейка проб");
     session.probe_bake = Some(crate::probes::ProbeBakeJob {
+        sky_request: Some(apv_sky_tx),
+        scene_serial: world.scene_serial,
+        registry_generation: session.scene_registry_generation,
         name,
         index,
         rays_per_probe: config.rays_per_probe,
@@ -488,6 +497,11 @@ fn apply_finished_bake(world: &mut World, session: &mut EditorSession) {
     let name = job.name.clone();
     let result = match outcome {
         Ok((bricks, stats)) => (|| {
+            if job.scene_serial != world.scene_serial
+                || job.registry_generation != session.scene_registry_generation
+                || world.probe_volumes.get(job.index).is_none_or(|v| v.name != job.name) {
+                return Err("Сцена или объём изменились: результат запекания не записан".into());
+            }
             // Параметры, которыми пекли (за время бейка конфиг могли
             // изменить) — .gepv несёт их в метаданных.
             let cfg = crate::probes::ProbeBakeConfig {
@@ -522,7 +536,7 @@ fn bake_env(world: &World) -> crate::probes::BakeEnv {
             color: (l.color * l.intensity * l.pulse).to_array(),
         })
         .collect();
-    crate::probes::BakeEnv { sun, lights }
+    crate::probes::BakeEnv { sun, lights, ..Default::default() }
 }
 
 /// Запись .gepv в assets/probes/<сцена>__<имя вольюма>.gepv (перезапись
@@ -703,6 +717,9 @@ mod tests {
                 .total
                 .store(total, std::sync::atomic::Ordering::SeqCst);
             crate::probes::ProbeBakeJob {
+                sky_request: None,
+                scene_serial: 0,
+                registry_generation: 0,
                 name: "Терраин".to_string(),
                 index: 0,
                 rays_per_probe: 128,

@@ -43,8 +43,7 @@ fn surface_audio_disk_path(key: &str) -> std::path::PathBuf {
     }
 }
 
-/// rel от корня assets → путь на диске с учётом мод-оверлея (sky HDRI,
-/// шум/карта высот тумана). Без активной таблицы — прежний `assets/<rel>`.
+/// rel от корня assets → путь на диске с учётом мод-оверлея (шум/карта высот тумана). Без активной таблицы — прежний `assets/<rel>`.
 fn asset_disk_path(rel: &str) -> std::path::PathBuf {
     crate::asset_mounts::resolve_rel(rel)
         .unwrap_or_else(|| std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(rel))
@@ -833,10 +832,8 @@ impl World {
             render_scale: 1.0,
             pt_temporal_max_frames: graphon_render::stage::PT_TEMPORAL_MAX_FRAMES,
             pt_outlier_sigmas: graphon_render::stage::PT_TEMPORAL_OUTLIER_K,
-            sky_env: None,
+            sky: Default::default(),
             sky_env_intensity: 1.0,
-            sky_mode: crate::world::SkyMode::default(),
-            sky_graph: None,
             navmesh: None,
             navmesh_rel: None,
             ui_doc: scene.ui_doc.clone(),
@@ -916,44 +913,8 @@ impl World {
             }
         }
 
-        // Небо (нода «Мир»): режим и яркость — сразу из сейва; HDRI
-        // декодируется из rel-пути, sky-граф резолвится в uid с проверкой
-        // класса (тот же путь, что у пикера в инспекторе).
-        world.sky_mode = scene.sky_mode;
         world.sky_env_intensity = scene.sky_env_intensity;
-        if let Some(rel) = &scene.sky_env_rel {
-            match crate::sky_env::load_env(&asset_disk_path(rel)) {
-                Ok(a) => {
-                    world.sky_env = Some(crate::sky_env::SkyEnvState {
-                        rel: rel.clone(),
-                        width: a.width,
-                        height: a.height,
-                        key: a.key,
-                        rgba_f16: std::sync::Arc::new(a.rgba_f16),
-                    });
-                }
-                Err(e) => log::warn!("HDRI-небо «{rel}»: {e}"),
-            }
-        }
-        if let Some(rel) = &scene.sky_graph_rel {
-            match world.load_shader_graph(rel) {
-                Ok(uid) => {
-                    if world
-                        .shader_graphs
-                        .get(&uid)
-                        .is_some_and(|g| g.kind == graphon_render::SgKind::Sky)
-                    {
-                        world.sky_graph = Some(crate::world::SkyGraphState {
-                            rel: rel.clone(),
-                            uid,
-                        });
-                    } else {
-                        log::warn!("sky-граф «{rel}» — класс не Sky, пропуск");
-                    }
-                }
-                Err(e) => log::warn!("sky-граф «{rel}»: {e}"),
-            }
-        }
+        world.restore_sky_selection(scene);
         // Текстура шума тумана (ленты): декод luma8 — тот же контракт, что
         // у HDRI-неба; рендер заливает GPU-текстуру по ключу (ensure_fog_textures).
         if let Some(rel) = &scene.fog.noise {

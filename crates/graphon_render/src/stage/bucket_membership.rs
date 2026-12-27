@@ -8,6 +8,7 @@ use crate::snapshot::{InstanceChangeBatch, InstanceSnapshot};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum BucketPurpose {
+    CaptureBase,
     Opaque,
     Forward,
     Glass,
@@ -27,6 +28,7 @@ pub(super) struct BucketKey {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct MembershipSchema {
+    pub capture_base: bool,
     pub scene: u64,
     pub associations: u64,
     pub shaders: u64,
@@ -316,6 +318,7 @@ pub(super) fn project(
     use BucketPurpose::*;
     let mut result = ProjectedBuckets::default();
     for (key, members) in membership.groups() {
+        if key.purpose == CaptureBase { continue; }
         let shadow = key.purpose == Shadow;
         let filter = !shadow && camera_visible.is_some();
         let fixed_lod = (!shadow && gpu_lod) || single_lod(key.mesh);
@@ -346,7 +349,7 @@ pub(super) fn project(
             Glass => &mut result.glass,
             Shadow => &mut result.shadow,
             MaterialGeometry => &mut result.material,
-            MaterialFullscreen => unreachable!(),
+            MaterialFullscreen | CaptureBase => unreachable!(),
         };
         if fixed_lod {
             // The common case keeps both the source allocation and its order.
@@ -408,6 +411,7 @@ pub(super) fn project(
 }
 
 pub(super) fn classify(
+    capture_base: bool,
     instance: &InstanceSnapshot,
     snapshot: &crate::snapshot::RenderSnapshot,
     resources: &crate::resources::FrameResources,
@@ -421,7 +425,8 @@ pub(super) fn classify(
         .material_pipeline_of
         .get(&material.material_asset)
         .copied();
-    if !grouped_base && pipeline.is_none() {
+    let capture_only = capture_base && !grouped_base && material.base_pass;
+    if !grouped_base && !capture_only && pipeline.is_none() {
         return Vec::new();
     }
     let variant = if shader_graph {
@@ -443,6 +448,7 @@ pub(super) fn classify(
         params,
     };
     let mut keys = Vec::new();
+    if capture_only { keys.push(BucketKey { section: 0, ..make(CaptureBase, variant, 0) }); }
     if grouped_base && material.base_pass {
         let params = if shader_graph {
             material.sg_params_key

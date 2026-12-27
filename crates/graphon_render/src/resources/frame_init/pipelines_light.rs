@@ -6,6 +6,7 @@ use super::*;
 pub(crate) struct LightPipelines {
     pub(crate) light_pipeline: RenderPipeline,
     pub(crate) sky_pipeline: RenderPipeline,
+    pub(crate) probe_sky_pipeline: RenderPipeline,
     /// Бейк спекулярного IBL (план отражений, Этап 1): префильтр кубмапы
     /// окружения + BRDF LUT — два entry модуля env_spec_bake.wgsl.
     pub(crate) env_spec_pipeline: ComputePipeline,
@@ -91,8 +92,8 @@ impl LightPipelines {
             cache: None,
         });
 
-        let sky_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("sky"),
+        let make_sky = |probe: bool| device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some(if probe { "probe sky" } else { "sky" }),
             layout: Some(&pipeline_layout(
                 device,
                 &[Some(&bgl_frame), Some(&bgl_sky)],
@@ -100,20 +101,25 @@ impl LightPipelines {
             vertex: fullscreen_vertex_state(&sky_shader),
             fragment: Some(FragmentState {
                 module: &sky_shader,
-                entry_point: Some("fs_sky"),
+                entry_point: Some(if probe { "fs_probe_sky" } else { "fs_sky" }),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::light_buffer_format(),
+                    format: if probe { TextureFormat::Rgba16Float } else { gbuffer_spec::light_buffer_format() },
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
             }),
             primitive: PrimitiveState::default(),
-            depth_stencil: None,
+            depth_stencil: probe.then_some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT, depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::Always), stencil: Default::default(), bias: Default::default(),
+            }),
             multisample: MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         });
+        let sky_pipeline = make_sky(false);
+        let probe_sky_pipeline = make_sky(true);
 
         // Бейк спекулярного IBL: префильтр кубмапы окружения (диспетч:
         // 128²/64 × 6 граней × 8 мипов) и BRDF LUT (64²). Перебейк — по
@@ -426,6 +432,7 @@ impl LightPipelines {
         Self {
             light_pipeline,
             sky_pipeline,
+            probe_sky_pipeline,
             env_spec_pipeline,
             env_spec_brdf_pipeline,
             fog_scatter_pipeline,
