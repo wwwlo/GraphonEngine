@@ -24,3 +24,8 @@ logs/forward_stage*.log
 
 # Previous mesh revision saved by the Blender add-on
 /assets/**/*.graphon.bak
+# Editor-local asset index, mutation journal, and crash-recovery snapshots.
+**/.graphon/asset_index.yaml
+**/.graphon/asset_index.yaml.journal
+**/.graphon/asset_index.yaml.tmp.*
+**/.graphon/asset_index.yaml.bak.*

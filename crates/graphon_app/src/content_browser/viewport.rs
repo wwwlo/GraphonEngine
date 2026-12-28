@@ -36,7 +36,7 @@ impl Browser {
         }
         let mut slots = Vec::new();
         let mut order = Vec::new();
-        if self.search.trim().is_empty() && self.cwd == BUILTIN_REL {
+        if self.search.trim().is_empty() && matches!(self.cwd.as_str(), BUILTIN_REL | SPAWN_REL) {
             for (key, label) in [("plane", "Плоскость"), ("cube", "Куб"), ("sphere", "Сфера")]
             {
                 slots.push(TileSlot::Mesh {
@@ -47,7 +47,8 @@ impl Browser {
                 });
                 order.push(key.to_owned());
             }
-        } else {
+        }
+        if !self.search.trim().is_empty() || self.cwd != BUILTIN_REL {
             // Access the real cached listing without cloning it. mesh_names can
             // populate its own cache at this boundary, never while scrolling.
             let entries = self.listing.clone().unwrap_or_default();
@@ -277,6 +278,7 @@ pub(super) fn grid_ui(
                 lod_head,
             } => {
                 let key = key.clone();
+                session.browser.request_visible_mesh_names(cell.ctx(), rel);
                 let resp = mesh_tile(&mut cell, world, session, previews, &key, label, rel, *meta);
                 if let Some((group, count)) = lod_head {
                     tiles::lod_collapse_arrow(&cell, session, group, *count, &resp);

@@ -285,6 +285,30 @@ const PREVIEWS_PER_FRAME: usize = 2;
 /// GPU-работы не растёт.
 const PREVIEW_INFLIGHT_MAX: usize = 2;
 
+/// Decodes the camera parameters from a distinct request key.
+/// Fixed thumbnails keep their original keys and rendering path.
+fn parse_orbit_preview_key(key: &str) -> Option<(f32, f32, f32)> {
+    let source = key.strip_prefix("orbit:")?;
+    let mut fields = source.splitn(4, ':');
+    let yaw: f32 = fields.next()?.parse().ok()?;
+    let pitch: f32 = fields.next()?.parse().ok()?;
+    let distance: f32 = fields.next()?.parse().ok()?;
+    let tail = fields.next()?;
+    // A generation names the source version and separates old readbacks.
+    // The render thread only needs the camera; preserve legacy file keys.
+    let base_key = if let Some(versioned) = tail.strip_prefix('g') {
+        let (version, file) = versioned.split_once(':')?;
+        version.parse::<u64>().ok()?;
+        file
+    } else {
+        tail
+    };
+    if !base_key.starts_with("file:") || ![yaw, pitch, distance].into_iter().all(f32::is_finite) {
+        return None;
+    }
+    Some((yaw, pitch.clamp(-1.35, 1.35), distance.clamp(1.7, 8.0)))
+}
+
 /// Carry-over очередь запросов превью. `VecDeque`, а не `Vec`: прежний
 /// обход `iter().take(2)` терял третью и далее цель SG/compute до прихода
 /// следующего кадра, а при непрерывном потоке запросов — навсегда.
@@ -336,6 +360,40 @@ impl<T> PreviewState<T> {
     }
 }
 
+/// Only one mesh inspector is active. Drop old ready/pending orbit keys on a
+/// camera or generation change, never normal thumbnail keys. In-flight GPU
+/// work cannot be cancelled; filter it by the newest request before publishing.
+#[derive(Default)]
+struct CurrentOrbit(Option<String>);
+
+impl CurrentOrbit {
+    fn accepts(&self, key: &str) -> bool {
+        !key.starts_with("orbit:") || self.0.as_deref() == Some(key)
+    }
+
+    fn observe<T>(
+        &mut self,
+        requests: &[(u32, String)],
+        queue: &mut PreviewQueue<T>,
+        store: &PreviewStore,
+    ) {
+        let Some((_, newest)) = requests
+            .iter()
+            .rev()
+            .find(|(_, key)| key.starts_with("orbit:"))
+        else {
+            return;
+        };
+        if self.0.as_ref() == Some(newest) {
+            return;
+        }
+        if let Some(old) = self.0.replace(newest.clone()) {
+            crate::content_browser::previews_lock(store).remove(&old);
+        }
+        queue.pending.retain(|(key, _)| self.accepts(key));
+    }
+}
+
 /// Ключ уже готов в PreviewStore.
 fn preview_ready(store: &PreviewStore, key: &str) -> bool {
     crate::content_browser::previews_lock(store).contains_key(key)
@@ -347,6 +405,7 @@ fn preview_ready(store: &PreviewStore, key: &str) -> bool {
 fn collect_previews(
     inflight: &mut Vec<(String, graphon_render::preview::PreviewReadback)>,
     store: &PreviewStore,
+    accept: impl Fn(&str) -> bool,
 ) {
     let mut i = 0;
     while i < inflight.len() {
@@ -354,6 +413,9 @@ fn collect_previews(
             None => i += 1,
             Some(Ok(rgba)) => {
                 let (key, readback) = inflight.swap_remove(i);
+                if !accept(&key) {
+                    continue;
+                }
                 let [w, h] = readback.size();
                 let image =
                     egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
@@ -464,6 +526,9 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                             prev.probe_bake = probe_bake;
                         }
                         for req in previews {
+                            if req.1.starts_with("orbit:") {
+                                prev.previews.retain(|(_, key)| !key.starts_with("orbit:"));
+                            }
                             if !prev.previews.contains(&req) {
                                 prev.previews.push(req);
                             }
@@ -820,6 +885,7 @@ fn run(
     // Запросы, не влезшие в кадр, ждут следующего (хвост SG/compute не
     // теряется), готовые map-результаты подбираются через try_recv.
     let mut mesh_previews = PreviewState::<(u32, String)>::new();
+    let mut current_orbit = CurrentOrbit::default();
     let mut sg_previews = PreviewState::<SgPreviewRequest>::new();
     let mut sg_compute_previews = PreviewState::<SgComputePreviewRequest>::new();
     let mut pending_photos = Vec::new();
@@ -1426,9 +1492,12 @@ fn run(
         let post_present_start = Instant::now();
         let _ = gfx.device.poll(wgpu::PollType::Poll);
         collect_photos(&mut pending_photos, &mut png_writer);
-        collect_previews(&mut mesh_previews.inflight, &previews);
-        collect_previews(&mut sg_previews.inflight, &previews);
-        collect_previews(&mut sg_compute_previews.inflight, &previews);
+        current_orbit.observe(&requests, &mut mesh_previews.queue, &previews);
+        collect_previews(&mut mesh_previews.inflight, &previews, |key| {
+            current_orbit.accepts(key)
+        });
+        collect_previews(&mut sg_previews.inflight, &previews, |_| true);
+        collect_previews(&mut sg_compute_previews.inflight, &previews, |_| true);
 
         let taken = |key: &str| {
             preview_ready(&previews, key)
@@ -1437,7 +1506,9 @@ fn run(
                 || sg_compute_previews.inflight.iter().any(|(k, _)| k == key)
         };
         for (id, name) in requests {
-            mesh_previews.queue.push(name.clone(), (id, name), taken);
+            if current_orbit.accepts(&name) {
+                mesh_previews.queue.push(name.clone(), (id, name), taken);
+            }
         }
         for req in sg_requests {
             sg_previews.queue.push(req.key.clone(), req, taken);
@@ -1451,13 +1522,25 @@ fn run(
         start_previews(
             &mut mesh_previews.queue,
             &mut mesh_previews.inflight,
-            |(id, _)| {
-                renderer.render_preview_async(
-                    &gfx.device,
-                    &gfx.queue,
-                    &snapshot.meshes,
-                    MeshId(*id),
-                )
+            |(id, key)| {
+                if let Some((yaw, pitch, distance)) = parse_orbit_preview_key(key) {
+                    renderer.render_preview_orbit_async(
+                        &gfx.device,
+                        &gfx.queue,
+                        &snapshot.meshes,
+                        MeshId(*id),
+                        yaw,
+                        pitch,
+                        distance,
+                    )
+                } else {
+                    renderer.render_preview_async(
+                        &gfx.device,
+                        &gfx.queue,
+                        &snapshot.meshes,
+                        MeshId(*id),
+                    )
+                }
             },
         );
 
@@ -2102,5 +2185,46 @@ mod tests {
         q.push("sgpreview:3".into(), (3, "b"), |_| false);
         assert_eq!(q.pop(), Some(("sgpreview:7".to_string(), (7, "a"))));
         assert_eq!(q.pop(), Some(("sgpreview:3".to_string(), (3, "b"))));
+    }
+}
+
+#[cfg(test)]
+mod orbit_preview_key_tests {
+    use super::*;
+    #[test]
+    fn superseded_orbit_cannot_overwrite_the_active_preview_or_evict_thumbnails() {
+        let store = PreviewStore::default();
+        let image = egui::ColorImage::from_rgba_unmultiplied([1, 1], &[1, 2, 3, 255]);
+        let mut current = CurrentOrbit::default();
+        let mut pending = PreviewQueue::new();
+        let old = "orbit:0:0:2:g1:file:mesh";
+        let new = "orbit:0:0:2:g2:file:mesh";
+        let thumb = "file:mesh";
+        current.observe(&[(0, old.into())], &mut pending, &store);
+        for key in [old, thumb] {
+            pending.push(key.into(), (), |_| false);
+            crate::content_browser::previews_lock(&store).insert(key.into(), image.clone());
+        }
+        current.observe(&[(0, old.into()), (0, new.into())], &mut pending, &store);
+        assert!(current.accepts(thumb) && current.accepts(new) && !current.accepts(old));
+        assert_eq!(pending.pop().unwrap().0, thumb);
+        assert!(pending.pop().is_none());
+        assert!(preview_ready(&store, thumb) && !preview_ready(&store, old));
+    }
+
+    #[test]
+    fn camera_parameters_are_decoded_and_clamped() {
+        let values = parse_orbit_preview_key("orbit:1.5:0.4:3.2:file:meshes/a.gem").unwrap();
+        assert_eq!(values, (1.5, 0.4, 3.2));
+        assert_eq!(
+            parse_orbit_preview_key("orbit:1.5:0.4:3.2:g400:file:meshes/new.gem#Part"),
+            Some(values),
+        );
+        assert!(parse_orbit_preview_key("orbit:1:0:2:gX:file:meshes/new.gem").is_none());
+        assert!(parse_orbit_preview_key("orbit:1:0:2:g1:sgpreview:5").is_none());
+        let clamped = parse_orbit_preview_key("orbit:1:99:999:file:meshes/a.gem").unwrap();
+        assert_eq!(clamped, (1.0, 1.35, 8.0));
+        assert!(parse_orbit_preview_key("file:meshes/a.gem").is_none());
+        assert!(parse_orbit_preview_key("orbit:NaN:0:2.6:file:meshes/a.gem").is_none());
     }
 }

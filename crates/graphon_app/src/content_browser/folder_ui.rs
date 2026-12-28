@@ -21,7 +21,7 @@ pub(crate) struct AssetClipboard {
 
 impl Browser {
     pub(super) fn is_builtin_selection(&self, key: &str) -> bool {
-        self.cwd == BUILTIN_REL
+        matches!(self.cwd.as_str(), BUILTIN_REL | SPAWN_REL)
             && self.search.trim().is_empty()
             && matches!(key, "cube" | "plane" | "sphere")
     }

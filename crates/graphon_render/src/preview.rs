@@ -297,11 +297,50 @@ impl Preview {
         center: [f32; 3],
         radius: f32,
     ) -> PreviewReadback {
-        // Орбит-камера: возвышение 28°, азимут 40°, дистанция 2.6 радиуса —
-        // модель целиком в кадре при FOV 45°.
+        self.render_orbit_async(
+            device,
+            queue,
+            mesh,
+            center,
+            radius,
+            40f32.to_radians(),
+            28f32.to_radians(),
+            2.6,
+        )
+    }
+
+    /// Camera-controlled offscreen preview, used by the interactive asset
+    /// inspector. Angles are in radians; distance is measured in mesh radii.
+    /// Input clamps keep the camera away from poles and geometry, even when
+    /// a serialized/UI request contains invalid values.
+    pub fn render_orbit_async(
+        &self,
+        device: &Device,
+        queue: &Queue,
+        mesh: &GpuMesh,
+        center: [f32; 3],
+        radius: f32,
+        yaw: f32,
+        pitch: f32,
+        distance: f32,
+    ) -> PreviewReadback {
         let radius = radius.max(1e-3);
-        let dist = radius * 2.6;
-        let (yaw, pitch) = (40f32.to_radians(), 28f32.to_radians());
+        let yaw = if yaw.is_finite() {
+            yaw
+        } else {
+            40f32.to_radians()
+        };
+        let pitch = if pitch.is_finite() {
+            pitch.clamp(-1.35, 1.35)
+        } else {
+            28f32.to_radians()
+        };
+        let distance = if distance.is_finite() {
+            distance.clamp(1.7, 8.0)
+        } else {
+            2.6
+        };
+        let dist = radius * distance;
         let dir = Vec3::new(
             pitch.cos() * yaw.sin(),
             pitch.sin(),
@@ -366,5 +405,82 @@ impl Preview {
         // Readback неблокирующий: copy сразу после рендера превью,
         // map_async после submit, подбор — следующими кадрами.
         PreviewReadback::start(device, queue, &self.color.0, PREVIEW_SIZE)
+    }
+}
+
+/// Actual RGBA readback, not a comparison of the camera matrices. Check that
+/// queued preview requests cannot cross-contaminate their shared render target.
+#[cfg(test)]
+mod orbit_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a hardware Vulkan adapter"]
+    fn content_browser_orbit_gpu_keeps_fixed_thumbnails_and_readback_order() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .expect("hardware Vulkan adapter");
+        let info = adapter.get_info();
+        assert_ne!(info.device_type, wgpu::DeviceType::Cpu);
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+
+        let preview = Preview::new(&device);
+        let mesh = crate::mesh::cube().build(&device, "content browser orbit guard");
+        let fixed = || preview.render_async(&device, &queue, &mesh, [0.0; 3], 1.0);
+        let orbit = |yaw, pitch, distance| {
+            preview.render_orbit_async(&device, &queue, &mesh, [0.0; 3], 1.0, yaw, pitch, distance)
+        };
+        let reference = fixed();
+        let same = orbit(40f32.to_radians(), 28f32.to_radians(), 2.6);
+        let rotated = orbit(1.7, -0.5, 3.8);
+        let restored = fixed();
+        let invalid = orbit(f32::NAN, f32::INFINITY, f32::NEG_INFINITY);
+        let reference = reference.wait(&device).unwrap();
+        assert_eq!(
+            reference.len(),
+            PREVIEW_SIZE as usize * PREVIEW_SIZE as usize * 4
+        );
+        assert!(
+            reference.chunks_exact(4).any(|p| p != &reference[0..4]),
+            "nonempty model"
+        );
+        assert_eq!(
+            reference,
+            same.wait(&device).unwrap(),
+            "fixed camera default"
+        );
+        let rotated = rotated.wait(&device).unwrap();
+        let changed = reference
+            .chunks_exact(4)
+            .zip(rotated.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            changed > (PREVIEW_SIZE * PREVIEW_SIZE / 100) as usize,
+            "camera had no effect"
+        );
+        assert_eq!(
+            reference,
+            restored.wait(&device).unwrap(),
+            "previous orbit leaked"
+        );
+        assert_eq!(
+            reference,
+            invalid.wait(&device).unwrap(),
+            "non-finite orbit fallback"
+        );
+        eprintln!(
+            "{} {:?}: {changed}/{} changed pixels (fixed/default/restored identical)",
+            info.name,
+            info.backend,
+            PREVIEW_SIZE * PREVIEW_SIZE
+        );
     }
 }

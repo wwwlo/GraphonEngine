@@ -108,8 +108,164 @@ pub const ROOT: &str = "assets";
 pub const BUILTIN_REL: &str = ":builtin";
 /// Виртуальная папка «Избранное» (этап 15e): избранные ассеты.
 pub const FAVORITES_REL: &str = ":favorites";
+/// Virtual folder of mesh assets in the active scene.
+pub const ON_LEVEL_REL: &str = ":on_level";
+pub const RECENT_REL: &str = ":recent";
+/// Assets ordered by import/creation/first-discovery time, not usage history.
+pub const RECENTLY_ADDED_REL: &str = ":recently_added";
+pub const SPAWN_REL: &str = ":spawn";
+pub const COLLECTION_PREFIX: &str = ":collection/";
 /// Сторона 3D-превью меша — согласована с graphon_render::preview.
 pub const PREVIEW_SIZE: usize = 128;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum RecentlyAddedRange {
+    Today,
+    #[default]
+    Last24Hours,
+    Last7Days,
+    Last30Days,
+}
+
+impl RecentlyAddedRange {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Today => "Сегодня (UTC)",
+            Self::Last24Hours => "Последние 24 часа",
+            Self::Last7Days => "Последние 7 дней",
+            Self::Last30Days => "Последние 30 дней",
+        }
+    }
+
+    fn accepts(self, timestamp: u64, now: u64) -> bool {
+        if timestamp == 0 {
+            return false;
+        }
+        let age = now.saturating_sub(timestamp);
+        match self {
+            Self::Today => timestamp / 86_400 == now / 86_400,
+            Self::Last24Hours => age <= 86_400,
+            Self::Last7Days => age <= 7 * 86_400,
+            Self::Last30Days => age <= 30 * 86_400,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct AdvancedFilters {
+    kinds: Vec<String>,
+    tags: Vec<String>,
+    extensions: Vec<String>,
+    min_size: Option<u64>,
+    max_size: Option<u64>,
+    modified_days: Option<u32>,
+    created_days: Option<u32>,
+    import_status: Option<String>,
+    used: Option<bool>,
+    missing: Option<bool>,
+    duplicate: Option<bool>,
+}
+
+impl AdvancedFilters {
+    fn is_empty(&self) -> bool {
+        self.kinds.is_empty()
+            && self.tags.is_empty()
+            && self.extensions.is_empty()
+            && self.min_size.is_none()
+            && self.max_size.is_none()
+            && self.modified_days.is_none()
+            && self.created_days.is_none()
+            && self.import_status.is_none()
+            && self.used.is_none()
+            && self.missing.is_none()
+            && self.duplicate.is_none()
+    }
+
+    fn to_query_expr(&self) -> query::QueryExpr {
+        use query::{CompareOp as Op, QueryExpr as Expr, QueryField as Field, QueryTerm as Term};
+        let mut and = Vec::new();
+        let ors = |field, values: &[String]| {
+            Expr::Or(
+                values
+                    .iter()
+                    .map(|value| {
+                        Expr::Term(Term {
+                            field,
+                            op: Op::Contains,
+                            value: value.clone(),
+                        })
+                    })
+                    .collect(),
+            )
+        };
+        if !self.kinds.is_empty() {
+            and.push(ors(Field::Type, &self.kinds));
+        }
+        for tag in &self.tags {
+            and.push(Expr::Term(Term {
+                field: Field::Tag,
+                op: Op::Contains,
+                value: tag.clone(),
+            }));
+        }
+        if !self.extensions.is_empty() {
+            and.push(ors(Field::Ext, &self.extensions));
+        }
+        if let Some(size) = self.min_size {
+            and.push(Expr::Term(Term {
+                field: Field::Size,
+                op: Op::Gt,
+                value: size.to_string(),
+            }));
+        }
+        if let Some(size) = self.max_size {
+            and.push(Expr::Term(Term {
+                field: Field::Size,
+                op: Op::Lt,
+                value: size.to_string(),
+            }));
+        }
+        if let Some(days) = self.modified_days {
+            and.push(Expr::Term(Term {
+                field: Field::Modified,
+                op: Op::Lt,
+                value: format!("{days}d"),
+            }));
+        }
+        if let Some(days) = self.created_days {
+            and.push(Expr::Term(Term {
+                field: Field::Created,
+                op: Op::Lt,
+                value: format!("{days}d"),
+            }));
+        }
+        if let Some(status) = &self.import_status {
+            and.push(Expr::Term(Term {
+                field: Field::ImportStatus,
+                op: Op::Eq,
+                value: status.clone(),
+            }));
+        }
+        for (field, value) in [
+            (Field::Used, self.used),
+            (Field::Missing, self.missing),
+            (Field::Duplicate, self.duplicate),
+        ] {
+            if let Some(value) = value {
+                and.push(Expr::Term(Term {
+                    field,
+                    op: Op::Eq,
+                    value: value.to_string(),
+                }));
+            }
+        }
+        match and.len() {
+            0 => Expr::True,
+            1 => and.pop().unwrap(),
+            _ => Expr::And(and),
+        }
+    }
+}
 
 /// Хранилище готовых 3D-превью (ключ — имя меша в библиотеке). Общее для
 /// редактора (чтение → TextureHandle) и рендер-потока (запись результатов
@@ -501,6 +657,44 @@ impl ViewMode {
 }
 
 /// Классификация файла по расширению имени. None — файл скрыт из браузера.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum BrowserSort {
+    #[default]
+    Name,
+    Kind,
+    Size,
+    Modified,
+}
+
+impl BrowserSort {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Имя",
+            Self::Kind => "Тип",
+            Self::Size => "Размер",
+            Self::Modified => "Изменён",
+        }
+    }
+}
+
+fn sort_asset_entries(entries: &mut [AssetEntry], sort: BrowserSort, descending: bool) {
+    entries.sort_by(|a, b| {
+        // Keep directories before files in either direction.
+        let folders = (b.kind == AssetKind::Folder).cmp(&(a.kind == AssetKind::Folder));
+        if folders != std::cmp::Ordering::Equal {
+            return folders;
+        }
+        let order = match sort {
+            BrowserSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            BrowserSort::Kind => kind_name(a.kind).cmp(kind_name(b.kind)),
+            BrowserSort::Size => a.size.cmp(&b.size),
+            BrowserSort::Modified => a.modified.cmp(&b.modified),
+        };
+        let order = if descending { order.reverse() } else { order };
+        order.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+}
+
 pub fn classify(file_name: &str) -> Option<AssetKind> {
     let ext = Path::new(file_name)
         .extension()?
@@ -711,7 +905,10 @@ mod viewport;
 #[cfg(test)]
 mod viewport_tests;
 use viewport::{TileSlot, TreeRow};
+mod asset_tags;
 mod fs_ops;
+mod index_listing;
+mod library_ui;
 mod listing_async;
 mod navigation;
 mod reveal;
@@ -722,6 +919,7 @@ pub(crate) use reveal::{flush_reveal, reveal_button, reveal_graph_button, reveal
 mod fs_tests;
 mod icons;
 mod import_params;
+pub(crate) mod query;
 #[cfg(test)]
 pub(crate) mod tests;
 mod texture_import_controls;
@@ -791,6 +989,20 @@ pub struct Browser {
     /// Неизменяемый снимок папки/поиска (None — пересканировать).
     listing: Option<Arc<[AssetEntry]>>,
     listing_loader: listing_async::ListingLoader,
+    catalog: Option<Arc<index_listing::Catalog>>,
+    index_revision: u64,
+    refs_snapshot: Arc<crate::refs_index::RefsIndex>,
+    recently_added_range: RecentlyAddedRange,
+    advanced_filters: AdvancedFilters,
+    query_error: Option<String>,
+    scene_counts: HashMap<String, usize>,
+    sort_by: BrowserSort,
+    sort_desc: bool,
+    new_collection_name: String,
+    collection_editing: Option<String>,
+    collection_edit_buffer: String,
+    tag_input: String,
+    recent_selection: Option<String>,
     /// Поиск по всему дереву (непустой — сетка показывает его результаты).
     search: String,
     /// Подсветка выбранного тайла (ключ = rel файла или ключ меша) — якорь
@@ -868,6 +1080,16 @@ pub struct Browser {
     pub tex_channels: [bool; 4],
     /// Кэш превью параметров: (rel, маска, GPU-текстура).
     params_tex: Option<(String, [bool; 4], egui::TextureHandle)>,
+    /// Editor-only interactive asset preview, separate from cached tile images.
+    orbit_asset: Option<String>,
+    orbit_generation: u64,
+    orbit_scene: Option<(u64, u32)>,
+    orbit_yaw: f32,
+    orbit_pitch: f32,
+    orbit_distance: f32,
+    orbit_last_request_time: f64,
+    orbit_requested_key: Option<String>,
+    orbit_texture: Option<(String, egui::TextureHandle)>,
     /// Папка-цель переноса при драге из сетки (rel; строки дерева и тайлы
     /// папок выставляют её, пока над ними висит груз).
     drop_folder: Option<String>,
@@ -1043,17 +1265,35 @@ impl Browser {
         }
     }
 
+    fn invalidate_orbit(&mut self) {
+        self.orbit_asset = None;
+        self.orbit_requested_key = None;
+        self.orbit_texture = None;
+        self.orbit_generation = self.orbit_generation.wrapping_add(1);
+    }
+
     /// Полная инвалидация кэшей (кнопка «Обновить», импорт, вотчер).
     pub fn invalidate(&mut self) {
+        self.invalidate_orbit();
         self.invalidate_listing();
         self.mesh_names = Arc::default();
         self.invalidate_tree();
+        self.catalog = None;
     }
 
     /// Точечная инвалидация одного ассета (вотчер, этап 15d): листинг,
     /// кэш имён мешей и превью файла — ключи превью мешей начинаются с
     /// «file:{rel}».
     pub fn invalidate_asset(&mut self, rel: &str) {
+        if self
+            .orbit_asset
+            .as_deref()
+            .and_then(|k| k.strip_prefix("file:"))
+            .and_then(|k| k.split('#').next())
+            == Some(rel)
+        {
+            self.invalidate_orbit();
+        }
         self.invalidate_listing();
         if self.mesh_names.contains_key(rel) {
             Arc::make_mut(&mut self.mesh_names).remove(rel);
@@ -1133,6 +1373,26 @@ impl Browser {
                 });
             }
         }
+        let matches_deleted = |item: &str| {
+            deleted.iter().any(|(rel, is_dir)| {
+                item == rel || (*is_dir && item.starts_with(&format!("{rel}/")))
+            })
+        };
+        let before = self.settings.recent_assets.len();
+        self.settings
+            .recent_assets
+            .retain(|rel| !matches_deleted(rel));
+        fav_changed |= before != self.settings.recent_assets.len();
+        for members in self.settings.asset_collections.values_mut() {
+            let before = members.len();
+            members.retain(|rel| !matches_deleted(rel));
+            fav_changed |= before != members.len();
+        }
+        let before = self.settings.asset_tags.len();
+        self.settings
+            .asset_tags
+            .retain(|rel, _| !matches_deleted(rel));
+        fav_changed |= before != self.settings.asset_tags.len();
         self.invalidate_listing();
         self.invalidate_tree();
         // Выделение: ключи «file:rel», «file:rel#имя» и голый rel папки.
@@ -1189,6 +1449,19 @@ impl Browser {
     pub(crate) fn select_single(&mut self, key: &str) {
         self.selected = Some(key.to_string());
         self.selected_extra.clear();
+    }
+
+    pub(crate) fn is_key_selected(&self, key: &str) -> bool {
+        self.selected.as_deref() == Some(key)
+            || self.selected_extra.iter().any(|value| value == key)
+    }
+
+    pub(crate) fn selected_keys(&self) -> Vec<String> {
+        self.selected
+            .iter()
+            .chain(self.selected_extra.iter())
+            .cloned()
+            .collect()
     }
 
     /// Клик по тайлу: без модификаторов — одиночный выбор; Ctrl — тогл
@@ -1558,11 +1831,13 @@ fn browser_body_ui(
             session.browser.invalidate();
         }
         ui.separator();
-        let search = ui.add(
-            egui::TextEdit::singleline(&mut session.browser.search)
-                .desired_width(130.0)
-                .hint_text("Поиск…"),
-        );
+        let search = ui
+            .add(
+                egui::TextEdit::singleline(&mut session.browser.search)
+                    .desired_width(130.0)
+                    .hint_text("Поиск…"),
+            )
+            .on_hover_text("Пример: type:mesh path:scenes, tag:grass; AND/OR/NOT");
         if search.changed() {
             session.browser.selected = None;
             session.browser.selected_extra.clear();
@@ -1635,6 +1910,62 @@ fn browser_body_ui(
                     ui.selectable_value(&mut session.browser.view, m, m.label());
                 }
             });
+        egui::ComboBox::from_id_salt("browser_sort")
+            .selected_text(session.browser.sort_by.label())
+            .show_ui(ui, |ui| {
+                for sort in [
+                    BrowserSort::Name,
+                    BrowserSort::Kind,
+                    BrowserSort::Size,
+                    BrowserSort::Modified,
+                ] {
+                    if ui
+                        .selectable_value(&mut session.browser.sort_by, sort, sort.label())
+                        .changed()
+                    {
+                        session.browser.invalidate_listing();
+                    }
+                }
+            });
+        if ui
+            .small_button(if session.browser.sort_desc {
+                "Z-A"
+            } else {
+                "A-Z"
+            })
+            .on_hover_text("Изменить направление сортировки")
+            .clicked()
+        {
+            session.browser.sort_desc = !session.browser.sort_desc;
+            session.browser.invalidate_listing();
+        }
+        library_ui::library_menu(ui, session);
+        if session.browser.cwd == RECENTLY_ADDED_REL {
+            let previous = session.browser.recently_added_range;
+            egui::ComboBox::from_id_salt("asset_added_range")
+                .selected_text(previous.label())
+                .show_ui(ui, |ui| {
+                    for value in [
+                        RecentlyAddedRange::Today,
+                        RecentlyAddedRange::Last24Hours,
+                        RecentlyAddedRange::Last7Days,
+                        RecentlyAddedRange::Last30Days,
+                    ] {
+                        ui.selectable_value(
+                            &mut session.browser.recently_added_range,
+                            value,
+                            value.label(),
+                        );
+                    }
+                });
+            if previous != session.browser.recently_added_range {
+                session.browser.invalidate_listing();
+            }
+        }
+        if let Some(error) = &session.browser.query_error {
+            ui.colored_label(crate::theme::STATUS_ERROR, "Ошибка запроса")
+                .on_hover_text(error);
+        }
         ui.small(format!(
             "Меши {} · Текстуры {}",
             world.meshes.len(),
@@ -1662,6 +1993,10 @@ fn browser_body_ui(
             });
     }
 
+    session
+        .browser
+        .sync_index(world, &session.refs, session.refs_dirty);
+    session.browser.refresh_scene_assets(world);
     session.browser.tick_listing(ui.ctx());
     // Дерево слева, сетка — всё остальное.
     egui::Panel::left("content_browser_tree")
@@ -1684,7 +2019,7 @@ fn browser_body_ui(
         }
         let search_active = !session.browser.search.trim().is_empty();
         let cwd = session.browser.cwd.clone();
-        let allow_background = !search_active && cwd != BUILTIN_REL && cwd != FAVORITES_REL;
+        let allow_background = !search_active && !navigation::virtual_location(&cwd);
         let details = session.browser.view == ViewMode::Details;
         #[cfg(test)]
         let details = details && !session.browser.viewport_probe.legacy_details;
@@ -1888,6 +2223,22 @@ fn browser_body_ui(
             });
         }
     });
+    let viewed = session
+        .browser
+        .selected
+        .as_deref()
+        .and_then(rel_from_key)
+        .filter(|rel| kind_of_rel(rel).is_some());
+    if session.browser.recent_selection != viewed {
+        session.browser.recent_selection = viewed.clone();
+        if let Some(rel) = viewed {
+            session.browser.settings.record_recent_asset(&rel);
+            session.browser.settings.save();
+            if session.browser.cwd == RECENT_REL {
+                session.browser.invalidate_listing();
+            }
+        }
+    }
 }
 
 /// Папка дерева или соседний тайл сетки как цель переноса (DB1): пока над

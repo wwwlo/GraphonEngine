@@ -1817,3 +1817,150 @@ fn cloud_thickness_map_lifecycle_and_packaged_player() {
         "reused path cannot hijack a selected UID"
     );
 }
+
+/// Старый предел 999 возвращал занятый исходный путь.
+#[test]
+fn unique_dest_does_not_wrap_to_occupied_name() {
+    let t = TempRoot::new("many_names");
+    let dir = &t.0;
+    for index in 0..1000 {
+        let name = if index == 0 {
+            "asset.png".to_string()
+        } else {
+            format!("asset_{index}.png")
+        };
+        touch(&dir.join(name));
+    }
+    assert_eq!(
+        unique_dest(dir, "asset.png").unwrap(),
+        dir.join("asset_1000.png")
+    );
+    assert!(unique_dest(dir, "../escape.png").is_err());
+}
+
+/// Даже осиротевшая .meta блокирует имя, иначе копия могла бы
+/// унаследовать чужой UID или перезаписать чужие настройки.
+#[test]
+fn fs_copy_skips_name_with_orphan_meta() {
+    let t = TempRoot::new("orphan_meta");
+    let root = &t.0;
+    touch(&root.join("sources/hero.glb"));
+    std::fs::create_dir_all(root.join("dst")).unwrap();
+    std::fs::write(root.join("dst/hero.glb.meta"), b"foreign").unwrap();
+
+    let new_rel = fs_copy(root, "sources/hero.glb", "dst").unwrap();
+    assert_eq!(new_rel, "dst/hero_1.glb");
+    assert_eq!(
+        std::fs::read(root.join("dst/hero.glb.meta")).unwrap(),
+        b"foreign"
+    );
+    assert!(asset_ids::read_meta(&root.join(&new_rel)).is_some());
+}
+
+/// Коллизия .paint не должна оставлять переехавшую часть операции.
+#[test]
+fn fs_move_rejects_sidecar_collision_before_mutation() {
+    let t = TempRoot::new("sidecar_collision");
+    let root = &t.0;
+    let src = root.join("sources/hero.glb");
+    let dst = root.join("dst/hero.glb");
+    touch(&src);
+    let uid = asset_ids::ensure_uid(&src, MetaKind::Mesh).unwrap();
+    let paint_src = graphon_render::paint::paint_sidecar_path(&src);
+    touch(&paint_src);
+    let paint_dst = graphon_render::paint::paint_sidecar_path(&dst);
+    std::fs::create_dir_all(paint_dst.parent().unwrap()).unwrap();
+    std::fs::write(&paint_dst, b"foreign").unwrap();
+
+    let error = fs_move(root, "sources/hero.glb", "dst").unwrap_err();
+    assert!(error.contains("уже существует"), "{error}");
+    assert!(src.is_file() && paint_src.is_file());
+    assert_eq!(asset_ids::read_meta(&src).unwrap().uid, uid);
+    assert!(!dst.exists());
+    assert_eq!(std::fs::read(&paint_dst).unwrap(), b"foreign");
+}
+
+/// Конфликт runtime-артефакта того же UID также проверяется заранее.
+#[test]
+fn fs_move_rejects_runtime_collision_before_mutation() {
+    let t = TempRoot::new("runtime_collision");
+    let root = &t.0;
+    let src = root.join("sources/hero.glb");
+    touch(&src);
+    let uid = asset_ids::ensure_uid(&src, MetaKind::Mesh).unwrap();
+    let file_name = format!("{uid:016x}.gem");
+    let old_bucket = runtime_dir(&root.join("sources"), uid);
+    let new_bucket = runtime_dir(&root.join("dst"), uid);
+    std::fs::create_dir_all(&old_bucket).unwrap();
+    std::fs::create_dir_all(&new_bucket).unwrap();
+    std::fs::write(old_bucket.join(&file_name), b"original").unwrap();
+    std::fs::write(new_bucket.join(&file_name), b"foreign").unwrap();
+
+    let error = fs_move(root, "sources/hero.glb", "dst").unwrap_err();
+    assert!(error.contains("уже существует"), "{error}");
+    assert!(src.is_file());
+    assert!(asset_ids::meta_path_of(&src).is_file());
+    assert!(!root.join("dst/hero.glb").exists());
+    assert_eq!(
+        std::fs::read(old_bucket.join(&file_name)).unwrap(),
+        b"original"
+    );
+    assert_eq!(
+        std::fs::read(new_bucket.join(&file_name)).unwrap(),
+        b"foreign"
+    );
+}
+
+/// A browser transaction updates both UID lookup paths, persistent tags, and
+/// rewritten documents. An unannounced sibling stays untouched (no full scan).
+#[test]
+fn batch_move_reconciles_only_changed_subtrees_and_external_documents() {
+    let t = TempRoot::new("batch_index");
+    let root = &t.0;
+    touch(&root.join("graphs/g.gsg"));
+    std::fs::write(root.join("view.ges"), scene_with_shader("graphs/g.gsg")).unwrap();
+    std::fs::create_dir(root.join("dst")).unwrap();
+    let registry = asset_ids::AssetRegistry::scan(root);
+    let mut world = World::from_scene_in(&crate::scene::SceneData::empty(), &registry);
+    world.asset_db = crate::asset_db::AssetDatabase::scan(root);
+    let uid = world.asset_db.by_rel["graphs/g.gsg"];
+    assert!(world
+        .asset_db
+        .set_tags(root, "graphs/g.gsg", &["Lighting".into()]));
+    let old_hash = world.asset_db.records["view.ges"].hash;
+    touch(&root.join("unannounced/new.png"));
+
+    let report = transfer_files(root, &["graphs".into()], "dst", false);
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert_eq!(report.rewritten, ["view.ges"]);
+    fs_ops::sync_transfer_index(root, &mut world, &report.pairs, false, &report.rewritten);
+    assert_eq!(world.assets.uid_of("dst/graphs/g.gsg"), Some(uid));
+    assert!(world.assets.uid_of("graphs/g.gsg").is_none());
+    let restored = crate::asset_db::AssetDatabase::load_persistent(root).unwrap();
+    let entry = &restored.records["dst/graphs/g.gsg"];
+    assert_eq!(entry.uid, uid);
+    assert_eq!(entry.tags, ["Lighting"]);
+    assert_ne!(restored.records["view.ges"].hash, old_hash);
+    assert!(!restored.records.contains_key("graphs/g.gsg"));
+    assert!(!restored.records.contains_key("unannounced/new.png"));
+}
+
+#[test]
+fn import_publish_never_replaces_meta_created_during_staging() {
+    let t = TempRoot::new("late_meta");
+    let dst = t.0.join("tile.png");
+    let foreign = asset_ids::meta_path_of(&dst);
+    let result = fs_ops::publish_file_bundle(&dst, |path| {
+        touch(path);
+        asset_ids::ensure_uid(path, MetaKind::Texture).unwrap();
+        std::fs::write(&foreign, b"created by another import").unwrap();
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert!(!dst.exists());
+    assert_eq!(
+        std::fs::read(foreign).unwrap(),
+        b"created by another import"
+    );
+    assert_eq!(std::fs::read_dir(&t.0).unwrap().count(), 1);
+}

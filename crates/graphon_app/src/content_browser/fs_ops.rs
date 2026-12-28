@@ -51,11 +51,22 @@ pub fn downsample_rgba(rgba: &[u8], w: u32, h: u32, max: u32) -> (Vec<u8>, u32, 
     (out, tw, th)
 }
 
-/// Путь назначения без затирания: существующий файл → «имя_1.ext» и далее.
-pub fn unique_dest(dir: &Path, file_name: &str) -> PathBuf {
+/// Выбор свободного имени: при исчерпании диапазона возвращает ошибку,
+/// но никогда не возвращает занятый путь. Проверка не резервирует имя:
+/// записывающая сторона обязана использовать create_new.
+fn find_unique_dest(
+    dir: &Path,
+    file_name: &str,
+    is_free: impl Fn(&Path) -> bool,
+) -> Result<PathBuf, String> {
+    if !valid_entry_name(file_name)
+        || Path::new(file_name).file_name().and_then(|n| n.to_str()) != Some(file_name)
+    {
+        return Err(format!("некорректное имя ассета: {file_name}"));
+    }
     let candidate = dir.join(file_name);
-    if !candidate.exists() {
-        return candidate;
+    if is_free(&candidate) {
+        return Ok(candidate);
     }
     let stem = Path::new(file_name)
         .file_stem()
@@ -66,13 +77,114 @@ pub fn unique_dest(dir: &Path, file_name: &str) -> PathBuf {
         .and_then(|s| s.to_str())
         .map(|e| format!(".{e}"))
         .unwrap_or_default();
-    for i in 1..1000 {
+    for i in 1..=u32::MAX {
         let candidate = dir.join(format!("{stem}_{i}{ext}"));
-        if !candidate.exists() {
-            return candidate;
+        if is_free(&candidate) {
+            return Ok(candidate);
         }
     }
-    candidate // крайне маловероятно; затирание — меньшее зло
+    Err(format!("не удалось выбрать свободное имя для {file_name}"))
+}
+
+/// Путь назначения без затирания; результат нужно резервировать через create_new.
+pub fn unique_dest(dir: &Path, file_name: &str) -> Result<PathBuf, String> {
+    find_unique_dest(dir, file_name, |candidate| !candidate.exists())
+}
+
+/// Файловое копирование без перезаписи, с удалением неполного файла при ошибке.
+pub(crate) fn copy_file_new(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let mut input = std::fs::File::open(src)?;
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dst)?;
+    let result = std::io::copy(&mut input, &mut output)
+        .and_then(|_| output.flush())
+        .and_then(|_| output.sync_all());
+    if let Err(error) = result {
+        drop(output);
+        let _ = std::fs::remove_file(dst);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Build the source and its sidecars in an owned hidden directory; publish
+/// the source last so neither watchers nor a late foreign .meta can race UID
+/// creation at the final path. Rollback never unlinks a preexisting sidecar.
+pub(super) fn publish_file_bundle(
+    dst: &Path,
+    populate: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let dir = dst.parent().ok_or("Недопустимый путь назначения")?;
+    let stage = batch::Stage::new(dir)?;
+    let source = stage.0.join(dst.file_name().ok_or("Нет имени файла")?);
+    populate(&source)?;
+    let mut moves = Vec::new();
+    for child in std::fs::read_dir(&stage.0).map_err(|e| e.to_string())? {
+        let child = child.map_err(|e| e.to_string())?;
+        if child.path() != source {
+            moves.push((child.path(), dir.join(child.file_name())));
+        }
+    }
+    moves.push((source, dst.to_path_buf()));
+    commit_asset_moves(&moves).map(|_| ())
+}
+
+/// Mint a missing UID without ever adopting or replacing a sidecar another
+/// writer published since preflight. A hard link avoids copying large meshes.
+fn install_new_uid(path: &Path, kind: crate::asset_ids::MetaKind) -> Result<(), String> {
+    let dir = path.parent().ok_or("Недопустимый путь ассета")?;
+    let stage = batch::Stage::new(dir)?;
+    let source = stage.0.join(path.file_name().ok_or("Нет имени файла")?);
+    std::fs::hard_link(path, &source)
+        .or_else(|_| copy_file_new(path, &source))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::asset_ids::ensure_uid(&source, kind).ok_or("Не создан UID")?;
+    let sidecar = crate::asset_ids::meta_path_of(path);
+    rename_no_replace(&crate::asset_ids::meta_path_of(&source), &sidecar)
+        .map_err(|e| format!("{}: {e}", sidecar.display()))
+}
+
+/// На Windows MoveFileW отказывает, если назначение появилось после
+/// предварительной проверки; std::fs::rename может заменить чужой файл.
+#[cfg(windows)]
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "Kernel32")]
+    unsafe extern "system" {
+        fn MoveFileW(existing: *const u16, new: *const u16) -> i32;
+    }
+
+    let from_wide: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to_wide: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+    if unsafe { MoveFileW(from_wide.as_ptr(), to_wide.as_ptr()) } != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(windows))]
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    if from.is_dir() {
+        if to.exists() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "destination exists",
+            ));
+        }
+        return std::fs::rename(from, to);
+    }
+    std::fs::hard_link(from, to)?;
+    if let Err(error) = std::fs::remove_file(from) {
+        let _ = std::fs::remove_file(to);
+        return Err(error);
+    }
+    Ok(())
 }
 
 // ─── Перенос и переименование (drag-and-drop, DB1) ───────────────────────
@@ -175,11 +287,9 @@ pub(crate) fn remap_rel(rel: &str, old: &str, new: &str) -> Option<String> {
     }
 }
 
-/// Перемещение файла ассета на новый rel: файл + .meta (критичный uid) +
-/// .paint + stem-sidecars (.anim.yaml/.bspace.yaml) + runtime-артефакты uid
-/// (.glb/.gem/.gtex/.gesk в `.runtimes`). `.meta` переносится ДО основного
-/// файла: ошибка — Err без изменения диска; ошибка заведения .meta на новом
-/// месте откатывает и файл, и .meta (best effort).
+/// Перенос ассета и всех принадлежащих ему sidecar/runtime-файлов как
+/// единого плана. При сбое rename выполненные шаги откатываются в обратном
+/// порядке, а ошибка сообщает, если часть отката не удалась.
 pub(crate) fn fs_move_rel(root: &Path, old_rel: &str, new_rel: &str) -> Result<(), String> {
     let src = checked_rel(root, old_rel, false)?;
     let dst = checked_rel(root, new_rel, false)?;
@@ -189,56 +299,109 @@ pub(crate) fn fs_move_rel(root: &Path, old_rel: &str, new_rel: &str) -> Result<(
     if dst.exists() {
         return Err(format!("{ROOT}/{new_rel}: уже существует"));
     }
-    // uid/наличие .meta и общий stem — ДО rename: .meta едет как sidecar
-    // (ссылки сцен «uid + путь» живут), runtime-файлы находятся по uid, а
-    // общий `<stem>.anim.yaml` нельзя уносить, пока рядом остался другой
-    // source с тем же stem (.glb/.blend).
+
     let meta_src = crate::asset_ids::meta_path_of(&src);
     let meta_dst = crate::asset_ids::meta_path_of(&dst);
-    let had_meta = meta_src.is_file();
     let old_uid = crate::asset_ids::read_meta(&src).map(|m| m.uid);
-    // Папку-источник сканируем только если stem-sidecars реально есть.
-    let has_stem_sidecars = stem_sidecar_paths(&src).iter().any(|p| p.is_file());
-    let move_stem = has_stem_sidecars && is_mesh_source(&src) && other_stem_source(&src).is_none();
-    // fs::rename на Windows требует существующую папку назначения.
-    if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(parent).ok();
-    }
-    // 1. Критичный .meta — до файла; при ошибке основной файл не тронут.
+    let had_meta = meta_src.is_file();
+    let move_stem = is_mesh_source(&src)
+        && stem_sidecar_paths(&src).iter().any(|p| p.is_file())
+        && other_stem_source(&src).is_none();
+
+    let mut moves = Vec::new();
     if had_meta {
-        if meta_dst.exists() {
-            return Err(format!("{ROOT}/{new_rel}.meta: уже существует"));
-        }
-        if let Err(e) = std::fs::rename(&meta_src, &meta_dst) {
-            return Err(format!("{old_rel}: .meta не переехал: {e}"));
-        }
+        moves.push((meta_src, meta_dst.clone()));
     }
-    // 2. Основной файл; ошибка — откат уже переехавшей .meta.
-    if let Err(e) = std::fs::rename(&src, &dst) {
-        if had_meta {
-            let _ = std::fs::rename(&meta_dst, &meta_src);
-        }
-        return Err(format!("{old_rel} → {new_rel}: {e}"));
+    moves.push((src.clone(), dst.clone()));
+    let paint_src = graphon_render::paint::paint_sidecar_path(&src);
+    if paint_src.is_file() {
+        moves.push((paint_src, graphon_render::paint::paint_sidecar_path(&dst)));
     }
-    // 3. uid обязателен для ассета: валидная переехавшая .meta уже дала uid
-    // (не трогаем её лишним refresh); нет/битая — заводим на новом месте.
-    // Не вышло — откатываем файл (и .meta, если она была), успеха без uid нет.
-    let uid = match (old_uid, crate::asset_ids::meta_kind_of(last_seg(new_rel))) {
-        (Some(uid), _) => Some(uid),
-        (None, Some(kind)) => match crate::asset_ids::ensure_uid(&dst, kind) {
-            Some(uid) => Some(uid),
-            None => {
-                let _ = std::fs::rename(&dst, &src);
-                if had_meta {
-                    let _ = std::fs::rename(&meta_dst, &meta_src);
-                }
-                return Err(format!("{old_rel}: .meta не заведена — перенос отменён"));
+    if move_stem {
+        for (from, to) in stem_sidecar_paths(&src)
+            .into_iter()
+            .zip(stem_sidecar_paths(&dst))
+        {
+            if from.is_file() {
+                moves.push((from, to));
             }
-        },
-        (None, None) => None,
+        }
+    }
+    let runtime_source_bucket = if let Some(uid) = old_uid {
+        collect_runtime_moves(&src, &dst, uid, &mut moves)?
+    } else {
+        None
     };
-    move_asset_sidecars(&src, &dst, uid, move_stem);
+
+    // Проверяем ВСЕ назначения до первого изменения; оставшаяся гонка с
+    // внешним писателем проверяется заново непосредственно перед rename.
+    if !had_meta && crate::asset_ids::meta_kind_of(last_seg(new_rel)).is_some() && meta_dst.exists()
+    {
+        return Err(format!("{}: .meta уже существует", meta_dst.display()));
+    }
+    for (from, to) in &moves {
+        if to.exists() {
+            return Err(format!("{}: уже существует", to.display()));
+        }
+        if !from.is_file() {
+            return Err(format!("{}: исходный файл исчез", from.display()));
+        }
+    }
+
+    let count = commit_asset_moves(&moves)?;
+    if old_uid.is_none() {
+        if let Some(kind) = crate::asset_ids::meta_kind_of(last_seg(new_rel)) {
+            if let Err(cause) = install_new_uid(&dst, kind) {
+                let error = rollback_asset_moves(&moves, count);
+                return Err(format!(
+                    "{old_rel}: .meta не заведена ({cause}) — перенос отменён{error}"
+                ));
+            }
+        }
+    }
+    if let Some(bucket) = runtime_source_bucket {
+        cleanup_empty_runtime_bucket(&bucket);
+    }
     Ok(())
+}
+
+/// Откат уже выполненных шагов; пустая строка означает успешный откат.
+fn rollback_asset_moves(moves: &[(PathBuf, PathBuf)], count: usize) -> String {
+    let mut errors = Vec::new();
+    for (from, to) in moves[..count].iter().rev() {
+        if let Err(e) = rename_no_replace(to, from) {
+            errors.push(format!("{} → {}: {e}", to.display(), from.display()));
+        }
+    }
+    if errors.is_empty() {
+        String::new()
+    } else {
+        format!("; ОШИБКИ ОТКАТА: {}", errors.join("; "))
+    }
+}
+
+fn commit_asset_moves(moves: &[(PathBuf, PathBuf)]) -> Result<usize, String> {
+    let mut count = 0;
+    for (from, to) in moves {
+        let result = if to.exists() {
+            Err(format!("{}: уже существует", to.display()))
+        } else if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("{}: {e}", parent.display()))
+                .and_then(|_| {
+                    rename_no_replace(from, to)
+                        .map_err(|e| format!("{} → {}: {e}", from.display(), to.display()))
+                })
+        } else {
+            Err(format!("{}: путь без родительского каталога", to.display()))
+        };
+        if let Err(error) = result {
+            let rollback_error = rollback_asset_moves(moves, count);
+            return Err(format!("{error}{rollback_error}"));
+        }
+        count += 1;
+    }
+    Ok(count)
 }
 
 /// `<stem>.anim.yaml` / `<stem>.bspace.yaml` рядом с source (единая схема
@@ -287,90 +450,54 @@ fn other_stem_source(src: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Перенос связанных с ассетом файлов вслед за основным: `.paint`, stem-
-/// sidecars (если не общие) и runtime-артефакты `.runtimes/<2hex uid>/` с
-/// префиксом `{uid:016x}` (.glb/.gem/.gtex/.gesk — кэш конверсий).
-/// Отсутствие любого из них — не ошибка; неудача rename логируется.
-fn move_asset_sidecars(src: &Path, dst: &Path, uid: Option<u64>, move_stem: bool) {
-    let paint_src = graphon_render::paint::paint_sidecar_path(src);
-    if paint_src.is_file() {
-        let paint_dst = graphon_render::paint::paint_sidecar_path(dst);
-        if let Err(e) = std::fs::rename(&paint_src, &paint_dst) {
-            log::warn!(".paint не переехал ({}): {e}", src.display());
+/// Подготовка списка runtime-артефактов текущего UID до первого rename.
+fn collect_runtime_moves(
+    src: &Path,
+    dst: &Path,
+    uid: u64,
+    moves: &mut Vec<(PathBuf, PathBuf)>,
+) -> Result<Option<PathBuf>, String> {
+    let (Some(from_parent), Some(to_parent)) = (src.parent(), dst.parent()) else {
+        return Ok(None);
+    };
+    let bucket = format!("{:02x}", (uid >> 56) as u8);
+    let from = from_parent
+        .join(crate::asset_ids::RUNTIMES_DIR)
+        .join(&bucket);
+    let to = to_parent.join(crate::asset_ids::RUNTIMES_DIR).join(&bucket);
+    if from == to || !from.exists() {
+        return Ok(None);
+    }
+    let entries = std::fs::read_dir(&from).map_err(|e| format!("{}: {e}", from.display()))?;
+    let prefix = format!("{uid:016x}");
+    let mut found = false;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{}: {e}", from.display()))?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(&prefix))
+            && entry.file_type().map_err(|e| e.to_string())?.is_file()
+        {
+            moves.push((entry.path(), to.join(entry.file_name())));
+            found = true;
         }
     }
-    if move_stem {
-        let from = stem_sidecar_paths(src);
-        let to = stem_sidecar_paths(dst);
-        for (from, to) in from.iter().zip(to.iter()) {
-            if !from.is_file() {
-                continue;
-            }
-            if to.exists() {
-                log::warn!("{}: stem-sidecar уже существует", to.display());
-                continue;
-            }
-            if let Err(e) = std::fs::rename(from, to) {
-                log::warn!("{} не переехал: {e}", from.display());
-            }
-        }
-    }
-    if let Some(uid) = uid {
-        move_runtime_files(src, dst, uid);
-    }
+    Ok(found.then_some(from))
 }
 
-/// Перенос runtime-файлов uid в корзину новой папки source. Имена файлов
-/// начинаются с `{uid:016x}` (схема blend/gem/texture), поэтому uid-префикс
-/// безопасен: сосед с той же парой `2 hex` чужим префиксом не задет.
-/// Пустые старая корзина и `.runtimes` схлопываются.
-fn move_runtime_files(src: &Path, dst: &Path, uid: u64) {
-    let (Some(from_parent), Some(to_parent)) = (src.parent(), dst.parent()) else {
-        return;
+/// После успешного commit удаляем только пустые каталоги runtime-кэша.
+fn cleanup_empty_runtime_bucket(bucket: &Path) {
+    let is_empty = |path: &Path| {
+        std::fs::read_dir(path)
+            .map(|mut entries| entries.next().is_none())
+            .unwrap_or(false)
     };
-    let hex = format!("{:02x}", (uid >> 56) as u8);
-    let from = from_parent.join(crate::asset_ids::RUNTIMES_DIR).join(&hex);
-    let to = to_parent.join(crate::asset_ids::RUNTIMES_DIR).join(&hex);
-    if from == to {
-        return; // переименование в той же папке: корзина та же
-    }
-    let prefix = format!("{uid:016x}");
-    let mut moved = false;
-    // Перечислитель закрывается до удаления каталога: на Windows открытый
-    // handle каталога блокирует remove_dir.
-    {
-        let Ok(entries) = std::fs::read_dir(&from) else {
-            return;
-        };
-        for e in entries.flatten() {
-            let name = e.file_name();
-            let is_ours =
-                name.to_str().is_some_and(|n| n.starts_with(&prefix)) && e.path().is_file();
-            if !is_ours {
-                continue;
-            }
-            if std::fs::create_dir_all(&to).is_err() {
-                log::warn!("runtime-папка не создана: {}", to.display());
-                break;
-            }
-            if let Err(err) = std::fs::rename(e.path(), to.join(&name)) {
-                log::warn!("runtime {} не переехал: {err}", name.to_string_lossy());
-            } else {
-                moved = true;
-            }
-        }
-    }
-    if moved {
-        let empty = |d: &Path| {
-            std::fs::read_dir(d)
-                .map(|mut it| it.next().is_none())
-                .unwrap_or(false)
-        };
-        if empty(&from) {
-            let _ = std::fs::remove_dir(&from);
-            let runtimes = from_parent.join(crate::asset_ids::RUNTIMES_DIR);
-            if empty(&runtimes) {
-                let _ = std::fs::remove_dir(&runtimes);
+    if is_empty(bucket) {
+        let _ = std::fs::remove_dir(bucket);
+        if let Some(parent) = bucket.parent() {
+            if is_empty(parent) {
+                let _ = std::fs::remove_dir(parent);
             }
         }
     }
@@ -402,33 +529,16 @@ fn root_rel(root: &Path, path: &Path) -> String {
 /// Свободное имя копии: не занято ни файлом, ни его `.meta`, `.paint` и
 /// stem-sidecars — иначе копия унаследует чужой uid из осиротевшей меты,
 /// покраску или анимационные sidecars.
-fn unique_copy_dest(dir: &Path, file_name: &str) -> PathBuf {
-    let free = |p: &Path| {
-        !p.exists()
-            && !crate::asset_ids::meta_path_of(p).exists()
-            && !graphon_render::paint::paint_sidecar_path(p).exists()
-            && (!is_mesh_source(p) || stem_sidecar_paths(p).iter().all(|s| !s.exists()))
-    };
-    let candidate = dir.join(file_name);
-    if free(&candidate) {
-        return candidate;
-    }
-    let stem = Path::new(file_name)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("asset");
-    let ext = Path::new(file_name)
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|e| format!(".{e}"))
-        .unwrap_or_default();
-    for i in 1..1000 {
-        let candidate = dir.join(format!("{stem}_{i}{ext}"));
-        if free(&candidate) {
-            return candidate;
-        }
-    }
-    candidate // крайне маловероятно; затирание — меньшее зло
+pub(crate) fn unique_copy_dest(dir: &Path, file_name: &str) -> Result<PathBuf, String> {
+    find_unique_dest(dir, file_name, |candidate| {
+        !candidate.exists()
+            && !crate::asset_ids::meta_path_of(candidate).exists()
+            && !graphon_render::paint::paint_sidecar_path(candidate).exists()
+            && (!is_mesh_source(candidate)
+                || stem_sidecar_paths(candidate)
+                    .iter()
+                    .all(|sidecar| !sidecar.exists()))
+    })
 }
 
 /// Копирование файла ассета на `new_rel` без затирания: фактическое имя
@@ -451,49 +561,39 @@ pub(crate) fn fs_copy_rel(root: &Path, old_rel: &str, new_rel: &str) -> Result<S
         .and_then(|n| n.to_str())
         .ok_or_else(|| format!("{ROOT}/{new_rel}: плохое имя"))?;
     std::fs::create_dir_all(parent).map_err(|e| format!("{new_rel}: папка: {e}"))?;
-    let dst = unique_copy_dest(parent, name);
-    std::fs::copy(&src, &dst).map_err(|e| format!("{old_rel} → {}: {e}", root_rel(root, &dst)))?;
-    let copied_uid = crate::asset_ids::copy_meta_fresh_uid(&src, &dst);
-    if copied_uid.is_none() {
-        log::warn!("копия {}: .meta не заведена", root_rel(root, &dst));
-    }
-    // Постфикс-пресет копии с `_1` больше не совпадает с исходным именем —
-    // фиксируем в .meta фактические настройки источника (в т.ч. когда tex
-    // в исходной .meta не было и пресет выводился из имени).
-    if copied_uid.is_some()
-        && crate::asset_ids::meta_kind_of(name) == Some(crate::asset_ids::MetaKind::Texture)
-    {
-        let tex = crate::texture_import::tex_settings_of(&src);
-        if !crate::asset_ids::set_tex_settings(&dst, &tex) {
-            log::warn!(
-                "копия {}: настройки текстуры не записаны",
-                root_rel(root, &dst)
-            );
+    let dst = unique_copy_dest(parent, name)?;
+    publish_file_bundle(&dst, |staged| {
+        copy_file_new(&src, staged)
+            .map_err(|e| format!("{old_rel} → {}: {e}", root_rel(root, &dst)))?;
+        let copied_uid = crate::asset_ids::copy_meta_fresh_uid(&src, staged);
+        if crate::asset_ids::meta_kind_of(name).is_some() && copied_uid.is_none() {
+            return Err(format!("{}: не удалось создать .meta копии", dst.display()));
         }
-    }
-    let paint_src = graphon_render::paint::paint_sidecar_path(&src);
-    if paint_src.is_file() {
-        let paint_dst = graphon_render::paint::paint_sidecar_path(&dst);
-        if let Err(e) = std::fs::copy(&paint_src, &paint_dst) {
-            log::warn!("копия {}: .paint не скопирован: {e}", root_rel(root, &dst));
-        }
-    }
-    let from = stem_sidecar_paths(&src);
-    let to = stem_sidecar_paths(&dst);
-    if is_mesh_source(&src) {
-        for (from, to) in from.iter().zip(to.iter()) {
-            if !from.is_file() {
-                continue;
-            }
-            if let Err(e) = std::fs::copy(from, to) {
-                log::warn!(
-                    "копия {}: {} не скопирован: {e}",
-                    root_rel(root, &dst),
-                    from.display()
-                );
+        if copied_uid.is_some()
+            && crate::asset_ids::meta_kind_of(name) == Some(crate::asset_ids::MetaKind::Texture)
+        {
+            let tex = crate::texture_import::tex_settings_of(&src);
+            if !crate::asset_ids::set_tex_settings(staged, &tex) {
+                return Err(format!("{}: настройки текстуры не записаны", dst.display()));
             }
         }
-    }
+        let paint = graphon_render::paint::paint_sidecar_path(&src);
+        if paint.is_file() {
+            copy_file_new(&paint, &graphon_render::paint::paint_sidecar_path(staged))
+                .map_err(|e| format!("{}: .paint: {e}", dst.display()))?;
+        }
+        if is_mesh_source(&src) {
+            for (from, to) in stem_sidecar_paths(&src)
+                .into_iter()
+                .zip(stem_sidecar_paths(staged))
+            {
+                if from.is_file() {
+                    copy_file_new(&from, &to).map_err(|e| format!("{}: {e}", from.display()))?;
+                }
+            }
+        }
+        Ok(())
+    })?;
     Ok(root_rel(root, &dst))
 }
 
@@ -546,7 +646,7 @@ pub(crate) fn fs_rename_dir(root: &Path, old_rel: &str, new_name: &str) -> Resul
         return Err(format!("{ROOT}/{new_rel}: уже существует"));
     }
     check_tree_no_links(&src)?;
-    std::fs::rename(&src, &dst).map_err(|e| format!("{old_rel} → {new_rel}: {e}"))?;
+    rename_no_replace(&src, &dst).map_err(|e| format!("{old_rel} → {new_rel}: {e}"))?;
     Ok(new_rel)
 }
 
@@ -1150,10 +1250,74 @@ fn retarget_scene_shader_slots(
     log::info!("ретаргет {user}: слоты шейдера → {new_rel}");
 }
 
-/// Реакция на дисковое изменение переноса/переименования: свежий реестр
-/// (uid-карта), индекс ссылок и кэши панели (листинг, дерево, превью).
-pub(crate) fn after_fs_change(world: &mut World, session: &mut EditorSession, old_rel: &str) {
-    world.rescan_assets();
+/// Publish existing destinations first: the index can transfer tags and discovery
+/// time by UID only while the previous path still has a record.
+pub(super) fn sync_transfer_index(
+    root: &Path,
+    world: &mut World,
+    pairs: &[(String, String)],
+    copy: bool,
+    rewritten: &[String],
+) {
+    let result = (|| -> Result<(), String> {
+        for (_, new) in pairs {
+            if root.join(new).is_dir() {
+                world.reconcile_asset_subtree_in(root, new)?;
+            } else {
+                refresh_indexed_file(root, world, new)?;
+            }
+        }
+        if !copy {
+            for (old, new) in pairs {
+                if root.join(new).is_dir() {
+                    world.reconcile_asset_subtree_in(root, old)?;
+                } else {
+                    world.remove_asset_record_in(root, old);
+                }
+            }
+        }
+        for rel in rewritten {
+            // A same-length path substitution can leave size and second-level
+            // mtime unchanged. These are known writes, not passive discovery.
+            if crate::asset_ids::meta_kind_of(last_seg(rel)).is_some()
+                && world.refresh_asset_record_verified_in(root, rel).is_none()
+            {
+                return Err(format!("Не обновлена запись {rel}"));
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        log::warn!("Индекс после операции: {error}; выполняется полный перескан");
+        world.assets.rescan(root);
+        world.asset_db = crate::asset_db::AssetDatabase::scan(root);
+    }
+    world.refresh_asset_consumers_in(root);
+}
+
+fn refresh_indexed_file(root: &Path, world: &mut World, rel: &str) -> Result<(), String> {
+    if crate::asset_ids::meta_kind_of(last_seg(rel)).is_some()
+        && world.refresh_asset_record_in(root, rel).is_none()
+    {
+        return Err(format!("Не обновлена запись {rel}"));
+    }
+    Ok(())
+}
+
+fn after_fs_change(
+    world: &mut World,
+    session: &mut EditorSession,
+    old_rel: &str,
+    new_rel: &str,
+    rewritten: &[String],
+) {
+    sync_transfer_index(
+        Path::new(ROOT),
+        world,
+        &[(old_rel.into(), new_rel.into())],
+        false,
+        rewritten,
+    );
     session.refs_dirty = true;
     session.browser.invalidate_asset(old_rel);
     session.browser.invalidate_tree();
@@ -1185,7 +1349,7 @@ pub(crate) fn move_asset(
             if let Some(path) = remap_rel(&world.scene_path, &old, &new) {
                 world.scene_path = path;
             }
-            after_fs_change(world, session, old_rel);
+            after_fs_change(world, session, old_rel, &new_rel, &[]);
             log::info!("{old_rel} → {new_rel}");
         }
         Err(e) => log::warn!("перенос: {e}"),
@@ -1199,6 +1363,8 @@ pub(crate) fn move_asset(
 pub(crate) struct TransferReport {
     pub(crate) pairs: Vec<(String, String)>,
     pub(crate) errors: Vec<String>,
+    /// Final paths of documents with rewritten references (including external users).
+    pub(super) rewritten: Vec<String>,
     pub(crate) skipped: usize,
 }
 
@@ -1253,12 +1419,7 @@ pub(crate) fn transfer_assets_in(
             session.browser.remap_clipboard(&report.pairs);
         }
         session.refs_dirty = true;
-        world.assets.rescan(root);
-        world.asset_db = crate::asset_db::AssetDatabase::scan(root);
-        world.refresh_camera_post_assets();
-        world.reload_scene_lut_in(root);
-        world.reload_scene_dirt_in(root);
-        world.sync_local_post_inputs_in(root, Some("*"));
+        sync_transfer_index(root, world, &report.pairs, copy, &report.rewritten);
         session.browser.invalidate();
     } else if report.errors.iter().any(|e| e.contains("ОШИБКИ ОТКАТА")) {
         world.assets.rescan(root);
@@ -1339,7 +1500,7 @@ pub(crate) fn rename_entry_in(
     new_name: &str,
     open_users: &[String],
 ) -> Result<String, String> {
-    batch::rename_one(root, index, old_rel, new_name, open_users)
+    batch::rename_one(root, index, old_rel, new_name, open_users).map(|(new, _)| new)
 }
 pub(crate) fn rename_asset(
     world: &mut World,
@@ -1350,9 +1511,9 @@ pub(crate) fn rename_asset(
     let root = Path::new(ROOT);
     let index = crate::refs_index::RefsIndex::build_with_project(root, &world.project);
     let open_users = open_reference_documents(session);
-    match rename_entry_in(root, &index, old_rel, new_name, &open_users) {
-        Ok(new_rel) if new_rel == old_rel => {}
-        Ok(new_rel) => {
+    match batch::rename_one(root, &index, old_rel, new_name, &open_users) {
+        Ok((new_rel, _)) if new_rel == old_rel => {}
+        Ok((new_rel, rewritten)) => {
             session
                 .browser
                 .settings
@@ -1368,7 +1529,7 @@ pub(crate) fn rename_asset(
             if let Some(path) = remap_rel(&world.scene_path, &old, &new) {
                 world.scene_path = path;
             }
-            after_fs_change(world, session, old_rel);
+            after_fs_change(world, session, old_rel, &new_rel, &rewritten);
             log::info!("{old_rel} → {new_rel}");
         }
         Err(e) => {
@@ -1773,7 +1934,7 @@ pub(crate) fn rename_folder_transaction(
                     rollback_errors.push(e);
                 }
             }
-            if let Err(e) = std::fs::rename(&dst, &src) {
+            if let Err(e) = rename_no_replace(&dst, &src) {
                 rollback_errors.push(format!("Откат папки: {e}"));
             }
             return if rollback_errors.is_empty() {
@@ -1835,9 +1996,9 @@ pub(crate) fn rename_folder(
     let root = Path::new(ROOT);
     let index = crate::refs_index::RefsIndex::build_with_project(root, &world.project);
     let open_users = open_reference_documents(session);
-    match rename_entry_in(root, &index, old_rel, new_name, &open_users) {
-        Ok(new_rel) if new_rel == old_rel => {}
-        Ok(new_rel) => {
+    match batch::rename_one(root, &index, old_rel, new_name, &open_users) {
+        Ok((new_rel, _)) if new_rel == old_rel => {}
+        Ok((new_rel, rewritten)) => {
             session.browser.remap_folder_state(old_rel, &new_rel);
             session
                 .browser
@@ -1850,7 +2011,7 @@ pub(crate) fn rename_folder(
             if let Some(path) = remap_rel(&world.scene_path, &old, &new) {
                 world.scene_path = path;
             }
-            after_fs_change(world, session, old_rel);
+            after_fs_change(world, session, old_rel, &new_rel, &rewritten);
             log::info!("папка {old_rel} → {new_rel}");
         }
         Err(e) => {
@@ -1889,13 +2050,23 @@ pub(crate) fn confirm_delete(
             Err(e) => errors.push(e),
         }
     }
-    for (rel, is_dir) in &done {
-        if !is_dir {
-            world.asset_db.remove_rel(rel);
-        }
-    }
     if !done.is_empty() {
-        world.rescan_assets();
+        let mut recovery = false;
+        for (rel, is_dir) in &done {
+            if *is_dir {
+                if let Err(error) = world.reconcile_asset_subtree_in(&root, rel) {
+                    log::warn!("Индекс после удаления {rel}: {error}");
+                    recovery = true;
+                }
+            } else {
+                world.remove_asset_record_in(&root, rel);
+            }
+        }
+        if recovery {
+            world.rescan_assets();
+        } else {
+            world.refresh_asset_consumers_in(&root);
+        }
         session.refs_dirty = true;
         if session.browser.purge_deleted(&done) {
             session.browser.settings.save();

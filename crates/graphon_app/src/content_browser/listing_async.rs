@@ -10,8 +10,16 @@ pub(super) struct ListingLoader {
     last_frame: Option<u64>,
     reveal_root: Option<PathBuf>,
     pending: Option<TaskId>,
+    mesh_pending: Option<TaskId>,
+    // Only the viewport requests names. One bounded batch shares the listing
+    // worker rather than opening hundreds of glTFs during a broad search.
+    wanted_meshes: Vec<String>,
+    wanted_frame: Option<u64>,
+    mesh_submitted: HashSet<String>,
+
     pub(super) error: Option<String>,
     tree_ready: bool,
+    known_dirs: Arc<[String]>,
     reveal_names_pending: bool,
     tree_only: bool,
 }
@@ -31,7 +39,12 @@ impl ListingLoader {
     }
 
     fn invalidate(&mut self) {
-        if self.pending.take().is_some() {
+        let pending_listing = self.pending.take();
+        let pending_meshes = self.mesh_pending.take();
+        self.wanted_meshes.clear();
+        self.mesh_submitted.clear();
+        self.wanted_frame = None;
+        if pending_listing.is_some() || pending_meshes.is_some() {
             if let Some(executor) = &self.executor {
                 executor.cancel(&Self::key());
             }
@@ -44,6 +57,10 @@ impl ListingLoader {
 }
 
 struct Request {
+    indexed: Option<index_listing::IndexedRequest>,
+    known_dirs: Arc<[String]>,
+    sort: BrowserSort,
+    descending: bool,
     root: PathBuf,
     folder: String,
     search: String,
@@ -75,7 +92,8 @@ impl Request {
         let query = query.replace('\\', "/").to_lowercase();
         let favorites = query.is_empty() && folder == FAVORITES_REL;
         let normal = query.is_empty() && !favorites && folder != BUILTIN_REL;
-        let full = self.need_tree || favorites || !query.is_empty();
+        let indexed = self.indexed.as_ref().filter(|_| self.folder == folder);
+        let full = self.need_tree || (indexed.is_none() && (favorites || !query.is_empty()));
         let mut dirs = self.need_tree.then(Vec::new);
         let mut entries = (!self.tree_only || self.folder != folder).then(Vec::new);
         let current = || !token.is_cancelled();
@@ -95,6 +113,9 @@ impl Request {
                     }
                     stack.push(scan_dir_checked(&self.root, &entry.rel, &current)?.into_iter());
                 }
+                if indexed.is_some() {
+                    continue;
+                }
                 if let Some(out) = &mut entries {
                     let matched = if !query.is_empty() {
                         entry.rel.to_lowercase().contains(&query)
@@ -113,14 +134,34 @@ impl Request {
                     sort_search_results(entries);
                 }
             }
-        } else if normal {
+        } else if normal && indexed.is_none() {
             if let Some(out) = &mut entries {
                 *out = scan_dir_checked(&self.root, &folder, &current)?;
                 out.retain(|entry| self.filters.allows(entry.kind));
             }
         }
+        if let Some(index) = indexed {
+            if entries.is_some() {
+                let known = dirs.as_deref().unwrap_or(&self.known_dirs);
+                entries = Some(index.entries(
+                    &self.root,
+                    &folder,
+                    known,
+                    self.filters,
+                    &self.favorites,
+                    token,
+                )?);
+            }
+        }
+        if indexed.is_none()
+            && (query.is_empty() || self.sort != BrowserSort::Name || self.descending)
+        {
+            if let Some(out) = &mut entries {
+                sort_asset_entries(out, self.sort, self.descending);
+            }
+        }
         let mut mesh_names = HashMap::new();
-        if let Some(selected) = &entries {
+        if let Some(selected) = entries.as_ref().filter(|_| indexed.is_none()) {
             for e in selected {
                 if !current() {
                     return Err("Отменено".into());
@@ -161,6 +202,7 @@ impl Browser {
 
     pub(super) fn invalidate_tree(&mut self) {
         self.listing_loader.tree_ready = false;
+        self.listing_loader.known_dirs = Arc::default();
         self.tree_dirs.clear();
         self.tree_rows = None;
         self.tree_order.clear();
@@ -185,11 +227,90 @@ impl Browser {
         }
     }
 
+    pub(super) fn request_visible_mesh_names(&mut self, ctx: &egui::Context, rel: &str) {
+        if self.catalog.is_none()
+            || !Self::needs_mesh_names(rel)
+            || self.mesh_names.contains_key(rel)
+        {
+            return;
+        }
+        let loader = &mut self.listing_loader;
+        if loader.mesh_submitted.contains(rel) {
+            return;
+        }
+        let frame = ctx.cumulative_frame_nr();
+        if loader.wanted_frame.replace(frame) != Some(frame) {
+            loader.wanted_meshes.clear();
+        }
+        if loader.wanted_meshes.len() < 64 && !loader.wanted_meshes.iter().any(|r| r == rel) {
+            loader.wanted_meshes.push(rel.to_owned());
+            if loader.mesh_pending.is_none() {
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    fn tick_mesh_names(&mut self, ctx: &egui::Context) {
+        let loader = &mut self.listing_loader;
+        if let Some(id) = loader.mesh_pending {
+            let ready = loader.executor.as_ref().and_then(|executor| {
+                executor
+                    .drain_ready()
+                    .into_iter()
+                    .find(|r| r.id == id && r.is_current())
+            });
+            if let Some(done) = ready {
+                loader.mesh_pending = None;
+                loader.mesh_submitted.clear();
+                if let Ok(names) = done.downcast::<HashMap<String, Vec<String>>>() {
+                    Arc::make_mut(&mut self.mesh_names).extend(names);
+                    self.tile_slots = None;
+                }
+            } else {
+                return;
+            }
+        }
+        // Only a completed indexed listing asks for mesh names. Invalidate()
+        // cancels the shared key and clears the expected TaskId, so a response
+        // from the previous project / pre-hot-reload file cannot publish.
+        if self.catalog.is_none() || loader.wanted_meshes.is_empty() {
+            return;
+        }
+        let Ok(root) = std::path::absolute(ROOT) else {
+            return;
+        };
+        let batch = std::mem::take(&mut loader.wanted_meshes);
+        loader.mesh_submitted.extend(batch.iter().cloned());
+        let executor = loader
+            .executor
+            .get_or_insert_with(|| BackgroundExecutor::new(1, 1));
+        let wake = ctx.clone();
+        let result = executor.try_submit_latest_notifying(
+            ListingLoader::key(),
+            move |token| {
+                batch
+                    .iter()
+                    .take_while(|_| !token.is_cancelled())
+                    .map(|rel| (rel.clone(), Browser::read_browser_mesh_names(&root, rel)))
+                    .collect::<HashMap<_, _>>()
+            },
+            move || wake.request_repaint(),
+        );
+        match result {
+            Ok(id) => loader.mesh_pending = Some(id),
+            Err(_) => {
+                loader.mesh_submitted.clear();
+                ctx.request_repaint();
+            }
+        }
+    }
+
     pub(super) fn tick_listing(&mut self, ctx: &egui::Context) {
         if self.listing.is_some()
             && !self.listing_loader.tree_only
             && !self.listing_loader.reveal_names_pending
         {
+            self.tick_mesh_names(ctx);
             return;
         }
         if self.listing_loader.error.is_some() {
@@ -217,6 +338,7 @@ impl Browser {
                         self.recover_scanned_location(&snapshot.folder);
                     }
                     if let Some(dirs) = snapshot.dirs {
+                        self.listing_loader.known_dirs = dirs.clone().into();
                         self.tree_dirs = dirs;
                         self.tree_rows = None;
                         self.listing_loader.tree_ready = true;
@@ -250,7 +372,20 @@ impl Browser {
                 return;
             }
         };
+        let indexed = if self.needs_index() {
+            self.indexed_request()
+        } else {
+            self.query_error = None;
+            None
+        };
+        if self.listing_loader.known_dirs.is_empty() && !self.tree_dirs.is_empty() {
+            self.listing_loader.known_dirs = self.tree_dirs.clone().into();
+        }
         let request = Request {
+            indexed,
+            known_dirs: self.listing_loader.known_dirs.clone(),
+            sort: self.sort_by,
+            descending: self.sort_desc,
             root,
             folder: self.cwd.clone(),
             search: self.search.clone(),
@@ -307,6 +442,56 @@ impl Browser {
 mod tests {
     use super::*;
     use std::{sync::mpsc::channel, time::Duration};
+
+    #[test]
+    fn stale_visible_glb_names_cannot_publish_after_reveal_invalidate_or_same_path_reload() {
+        for action in ["reveal", "invalidate", "hot_reload"] {
+            let mut browser = Browser::default();
+            let executor = BackgroundExecutor::new(1, 1);
+            let (entered, started) = channel();
+            let (release, gate) = channel();
+
+            let rel = "meshes/source.glb";
+            let id = executor
+                .try_submit_latest_notifying(
+                    ListingLoader::key(),
+                    move |_| {
+                        entered.send(()).unwrap();
+                        gate.recv_timeout(Duration::from_secs(3)).unwrap();
+                        HashMap::from([(rel.to_owned(), vec!["STALE".to_string()])])
+                    },
+                    || {},
+                )
+                .unwrap();
+            browser.listing_loader.executor = Some(executor);
+            browser.listing_loader.mesh_pending = Some(id);
+            started.recv_timeout(Duration::from_secs(3)).unwrap();
+            match action {
+                "reveal" => browser.finish_reveal_listing(Path::new(ROOT), vec![]),
+                "invalidate" => browser.invalidate(),
+                _ => browser.invalidate_asset(rel),
+            }
+            release.send(()).unwrap();
+            let (published, new_done) = channel();
+            let id = browser
+                .listing_loader
+                .executor
+                .as_ref()
+                .unwrap()
+                .try_submit_latest_notifying(
+                    ListingLoader::key(),
+                    move |_| HashMap::from([(rel.to_owned(), vec!["CURRENT".to_owned()])]),
+                    move || {
+                        let _ = published.send(());
+                    },
+                )
+                .unwrap();
+            browser.listing_loader.mesh_pending = Some(id);
+            new_done.recv_timeout(Duration::from_secs(3)).unwrap();
+            browser.tick_mesh_names(&egui::Context::default());
+            assert_eq!(browser.mesh_names[rel], ["CURRENT"], "{action}");
+        }
+    }
 
     #[test]
     fn hello_egui_async_listing_notification_means_result_is_readable() {
@@ -396,6 +581,10 @@ mod tests {
                             ..Default::default()
                         };
                         let snapshot = Request {
+                            indexed: None,
+                            known_dirs: Arc::default(),
+                            sort: BrowserSort::Name,
+                            descending: false,
                             root: root.clone(),
                             folder: folder.into(),
                             search: query.into(),

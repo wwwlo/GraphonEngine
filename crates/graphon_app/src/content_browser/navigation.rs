@@ -10,8 +10,13 @@ pub(super) struct NavigationHistory {
     cursor: usize,
 }
 
-fn virtual_location(rel: &str) -> bool {
-    matches!(rel, BUILTIN_REL | FAVORITES_REL)
+pub(super) fn virtual_location(rel: &str) -> bool {
+    matches!(
+        rel,
+        BUILTIN_REL | FAVORITES_REL | RECENT_REL | RECENTLY_ADDED_REL | SPAWN_REL | ON_LEVEL_REL
+    ) || rel
+        .strip_prefix(COLLECTION_PREFIX)
+        .is_some_and(|name| !name.trim().is_empty())
 }
 
 pub(super) fn navigable(root: &Path, rel: &str) -> bool {
@@ -337,6 +342,13 @@ pub(super) fn breadcrumb_parts(cwd: &str) -> Vec<(String, String)> {
     match cwd {
         BUILTIN_REL => parts.push(("Встроенные".into(), cwd.into())),
         FAVORITES_REL => parts.push(("Избранное".into(), cwd.into())),
+        RECENT_REL => parts.push(("Недавние".into(), cwd.into())),
+        RECENTLY_ADDED_REL => parts.push(("Недавно добавленные".into(), cwd.into())),
+        SPAWN_REL => parts.push(("Spawn".into(), cwd.into())),
+        ON_LEVEL_REL => parts.push(("На сцене".into(), cwd.into())),
+        _ if cwd.starts_with(COLLECTION_PREFIX) => {
+            parts.push((cwd[COLLECTION_PREFIX.len()..].to_string(), cwd.into()))
+        }
         "" => {}
         _ if cwd.starts_with(':') => {}
         _ => {

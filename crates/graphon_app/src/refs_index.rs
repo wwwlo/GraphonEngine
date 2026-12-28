@@ -20,6 +20,8 @@ pub const PROJECT_USER: &str = "project.gproj";
 /// rel-пути в индексах — с «/», относительно корня ассетов (как всюду).
 #[derive(Default, Clone, Debug)]
 pub struct RefsIndex {
+    /// A replacement may have the same edge counts but different targets.
+    build_id: u64,
     /// Reachable entries in this set need full geometry/fingerprint validation at build time.
     pub(crate) baked_fog_scenes: std::collections::BTreeSet<String>,
     /// Source image needed by a reachable scene, distinct from cooked material texture dependencies.
@@ -30,11 +32,23 @@ pub struct RefsIndex {
     pub uses_of: HashMap<String, Vec<String>>,
 }
 
+fn next_build_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl RefsIndex {
+    pub(crate) fn build_id(&self) -> u64 {
+        self.build_id
+    }
     /// Сборка индекса по дереву корня. Нечитаемые файлы пропускаются с
     /// предупреждением (индекс — диагностика, не критический путь).
     pub fn build(root: &Path) -> Self {
-        let mut index = Self::default();
+        let mut index = Self {
+            build_id: next_build_id(),
+            ..Default::default()
+        };
         let mut files = Vec::new();
         walk_scenes(root, "", &mut files);
         // Материалы-ассеты (43): shader/texture ссылки.
@@ -526,6 +540,7 @@ impl RefsIndex {
         if uses.is_empty() {
             return;
         }
+        self.build_id = next_build_id();
         let entry = self.uses_of.entry(PROJECT_USER.to_string()).or_default();
         entry.extend(uses);
         entry.sort();

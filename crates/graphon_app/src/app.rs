@@ -677,6 +677,21 @@ impl App {
         // Избранные ноды палитры шейдер-графа — из того же browser.settings.
         current.favorite_nodes = editor.session.browser.settings.favorite_nodes.clone();
         current.saved_searches = editor.session.browser.settings.saved_searches.clone();
+        current.recent_assets = editor.session.browser.settings.recent_assets.clone();
+        current.asset_collections = editor.session.browser.settings.asset_collections.clone();
+        current.asset_collections_uid = editor
+            .session
+            .browser
+            .settings
+            .asset_collections_uid
+            .clone();
+        current.asset_collection_order = editor
+            .session
+            .browser
+            .settings
+            .asset_collection_order
+            .clone();
+        current.asset_tags = editor.session.browser.settings.asset_tags.clone();
         current.ui = editor.session.ui_snapshot();
         current.viewport = editor.session.viewport_snapshot();
         if RuntimeKey::Icons.external().is_some() {
@@ -957,9 +972,31 @@ impl App {
         // Вотчер ассетов (этап 15d): пачка затихших событий → реимпорт
         // изменившихся ассетов на месте / структурный рескан, до сборки UI —
         // браузер и панели видят свежие библиотеки уже этим кадром.
-        let watcher_events = self.watcher.as_mut().map(|w| w.drain()).unwrap_or_default();
+        let mut watcher_events = self.watcher.as_mut().map(|w| w.drain()).unwrap_or_default();
+        // Process a rename's existing destination before its vanished
+        // source so UID, discovery time and tags follow the new path.
+        watcher_events.sort_by_cached_key(|event| match event {
+            crate::watcher::AssetEvent::TreeChanged(rel)
+                if std::path::Path::new(crate::content_browser::ROOT)
+                    .join(rel)
+                    .is_dir() =>
+            {
+                0
+            }
+            crate::watcher::AssetEvent::Changed(rel)
+                if std::path::Path::new(crate::content_browser::ROOT)
+                    .join(rel)
+                    .is_file() =>
+            {
+                1
+            }
+            crate::watcher::AssetEvent::Changed(_) => 2,
+            crate::watcher::AssetEvent::TreeChanged(_) => 3,
+            crate::watcher::AssetEvent::Structural => 4,
+        });
         if !watcher_events.is_empty() {
             let mut structural = false;
+            let mut refresh_consumers = false;
             for event in watcher_events {
                 match event {
                     crate::watcher::AssetEvent::Changed(rel) => {
@@ -970,12 +1007,20 @@ impl App {
                         // уже отсутствующему файлу — реимпортировать нечего
                         // (иначе мусорный warn «файла нет на диске» на каждое
                         // удаление; invalidate_asset ниже идемпотентен).
-                        let gone = !std::path::Path::new(crate::content_browser::ROOT)
-                            .join(&rel)
-                            .is_file();
+                        let root = std::path::Path::new(crate::content_browser::ROOT);
+                        let Some(path) = crate::asset_ids::checked_index_path(root, &rel) else {
+                            continue;
+                        };
+                        let gone = match std::fs::symlink_metadata(&path) {
+                            Ok(meta) => !meta.is_file(),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                            Err(_) => continue,
+                        };
                         let mut reimport_ok = !gone;
-                        if !gone {
-                            if let Err(e) = self.world.reimport_asset(&rel) {
+                        if gone {
+                            self.world.remove_asset_record(&rel);
+                        } else {
+                            if let Err(e) = self.world.reimport_asset_from_watcher(root, &rel) {
                                 log::warn!("{e}");
                                 reimport_ok = false;
                             }
@@ -1019,8 +1064,31 @@ impl App {
                             }
                         }
                     }
+                    crate::watcher::AssetEvent::TreeChanged(rel) => {
+                        match self.world.reconcile_asset_subtree(&rel) {
+                            Ok(changes) => {
+                                refresh_consumers |=
+                                    !changes.removed.is_empty() || !changes.upserted.is_empty();
+                                if let Some(editor) = &mut self.editor {
+                                    editor.session.browser.invalidate();
+                                    for path in changes.removed.iter().chain(&changes.upserted) {
+                                        editor.session.browser.invalidate_asset(path);
+                                    }
+                                    editor.session.refs_dirty = true;
+                                }
+                            }
+                            Err(error) => {
+                                log::warn!("incremental subtree reconciliation {rel}: {error}");
+                                structural = true;
+                            }
+                        }
+                    }
                     crate::watcher::AssetEvent::Structural => structural = true,
                 }
+            }
+            if refresh_consumers && !structural {
+                self.world
+                    .refresh_asset_consumers_in(std::path::Path::new(crate::content_browser::ROOT));
             }
             if structural {
                 self.world.rescan_assets();

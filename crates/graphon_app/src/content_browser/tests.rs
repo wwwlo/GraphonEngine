@@ -1335,7 +1335,8 @@ fn browser_scroll_content_visible_both_variants() {
                         None,
                     )
                 })
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
         );
         session.capture_float_rect(
             "Ассеты",
@@ -1692,12 +1693,12 @@ fn downsample_fits_and_preserves_aspect() {
 fn unique_dest_avoids_clobber() {
     let t = TempDir::new("dest");
     let dir = t.0.clone();
-    assert_eq!(unique_dest(&dir, "a.png"), dir.join("a.png"));
+    assert_eq!(unique_dest(&dir, "a.png").unwrap(), dir.join("a.png"));
     std::fs::write(dir.join("a.png"), b"x").unwrap();
-    assert_eq!(unique_dest(&dir, "a.png"), dir.join("a_1.png"));
+    assert_eq!(unique_dest(&dir, "a.png").unwrap(), dir.join("a_1.png"));
     std::fs::write(dir.join("a_1.png"), b"x").unwrap();
-    assert_eq!(unique_dest(&dir, "a.png"), dir.join("a_2.png"));
-    assert_eq!(unique_dest(&dir, "b.ges"), dir.join("b.ges"));
+    assert_eq!(unique_dest(&dir, "a.png").unwrap(), dir.join("a_2.png"));
+    assert_eq!(unique_dest(&dir, "b.ges").unwrap(), dir.join("b.ges"));
 }
 
 /// Фильтр типов (этап 15e): default пропускает всё, выключение типа
@@ -3505,6 +3506,292 @@ fn blender_menu_visible_dock_and_float() {
                     "{docked} {screen:?} {label}: {labels:?}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn advanced_asset_search_fields_and_exclusion() {
+    let dir = TempDir::new("advanced_query");
+    let file = dir.0.join("meshes/Factory/Bridge.gem");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, b"fixture").unwrap();
+    let db = crate::asset_db::AssetDatabase::scan(&dir.0);
+    let mesh = db.entry_of_rel("meshes/Factory/Bridge.gem").unwrap();
+    let refs = crate::refs_index::RefsIndex::default();
+    let duplicates = Default::default();
+    let missing = Default::default();
+    let runtime = query::QueryRuntime::new(&refs, &duplicates, &missing);
+    let matches = |s| query::evaluate(&query::parse(s).unwrap(), mesh, &runtime);
+    assert!(matches("type:mesh path:factory"));
+    assert!(matches("name:bridge ext:gem"));
+    assert!(!matches("type:texture"));
+    assert!(!matches("bridge !path:factory"));
+}
+
+#[test]
+fn browser_sort_preserves_folders_and_has_stable_tiebreaker() {
+    let mut list = vec![
+        AssetEntry::new("z.gem".into(), "z.gem".into(), AssetKind::Mesh, None),
+        AssetEntry::new("dir".into(), "dir".into(), AssetKind::Folder, None),
+        AssetEntry::new("a.gem".into(), "a.gem".into(), AssetKind::Mesh, None),
+    ];
+    list[0].size = 10;
+    list[2].size = 10;
+    sort_asset_entries(&mut list, BrowserSort::Size, true);
+    assert_eq!(
+        list.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        vec!["dir", "a.gem", "z.gem"]
+    );
+}
+
+#[test]
+fn render_tiles_cached_when_listing_is_unchanged() {
+    let mut browser = Browser::default();
+    browser.listing = Some(Arc::from([AssetEntry::new(
+        "image.png".into(),
+        "textures/image.png".into(),
+        AssetKind::Texture,
+        None,
+    )]));
+    browser.rebuild_order();
+    assert_eq!(browser.tile_slots.as_ref().unwrap().len(), 1);
+    let initial = Arc::clone(browser.tile_slots.as_ref().unwrap());
+    browser.rebuild_order();
+    assert!(Arc::ptr_eq(&initial, browser.tile_slots.as_ref().unwrap()));
+    browser.invalidate();
+    assert!(browser.tile_slots.is_none());
+    assert!(browser.catalog.is_none());
+}
+
+#[test]
+fn virtual_collection_uses_stored_members_and_recent_list() {
+    let mut settings = crate::editor_settings::EditorSettings::default();
+    assert!(settings.create_asset_collection("Props"));
+    assert!(!settings.create_asset_collection("props"));
+    assert_eq!(
+        settings.toggle_asset_in_collection("Props", "meshes/box.gem"),
+        Some(true)
+    );
+    assert_eq!(
+        settings.toggle_asset_in_collection("Props", "meshes/box.gem"),
+        Some(false)
+    );
+    settings.record_recent_asset("meshes/box.gem");
+    settings.record_recent_asset("meshes/box.gem");
+    assert_eq!(settings.recent_assets, vec!["meshes/box.gem"]);
+    settings.replace_asset_rel("meshes/box.gem", "meshes/box2.gem");
+    assert_eq!(settings.recent_assets, vec!["meshes/box2.gem"]);
+}
+
+#[test]
+fn asset_tag_search_and_rename() {
+    let mut settings = crate::editor_settings::EditorSettings::default();
+    assert!(settings.add_asset_tag("meshes/Tree.gem", "Vegetation"));
+    assert!(!settings.add_asset_tag("meshes/Tree.gem", "vegetation"));
+    let dir = TempDir::new("advanced_query_tag");
+    std::fs::create_dir_all(dir.0.join("meshes")).unwrap();
+    std::fs::write(dir.0.join("meshes/Tree.gem"), b"fixture").unwrap();
+    let mut db = crate::asset_db::AssetDatabase::scan(&dir.0);
+    assert!(db.set_tags(
+        &dir.0,
+        "meshes/Tree.gem",
+        &settings.asset_tags["meshes/Tree.gem"]
+    ));
+    let entry = db.entry_of_rel("meshes/Tree.gem").unwrap();
+    let refs = crate::refs_index::RefsIndex::default();
+    let duplicates = Default::default();
+    let missing = Default::default();
+    let runtime = query::QueryRuntime::new(&refs, &duplicates, &missing);
+    let matches = |s| query::evaluate(&query::parse(s).unwrap(), entry, &runtime);
+    assert!(matches("tag:vegetation type:mesh"));
+    assert!(!matches("!tag:vegetation"));
+    settings.replace_asset_rel("meshes/Tree.gem", "meshes/Oak.gem");
+    assert_eq!(
+        settings.asset_tags.get("meshes/Oak.gem").unwrap(),
+        &["Vegetation"]
+    );
+    assert!(settings.remove_asset_tag("meshes/Oak.gem", "vegetation"));
+    assert!(!settings.asset_tags.contains_key("meshes/Oak.gem"));
+}
+
+#[test]
+fn offscreen_meshes_do_not_trigger_file_scans_when_building_tile_index() {
+    let mut browser = Browser::default();
+    browser.listing = Some(Arc::from([AssetEntry::new(
+        "x.gltf".into(),
+        "meshes/x.gltf".into(),
+        AssetKind::Mesh,
+        None,
+    )]));
+    browser.rebuild_order();
+    assert!(browser.mesh_names.is_empty());
+    assert_eq!(browser.order, vec!["file:meshes/x.gltf"]);
+    Arc::make_mut(&mut browser.mesh_names)
+        .insert("meshes/x.gltf".into(), vec!["PartA".into(), "PartB".into()]);
+    browser.tile_slots = None;
+    browser.rebuild_order();
+    assert_eq!(
+        browser.order,
+        vec!["file:meshes/x.gltf#PartA", "file:meshes/x.gltf#PartB"]
+    );
+}
+
+/// Exercise the merged controls on the real browser surface, not a stand-in
+/// widget. Only in-memory selections and input are changed; no project assets
+/// or user settings need to be written by this test.
+#[test]
+fn content_browser_orbit_and_sort_hit_targets_docked_float_at_two_scales() {
+    for docked in [true, false] {
+        for scale in [1.0, 2.0] {
+            let key = "file:meshes/orbit_guard.gem";
+            let mut world = World::new();
+            let id =
+                Arc::make_mut(&mut world.meshes).push(key.to_owned(), graphon_render::mesh::cube());
+            let mut session = crate::editor::test_session();
+            session.browser.open = true;
+            session.browser.docked = docked;
+            session.browser.dock_height = Some(780.0);
+            session.browser.params_open = true;
+            session.browser.view = ViewMode::List;
+            session.browser.listing = Some(Arc::from([AssetEntry::new(
+                "orbit_guard.gem".into(),
+                "meshes/orbit_guard.gem".into(),
+                AssetKind::Mesh,
+                None,
+            )]));
+            session.browser.select_single(key);
+            session.capture_float_rect(
+                "Ассеты",
+                Rect::from_min_size(egui::pos2(32.0, 32.0), vec2(1080.0, 780.0)),
+            );
+            let previews = PreviewStore::default();
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let mut time = 0.0;
+            let mut frame = |session: &mut EditorSession, events| {
+                time += 0.1;
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 920.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                raw.viewports
+                    .get_mut(&raw.viewport_id)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                let mut out = ctx.run_ui(raw, |ui| {
+                    let panel = browser_docked_ui(ui, &mut world, session, &previews);
+                    browser_float_ui(ui, &mut world, session, &previews, panel);
+                });
+                out.textures_delta.clear();
+                assert_eq!(ctx.pixels_per_point(), scale);
+                out.shapes
+                    .into_iter()
+                    .filter_map(|s| {
+                        let egui::epaint::Shape::Text(text) = s.shape else {
+                            return None;
+                        };
+                        let r = Rect::from_min_size(text.pos, text.galley.size());
+                        if text.galley.job.text == "Параметры" && !s.clip_rect.contains_rect(r) {
+                            eprintln!("clipped inspector heading dock={docked} scale={scale} text={r:?} clip={:?}", s.clip_rect);
+                        }
+                        s.clip_rect
+                            .contains_rect(r)
+                            .then(|| (text.galley.job.text.clone(), r.center()))
+                    })
+                    .collect::<HashMap<_, _>>()
+            };
+            for _ in 0..5 {
+                frame(&mut session, vec![]);
+            }
+            let labels = frame(&mut session, vec![]);
+            for label in [
+                "Параметры",
+                "Теги ассета",
+                "3D-предпросмотр",
+                "Подготовка модели",
+                "A-Z",
+            ] {
+                assert!(
+                    labels.contains_key(label),
+                    "docked={docked} scale={scale} clipped {label}: {labels:?}"
+                );
+            }
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let original_generation = session.browser.orbit_generation;
+            let start = labels["Подготовка модели"];
+            let end = start + vec2(30.0, 16.0);
+            let yaw = session.browser.orbit_yaw;
+            frame(
+                &mut session,
+                vec![egui::Event::PointerMoved(start), button(start, true)],
+            );
+            frame(&mut session, vec![egui::Event::PointerMoved(end)]);
+            frame(&mut session, vec![button(end, false)]);
+            assert!(session.browser.orbit_yaw > yaw, "orbit drag was swallowed");
+            let requested = session
+                .browser
+                .orbit_requested_key
+                .as_deref()
+                .expect("orbit request");
+            let expected = format!(
+                "orbit:{:.3}:{:.3}:{:.2}:g{}:{key}",
+                session.browser.orbit_yaw,
+                session.browser.orbit_pitch,
+                session.browser.orbit_distance,
+                session.browser.orbit_generation
+            );
+            assert_eq!(requested, expected);
+            assert!(
+                session
+                    .browser
+                    .preview_requests
+                    .iter()
+                    .any(|(i, k)| *i == id.0 && *k == expected)
+            );
+            // A readback produced before a same-asset reload must not become
+            // an apparently current preview, even if the camera did not move.
+            session.browser.invalidate_asset("meshes/orbit_guard.gem");
+            let obsolete_default = format!(
+                "orbit:{:.3}:{:.3}:2.60:g{original_generation}:{key}",
+                40f32.to_radians(),
+                28f32.to_radians()
+            );
+            previews_lock(&previews).insert(
+                obsolete_default.clone(),
+                egui::ColorImage::from_rgba_unmultiplied([1, 1], &[255, 0, 0, 255]),
+            );
+            frame(&mut session, vec![]);
+            let new_key = session.browser.orbit_requested_key.as_ref().unwrap();
+            assert_ne!(session.browser.orbit_generation, original_generation);
+            assert_eq!(
+                new_key.split(":g").next(),
+                obsolete_default.split(":g").next()
+            );
+            assert_ne!(
+                new_key, &obsolete_default,
+                "old and new generations share request ID"
+            );
+            assert!(
+                session.browser.orbit_texture.is_none(),
+                "late readback installed"
+            );
+            let pos = labels["A-Z"];
+            frame(
+                &mut session,
+                vec![egui::Event::PointerMoved(pos), button(pos, true)],
+            );
+            frame(&mut session, vec![button(pos, false)]);
+            assert!(session.browser.sort_desc, "sort was not activated");
+            assert!(frame(&mut session, vec![]).contains_key("Z-A"));
+            assert_eq!(session.browser.selected.as_deref(), Some(key));
         }
     }
 }

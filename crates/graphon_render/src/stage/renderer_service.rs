@@ -1421,6 +1421,29 @@ impl Renderer {
         library: &MeshLibrary,
         id: MeshId,
     ) -> Option<crate::preview::PreviewReadback> {
+        self.render_preview_orbit_async(
+            device,
+            queue,
+            library,
+            id,
+            40f32.to_radians(),
+            28f32.to_radians(),
+            2.6,
+        )
+    }
+
+    /// Interactive asset inspector: render a model from a chosen orbit
+    /// without affecting the camera or render targets of the main scene.
+    pub fn render_preview_orbit_async(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        library: &MeshLibrary,
+        id: MeshId,
+        yaw: f32,
+        pitch: f32,
+        distance: f32,
+    ) -> Option<crate::preview::PreviewReadback> {
         if id.0 as usize >= library.len() {
             return None;
         }
@@ -1437,7 +1460,16 @@ impl Renderer {
                 self.preview.as_ref().unwrap()
             }
         };
-        Some(preview.render_async(device, queue, gpu, asset.bounds_center, asset.bounds_radius))
+        Some(preview.render_orbit_async(
+            device,
+            queue,
+            gpu,
+            asset.bounds_center,
+            asset.bounds_radius,
+            yaw,
+            pitch,
+            distance,
+        ))
     }
 
     /// Превью compute-графа (П.2): dispatch в storage-цель 256², блит в

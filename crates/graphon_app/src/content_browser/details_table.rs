@@ -173,6 +173,13 @@ impl TableDelegate for Details<'_> {
         }
         let i = cell.row_nr as usize;
         let slot = &self.slots[i];
+        if col == 0 {
+            if let TileSlot::Mesh { rel, .. } = slot {
+                self.session
+                    .browser
+                    .request_visible_mesh_names(ui.ctx(), rel);
+            }
+        }
         #[cfg(test)]
         {
             self.session.browser.viewport_probe.detail_cells += 1;

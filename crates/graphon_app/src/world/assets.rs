@@ -264,20 +264,47 @@ impl World {
     /// Свежий скан реестра и базы ассетов (после импорта/перемещения
     /// файлов, структурных событий вотчера).
     pub fn rescan_assets(&mut self) {
-        self.assets
-            .rescan(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
-        self.asset_db = crate::asset_db::AssetDatabase::scan(std::path::Path::new(
-            crate::asset_ids::ASSETS_ROOT,
-        ));
-        self.refresh_sky_after_rescan(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
-        self.reload_cloud_thickness_in(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
+        let root = std::path::Path::new(crate::asset_ids::ASSETS_ROOT);
+        self.assets.rescan(root);
+        self.asset_db = crate::asset_db::AssetDatabase::scan(root);
+        self.refresh_asset_consumers_in(root);
+    }
+
+    /// Rebind scene-owned resources after paths or UID mappings change.
+    pub(crate) fn refresh_asset_consumers_in(&mut self, root: &std::path::Path) {
+        self.refresh_sky_after_rescan(root);
+        self.reload_cloud_thickness_in(root);
         self.refresh_camera_post_assets();
-        self.sync_local_post_inputs_in(
-            std::path::Path::new(crate::asset_ids::ASSETS_ROOT),
-            Some("*"),
-        );
-        self.reload_scene_lut();
-        self.reload_scene_dirt_in(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
+        self.sync_local_post_inputs_in(root, Some("*"));
+        self.reload_scene_lut_in(root);
+        self.reload_scene_dirt_in(root);
+    }
+
+    /// Update only a changed folder and its descendants. The database is
+    /// authoritative for UID mappings; the shared AssetRegistry receives the
+    /// resulting path changes without a full rescan.
+    pub fn reconcile_asset_subtree(
+        &mut self,
+        rel: &str,
+    ) -> Result<crate::asset_db::SubtreeChanges, String> {
+        self.reconcile_asset_subtree_in(std::path::Path::new(crate::content_browser::ROOT), rel)
+    }
+
+    pub fn reconcile_asset_subtree_in(
+        &mut self,
+        root: &std::path::Path,
+        rel: &str,
+    ) -> Result<crate::asset_db::SubtreeChanges, String> {
+        let changes = self.asset_db.reconcile_subtree(root, rel)?;
+        for removed in &changes.removed {
+            self.assets.remove_record(removed);
+        }
+        for added in &changes.upserted {
+            if let Some(uid) = self.asset_db.by_rel.get(added).copied() {
+                self.assets.upsert_record(root, added, uid);
+            }
+        }
+        Ok(changes)
     }
 
     /// Обновление записи ассета в базе (вотчер: изменился один файл) —
@@ -288,7 +315,77 @@ impl World {
 
     /// Вариант с явным корнем (тесты используют временный каталог).
     pub fn refresh_asset_record_in(&mut self, root: &std::path::Path, rel: &str) -> Option<bool> {
-        self.asset_db.refresh_one(root, rel)
+        // Direct reimport callers (including an explicitly selected source
+        // shader) may supply its absolute filename together with the root.
+        // Store only its relative filename; never persist an absolute key or
+        // allow a filename outside the supplied root to enter the index.
+        let relative;
+        let rel = if std::path::Path::new(rel).is_absolute() {
+            let base = std::path::absolute(root).ok()?;
+            relative = std::path::Path::new(rel)
+                .strip_prefix(base)
+                .ok()?
+                .to_str()?
+                .replace('\\', "/");
+            relative.as_str()
+        } else {
+            rel
+        };
+        let changed = self.asset_db.refresh_one(root, rel)?;
+        self.sync_index_uid(root, rel);
+        Some(changed)
+    }
+
+    pub(crate) fn refresh_asset_record_verified_in(
+        &mut self,
+        root: &std::path::Path,
+        rel: &str,
+    ) -> Option<bool> {
+        let changed = self.asset_db.refresh_one_verified(root, rel)?;
+        self.sync_index_uid(root, rel);
+        Some(changed)
+    }
+
+    fn sync_index_uid(&mut self, root: &std::path::Path, rel: &str) {
+        if let Some(uid) = self.asset_db.by_rel.get(rel).copied() {
+            self.assets.upsert_record(root, rel, uid);
+        }
+    }
+
+    /// Keep the UID resolver and search index consistent after an external
+    /// deletion. File watchers can report a remove without a structural event.
+    pub fn remove_asset_record(&mut self, rel: &str) {
+        self.remove_asset_record_in(std::path::Path::new(crate::content_browser::ROOT), rel);
+    }
+
+    pub fn remove_asset_record_in(&mut self, root: &std::path::Path, rel: &str) {
+        self.asset_db.remove_and_persist(root, rel);
+        self.assets.remove_record(rel);
+    }
+
+    /// Reimport a live filesystem change and synchronize the searchable index.
+    /// Some runtime documents (.gstyle, .guit, .guivm) have no MetaKind and
+    /// must keep their existing successful reload path without an index row.
+    pub(crate) fn reimport_asset_from_watcher(
+        &mut self,
+        root: &std::path::Path,
+        rel: &str,
+    ) -> Result<(), String> {
+        if crate::asset_ids::checked_index_path(root, rel).is_none() {
+            return Err(format!("invalid watcher asset path: {rel}"));
+        }
+        let revision = self.asset_db.revision;
+        let result = self.reimport_asset_in(root, rel);
+        let index_ok = revision != self.asset_db.revision
+            || crate::asset_ids::meta_kind_of(rel).is_none()
+            || self.refresh_asset_record_verified_in(root, rel).is_some();
+        result.and_then(|()| {
+            if index_ok {
+                Ok(())
+            } else {
+                Err(format!("asset index refresh failed: {rel}"))
+            }
+        })
     }
 
     /// Реимпорт ассета (этап 15c, Unigine-стиль): свежий контент с диска
@@ -1464,4 +1561,22 @@ fn sync_paint_sidecar_writes_lod_levels() {
     }
 
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn watcher_reimport_succeeds_for_unindexed_ui_style_documents() {
+    let dir = std::env::temp_dir().join(format!("graphon_unindexed_style_{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let rel = "inactive.gstyle";
+    std::fs::write(dir.join(rel), b"").unwrap();
+    let mut world =
+        World::from_scene_in(&crate::scene::SceneData::empty(), &AssetRegistry::default());
+    let revision = world.asset_db.revision;
+    assert!(crate::asset_ids::meta_kind_of(rel).is_none());
+    let result = world.reimport_asset_from_watcher(&dir, rel);
+    std::fs::remove_file(dir.join(rel)).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(world.asset_db.revision, revision);
+    assert!(world.asset_db.entry_of_rel(rel).is_none());
 }

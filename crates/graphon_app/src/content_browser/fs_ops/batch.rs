@@ -250,7 +250,7 @@ fn build_plan(root: &Path, rels: &[String], dest: &str, copy: bool) -> Result<Pl
         let source = root.join(&old);
         let source_stems = stem_sidecar_paths(&source);
         let mut chosen = None;
-        for ordinal in 0..if copy { 1000 } else { 1 } {
+        for ordinal in 0..if copy { u32::MAX as usize } else { 1 } {
             let name = copy_name(last_seg(&old), folder, ordinal);
             let new = join_rel(dest, &name);
             let target = checked_rel(root, &new, false)?;
@@ -731,10 +731,10 @@ fn reference_plan(
     Ok(result)
 }
 
-struct Stage(PathBuf);
+pub(super) struct Stage(pub(super) PathBuf);
 
 impl Stage {
-    fn new(root: &Path) -> Result<Self, String> {
+    pub(super) fn new(root: &Path) -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         for _ in 0..100 {
             let path = root.join(format!(
@@ -792,19 +792,7 @@ fn copy_regular(src: &Path, dst: &Path) -> Result<(), String> {
             dst.display()
         ));
     }
-    let mut input = fs::File::open(src).map_err(|e| format!("{}: {e}", src.display()))?;
-    let mut output = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(dst)
-        .map_err(|e| format!("{}: {e}", dst.display()))?;
-    let copied = std::io::copy(&mut input, &mut output).and_then(|_| output.sync_all());
-    drop(output);
-    if let Err(e) = copied {
-        let _ = fs::remove_file(dst);
-        return Err(format!("{} → {}: {e}", src.display(), dst.display()));
-    }
-    Ok(())
+    copy_file_new(src, dst).map_err(|e| format!("{} → {}: {e}", src.display(), dst.display()))
 }
 
 fn copy_file_sidecars(src: &Path, dst: &Path) -> Result<(), String> {
@@ -900,7 +888,7 @@ fn execute_operations(
         if operation.copy {
             copy_regular(&operation.from, &operation.to)?;
         } else {
-            fs::rename(&operation.from, &operation.to).map_err(|e| {
+            rename_no_replace(&operation.from, &operation.to).map_err(|e| {
                 format!(
                     "{} → {}: {e}",
                     operation.from.display(),
@@ -926,7 +914,7 @@ fn rollback_operations(completed: &[Operation], created: &[PathBuf]) -> Vec<Stri
                     "Исходный путь занят",
                 )),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    fs::rename(&operation.to, &operation.from)
+                    rename_no_replace(&operation.to, &operation.from)
                 }
                 Err(e) => Err(e),
             }
@@ -1126,10 +1114,8 @@ fn commit_move(
                 if member.old_uid.is_none() {
                     let path = root.join(&member.new);
                     let meta = asset_ids::meta_path_of(&path);
+                    install_new_uid(&path, kind)?;
                     minted.push(meta);
-                    if asset_ids::ensure_uid(&path, kind).is_none() {
-                        return Err(format!("{}: не создан UID", member.new));
-                    }
                 }
             }
         }
@@ -1182,6 +1168,7 @@ pub(super) fn transfer(
         validate_gltf_dependencies(root, &plan)?;
         let registry = AssetRegistry::scan_read_only(root);
         RefMap::new(root, &plan, &registry)?;
+        let mut rewritten = Vec::new();
         if copy {
             let stage = Stage::new(root)?;
             stage_copy(root, &mut plan, &stage, &registry)?;
@@ -1200,8 +1187,9 @@ pub(super) fn transfer(
                 }
                 replace_file_atomic(&path, rewrite.after.as_bytes())?;
                 if let Some(kind) = member.kind {
-                    let updated =
-                        asset_ids::refresh_meta(&path, kind).ok_or("Не обновлена .meta копии")?;
+                    let hash = asset_ids::content_hash(&path).ok_or("Не прочитана копия")?;
+                    let updated = asset_ids::refresh_meta_hashed(&path, kind, Some(hash))
+                        .ok_or("Не обновлена .meta копии")?;
                     if Some(updated.record.uid) != member.new_uid {
                         return Err("UID копии изменился".into());
                     }
@@ -1212,8 +1200,10 @@ pub(super) fn transfer(
             let refs = RefMap::new(root, &plan, &registry)?;
             let rewrites = reference_plan(root, index, &refs, false, open_users)?;
             commit_move(root, &plan, &rewrites, &refs)?;
+            rewritten.extend(rewrites.into_iter().map(|r| refs.mapped_rel(&r.rel)));
         }
         Ok(TransferReport {
+            rewritten,
             pairs: plan
                 .roots
                 .into_iter()
@@ -1237,7 +1227,7 @@ pub(super) fn rename_one(
     old: &str,
     name: &str,
     open_users: &[String],
-) -> Result<String, String> {
+) -> Result<(String, Vec<String>), String> {
     if !valid_entry_name(name) {
         return Err(format!("Недопустимое имя: {name}"));
     }
@@ -1262,7 +1252,7 @@ pub(super) fn rename_one(
     }
     let new = join_rel(parent_of(old), name);
     if old == new {
-        return Ok(new);
+        return Ok((new, Vec::new()));
     }
     let target = checked_rel(root, &new, false)?;
     for path in candidate_paths(&target, folder) {
@@ -1289,5 +1279,9 @@ pub(super) fn rename_one(
     let refs = RefMap::new(root, &plan, &registry)?;
     let rewrites = reference_plan(root, index, &refs, false, open_users)?;
     commit_move(root, &plan, &rewrites, &refs)?;
-    Ok(new)
+    let rewritten = rewrites
+        .into_iter()
+        .map(|r| refs.mapped_rel(&r.rel))
+        .collect();
+    Ok((new, rewritten))
 }

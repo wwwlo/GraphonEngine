@@ -64,6 +64,65 @@ pub(crate) fn asset_scan_metadata(path: &Path) -> Option<fs::Metadata> {
     (!is_redirected(&meta) && (meta.is_file() || meta.is_dir())).then_some(meta)
 }
 
+/// Permission-denied and transient I/O errors are not deletion evidence.
+pub(crate) fn asset_file_gone(root: &Path, rel: &str) -> bool {
+    match fs::metadata(root.join(rel)) {
+        Ok(metadata) => {
+            !metadata.is_file() || actual_asset_rel(root, rel).is_some_and(|actual| actual != rel)
+        }
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// On case-insensitive NTFS an obsolete spelling still opens the renamed
+/// file. The case-preserving final path gives the real directory entries
+/// without conflating distinct names on a case-sensitive filesystem.
+/// None is not evidence that the file is gone (e.g. transient I/O failure).
+pub(crate) fn actual_asset_rel(root: &Path, rel: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let path = checked_index_path(root, rel)?;
+        let base = root.canonicalize().ok()?;
+        let actual = path.canonicalize().ok()?;
+        let actual_rel = actual.strip_prefix(base).ok()?.to_str()?.replace('\\', "/");
+        Some(actual_rel)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        Some(rel.to_string())
+    }
+}
+
+/// Accept only root-relative regular asset paths. Check every existing component
+/// so a direct watcher update cannot enter a junction skipped by the full scan.
+/// Missing components are valid because a notification may describe a removal.
+pub(crate) fn checked_index_path(root: &Path, rel: &str) -> Option<PathBuf> {
+    if !asset_scan_metadata(root)?.is_dir() || rel.is_empty() || rel.contains('\\') {
+        return None;
+    }
+    let mut path = root.to_path_buf();
+    for part in rel.split('/') {
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.contains(':')
+            || part.eq_ignore_ascii_case(RUNTIMES_DIR)
+            || part.eq_ignore_ascii_case(".graphon")
+        {
+            return None;
+        }
+        path.push(part);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if is_redirected(&meta) || !(meta.is_dir() || meta.is_file()) => return None,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    Some(path)
+}
+
 /// Тип ассета в .meta (диагностика и фильтры браузера; резолв не смотрит).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MetaKind {
@@ -1213,6 +1272,51 @@ impl AssetRegistry {
         self.walk(root, root, true);
     }
 
+    /// Keep the runtime UID resolver synchronized with an incremental
+    /// AssetDatabase update. A surviving old path indicates a duplicate UID:
+    /// keep the existing canonical resolution and leave diagnostics to the DB.
+    pub fn upsert_record(&mut self, root: &Path, rel: &str, uid: u64) {
+        if uid == 0 {
+            return;
+        }
+        if self.by_path.get(rel).is_some_and(|&old_uid| old_uid != uid) {
+            self.remove_record(rel);
+        }
+        match self.by_uid.get(&uid).cloned() {
+            Some(old_rel) if old_rel != rel => {
+                if !asset_file_gone(root, &old_rel) {
+                    log::warn!("duplicate asset UID {uid}: {old_rel} and {rel}");
+                    self.by_path.insert(rel.to_string(), uid);
+                    return;
+                }
+                self.by_path.remove(&old_rel);
+            }
+            _ => {}
+        }
+        self.by_uid.insert(uid, rel.to_string());
+        self.by_path.insert(rel.to_string(), uid);
+    }
+
+    /// Remove a deleted asset without rescanning the entire asset tree.
+    pub fn remove_record(&mut self, rel: &str) {
+        let Some(uid) = self.by_path.remove(rel) else {
+            return;
+        };
+        if self.by_uid.get(&uid).is_some_and(|p| p == rel) {
+            self.by_uid.remove(&uid);
+            // Only a duplicate-UID project can have another path for this UID.
+            if let Some(other) = self
+                .by_path
+                .iter()
+                .filter_map(|(path, &candidate)| (candidate == uid).then_some(path))
+                .min()
+                .cloned()
+            {
+                self.by_uid.insert(uid, other);
+            }
+        }
+    }
+
     /// Build a diagnostic index from existing metadata without importing or repairing assets.
     pub fn scan_read_only(root: &Path) -> Self {
         let mut registry = Self::default();
@@ -1478,6 +1582,41 @@ mod tests {
         assert_eq!(a, b, "второй вызов читает тот же uid");
         assert_ne!(a, 0);
         assert!(meta_path_of(&file).is_file(), ".meta записан рядом");
+    }
+
+    #[test]
+    fn changing_one_duplicate_uid_preserves_the_surviving_resolution() {
+        let t = TempDir::new("registry_uid_replaced");
+        for name in ["a.png", "b.png"] {
+            std::fs::write(t.0.join(name), b"content").unwrap();
+        }
+        let mut registry = AssetRegistry::default();
+        registry.upsert_record(&t.0, "a.png", 11);
+        registry.upsert_record(&t.0, "b.png", 11);
+        registry.upsert_record(&t.0, "a.png", 12);
+        assert_eq!(registry.path_of(11), Some("b.png"));
+        assert_eq!(registry.path_of(12), Some("a.png"));
+        assert_eq!(registry.uid_of("a.png"), Some(12));
+        assert_eq!(registry.uid_of("b.png"), Some(11));
+    }
+
+    #[test]
+    fn registry_incremental_move_and_delete_preserve_uid() {
+        let t = TempDir::new("registry_move");
+        let old = t.0.join("old.png");
+        let new = t.0.join("new.png");
+        std::fs::write(&old, b"content").unwrap();
+        let mut registry = AssetRegistry::scan(&t.0);
+        let uid = registry.uid_of("old.png").unwrap();
+
+        std::fs::rename(&old, &new).unwrap();
+        std::fs::rename(meta_path_of(&old), meta_path_of(&new)).unwrap();
+        registry.upsert_record(&t.0, "new.png", uid);
+        assert_eq!(registry.path_of(uid), Some("new.png"));
+        assert_eq!(registry.uid_of("old.png"), None);
+        registry.remove_record("new.png");
+        assert_eq!(registry.path_of(uid), None);
+        assert_eq!(registry.uid_of("new.png"), None);
     }
 
     /// Битый .meta не роняет ensure_uid — генерируется новый.

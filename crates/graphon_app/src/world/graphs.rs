@@ -2710,6 +2710,12 @@ mod sg16_tests {
             "ассет перечитан под тем же uid"
         );
 
+        // The explicit root permits absolute paths within it, while the
+        // persistent index and the live watcher accept relative keys only.
+        assert!(world.asset_db.entry_of_rel(&t.path).is_none());
+        assert!(world.asset_db.entry_of_rel("shader.wgsl").is_some());
+        assert!(world.reimport_asset_from_watcher(&t.root, &t.path).is_err());
+
         std::fs::write(t.root.join("shader.wgsl"), "fn broken(").unwrap();
         assert!(
             world.reimport_asset_in(&t.root, &t.path).is_err(),

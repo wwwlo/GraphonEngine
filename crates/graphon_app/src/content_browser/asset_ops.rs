@@ -13,7 +13,7 @@ pub fn drain_os_drops(world: &mut World, session: &mut EditorSession) {
     // Дроп означает конец жеста: снять рамку-подсказку.
     session.browser.os_hover = false;
     let cwd = match session.browser.cwd.as_str() {
-        "" | BUILTIN_REL | FAVORITES_REL => None,
+        rel if rel.is_empty() || navigation::virtual_location(rel) => None,
         other => Some(other.to_string()),
     };
     let mut imported = 0usize;
@@ -38,8 +38,9 @@ pub fn os_drop_overlay(ctx: &egui::Context, browser: &Browser) {
     let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("cb_os_drop")));
     painter.rect_stroke(screen, 0.0, Stroke::new(3.0, ACCENT), StrokeKind::Inside);
     let label = match browser.cwd.as_str() {
-        "" => "Отпустите для импорта в assets/".to_string(),
-        BUILTIN_REL | FAVORITES_REL => "Отпустите для импорта (по типу ассета)".to_string(),
+        rel if rel.is_empty() || navigation::virtual_location(rel) => {
+            "Отпустите для импорта (по типу ассета)".to_string()
+        }
         other => format!("Отпустите для импорта в {ROOT}/{other}"),
     };
     let _ = painter.text(
@@ -1298,13 +1299,24 @@ pub(crate) fn import_copy(
     // «#» ломает разбор ссылки «file:путь#имя» — заменяем при копировании.
     let file_name = raw_name.replace('#', "_");
     let dir_rel = dest_dir.unwrap_or(subdir_of(kind));
-    let dest_dir_abs = root.join(dir_rel);
-    std::fs::create_dir_all(&dest_dir_abs).ok(); // папки может не быть на диске
-    let dest = unique_dest(&dest_dir_abs, &file_name);
-    if let Err(e) = std::fs::copy(src, &dest) {
-        log::warn!("импорт {raw_name}: копирование не удалось: {e}");
+    let dest_dir_abs = match fs_ops::checked_rel(root, dir_rel, true) {
+        Ok(path) => path,
+        Err(e) => {
+            log::warn!("импорт {raw_name}: {e}");
+            return None;
+        }
+    };
+    if let Err(e) = std::fs::create_dir_all(&dest_dir_abs) {
+        log::warn!("импорт {raw_name}: не удалось создать каталог: {e}");
         return None;
     }
+    let dest = match unique_copy_dest(&dest_dir_abs, &file_name) {
+        Ok(dest) => dest,
+        Err(e) => {
+            log::warn!("импорт {raw_name}: {e}");
+            return None;
+        }
+    };
     let name = dest
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -1316,10 +1328,15 @@ pub(crate) fn import_copy(
     };
     // Стабильный uid ассета (этап 14a): sidecar .meta рядом с файлом —
     // источник истины для ссылок «uid + путь» в сценах .ges.
-    if let Some(meta_kind) = crate::asset_ids::meta_kind_of(&name) {
-        if crate::asset_ids::ensure_uid(&dest, meta_kind).is_none() {
-            log::warn!("импорт {rel}: .meta не записан — ассет без uid (ссылки по пути)");
+    if let Err(error) = fs_ops::publish_file_bundle(&dest, |staged| {
+        copy_file_new(src, staged).map_err(|e| e.to_string())?;
+        if let Some(meta_kind) = crate::asset_ids::meta_kind_of(&name) {
+            crate::asset_ids::ensure_uid(staged, meta_kind).ok_or("не удалось создать .meta")?;
         }
+        Ok(())
+    }) {
+        log::warn!("импорт {rel}: {error}");
+        return None;
     }
     Some((dest, rel, kind))
 }
@@ -2446,6 +2463,47 @@ pub(crate) fn asset_context_menu(
             session.browser.settings.save();
             session.browser.invalidate_listing();
             ui.close();
+        }
+        let collections = session.browser.settings.asset_collection_names();
+        if !collections.is_empty() {
+            let selected = session.browser.selected_source_rels();
+            let selected_rels = if selected.iter().any(|path| path == rel) {
+                selected
+            } else {
+                vec![rel.to_string()]
+            };
+            let selected_uids: Vec<u64> = selected_rels
+                .iter()
+                .filter_map(|path| world.asset_db.entry_of_rel(path).map(|entry| entry.uid))
+                .collect();
+            ui.menu_button("Коллекции", |ui| {
+                for name in collections {
+                    let members = session.browser.settings.collection_uids(&name);
+                    let all_included = !selected_uids.is_empty()
+                        && selected_uids.iter().all(|uid| members.contains(uid));
+                    let text = if all_included {
+                        format!("✓ {name}")
+                    } else {
+                        name.clone()
+                    };
+                    if ui.button(text).clicked() {
+                        if all_included {
+                            session
+                                .browser
+                                .settings
+                                .remove_asset_uids_from_collection(&name, &selected_uids);
+                        } else {
+                            session
+                                .browser
+                                .settings
+                                .add_asset_uids_to_collection(&name, &selected_uids);
+                        }
+                        session.browser.settings.save();
+                        session.browser.invalidate_listing();
+                        ui.close();
+                    }
+                }
+            });
         }
         selection_context_entries(ui, session, rel);
         if matches!(
