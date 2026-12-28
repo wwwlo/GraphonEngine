@@ -96,6 +96,23 @@ def roundtrip(source, directory):
     print("PASS", source.name)
 
 
+def check_shared_materials(session):
+    by_label = {}
+    for obj, level in zip(ge.lod_objects(session), session.header["levels"]):
+        mesh = obj.data
+        assert len(mesh.materials) == len(level["surfaces"])
+        first = 0
+        for slot, (label, count) in enumerate(level["surfaces"]):
+            material = mesh.materials[slot]
+            assert material == by_label.setdefault(label, material), (obj.name, label)
+            end = first + count // 3
+            assert all(p.material_index == slot for p in mesh.polygons[first:end])
+            first = end
+        assert first == len(mesh.polygons)
+    assert len(set(by_label.values())) == len(by_label)
+    return by_label
+
+
 def test_gem_lods(directory):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     path = directory / "Реактор.gem"
@@ -104,6 +121,8 @@ def test_gem_lods(directory):
     session = ge._session
     objects = ge.lod_objects(session)
     assert len(objects) == 4
+    shared = check_shared_materials(session)
+    assert len(bpy.data.materials) == len(shared) == 13
     assert all(o.name.endswith(f"_LOD{i}") for i, o in enumerate(objects))
     assert [o.hide_get() for o in objects] == [False, True, True, True]
     original = path.read_bytes()
@@ -140,6 +159,7 @@ def test_gem_lods(directory):
     assert bpy.ops.graphon.export_mesh() == {"FINISHED"}
     bpy.ops.wm.read_factory_settings(use_empty=True)
     reopened = ge.Session(path, EDITOR)
+    check_shared_materials(reopened)
     for i, obj in enumerate(ge.lod_objects(reopened)):
         assert (obj.data.vertices[0].co - expected[i]).length < 0.0001, i
         old = session.header["levels"][i]
@@ -163,7 +183,12 @@ def test_hidden_lod_topology(directory):
     path = directory / "Пропуск.gem"
     shutil.copyfile(MESHES / "Retro_Access_Pass.gem", path)
     original = level_buffers(path)
+    label = original[0][0]["surfaces"][0][0]
+    unrelated = bpy.data.materials.new(label)
     ge.start(path, EDITOR)
+    shared = check_shared_materials(ge._session)
+    assert unrelated != shared[label]
+    assert len(bpy.data.materials) == len(shared) + 1
     assert bpy.ops.graphon.show_lod(index=2) == {"FINISHED"}
     obj = bpy.context.object
     bpy.ops.object.mode_set(mode="EDIT")
@@ -180,9 +205,10 @@ def test_hidden_lod_topology(directory):
     after = level_buffers(path)
     assert len(after) == 3 and after[:2] == original[:2]
     assert after[2][0]["indices"] > original[2][0]["indices"]
-    assert len(after[2][0]["surfaces"]) == len(original[2][0]["surfaces"])
+    assert [s[0] for s in after[2][0]["surfaces"]] == [s[0] for s in original[2][0]["surfaces"]]
     bpy.ops.wm.read_factory_settings(use_empty=True)
     reopened = ge.Session(path, EDITOR)
+    check_shared_materials(reopened)
     mesh = ge.lod_objects(reopened)[2].data
     assert any(tuple(item.uv) == (0.25, 0.125) for item in mesh.uv_layers.active.data)
     assert abs(mesh.color_attributes["Color"].data[0].color[0] - 0.5) < 0.001

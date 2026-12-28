@@ -3,7 +3,7 @@
 bl_info = {
     "name": "GraphonEngine",
     "author": "GraphonEngine",
-    "version": (1, 1, 0),
+    "version": (1, 1, 1),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > GraphonEngine",
     "category": "Import-Export",
@@ -97,7 +97,20 @@ def blender_xyz(values):
     return values[:, [0, 2, 1]] * np.array([1, -1, 1], dtype=np.float32)
 
 
-def create_geometry(name, level, vertices, indices, shapes):
+def assign_surfaces(mesh, surfaces, materials):
+    # LODs may omit or reorder named surfaces. Only unnamed ones use the slot index.
+    slots = []
+    for i, (label, count) in enumerate(surfaces):
+        key = label or i
+        if key not in materials:
+            materials[key] = bpy.data.materials.new(label or f"Surface_{i}")
+        mesh.materials.append(materials[key])
+        slots.append(np.full(count // 3, i, dtype=np.int32))
+    if slots:
+        mesh.polygons.foreach_set("material_index", np.concatenate(slots))
+
+
+def create_geometry(name, vertices, indices, shapes):
     mesh = bpy.data.meshes.new(name)
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
@@ -115,13 +128,6 @@ def create_geometry(name, level, vertices, indices, shapes):
     mesh.uv_layers.new(name="UVMap").data.foreach_set("uv", uv.ravel())
     colors = mesh.color_attributes.new(name="Color", type="FLOAT_COLOR", domain="POINT")
     colors.data.foreach_set("color", vertices[:, 12:16].flatten())
-    slots = []
-    for i, (label, count) in enumerate(level["surfaces"]):
-        material = bpy.data.materials.new(label or f"Surface_{i}")
-        mesh.materials.append(material)
-        slots.append(np.full(count // 3, i, dtype=np.int32))
-    if slots:
-        mesh.polygons.foreach_set("material_index", np.concatenate(slots))
     if shapes:
         origin = mesh.attributes.new("ge_vertex", "INT", "POINT")
         origin.data.foreach_set("value", np.arange(len(vertices), dtype=np.int32))
@@ -216,6 +222,8 @@ def import_gem(session):
             if not h.get("levels"):
                 raise ValueError("Обновите graphon_app.exe для поддержки LOD")
             objects = []
+            # Keep unrelated materials in other Blender scenes independent.
+            materials = {}
             session.materials = []
             base = h["name"] or "Mesh"
             for i, level in enumerate(h["levels"]):
@@ -225,7 +233,8 @@ def import_gem(session):
                     name = stem.encode()[:58].decode(errors="ignore") + f"_LOD{i}"
                 vertices = np.fromfile(stream, "<f4", level["vertices"] * 16).reshape(-1, 16)
                 indices = np.fromfile(stream, "<u4", level["indices"])
-                obj = create_geometry(name, level, vertices, indices, h["shapes"] if i == 0 else [])
+                obj = create_geometry(name, vertices, indices, h["shapes"] if i == 0 else [])
+                assign_surfaces(obj.data, level["surfaces"], materials)
                 obj["graphon_lod"] = i
                 objects.append(obj)
                 session.materials.append([mat.name for mat in obj.data.materials])

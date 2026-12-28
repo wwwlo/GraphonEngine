@@ -127,22 +127,17 @@ settings:
       feedback: 0.35
       damping: 0.3
   fog:
+    global_enabled: true
     density: 0.02
     height_falloff: 0.48
     wind:
     - 0.0
-    - 0.0
+    - 0.2
     noise_scale: 0.05
     noise_strength: 1.0
     max_distance: 900.0
     sky_mode: full
     noise: textures/карты_Displacement.png
-    heightmap_offset:
-    - 0.0
-    - 0.0
-    heightmap_size:
-    - 100.0
-    - 100.0
     heightmap_height: 43.5
   ssao:
     enabled: false
@@ -215,8 +210,8 @@ settings:
     ground_albedo: 0.83
     clouds:
       mode: volumetric
-      coverage: 0.37
-      density: 0.57
+      coverage: 0.325
+      density: 0.41
       base_m: 2025.0
       thickness_m: 3901.0
       thickness_map_scale_m: 7140.0
@@ -1093,9 +1088,9 @@ nodes:
     - 100.01017
     - 1.3276224
     - -38.545086
-    rot_x: 0.016662842
-    rot_y: 0.000105510764
-    rot_z: 0.01266386
+    rot_x: 0.016662845
+    rot_y: 0.00010551079
+    rot_z: 0.012663863
   mesh:
     source:
       uid: 399668000712946540
@@ -1142,10 +1137,10 @@ nodes:
     - -26.004217
     rot_x: 0.03861041
     rot_y: 0.0012011467
-    rot_z: 0.06219124
+    rot_z: 0.062191248
     scale:
-    - 0.9999996
-    - 0.999998
+    - 0.9999995
+    - 0.9999979
     - 0.99999785
   mesh:
     source:
@@ -1367,8 +1362,8 @@ nodes:
     - 109.207214
     - 0.73517776
     - -22.25174
-    rot_x: 0.015247457
-    rot_y: 0.0006360247
+    rot_x: 0.015247456
+    rot_y: 0.00063602463
     rot_z: 0.08337719
   mesh:
     source:
@@ -2738,9 +2733,9 @@ nodes:
     - 117.89051
     - 1.3789537
     - -19.293173
-    rot_x: -0.00096544775
-    rot_y: -0.000004861591
-    rot_z: 0.010071077
+    rot_x: -0.00096544786
+    rot_y: -0.000004861592
+    rot_z: 0.010071078
   mesh:
     source:
       uid: 7184530572798422640
