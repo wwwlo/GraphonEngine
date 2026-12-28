@@ -624,3 +624,53 @@ fn unified_mip_editor_array_picker_assigns_only_true_ktx2_array() {
     assert!(world.textures.id_of(&key).is_none());
     assert!(!world.texture_registered(&fixture.key("two.ktx2")));
 }
+
+#[test]
+fn sg_picker_drag_checks_target_and_loads_only_the_dropped_key() {
+    use crate::content_browser::DragAsset;
+    let fixture = Fixture::new("drop");
+    fixture.png("selected.png");
+    fixture.png("other.png");
+    let key = fixture.key("selected.png");
+    for (target, accept) in [(Target::Environment, false), (Target::Color, true)] {
+        let mut world = World::new();
+        let h = Harness::new();
+        let rel = format!("{}/selected.png", fixture.name);
+        let mut path = String::new();
+        let mut draw = |ui: &mut egui::Ui| {
+            egui::DragAndDrop::set_payload(
+                ui.ctx(),
+                DragAsset {
+                    key: key.clone(),
+                    label: "selected.png".into(),
+                    rel: rel.clone(),
+                    kind: AssetKind::Texture,
+                },
+            );
+            pick_path(
+                ui,
+                egui::Id::new("sg_drop"),
+                &world,
+                &mut path,
+                target,
+                Options::optional("Select", "Clear"),
+            );
+        };
+        let frame = h.frame(vec![], &mut draw);
+        let pos = Harness::text(&frame, "Select").unwrap();
+        h.click(pos, &mut draw);
+        assert!(!texture_picker::is_open(&h.0));
+        assert_eq!(path, if accept { key.as_str() } else { "" });
+        assert!(!world.texture_registered(&key));
+        assert_eq!(loading(&h.0, &key), accept);
+        assert!(flush(&h.0, &mut world).is_empty());
+        assert_eq!(world.textures.id_of(&key).is_some(), accept);
+        assert!(!world.texture_registered(&fixture.key("other.png")));
+        if accept {
+            request_literal_texture(&h.0, &world, &key, true);
+            assert!(loading(&h.0, &key));
+            assert!(flush(&h.0, &mut world).is_empty());
+            assert!(world.textures_data.id_of(&key).is_some());
+        }
+    }
+}

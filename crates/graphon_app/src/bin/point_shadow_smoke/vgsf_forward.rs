@@ -43,6 +43,7 @@ fn graph(kinds: [K; 3], uid: u64) -> SgFrameGraph {
         graph: g,
         params_key: uid,
         params_page: [0.0; SG_PARAMS_PAGE_FLOATS],
+        params_storage_rows: None,
         statics: Default::default(),
         identity_hash: uid,
         code: None,

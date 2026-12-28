@@ -268,7 +268,8 @@ fn glass_probe_consts_from_settings() {
 /// settings must deserialize to their defaults instead of disabling probes.
 #[test]
 fn legacy_glass_probe_settings_get_safe_defaults() {
-    let probe: crate::shader_graph::SgProbe = serde_yaml_ng::from_str("steps: 16\nstep0: 0.12\nmax_t: 30.72\n").unwrap();
+    let probe: crate::shader_graph::SgProbe =
+        serde_yaml_ng::from_str("steps: 16\nstep0: 0.12\nmax_t: 30.72\n").unwrap();
     assert_eq!(probe, crate::shader_graph::SgProbe::default());
 }
 
@@ -346,7 +347,14 @@ fn screen_probe_node_emits_and_gated() {
 fn screen_probe_raw_hit_distance_round_trip() {
     let g = glass_graph_for(
         vec![
-            n(1, 0.0, 0.0, SgNodeKind::ScreenProbe { mode: crate::shader_graph::SgProbeMode::Refract }),
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::ScreenProbe {
+                    mode: crate::shader_graph::SgProbeMode::Refract,
+                },
+            ),
             n(2, 0.0, 0.0, SgNodeKind::Multiply),
             n(3, 0.0, 0.0, SgNodeKind::GlassOutput),
         ],
@@ -358,8 +366,16 @@ fn screen_probe_raw_hit_distance_round_trip() {
     assert!(src.contains("let sg1_2 = glass_probe_hit(sg1_hit);"));
     assert!(src.contains("let sg1_3 = glass_probe_distance(sg1_hit, p_view);"));
     let back = crate::shader_graph_import::wgsl_to_graph(&src).unwrap();
-    assert!(back.edges.iter().any(|e| e.from_node == 1 && e.from_port == 2 && e.to_node == 2));
-    assert!(back.edges.iter().any(|e| e.from_node == 1 && e.from_port == 3 && e.to_node == 2));
+    assert!(
+        back.edges
+            .iter()
+            .any(|e| e.from_node == 1 && e.from_port == 2 && e.to_node == 2)
+    );
+    assert!(
+        back.edges
+            .iter()
+            .any(|e| e.from_node == 1 && e.from_port == 3 && e.to_node == 2)
+    );
 }
 
 /// DepthFade: эмиссия — smoothstep по разнице линейных глубин (сцена в
@@ -560,6 +576,53 @@ fn water_gsg_asset_codegen_validates() {
     // Волнистая вершина: смещение позиции/нормали прибавляются к vs_*.
     assert!(src.contains("vs_pos = vs_pos + sg30_0;"));
     assert!(src.contains("vs_nrm = vs_nrm + sg31_0;"));
+}
+
+/// The optional detail material has its own full SG8 page; it must not
+/// regress to sampling linear normal maps through the old RGBA atlas.
+#[test]
+fn water_detail_asset_uses_typed_normals_and_front_only_foam() {
+    let mut g = ShaderGraph::from_gsg_str(include_str!(
+        "../../../../../assets/shader_graphs/water_detail.gsg"
+    ))
+    .unwrap();
+    assert_eq!(g.kind, SgKind::Glass);
+    assert_eq!(g.params.len(), MAX_SG_PARAMS);
+    let mut paths = Vec::new();
+    let missing = super::super::params::bake_texture_refs(&mut g, &mut |path, role| {
+        assert_eq!(role, SgTextureObj::MaterialData);
+        paths.push(path.to_owned());
+        Some((6 + paths.len() as u32, Some(77)))
+    });
+    assert!(missing.is_empty());
+    assert_eq!(
+        paths,
+        ["textures/water_Normal.png", "textures/water_02_Normal.png"]
+    );
+    let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    for (node, id, uv) in [(202, 7, 200), (203, 8, 201)] {
+        let line = src
+            .lines()
+            .find(|line| line.contains(&format!("let sg{node}_0 =")))
+            .unwrap();
+        assert!(
+            line.contains(&format!("SgTexture2DRef({id}u, 1u, 77u, 0u)")),
+            "{line}"
+        );
+        assert!(
+            line.contains("sg_resource_sample") && line.contains(&format!("sg{uv}_0")),
+            "{line}"
+        );
+    }
+    assert!(src.contains("glass_dielectric_fresnel(unit_rd, sg211_0, ior, exiting)"));
+    assert!(src.contains("glass_refract(unit_rd, sg211_0, ior, exiting)"));
+    assert!(src.contains("reflect(unit_rd, sg211_0)"));
+    // The top foam weight includes actual front-facing state, so no leaking
+    // white color/alpha on backfaces inside the medium.
+    assert!(src.contains("let sg234_0 = (sg216_0 * sg86_0);"));
+    assert!(src.contains("let sg_glass_color = sg218_0;"));
+    assert!(src.contains("let sg_glass_alpha = sg222_0;"));
 }
 
 /// Гейт элизии прелюдии стекла: спан вырезается, только если блок графа

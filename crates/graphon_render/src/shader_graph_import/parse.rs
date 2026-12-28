@@ -787,7 +787,7 @@ impl BlockParse {
             if let Some(node) = self.nodes.iter_mut().find(|(nid, _, _)| *nid == id) {
                 if std::mem::discriminant(&node.1) != std::mem::discriminant(&m.kind) {
                     return Err(SgImportError::Inconsistent {
-                        reason: format!("узел {id} уже разобран другим видом"),
+                        reason: format!("узел {id} уже разобран другим видом: old={:?}; new={:?}; expression={}", node.1, m.kind, rhs.render()),
                     });
                 }
             } else {
@@ -819,7 +819,7 @@ impl BlockParse {
                                     != std::mem::discriminant(&m.kind)
                                 {
                                     return Err(SgImportError::Inconsistent {
-                                        reason: format!("узел {id} уже разобран другим видом"),
+                                        reason: format!("узел {id} уже разобран другим видом: old={:?}; new={:?}; expression={}", node.1, m.kind, rhs.render()),
                                     });
                                 }
                             } else {
@@ -873,7 +873,12 @@ impl BlockParse {
             // Уже есть (второй выход той же ноды): вид обязан совпасть.
             if std::mem::discriminant(&node.1) != std::mem::discriminant(&m.kind) {
                 return Err(SgImportError::Inconsistent {
-                    reason: format!("узел {id} уже разобран другим видом"),
+                    reason: format!(
+                        "узел {id} уже разобран другим видом: old={:?}; new={:?}; expression={}",
+                        node.1,
+                        m.kind,
+                        rhs.render()
+                    ),
                 });
             }
         } else {

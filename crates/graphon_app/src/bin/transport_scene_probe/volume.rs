@@ -78,6 +78,7 @@ pub(super) fn configure(s: &mut RenderSnapshot, change: &str, frame: u32, pivot:
         graph: g,
         params_key: 0,
         params_page: [0.; graphon_render::shader_graph::SG_PARAMS_PAGE_FLOATS],
+        params_storage_rows: None,
         statics: Default::default(),
         identity_hash: uid,
         code: None,

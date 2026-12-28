@@ -16,6 +16,10 @@ mod catalog;
 mod codegen;
 mod migration;
 mod model;
+mod parameter_arena;
+mod parameter_gpu;
+mod parameter_material;
+mod parameter_runtime;
 mod params;
 mod repeat;
 mod sample_image;
@@ -29,6 +33,10 @@ pub use migration::{
     MigrationReport,
 };
 pub use model::*;
+pub use parameter_arena::*;
+pub use parameter_gpu::*;
+pub use parameter_material::*;
+pub use parameter_runtime::*;
 pub use params::*;
 pub use repeat::{expand_repeat_cores, lower_repeats, prepare_graph};
 pub use sample_image::SgSampleView;

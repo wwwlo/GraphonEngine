@@ -25,6 +25,7 @@ fn color_graph(color: [f32; 3], revision: u64) -> SkySource {
         uid: 421,
         graph,
         params_page,
+        params_storage_rows: None,
         params_key,
         statics: Default::default(),
         identity_hash: revision,

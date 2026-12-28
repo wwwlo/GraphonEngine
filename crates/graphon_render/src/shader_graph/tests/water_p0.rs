@@ -37,62 +37,125 @@ fn water_p0_gpu() {
     let adapter =
         block_on(instance.request_adapter(&RequestAdapterOptions::default())).expect("GPU adapter");
     eprintln!("Water P0 GPU: {:?}", adapter.get_info());
+    // Match the editor's bounded native pool budget, not the adapter's
+    // theoretical maximum: each fixed slot emits separate sampling cases.
+    let limits = graphon_gfx::desktop_limits(&adapter);
+    eprintln!(
+        "Water P0 sampled textures: adapter={} requested={}",
+        adapter.limits().max_sampled_textures_per_shader_stage,
+        limits.max_sampled_textures_per_shader_stage
+    );
     let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor {
         required_features: Features::empty(),
-        required_limits: adapter.limits(),
+        required_limits: limits,
         ..Default::default()
     }))
     .expect("GPU device");
+    eprintln!(
+        "Water P0 native pool slots={}",
+        crate::resources::texture_descriptor_table::native_pool_slots(&device)
+    );
     let scope = device.push_error_scope(ErrorFilter::Validation);
 
-    let graph = ShaderGraph::from_gsg_str(include_str!(
-        "../../../../../assets/shader_graphs/water.gsg"
-    ))
-    .unwrap();
-    let generated = fragment_source(GLASS_WGSL, Some(&graph)).unwrap();
-    let water = device.create_shader_module(ShaderModuleDescriptor {
-        label: Some("production water.gsg"),
-        source: ShaderSource::Wgsl(crate::resources::ray_material_source(
+    for (label, text) in [
+        (
+            "water.gsg",
+            include_str!("../../../../../assets/shader_graphs/water.gsg"),
+        ),
+        (
+            "water_detail.gsg",
+            include_str!("../../../../../assets/shader_graphs/water_detail.gsg"),
+        ),
+    ] {
+        eprintln!("{label}: graph lowering start");
+        let started = std::time::Instant::now();
+        let mut graph = ShaderGraph::from_gsg_str(text).unwrap();
+        // Bake both typed Data handles before compiling the real variation;
+        // unresolved authoring paths would only exercise the neutral fallback.
+        let missing = super::super::params::bake_texture_refs(&mut graph, &mut |path, role| {
+            assert_eq!(role, SgTextureObj::MaterialData);
+            match path {
+                "textures/water_Normal.png" => Some((21, Some(11))),
+                "textures/water_02_Normal.png" => Some((22, Some(12))),
+                _ => None,
+            }
+        });
+        assert!(missing.is_empty(), "{label}: {missing:?}");
+        let generated = fragment_source(GLASS_WGSL, Some(&graph)).unwrap();
+        eprintln!("{label}: graph lowering {:?}", started.elapsed());
+        let started = std::time::Instant::now();
+        let native_source = crate::resources::ray_material_source(
             &device,
             crate::resources::resolve_imports(&generated),
-        ).into()),
-    });
-    let attributes = vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
-    let _water_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-        label: Some("production water graph pipeline"),
-        layout: None,
-        vertex: VertexState {
-            module: &water,
-            entry_point: Some("vs_glass"),
-            compilation_options: Default::default(),
-            buffers: &[Some(VertexBufferLayout {
-                array_stride: 32,
-                step_mode: VertexStepMode::Vertex,
-                attributes: &attributes,
-            })],
-        },
-        fragment: Some(FragmentState {
-            module: &water,
-            entry_point: Some("fs_glass"),
-            compilation_options: Default::default(),
-            targets: &[Some(ColorTargetState {
-                format: TextureFormat::Rgba16Float,
-                blend: Some(BlendState::ALPHA_BLENDING),
-                write_mask: ColorWrites::ALL,
-            })],
-        }),
-        primitive: PrimitiveState::default(),
-        depth_stencil: Some(DepthStencilState {
-            format: TextureFormat::Depth32Float,
-            depth_write_enabled: Some(false),
-            depth_compare: Some(CompareFunction::Less),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: MultisampleState::default(),
-        multiview_mask: None,
-        cache: None,
-    });
+        );
+        let checked_calls: usize = [
+            "graphon_checked_sample_grad(",
+            "graphon_checked_sample_level(",
+        ]
+        .iter()
+        .map(|name| {
+            native_source
+                .matches(*name)
+                .count()
+                .saturating_sub(native_source.matches(&format!("fn {name}")).count())
+        })
+        .sum();
+        eprintln!(
+            "{label}: material lowering {:?}, source {} bytes, {} checked sample calls",
+            started.elapsed(),
+            native_source.len(),
+            checked_calls
+        );
+        if label == "water_detail.gsg" {
+            assert!(checked_calls >= 2, "native lowering omitted detail samples");
+        }
+        eprintln!("{label}: create_shader_module start");
+        let started = std::time::Instant::now();
+        let water = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some(label),
+            source: ShaderSource::Wgsl(native_source.into()),
+        });
+        eprintln!("{label}: create_shader_module {:?}", started.elapsed());
+        eprintln!("{label}: create_render_pipeline start");
+        let started = std::time::Instant::now();
+        let attributes = vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
+        let _water_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some(label),
+            layout: None,
+            vertex: VertexState {
+                module: &water,
+                entry_point: Some("vs_glass"),
+                compilation_options: Default::default(),
+                buffers: &[Some(VertexBufferLayout {
+                    array_stride: 32,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &attributes,
+                })],
+            },
+            fragment: Some(FragmentState {
+                module: &water,
+                entry_point: Some("fs_glass"),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format: TextureFormat::Rgba16Float,
+                    blend: Some(BlendState::ALPHA_BLENDING),
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        eprintln!("{label}: create_render_pipeline {:?}", started.elapsed());
+    }
 
     let depth = device.create_texture(&TextureDescriptor {
         label: Some("water optical depth fixture"),
@@ -153,7 +216,11 @@ fn water_p0_gpu() {
         cache: None,
     });
     let helpers = section(GLASS_WGSL, "fn dielectric_refract(", "// Фолбэк промаха");
-    let probe_helpers = section(GLASS_WGSL, "fn glass_probe_hit(", "// Capture the first executed probe");
+    let probe_helpers = section(
+        GLASS_WGSL,
+        "fn glass_probe_hit(",
+        "// Capture the first executed probe",
+    );
     let reconstruction = section(
         COMMON_WGSL,
         "fn linear_depth(",

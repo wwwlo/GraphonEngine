@@ -6753,6 +6753,15 @@ mod palette_guard {
 
     #[test]
     fn retired_texture_palette_and_canvas_menu_visibility_guard() {
+        texture_palette_and_canvas_menu_visibility_guard(SgKind::Surface);
+    }
+
+    #[test]
+    fn glass_texture_palette_and_canvas_menu_visibility_guard() {
+        texture_palette_and_canvas_menu_visibility_guard(SgKind::Glass);
+    }
+
+    fn texture_palette_and_canvas_menu_visibility_guard(host: SgKind) {
         use egui::{pos2, Event, Modifiers, PointerButton};
         use graphon_render::shader_graph::SgTextureObj;
         let legacy = SgNodeKind::ConstantTexture {
@@ -6792,7 +6801,11 @@ mod palette_guard {
                 session.shader_editor_open = true;
                 session.shader_editor_docked = docked;
                 session.shader_editing = Some(String::new());
-                let graph = ShaderGraph::new_surface("Retired nodes");
+                let mut graph = ShaderGraph::new_surface("Texture nodes");
+                if host == SgKind::Glass {
+                    graph.kind = host;
+                    graph.nodes[0].kind = SgNodeKind::GlassOutput;
+                }
                 session.shader_panel.load_from(graph.clone(), "");
                 session.shader_panel.details_open = false;
                 session.shader_panel.blackboard_open = false;
@@ -6818,8 +6831,9 @@ mod palette_guard {
                     "typed favorite docked={docked} zoom={zoom}"
                 );
                 assert!(
-                    visible_row(&shapes, legacy.title().as_ref()).is_none(),
-                    "retired favorite docked={docked} zoom={zoom}"
+                    visible_row(&shapes, legacy.title().as_ref()).is_some()
+                        == (host == SgKind::Glass),
+                    "legacy favorite host={host:?} docked={docked} zoom={zoom}"
                 );
                 // A substring keeps the search TextEdit shape distinct from the
                 // node button label; the hit probe must never click the TextEdit.
@@ -6877,8 +6891,9 @@ mod palette_guard {
                     "typed context favorite"
                 );
                 assert!(
-                    visible_row(&shapes, legacy.title().as_ref()).is_none(),
-                    "retired context favorite"
+                    visible_row(&shapes, legacy.title().as_ref()).is_some()
+                        == (host == SgKind::Glass),
+                    "legacy context favorite host={host:?}"
                 );
                 frame(&mut session, vec![Event::Text("2D (ассет)".into())]);
                 let shapes = frame(&mut session, vec![]);
@@ -8175,6 +8190,128 @@ fn glass_material_editor_controls_visible_dock_and_float() {
                     labels.iter().any(|text: &String| text.contains(label)),
                     "float={floating} zoom={zoom}: {label}: {labels:?}"
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn texture_details_use_asset_picker_without_raw_path_field() {
+    let cases = [
+        (
+            SgNodeKind::ConstantTexture {
+                path: "assets/textures/Tile/Albedo_00001_.png".into(),
+                clamp: false,
+                mip: Default::default(),
+                sampler: None,
+                ty: Default::default(),
+                space: Default::default(),
+            },
+            "Текстура",
+            "Albedo_00001_.png",
+        ),
+        (
+            SgNodeKind::TriplanarTexture {
+                path: "assets/textures/Tile/Concrete.png".into(),
+                clamp: false,
+                mip: Default::default(),
+                sampler: None,
+            },
+            "Текстура",
+            "Concrete.png",
+        ),
+        (
+            SgNodeKind::SampleCubemap {
+                path: "assets/textures/HDRI/studio.hdr".into(),
+            },
+            "Окружение",
+            "studio.hdr",
+        ),
+    ];
+
+    for (kind, label, file_name) in cases {
+        for zoom in [1.0, 2.0] {
+            for floating in [false, true] {
+                let mut world = crate::world::World::new();
+                let mut panel = PanelState::default();
+                let id = panel
+                    .snarl
+                    .insert_node(egui::Pos2::ZERO, SgNode::new(1, [0.0; 2], kind.clone()));
+                panel.selected = vec![id.0];
+                let ctx = egui::Context::default();
+                ctx.set_zoom_factor(zoom);
+                let mut visible = Vec::new();
+                let mut changed = false;
+                for _ in 0..4 {
+                    let raw = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1500.0, 1000.0),
+                        )),
+                        ..Default::default()
+                    };
+                    let mut out = ctx.run_ui(raw, |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            let body = |ui: &mut egui::Ui| {
+                                ui.set_width(crate::sg_details::DETAILS_WIDTH);
+                                crate::sg_details::details_ui(
+                                    ui,
+                                    &mut world,
+                                    &mut panel,
+                                    &mut changed,
+                                );
+                            };
+                            if floating {
+                                crate::editor::floating_window_ui(
+                                    &SHADER_SPEC,
+                                    ui,
+                                    true,
+                                    false,
+                                    "Шейдер-граф",
+                                    Some([30.0, 30.0, 920.0, 700.0]),
+                                    body,
+                                );
+                            } else {
+                                crate::editor::docked_window_ui_with_saved_size(
+                                    &SHADER_SPEC,
+                                    ui,
+                                    true,
+                                    true,
+                                    Some(700.0),
+                                    body,
+                                );
+                            }
+                        });
+                    });
+                    out.textures_delta.clear();
+                    visible = out
+                        .shapes
+                        .iter()
+                        .filter_map(|s| match &s.shape {
+                            egui::epaint::Shape::Text(t) => {
+                                let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                                s.clip_rect
+                                    .expand(0.5)
+                                    .contains_rect(rect)
+                                    .then(|| t.galley.job.text.clone())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                }
+                assert!(!changed);
+                for expected in [label, file_name] {
+                    assert!(
+                        visible.iter().any(|text| text == expected),
+                        "{zoom}x float={floating}: {expected}: {visible:?}"
+                    );
+                }
+                for retired in ["Путь", "Из библиотеки", "Из реестра"] {
+                    assert!(
+                        !visible.iter().any(|text| text == retired),
+                        "{retired}: {visible:?}"
+                    );
+                }
             }
         }
     }

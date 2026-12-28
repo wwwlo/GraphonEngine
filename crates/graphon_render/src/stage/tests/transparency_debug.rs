@@ -139,6 +139,7 @@ pub(super) fn graph(id: u64, text: &str) -> SgFrameGraph {
         graph,
         params_key: 0,
         params_page,
+        params_storage_rows: None,
         statics: Default::default(),
         identity_hash: id,
         code: None,

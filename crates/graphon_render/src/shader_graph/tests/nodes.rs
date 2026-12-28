@@ -2579,6 +2579,40 @@ edges:
 }
 
 #[test]
+fn glass_accepts_checked_texture_2d_but_rejects_array_view() {
+    let mut g = sample_texture_with_object(
+        "kind: texture-asset-2d, path: textures/map.ktx2, role: material-data",
+        "default",
+    );
+    g.kind = SgKind::Glass;
+    g.nodes.iter_mut().find(|n| n.id == 1).unwrap().kind = SgNodeKind::GlassOutput;
+    g.nodes.iter_mut().find(|n| n.id == 3).unwrap().kind = SgNodeKind::TextureAssetParameter {
+        name: "Map".into(),
+        legacy_clamp: Some(true),
+    };
+    let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
+    let line = src.lines().find(|l| l.contains("let sg2_0 =")).unwrap();
+    assert!(line.contains("sg_resource_sample_level(sg_resource_parameter(sg_params.data[0], false), material_sampler_clamp,"), "{line}");
+    validate_wgsl(&src).unwrap();
+
+    g.nodes.iter_mut().find(|n| n.id == 2).unwrap().kind = SgNodeKind::SampleTextureArray {
+        mip: SgMipMode::Lod,
+    };
+    g.nodes.iter_mut().find(|n| n.id == 3).unwrap().kind =
+        SgNodeKind::TextureArrayParameter { name: "Map".into() };
+    g.edges
+        .iter_mut()
+        .find(|edge| edge.to_node == 2)
+        .unwrap()
+        .to_port = 0;
+    let err = fragment_source(GLASS_WGSL, Some(&g)).unwrap_err();
+    assert!(
+        matches!(&err, SgError::NodeKindForbidden { node: 2 | 3, reason } if reason.contains("Texture2DArray")),
+        "{err:?}"
+    );
+}
+
+#[test]
 fn triplanar_texture_input_overrides_legacy_path_and_uses_typed_roles() {
     for (mip, helper, port) in [
         (SgMipMode::Standard, "sg_triplanar", 5),

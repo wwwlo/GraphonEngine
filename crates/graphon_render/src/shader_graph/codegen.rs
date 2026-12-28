@@ -176,6 +176,59 @@ fn coerce_vector(expr: &str, from: SgType, to: SgType) -> String {
     }
 }
 
+/// GPU Storage mode is opt-in until the renderer migrates its bind layouts.
+/// The layout binds two read-only storage buffers in the specified group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SgStorageParameterBindings {
+    pub group: u32,
+    pub arena_binding: u32,
+    pub material_binding: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SgParameterAccess {
+    Legacy,
+    Storage(SgStorageParameterBindings),
+}
+
+/// Opt-in codegen entry point for GPU-resident Shader Graph parameters.
+/// MaterialId is read from Object.params5.w. Surface/Glass only: other
+/// shader classes need a different material-id transport contract.
+/// This only generates WGSL; the caller must supply matching GPU bindings.
+pub fn fragment_source_storage_with(
+    base: &str,
+    graph: &ShaderGraph,
+    statics: &BTreeMap<String, SgParamValue>,
+    fns: &dyn SgFnSource,
+    custom: &SgCustomParams,
+    bindings: SgStorageParameterBindings,
+) -> Result<String, SgError> {
+    if !matches!(graph.kind, SgKind::Surface | SgKind::Glass) {
+        return Err(SgError::BadParams {
+            reason: format!("GPU storage codegen not supported for {:?} yet", graph.kind),
+        });
+    }
+    if bindings.arena_binding == bindings.material_binding {
+        return Err(SgError::BadParams {
+            reason: "GPU parameter arena and material table bindings must differ".into(),
+        });
+    }
+    generate_fragment_mode(
+        base,
+        graph,
+        statics,
+        false,
+        fns,
+        custom,
+        false,
+        bindings.group,
+        false,
+        None,
+        false,
+        SgParameterAccess::Storage(bindings),
+    )
+}
+
 /// Полный исходник фрагментного модуля: базовый текст mesh.wgsl с заменённым
 /// блоком поверхности. `None` — источник без изменений (быстрый путь).
 /// Статические параметры — по дефолтам, без кастомных параметров и функций
@@ -884,6 +937,7 @@ struct CgEnv<'a> {
     /// Теневой вариант: ScreenPosition/DepthFade используют отдельный
     /// varying позиции в основной камере, а не @builtin(position) атласа.
     shadow: bool,
+    param_access: SgParameterAccess,
 }
 
 // Logical material references are plain values, unlike WGSL image handles.
@@ -924,6 +978,7 @@ fn fn_def(
         env.custom,
         host,
         None,
+        env.param_access,
     )?
     .with_shadow_context(env.shadow);
     let out_id = ctx.output_id;
@@ -1133,6 +1188,7 @@ pub(crate) fn vertex_compute_source(
         fn_surface_frame: &plan.surface_frame,
         custom,
         shadow: false,
+        param_access: SgParameterAccess::Legacy,
     };
     let block = vertex_block(graph, false, &env)?;
     source.push('\n');
@@ -1182,6 +1238,35 @@ fn generate_fragment(
     fns: &dyn SgFnSource,
     custom: &SgCustomParams,
     shadow: bool,
+    group: u32,
+    screen_indirect_late: bool,
+    material_pass_layout: Option<&crate::material_pass::MaterialPassLayout>,
+    forward_screen_late: bool,
+) -> Result<String, SgError> {
+    generate_fragment_mode(
+        base,
+        graph,
+        statics,
+        inline_consts,
+        fns,
+        custom,
+        shadow,
+        group,
+        screen_indirect_late,
+        material_pass_layout,
+        forward_screen_late,
+        SgParameterAccess::Legacy,
+    )
+}
+
+fn generate_fragment_mode(
+    base: &str,
+    graph: &ShaderGraph,
+    statics: &BTreeMap<String, SgParamValue>,
+    inline_consts: bool,
+    fns: &dyn SgFnSource,
+    custom: &SgCustomParams,
+    shadow: bool,
     // Индекс биндинг-группы графовых ресурсов (sg_params/кастомные буферы/
     // пресеты/атлас теней/env). 1 — классика (geometry_sg сразу за frame),
     // 2 — forward-путь (между frame и geometry_sg влезает световой набор
@@ -1194,6 +1279,7 @@ fn generate_fragment(
     // классы; Some — шаблон material_pass.wgsl и динамический output.
     material_pass_layout: Option<&crate::material_pass::MaterialPassLayout>,
     forward_screen_late: bool,
+    param_access: SgParameterAccess,
 ) -> Result<String, SgError> {
     if graph.kind == SgKind::Decal {
         let function = decal_graph_function(graph, statics, fns, 1, inline_consts)?;
@@ -1227,6 +1313,7 @@ fn generate_fragment(
         fn_surface_frame: &plan.surface_frame,
         custom,
         shadow,
+        param_access,
     };
     let mut fn_defs = String::new();
     for (fname, uid, path) in &plan.order {
@@ -1435,7 +1522,7 @@ vs_nrm = sg_shared.normal;
         let extra_line = format!("    {SG_VSOUT_EXTRA}\n");
         out = out.replace(&extra_line, &fields);
         let init_line = format!("    {SG_VSOUT_INIT}\n");
-        match varying_init_block(graph, statics, inline_consts, custom)? {
+        match varying_init_block(graph, statics, inline_consts, custom, param_access)? {
             Some(init) => {
                 out = out.replace(&init_line, &init);
             }
@@ -1453,7 +1540,15 @@ vs_nrm = sg_shared.normal;
     // декларация дописывается сверху. Графы без Param*-нод и констант
     // декларации не получают (биндинг не нужен).
     if graph.params_use() {
-        out.insert_str(0, &sg_params_decls(graph.kind, group));
+        let decls = match param_access {
+            SgParameterAccess::Legacy => sg_params_decls(graph.kind, group),
+            SgParameterAccess::Storage(bindings) => super::sg_storage_parameter_decls(
+                bindings.group,
+                bindings.arena_binding,
+                bindings.material_binding,
+            ),
+        };
+        out.insert_str(0, &decls);
     }
     // Константы графа (SG22e): объявления уровня модуля — чтения NamedConst
     // в блоке ссылаются на имена. Как sg_params: граф без констант шапки
@@ -2021,6 +2116,7 @@ fn surface_block_mode(
         env.custom,
         graph.kind,
         prune_ports.as_deref(),
+        env.param_access,
     )?;
     let ctx = match material_pass_layout {
         Some(layout) => ctx.with_material_pass_layout(layout),
@@ -2108,6 +2204,7 @@ pub(crate) fn decal_graph_function(
         fn_surface_frame: &plan.surface_frame,
         custom: &custom,
         shadow: false,
+        param_access: SgParameterAccess::Legacy,
     };
     let mut source = String::new();
     for (name, uid, path) in &plan.order {
@@ -2313,10 +2410,20 @@ fn probe_consts(graph: &ShaderGraph) -> String {
     // регенерация обязана совпадать бит-в-бит (verify импортёра).
     format!(
         "// Константы пробы экрана (SG50): подставлено кодогеном из настроек графа.\nconst SG_PROBE_STEPS: u32 = {}u;\nconst SG_PROBE_STEP0: f32 = {};\nconst SG_PROBE_MAX_T: f32 = {};\nconst SG_PROBE_REFINE_STEPS: u32 = {}u;\nconst SG_PROBE_DEPTH_BIAS: f32 = {};\nconst SG_PROBE_REFLECTION_MISS: vec3f = vec3f({}, {}, {});\nconst SG_PROBE_REFRACTION_MISS: vec3f = vec3f({}, {}, {});\nconst SG_PROBE_REFLECTION_SKY: bool = {};\nconst SG_PROBE_REFRACTION_SKY: bool = {};\nconst SG_PROBE_DEBUG: u32 = {}u;\n",
-        p.steps, p.step0, p.max_t, p.refine_steps, p.depth_bias,
-        p.reflection_miss_color[0], p.reflection_miss_color[1], p.reflection_miss_color[2],
-        p.refraction_miss_color[0], p.refraction_miss_color[1], p.refraction_miss_color[2],
-        p.reflection_miss_sky, p.refraction_miss_sky, p.debug_view as u32
+        p.steps,
+        p.step0,
+        p.max_t,
+        p.refine_steps,
+        p.depth_bias,
+        p.reflection_miss_color[0],
+        p.reflection_miss_color[1],
+        p.reflection_miss_color[2],
+        p.refraction_miss_color[0],
+        p.refraction_miss_color[1],
+        p.refraction_miss_color[2],
+        p.reflection_miss_sky,
+        p.refraction_miss_sky,
+        p.debug_view as u32
     )
 }
 
@@ -2364,6 +2471,7 @@ fn vertex_block(
         env.custom,
         graph.kind,
         None,
+        env.param_access,
     )?
     .with_shadow_context(env.shadow);
     // У glass-вершины нет vs_tan/in.color — ноды, читающие отсутствующие
@@ -2662,6 +2770,8 @@ struct Codegen<'g> {
     /// из in.camera_pos, а не builtin-позицию текущего shadow target.
     shadow: bool,
     output_id: u64,
+    param_access: SgParameterAccess,
+    storage_layout: Option<super::SgParameterLayout>,
 }
 
 /// Мёртвые входы переключателей (SG11b/SG27d): StaticSwitch — одна из двух
@@ -2817,6 +2927,7 @@ fn varying_init_block(
     statics: &BTreeMap<String, SgParamValue>,
     inline_consts: bool,
     custom: &SgCustomParams,
+    param_access: SgParameterAccess,
 ) -> Result<Option<String>, SgError> {
     let graph = &crate::shader_graph::prepare_graph(graph)?;
     let outs: Vec<&SgNode> = graph
@@ -2833,7 +2944,7 @@ fn varying_init_block(
             reason: "кастомные интерполяторы доступны только surface/MaterialPass-графам".into(),
         });
     }
-    let ctx = Codegen::new_vertex_multi(graph, statics, inline_consts, custom)?;
+    let ctx = Codegen::new_vertex_multi(graph, statics, inline_consts, custom, param_access)?;
     let mut lines = emit_body(
         &ctx,
         graph,
@@ -2883,6 +2994,7 @@ impl<'g> Codegen<'g> {
             custom,
             graph.kind,
             None,
+            SgParameterAccess::Legacy,
         )
     }
 
@@ -2902,9 +3014,10 @@ impl<'g> Codegen<'g> {
         custom: &'g SgCustomParams,
         host: SgKind,
         prune_ports: Option<&[u32]>,
+        param_access: SgParameterAccess,
     ) -> Result<Self, SgError> {
         let nodes: BTreeMap<u64, &SgNode> = graph.nodes.iter().map(|n| (n.id, n)).collect();
-        let (params, statics) = Self::build_param_tables(graph, statics_checked)?;
+        let (params, statics) = Self::build_param_tables(graph, statics_checked, param_access)?;
         let output_id = Self::find_output(graph, stage)?;
         let incoming = graph.incoming();
         let reachable =
@@ -2929,6 +3042,7 @@ impl<'g> Codegen<'g> {
             custom,
             inline_consts,
             host,
+            param_access,
         )
     }
 
@@ -2959,9 +3073,10 @@ impl<'g> Codegen<'g> {
         statics_checked: &BTreeMap<String, SgParamValue>,
         inline_consts: bool,
         custom: &'g SgCustomParams,
+        param_access: SgParameterAccess,
     ) -> Result<Self, SgError> {
         let nodes: BTreeMap<u64, &SgNode> = graph.nodes.iter().map(|n| (n.id, n)).collect();
-        let (params, statics_map) = Self::build_param_tables(graph, statics_checked)?;
+        let (params, statics_map) = Self::build_param_tables(graph, statics_checked, param_access)?;
         let roots: Vec<u64> = nodes
             .values()
             .filter(|n| {
@@ -3012,6 +3127,7 @@ impl<'g> Codegen<'g> {
             custom,
             inline_consts,
             graph.kind,
+            param_access,
         )
     }
 
@@ -3036,9 +3152,20 @@ impl<'g> Codegen<'g> {
         custom: &'g SgCustomParams,
         inline_consts: bool,
         host: SgKind,
+        param_access: SgParameterAccess,
     ) -> Result<Self, SgError> {
         // Константы в странице (SG17a): строки после параметров и трансформов
         // текстур, порядок — по возрастанию id ([`ShaderGraph::buffered_consts`]).
+        let storage_layout = match param_access {
+            SgParameterAccess::Legacy => None,
+            SgParameterAccess::Storage(_) => Some(
+                super::SgParameterLayout::compile(graph)
+                    .map_err(|reason| SgError::BadParams { reason })?,
+            ),
+        };
+        let const_base = storage_layout
+            .as_ref()
+            .map_or(SG_CONST_BASE, |layout| layout.const_offset as usize);
         let consts: HashMap<u64, (usize, &'static str)> = if inline_consts {
             HashMap::new()
         } else {
@@ -3046,7 +3173,7 @@ impl<'g> Codegen<'g> {
                 .buffered_consts()
                 .into_iter()
                 .enumerate()
-                .map(|(i, (id, suffix, _))| (id, (SG_CONST_BASE + i, suffix)))
+                .map(|(i, (id, suffix, _))| (id, (const_base + i, suffix)))
                 .collect()
         };
 
@@ -3101,6 +3228,8 @@ impl<'g> Codegen<'g> {
             material_pass_layout: None,
             shadow: false,
             output_id,
+            param_access,
+            storage_layout,
         };
         cg.validate_branches()?;
         Ok(cg)
@@ -3112,6 +3241,7 @@ impl<'g> Codegen<'g> {
     fn build_param_tables(
         graph: &'g ShaderGraph,
         statics_checked: &BTreeMap<String, SgParamValue>,
+        param_access: SgParameterAccess,
     ) -> Result<(Vec<(&'g str, SgParamType, u32)>, BTreeMap<String, f32>), SgError> {
         // Массивы (42f): валидация декларации — 2..=8 элементов, только у
         // Scalar-дефолта, не статическим (статические вне страницы).
@@ -3147,7 +3277,7 @@ impl<'g> Codegen<'g> {
             .collect();
         params.sort_by(|a, b| a.0.cmp(b.0));
         let total_rows: u32 = params.iter().map(|(_, _, r)| r).sum();
-        if total_rows > MAX_SG_PARAMS as u32 {
+        if param_access == SgParameterAccess::Legacy && total_rows > MAX_SG_PARAMS as u32 {
             return Err(SgError::BadParams {
                 reason: format!(
                     "строк страницы {total_rows}, лимит {MAX_SG_PARAMS} (массивы 42f едут строками)"
@@ -3929,12 +4059,20 @@ impl<'g> Codegen<'g> {
                     | SgNodeKind::BakedTextureAsset2D { .. }
                     | SgNodeKind::TextureAssetParameter { .. }
             ) {
-                if matches!(class, SgKind::Surface | SgKind::MaterialPass)
-                    && graph.kind != SgKind::Function
-                {
+                // Glass also binds the native 2D frame descriptor table. Its
+                // array-view path is not part of this contract.
+                let supported = matches!(class, SgKind::Surface | SgKind::MaterialPass)
+                    || (class == SgKind::Glass
+                        && matches!(
+                            kind,
+                            SgNodeKind::TextureAsset2D { .. }
+                                | SgNodeKind::BakedTextureAsset2D { .. }
+                                | SgNodeKind::TextureAssetParameter { .. }
+                        ));
+                if supported && graph.kind != SgKind::Function {
                     None
                 } else {
-                    Some("Объявите ассет в Surface/MaterialPass и передайте его через вход Texture2D функции".into())
+                    Some("Объявите Texture2D в Surface, Glass или MaterialPass (Texture2DArray — Surface/MaterialPass) и передайте ресурс через вход функции".into())
                 }
             } else if stage == SgStage::Vertex {
                 // Vertex-цепочка: строгий whitelist — производные (textureSample,
@@ -5067,6 +5205,7 @@ impl<'g> Codegen<'g> {
         clamp: bool,
         mip: SgMipMode,
         out_port: usize,
+        checked_resource: Option<&str>,
     ) -> Result<String, SgError> {
         let i = self.param_slot(name, id)?;
         let node = self.node(id);
@@ -5075,8 +5214,9 @@ impl<'g> Codegen<'g> {
         // Трансформ UV (Tiling/Offset материала): строка трансформов
         // по слоту параметра — tiling .xy, offset .zw; нейтральные
         // [1,1]/[0,0] не меняют uv (старые материалы).
-        let tt = SG_TEX_TRANSFORM_BASE + i;
-        let uv = format!("({uv} * sg_params.data[{tt}].xy + sg_params.data[{tt}].zw)");
+        let transform = self.texture_transform_read(name, i);
+        let param_row = self.param_read(i);
+        let uv = format!("({uv} * {transform}.xy + {transform}.zw)");
         // Строка параметра: x = слой (положительный), y = 1 — карта
         // в ЛИНЕЙНОМ data-массиве (44b), 0 — в цветном sRGB. Оба
         // сэмпла обязаны выполняться (textureSample в uniform
@@ -5105,19 +5245,27 @@ impl<'g> Codegen<'g> {
         for p in ports[2..].iter().filter(|p| p.ty != SgType::TextureAsset2D) {
             extra.push(self.input_expr(id, p)?);
         }
-        if self.material_tables {
-            let handle = format!("sg_resource_parameter(sg_params.data[{i}], false)");
-            let sample = logical_texture_read(&handle, &smp, &uv, "sample", "", mip, &extra);
+        // A migrated SampleTexture already resolved its wired resource, even in
+        // Glass. Only an old unconnected ParamTexture may use the legacy path.
+        let fallback_handle;
+        let handle = if let Some(checked) = checked_resource {
+            Some(checked)
+        } else if self.material_tables {
+            fallback_handle = format!("sg_resource_parameter({param_row}, false)");
+            Some(fallback_handle.as_str())
+        } else {
+            None
+        };
+        if let Some(handle) = handle {
+            let sample = logical_texture_read(handle, &smp, &uv, "sample", "", mip, &extra);
             return Ok(crate::shader_graph::catalog::tex_out(&sample, out_port));
         }
-        let layer_tr = format!(
-            "min(i32(sg_params.data[{i}].x + 0.5), i32(textureNumLayers(material_tex)) - 1)"
-        );
-        let layer_td = format!(
-            "min(i32(sg_params.data[{i}].x + 0.5), i32(textureNumLayers(material_data_tex)) - 1)"
-        );
+        let layer_tr =
+            format!("min(i32({param_row}.x + 0.5), i32(textureNumLayers(material_tex)) - 1)");
+        let layer_td =
+            format!("min(i32({param_row}.x + 0.5), i32(textureNumLayers(material_data_tex)) - 1)");
         let sample = format!(
-            "select({tr}, {td}, sg_params.data[{i}].y > 0.5)",
+            "select({tr}, {td}, {param_row}.y > 0.5)",
             tr = crate::shader_graph::catalog::tex_sample(
                 "material_tex",
                 &smp,
@@ -5209,7 +5357,7 @@ impl<'g> Codegen<'g> {
                     });
                 }
                 let slot = self.param_slot(name, source.id)?;
-                let row = format!("sg_params.data[{slot}]");
+                let row = self.param_read(slot);
                 Ok(format!(
                     "sg_resource_parameter({row}, {})",
                     want == SgType::TextureArrayRef
@@ -5262,7 +5410,7 @@ impl<'g> Codegen<'g> {
         {
             if !normal && !triplanar && !height && !array {
                 return self
-                    .legacy_param_texture_sample(id, name, *clamp, mip, out)
+                    .legacy_param_texture_sample(id, name, *clamp, mip, out, Some(&handle))
                     .map(Some);
             }
         }
@@ -5350,8 +5498,8 @@ impl<'g> Codegen<'g> {
         }
         let mut uv = val("uv")?;
         if let Some(name) = param {
-            let at = SG_TEX_TRANSFORM_BASE + self.param_slot(name, producer.id)?;
-            uv = format!("({uv} * sg_params.data[{at}].xy + sg_params.data[{at}].zw)");
+            let transform = self.texture_transform_read(name, self.param_slot(name, producer.id)?);
+            uv = format!("({uv} * {transform}.xy + {transform}.zw)");
         }
         if height {
             let (step, strength) = (val("offset")?, val("strength")?);
@@ -5425,37 +5573,35 @@ impl<'g> Codegen<'g> {
                 // кламп к [0, count-1] — мимо страницы нельзя.
                 let (slot, rows) = self.array_slot(name, node.id)?;
                 let idx = self.input_expr(id, &node.kind.inputs()[0])?;
-                return Ok(format!(
-                    "sg_params.data[{slot} + min(max(i32({idx}), 0), {} - 1)].x",
-                    rows
-                ));
+                let row = format!("{slot} + min(max(i32({idx}), 0), {} - 1)", rows);
+                return Ok(format!("{}.x", self.param_read(row)));
             }
             // Целое (SG22a) читается как f32: страница хранит значение в .x
             // (значения < 2²⁴ точны); «целость» живёт только в редакторе —
             // выражение совпадает со скалярным параметром.
             SgNodeKind::ParamScalar { name } | SgNodeKind::ParamInt { name } => {
                 let i = self.param_slot(name, id)?;
-                return Ok(format!("sg_params.data[{i}].x"));
+                return Ok(format!("{}.x", self.param_read(i)));
             }
             // Флаг (SG22a): выход bool — годится в And/Or/Select/StaticSwitch.
             SgNodeKind::ParamBool { name } => {
                 let i = self.param_slot(name, id)?;
-                return Ok(format!("sg_params.data[{i}].x > 0.5"));
+                return Ok(format!("{}.x > 0.5", self.param_read(i)));
             }
             SgNodeKind::ParamVec2 { name } => {
                 let i = self.param_slot(name, id)?;
-                return Ok(format!("sg_params.data[{i}].xy"));
+                return Ok(format!("{}.xy", self.param_read(i)));
             }
             SgNodeKind::ParamVec3 { name } => {
                 let i = self.param_slot(name, id)?;
-                return Ok(format!("sg_params.data[{i}].xyz"));
+                return Ok(format!("{}.xyz", self.param_read(i)));
             }
             SgNodeKind::ParamColor { name } => {
                 let i = self.param_slot(name, id)?;
-                return Ok(format!("sg_params.data[{i}].rgb"));
+                return Ok(format!("{}.rgb", self.param_read(i)));
             }
             SgNodeKind::ParamTexture { name, clamp, mip } => {
-                return self.legacy_param_texture_sample(id, name, *clamp, *mip, out_port);
+                return self.legacy_param_texture_sample(id, name, *clamp, *mip, out_port, None);
             }
             _ => {}
         }
@@ -5757,6 +5903,26 @@ impl<'g> Codegen<'g> {
         }
     }
 
+    /// One parameter read in either legacy-page or GPU-storage mode.
+    fn texture_transform_read(&self, name: &str, slot: usize) -> String {
+        let row = self
+            .storage_layout
+            .as_ref()
+            .and_then(|layout| layout.entry(name))
+            .and_then(|entry| entry.texture_transform_offset)
+            .map_or(SG_TEX_TRANSFORM_BASE + slot, |offset| offset as usize);
+        self.param_read(row)
+    }
+
+    fn param_read(&self, row: impl std::fmt::Display) -> String {
+        match self.param_access {
+            SgParameterAccess::Legacy => format!("sg_params.data[{row}]"),
+            SgParameterAccess::Storage(_) => {
+                format!("sg_dynamic_param(u32(object.params5.w), u32({row}))")
+            }
+        }
+    }
+
     /// Индекс строки uniform-страницы параметра (кумулятивная сумма строк
     /// предыдущих параметров — массивы 42f занимают count подряд; имя и
     /// тип уже проверены в [`Codegen::new`]). Массив параметром-скаляром
@@ -5772,7 +5938,11 @@ impl<'g> Codegen<'g> {
                         reason: "массив — читай нодой «Элемент массива»".into(),
                     })
                 } else {
-                    Ok(row)
+                    Ok(self
+                        .storage_layout
+                        .as_ref()
+                        .and_then(|layout| layout.entry(name))
+                        .map_or(row, |entry| entry.offset as usize))
                 };
             }
             row += *rows as usize;
@@ -5789,7 +5959,12 @@ impl<'g> Codegen<'g> {
         let mut row = 0;
         for (n, _, rows) in &self.params {
             if *n == name {
-                return Ok((row, *rows));
+                let offset = self
+                    .storage_layout
+                    .as_ref()
+                    .and_then(|layout| layout.entry(name))
+                    .map_or(row, |entry| entry.offset as usize);
+                return Ok((offset, *rows));
             }
             row += *rows as usize;
         }
@@ -5804,7 +5979,7 @@ impl<'g> Codegen<'g> {
     /// странице (инлайн-фолбэк сверх лимита или экспорт).
     fn const_read(&self, id: u64) -> Option<String> {
         let (row, suffix) = self.consts.get(&id)?;
-        Some(format!("sg_params.data[{row}].{suffix}"))
+        Some(format!("{}.{suffix}", self.param_read(row)))
     }
 
     /// Строки вызова функции (SG19): единственный выход — `let sg{id}_0 =
@@ -5980,9 +6155,16 @@ impl<'g> Codegen<'g> {
         lines.push(format!(
             "{indent}let sg{id}_0 = select(textureSampleLevel(scene_color, linear_sampler, sg{id}_1, {lod}).rgb, {fallback}({dir}), sg{id}_1.x < 0.0);"
         ));
-        lines.push(format!("{indent}let sg{id}_2 = glass_probe_hit(sg{id}_hit);"));
-        lines.push(format!("{indent}let sg{id}_3 = glass_probe_distance(sg{id}_hit, p_view);"));
-        lines.push(format!("{indent}glass_probe_debug_capture(&sg_probe_debug, sg{id}_hit, p_view, {});", matches!(mode, SgProbeMode::Refract)));
+        lines.push(format!(
+            "{indent}let sg{id}_2 = glass_probe_hit(sg{id}_hit);"
+        ));
+        lines.push(format!(
+            "{indent}let sg{id}_3 = glass_probe_distance(sg{id}_hit, p_view);"
+        ));
+        lines.push(format!(
+            "{indent}glass_probe_debug_capture(&sg_probe_debug, sg{id}_hit, p_view, {});",
+            matches!(mode, SgProbeMode::Refract)
+        ));
         Ok(lines)
     }
 
@@ -6026,7 +6208,9 @@ impl<'g> Codegen<'g> {
             if ty.is_bool() || ty.width() == 0 {
                 return Err(SgError::BadBranch {
                     node: id,
-                    reason: format!("ветка «{name}» должна быть float-значением, приходит {ty} (bool/матрицы/handle в V1 не поддерживаются)"),
+                    reason: format!(
+                        "ветка «{name}» должна быть float-значением, приходит {ty} (bool/матрицы/handle в V1 не поддерживаются)"
+                    ),
                 });
             }
         }
@@ -6203,7 +6387,9 @@ impl<'g> Codegen<'g> {
                 if ty.is_bool() || ty.width() == 0 {
                     return Err(SgError::BadBranch {
                         node: bid,
-                        reason: format!("ветка «{name}» должна быть float-значением, приходит {ty} (bool/матрицы/handle в V1 не поддерживаются)"),
+                        reason: format!(
+                            "ветка «{name}» должна быть float-значением, приходит {ty} (bool/матрицы/handle в V1 не поддерживаются)"
+                        ),
                     });
                 }
             }

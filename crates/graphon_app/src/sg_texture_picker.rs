@@ -66,6 +66,13 @@ impl Target {
     }
 }
 
+pub(crate) fn is_environment_asset(path: impl AsRef<Path>) -> bool {
+    path.as_ref()
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("hdr") || ext.eq_ignore_ascii_case("exr"))
+}
+
 fn file_kind(path: &Path) -> Option<Source> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
@@ -82,7 +89,7 @@ fn file_kind(path: &Path) -> Option<Source> {
                 Some(Source::Scalar(format, view))
             }
         }
-        "hdr" | "exr" => Some(Source::Equirect),
+        _ if is_environment_asset(path) => Some(Source::Equirect),
         "ggrass" => Some(Source::Grass),
         ext if crate::texture_import::SOURCE_EXTS.contains(&ext) => Some(Source::Image2d),
         _ => None,
@@ -316,6 +323,17 @@ pub(crate) fn request_material_asset(
     true
 }
 
+/// Keep the same lazy-loader contract when a legacy texture node changes role.
+pub(crate) fn request_literal_texture(ctx: &egui::Context, world: &World, key: &str, data: bool) {
+    if key.is_empty() {
+        return;
+    }
+    let target = if data { Target::Normal } else { Target::Color };
+    if source(world, key, target).is_some_and(|shape| target.accepts(shape)) {
+        queue_load(ctx, key.to_owned(), target);
+    }
+}
+
 pub(crate) fn pick_path(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -330,9 +348,33 @@ pub(crate) fn pick_path(
         ""
     };
     let current = path.strip_prefix(prefix).unwrap_or(path);
-    let (_, choice) = texture_picker::field(ui, id, Some(current), None, options, || {
+    let (field, mut choice) = texture_picker::field(ui, id, Some(current), None, options, || {
         catalog(world, target)
     });
+    // A browser drop follows the same shape check and lazy load as a modal pick.
+    // Avoid reading KTX headers for unrelated fields during a drag.
+    if ui.is_enabled() && field.contains_pointer() && !texture_picker::is_open(ui.ctx()) {
+        if let Some(drag) = crate::editor::inspector::asset_drop_target(
+            ui,
+            field.rect,
+            &[AssetKind::Texture],
+            |rel| {
+                source(
+                    world,
+                    &crate::editor::inspector::texture_key_of(rel),
+                    target,
+                )
+                .is_some_and(|shape| target.accepts(shape))
+            },
+            if target == Target::Environment {
+                "Назначить окружение"
+            } else {
+                "Назначить текстуру"
+            },
+        ) {
+            choice = PickChange::Assign(crate::editor::inspector::texture_key_of(&drag.rel));
+        }
+    }
     match choice {
         PickChange::Assign(key) => {
             if !source(world, &key, target).is_some_and(|shape| target.accepts(shape)) {

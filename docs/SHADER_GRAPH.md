@@ -1025,3 +1025,5 @@ cube не добавляются в материальный R8/R16 array-пул
 Примеры прямых view и сэмплеров: [SG_DIRECT_IMAGE_NODES.md](SG_DIRECT_IMAGE_NODES.md).
 
 Пакетная миграция старых авторских графов с резервной копией и проверкой совместимости: [SHADER_GRAPH_MIGRATION.md](SHADER_GRAPH_MIGRATION.md).
+
+См. [водный шейдер и параметры](WATER_RENDERING.md) и [GPU Parameter Arena (экспериментальная инфраструктура)](SHADER_GRAPH_GPU_PARAMETER_ARENA.md).

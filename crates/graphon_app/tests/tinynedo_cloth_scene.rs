@@ -326,6 +326,7 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
                         graph,
                         params_key: 0,
                         params_page: [0.0; graphon_render::shader_graph::SG_PARAMS_PAGE_FLOATS],
+                        params_storage_rows: None,
                         statics: Default::default(),
                         identity_hash: SHADER_UID,
                         code: None,

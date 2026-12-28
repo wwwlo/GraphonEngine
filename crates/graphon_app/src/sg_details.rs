@@ -1175,27 +1175,18 @@ fn details_node_ui(
                     space,
                     ..
                 } => {
-                    // Пикер сохраняет тот же ключ, что и ручной ввод в теле ноды.
                     let picked = ui.horizontal(|ui| {
-                        ui.label("Проект");
+                        ui.label("Текстура");
                         pick_path(
                             ui,
                             egui::Id::new(("sg_details_tex", node_id)),
                             world,
                             path,
                             if *ty == SgTexType::Normal { TextureTarget::Normal } else { TextureTarget::Color },
-                            TextureOptions::required("—"),
+                            TextureOptions::optional("—", "Снять назначение"),
                         )
                     }).inner;
                     *changed |= picked;
-                    if details_row(ui, "Путь", |ui| {
-                        ui.add_sized(
-                            [150.0, 18.0],
-                            egui::TextEdit::singleline(path).hint_text("assets/textures/x.png"),
-                        )
-                    }) {
-                        *changed = true;
-                    }
                     // SG26e: ClampToEdge вместо Repeat — выбор сэмплера
                     // статический (пересборка варианта при смене).
                     if details_row(ui, "Кламп UV", |ui| ui.checkbox(clamp, "ClampToEdge")) {
@@ -1208,6 +1199,7 @@ fn details_node_ui(
                     // Тип/пространство (SG46e): Normal — запекание в
                     // DATA-библиотеку + распаковка; space — только при Normal.
                     if tex_type_row(ui, node_id, ty) {
+                        crate::sg_texture_picker::request_literal_texture(ui.ctx(), world, path, *ty == SgTexType::Normal);
                         *changed = true;
                     }
                     if normal_space_row(ui, node_id, space) {
@@ -1217,7 +1209,7 @@ fn details_node_ui(
                     if !picked && !key.is_empty() && !world.texture_registered(key) {
                         ui.colored_label(
                             crate::sg_blackboard::WARN_AMBER,
-                            "нет в библиотеке — белый слой",
+                            "не удалось загрузить текстуру — белый слой",
                         );
                     }
                 }
@@ -1239,25 +1231,17 @@ fn details_node_ui(
                         false
                     } else {
                         let picked = ui.horizontal(|ui| {
-                            ui.label("Проект");
+                            ui.label("Текстура");
                             pick_path(
                                 ui,
                                 egui::Id::new(("sg_details_tex", node_id)),
                                 world,
                                 path,
                                 TextureTarget::Color,
-                                TextureOptions::required("альбедо материала"),
+                                TextureOptions::optional("альбедо материала", "Альбедо материала"),
                             )
                         }).inner;
                         *changed |= picked;
-                        if details_row(ui, "Путь", |ui| {
-                            ui.add_sized(
-                                [150.0, 18.0],
-                                egui::TextEdit::singleline(path).hint_text("assets/textures/x.png"),
-                            )
-                        }) {
-                            *changed = true;
-                        }
                         picked
                     };
                     // Пустой путь = альбедо-слой материала, как у SampleTexture.
@@ -1271,7 +1255,7 @@ fn details_node_ui(
                     if !picked && !key.is_empty() && !world.texture_registered(key) {
                         ui.colored_label(
                             crate::sg_blackboard::WARN_AMBER,
-                            "нет в библиотеке — маджента-слой",
+                            "не удалось загрузить текстуру — маджента-слой",
                         );
                     }
                 }
@@ -1282,31 +1266,23 @@ fn details_node_ui(
                     });
                 }
                 // Файловое окружение — .exr/.hdr equirect из проекта.
-                // Ручной путь остаётся доступен, как и для обычных текстур.
                 SgNodeKind::SampleCubemap { path } => {
                     let picked = ui.horizontal(|ui| {
-                        ui.label("Проект");
+                        ui.label("Окружение");
                         pick_path(
                             ui,
                             egui::Id::new(("sg_details_env", node_id)),
                             world,
                             path,
                             TextureTarget::Environment,
-                            TextureOptions::required("—"),
+                            TextureOptions::optional("—", "Снять назначение"),
                         )
                     }).inner;
                     *changed |= picked;
-                    if details_row(ui, "Путь", |ui| {
-                        ui.add_sized(
-                            [150.0, 18.0],
-                            egui::TextEdit::singleline(path)
-                                .hint_text("assets/textures/HDRI/x.exr"),
-                        )
-                    }) {
-                        *changed = true;
-                    }
                     let key = path.trim();
-                    if !picked && !key.is_empty() && world.sg_envs.borrow().id_of(key).is_none() {
+                    if !key.is_empty() && !crate::sg_texture_picker::is_environment_asset(key) {
+                        ui.colored_label(crate::sg_blackboard::WARN_AMBER, "Окружение должно быть .exr или .hdr");
+                    } else if !picked && !key.is_empty() && world.sg_envs.borrow().id_of(key).is_none() {
                         ui.weak("загрузится при первом кадре (.exr/.hdr)");
                     }
                 }
@@ -2246,6 +2222,25 @@ mod tests {
             assert!(text.contains(label), "нет «{label}»: {text}");
         }
         assert!(!text.contains("body"), "сырое имя порта видно: {text}");
+    }
+
+    #[test]
+    fn environment_asset_filter_accepts_only_hdr_sources() {
+        assert!(crate::sg_texture_picker::is_environment_asset(
+            "textures/HDRI/studio.exr"
+        ));
+        assert!(crate::sg_texture_picker::is_environment_asset(
+            "assets/textures/HDRI/STUDIO.HDR"
+        ));
+        assert!(!crate::sg_texture_picker::is_environment_asset(
+            "textures/HDRI/studio.png"
+        ));
+        assert!(!crate::sg_texture_picker::is_environment_asset(
+            "textures/HDRI/studio.ktx2"
+        ));
+        assert!(!crate::sg_texture_picker::is_environment_asset(
+            "procedural:sky"
+        ));
     }
 
     /// Весь текст кадра (галлеи) — для ассертов на видимые надписи.

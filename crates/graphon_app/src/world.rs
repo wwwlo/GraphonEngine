@@ -1866,7 +1866,7 @@ pub struct World {
     pub post_sg_params: HashMap<u64, BTreeMap<String, SgParamValue>>,
     warned_sg_textures: std::cell::RefCell<std::collections::HashSet<String>>,
     /// Кэш страниц параметров графов (SG9): (uid, хэш оверрайдов) →
-    /// (ключ страницы, страница, стат-хэш). Дефолты и оверрайды мержатся
+    /// (ключ значений, страница, стат-хэш, опциональный блок storage). Дефолты и оверрайды мержатся
     /// один раз на набор; сбрасывается при перезагрузке графа (дефолты
     /// могли измениться).
     sg_param_cache: std::cell::RefCell<
@@ -1876,6 +1876,7 @@ pub struct World {
                 u64,
                 [f32; graphon_render::shader_graph::SG_PARAMS_PAGE_FLOATS],
                 u64,
+                Option<std::sync::Arc<[[f32; 4]]>>,
             ),
         >,
     >,

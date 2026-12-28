@@ -1457,6 +1457,7 @@ impl World {
                         graph: graphon_render::ShaderGraph::code_shell(code.kind),
                         params_key: 0,
                         params_page: [0.0; graphon_render::shader_graph::SG_PARAMS_PAGE_FLOATS],
+                        params_storage_rows: None,
                         statics: BTreeMap::new(),
                         identity_hash: code.identity_hash,
                         code: Some(code.source.clone().into_boxed_str()),
@@ -1495,42 +1496,102 @@ impl World {
                 })
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
-            let (params_page, missing, params_key) = {
+            let (params_page, missing, params_key, params_storage_rows) = {
                 let mut cache = self.sg_param_cache.borrow_mut();
                 if cache.len() > 512 {
                     cache.clear();
                 }
                 match cache.get(&(uid, oh)) {
-                    Some((k, p, _)) => (*p, Vec::new(), *k),
+                    Some((k, p, _, rows)) => (*p, Vec::new(), *k, rows.clone()),
                     None => {
                         // Слой + data-флаг (44b + SG8): линейные карты
                         // (нормали/MR) живут в data-библиотеке, цветные — в
                         // sRGB; классификация та же, что у загрузки
                         // (is_data_map), иначе флаг и библиотека разъедутся.
-                        let (page, missing, key) =
-                            graphon_render::shader_graph::params_page_with_texture_identities(
-                                &baked,
-                                &mut |p| {
-                                    let data = crate::texture_import::is_data_map(p);
-                                    let layer = if data {
-                                        self.textures_data.id_of(p)
-                                    } else {
-                                        self.textures.id_of(p)
-                                    }?;
-                                    Some((layer, data))
-                                },
-                                &dynamic,
-                                &mut |id, data, is_array| {
-                                    let lib = if data {
-                                        &self.textures_data
-                                    } else {
-                                        &self.textures
-                                    };
-                                    lib.material_shape_generation(id, is_array)
-                                },
-                            );
-                        cache.insert((uid, oh), (key, page, statics_key));
-                        (page, missing, key)
+                        let mut resolve = |p: &str| {
+                            let data = crate::texture_import::is_data_map(p);
+                            let layer = if data {
+                                self.textures_data.id_of(p)
+                            } else {
+                                self.textures.id_of(p)
+                            }?;
+                            Some((layer, data))
+                        };
+                        let mut identity = |id, data, is_array| {
+                            let lib = if data {
+                                &self.textures_data
+                            } else {
+                                &self.textures
+                            };
+                            lib.material_shape_generation(id, is_array)
+                        };
+                        // Preserve the legacy page while converting only
+                        // oversized Surface/Glass graph layouts to storage.
+                        let dynamic_rows = baked
+                            .params
+                            .iter()
+                            .filter(|p| !p.is_static)
+                            .map(|p| usize::from(p.count.unwrap_or(1)))
+                            .sum::<usize>();
+                        let storage_layout = if dynamic_rows
+                            > graphon_render::shader_graph::MAX_SG_PARAMS
+                            && matches!(
+                                baked.kind,
+                                graphon_render::SgKind::Surface | graphon_render::SgKind::Glass
+                            ) {
+                            match graphon_render::shader_graph::SgParameterLayout::compile(&baked) {
+                                Ok(layout) => Some(layout),
+                                Err(error) => {
+                                    log::error!(
+                                        "Shader Graph {uid} GPU parameter layout invalid: {error}"
+                                    );
+                                    continue;
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        let (page, missing, key, storage_rows) = if let Some(layout) =
+                            storage_layout
+                        {
+                            let (rows, missing, key) = match layout
+                                .pack_values_with_texture_identities(
+                                    &baked,
+                                    &dynamic,
+                                    &mut resolve,
+                                    &mut identity,
+                                ) {
+                                Ok(packed) => packed,
+                                Err(error) => {
+                                    log::error!(
+                                        "Shader Graph {uid} GPU parameter packing: {error}"
+                                    );
+                                    continue;
+                                }
+                            };
+                            // The RT interpreter and other legacy consumers still read
+                            // SG8. Preserve its pre-merge truncated page verbatim even
+                            // while carrying the complete opt-in storage block.
+                            let (page, _, _) =
+                                graphon_render::shader_graph::params_page_with_texture_identities(
+                                    &baked,
+                                    &mut resolve,
+                                    &dynamic,
+                                    &mut identity,
+                                );
+                            (page, missing, key, Some(std::sync::Arc::from(rows)))
+                        } else {
+                            let (page, missing, key) =
+                                graphon_render::shader_graph::params_page_with_texture_identities(
+                                    &baked,
+                                    &mut resolve,
+                                    &dynamic,
+                                    &mut identity,
+                                );
+                            (page, missing, key, None)
+                        };
+                        cache.insert((uid, oh), (key, page, statics_key, storage_rows.clone()));
+                        (page, missing, key, storage_rows)
                     }
                 }
             };
@@ -1548,6 +1609,7 @@ impl World {
                 graph: baked,
                 params_key,
                 params_page,
+                params_storage_rows,
                 statics,
                 code: None,
             });
@@ -2346,6 +2408,169 @@ mod sg16_tests {
             .unwrap();
         let after_edit = world.sg_frame_entries(std::iter::once((uid, BTreeMap::new())));
         assert_ne!(first[0].identity_hash, after_edit[0].identity_hash);
+    }
+
+    #[test]
+    fn sg_frame_entries_keep_all_oversized_gpu_parameter_rows() {
+        use graphon_render::shader_graph::{SgParam, SgParamValue};
+        let t = TempInst::new("sg_gpu_parameter_rows");
+        let mut world = empty_world();
+        let uid = world.load_shader_graph(&t.gsg).unwrap();
+        for count in [17usize, 64, 256] {
+            let graph = world.shader_graphs.get_mut(&uid).unwrap();
+            graph.params = (0..count)
+                .map(|index| SgParam {
+                    name: format!("parameter_{index:03}"),
+                    default: SgParamValue::Scalar(index as f32 / 10.0),
+                    is_static: false,
+                    exposed: true,
+                    options: None,
+                    range: None,
+                    desc: None,
+                    sampler: None,
+                    count: None,
+                    array_defaults: Vec::new(),
+                })
+                .collect();
+            world.sg_param_cache.borrow_mut().clear();
+            world.sg_identity_cache.borrow_mut().clear();
+            let first = world.sg_frame_entries(std::iter::once((uid, BTreeMap::new())));
+            assert_eq!(first.len(), 1);
+            let block = first[0]
+                .params_storage_rows
+                .as_ref()
+                .expect("oversized Shader Graph parameters need variable-length storage");
+            assert_eq!(block.len(), count);
+            assert_eq!(block[count - 1][0], (count - 1) as f32 / 10.0);
+            let (legacy, _, _) = graphon_render::shader_graph::params_page_with_texture_identities(
+                &first[0].graph,
+                &mut |_| None,
+                &BTreeMap::new(),
+                &mut |_, _, _| None,
+            );
+            assert_eq!(
+                first[0].params_page, legacy,
+                "legacy RT consumers must retain SG8 data"
+            );
+            let second = world.sg_frame_entries(std::iter::once((uid, BTreeMap::new())));
+            assert!(std::sync::Arc::ptr_eq(
+                first[0].params_storage_rows.as_ref().unwrap(),
+                second[0].params_storage_rows.as_ref().unwrap()
+            ));
+            assert_eq!(first[0].params_key, second[0].params_key);
+
+            let mut overrides = BTreeMap::new();
+            overrides.insert(
+                format!("parameter_{:03}", count - 1),
+                SgParamValue::Scalar(123.25),
+            );
+            let changed = world.sg_frame_entries(std::iter::once((uid, overrides)));
+            let changed_block = changed[0].params_storage_rows.as_ref().unwrap();
+            assert_eq!(changed_block.len(), count);
+            assert_eq!(changed_block[count - 1][0], 123.25);
+            assert_eq!(
+                changed[0].params_page, legacy,
+                "override beyond SG8 must not alter SG8"
+            );
+            assert_ne!(changed[0].params_key, first[0].params_key);
+        }
+    }
+
+    #[test]
+    fn sg_storage_snapshot_keeps_typed_texture_identity_across_reimport() {
+        use graphon_render::shader_graph::{SgNode, SgNodeKind, SgTexture, MAX_SG_PARAMS};
+        let tmp = TempInst::new("sg_storage_texture_generation");
+        let mut world = empty_world();
+        let uid = world.load_shader_graph(&tmp.gsg).unwrap();
+        let path = "rocks_color.png";
+        let id = std::sync::Arc::make_mut(&mut world.textures).push(
+            path.into(),
+            &[255, 0, 0, 255],
+            1,
+            1,
+        );
+        let scalar = world.shader_graphs[&uid].params[0].clone();
+        let texture = graphon_render::shader_graph::SgParam {
+            name: "albedo".into(),
+            default: SgParamValue::Texture(SgTexture {
+                path: path.into(),
+                tiling: [2.0, 3.0],
+                offset: [0.25, 0.5],
+            }),
+            ..scalar.clone()
+        };
+        world
+            .shader_graphs
+            .get_mut(&uid)
+            .unwrap()
+            .nodes
+            .push(SgNode::new(
+                3,
+                [0.0, 0.0],
+                SgNodeKind::TextureAssetParameter {
+                    name: texture.name.clone(),
+                    legacy_clamp: None,
+                },
+            ));
+        for size in [MAX_SG_PARAMS, MAX_SG_PARAMS + 1] {
+            let graph = world.shader_graphs.get_mut(&uid).unwrap();
+            graph.params = vec![texture.clone()];
+            graph
+                .params
+                .extend((1..size).map(|i| graphon_render::shader_graph::SgParam {
+                    name: format!("z{i:02}"),
+                    ..scalar.clone()
+                }));
+            world.invalidate_sg_texture_bindings();
+            let descriptor = |world: &World| {
+                let frame = world
+                    .sg_frame_entries(std::iter::once((uid, BTreeMap::new())))
+                    .pop()
+                    .unwrap();
+                let (row, uv): ([f32; 4], [f32; 4]) = if size > MAX_SG_PARAMS {
+                    let rows = frame.params_storage_rows.as_ref().unwrap();
+                    let at = graphon_render::shader_graph::SG_TEX_TRANSFORM_BASE * 4;
+                    assert_eq!(
+                        frame.params_page[..4]
+                            .iter()
+                            .map(|f| f.to_bits())
+                            .collect::<Vec<_>>(),
+                        rows[0].iter().map(|f| f.to_bits()).collect::<Vec<_>>(),
+                        "SG8 and storage must carry the same descriptor identity"
+                    );
+                    assert_eq!(frame.params_page[at..at + 4], rows[1]);
+                    (rows[0], rows[1])
+                } else {
+                    assert!(frame.params_storage_rows.is_none());
+                    let at = graphon_render::shader_graph::SG_TEX_TRANSFORM_BASE * 4;
+                    (
+                        frame.params_page[..4].try_into().unwrap(),
+                        frame.params_page[at..at + 4].try_into().unwrap(),
+                    )
+                };
+                assert_eq!(row[0], id as f32);
+                assert_eq!(row[1], 0.25, "typed color 2D resource");
+                assert_eq!(uv, [2.0, 3.0, 0.25, 0.5]);
+                let generation = u64::from(row[2].to_bits()) | (u64::from(row[3].to_bits()) << 32);
+                assert_eq!(
+                    Some(generation),
+                    world.textures.material_shape_generation(id, false)
+                );
+                (frame.params_key, generation)
+            };
+            let (old_key, old_generation) = descriptor(&world);
+            // Exercise the actual editor reimport path, not a manual cache reset.
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([0, size as u8, 255, 255]))
+                .save(tmp.root.join(path))
+                .unwrap();
+            world.reimport_asset_in(&tmp.root, path).unwrap();
+            let (new_key, new_generation) = descriptor(&world);
+            assert_ne!(old_generation, new_generation);
+            assert_ne!(
+                old_key, new_key,
+                "reused logical id must not retain an old binding"
+            );
+        }
     }
 
     #[test]

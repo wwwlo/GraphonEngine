@@ -95,7 +95,36 @@ pub(crate) fn verify(
                 .collect()
         };
         let diff = if pairs.is_empty() {
-            format!("строк: {} ↔ {}", a.len(), b.len())
+            // Both inputs are sorted. Preserve multiplicity: an extra copy of
+            // an otherwise equal line is still a round-trip mismatch.
+            let (mut missing, mut extra) = (Vec::new(), Vec::new());
+            let (mut i, mut j) = (0, 0);
+            while i < a.len() || j < b.len() {
+                match (a.get(i), b.get(j)) {
+                    (Some(x), Some(y)) if x == y => {
+                        i += 1;
+                        j += 1;
+                    }
+                    (Some(x), y) if y.is_none_or(|line| x < line) => {
+                        if missing.len() < 6 {
+                            missing.push(x);
+                        }
+                        i += 1;
+                    }
+                    (_, Some(y)) => {
+                        if extra.len() < 6 {
+                            extra.push(y);
+                        }
+                        j += 1;
+                    }
+                    _ => break,
+                }
+            }
+            format!(
+                "строк: {} ↔ {}; отсутствует: {missing:?}; добавлено: {extra:?}",
+                a.len(),
+                b.len()
+            )
         } else {
             pairs.join(" | ")
         };

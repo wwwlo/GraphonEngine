@@ -306,6 +306,7 @@ mod tests {
             graph: ShaderGraph::new_decal("test"),
             params_key,
             params_page: [0.0; SG_PARAMS_PAGE_FLOATS],
+            params_storage_rows: None,
             identity_hash,
             statics: Default::default(),
             code: None,

@@ -178,6 +178,80 @@ fn page_row(page: &mut [f32; SG_PARAMS_PAGE_FLOATS], row: usize) -> &mut [f32] {
     &mut page[at..at + ROW_FLOATS]
 }
 
+pub(super) fn typed_texture_parameters(
+    graph: &ShaderGraph,
+) -> std::collections::BTreeSet<(&str, bool)> {
+    graph
+        .nodes
+        .iter()
+        .chain(graph.subgraphs.iter().flat_map(|group| &group.nodes))
+        .filter_map(|n| match &n.kind {
+            SgNodeKind::ParamTexture { name, .. }
+                if matches!(graph.kind, SgKind::Surface | SgKind::MaterialPass) =>
+            {
+                Some((name.as_str(), false))
+            }
+            SgNodeKind::TextureAssetParameter { name, .. } => Some((name.as_str(), false)),
+            SgNodeKind::TextureArrayParameter { name } => Some((name.as_str(), true)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Encode the same native descriptor identity in SG8 and packed storage rows.
+/// Generation words are raw bits and must never be treated as numeric floats.
+pub(super) fn write_texture_row(
+    row: &mut [f32],
+    name: &str,
+    path: &str,
+    resolve: &mut dyn FnMut(&str) -> Option<(u32, bool)>,
+    texture_params: &std::collections::BTreeSet<(&str, bool)>,
+    lookup: &mut dyn FnMut(u32, bool, bool) -> Option<u64>,
+    capture_identity: bool,
+    missing: &mut Vec<String>,
+) {
+    match resolve(path) {
+        Some((layer, is_data)) => {
+            row[0] = layer as f32;
+            row[1] = if is_data { 1.0 } else { 0.0 };
+            let mut typed = false;
+            let mut expected = 0u64;
+            let mut shape_tag = 0.375; // invalid/unresolved
+            for (array, channel, ty) in [(false, 2, "Texture2D"), (true, 3, "Texture2DArray")] {
+                if !texture_params.contains(&(name, array)) {
+                    continue;
+                }
+                typed = true;
+                if let Some(generation) = lookup(layer, is_data, array) {
+                    expected = generation;
+                    shape_tag = if array { 0.125 } else { 0.25 };
+                } else {
+                    row[channel] = 1.0;
+                    missing.push(format!("{} (ожидался {ty})", path));
+                }
+            }
+            if typed && capture_identity {
+                // A fractional shape tag preserves the legacy (> .5) role test and
+                // truncation to the integral role. .zw are raw generation bits.
+                row[1] += shape_tag;
+                row[2] = f32::from_bits(expected as u32);
+                row[3] = f32::from_bits((expected >> 32) as u32);
+            }
+        }
+        None => {
+            missing.push(path.to_string());
+            // Потерянная текстура — маджента-шахматка (слой 1),
+            // не белый слой 0.
+            row[0] = crate::textures::MISSING_TEXTURE_LAYER as f32;
+            for (array, channel) in [(false, 2), (true, 3)] {
+                if texture_params.contains(&(name, array)) {
+                    row[channel] = 1.0;
+                }
+            }
+        }
+    }
+}
+
 /// Шаг 1 [`params_page`]: значения параметров (оверрайды `overrides`
 /// поверх дефолтов) в строки 0..MAX_SG_PARAMS; трансформы текстурных
 /// параметров — в строки SG_TEX_TRANSFORM_BASE..+i (по слоту). Возвращает
@@ -242,48 +316,16 @@ fn fill_param_rows(
             }
             SgParamValue::Color(c) => row.copy_from_slice(c),
             SgParamValue::Texture(t) => {
-                match resolve(&t.path) {
-                    Some((layer, is_data)) => {
-                        row[0] = layer as f32;
-                        row[1] = if is_data { 1.0 } else { 0.0 };
-                        let mut typed = false;
-                        let mut expected = 0u64;
-                        let mut shape_tag = 0.375; // invalid/unresolved
-                        for (array, channel, ty) in
-                            [(false, 2, "Texture2D"), (true, 3, "Texture2DArray")]
-                        {
-                            if !texture_params.contains(&(p.name.as_str(), array)) {
-                                continue;
-                            }
-                            typed = true;
-                            if let Some(generation) = lookup(layer, is_data, array) {
-                                expected = generation;
-                                shape_tag = if array { 0.125 } else { 0.25 };
-                            } else {
-                                row[channel] = 1.0;
-                                missing.push(format!("{} (ожидался {ty})", t.path));
-                            }
-                        }
-                        if typed && capture_identity {
-                            // A fractional shape tag preserves the legacy (> .5) role test and
-                            // truncation to the integral role. .zw are raw generation bits.
-                            row[1] += shape_tag;
-                            row[2] = f32::from_bits(expected as u32);
-                            row[3] = f32::from_bits((expected >> 32) as u32);
-                        }
-                    }
-                    None => {
-                        missing.push(t.path.clone());
-                        // Потерянная текстура — маджента-шахматка (слой 1),
-                        // не белый слой 0.
-                        row[0] = crate::textures::MISSING_TEXTURE_LAYER as f32;
-                        for (array, channel) in [(false, 2), (true, 3)] {
-                            if texture_params.contains(&(p.name.as_str(), array)) {
-                                row[channel] = 1.0;
-                            }
-                        }
-                    }
-                }
+                write_texture_row(
+                    row,
+                    &p.name,
+                    &t.path,
+                    resolve,
+                    texture_params,
+                    lookup,
+                    capture_identity,
+                    &mut missing,
+                );
                 // Трансформ UV (Tiling/Offset): строка трансформов по слоту
                 // параметра — tiling в .xy, offset в .zw.
                 let trow = page_row(page, crate::shader_graph::SG_TEX_TRANSFORM_BASE + row_i);
@@ -380,21 +422,7 @@ fn params_page_inner(
 ) -> ([f32; SG_PARAMS_PAGE_FLOATS], Vec<String>, u64) {
     let mut g = graph.clone();
     g.canonicalize();
-    let texture_params = graph
-        .nodes
-        .iter()
-        .chain(graph.subgraphs.iter().flat_map(|group| &group.nodes))
-        .filter_map(|n| match &n.kind {
-            SgNodeKind::ParamTexture { name, .. }
-                if matches!(graph.kind, SgKind::Surface | SgKind::MaterialPass) =>
-            {
-                Some((name.as_str(), false))
-            }
-            SgNodeKind::TextureAssetParameter { name, .. } => Some((name.as_str(), false)),
-            SgNodeKind::TextureArrayParameter { name } => Some((name.as_str(), true)),
-            _ => None,
-        })
-        .collect();
+    let texture_params = typed_texture_parameters(graph);
     let mut page = [0.0f32; SG_PARAMS_PAGE_FLOATS];
     let missing = fill_param_rows(
         &mut page,

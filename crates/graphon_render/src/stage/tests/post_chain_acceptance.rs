@@ -207,6 +207,7 @@ fn graph(uid: u64, kind: K) -> SgFrameGraph {
         uid,
         graph,
         params_page,
+        params_storage_rows: None,
         params_key,
         statics: Default::default(),
         identity_hash: uid,

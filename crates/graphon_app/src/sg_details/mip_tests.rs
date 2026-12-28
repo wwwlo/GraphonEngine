@@ -370,11 +370,26 @@ fn retired_texture_triplanar_details_uses_typed_resource_for_new_material_nodes(
                 typed,
                 "{host:?} {path:?} zoom={zoom}"
             );
+            // The common project picker replaces the old raw "Путь" field;
+            // it must remain visible for legacy literal triplanar nodes.
             assert_eq!(
-                Harness::text(&f, "Путь").is_some(),
+                Harness::text(&f, "Текстура").is_some(),
                 !typed,
                 "{host:?} {path:?} zoom={zoom}"
             );
+            if !typed {
+                let name = if path.is_empty() {
+                    "альбедо материала"
+                } else {
+                    path.rsplit('/').next().unwrap()
+                };
+                let caption = crate::sg_blackboard::clip_middle(name, 20);
+                assert!(
+                    Harness::text(&f, &caption).is_some(),
+                    "the selected asset or material albedo fallback must be visible: {host:?}, {zoom}x"
+                );
+            }
+            assert!(Harness::text(&f, "Путь").is_none());
             assert!(
                 Harness::text(&f, "Кламп UV").is_some(),
                 "existing sampler settings remain visible"

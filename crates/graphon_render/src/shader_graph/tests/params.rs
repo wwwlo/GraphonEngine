@@ -503,6 +503,272 @@ fn param_validation_errors() {
     ));
 }
 
+/// GPU Storage codegen must accept layouts beyond the legacy uniform-page
+/// limit without changing the existing <=16-parameter production path.
+#[test]
+fn storage_codegen_compiles_17_64_and_256_dynamic_parameters() {
+    for count in [17usize, 64, 256] {
+        let mut graph = ShaderGraph::new_surface("storage parameters");
+        for index in 0..count {
+            graph.params.push(SgParam {
+                name: format!("p{index:03}"),
+                default: SgParamValue::Scalar(index as f32),
+                is_static: false,
+                exposed: true,
+                options: None,
+                range: None,
+                desc: None,
+                sampler: None,
+                count: None,
+                array_defaults: Vec::new(),
+            });
+        }
+        graph.nodes.push(n(
+            9,
+            0.0,
+            0.0,
+            SgNodeKind::ParamScalar {
+                name: format!("p{:03}", count - 1),
+            },
+        ));
+        graph.edges.push(e(9, 0, 1, 1));
+        let bindings = SgStorageParameterBindings {
+            group: 1,
+            arena_binding: 11,
+            material_binding: 12,
+        };
+        let src = fragment_source_storage_with(
+            MESH_WGSL,
+            &graph,
+            &graph.resolve_statics(&std::collections::BTreeMap::new()),
+            &NoFnSource,
+            &SgCustomParams::default(),
+            bindings,
+        )
+        .unwrap();
+        let row = SgParameterLayout::compile(&graph)
+            .unwrap()
+            .entry(&format!("p{:03}", count - 1))
+            .unwrap()
+            .offset;
+        assert!(
+            src.contains(&format!(
+                "sg_dynamic_param(u32(object.params5.w), u32({row})).x"
+            )),
+            "{count} rows: missing final parameter read"
+        );
+        assert!(src.contains("@group(1) @binding(11) var<storage, read> sg_param_arena"));
+        assert!(src.contains("@group(1) @binding(12) var<storage, read> sg_material_table"));
+        assert!(!src.contains("var<uniform> sg_params"));
+        validate_wgsl(&src).unwrap();
+    }
+}
+
+/// A storage layout places the texture UV transform immediately after its
+/// descriptor, unlike the legacy page's fixed transform region. Array rows
+/// must not overwrite either texture row.
+#[test]
+fn storage_codegen_uses_packed_array_and_texture_offsets() {
+    let mut graph = ShaderGraph::new_surface("storage texture and array");
+    for index in 0..17 {
+        graph.params.push(SgParam {
+            name: format!("p{index:03}"),
+            default: SgParamValue::Scalar(index as f32),
+            is_static: false,
+            exposed: true,
+            options: None,
+            range: None,
+            desc: None,
+            sampler: None,
+            count: None,
+            array_defaults: Vec::new(),
+        });
+    }
+    graph.params.push(SgParam {
+        name: "z_array".into(),
+        default: SgParamValue::Scalar(0.0),
+        is_static: false,
+        exposed: true,
+        options: None,
+        range: None,
+        desc: None,
+        sampler: None,
+        count: Some(8),
+        array_defaults: (0..8).map(|value| value as f32).collect(),
+    });
+    graph.params.push(SgParam {
+        name: "zz_texture".into(),
+        default: SgParamValue::Texture(SgTexture {
+            path: "test.png".into(),
+            ..Default::default()
+        }),
+        is_static: false,
+        exposed: true,
+        options: None,
+        range: None,
+        desc: None,
+        sampler: None,
+        count: None,
+        array_defaults: Vec::new(),
+    });
+    graph.nodes.push(n(
+        9,
+        0.0,
+        0.0,
+        SgNodeKind::ParamArray {
+            name: "z_array".into(),
+        },
+    ));
+    graph.nodes.push(n(
+        10,
+        0.0,
+        0.0,
+        SgNodeKind::ParamTexture {
+            name: "zz_texture".into(),
+            clamp: false,
+            mip: Default::default(),
+        },
+    ));
+    graph.edges.push(e(9, 0, 1, 1));
+    graph.edges.push(e(10, 0, 1, 0));
+
+    let layout = SgParameterLayout::compile(&graph).unwrap();
+    assert_eq!(layout.entry("z_array").unwrap().offset, 17);
+    assert_eq!(layout.entry("zz_texture").unwrap().offset, 25);
+    assert_eq!(
+        layout.entry("zz_texture").unwrap().texture_transform_offset,
+        Some(26)
+    );
+    assert_eq!(layout.row_count, 27);
+    let source = fragment_source_storage_with(
+        MESH_WGSL,
+        &graph,
+        &graph.resolve_statics(&std::collections::BTreeMap::new()),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        SgStorageParameterBindings {
+            group: 1,
+            arena_binding: 11,
+            material_binding: 12,
+        },
+    )
+    .unwrap();
+    assert!(source.contains(
+        "sg_resource_parameter(sg_dynamic_param(u32(object.params5.w), u32(25)), false)"
+    ));
+    assert!(!source.contains("sg_params.data["));
+    assert!(source.contains("sg_dynamic_param(u32(object.params5.w), u32(26)).xy"));
+    assert!(source.contains("u32(17 + min(max(i32("));
+    validate_wgsl(&source).unwrap();
+    let generation = 0xffc0_0001_7fc0_0001u64;
+    let lookup =
+        |layer: u32, data: bool, array: bool| (layer == 77 && data && !array).then_some(generation);
+    let (rows, missing, _) = layout
+        .pack_values_with_texture_identities(
+            &graph,
+            &std::collections::BTreeMap::new(),
+            &mut |_| Some((77, true)),
+            &mut { lookup },
+        )
+        .unwrap();
+    assert!(missing.is_empty());
+    assert_eq!(
+        rows[25].map(f32::to_bits),
+        [
+            77.0f32.to_bits(),
+            1.25f32.to_bits(),
+            generation as u32,
+            (generation >> 32) as u32
+        ]
+    );
+    assert_eq!(rows[26], [1.0, 1.0, 0.0, 0.0]);
+    let (invalid, missing, _) = layout
+        .pack_values_with_texture_identities(
+            &graph,
+            &std::collections::BTreeMap::new(),
+            &mut |_| Some((77, true)),
+            &mut |_, _, _| None,
+        )
+        .unwrap();
+    assert_eq!(invalid[25], [77.0, 1.375, 0.0, 0.0]);
+    assert_eq!(missing.len(), 1);
+}
+
+#[test]
+fn storage_array_resource_and_collapsed_constant_use_the_same_layout_as_codegen() {
+    let mut graph = ShaderGraph::new_surface("storage array");
+    graph.params.push(SgParam {
+        name: "atlas".into(),
+        default: SgParamValue::Texture(Default::default()),
+        is_static: false,
+        exposed: true,
+        options: None,
+        range: None,
+        desc: None,
+        sampler: None,
+        count: None,
+        array_defaults: Vec::new(),
+    });
+    graph.nodes.push(n(
+        2,
+        0.0,
+        0.0,
+        SgNodeKind::TextureArrayParameter {
+            name: "atlas".into(),
+        },
+    ));
+    graph.nodes.push(n(
+        3,
+        0.0,
+        0.0,
+        SgNodeKind::SampleTextureArray {
+            mip: SgMipMode::Lod,
+        },
+    ));
+    graph
+        .nodes
+        .push(n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.375 }));
+    graph
+        .edges
+        .extend([e(2, 0, 3, 0), e(3, 0, 1, 0), e(4, 0, 1, 1)]);
+    let flat_layout = SgParameterLayout::compile(&graph).unwrap();
+    collapse(&mut graph, &[4], "group").unwrap();
+    let layout = SgParameterLayout::compile(&graph).unwrap();
+    assert_eq!(layout, flat_layout);
+    let (rows, missing, _) = layout
+        .pack_values_with_texture_identities(
+            &graph,
+            &Default::default(),
+            &mut |_| Some((19, true)),
+            &mut |_, _, array| array.then_some(7),
+        )
+        .unwrap();
+    assert!(missing.is_empty());
+    assert_eq!(
+        rows[0].map(f32::to_bits),
+        [19.0f32.to_bits(), 1.125f32.to_bits(), 7, 0]
+    );
+    assert_eq!(rows[layout.const_offset as usize][0], 0.375);
+    let src = fragment_source_storage_with(
+        MESH_WGSL,
+        &graph,
+        &Default::default(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        SgStorageParameterBindings {
+            group: 1,
+            arena_binding: 11,
+            material_binding: 12,
+        },
+    )
+    .unwrap();
+    assert!(src
+        .contains("sg_resource_parameter(sg_dynamic_param(u32(object.params5.w), u32(0)), true)"));
+    assert!(src.contains("sg_dynamic_param(u32(object.params5.w), u32(2)).x"));
+    assert!(!src.contains("sg_params.data["));
+    validate_wgsl(&src).unwrap();
+}
+
 /// SG8: страница параметров — сортировка по имени, оверрайды поверх
 /// дефолтов, резолв текстур в слои, ключ различает значения.
 #[test]

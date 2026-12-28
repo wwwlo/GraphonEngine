@@ -50,12 +50,20 @@ pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
     if matches!(k, SgNodeKind::SampleImage { .. }) {
         return matches!(panel_kind, SgKind::Free | SgKind::Function);
     }
+    // Glass binds the native 2D frame descriptor table, but does not yet
+    // expose the material array-view sampling path.
     if matches!(
         k,
-        SgNodeKind::TextureAsset2D { .. }
-            | SgNodeKind::TextureAssetParameter { .. }
-            | SgNodeKind::TextureArrayAsset { .. }
-            | SgNodeKind::TextureArrayParameter { .. }
+        SgNodeKind::TextureAsset2D { .. } | SgNodeKind::TextureAssetParameter { .. }
+    ) {
+        return matches!(
+            panel_kind,
+            SgKind::Surface | SgKind::Glass | SgKind::MaterialPass
+        );
+    }
+    if matches!(
+        k,
+        SgNodeKind::TextureArrayAsset { .. } | SgNodeKind::TextureArrayParameter { .. }
     ) {
         return matches!(panel_kind, SgKind::Surface | SgKind::MaterialPass);
     }
@@ -708,8 +716,31 @@ mod tests {
             SgKind::Particle,
             SgKind::Volume,
         ] {
-            let entries = spawnable_categories(host, &[], &[], &[], &[]);
+            let param = serde_yaml_ng::from_str("{name: DetailMap, default: {path: ''}}").unwrap();
+            let entries = spawnable_categories(host, &[param], &[], &[], &[]);
             let nodes = || entries.iter().flat_map(|(_, nodes)| nodes.iter());
+            let typed_2d = matches!(host, SgKind::Surface | SgKind::Glass | SgKind::MaterialPass);
+            assert_eq!(
+                nodes().any(|k| matches!(k, SgNodeKind::TextureAsset2D { .. })),
+                typed_2d,
+                "{host:?}"
+            );
+            assert_eq!(nodes().any(|k| matches!(k, SgNodeKind::TextureAssetParameter { name, .. } if name == "DetailMap")), typed_2d, "{host:?}");
+            assert_eq!(
+                kind_allowed(
+                    host,
+                    &SgNodeKind::TextureArrayParameter {
+                        name: "ArrayMap".into()
+                    }
+                ),
+                matches!(host, SgKind::Surface | SgKind::MaterialPass),
+                "{host:?}"
+            );
+            if host == SgKind::Glass {
+                assert!(nodes().any(|k| matches!(k, SgNodeKind::SampleTexture { .. })));
+                assert!(nodes().any(|k| matches!(k, SgNodeKind::ConstantTexture { .. })));
+            }
+
             assert_eq!(
                 nodes().any(|k| matches!(k, SgNodeKind::TextureArrayAsset { .. })),
                 matches!(host, SgKind::Surface | SgKind::MaterialPass),
@@ -747,7 +778,7 @@ mod tests {
         use crate::texture_picker::tests::Harness;
         let world = World::new();
         let mut settings = crate::editor_settings::EditorSettings::default();
-        for panel_kind in [SgKind::Surface, SgKind::MaterialPass] {
+        for panel_kind in [SgKind::Surface, SgKind::MaterialPass, SgKind::Glass] {
             let mut panel = PanelState::default();
             panel.ensure_blank();
             panel.kind = panel_kind;
@@ -760,7 +791,7 @@ mod tests {
             ));
 
             let h = Harness::new();
-            if panel_kind == SgKind::MaterialPass {
+            if panel_kind != SgKind::Surface {
                 h.0.set_zoom_factor(1.5);
             }
             for (query, label) in [

@@ -1,0 +1,1392 @@
+version: 3
+kind: glass
+name: 'Вода: две микронормали и контактная пена'
+params:
+- name: WATER_DEEP
+  default:
+  - 0.04
+  - 0.12
+  - 0.18
+- name: absorption
+  default:
+  - 0.35
+  - 0.12
+  - 0.06
+- name: absorption_scale
+  default: 1.0
+- name: alpha
+  default: 1.0
+- name: distort_mix
+  default: 0.5
+- name: distort_strength
+  default: 0.05
+- name: foam_color
+  default:
+  - 0.9
+  - 0.97
+  - 1.0
+- name: foam_strength
+  default: 0.8
+- name: foam_width
+  default: 0.24
+- name: normal_mix
+  default: 0.5
+- name: normal_speed_1
+  default:
+  - 0.02
+  - 0.0
+- name: normal_speed_2
+  default:
+  - 0.0
+  - 0.02
+- name: normal_strength
+  default: 0.22
+- name: normal_tiling
+  default: 0.1
+- name: optical_max_distance
+  default: 30.72
+- name: shore_fade_distance
+  default: 0.5
+nodes:
+- id: 1
+  pos:
+  - -860.0
+  - 60.0
+  kind: time
+- id: 2
+  pos:
+  - -860.0
+  - 220.0
+  kind: vertex-position
+- id: 3
+  pos:
+  - -660.0
+  - 220.0
+  kind: split-vec3
+- id: 4
+  pos:
+  - -860.0
+  - 380.0
+  kind: constant-scalar
+  value: 0.8
+- id: 5
+  pos:
+  - -860.0
+  - 500.0
+  kind: constant-scalar
+  value: 1.1
+- id: 6
+  pos:
+  - -860.0
+  - 620.0
+  kind: constant-scalar
+  value: 1.2
+- id: 7
+  pos:
+  - -860.0
+  - 740.0
+  kind: constant-scalar
+  value: 0.9
+- id: 8
+  pos:
+  - -660.0
+  - 380.0
+  kind: constant-scalar
+  value: 0.06
+- id: 9
+  pos:
+  - -660.0
+  - 500.0
+  kind: constant-scalar
+  value: 0.04
+- id: 10
+  pos:
+  - -460.0
+  - 220.0
+  kind: multiply
+- id: 11
+  pos:
+  - -460.0
+  - 60.0
+  kind: multiply
+- id: 12
+  pos:
+  - -260.0
+  - 140.0
+  kind: add
+- id: 13
+  pos:
+  - -460.0
+  - 340.0
+  kind: multiply
+- id: 14
+  pos:
+  - -460.0
+  - 460.0
+  kind: multiply
+- id: 15
+  pos:
+  - -260.0
+  - 400.0
+  kind: add
+- id: 16
+  pos:
+  - -60.0
+  - 100.0
+  kind: sin
+- id: 17
+  pos:
+  - 140.0
+  - 100.0
+  kind: multiply
+- id: 18
+  pos:
+  - -60.0
+  - 360.0
+  kind: sin
+- id: 19
+  pos:
+  - 140.0
+  - 360.0
+  kind: multiply
+- id: 20
+  pos:
+  - 340.0
+  - 220.0
+  kind: add
+- id: 21
+  pos:
+  - -60.0
+  - 580.0
+  kind: cos
+- id: 22
+  pos:
+  - -60.0
+  - 700.0
+  kind: cos
+- id: 23
+  pos:
+  - -860.0
+  - 860.0
+  kind: multiply
+- id: 24
+  pos:
+  - -860.0
+  - 980.0
+  kind: multiply
+- id: 25
+  pos:
+  - 140.0
+  - 580.0
+  kind: multiply
+- id: 26
+  pos:
+  - 140.0
+  - 700.0
+  kind: multiply
+- id: 27
+  pos:
+  - -660.0
+  - 620.0
+  kind: constant-scalar
+  value: 0.0
+- id: 28
+  pos:
+  - 340.0
+  - 520.0
+  kind: subtract
+- id: 29
+  pos:
+  - 340.0
+  - 640.0
+  kind: subtract
+- id: 30
+  pos:
+  - 540.0
+  - 100.0
+  kind: combine-vec3
+- id: 31
+  pos:
+  - 540.0
+  - 360.0
+  kind: combine-vec3
+- id: 32
+  pos:
+  - 740.0
+  - 220.0
+  kind: vertex-output
+- id: 40
+  pos:
+  - -860.0
+  - 1100.0
+  kind: time
+- id: 41
+  pos:
+  - -860.0
+  - 1240.0
+  kind: world-pos
+- id: 42
+  pos:
+  - -660.0
+  - 1240.0
+  kind: split-vec3
+- id: 43
+  pos:
+  - -860.0
+  - 1380.0
+  kind: constant-scalar
+  value: 2.0
+- id: 44
+  pos:
+  - -860.0
+  - 1500.0
+  kind: constant-scalar
+  value: 1.5
+- id: 45
+  pos:
+  - -460.0
+  - 1240.0
+  kind: multiply
+- id: 46
+  pos:
+  - -460.0
+  - 1100.0
+  kind: multiply
+- id: 47
+  pos:
+  - -260.0
+  - 1170.0
+  kind: add
+- id: 48
+  pos:
+  - -460.0
+  - 1360.0
+  kind: multiply
+- id: 49
+  pos:
+  - -460.0
+  - 1480.0
+  kind: multiply
+- id: 50
+  pos:
+  - -260.0
+  - 1420.0
+  kind: subtract
+- id: 51
+  pos:
+  - -60.0
+  - 1170.0
+  kind: sin
+- id: 52
+  pos:
+  - -60.0
+  - 1420.0
+  kind: sin
+- id: 53
+  pos:
+  - -660.0
+  - 1520.0
+  kind: constant-scalar
+  value: 0.08
+- id: 54
+  pos:
+  - 140.0
+  - 1170.0
+  kind: multiply
+- id: 55
+  pos:
+  - 140.0
+  - 1420.0
+  kind: multiply
+- id: 56
+  pos:
+  - 103.175476
+  - 1297.488
+  kind: constant-scalar
+  value: 0.0
+- id: 57
+  pos:
+  - 340.0
+  - 1290.0
+  kind: combine-vec3
+- id: 58
+  pos:
+  - 140.0
+  - 1560.0
+  kind: normal
+- id: 59
+  pos:
+  - 540.0
+  - 1290.0
+  kind: add
+- id: 60
+  pos:
+  - 685.44403
+  - 1300.9111
+  kind: normalize
+- id: 64
+  pos:
+  - 740.0
+  - 1560.0
+  kind: glass-fresnel
+- id: 66
+  pos:
+  - 805.6059
+  - 1169.9999
+  kind: screen-probe
+  mode: refract
+- id: 67
+  pos:
+  - 894.03723
+  - 1385.0682
+  kind: screen-probe
+  mode: reflect
+- id: 69
+  pos:
+  - 1140.0
+  - 1170.0
+  kind: lerp
+- id: 70
+  pos:
+  - 1140.0
+  - 1360.0
+  kind: lerp
+- id: 72
+  pos:
+  - 2200.0
+  - 1450.0
+  kind: glass-output
+- id: 73
+  pos:
+  - 872.5454
+  - 964.8414
+  kind: param-vec3
+  name: WATER_DEEP
+- id: 74
+  pos:
+  - 1206.4801
+  - 996.08795
+  kind: param-scalar
+  name: alpha
+- id: 75
+  pos:
+  - 540.0
+  - 1960.0
+  kind: screen-position
+- id: 76
+  pos:
+  - 340.0
+  - 1960.0
+  kind: swizzle
+  mask: xy
+- id: 77
+  pos:
+  - 740.0
+  - 1960.0
+  kind: multiply
+- id: 78
+  pos:
+  - 940.0
+  - 1960.0
+  kind: add
+- id: 79
+  pos:
+  - 1140.0
+  - 1960.0
+  kind: scene-color
+- id: 80
+  pos:
+  - 740.0
+  - 2120.0
+  kind: param-scalar
+  name: distort_strength
+- id: 81
+  pos:
+  - 1340.0
+  - 2120.0
+  kind: param-scalar
+  name: distort_mix
+- id: 82
+  pos:
+  - 1340.0
+  - 1900.0
+  kind: lerp
+- id: 83
+  pos:
+  - 540.0
+  - 2320.0
+  kind: planar-reflection
+- id: 84
+  pos:
+  - 900.0
+  - 2320.0
+  kind: lerp
+- id: 85
+  pos:
+  - 700.0
+  - 1000.0
+  kind: object-roughness
+- id: 86
+  pos:
+  - 540.0
+  - 2500.0
+  kind: glass-entering
+- id: 87
+  pos:
+  - 1030.0
+  - 2100.0
+  kind: depth-safe-screen-uv
+- id: 88
+  pos:
+  - 1050.0
+  - 2500.0
+  kind: param-vec3
+  name: absorption
+- id: 89
+  pos:
+  - 1050.0
+  - 2640.0
+  kind: param-scalar
+  name: optical_max_distance
+- id: 90
+  pos:
+  - 1330.0
+  - 1060.0
+  kind: glass-transmission
+- id: 91
+  pos:
+  - 1330.0
+  - 2290.0
+  kind: glass-transmission
+- id: 92
+  pos:
+  - 1540.0
+  - 2100.0
+  kind: lerp
+- id: 93
+  pos:
+  - 800.0
+  - 2500.0
+  kind: multiply
+- id: 94
+  pos:
+  - 1550.0
+  - 2600.0
+  kind: depth-fade
+- id: 95
+  pos:
+  - 1300.0
+  - 2600.0
+  kind: param-scalar
+  name: shore_fade_distance
+- id: 96
+  pos:
+  - 1760.0
+  - 2500.0
+  kind: multiply
+- id: 97
+  pos:
+  - 1970.0
+  - 2450.0
+  kind: lerp
+- id: 98
+  pos:
+  - 1560.0
+  - 2800.0
+  kind: constant-scalar
+  value: 1.0
+- id: 99
+  pos:
+  - 1760.0
+  - 1500.0
+  kind: glass-camera-transmittance
+- id: 100
+  pos:
+  - 1970.0
+  - 1450.0
+  kind: lerp
+- id: 102
+  pos:
+  - 1330.0
+  - 1380.0
+  kind: glass-reflection-transmittance
+- id: 103
+  pos:
+  - 1550.0
+  - 1380.0
+  kind: lerp
+- id: 190
+  pos:
+  - -380.0
+  - -510.0
+  kind: param-scalar
+  name: normal_tiling
+- id: 191
+  pos:
+  - -615.0
+  - -510.0
+  kind: param-vec2
+  name: normal_speed_1
+- id: 192
+  pos:
+  - -850.0
+  - -510.0
+  kind: param-vec2
+  name: normal_speed_2
+- id: 193
+  pos:
+  - -1085.0
+  - -510.0
+  kind: param-scalar
+  name: normal_mix
+- id: 194
+  pos:
+  - -1320.0
+  - -510.0
+  kind: param-scalar
+  name: normal_strength
+- id: 196
+  pos:
+  - -1790.0
+  - -510.0
+  kind: swizzle
+  mask: xz
+- id: 197
+  pos:
+  - -380.0
+  - -705.0
+  kind: multiply
+- id: 198
+  pos:
+  - -615.0
+  - -705.0
+  kind: multiply
+- id: 199
+  pos:
+  - -850.0
+  - -705.0
+  kind: multiply
+- id: 200
+  pos:
+  - -1085.0
+  - -705.0
+  kind: add
+- id: 201
+  pos:
+  - -1320.0
+  - -705.0
+  kind: add
+- id: 202
+  pos:
+  - -1555.0
+  - -705.0
+  kind: sample-texture
+  ty: normal
+- id: 203
+  pos:
+  - -1790.0
+  - -705.0
+  kind: sample-texture
+  ty: normal
+- id: 204
+  pos:
+  - -380.0
+  - -900.0
+  kind: lerp
+- id: 205
+  pos:
+  - -615.0
+  - -900.0
+  kind: swizzle
+  mask: xy
+- id: 206
+  pos:
+  - -850.0
+  - -900.0
+  kind: multiply
+- id: 207
+  pos:
+  - -1085.0
+  - -900.0
+  kind: split-vec2
+- id: 209
+  pos:
+  - -1555.0
+  - -900.0
+  kind: combine-vec3
+- id: 210
+  pos:
+  - -1790.0
+  - -900.0
+  kind: add
+- id: 211
+  pos:
+  - -380.0
+  - -1095.0
+  kind: normalize
+- id: 212
+  pos:
+  - -615.0
+  - -1095.0
+  kind: param-scalar
+  name: foam_width
+- id: 213
+  pos:
+  - -850.0
+  - -1095.0
+  kind: depth-fade
+- id: 214
+  pos:
+  - -1085.0
+  - -1095.0
+  kind: param-scalar
+  name: foam_strength
+- id: 215
+  pos:
+  - -1320.0
+  - -1095.0
+  kind: one-minus
+- id: 216
+  pos:
+  - -1555.0
+  - -1095.0
+  kind: multiply
+- id: 217
+  pos:
+  - -1790.0
+  - -1095.0
+  kind: param-vec3
+  name: foam_color
+- id: 218
+  pos:
+  - -380.0
+  - -1290.0
+  kind: lerp
+- id: 222
+  pos:
+  - -1320.0
+  - -1290.0
+  kind: lerp
+- id: 234
+  pos:
+  - -850.0
+  - -1680.0
+  kind: multiply
+- id: 240
+  pos:
+  - -360.0
+  - 2650.0
+  kind: param-scalar
+  name: absorption_scale
+- id: 241
+  pos:
+  - -130.0
+  - 2650.0
+  kind: multiply
+- id: 242
+  pos:
+  - 850.0
+  - 3050.0
+  kind: saturate
+- id: 302
+  pos:
+  - -1775.0
+  - -630.0
+  kind: texture-asset-2d
+  path: textures/water_Normal.png
+  role: material-data
+- id: 303
+  pos:
+  - -2010.0
+  - -630.0
+  kind: texture-asset-2d
+  path: textures/water_02_Normal.png
+  role: material-data
+edges:
+- from_node: 2
+  from_port: 0
+  to_node: 3
+  to_port: 0
+- from_node: 3
+  from_port: 0
+  to_node: 10
+  to_port: 0
+- from_node: 4
+  from_port: 0
+  to_node: 10
+  to_port: 1
+- from_node: 1
+  from_port: 0
+  to_node: 11
+  to_port: 0
+- from_node: 6
+  from_port: 0
+  to_node: 11
+  to_port: 1
+- from_node: 10
+  from_port: 0
+  to_node: 12
+  to_port: 0
+- from_node: 11
+  from_port: 0
+  to_node: 12
+  to_port: 1
+- from_node: 3
+  from_port: 2
+  to_node: 13
+  to_port: 0
+- from_node: 5
+  from_port: 0
+  to_node: 13
+  to_port: 1
+- from_node: 1
+  from_port: 0
+  to_node: 14
+  to_port: 0
+- from_node: 7
+  from_port: 0
+  to_node: 14
+  to_port: 1
+- from_node: 13
+  from_port: 0
+  to_node: 15
+  to_port: 0
+- from_node: 14
+  from_port: 0
+  to_node: 15
+  to_port: 1
+- from_node: 12
+  from_port: 0
+  to_node: 16
+  to_port: 0
+- from_node: 16
+  from_port: 0
+  to_node: 17
+  to_port: 0
+- from_node: 8
+  from_port: 0
+  to_node: 17
+  to_port: 1
+- from_node: 15
+  from_port: 0
+  to_node: 18
+  to_port: 0
+- from_node: 18
+  from_port: 0
+  to_node: 19
+  to_port: 0
+- from_node: 9
+  from_port: 0
+  to_node: 19
+  to_port: 1
+- from_node: 17
+  from_port: 0
+  to_node: 20
+  to_port: 0
+- from_node: 19
+  from_port: 0
+  to_node: 20
+  to_port: 1
+- from_node: 12
+  from_port: 0
+  to_node: 21
+  to_port: 0
+- from_node: 15
+  from_port: 0
+  to_node: 22
+  to_port: 0
+- from_node: 4
+  from_port: 0
+  to_node: 23
+  to_port: 0
+- from_node: 8
+  from_port: 0
+  to_node: 23
+  to_port: 1
+- from_node: 5
+  from_port: 0
+  to_node: 24
+  to_port: 0
+- from_node: 9
+  from_port: 0
+  to_node: 24
+  to_port: 1
+- from_node: 21
+  from_port: 0
+  to_node: 25
+  to_port: 0
+- from_node: 23
+  from_port: 0
+  to_node: 25
+  to_port: 1
+- from_node: 22
+  from_port: 0
+  to_node: 26
+  to_port: 0
+- from_node: 24
+  from_port: 0
+  to_node: 26
+  to_port: 1
+- from_node: 27
+  from_port: 0
+  to_node: 28
+  to_port: 0
+- from_node: 25
+  from_port: 0
+  to_node: 28
+  to_port: 1
+- from_node: 27
+  from_port: 0
+  to_node: 29
+  to_port: 0
+- from_node: 26
+  from_port: 0
+  to_node: 29
+  to_port: 1
+- from_node: 27
+  from_port: 0
+  to_node: 30
+  to_port: 0
+- from_node: 20
+  from_port: 0
+  to_node: 30
+  to_port: 1
+- from_node: 27
+  from_port: 0
+  to_node: 30
+  to_port: 2
+- from_node: 28
+  from_port: 0
+  to_node: 31
+  to_port: 0
+- from_node: 27
+  from_port: 0
+  to_node: 31
+  to_port: 1
+- from_node: 29
+  from_port: 0
+  to_node: 31
+  to_port: 2
+- from_node: 30
+  from_port: 0
+  to_node: 32
+  to_port: 0
+- from_node: 31
+  from_port: 0
+  to_node: 32
+  to_port: 1
+- from_node: 41
+  from_port: 0
+  to_node: 42
+  to_port: 0
+- from_node: 42
+  from_port: 0
+  to_node: 45
+  to_port: 0
+- from_node: 43
+  from_port: 0
+  to_node: 45
+  to_port: 1
+- from_node: 40
+  from_port: 0
+  to_node: 46
+  to_port: 0
+- from_node: 44
+  from_port: 0
+  to_node: 46
+  to_port: 1
+- from_node: 45
+  from_port: 0
+  to_node: 47
+  to_port: 0
+- from_node: 46
+  from_port: 0
+  to_node: 47
+  to_port: 1
+- from_node: 42
+  from_port: 2
+  to_node: 48
+  to_port: 0
+- from_node: 43
+  from_port: 0
+  to_node: 48
+  to_port: 1
+- from_node: 40
+  from_port: 0
+  to_node: 49
+  to_port: 0
+- from_node: 44
+  from_port: 0
+  to_node: 49
+  to_port: 1
+- from_node: 48
+  from_port: 0
+  to_node: 50
+  to_port: 0
+- from_node: 49
+  from_port: 0
+  to_node: 50
+  to_port: 1
+- from_node: 47
+  from_port: 0
+  to_node: 51
+  to_port: 0
+- from_node: 50
+  from_port: 0
+  to_node: 52
+  to_port: 0
+- from_node: 51
+  from_port: 0
+  to_node: 54
+  to_port: 0
+- from_node: 53
+  from_port: 0
+  to_node: 54
+  to_port: 1
+- from_node: 52
+  from_port: 0
+  to_node: 55
+  to_port: 0
+- from_node: 53
+  from_port: 0
+  to_node: 55
+  to_port: 1
+- from_node: 54
+  from_port: 0
+  to_node: 57
+  to_port: 0
+- from_node: 56
+  from_port: 0
+  to_node: 57
+  to_port: 1
+- from_node: 55
+  from_port: 0
+  to_node: 57
+  to_port: 2
+- from_node: 58
+  from_port: 0
+  to_node: 59
+  to_port: 0
+- from_node: 57
+  from_port: 0
+  to_node: 59
+  to_port: 1
+- from_node: 59
+  from_port: 0
+  to_node: 60
+  to_port: 0
+- from_node: 211
+  from_port: 0
+  to_node: 64
+  to_port: 0
+- from_node: 211
+  from_port: 0
+  to_node: 66
+  to_port: 0
+- from_node: 85
+  from_port: 0
+  to_node: 66
+  to_port: 2
+- from_node: 211
+  from_port: 0
+  to_node: 67
+  to_port: 0
+- from_node: 85
+  from_port: 0
+  to_node: 67
+  to_port: 2
+- from_node: 73
+  from_port: 0
+  to_node: 69
+  to_port: 0
+- from_node: 66
+  from_port: 0
+  to_node: 69
+  to_port: 1
+- from_node: 90
+  from_port: 0
+  to_node: 69
+  to_port: 2
+- from_node: 82
+  from_port: 0
+  to_node: 70
+  to_port: 0
+- from_node: 84
+  from_port: 0
+  to_node: 70
+  to_port: 1
+- from_node: 64
+  from_port: 0
+  to_node: 70
+  to_port: 2
+- from_node: 218
+  from_port: 0
+  to_node: 72
+  to_port: 0
+- from_node: 222
+  from_port: 0
+  to_node: 72
+  to_port: 1
+- from_node: 211
+  from_port: 0
+  to_node: 76
+  to_port: 0
+- from_node: 76
+  from_port: 0
+  to_node: 77
+  to_port: 0
+- from_node: 80
+  from_port: 0
+  to_node: 77
+  to_port: 1
+- from_node: 75
+  from_port: 0
+  to_node: 78
+  to_port: 0
+- from_node: 77
+  from_port: 0
+  to_node: 78
+  to_port: 1
+- from_node: 87
+  from_port: 0
+  to_node: 79
+  to_port: 0
+- from_node: 69
+  from_port: 0
+  to_node: 82
+  to_port: 0
+- from_node: 92
+  from_port: 0
+  to_node: 82
+  to_port: 1
+- from_node: 81
+  from_port: 0
+  to_node: 82
+  to_port: 2
+- from_node: 77
+  from_port: 0
+  to_node: 83
+  to_port: 0
+- from_node: 85
+  from_port: 0
+  to_node: 83
+  to_port: 1
+- from_node: 103
+  from_port: 0
+  to_node: 84
+  to_port: 0
+- from_node: 83
+  from_port: 0
+  to_node: 84
+  to_port: 1
+- from_node: 93
+  from_port: 0
+  to_node: 84
+  to_port: 2
+- from_node: 78
+  from_port: 0
+  to_node: 87
+  to_port: 0
+- from_node: 66
+  from_port: 1
+  to_node: 90
+  to_port: 0
+- from_node: 241
+  from_port: 0
+  to_node: 90
+  to_port: 1
+- from_node: 89
+  from_port: 0
+  to_node: 90
+  to_port: 2
+- from_node: 87
+  from_port: 0
+  to_node: 91
+  to_port: 0
+- from_node: 241
+  from_port: 0
+  to_node: 91
+  to_port: 1
+- from_node: 89
+  from_port: 0
+  to_node: 91
+  to_port: 2
+- from_node: 73
+  from_port: 0
+  to_node: 92
+  to_port: 0
+- from_node: 79
+  from_port: 0
+  to_node: 92
+  to_port: 1
+- from_node: 91
+  from_port: 0
+  to_node: 92
+  to_port: 2
+- from_node: 83
+  from_port: 1
+  to_node: 93
+  to_port: 0
+- from_node: 86
+  from_port: 0
+  to_node: 93
+  to_port: 1
+- from_node: 95
+  from_port: 0
+  to_node: 94
+  to_port: 0
+- from_node: 74
+  from_port: 0
+  to_node: 96
+  to_port: 0
+- from_node: 94
+  from_port: 0
+  to_node: 96
+  to_port: 1
+- from_node: 98
+  from_port: 0
+  to_node: 97
+  to_port: 0
+- from_node: 96
+  from_port: 0
+  to_node: 97
+  to_port: 1
+- from_node: 86
+  from_port: 0
+  to_node: 97
+  to_port: 2
+- from_node: 75
+  from_port: 0
+  to_node: 99
+  to_port: 0
+- from_node: 241
+  from_port: 0
+  to_node: 99
+  to_port: 1
+- from_node: 89
+  from_port: 0
+  to_node: 99
+  to_port: 2
+- from_node: 73
+  from_port: 0
+  to_node: 100
+  to_port: 0
+- from_node: 70
+  from_port: 0
+  to_node: 100
+  to_port: 1
+- from_node: 99
+  from_port: 0
+  to_node: 100
+  to_port: 2
+- from_node: 67
+  from_port: 1
+  to_node: 102
+  to_port: 0
+- from_node: 241
+  from_port: 0
+  to_node: 102
+  to_port: 1
+- from_node: 89
+  from_port: 0
+  to_node: 102
+  to_port: 2
+- from_node: 73
+  from_port: 0
+  to_node: 103
+  to_port: 0
+- from_node: 67
+  from_port: 0
+  to_node: 103
+  to_port: 1
+- from_node: 102
+  from_port: 0
+  to_node: 103
+  to_port: 2
+- from_node: 41
+  from_port: 0
+  to_node: 196
+  to_port: 0
+- from_node: 196
+  from_port: 0
+  to_node: 197
+  to_port: 0
+- from_node: 190
+  from_port: 0
+  to_node: 197
+  to_port: 1
+- from_node: 40
+  from_port: 0
+  to_node: 198
+  to_port: 0
+- from_node: 191
+  from_port: 0
+  to_node: 198
+  to_port: 1
+- from_node: 40
+  from_port: 0
+  to_node: 199
+  to_port: 0
+- from_node: 192
+  from_port: 0
+  to_node: 199
+  to_port: 1
+- from_node: 197
+  from_port: 0
+  to_node: 200
+  to_port: 0
+- from_node: 198
+  from_port: 0
+  to_node: 200
+  to_port: 1
+- from_node: 197
+  from_port: 0
+  to_node: 201
+  to_port: 0
+- from_node: 199
+  from_port: 0
+  to_node: 201
+  to_port: 1
+- from_node: 200
+  from_port: 0
+  to_node: 202
+  to_port: 0
+- from_node: 302
+  from_port: 0
+  to_node: 202
+  to_port: 2
+- from_node: 201
+  from_port: 0
+  to_node: 203
+  to_port: 0
+- from_node: 303
+  from_port: 0
+  to_node: 203
+  to_port: 2
+- from_node: 202
+  from_port: 0
+  to_node: 204
+  to_port: 0
+- from_node: 203
+  from_port: 0
+  to_node: 204
+  to_port: 1
+- from_node: 193
+  from_port: 0
+  to_node: 204
+  to_port: 2
+- from_node: 204
+  from_port: 0
+  to_node: 205
+  to_port: 0
+- from_node: 205
+  from_port: 0
+  to_node: 206
+  to_port: 0
+- from_node: 194
+  from_port: 0
+  to_node: 206
+  to_port: 1
+- from_node: 206
+  from_port: 0
+  to_node: 207
+  to_port: 0
+- from_node: 207
+  from_port: 0
+  to_node: 209
+  to_port: 0
+- from_node: 207
+  from_port: 1
+  to_node: 209
+  to_port: 2
+- from_node: 60
+  from_port: 0
+  to_node: 210
+  to_port: 0
+- from_node: 209
+  from_port: 0
+  to_node: 210
+  to_port: 1
+- from_node: 210
+  from_port: 0
+  to_node: 211
+  to_port: 0
+- from_node: 212
+  from_port: 0
+  to_node: 213
+  to_port: 0
+- from_node: 213
+  from_port: 0
+  to_node: 215
+  to_port: 0
+- from_node: 215
+  from_port: 0
+  to_node: 216
+  to_port: 0
+- from_node: 214
+  from_port: 0
+  to_node: 216
+  to_port: 1
+- from_node: 100
+  from_port: 0
+  to_node: 218
+  to_port: 0
+- from_node: 217
+  from_port: 0
+  to_node: 218
+  to_port: 1
+- from_node: 242
+  from_port: 0
+  to_node: 218
+  to_port: 2
+- from_node: 97
+  from_port: 0
+  to_node: 222
+  to_port: 0
+- from_node: 98
+  from_port: 0
+  to_node: 222
+  to_port: 1
+- from_node: 242
+  from_port: 0
+  to_node: 222
+  to_port: 2
+- from_node: 216
+  from_port: 0
+  to_node: 234
+  to_port: 0
+- from_node: 86
+  from_port: 0
+  to_node: 234
+  to_port: 1
+- from_node: 88
+  from_port: 0
+  to_node: 241
+  to_port: 0
+- from_node: 240
+  from_port: 0
+  to_node: 241
+  to_port: 1
+- from_node: 234
+  from_port: 0
+  to_node: 242
+  to_port: 0
+render_state:
+  blend: alpha
+probe:
+  steps: 16
+  step0: 0.12
+  max_t: 30.72
+  refine_steps: 4
+  depth_bias: 0.001
+  reflection_miss_color:
+  - 0.02
+  - 0.05
+  - 0.07
+  refraction_miss_color:
+  - 0.02
+  - 0.05
+  - 0.07
+  reflection_miss_sky: true
+  refraction_miss_sky: true
+  debug_view: off
